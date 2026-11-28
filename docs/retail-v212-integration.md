@@ -144,6 +144,26 @@ launcher boot, character creation and login using the isolated test identity.
 
 ## Offline checks
 
+Seven explicit 2.12 queue/status models support offline inspection through
+`TryParseForProtocol` / `SerializeForProtocol` with app 20231/protocol 1793:
+join request/response `0012`/`0013`, update `0014`, cancel `0015`, confirm `003b`,
+and status request/response `0263`/`0264`. The model's internal `MessageType`
+retains the canonical identifier; serialization applies the selected wire ID.
+
+The update contains 18 counters. The status response contains six-row counters,
+15 signed contract values, structured queue controls and an unaligned tail,
+for 2,805 body bits after the common header. Unknown fields keep raw names;
+the two float32 fields retain their exact bits, including negative zero and
+NaN payloads. Confirm has only a transaction word before its body, without
+the common RSA header. All fixed arrays and trailing padding are checked.
+
+**Live queue/status dispatch remains disabled.** The new models do not inherit
+the legacy request classes, and the client parser refuses them. Constructors'
+zero values are wire-model conveniences, not qualified empty-server or readiness
+policy. The current backend's four-mode indexing, new status values, native mode
+indices 0..6, world data and an accepted join lifecycle need separate work.
+Legacy queue DTOs are refused under 1793; older profiles retain their layouts.
+
 The explicit 1793 codec also supports offline purchase-message inspection:
 `MagPurchaseSkill212Request` uses wire ID `0268` and a signed 16-bit ordinal,
 without the common RSA/transaction header. `MagPurchaseSkillResponse` uses

@@ -35,8 +35,8 @@ namespace RT.Models.MAG
 
         private static bool TryParseClientCore(byte[] payload, int applicationId, bool retail212, out MagMessage message)
         {
-            // MagPurchaseSkill212Request is intentionally absent: its offline
-            // wire representation is proven, but live purchase policy is not.
+            // Explicit 212 purchase/queue models are intentionally absent: their
+            // offline wire representation is proven, but live policy is not.
             if (TryParseCore(payload, applicationId, retail212, out message) && (message is MagRetailPartyInvite || message is MagRetailPartyInviteResponse ||
                 message is MagRetailPartyLeave || message is MagRetailPartyOpenInvite || message is MagRetailPartyRejoinRequest || message is MagRetailCancelJoinRequest || message is MagTrainingCompletedRequest || message is MagKeepAlive || message is MagJoinGameRequest || message is MagServerStatusRequest || message is MagHello || message is MagProtocolInfo || message is MagAccountLoginRequest || message is MagCharacterDataRequest ||
                 message is MagNpAuthenticateRequest || message is MagUniverseListRequest || message is MagRetailPatchRequest || message is MagPatch212Request || message is MagRetailAccountLogoutRequest ||
@@ -71,6 +71,8 @@ namespace RT.Models.MAG
                 ushort messageType = reader.ReadUInt16();
                 if (retail212)
                 {
+                    if (MagQueue212Codec.IsMessageType(messageType))
+                        return MagQueue212Codec.TryParse(payload, out message);
                     if (!Mag212WireIds.TryDecode(messageType, out messageType)) return false;
                     if (messageType == 0x01f5)
                     {
@@ -389,6 +391,11 @@ namespace RT.Models.MAG
         {
             if (message == null) throw new ArgumentNullException(nameof(message));
             int itemBits = LoadoutItemBits(applicationId);
+            if (MagQueue212Codec.IsMessage(message))
+            {
+                if (!retail212) throw new ArgumentException("The 2.12 queue model requires protocol 1793.", nameof(message));
+                return MagQueue212Codec.Serialize(message);
+            }
             if (message is MagPurchaseSkill212Request && !retail212)
                 throw new ArgumentException("The signed16 purchase request requires protocol 1793.", nameof(message));
             if (retail212 && (message is MagRetailPatchRequest || message is MagPurchaseSkillRequest ||
@@ -761,12 +768,12 @@ namespace RT.Models.MAG
             writer.WriteUInt32(c.UniverseId); writer.WriteByte(c.FactionHistory); writer.WriteBoolean(c.RespecAvailable);
             writer.WriteByte(c.HeadId); writer.WriteByte(c.VoiceId);
         }
-        private static void ReadHeader(MagBitReader reader, MagPluginClientMessage message)
+        internal static void ReadHeader(MagBitReader reader, MagPluginClientMessage message)
         {
             for (int i = 0; i < message.RsaWords.Length; i++) message.RsaWords[i] = reader.ReadUInt32();
             message.TransactionId = unchecked((int)reader.ReadUInt32());
         }
-        private static void WriteHeader(MagBitWriter writer, MagPluginClientMessage message)
+        internal static void WriteHeader(MagBitWriter writer, MagPluginClientMessage message)
         {
             if (message.RsaWords == null || message.RsaWords.Length != 16)
                 throw new ArgumentException("MAG common header requires sixteen RSA words.", nameof(message));
