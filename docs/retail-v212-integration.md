@@ -144,6 +144,24 @@ launcher boot, character creation and login using the isolated test identity.
 
 ## Offline checks
 
+`MagClan212Codec` provides direction-specific offline clan query methods for
+app 20231/protocol 1793. The selected native outgoing and incoming routes use
+outer `01FD`, followed by raw little-endian body fields and no RSA header.
+Request subtypes are `02` (clan list), `0E` (invitations) and `15` (SetEvents).
+Raw flag bytes are retained for inspection without assigning them new policy.
+
+The empty list/invitation constructors use status 9 and a full final byte of 1;
+both produce ten-byte bodies or twelve-byte wrapped packets. SetEvents returns
+a nine-byte body or eleven-byte packet with an explicit caller-supplied status.
+Zero is a reader-qualified acknowledgement candidate. These bodies are inverse
+constructions checked against selected native readers; no native server writer,
+nonempty membership data, subscription behavior or live UI acceptance is claimed.
+
+Invitation requests and empty responses share subtype and length. Callers must
+select direction explicitly. The general message codec does not guess, and the
+live 1793 MLS clan gate remains closed. Existing 1740 clan APIs keep outer `01FC`,
+older subtypes and their existing no-clan status.
+
 Seven explicit 2.12 queue/status models support offline inspection through
 `TryParseForProtocol` / `SerializeForProtocol` with app 20231/protocol 1793:
 join request/response `0012`/`0013`, update `0014`, cancel `0015`, confirm `003b`,
