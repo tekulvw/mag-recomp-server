@@ -28,6 +28,8 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
+Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);
 Test("2.12 offline queue update and confirm fields", Queue212WireChecks.UpdatesAndConfirm);
 Test("2.12 offline full status structure and IEEE bits", Queue212WireChecks.StatusLayout);
