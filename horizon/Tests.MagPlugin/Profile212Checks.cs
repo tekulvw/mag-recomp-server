@@ -266,8 +266,14 @@ internal static class Profile212Checks
             store.TrainingCompletionCatalog = MagTrainingCompletionCatalog.Load(
                 TrainingLevelChecks.Catalog(Path.Combine(directory, "legacy-training.json"), 3));
             byte[] beforeTraining = File.ReadAllBytes(Path.Combine(directory, "characters.json"));
-            Check(mls.HandleMany(Envelope(new MagTrainingCompletedRequest()), now).Count == 0 &&
-                beforeTraining.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, "characters.json"))),
+            var training = mls.HandleMany(Envelope(new MagTrainingCompletedRequest()), now);
+            Check(training.Count == 1 && training[0].PluginId == 1 && training[0].Payload[0] == 0x02 && training[0].Payload[1] == 0x67 &&
+                Read(training[0]) is MagCharacterRecordNotification {Record: var trainingRecord} &&
+                trainingRecord.Name == create.AccountName && trainingRecord.AccountId == character.Id &&
+                trainingRecord.Patch212Unknown16.Length == 6 && trainingRecord.Patch212Unknown32.Length == 5 &&
+                mls.StorageStatus == "training-not-rewarded-catalog-not-qualified-for-1793",
+                "1793 training was not answered with the unchanged 0x0267 record: " + mls.StorageStatus);
+            Check(beforeTraining.SequenceEqual(File.ReadAllBytes(Path.Combine(directory, "characters.json"))),
                 "1793 character received an unqualified legacy training reward");
             var logout = mls.HandleMany(Envelope(new MagRetailAccountLogoutRequest()), now).Single();
             Check(logout.PluginId == 1 && Read(logout) is MagRetailAccountLogoutResponse {Success: true}, "1793 MLS logout not acknowledged");
