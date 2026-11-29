@@ -80,7 +80,7 @@ fn header_212(bytes: &[u8]) -> (BitIn<'_>, u32, u32) {
 #[test]
 fn a_join_snapshot_follows_the_212_field_lists() {
     let v1 = snapshot(1);
-    let done = to_v212(&v1, 1, u32::MAX);
+    let done = to_v212(&v1, 1, u32::MAX, &IndexMap::default());
     assert!(done.notes.is_empty(), "{:?}", done.notes);
     let (mut b, sequence, mask) = header_212(&done.bytes);
     assert_eq!(sequence, 1);
@@ -185,9 +185,9 @@ fn transcoding_back_restores_the_engine_bytes() {
     .unwrap();
     for v1 in [snapshot(0), snapshot(1), orders] {
         for entries in [1, 3] {
-            let up = to_v212(&v1, entries, u32::MAX);
+            let up = to_v212(&v1, entries, u32::MAX, &IndexMap::default());
             assert!(up.notes.is_empty(), "{:?}", up.notes);
-            let back = to_v1(&up.bytes, entries).unwrap();
+            let back = to_v1(&up.bytes, entries, &IndexMap::default()).unwrap();
             assert_eq!(back.bytes, v1);
             // The engine's own decoder accepts the result.
             replication::ObjectUpdate::decode_with_profile(&back.bytes, profile).unwrap();
@@ -207,7 +207,7 @@ fn squad_orders_renumber_the_tagged_handle() {
     }
     .encode_with_profile(retail())
     .unwrap();
-    let done = to_v212(&v1, 1, u32::MAX);
+    let done = to_v212(&v1, 1, u32::MAX, &IndexMap::default());
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 9);
     assert_eq!(b.read(1).unwrap(), 1);
@@ -244,7 +244,7 @@ fn the_v1_squad_entry_is_entry_zero_or_dropped() {
     bits.write(0, 1).unwrap();
     let v1 = bits.finish();
     for entries in [1, 2] {
-        let done = to_v212(&v1, entries, u32::MAX);
+        let done = to_v212(&v1, entries, u32::MAX, &IndexMap::default());
         assert!(done.notes.is_empty());
         let (mut b, _, _) = header_212(&done.bytes);
         b.read(17).unwrap();
@@ -259,7 +259,7 @@ fn the_v1_squad_entry_is_entry_zero_or_dropped() {
         assert_eq!(b.read(1).unwrap(), 0);
         assert!(b.remaining() < 8);
     }
-    let done = to_v212(&v1, 0, u32::MAX);
+    let done = to_v212(&v1, 0, u32::MAX, &IndexMap::default());
     assert_eq!(done.notes, ["v212_field_without_212_slot"]);
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 9);
@@ -288,7 +288,7 @@ fn objectives_keep_their_fields_under_the_new_number() {
     }
     .encode_with_profile(profile)
     .unwrap();
-    let done = to_v212(&v1, 1, u32::MAX);
+    let done = to_v212(&v1, 1, u32::MAX, &IndexMap::default());
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 13);
     let mut v1_bits = BitReader::with_profile(&v1, profile);
@@ -297,7 +297,10 @@ fn objectives_keep_their_fields_under_the_new_number() {
     while v1_bits.position < v1.len() * 8 && b.remaining() > 0 {
         assert_eq!(b.read(1).unwrap(), u64::from(v1_bits.read(1).unwrap()));
     }
-    assert_eq!(to_v1(&done.bytes, 1).unwrap().bytes, v1);
+    assert_eq!(
+        to_v1(&done.bytes, 1, &IndexMap::default()).unwrap().bytes,
+        v1
+    );
 }
 
 #[test]
@@ -320,7 +323,7 @@ fn types_without_a_212_layout_are_dropped() {
         bits.write(0, 1).unwrap();
     }
     bits.write(0, 1).unwrap();
-    let done = to_v212(&bits.finish(), 1, u32::MAX);
+    let done = to_v212(&bits.finish(), 1, u32::MAX, &IndexMap::default());
     assert_eq!(done.notes, ["v212_platoon_company_layout_unresolved"]);
     let (b, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (12, 0));
@@ -340,7 +343,7 @@ fn types_without_a_212_layout_are_dropped() {
     .unwrap();
     bits.write(1, 1).unwrap();
     bits.write(0, 16).unwrap();
-    let done = to_v212(&bits.finish(), 1, u32::MAX);
+    let done = to_v212(&bits.finish(), 1, u32::MAX, &IndexMap::default());
     assert_eq!(done.notes, ["v212_vehicle_schema_changed"]);
     let (_, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (13, 0));
@@ -371,7 +374,7 @@ fn a_client_character_update_loses_only_the_new_bool() {
         }
     }
     b.write(0, 1).unwrap();
-    let done = to_v1(&b.finish(), 1).unwrap();
+    let done = to_v1(&b.finish(), 1, &IndexMap::default()).unwrap();
     assert_eq!(done.notes, ["v212_new_field_stripped"]);
     let update = replication::ObjectUpdate::decode_with_profile(&done.bytes, retail()).unwrap();
     assert_eq!(update.header.sequence, 41);
@@ -402,7 +405,10 @@ fn client_updates_naming_types_v1_lacks_are_refused_unless_empty() {
         b.write(0, 32).unwrap();
         b.write(list, 1).unwrap();
         b.write(0, 16).unwrap();
-        assert_eq!(to_v1(&b.finish(), 1).unwrap_err(), "v212_object_type_new");
+        assert_eq!(
+            to_v1(&b.finish(), 1, &IndexMap::default()).unwrap_err(),
+            "v212_object_type_new"
+        );
     }
     let mut b = BitOut::new();
     b.write(0x0008, 16).unwrap();
@@ -411,7 +417,7 @@ fn client_updates_naming_types_v1_lacks_are_refused_unless_empty() {
     b.write(1 << 21, V212_TYPE_BITS).unwrap();
     b.write(0, 32).unwrap();
     b.write(0, 1).unwrap();
-    let done = to_v1(&b.finish(), 1).unwrap();
+    let done = to_v1(&b.finish(), 1, &IndexMap::default()).unwrap();
     let update = replication::ObjectUpdate::decode_with_profile(&done.bytes, retail()).unwrap();
     assert_eq!(update.header.object_type_mask, 0);
 }
@@ -448,17 +454,93 @@ fn handles_and_types_renumber_both_ways() {
 fn filtered_types_are_parsed_past_and_dropped() {
     let v1 = snapshot(1);
     // Character and Squad only: GameState is parsed past and noted.
-    let done = to_v212(&v1, 1, 1 << 3 | 1 << 9);
+    let done = to_v212(&v1, 1, 1 << 3 | 1 << 9, &IndexMap::default());
     assert_eq!(done.notes, ["v212_type_filtered"]);
     let (_, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 3 | 1 << 9);
     // Back to v1.0 it is the snapshot without its GameState list.
-    let back = to_v1(&done.bytes, 1).unwrap();
+    let back = to_v1(&done.bytes, 1, &IndexMap::default()).unwrap();
     let update = replication::ObjectUpdate::decode_with_profile(&back.bytes, retail()).unwrap();
     assert_eq!(update.header.object_type_mask, 1 << 3 | 1 << 8);
     // Nothing allowed: the header alone, same sequence.
-    let done = to_v212(&v1, 1, 0);
+    let done = to_v212(&v1, 1, 0, &IndexMap::default());
     let (b, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (1, 0));
     assert!(b.remaining() < 8);
+}
+
+#[test]
+fn index_maps_move_squads_objectives_and_their_handles() {
+    let map = IndexMap::default()
+        .with(IndexKind::Squad, "18=40, 2=41")
+        .unwrap()
+        .with(IndexKind::Objective, "7=300")
+        .unwrap();
+    assert_eq!(map.describe(IndexKind::Squad), "18=40,2=41");
+    // The join snapshot: the character's squad and the squad list index move.
+    let v1 = snapshot(1);
+    let done = to_v212(&v1, 1, u32::MAX, &map);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    assert_eq!(to_v1(&done.bytes, 1, &map).unwrap().bytes, v1);
+    let (mut b, _, _) = header_212(&done.bytes);
+    b.read(1 + 16).unwrap();
+    for field in 0..23 {
+        if b.read(1).unwrap() == 0 {
+            continue;
+        }
+        match field {
+            0 => assert_eq!(b.read(1).unwrap(), 1),
+            1 => assert_eq!(b.read(16).unwrap(), 5),
+            3 => {
+                b.read(2 + 16).unwrap();
+                let name = b.read(16).unwrap();
+                for _ in 0..name {
+                    b.read(8).unwrap();
+                }
+                b.read(16).unwrap();
+                assert_eq!(b.read(16).unwrap(), 40);
+                b.read(32).unwrap();
+                for _ in 0..36 {
+                    b.read(8).unwrap();
+                }
+            }
+            19 => {
+                b.read(64).unwrap();
+            }
+            21 => {
+                for _ in 0..5 {
+                    b.read(32).unwrap();
+                }
+            }
+            _ => panic!("field {field}"),
+        }
+    }
+    // A squad tag of objective 7 → objective handle 300 under the new type.
+    let orders = SquadOrders {
+        sequence: 3,
+        timestamp_ms: 30,
+        squad_index: 18,
+        tagged_object: Some(0x0c80_0007),
+        waypoint_position: None,
+        waypoint_active: None,
+    }
+    .encode_with_profile(retail())
+    .unwrap();
+    let done = to_v212(&orders, 1, u32::MAX, &map);
+    let (mut b, _, _) = header_212(&done.bytes);
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 40);
+    for _ in 0..13 {
+        b.read(1).unwrap();
+    }
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(32).unwrap(), 0x0d80_012c);
+    assert_eq!(to_v1(&done.bytes, 1, &map).unwrap().bytes, orders);
+    // Bad lists are refused.
+    for bad in ["1", "1=2,1=3", "1=2,3=2", "a=1", "65535=1"] {
+        assert!(
+            IndexMap::default().with(IndexKind::Objective, bad).is_err(),
+            "{bad}"
+        );
+    }
 }

@@ -2658,6 +2658,13 @@ impl<W: Write> Engine<W> {
                     configured["v212_role_team"] = json!(config.role_team);
                     configured["v212_snapshot_types"] = json!(config.snapshot_type_numbers());
                     configured["v212_hexdump"] = json!(config.hexdump);
+                    if !config.indices.is_empty() {
+                        use protocol_v212::live_objects::IndexKind;
+                        configured["v212_squad_index_map"] =
+                            json!(config.indices.describe(IndexKind::Squad));
+                        configured["v212_objective_index_map"] =
+                            json!(config.indices.describe(IndexKind::Objective));
+                    }
                 }
                 self.record(configured, wall_secs)?;
                 self.v212 = dialect;

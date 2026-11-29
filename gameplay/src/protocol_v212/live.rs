@@ -34,6 +34,11 @@ pub const ROLE_TEAM_ENV: &str = "MAG_GAMEPLAY_V212_ROLE_TEAM";
 /// numbers separated by `,` or `+` (for example `character,gamestate`).
 /// Unset sends every supported type.
 pub const SNAPSHOT_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_SNAPSHOT_TYPES";
+/// `v1=v212` index pairs for squads whose 2.12 level registers other indices.
+pub const SQUAD_INDEX_MAP_ENV: &str = "MAG_GAMEPLAY_V212_SQUAD_INDEX_MAP";
+/// `v1=v212` index pairs for objectives: a 2.12 objective's index is the
+/// authored ID of its level entity.
+pub const OBJECTIVE_INDEX_MAP_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_INDEX_MAP";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
 pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
@@ -52,6 +57,8 @@ pub struct LiveConfig {
     pub snapshot_types: u32,
     /// Record each transcoded outbound ObjectUpdate (`v212_update_hex`).
     pub hexdump: bool,
+    /// Squad and objective index remaps (identity by default).
+    pub indices: live_objects::IndexMap,
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -60,6 +67,7 @@ impl Default for LiveConfig {
             role_team: 0,
             snapshot_types: ALL_TYPES,
             hexdump: false,
+            indices: live_objects::IndexMap::default(),
         }
     }
 }
@@ -73,7 +81,23 @@ impl LiveConfig {
         .with_diagnostics(
             var(SNAPSHOT_TYPES_ENV).as_deref(),
             var(HEXDUMP_ENV).as_deref(),
+        )?
+        .with_index_maps(
+            var(SQUAD_INDEX_MAP_ENV).as_deref(),
+            var(OBJECTIVE_INDEX_MAP_ENV).as_deref(),
         )
+    }
+    /// Applies `v1=v212,...` squad and objective index remaps.
+    pub fn with_index_maps(
+        mut self,
+        squads: Option<&str>,
+        objectives: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with(live_objects::IndexKind::Squad, squads.unwrap_or(""))?
+            .with(live_objects::IndexKind::Objective, objectives.unwrap_or(""))?;
+        Ok(self)
     }
     /// Applies the bisecting switches.
     pub fn with_diagnostics(
@@ -175,6 +199,12 @@ impl Dialect {
     pub fn config(&self) -> LiveConfig {
         self.config
     }
+    fn cx(&self, direction: live_objects::Direction) -> live_objects::Cx<'_> {
+        live_objects::Cx {
+            direction,
+            map: &self.config.indices,
+        }
+    }
 
     /// A 2.12 client message → its v1.0 form. `Err` means the bytes are not a
     /// valid 2.12 message (or carry a value v1.0 cannot express).
@@ -199,12 +229,14 @@ impl Dialect {
         };
         let mut out = bytes.to_vec();
         out[..2].copy_from_slice(&v1.to_be_bytes());
+        let inbound = self.cx(live_objects::Direction::ToV1);
+        let back = |handle| inbound.handle(handle);
         match message {
             Message::ClaimReservation => {
                 return claim_to_v1(self.opt_in, bytes).map(Inbound::Forward);
             }
             Message::ObjectUpdate => {
-                return live_objects::to_v1(bytes, self.config.squad_entries)
+                return live_objects::to_v1(bytes, self.config.squad_entries, &self.config.indices)
                     .map(|done| Inbound::Forward(done.bytes));
             }
             Message::CorrectionAck => {
@@ -217,14 +249,14 @@ impl Dialect {
                     return Err("invalid_v212_repair_length");
                 }
                 out.truncate(6);
-                handles_at(&mut out, &[2], to_v1)?;
+                handles_at(&mut out, &[2], back)?;
             }
             Message::FireGrenade => {
                 // The target and shooter follow the 10-bit power, unaligned.
                 if bytes.len() != 57 {
                     return Err("invalid_v212_grenade_length");
                 }
-                out = bit_handles(&out, &[354, 386], live_objects::Direction::ToV1)?;
+                out = bit_handles(&out, &[354, 386], self.cx(live_objects::Direction::ToV1))?;
             }
             Message::Heal => {
                 let count = usize::from(u16::from_be_bytes(
@@ -237,9 +269,23 @@ impl Dialect {
                     return Err("invalid_v212_heal");
                 }
                 let offsets: Vec<usize> = (0..count).map(|i| 4 + 4 * i).collect();
-                handles_at(&mut out, &offsets, to_v1)?;
+                handles_at(&mut out, &offsets, back)?;
             }
-            other => handles_at(&mut out, inbound_handles(other), to_v1)?,
+            Message::ChangePlayerSquad => {
+                // One u8 squad pool index.
+                let index = *out.get(2).ok_or("invalid_v212_change_squad")?;
+                out[2] = u8::try_from(self.cx(live_objects::Direction::ToV1).squad(index.into()))
+                    .map_err(|_| "v212_squad_index_out_of_range")?;
+            }
+            Message::CommandAbility => {
+                // u16 squad, then the target handle at 22.
+                let squad = out.get(2..4).ok_or("invalid_v212_command_ability")?;
+                let squad = u16::from_be_bytes(squad.try_into().expect("two bytes"));
+                let squad = self.cx(live_objects::Direction::ToV1).squad(squad);
+                out[2..4].copy_from_slice(&squad.to_be_bytes());
+                handles_at(&mut out, &[22], back)?;
+            }
+            other => handles_at(&mut out, inbound_handles(other), back)?,
         }
         Ok(Inbound::Forward(out))
     }
@@ -274,6 +320,7 @@ impl Dialect {
                     bytes,
                     self.config.squad_entries,
                     self.config.snapshot_types,
+                    &self.config.indices,
                 );
                 return Ok(Outbound {
                     messages: if done.bytes.is_empty() {
@@ -300,9 +347,9 @@ impl Dialect {
             Message::EndOfGame => out = widen_team(&out, &[1, 32])?,
             // One trailing bool bit of unproven meaning: 0.
             Message::CharacterStats => out.push(0),
-            Message::ObjectiveInteraction | Message::KillSelf => {
-                handles_at(&mut out, &[2], |h| Ok(live_objects::handle_to_v212(h)))?
-            }
+            Message::ObjectiveInteraction | Message::KillSelf => handles_at(&mut out, &[2], |h| {
+                self.cx(live_objects::Direction::ToV212).handle(h)
+            })?,
             _ => {}
         }
         Ok(one(out))
@@ -370,6 +417,24 @@ impl Dialect {
             };
             if let (Some(object_type), Some(field)) = (object_type, field) {
                 let mut item = item.to_vec();
+                // The object index of a remapped kind follows the remap.
+                let v1_type = match direction {
+                    live_objects::Direction::ToV212 => item[8],
+                    live_objects::Direction::ToV1 => object_type,
+                };
+                let kind = match v1_type {
+                    8 => Some(live_objects::IndexKind::Squad),
+                    12 => Some(live_objects::IndexKind::Objective),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    let index = u16::from_be_bytes([item[9], item[10]]);
+                    let index = match direction {
+                        live_objects::Direction::ToV212 => self.config.indices.to_v212(kind, index),
+                        live_objects::Direction::ToV1 => self.config.indices.to_v1(kind, index),
+                    };
+                    item[9..11].copy_from_slice(&index.to_be_bytes());
+                }
                 item[8] = object_type;
                 item[11] = field;
                 items.push(item);
@@ -395,13 +460,8 @@ fn inbound_handles(message: Message) -> &'static [usize] {
         Message::Hit => &[9],
         // Vehicle and character; the seat between them is not a handle.
         Message::MountSeat | Message::DismountSeat => &[2, 10],
-        Message::CommandAbility => &[22],
         _ => &[],
     }
-}
-
-fn to_v1(handle: u32) -> Result<u32, &'static str> {
-    live_objects::handle_to_v1(handle)
 }
 
 fn handles_at(
@@ -425,7 +485,7 @@ fn handles_at(
 fn bit_handles(
     bytes: &[u8],
     offsets: &[usize],
-    direction: live_objects::Direction,
+    cx: live_objects::Cx<'_>,
 ) -> Result<Vec<u8>, &'static str> {
     let mut src = BitIn::new(bytes);
     let mut dst = BitOut::new();
@@ -433,11 +493,7 @@ fn bit_handles(
     for &offset in offsets {
         dst.copy(&mut src, offset - position)?;
         let handle = src.read(32)? as u32;
-        let handle = match direction {
-            live_objects::Direction::ToV212 => live_objects::handle_to_v212(handle),
-            live_objects::Direction::ToV1 => live_objects::handle_to_v1(handle)?,
-        };
-        dst.write(handle.into(), 32)?;
+        dst.write(cx.handle(handle)?.into(), 32)?;
         position = offset + 32;
     }
     dst.copy(&mut src, bytes.len() * 8 - position)?;

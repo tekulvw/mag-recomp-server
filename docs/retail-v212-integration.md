@@ -343,6 +343,16 @@ Two diagnostic switches help bisect a native join:
 
 Both are recorded in `match_configured` and `protocol_1793_enabled`.
 
+`MAG_GAMEPLAY_V212_SQUAD_INDEX_MAP` and `MAG_GAMEPLAY_V212_OBJECTIVE_INDEX_MAP`
+take `v1=v212` index pairs (for example `0=12,1=13`) for a 2.12 level that
+registers squads or objectives under other indices. They apply to object list
+indices, packed handles in fields and message bodies, CharacterInfo's squad,
+the squad's objective field, ability squad indices, ChangePlayerSquad,
+CommandAbility and CorrectionAck items. Unlisted indices are unchanged; both
+sides of a list must be unique. The Sabotage Cosmodrome level authors no
+objective IDs, and its objective and squad order matches v1.0, so no remap is
+needed there.
+
 Platoon and Company layouts stay unresolved and are dropped; vehicle,
 emplacement and turret worlds are not supported under 1793.
 

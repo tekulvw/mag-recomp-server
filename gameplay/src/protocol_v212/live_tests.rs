@@ -359,3 +359,30 @@ fn correction_acks_renumber_types_and_fields() {
     let out = one(d.outbound(&server));
     assert_eq!(&out[3..], &[0, 0, 0, 1, 0, 0, 0, 2, 8, 0, 0, 11]);
 }
+
+#[test]
+fn index_maps_reach_message_bodies() {
+    let config = LiveConfig::default()
+        .with_index_maps(Some("16=40"), Some("7=300"))
+        .unwrap();
+    let d = Dialect::new(OptIn::from_value(Some("1")).unwrap(), config);
+    // A 2.12 tag of objective 300 is v1.0 objective 7.
+    assert_eq!(
+        forward(&d, &[0x02, 0x17, 0x0d, 0x80, 0x01, 0x2c]),
+        [0x02, 0x06, 0x0c, 0x80, 0x00, 0x07]
+    );
+    // ChangePlayerSquad 40 is v1.0 squad 16.
+    assert_eq!(forward(&d, &[0x02, 0x13, 40]), [0x02, 0x02, 16]);
+    // The objective ack goes out under the 2.12 index.
+    let ack = protocol::ObjectiveInteraction {
+        target_object_id: 0x0c80_0007,
+        kind: protocol::ObjectiveInteractionKind::Ack,
+        actor_index: 1,
+        trigger_index: 0,
+    }
+    .encode();
+    assert_eq!(
+        &one(d.outbound(&ack))[..6],
+        &[0x03, 0xea, 0x0d, 0x80, 0x01, 0x2c]
+    );
+}
