@@ -16,6 +16,12 @@
 //! falling onto the floor, and `separation` parts it along its nearest
 //! horizontal exit. Without this, two such boxes block every move of each
 //! other, gravity included, and stand stuck in the air until one dies.
+//!
+//! A bot can still be boxed in by the bots around it: a crowd packed body to
+//! body at a narrow exit has no clear step for anyone, and each waits on its
+//! neighbour forever. A bot the progress watchdog (`bot_progress`) marks as
+//! passing (`set_passing`) and the other bots meet each other's bodies as
+//! empty space until it is free; humans stay solid for it and it for them.
 use crate::bot_physics::{Body, Point};
 use crate::capsule_sweep::{VerticalCapsule, sweep_vertical_capsules};
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,6 +104,8 @@ pub(crate) struct ActorGrid {
     cells: BTreeMap<(i32, i32), BTreeSet<u16>>,
     /// The bots' body shape: the shape `probe` asks with.
     probe_shape: crate::bot_physics::BodyShape,
+    /// Bots passing through other bots' bodies (see `set_passing`).
+    passing: BTreeSet<u16>,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Query<'a> {
@@ -233,6 +241,30 @@ impl ActorGrid {
         }
         Ok(())
     }
+    /// Let bot `id` and every other bot meet each other's bodies as empty
+    /// space: neither blocks, parts or is waited on by the other. Humans and
+    /// every query a human body makes keep their rules.
+    pub(crate) fn set_passing(&mut self, id: u16) {
+        self.passing.insert(id);
+    }
+    #[cfg(test)]
+    pub(crate) fn clear_passing(&mut self) {
+        self.passing.clear();
+    }
+    /// Whether a query by `actor` ignores the body `id`: one of the two is
+    /// passing and both are bots (a reserved entry, or an actor without a
+    /// human entry such as a placement probe).
+    fn passes(&self, actor: u16, id: u16) -> bool {
+        (self.passing.contains(&actor) || self.passing.contains(&id))
+            && self
+                .bodies
+                .get(&id)
+                .is_some_and(|entry| !entry.allow_overlap_escape)
+            && self
+                .bodies
+                .get(&actor)
+                .is_none_or(|entry| !entry.allow_overlap_escape)
+    }
     pub fn remove(&mut self, id: u16) {
         if let Some(old) = self.bodies.remove(&id)
             && let Ok(cells) = cells(old.bounds)
@@ -264,7 +296,7 @@ impl ActorGrid {
         }
         let mut nearest: Option<Hit> = None;
         for id in candidates {
-            if id == actor {
+            if id == actor || self.passes(actor, id) {
                 continue;
             }
             if *budget == 0 {
@@ -345,7 +377,11 @@ impl ActorGrid {
         let mut push = [0.; 3];
         let mut any = false;
         for id in candidates {
-            let Some(trail) = self.bodies[&id].capsule.as_ref().filter(|_| id != actor) else {
+            let Some(trail) = self.bodies[&id]
+                .capsule
+                .as_ref()
+                .filter(|_| id != actor && !self.passes(actor, id))
+            else {
                 continue;
             };
             if *budget == 0 {
@@ -404,7 +440,7 @@ impl ActorGrid {
             let entry = &self.bodies[&id];
             let Some(other) = entry
                 .pose
-                .filter(|_| id != actor && !entry.allow_overlap_escape)
+                .filter(|_| id != actor && !entry.allow_overlap_escape && !self.passes(actor, id))
             else {
                 continue;
             };
@@ -1156,5 +1192,34 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+    #[test]
+    fn a_passing_bot_and_other_bots_meet_as_empty_space_but_humans_stay_solid() {
+        let body = Body::default();
+        let mut grid = ActorGrid::default();
+        // Bots 1, 2 and 3 in a row; human 9 beyond them.
+        grid.insert_reserved_body(1, [0., 0., 0.], body).unwrap();
+        grid.insert_reserved_body(2, [1., 0., 0.], body).unwrap();
+        grid.insert_reserved_body(3, [2., 0., 0.], body).unwrap();
+        grid.insert_body(9, [4., 0., 0.], body).unwrap();
+        let blocker = |grid: &ActorGrid, actor: u16, to: Point| {
+            grid.sweep(actor, [0., 0., 0.], to, body, &mut 64)
+                .unwrap()
+                .map(|h| h.id)
+        };
+        assert_eq!(blocker(&grid, 1, [3., 0., 0.]), Some(2));
+        grid.set_passing(1);
+        // The passing bot walks through bots 2 and 3, not through the human.
+        assert_eq!(blocker(&grid, 1, [3., 0., 0.]), None);
+        assert_eq!(blocker(&grid, 1, [5., 0., 0.]), Some(9));
+        // Other bots pass through it too, but still meet each other.
+        assert!(!grid.occupied(2, [0.2, 0., 0.], body).unwrap());
+        assert!(grid.occupied(2, [1.8, 0., 0.], body).unwrap());
+        assert_eq!(
+            grid.separation(2, [0.3, 0., 0.], body, &mut 8).unwrap(),
+            None
+        );
+        // A human's own queries still meet the passing bot.
+        assert!(grid.occupied(9, [0.2, 0., 0.], body).unwrap());
     }
 }
