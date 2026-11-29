@@ -142,13 +142,71 @@ tests. Exact addresses, storage and identity details belong in private receipts.
 catalogs must be verified before gameplay. The first live acceptance target is
 launcher boot, character creation and login using the isolated test identity.
 
+## Character catalogs with skills and Training
+
+The character profile replaces the bootstrap profile when skills, respec and
+Training are wanted. Its extractor reads the same engine and three resources:
+
+```sh
+python3 tools/extraction/extract-retail-v212-character.py \
+  --engine /external/input/engine.elf \
+  --headers /external/input/data_scripts_headers.zrb \
+  --classes /external/input/character_class.zrb \
+  --equipment /external/input/equipment_headers.zrb \
+  --output-dir /external/private/new-character
+```
+
+It writes `retail-v212-character-{profile,armory,progression,skills}.json`
+(manifest format `mag-retail-v212-character-v1`). Mount them as siblings:
+
+```text
+MAG_CHARACTER_BOOTSTRAP_PROFILE=/data/retail-v212-character-profile.json
+MAG_RETAIL_ARMORY_CATALOG=/data/retail-v212-character-armory.json
+MAG_PROGRESSION_CATALOG=/data/retail-v212-character-progression.json
+MAG_TRAINING_COMPLETION_CATALOG=/data/retail-v212-character-progression.json
+MAG_RETAIL_SKILL_CATALOG=/data/retail-v212-character-skills.json
+MAG_LOCAL_DME=0
+```
+
+Startup selects this profile from the manifest's format, checks every catalog's
+SHA256 and source identity, and then applies `MAG_STARTING_LEVEL`,
+`MAG_TRAINING_LEVEL`, `MAG_RESPEC_POINTS_FLOOR` and `MAG_RESPEC_FEE_CAP` as for
+1740 (each optional; the Training level must not exceed the catalog's maximum
+level). `MAG_TRAINING_COMPLETION_CATALOG` is optional and must name the
+progression member. `MAG_WORLD_REGISTRY` and a local DME stay refused: gameplay is
+still unqualified for 1793. A bootstrap-format manifest keeps its earlier,
+stricter behaviour.
+
+- **Skills.** The 2.12 table is not the v1.0 Tiers table. Its 160 skills form
+  trees: a skill names its parent skill (none for a tree root) and may name a
+  prerequisite skill and a minimum level. The catalog (schema 3,
+  `rules: parent-tree`) lists them by ordinal, the vector position the client
+  sends as a signed 16-bit value. A purchase needs the skill to exist, be
+  unowned and available to the character's faction, the parent and any
+  prerequisite to be owned, the level prerequisite (when above 1) to be met and
+  enough skill points; it spends the authored cost. Ordinals run 0..159 (five
+  ownership words). This mirrors the 2.12 client's purchase predicate plus
+  points; original server policy was not recovered.
+- **Starter skill.** Ordinal 0 is free and awards the starter equipment. As in
+  v1.0, the Armory grants it at creation with that equipment and the
+  starter-kit items, and respec keeps it.
+- **Respec.** The authored fee schedule comes from the skill table. The fee cap
+  bounds it and the points floor tops up the balance, as for 1740.
+- **Training.** The 2.12 engine's completion handler sets the same record flag as
+  v1.0 (mask 1). The progression catalog carries that mask and the authored bonus
+  experience. The authored 2.12 command-point bonus is not awarded.
+
+The manifest keeps `native_acceptance: false` and lists these residuals.
+
 ## Training completion (protocol 1793)
 
 `002D` keeps its ID and header-only layout. A 1740 MLS answers it with the
-rewarded record. No 2.12 training catalog is qualified (completion flag, bonus
-experience), so a 1793 MLS grants nothing and changes nothing, but answers with
-the character's unchanged record as the 1793 notification `0267` instead of
-staying silent. The status is `training-not-rewarded-catalog-not-qualified-for-1793`.
+rewarded record. With the character profile's Training rule, a 1793 MLS rewards
+it the same way, once, and answers with the rewarded record as the 1793
+notification `0267`. Any other Training catalog, including a 1740 one, is not
+qualified for 1793: the MLS then grants nothing and changes nothing, but answers
+with the character's unchanged record as `0267` instead of staying silent. The
+status is `training-not-rewarded-catalog-not-qualified-for-1793`.
 
 ## Armory, player card, nominations and respec IDs (protocol 1793)
 
@@ -166,8 +224,9 @@ These 1740 bodies are unchanged under 1793; only their IDs move:
 The 1793 game-info reply adds a third trailing byte; "not in a game" sends
 all three as `FF`. The respec reply's record uses the 1793 record tail. MLS
 serves these with the existing 1740 handlers. Under the bootstrap profile
-respec is refused (no skill catalog), and loadout delete is refused without
-a gameplay lobby's layout capability, exactly as 1740 would.
+respec is refused (no skill catalog); the character profile allows it. Loadout
+delete is refused without a gameplay lobby's layout capability, exactly as 1740
+would.
 
 ## Optional incoming payload capture
 
@@ -465,12 +524,13 @@ protocol 1793. The older request DTO and signed-byte format remain distinct.
 **Live purchase dispatch uses the 1740 semantics.** A 1793 MLS parses `0268`
 and answers every request with `0269`: the result of the same character store
 call 1740 makes, with the character's full record even on failure. The store
-accepts ordinals 0..127 only (the wire keeps the full signed range). The
-bootstrap profile loads no skill catalog, so every purchase is currently an
-explicit denial (`skill-catalog-unavailable`, or `invalid-skill-purchase` out of
-range), and no character is changed. Native ownership supports 0..159; a 2.12
-skill catalog, equipment rewards and native purchase acceptance remain separate
-work. No legacy Tiers table is substituted for the changed 2.12 resource fields.
+accepts ordinals 0..127 with a v1.0 table or no catalog, and 0..159 with the
+2.12 tree table (the wire keeps the full signed range). The bootstrap profile
+loads no skill catalog, so every purchase there is an explicit denial
+(`skill-catalog-unavailable`, or `invalid-skill-purchase` out of range), and no
+character is changed. The character profile loads the 2.12 skill trees (see
+above). Native purchase acceptance remains unverified. No legacy Tiers table is
+substituted for the changed 2.12 resource fields.
 
 ```sh
 dotnet run --project horizon/Tests.MagPlugin -- patch

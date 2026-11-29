@@ -97,11 +97,13 @@ namespace Server.Medius
                 ObserveActivity(now);
                 return new[] { MagPluginRouting.ToMlsClient(new MagRetailAccountLogoutResponse { TransactionId = logout.TransactionId, Success = true }, ApplicationId, WireProtocolVersion) };
             }
-            if (message is MagTrainingCompletedRequest && ApplicationId == 20231 && WireProtocolVersion == 1793 && State == SessionState.Ready)
+            if (message is MagTrainingCompletedRequest && ApplicationId == 20231 && WireProtocolVersion == 1793 && State == SessionState.Ready &&
+                CharacterStore?.TrainingCompletionCatalog?.QualifiedFor1793 != true)
             {
-                // 1740 answers a completed training with the rewarded record (0x024F). No 2.12 training
-                // catalog is qualified, so no reward or completion flag is granted; the client still gets
-                // an explicit answer: its unchanged record as the 1793 notification (0x0267).
+                // 1740 answers a completed training with the rewarded record (0x024F). Without a Training rule
+                // bound to the 2.12 character profile, no reward or completion flag is granted; the client
+                // still gets an explicit answer: its unchanged record as the 1793 notification (0x0267).
+                // With the 2.12 character profile's catalog, the 1740 handler below rewards it and answers 0x0267.
                 ObserveActivity(now);
                 try
                 {
@@ -138,7 +140,7 @@ namespace Server.Medius
             }
             if (State == SessionState.Ready && (message is MagPurchaseSkillRequest || (message is MagPurchaseSkill212Request && WireProtocolVersion == 1793)))
             {
-                // 1793 sends a signed 16-bit ordinal; the store accepts the same 0..127 range as 1740.
+                // 1793 sends a signed 16-bit ordinal; the store accepts 0..127 with a v1.0 table and 0..159 with the 2.12 one.
                 int skillId = message is MagPurchaseSkillRequest legacyPurchase ? legacyPurchase.SkillId : ((MagPurchaseSkill212Request)message).SkillId;
                 var response = new MagPurchaseSkillResponse();
                 try

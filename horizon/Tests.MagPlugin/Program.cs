@@ -51,6 +51,10 @@ Test("2.12 offline queue boundaries preserve live refusal", Queue212WireChecks.B
 Test("2.12 signed16 purchase wire and live dispatch", Purchase212WireChecks.Run);
 Test("2.12 MLS answers a purchase with the store result and full record", Purchase212WireChecks.LiveDenial);
 Test("2.12 bootstrap profile binds catalogs and refuses legacy gameplay inputs", Bootstrap212Checks.Run);
+Test("2.12 character profile binds skill and Training catalogs and fails closed", Character212Checks.Profile);
+Test("2.12 skill trees: parent, prerequisite and level rules, ordinals to 159, respec keeps the starter", Character212Checks.TreePurchasesAndRespec);
+Test("2.12 MLS rewards Training once and answers tree purchases with the 1793 record", Character212Checks.TrainingAndPurchaseOverMls);
+Test("2.12 character profile startup applies Training level and respec floor/cap", Character212Checks.StartupWiring);
 Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
 Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
 Test("2.12 profile IDs and strict selection", Profile212Checks.WireIds);
