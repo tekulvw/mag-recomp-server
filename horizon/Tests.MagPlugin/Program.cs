@@ -28,6 +28,8 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 Armory, player-card, nominations and respec IDs keep 1740 bodies", Ids212PostLoginChecks.WireIds);
+Test("2.12 MLS answers Armory, player-card and respec requests under 1793 IDs", Ids212PostLoginChecks.Session);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);
