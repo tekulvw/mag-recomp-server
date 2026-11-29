@@ -67,6 +67,11 @@ namespace Server.Medius
             if (WireProtocolVersion == 1793 && ApplicationId == 20231 && envelope.Payload.Length >= 3 &&
                 envelope.Payload[0] == (MagClan212Codec.RequestMessageType >> 8) && envelope.Payload[1] == (MagClan212Codec.RequestMessageType & 0xff))
                 return HandleClan212(envelope.Payload, now);
+            if (WireProtocolVersion == 1793 && ApplicationId == 20231)
+            {
+                var early = Handle212Only(envelope.Payload, now);
+                if (early != null) return early;
+            }
             if (!MagPluginRouting.TryParseClient(envelope.Payload, ApplicationId, WireProtocolVersion, out var message))
             { LastRefusal = "unknown-or-malformed-type"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
             if (message is MagHello && State == SessionState.TransportReady)
@@ -278,6 +283,47 @@ namespace Server.Medius
                 return new[] { MagPluginRouting.ToMlsClient(response, ApplicationId, WireProtocolVersion) };
             }
             ObserveActivity(now); return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+        }
+        // 1793 messages with no 1740 counterpart in this handler, sent right after the MLS sign-in.
+        // Null means "not one of these"; the caller continues with the shared codec.
+        private IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> Handle212Only(byte[] payload, DateTime now)
+        {
+            if (payload.Length < 2) return null;
+            ushort wire = (ushort)((payload[0] << 8) | payload[1]);
+            if (wire == MagWallet212Codec.RequestMessageType)
+            {
+                if (State != SessionState.Ready) { LastRefusal = "wallet-before-ready"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                if (!MagWallet212Codec.IsRetrieveRequest(payload, ApplicationId, WireProtocolVersion))
+                { LastRefusal = "malformed-wallet-request"; ObserveActivity(now); return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                // The client waits for this answer (it logs out after 45 s without one). No wallet or
+                // currency exists on this server, so the answer is a successful, all-zero wallet.
+                StorageStatus = "wallet-empty";
+                ObserveActivity(now);
+                return new[] { MagPluginRouting.ToMlsClient(MagWallet212Codec.SerializeRetrieveResponse(true, new uint[MagWallet212Codec.ValueCount],
+                    ApplicationId, WireProtocolVersion), ApplicationId) };
+            }
+            if (wire == 0x0263)
+            {
+                if (State != SessionState.Ready) { LastRefusal = "server-status-before-ready"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                if (!MagMessageCodec.TryParseForProtocol(payload, ApplicationId, WireProtocolVersion, out var parsed) || parsed is not MagServerStatus212Request status)
+                { LastRefusal = "malformed-server-status-request"; ObserveActivity(now); return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                // 1740 answers from the gameplay lobby; a 1793 profile has none, so the answer is an
+                // explicit empty status: every counter zero and every queue control cleared.
+                StorageStatus = "server-status-empty-no-lobby";
+                ObserveActivity(now);
+                return new[] { MagPluginRouting.ToMlsClient(new MagServerStatus212Response { TransactionId = status.TransactionId },
+                    ApplicationId, WireProtocolVersion) };
+            }
+            if (wire == 0x0257)
+            {
+                // NetMessageUnlocks, new in 2.12, sent by the client after sign-in. It has no response
+                // message; it is recorded and left unanswered.
+                StorageStatus = State == SessionState.Ready ? $"unlocks-received-no-reply/bytes={payload.Length}" : StorageStatus;
+                if (State != SessionState.Ready) LastRefusal = "unlocks-before-ready";
+                ObserveActivity(now);
+                return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+            }
+            return null;
         }
         // The 1793 client repeats its NP sign-in on MLS after the protocol exchange and waits for the
         // answer (about 30 s, then it logs out) before its clan queries and main menu. The connection

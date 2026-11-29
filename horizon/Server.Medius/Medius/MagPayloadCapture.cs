@@ -145,11 +145,13 @@ namespace Server.Medius
                 (message is MagNpAuthenticateRequest || message is MagAccountLoginRequest);
         }
 
-        // Many client messages start with sixteen RSA words. Zero words carry nothing; anything
-        // else is treated as key material whether or not this message type is known.
+        // Messages that the 1793 codec reads with the common header start with sixteen RSA words.
+        // Zero words carry nothing; nonzero ones are treated as key material. Other messages (unknown
+        // or headerless types, such as 0x0257) are written exactly, since bytes 2..65 are their body.
         private static bool HasNonzeroHeader(byte[] payload)
         {
             if (payload.Length < HeaderStart + HeaderBytes) return false;
+            if (!MagMessageCodec.TryParseForProtocol(payload, 20231, 1793, out var message) || message is not MagPluginClientMessage) return false;
             for (int i = HeaderStart; i < HeaderStart + HeaderBytes; i++) if (payload[i] != 0) return true;
             return false;
         }
