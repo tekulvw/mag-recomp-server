@@ -11,18 +11,9 @@ RUN dotnet restore Horizon.Server.sln \
 # character-store checks run against a throwaway local server, reached over a Unix socket and
 # discarded with this stage; durability is pointless for it, so fsync is off.
 FROM build AS check
-# The official archive stays the default. Only when the install fails (apt-get update exits 0
-# even when its fetches fail) are the archive and security sources, deb822 or one-line, pointed
-# at the Azure Ubuntu mirror for one more attempt.
-RUN install_postgresql() { apt-get update -q \
-        && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postgresql; } \
-    && if ! install_postgresql; then \
-        echo "Ubuntu archive install failed; retrying with azure.archive.ubuntu.com" >&2; \
-        for sources in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
-            if [ -f "$sources" ]; then sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$sources"; fi; \
-        done; \
-        install_postgresql; \
-    fi \
+# ci/apt-install.sh keeps the image's Ubuntu sources unless the archive does not answer or the
+# install from it fails, and then uses a mirror of the same signed suites.
+RUN sh ci/apt-install.sh postgresql \
     && rm -rf /var/lib/apt/lists/*
 RUN pg="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n1)" \
     && install -d -o postgres -m 0700 /tmp/mag-pg \
