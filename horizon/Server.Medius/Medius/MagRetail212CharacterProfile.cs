@@ -27,6 +27,10 @@ namespace Server.Medius
         public MagSkillCatalog Skills { get; private set; }
         /// <summary>The Training-completion rule, or null when <c>MAG_TRAINING_COMPLETION_CATALOG</c> is unset.</summary>
         public MagTrainingCompletionCatalog Training { get; private set; }
+        /// <summary>Optional depot catalog (its UnlockTable products) whose items every character owns.</summary>
+        public const string DepotVariable = "MAG_RETAIL_DEPOT_CATALOG";
+        /// <summary>SHA256 of the depot catalog whose product items are granted, or null when none is configured.</summary>
+        public string EntitlementCatalogSha256 { get; private set; }
         private MagRetail212CharacterProfile() { }
 
         /// <summary>True when <paramref name="profilePath"/> names a readable manifest of this format. Anything else
@@ -116,6 +120,15 @@ namespace Server.Medius
                     if (result.Skills.EquipmentOf(0, faction).Any(bit => !Owned(bit)))
                         throw new InvalidDataException("The Armory does not grant the starter skill's equipment.");
                 }
+                string depot = read(DepotVariable);
+                if (!string.IsNullOrEmpty(depot))
+                {
+                    // Every UnlockTable product counts as owned, whatever the client reports or the console
+                    // holds: its items are granted to every character, merged on read and never stored.
+                    byte[] bytes = ReadSiblingCatalog(root, "depot", profilePath, depot);
+                    result.Armory.GrantEntitledItems(UnlockProductItems(bytes));
+                    result.EntitlementCatalogSha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                }
                 return result;
             }
             catch (Exception error) when (error is JsonException || error is KeyNotFoundException || error is InvalidOperationException ||
@@ -132,6 +145,45 @@ namespace Server.Medius
             if (sources.EnumerateObject().Count() != MagRetail212BootstrapProfile.Sources.Count ||
                 MagRetail212BootstrapProfile.Sources.Any(pair => sources.GetProperty(pair.Key).GetString() != pair.Value))
                 throw new InvalidDataException("Unsupported 2.12 character resource identities.");
+        }
+
+        /// <summary>Every item of every UnlockTable product list in a depot catalog (schema 1), whatever the
+        /// product's entitlement or title gate.</summary>
+        internal static IReadOnlyList<short> UnlockProductItems(byte[] depot)
+        {
+            using var data = JsonDocument.Parse(depot);
+            var root = data.RootElement;
+            if (root.GetProperty("schema_version").GetInt32() != 1) throw new InvalidDataException("Unsupported 2.12 depot catalog schema.");
+            var items = new List<short>();
+            foreach (var list in root.GetProperty("unlock_products").EnumerateObject())
+            {
+                int expected = 0;
+                foreach (var product in list.Value.EnumerateArray())
+                {
+                    if (product.GetProperty("index").GetInt32() != expected++) throw new InvalidDataException("Unlock products must be listed by index.");
+                    foreach (var wire in product.GetProperty("wire_ids").EnumerateArray())
+                    {
+                        int id = wire.GetInt32();
+                        if (id < 0 || id >= 4096) throw new InvalidDataException("Invalid unlock product item.");
+                        items.Add((short)id);
+                    }
+                }
+            }
+            return items;
+        }
+
+        /// <summary>A catalog the manifest names (SHA256 checked), or, when it names none, a sibling file of the same
+        /// 2.12 source identity.</summary>
+        private static byte[] ReadSiblingCatalog(JsonElement root, string name, string profilePath, string path)
+        {
+            if (root.GetProperty("catalogs").TryGetProperty(name, out _)) return ReadCatalog(root, name, profilePath, path);
+            if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) ||
+                Path.GetDirectoryName(Path.GetFullPath(path)) != Path.GetDirectoryName(Path.GetFullPath(profilePath)))
+                throw new InvalidDataException("Character catalog paths must match sibling manifest members.");
+            byte[] bytes = MagRetail212BootstrapProfile.ReadBounded(path, 2 * 1024 * 1024, name);
+            using var data = JsonDocument.Parse(bytes);
+            RequireIdentity(data.RootElement);
+            return bytes;
         }
 
         private static byte[] ReadCatalog(JsonElement root, string name, string profilePath, string path)

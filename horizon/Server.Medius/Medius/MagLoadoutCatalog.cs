@@ -167,7 +167,38 @@ namespace Server.Medius
                 _grants.Add(id, new MagCharacterGrants(available, skills));
             }
         }
-        public MagCharacterGrants GrantsForFaction(byte faction) => _grants.TryGetValue(faction, out var grants) ? grants.Clone() : null;
+        /// <summary>The faction's creation grants, plus every entitlement-gated item granted to all characters.</summary>
+        public MagCharacterGrants GrantsForFaction(byte faction)
+        {
+            if (!_grants.TryGetValue(faction, out var grants)) return null;
+            var result = grants.Clone();
+            if (_entitled.TryGetValue(faction, out var entitled))
+                for (int index = 0; index < entitled.Length; index++) result.AvailableItems[index] |= entitled[index];
+            return result;
+        }
+        // Ownership bits of items that 2.12 sells or unlocks as products (downloadable gear and other
+        // UnlockTable products). They are granted to every character of the item's factions, on read only.
+        private readonly Dictionary<byte, uint[]> _entitled = new Dictionary<byte, uint[]>();
+        /// <summary>Distinct items granted through <see cref="GrantEntitledItems"/>.</summary>
+        public int EntitledItemCount { get; private set; }
+        /// <summary>Grants every listed retail item to every character of each faction the Armory gives it.
+        /// An item the Armory does not know is refused.</summary>
+        internal void GrantEntitledItems(IEnumerable<short> itemIds)
+        {
+            if (ApplicationId != 20231) throw new InvalidOperationException("Entitled items are retail-only.");
+            var added = new HashSet<short>();
+            foreach (short id in itemIds)
+            {
+                if (!_ownershipOrdinals.TryGetValue(id, out int ordinal)) throw new InvalidDataException("An entitled item has no Armory row.");
+                if (!added.Add(id)) continue;
+                foreach (byte faction in _itemFactions[id])
+                {
+                    if (!_entitled.TryGetValue(faction, out var bits)) _entitled.Add(faction, bits = new uint[24]);
+                    bits[ordinal >> 5] |= 1u << (ordinal & 31);
+                }
+            }
+            EntitledItemCount += added.Count;
+        }
         public bool Valid(MagLoadout loadout)
         {
             if (loadout?.Items == null || loadout.Items.Length != 22 || loadout.Items.Any(id => id < -1 || id >= (ApplicationId == 20231 ? 4096 : 1024) || (id >= 0 && !_assigned.Contains(id)))) return false;
@@ -185,7 +216,8 @@ namespace Server.Medius
             _defaults.TryGetValue(faction, out var rows) && rows.Any(row => row.Items[slot] == itemId);
         public bool IsMagazineWeapon(short itemId) => _primaryWeapons.Contains(itemId);
         public bool GrantsOrdinal(byte faction, int ordinal) => ordinal >= 0 && ordinal < 768 &&
-            _grants.TryGetValue(faction, out var grants) && (grants.AvailableItems[ordinal >> 5] & (1u << (ordinal & 31))) != 0;
+            _grants.TryGetValue(faction, out var grants) && ((grants.AvailableItems[ordinal >> 5] |
+                (_entitled.TryGetValue(faction, out var entitled) ? entitled[ordinal >> 5] : 0u)) & (1u << (ordinal & 31))) != 0;
         public bool HasValidPrimary(MagLoadout loadout) => Valid(loadout) && _primaryWeapons.Contains(loadout.Items[0]);
         public MagLoadout[] DefaultsForFaction(byte faction) => _defaults.TryGetValue(faction, out var defaults) ? defaults.Select(Clone).ToArray() : null;
         private static MagLoadout Clone(MagLoadout row) => new MagLoadout { UpdateId = row.UpdateId, Items = (short[])row.Items.Clone() };

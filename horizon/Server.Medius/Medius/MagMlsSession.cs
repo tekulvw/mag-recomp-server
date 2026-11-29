@@ -52,9 +52,11 @@ namespace Server.Medius
         public static string PayloadHead(byte[] payload, int limit = 64) =>
             payload == null ? "" : Convert.ToHexString(payload, 0, Math.Min(payload.Length, limit)).ToLowerInvariant() +
                 (payload.Length > limit ? "..." : "");
-        // Under 1793 the NP sign-in (0x0036) and account login (0x0030) carry credentials: never log their bytes.
+        // Under 1793 the NP sign-in (0x0036) and account login (0x0030) carry credentials, and Unlocks (0x0257)
+        // ends with the console's OpenPSID and the player's SceNpId: never log their bytes.
         public string LoggedHead(byte[] payload) =>
-            WireProtocolVersion == 1793 && payload != null && payload.Length >= 2 && payload[0] == 0 && (payload[1] == 0x36 || payload[1] == 0x30)
+            WireProtocolVersion == 1793 && payload != null && payload.Length >= 2 &&
+            ((payload[0] == 0 && (payload[1] == 0x36 || payload[1] == 0x30)) || MagUnlocks212Codec.IsMessage(payload))
                 ? "redacted" : PayloadHead(payload);
         public IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> HandleMany(RT_MSG_CLIENT_APP_TO_PLUGIN envelope, DateTime now)
         {
@@ -337,12 +339,17 @@ namespace Server.Medius
                 return new[] { MagPluginRouting.ToMlsClient(new MagJoinGame212Response { TransactionId = request.TransactionId, Result = 2 },
                     ApplicationId, WireProtocolVersion) };
             }
-            if (wire == 0x0257)
+            if (wire == MagUnlocks212Codec.MessageType)
             {
-                // NetMessageUnlocks, new in 2.12, sent by the client after sign-in. It has no response
-                // message; it is recorded and left unanswered.
-                StorageStatus = State == SessionState.Ready ? $"unlocks-received-no-reply/bytes={payload.Length}" : StorageStatus;
+                // NetMessageUnlocks, new in 2.12, sent once after sign-in: the client's own product-table
+                // indices it considers owned (A) or title-matched (B). The client registers no reply and the
+                // server answers none. Ownership is never decided from these lists: every product counts as
+                // owned for every character (see MagLoadoutCatalog.GrantsForFaction), and no join is ever refused as
+                // not entitled. Only the list sizes are recorded; the identity tail is never read or logged.
                 if (State != SessionState.Ready) LastRefusal = "unlocks-before-ready";
+                else StorageStatus = MagUnlocks212Codec.TryParse(payload, out var lists)
+                    ? $"unlocks-received-no-reply/owned={lists.Owned.Length}/title={lists.Title.Length}/all-products-owned"
+                    : $"unlocks-unreadable-no-reply/bytes={payload.Length}/all-products-owned";
                 ObserveActivity(now);
                 return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
             }

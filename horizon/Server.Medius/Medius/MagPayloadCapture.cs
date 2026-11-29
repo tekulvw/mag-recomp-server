@@ -12,8 +12,9 @@ namespace Server.Medius
     /// on MAPS, MAS and MLS. <c>MAG_V212_PAYLOAD_CAPTURE_DIR</c> unset or empty leaves
     /// <see cref="Current"/> null, so call sites cost one null check and nothing is written.
     /// Each role appends JSON Lines to <c>v212-capture-&lt;role&gt;-&lt;UTC date&gt;.jsonl</c>.
-    /// Credential-bearing messages are written as length only, and the common sixteen-word
-    /// RSA header is zeroed whenever it is not already zero. An IO failure disables the capture
+    /// Credential-bearing messages are written as length only, the common sixteen-word
+    /// RSA header is zeroed whenever it is not already zero, and the Unlocks message (0x0257)
+    /// is written without its console and player identity tail. An IO failure disables the capture
     /// and never reaches the request path.
     /// </summary>
     public sealed class MagPayloadCapture
@@ -120,6 +121,18 @@ namespace Server.Medius
                 ["length"] = payload.Length
             };
             if (Redacted(payload, wire)) row["redacted"] = true;
+            else if (wire == MagUnlocks212Codec.MessageType)
+            {
+                // Unlocks ends with the console's OpenPSID and the player's SceNpId: only the lists
+                // before them are written. A message that does not parse is written as length only.
+                if (MagUnlocks212Codec.TryParse(payload, out var lists))
+                {
+                    row["hex"] = Convert.ToHexString(payload, 0, lists.PrefixLength).ToLowerInvariant();
+                    row["unlocks"] = new Dictionary<string, object> { ["owned"] = lists.Owned, ["flag"] = lists.Flag, ["title"] = lists.Title };
+                    row["tail_redacted"] = MagUnlocks212Codec.IdentityTailBytes;
+                }
+                else row["redacted"] = true;
+            }
             else
             {
                 byte[] written = payload;
@@ -147,7 +160,7 @@ namespace Server.Medius
 
         // Messages that the 1793 codec reads with the common header start with sixteen RSA words.
         // Zero words carry nothing; nonzero ones are treated as key material. Other messages (unknown
-        // or headerless types, such as 0x0257) are written exactly, since bytes 2..65 are their body.
+        // or headerless types) are written exactly, since bytes 2..65 are their body.
         private static bool HasNonzeroHeader(byte[] payload)
         {
             if (payload.Length < HeaderStart + HeaderBytes) return false;

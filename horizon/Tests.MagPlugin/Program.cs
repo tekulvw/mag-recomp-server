@@ -58,6 +58,7 @@ Test("2.12 character profile binds skill and Training catalogs and fails closed"
 Test("2.12 skill trees: parent, prerequisite and level rules, ordinals to 159, respec keeps the starter", Character212Checks.TreePurchasesAndRespec);
 Test("2.12 MLS rewards Training once and answers tree purchases with the 1793 record", Character212Checks.TrainingAndPurchaseOverMls);
 Test("2.12 character profile startup applies Training level and respec floor/cap", Character212Checks.StartupWiring);
+Test("2.12 character profile grants every UnlockTable product item to every character on read", Character212Checks.EntitledItems);
 Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
 Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
 Test("2.12 profile IDs and strict selection", Profile212Checks.WireIds);

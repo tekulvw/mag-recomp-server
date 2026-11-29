@@ -215,11 +215,13 @@ internal static class Mls212PostLoginChecks
                 mls.StorageStatus == "server-status-empty-no-lobby", "Server status not answered with an empty 0x0264: " + mls.StorageStatus);
             Check(Send(statusRequest[..69]).Count == 0 && mls.LastRefusal == "malformed-server-status-request", "Truncated status answered");
 
-            var unlocks = new byte[79]; unlocks[1] = 0x57; unlocks[3] = 0x05;
-            for (int i = 0; i < 5; i++) unlocks[4 + i * 4 + 3] = (byte)i;
-            unlocks[0] = 0x02;
-            Check(Send(unlocks).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-received-no-reply/bytes=79",
+            byte[] tail = Enumerable.Repeat((byte)0x5a, MagUnlocks212Codec.IdentityTailBytes).ToArray(); // Synthetic identity.
+            var unlocks = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 0, Array.Empty<int>(), tail);
+            Check(Send(unlocks).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-received-no-reply/owned=5/title=0/all-products-owned",
                 "Unlocks not recorded: " + mls.StorageStatus + "/" + mls.LastRefusal);
+            Check(mls.LoggedHead(unlocks) == "redacted" && !mls.StorageStatus.Contains("5a"), "Unlocks bytes reach the log");
+            Check(Send(unlocks[..60]).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-unreadable-no-reply/bytes=60/all-products-owned",
+                "Unreadable unlocks not taken: " + mls.StorageStatus);
             registry.Release("synthetic-212-post");
             return 0;
         });

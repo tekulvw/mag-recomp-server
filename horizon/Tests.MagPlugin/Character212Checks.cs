@@ -179,6 +179,64 @@ internal static class Character212Checks
         Check(store.RespecSkillsForAccount("tree212", 1) is {Result: MagNetResult.Success, Fee: 3000}, "Capped third respec (authored 5000)");
     }
 
+    // Every UnlockTable product's items are owned by every character of their factions: merged on read,
+    // never stored, whatever the client reports. Without a depot catalog nothing changes.
+    public static void EntitledItems()
+    {
+        using var fixture = new Fixture();
+        var items = fixture.Armory["items"].AsArray();
+        items.Add(new JsonObject {["wire_id"] = 300, ["available_bit"] = 300, ["authored_ref"] = "Synthetic/ProductRifle",
+            ["name"] = "synthetic-product-rifle", ["factions"] = new JsonArray(0, 1), ["primary_ammo"] = 30});
+        items.Add(new JsonObject {["wire_id"] = 1325, ["available_bit"] = 301, ["authored_ref"] = "Synthetic/ProductGear",
+            ["name"] = "synthetic-product-gear", ["factions"] = new JsonArray(2), ["primary_ammo"] = null});
+        fixture.Write();
+        string depotPath = Path.Combine(fixture.Directory, "retail-v212-lobby-depot.json");
+        var depot = Identity(); depot["schema_version"] = 1;
+        depot["unlock_products"] = new JsonObject {
+            ["ConsoleProducts"] = new JsonArray(
+                new JsonObject {["index"] = 0, ["identifier"] = "synthetic-pack", ["wire_ids"] = new JsonArray(300), ["entitlement_gated"] = true},
+                new JsonObject {["index"] = 1, ["identifier"] = "synthetic-title", ["wire_ids"] = new JsonArray(1325, 300), ["title_gated"] = true}),
+            ["AccountProducts"] = new JsonArray()};
+        File.WriteAllText(depotPath, depot.ToJsonString());
+        bool Has(MagCharacterGrants grants, int bit) => (grants.AvailableItems[bit >> 5] & (1u << (bit & 31))) != 0;
+
+        var plain = fixture.Load();
+        Check(plain.EntitlementCatalogSha256 == null && plain.Armory.EntitledItemCount == 0 && !Has(plain.Armory.GrantsForFaction(0), 300),
+            "Product items granted without a depot catalog");
+        MagLoadout Kit(short primary) { var kit = new MagLoadout {UpdateId = 1, Items = Enumerable.Repeat((short)-1, 22).ToArray()}; kit.Items[0] = primary; return kit; }
+        string Save(MagRetail212CharacterProfile profile, string account)
+        {
+            var store = new LocalCharacterStore(Path.Combine(fixture.Directory, account + ".json"), new SyntheticCommitter()) {
+                LoadoutCatalog = profile.Armory, ProgressionCatalog = profile.Progression, SkillCatalog = profile.Skills};
+            Check(store.CreateForAccount(new MagCreateCharacterRequest {AccountName = "Example", Faction = 0, UniverseId = 26, NpId = new byte[36]}, account).Result
+                == MagNetResult.Success, "Synthetic character creation");
+            return store.SaveLoadoutForAccount(account, 1, 1, Kit(300)).Reason;
+        }
+        Check(Save(plain, "plain212").StartsWith("loadout-item-not-owned"), "A product rifle was saved without its grant");
+
+        fixture.Env[MagRetail212CharacterProfile.DepotVariable] = depotPath;
+        var granted = fixture.Load();
+        Check(granted.EntitlementCatalogSha256?.Length == 64 && granted.Armory.EntitledItemCount == 2, "Depot products not granted");
+        Check(Has(granted.Armory.GrantsForFaction(0), 300) && Has(granted.Armory.GrantsForFaction(1), 300) && !Has(granted.Armory.GrantsForFaction(2), 300) &&
+            Has(granted.Armory.GrantsForFaction(2), 301) && !Has(granted.Armory.GrantsForFaction(0), 301) &&
+            Has(granted.Armory.GrantsForFaction(0), 0) && Has(granted.Armory.GrantsForFaction(0), 7) && granted.Armory.GrantsOrdinal(1, 300),
+            "Product items not granted to exactly their factions, or starter grants lost");
+        string saved = Save(granted, "granted212");
+        Check(saved == "loadout-committed", "A granted product rifle was refused: " + saved);
+        var record = new LocalCharacterStore(Path.Combine(fixture.Directory, "granted212.json"), new SyntheticCommitter()) {
+            LoadoutCatalog = granted.Armory, ProgressionCatalog = granted.Progression, SkillCatalog = granted.Skills}.ReadForAccount("granted212").Single();
+        Check(record.UnlockedItems == null || record.UnlockedItems.All(word => word == 0), "Product grant persisted as an unlock");
+        Check((record.ToRecord().AvailableItems[300 >> 5] & (1u << (300 & 31))) != 0, "Product grant missing from the record");
+
+        // The depot must be the same 2.12 identity, a sibling of the manifest, and name only Armory items.
+        depot["profile"] = "retail-v2.12-bootstrap"; File.WriteAllText(depotPath, depot.ToJsonString()); Reject(() => fixture.Load(), "foreign depot identity");
+        depot["profile"] = "retail-v2.12-character"; depot["unlock_products"]["AccountProducts"] = new JsonArray(new JsonObject {["index"] = 0, ["wire_ids"] = new JsonArray(999)});
+        File.WriteAllText(depotPath, depot.ToJsonString()); Reject(() => fixture.Load(), "unknown product item");
+        depot["unlock_products"]["AccountProducts"] = new JsonArray(new JsonObject {["index"] = 3, ["wire_ids"] = new JsonArray()});
+        File.WriteAllText(depotPath, depot.ToJsonString()); Reject(() => fixture.Load(), "products out of index order");
+        fixture.Env[MagRetail212CharacterProfile.DepotVariable] = Path.Combine(Path.GetTempPath(), "retail-v212-lobby-depot.json"); Reject(() => fixture.Load(), "depot outside the bundle");
+    }
+
     private static RT_MSG_CLIENT_APP_TO_PLUGIN Envelope(byte[] payload, byte pluginId)
     {
         using var stream = new MemoryStream();

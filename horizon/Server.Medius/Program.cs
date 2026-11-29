@@ -191,6 +191,9 @@ namespace Server.Medius
             {
                 // The full 2.12 character profile: skills, Training and the operator level/respec settings apply.
                 var character = MagRetail212CharacterProfile.Load(Settings.MagApplicationId, Settings.MagProtocolVersion, Environment.GetEnvironmentVariable);
+                Logger.Info(character.EntitlementCatalogSha256 == null
+                    ? "2.12 entitled items: no depot catalog; only creation grants and skill awards own items."
+                    : $"2.12 entitled items: {character.Armory.EntitledItemCount} granted to every character (depot {character.EntitlementCatalogSha256}).");
                 LoadoutCatalog = character.Armory;
                 ProgressionCatalog = character.Progression;
                 InitialSkillPoints = 0;

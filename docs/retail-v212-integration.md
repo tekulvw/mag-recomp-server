@@ -434,12 +434,65 @@ when one of them goes unanswered.
   answers from the gameplay lobby; a 1793 profile has none, so MLS answers
   `0264` with the request's transaction and every counter, contract value and
   queue control zero.
-- `0257` Unlocks (new in 2.12) has no response message. MLS records it
-  (`unlocks-received-no-reply`) and answers nothing.
+- `0257` Unlocks (new in 2.12) has no response message; see below.
 
-The payload capture now masks the RSA words only in messages the 1793 codec
-reads with the common header, so headerless and unknown messages such as
-`0257` are recorded byte for byte.
+The payload capture masks the RSA words only in messages the 1793 codec reads
+with the common header, so headerless and unknown messages are recorded byte
+for byte. `0257` is the exception: see below.
+
+## Unlocks and entitlements (protocol 1793)
+
+`0257` NetMessageUnlocks carries no common header. Its fields are:
+
+1. u16 count A, then A s32 values;
+2. a u8 flag;
+3. u16 count B, then B s32 values;
+4. a 52-byte identity tail: the console's OpenPSID (two u64) and the player's
+   SceNpId (36 bytes).
+
+The lists are 0-based indices into the client's own UnlockTable product
+lists: A is the products it considers owned, B the products of its running
+title. They are not entitlement IDs. The client registers no reply.
+
+- **MLS** answers nothing. It records only the list sizes
+  (`unlocks-received-no-reply/owned=5/title=0/all-products-owned`) and never
+  decides ownership from them.
+- **Privacy:** the identity tail is never read into a model, logged or
+  captured.
+  - The capture writes the bytes before the tail, the parsed lists and
+    `tail_redacted: 52`. An unreadable `0257` is written as length only.
+  - MLS log heads print `redacted` for it.
+- **Grant-all.** Every product counts as owned for every character. With
+  `MAG_RETAIL_DEPOT_CATALOG` naming the depot catalog
+  (`retail-v212-lobby-depot.json` from `extract-retail-v212-depot.py`), every
+  item of every UnlockTable product list is merged into the character
+  record's owned items for each faction the Armory gives it.
+  - The merge happens on read, like the creation grants. It is never stored,
+    so a respec or a later catalog change cannot strip or leak it.
+  - Gates are ignored: an entitlement-gated, title-gated or ungated product
+    is granted alike.
+  - The catalog must be a sibling of the manifest with the same 2.12 source
+    identity. A manifest member named `depot` is SHA256-checked like the other
+    members. Startup logs the number of granted items and the catalog digest.
+  - Unset, only the creation grants and skill awards own items.
+- **No NotEntitled refusal exists.** A join is refused only for a mode, faction,
+  capacity or session reason; none of those is an entitlement.
+- **No server-delivered settings.** The patch reply sends no settings or
+  script, so the client's `CheckEntitlements` setting is entirely
+  client-side.
+
+Server-side ownership gates, for reference:
+
+- **Armory saves** (`SaveLoadoutForAccount`, last-used selection) refuse a
+  magazine weapon the character does not own. Other authored gear that no
+  grant or skill awards passes. This is where downloadable weapons were
+  refused before the grant above.
+- **Skill purchases** follow the 2.12 trees: cost, parent, prerequisite,
+  level and per-faction availability. These are progression, not
+  entitlement.
+- **The 1.0 rules extractor** reads `scripts/entitled_gear.zpr` for coverage
+  only; no catalog or runtime check uses it.
+- **Gameplay admission** does not check ownership.
 
 ## MLS queue join and cancel without a lobby (protocol 1793)
 
