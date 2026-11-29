@@ -245,6 +245,7 @@ pub mod projectile_motion;
 pub mod projectile_replication;
 mod projectile_scene;
 pub mod protocol;
+pub mod protocol_v212;
 pub mod replication;
 pub mod reply_budget;
 pub mod retail_armory;
