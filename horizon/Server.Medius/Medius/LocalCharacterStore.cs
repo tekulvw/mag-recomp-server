@@ -605,16 +605,17 @@ namespace Server.Medius
         }
         public CharacterCreationOutcome PurchaseSkillForAccount(string account, uint characterId, int skillId)
         {
-            if (!MagDevelopmentAccountPolicy.ValidAccount(account) || characterId == 0 || skillId < 0 || skillId > 127)
-                return Outcome(MagNetResult.Error, "invalid-skill-purchase");
             var catalog = SkillCatalog;
+            // 127 for v1.0 Tiers tables (and with no catalog), 159 for the 2.12 tree table.
+            if (!MagDevelopmentAccountPolicy.ValidAccount(account) || characterId == 0 || skillId < 0 || skillId > (catalog?.MaximumSkillId ?? 127))
+                return Outcome(MagNetResult.Error, "invalid-skill-purchase");
             if (catalog == null || (catalog.ApplicationId == 20230 && LoadoutCatalog == null)) return Outcome(MagNetResult.Error, "skill-catalog-unavailable");
             using var session = _backend.Open(new StoreScope(account, characterId));
             var all = session.Document.Characters;
             var character = Owned(all, account, characterId);
             if (character == null) return Outcome(MagNetResult.Error, "character-not-owned");
             var record = character.ToRecord();
-            if (!catalog.TryPurchase(character.Faction, skillId, record.SkillPoints, record.Skills, out byte cost, out var equipment, out string reason))
+            if (!catalog.TryPurchase(character.Faction, skillId, record.SkillPoints, record.Skills, record.Level, out byte cost, out var equipment, out string reason))
                 return Outcome(MagNetResult.Error, reason);
             character.SkillPoints = (byte)(record.SkillPoints - cost);
             character.OwnedSkills = character.OwnedSkills == null ? new uint[5] : (uint[])character.OwnedSkills.Clone();

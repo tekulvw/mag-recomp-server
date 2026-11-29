@@ -186,6 +186,23 @@ namespace Server.Medius
         }
         internal static void LoadCharacterCatalog()
         {
+            if (Settings.MagProtocolVersion == 1793 &&
+                MagRetail212CharacterProfile.IsCharacterManifest(Environment.GetEnvironmentVariable(MagRetail212BootstrapProfile.ProfileVariable)))
+            {
+                // The full 2.12 character profile: skills, Training and the operator level/respec settings apply.
+                var character = MagRetail212CharacterProfile.Load(Settings.MagApplicationId, Settings.MagProtocolVersion, Environment.GetEnvironmentVariable);
+                LoadoutCatalog = character.Armory;
+                ProgressionCatalog = character.Progression;
+                InitialSkillPoints = 0;
+                SkillCatalog = character.Skills;
+                TrainingCompletionCatalog = character.Training;
+                StartingLevel = ParseStartingLevel(Environment.GetEnvironmentVariable("MAG_STARTING_LEVEL"), ProgressionCatalog);
+                TrainingLevel = ParseTrainingLevel(Environment.GetEnvironmentVariable("MAG_TRAINING_LEVEL"), ProgressionCatalog, TrainingCompletionCatalog);
+                OpenMatchRowTtl = ParseOpenMatchRowTtl(Environment.GetEnvironmentVariable("MAG_REWARD_LEDGER_OPEN_MATCH_TTL_HOURS"));
+                RespecPointsFloor = ParseRespecPointsFloor(Environment.GetEnvironmentVariable("MAG_RESPEC_POINTS_FLOOR"));
+                RespecFeeCap = ParseRespecFeeCap(Environment.GetEnvironmentVariable("MAG_RESPEC_FEE_CAP"));
+                return;
+            }
             if (Settings.MagProtocolVersion == 1793 ||
                 !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(MagRetail212BootstrapProfile.ProfileVariable)))
             {

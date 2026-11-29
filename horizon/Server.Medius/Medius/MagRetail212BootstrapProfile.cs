@@ -13,8 +13,8 @@ namespace Server.Medius
     {
         public const string ProfileVariable = "MAG_CHARACTER_BOOTSTRAP_PROFILE";
         public const string Name = "retail-v2.12-bootstrap";
-        private const string Engine = "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
-        private static readonly IReadOnlyDictionary<string, string> Sources = new Dictionary<string, string> {
+        internal const string Engine = "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
+        internal static readonly IReadOnlyDictionary<string, string> Sources = new Dictionary<string, string> {
             ["headers"] = "9845c9c024dddbe035578d0afe09fe3022b2d19a7969a89dd0701f8a8e391326",
             ["classes"] = "b6c722ac6acb53710b470b96e394942a03c223a08c0703c42b2d7024d6562325",
             ["equipment"] = "e187f6989d363aef7f782d7d23ef1e38fd94aa338c449b390836fb2137e9d53d"};
@@ -113,7 +113,7 @@ namespace Server.Medius
             return bytes;
         }
 
-        private static byte[] ReadBounded(string path, int maximum, string variable)
+        internal static byte[] ReadBounded(string path, int maximum, string variable)
         {
             if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path))
                 throw new InvalidDataException(variable + " requires an absolute file path.");
