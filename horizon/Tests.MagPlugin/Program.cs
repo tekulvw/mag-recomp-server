@@ -28,6 +28,8 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 MLS answers the repeated sign-in and clan queries after login", Mls212PostLoginChecks.Sequence);
+Test("2.12 MLS sign-in refusals answer and 1740 MLS is unchanged", Mls212PostLoginChecks.Refusals);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);

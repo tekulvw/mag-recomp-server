@@ -158,9 +158,27 @@ constructions checked against selected native readers; no native server writer,
 nonempty membership data, subscription behavior or live UI acceptance is claimed.
 
 Invitation requests and empty responses share subtype and length. Callers must
-select direction explicitly. The general message codec does not guess, and the
-live 1793 MLS clan gate remains closed. Existing 1740 clan APIs keep outer `01FC`,
-older subtypes and their existing no-clan status.
+select direction explicitly. The general message codec does not guess. Existing
+1740 clan APIs keep outer `01FC`, older subtypes and their existing no-clan status.
+
+## MLS after login (protocol 1793)
+
+A real 2.12 client, unlike 1740, repeats its NP sign-in on MLS: after `0001`/`0002`
+it sends `0036` and waits about 30 seconds for the answer, then sends logout
+`0032` and shows a universe connection error. A 1740 MLS never receives a
+sign-in; its next messages are the `01FC` clan queries. The 1793 MLS therefore:
+
+- answers `0036` with `0037` (the reply a 1793 MAS sends), success only when the
+  sign-in names the account the connection's MAS login ticket already bound.
+  Portal tickets are verified as on MAS but claim no second portal session;
+  without tickets the explicit development-name policy applies. A refusal is
+  answered with the success bit clear, so the client never waits;
+- answers `01FD` clan queries with the 1740 semantics through `MagClan212Codec`:
+  clan list `02` (no clans, status 9), events `15` (acknowledged, status 0) and
+  invitations `0E` (none, status 9). Other subtypes are reported unanswered.
+
+The `0036`/`0030` bytes are never logged. Status 9 for an empty list and status
+0 for events are reader-inverse choices awaiting the real client's acceptance.
 
 Seven explicit 2.12 queue/status models support offline inspection through
 `TryParseForProtocol` / `SerializeForProtocol` with app 20231/protocol 1793:
