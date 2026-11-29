@@ -28,6 +28,8 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 Armory, player-card, nominations and respec IDs keep 1740 bodies", Ids212PostLoginChecks.WireIds);
+Test("2.12 MLS answers Armory, player-card and respec requests under 1793 IDs", Ids212PostLoginChecks.Session);
 Test("2.12 payload capture is off by default and limited to 1793 sessions", PayloadCapture212Checks.OffByDefault);
 Test("2.12 payload capture redacts tickets and logins and masks RSA headers", PayloadCapture212Checks.Redaction);
 Test("2.12 payload capture writes per-role daily JSON Lines under a size cap", PayloadCapture212Checks.Files);

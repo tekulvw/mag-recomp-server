@@ -208,6 +208,7 @@ namespace RT.Models.MAG
                     case MagRetailPlayerGameInfoResponse gameInfo:
                         gameInfo.AccountId = reader.ReadUInt32(); gameInfo.GameId = reader.ReadUInt32(); gameInfo.LevelName = reader.ReadString();
                         gameInfo.GameType = reader.ReadByte(); gameInfo.TrailingValue1 = reader.ReadByte(); gameInfo.TrailingValue2 = reader.ReadByte();
+                        if (retail212) gameInfo.TrailingValue3 = reader.ReadByte();
                         break;
                     case MagRetailPatchRequest patch:
                         patch.HighestVersion = unchecked((int)reader.ReadUInt32()); patch.InitialVersion = unchecked((int)reader.ReadUInt32());
@@ -455,6 +456,7 @@ namespace RT.Models.MAG
                 case MagRetailPlayerGameInfoResponse gameInfo:
                     writer.WriteUInt32(gameInfo.AccountId); writer.WriteUInt32(gameInfo.GameId); writer.WriteString(gameInfo.LevelName ?? string.Empty);
                     writer.WriteByte(gameInfo.GameType); writer.WriteByte(gameInfo.TrailingValue1); writer.WriteByte(gameInfo.TrailingValue2);
+                    if (retail212) writer.WriteByte(gameInfo.TrailingValue3);
                     break;
                 case MagPurchaseSkill212Request purchase:
                     writer.WriteUInt16(unchecked((ushort)purchase.SkillId));

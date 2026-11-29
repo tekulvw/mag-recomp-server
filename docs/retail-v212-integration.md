@@ -142,6 +142,25 @@ tests. Exact addresses, storage and identity details belong in private receipts.
 catalogs must be verified before gameplay. The first live acceptance target is
 launcher boot, character creation and login using the isolated test identity.
 
+## Armory, player card, nominations and respec IDs (protocol 1793)
+
+These 1740 bodies are unchanged under 1793; only their IDs move:
+
+| message | 1740 | 1793 |
+|---|---|---|
+| loadout update request/response | `021F`/`0220` | `0231`/`0232` |
+| loadout delete request/response | `0221`/`0222` | `0233`/`0234` |
+| player game-info request/response | `022B`/`022C` | `023F`/`0240` |
+| player online request/response | `022D`/`022E` | `0241`/`0242` |
+| nominations | `0243` | `025B` |
+| skill respec request/response | `0254`/`0255` | `026C`/`026D` |
+
+The 1793 game-info reply adds a third trailing byte; "not in a game" sends
+all three as `FF`. The respec reply's record uses the 1793 record tail. MLS
+serves these with the existing 1740 handlers. Under the bootstrap profile
+respec is refused (no skill catalog), and loadout delete is refused without
+a gameplay lobby's layout capability, exactly as 1740 would.
+
 ## Optional incoming payload capture
 
 `MAG_V212_PAYLOAD_CAPTURE_DIR=<dir>` records the client messages that sessions
