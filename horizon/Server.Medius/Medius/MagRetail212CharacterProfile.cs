@@ -16,7 +16,7 @@ namespace Server.Medius
     /// </summary>
     public sealed class MagRetail212CharacterProfile
     {
-        public const string Format = "mag-retail-v212-character-v1";
+        public const string Format = "mag-retail-v212-lobby-v1";
         public const string Name = "retail-v2.12-character";
         public MagLoadoutCatalog Armory { get; private set; }
         public MagProgressionCatalog Progression { get; private set; }

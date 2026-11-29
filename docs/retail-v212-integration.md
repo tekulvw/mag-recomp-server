@@ -156,15 +156,15 @@ python3 tools/extraction/extract-retail-v212-character.py \
   --output-dir /external/private/new-character
 ```
 
-It writes `retail-v212-character-{profile,armory,progression,skills}.json`
-(manifest format `mag-retail-v212-character-v1`). Mount them as siblings:
+It writes `retail-v212-lobby-{profile,armory,progression,skills}.json`
+(manifest format `mag-retail-v212-lobby-v1`). Mount them as siblings:
 
 ```text
-MAG_CHARACTER_BOOTSTRAP_PROFILE=/data/retail-v212-character-profile.json
-MAG_RETAIL_ARMORY_CATALOG=/data/retail-v212-character-armory.json
-MAG_PROGRESSION_CATALOG=/data/retail-v212-character-progression.json
-MAG_TRAINING_COMPLETION_CATALOG=/data/retail-v212-character-progression.json
-MAG_RETAIL_SKILL_CATALOG=/data/retail-v212-character-skills.json
+MAG_CHARACTER_BOOTSTRAP_PROFILE=/data/retail-v212-lobby-profile.json
+MAG_RETAIL_ARMORY_CATALOG=/data/retail-v212-lobby-armory.json
+MAG_PROGRESSION_CATALOG=/data/retail-v212-lobby-progression.json
+MAG_TRAINING_COMPLETION_CATALOG=/data/retail-v212-lobby-progression.json
+MAG_RETAIL_SKILL_CATALOG=/data/retail-v212-lobby-skills.json
 MAG_LOCAL_DME=0
 ```
 

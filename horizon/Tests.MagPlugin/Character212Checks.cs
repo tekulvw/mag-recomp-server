@@ -28,10 +28,10 @@ internal static class Character212Checks
     private sealed class Fixture : IDisposable
     {
         public readonly string Directory = Path.Combine(Path.GetTempPath(), "mag-character212-" + Guid.NewGuid().ToString("N"));
-        public string ArmoryPath => Path.Combine(Directory, "retail-v212-character-armory.json");
-        public string ProgressionPath => Path.Combine(Directory, "retail-v212-character-progression.json");
-        public string SkillsPath => Path.Combine(Directory, "retail-v212-character-skills.json");
-        public string ProfilePath => Path.Combine(Directory, "retail-v212-character-profile.json");
+        public string ArmoryPath => Path.Combine(Directory, "retail-v212-lobby-armory.json");
+        public string ProgressionPath => Path.Combine(Directory, "retail-v212-lobby-progression.json");
+        public string SkillsPath => Path.Combine(Directory, "retail-v212-lobby-skills.json");
+        public string ProfilePath => Path.Combine(Directory, "retail-v212-lobby-profile.json");
         public JsonObject Armory, Progression, Skills, Manifest;
         public Dictionary<string, string> Env;
 
@@ -68,7 +68,7 @@ internal static class Character212Checks
             }
             Skills = Identity(); Skills["schema_version"] = 3; Skills["rules"] = "parent-tree";
             Skills["respec_fees"] = new JsonArray(1000, 3000, 5000); Skills["skills"] = rows;
-            Manifest = Identity(); Manifest["format"] = "mag-retail-v212-character-v1";
+            Manifest = Identity(); Manifest["format"] = "mag-retail-v212-lobby-v1";
             Manifest["policy"] = new JsonObject {["initial_level"] = 1, ["additional_skill_points"] = 0, ["additional_leadership_points"] = 0,
                 ["authored_kits"] = 3, ["wire_loadouts"] = 5, ["update_id"] = 1, ["starter_skills"] = new JsonArray(0),
                 ["training_flag_mask"] = 1, ["training_rewards"] = true, ["gameplay_worlds"] = false};

@@ -24,7 +24,7 @@ require, sha, encode, one, rows, value, enumeration = (bootstrap.require, bootst
     bootstrap.one, bootstrap.rows, bootstrap.value, bootstrap.enumeration)
 
 PROFILE = 'retail-v2.12-character'
-FORMAT = 'mag-retail-v212-character-v1'
+FORMAT = 'mag-retail-v212-lobby-v1'
 FACTIONS = ('Green', 'Black', 'Red')
 MAX_SKILLS = 160  # Five 32-bit ownership words in the character record.
 # The 2.12 Training-completion handler sets record flags |= 1 through the same flag setter as v1.0
@@ -149,13 +149,13 @@ def render(inputs, spec=SUPPORTED, skill_count=SKILL_COUNT):
         evidence='2.12 engine Training-completion handler sets record flags |= 1 (static match to v1.0)')
     outputs, members = {}, {}
     for role, document in [('armory', armory), ('progression', progression), ('skills', skills)]:
-        name = f'retail-v212-character-{role}.json'
+        name = f'retail-v212-lobby-{role}.json'
         payload = encode(document)
         require(len(payload) <= 2 * 1024 * 1024, 'Normalized catalog exceeds runtime byte bound.')
         outputs[name] = payload; members[role] = dict(file=name, sha256=sha(payload))
     manifest = dict(base, format=FORMAT, catalogs=members, policy=POLICY, qualification=QUALIFICATION)
     del manifest['schema_version']
-    outputs['retail-v212-character-profile.json'] = encode(manifest)
+    outputs['retail-v212-lobby-profile.json'] = encode(manifest)
     return outputs
 
 

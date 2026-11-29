@@ -70,9 +70,9 @@ class CharacterExtractionTests(unittest.TestCase):
 
     def test_projects_trees_starter_grants_and_training(self):
         outputs = self.render(self.inputs)
-        self.assertEqual(sorted(outputs), ['retail-v212-character-armory.json', 'retail-v212-character-profile.json',
-                                           'retail-v212-character-progression.json', 'retail-v212-character-skills.json'])
-        skills = json.loads(outputs['retail-v212-character-skills.json'])
+        self.assertEqual(sorted(outputs), ['retail-v212-lobby-armory.json', 'retail-v212-lobby-profile.json',
+                                           'retail-v212-lobby-progression.json', 'retail-v212-lobby-skills.json'])
+        skills = json.loads(outputs['retail-v212-lobby-skills.json'])
         self.assertEqual((skills['schema_version'], skills['rules'], skills['respec_fees']), (3, 'parent-tree', [1000, 3000]))
         rows = skills['skills']
         self.assertEqual([row['ordinal'] for row in rows], [0, 1, 2, 3, 4])
@@ -81,19 +81,25 @@ class CharacterExtractionTests(unittest.TestCase):
         self.assertEqual([side['available'] for side in rows[4]['factions']], [True, True, False])
         self.assertEqual([side['equipment_bits'] for side in rows[0]['factions']], [[0]] * 3)
         self.assertEqual(list(skills['equipment_tokens_without_item_ids']), ['0x0bad0bad'])
-        armory = json.loads(outputs['retail-v212-character-armory.json'])
+        armory = json.loads(outputs['retail-v212-lobby-armory.json'])
         for faction in armory['factions']:
             self.assertEqual(faction['skill_ids'], [0])
             self.assertEqual(faction['available_item_bits'], [0, 50])
-        progression = json.loads(outputs['retail-v212-character-progression.json'])
+        progression = json.loads(outputs['retail-v212-lobby-progression.json'])
         self.assertEqual(progression['training_completion']['completed_flag_mask'], 1)
-        manifest = json.loads(outputs['retail-v212-character-profile.json'])
-        self.assertEqual(manifest['format'], 'mag-retail-v212-character-v1')
+        manifest = json.loads(outputs['retail-v212-lobby-profile.json'])
+        self.assertEqual(manifest['format'], 'mag-retail-v212-lobby-v1')
         self.assertEqual(manifest['policy']['starter_skills'], [0])
         self.assertFalse(manifest['policy']['gameplay_worlds'])
         for entry in manifest['catalogs'].values():
             self.assertEqual(hashlib.sha256(outputs[entry['file']]).hexdigest(), entry['sha256'])
         self.assertEqual(outputs, self.render(self.inputs))
+        # Every member name must be packable into a private data bundle.
+        spec = importlib.util.spec_from_file_location('mag_data_bundle', ROOT / 'charts/mag-recomp-server/files/data_bundle.py')
+        bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bundle)
+        for name in outputs:
+            self.assertEqual(bundle.safe_path(name), name)
 
     def test_bad_tables_fail_closed(self):
         cases = {
