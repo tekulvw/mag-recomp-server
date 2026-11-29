@@ -367,6 +367,8 @@ pub(super) struct Task {
     retry_at: Duration,
     attempts: u32,
     candidate_attempts: usize,
+    /// Since when every route this task asked for was out of reach.
+    unreachable_since: Option<Duration>,
 }
 impl Task {
     pub(crate) fn is_operator_for(&self, index: u16, generation: u32) -> bool {
@@ -420,6 +422,18 @@ impl Task {
     fn finish_segment(&mut self, now: Duration) {
         self.goal = None;
         self.retry_at = now;
+    }
+    /// The bot stood in place too long (`bot_progress`): plan the task again
+    /// from where it stands, starting from the next destination candidate.
+    pub(super) fn replan_from_here(&mut self, now: Duration) {
+        self.goal = None;
+        self.continuing = false;
+        self.recovering = false;
+        self.routed = false;
+        self.retry_at = now;
+        self.candidate_attempts = self.candidate_attempts.saturating_add(1);
+        self.progress_distance = None;
+        self.progress_at = now;
     }
 }
 pub(crate) fn eligible(state: replication::ObjectiveState) -> bool {
@@ -542,6 +556,31 @@ fn position(p: [f64; 3]) -> replication::CharacterPosition {
         y: p[1] as f32,
         z: p[2] as f32,
     }
+}
+/// How long a task's routes may all be out of reach before it walks to the
+/// nearest reachable approach instead (`nearest_approach`).
+const UNREACHABLE_FALLBACK_AFTER: Duration = Duration::from_secs(20);
+/// The approach must bring the bot at least this much closer to its goal.
+const APPROACH_GAIN_M: f64 = 5.;
+/// Route failures that say the destination cannot be reached from here, as
+/// opposed to a busy spot, a planning budget or a blast zone.
+fn unreachable(reason: &str) -> bool {
+    matches!(
+        reason,
+        "navmesh_ground_segment_incomplete"
+            | "navmesh_no_survivable_drop_route"
+            | "bot_navigation_unreachable"
+            | "bot_navigation_query_failed"
+    )
+}
+/// The furthest point towards `goal` that the ground from `here` reaches
+/// (the end of a partial walking route), when it brings the bot at least
+/// `APPROACH_GAIN_M` closer to the goal.
+fn nearest_approach(mesh: &navmesh::NavMesh, here: [f64; 3], goal: [f64; 3]) -> Option<[f64; 3]> {
+    let route = mesh.route(here, goal, 0.75).ok()?;
+    let end = *route.waypoints.last()?;
+    let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    (flat(end, goal) + APPROACH_GAIN_M <= flat(here, goal)).then_some(end)
 }
 fn distance(a: replication::CharacterPosition, b: replication::CharacterPosition) -> f64 {
     point(a)
@@ -3011,6 +3050,7 @@ impl<W: Write> Engine<W> {
                 t.candidate_attempts = 0;
                 t.attempts = 0;
                 t.unavailable_reported = false;
+                t.unreachable_since = None;
                 // A new duty taken by a bot already covering the objective
                 // keeps its spot: it stops here instead of walking to a ring place.
                 // A guard inside its objective's blast zone walks out instead.
@@ -3587,8 +3627,9 @@ impl<W: Write> Engine<W> {
                         .min(policy.retry_ms.len() - 1)],
                 );
             let mut query_us = 0;
+            let mut fallback = None;
             let result = (|| {
-                let goal = static_goal?;
+                let mut goal = static_goal?;
                 if !recovering
                     && let Some(range) = operator_rule
                     && !range.contains_planned(point(goal))
@@ -3674,18 +3715,48 @@ impl<W: Write> Engine<W> {
                         policy.drop_traffic_query_budget,
                     )
                 } else {
-                    bot.target.begin_registry_move_with_drop_costs(
-                        mesh,
-                        &map,
-                        movement,
-                        now,
-                        bot.health,
-                        self.fall_damage_rules.as_ref(),
-                        Some(ROLE_GOAL_TOLERANCE_M),
-                        &drop_costs,
-                        None,
-                        policy.spawn_exit_goal_weight,
-                    )
+                    let route = |target: &mut crate::development_target::Target, destination| {
+                        target.begin_registry_move_with_drop_costs(
+                            mesh.clone(),
+                            &map,
+                            BotMove {
+                                destination,
+                                ..movement.clone()
+                            },
+                            now,
+                            bot.health,
+                            self.fall_damage_rules.as_ref(),
+                            Some(ROLE_GOAL_TOLERANCE_M),
+                            &drop_costs,
+                            None,
+                            policy.spawn_exit_goal_weight,
+                        )
+                    };
+                    match route(&mut bot.target, goal) {
+                        // Every candidate of this objective has been out of
+                        // reach for a while: walk as far towards it as the
+                        // ground goes instead of standing where it is.
+                        Err(reason)
+                            if unreachable(reason)
+                                && operator_rule.is_none()
+                                && bot.task.unreachable_since.is_some_and(|since| {
+                                    now.saturating_sub(since) >= UNREACHABLE_FALLBACK_AFTER
+                                }) =>
+                        {
+                            let here = bot.target.runtime.unwrap().physical_position();
+                            match nearest_approach(&mesh, here, point(goal)) {
+                                Some(approach) => {
+                                    let approach = position(approach);
+                                    route(&mut bot.target, approach).map(|()| {
+                                        fallback = Some((goal, approach));
+                                        goal = approach;
+                                    })
+                                }
+                                None => Err(reason),
+                            }
+                        }
+                        result => result,
+                    }
                 };
                 query_us = query_started.elapsed().as_micros() as u64;
                 result?;
@@ -3728,6 +3799,19 @@ impl<W: Write> Engine<W> {
                 bot.bind_delay_episode(now, policy.drop_entry_buffer_m);
                 Ok(goal)
             })();
+            {
+                let t = &mut self.bot_registry.bots.get_mut(&id).unwrap().task;
+                match result {
+                    Ok(_) => t.unreachable_since = None,
+                    Err(reason) if unreachable(reason) => {
+                        t.unreachable_since.get_or_insert(now);
+                    }
+                    Err(_) => {}
+                }
+            }
+            if let (Ok(_), Some((goal, approach))) = (result, fallback) {
+                receipts.push(json!({"op":"bot_objective_fallback","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"destination_role":role.name,"unreachable_goal":goal,"approach":approach}));
+            }
             if matches!(result, Err("bot_planning_slice_yield")) {
                 let t = &mut self.bot_registry.bots.get_mut(&id).unwrap().task;
                 t.attempts = attempt;
@@ -3871,6 +3955,9 @@ mod obstructed_spot_tests;
 #[cfg(test)]
 #[path = "bot_offmesh_stop_tests.rs"]
 mod offmesh_stop_tests;
+#[cfg(test)]
+#[path = "bot_progress_tests.rs"]
+mod progress_tests;
 #[cfg(test)]
 #[path = "bot_role_goal_tests.rs"]
 mod role_goal_tests;
