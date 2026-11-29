@@ -163,9 +163,25 @@ fn run_shaped(
     mesh: &Arc<navmesh::NavMesh>,
     trips: &[([f64; 3], [f64; 3])],
     seconds: f64,
-    mut replans: usize,
+    replans: usize,
     shape: bot_physics::BodyShape,
 ) -> Vec<Option<f64>> {
+    run_watched(world, mesh, trips, seconds, replans, shape, false)
+}
+
+/// As `run_shaped`; with `watch`, each bot also has the registry's progress
+/// watchdog (`bot_progress`), which lets a bot standing still pass through
+/// the other bots' bodies.
+fn run_watched(
+    world: &collision::CollisionWorld,
+    mesh: &Arc<navmesh::NavMesh>,
+    trips: &[([f64; 3], [f64; 3])],
+    seconds: f64,
+    mut replans: usize,
+    shape: bot_physics::BodyShape,
+    watch: bool,
+) -> Vec<Option<f64>> {
+    let mut watches = vec![crate::bot_progress::Watch::default(); trips.len()];
     let body = mesh.body().with_shape(shape);
     let grid_body = bot_physics::Body::default().with_shape(shape);
     let terrain = bot_physics::WorldTerrain::new(Some(world), MAP).unwrap();
@@ -205,6 +221,16 @@ fn run_shaped(
     let mut t = 0.;
     while t < seconds && walkers.iter().any(|w| !w.reached) {
         t += dt;
+        if watch {
+            let now = Duration::from_secs_f64(t);
+            grid.clear_passing();
+            for (i, walker) in walkers.iter().enumerate() {
+                watches[i].observe(now, walker.motion.position, !walker.reached, false);
+                if watches[i].passing(now) {
+                    grid.set_passing(i as u16 + 1);
+                }
+            }
+        }
         for (i, walker) in walkers.iter_mut().enumerate() {
             let id = i as u16 + 1;
             if walker.reached {
@@ -457,5 +483,34 @@ fn a_head_on_box_pair_passes_each_other_even_face_to_face() {
         for (i, t) in arrived.iter().enumerate() {
             assert!(t.is_some_and(|t| t < 15.), "{trips:?} bot {i}: {arrived:?}");
         }
+    }
+}
+
+/// A spawn wave packed body to body (0.72 m apart, against the box's 0.7 m
+/// width) at the one narrow exit of its pad, eight heading out and three
+/// coming back in, as a live Domination wave stood at its deploy pad's exit
+/// for fifteen minutes. Every stop is routed again from where the bot stands,
+/// as the registry does. Without the progress watchdog no box bot ever gets
+/// a clear step; with it every bot gets through within seconds of the
+/// watchdog's first grant.
+#[test]
+fn a_packed_doorway_jam_of_box_bots_clears_with_the_progress_watchdog() {
+    let (world, mesh) = arena_with_mesh_door(Some(1.2), Some(1.6));
+    let boxed = bot_physics::BodyShape::default();
+    let mut trips = Vec::new();
+    for x in [8.6, 9.32] {
+        for z in [3.92, 4.64, 5.36, 6.08] {
+            trips.push(([x, 0., z], [17., 0., z]));
+        }
+    }
+    for (x, z) in [(10.9, 4.64), (10.9, 5.36), (11.62, 5.)] {
+        trips.push(([x, 0., z], [2., 0., z]));
+    }
+    let plain = run_watched(&world, &mesh, &trips, 90., usize::MAX, boxed, false);
+    assert!(plain.iter().all(Option::is_none), "{plain:?}");
+    let watched = run_watched(&world, &mesh, &trips, 90., usize::MAX, boxed, true);
+    let limit = crate::bot_progress::PASS_AFTER.as_secs_f64() + 5.;
+    for (i, t) in watched.iter().enumerate() {
+        assert!(t.is_some_and(|t| t < limit), "bot {i}: {watched:?}");
     }
 }

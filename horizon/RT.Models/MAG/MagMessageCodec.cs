@@ -35,12 +35,13 @@ namespace RT.Models.MAG
 
         private static bool TryParseClientCore(byte[] payload, int applicationId, bool retail212, out MagMessage message)
         {
-            // Explicit 212 purchase/queue models are intentionally absent: their
-            // offline wire representation is proven, but live policy is not.
+            // Explicit 212 queue models are intentionally absent: their offline
+            // wire representation is proven, but live policy is not. The 212
+            // purchase request is live and answered with the 1740 store semantics.
             if (TryParseCore(payload, applicationId, retail212, out message) && (message is MagRetailPartyInvite || message is MagRetailPartyInviteResponse ||
                 message is MagRetailPartyLeave || message is MagRetailPartyOpenInvite || message is MagRetailPartyRejoinRequest || message is MagRetailCancelJoinRequest || message is MagTrainingCompletedRequest || message is MagKeepAlive || message is MagJoinGameRequest || message is MagServerStatusRequest || message is MagHello || message is MagProtocolInfo || message is MagAccountLoginRequest || message is MagCharacterDataRequest ||
                 message is MagNpAuthenticateRequest || message is MagUniverseListRequest || message is MagRetailPatchRequest || message is MagPatch212Request || message is MagRetailAccountLogoutRequest ||
-                message is MagNewsEulaRequest || message is MagCharacterListRequest || message is MagCreateCharacterRequest || message is MagDeleteCharacterRequest || message is MagLoadoutUpdateRequest || message is MagRetailLoadoutDeleteRequest || message is MagPurchaseSkillRequest || message is MagRetailSkillRespecRequest || message is MagRetailNominationsUpdate ||
+                message is MagNewsEulaRequest || message is MagCharacterListRequest || message is MagCreateCharacterRequest || message is MagDeleteCharacterRequest || message is MagLoadoutUpdateRequest || message is MagRetailLoadoutDeleteRequest || message is MagPurchaseSkillRequest || message is MagPurchaseSkill212Request || message is MagRetailSkillRespecRequest || message is MagRetailNominationsUpdate ||
                 message is MagRetailPlayerOnlineRequest || message is MagRetailPlayerGameInfoRequest)) return true;
             message = null;
             return false;
@@ -207,6 +208,7 @@ namespace RT.Models.MAG
                     case MagRetailPlayerGameInfoResponse gameInfo:
                         gameInfo.AccountId = reader.ReadUInt32(); gameInfo.GameId = reader.ReadUInt32(); gameInfo.LevelName = reader.ReadString();
                         gameInfo.GameType = reader.ReadByte(); gameInfo.TrailingValue1 = reader.ReadByte(); gameInfo.TrailingValue2 = reader.ReadByte();
+                        if (retail212) gameInfo.TrailingValue3 = reader.ReadByte();
                         break;
                     case MagRetailPatchRequest patch:
                         patch.HighestVersion = unchecked((int)reader.ReadUInt32()); patch.InitialVersion = unchecked((int)reader.ReadUInt32());
@@ -454,6 +456,7 @@ namespace RT.Models.MAG
                 case MagRetailPlayerGameInfoResponse gameInfo:
                     writer.WriteUInt32(gameInfo.AccountId); writer.WriteUInt32(gameInfo.GameId); writer.WriteString(gameInfo.LevelName ?? string.Empty);
                     writer.WriteByte(gameInfo.GameType); writer.WriteByte(gameInfo.TrailingValue1); writer.WriteByte(gameInfo.TrailingValue2);
+                    if (retail212) writer.WriteByte(gameInfo.TrailingValue3);
                     break;
                 case MagPurchaseSkill212Request purchase:
                     writer.WriteUInt16(unchecked((ushort)purchase.SkillId));

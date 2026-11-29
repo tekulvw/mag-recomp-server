@@ -160,6 +160,37 @@ internal static class Profile212Checks
                     "1793 ticket lost portal account identity");
                 if (mapsService) maps.EndPortalSession(); else mas.EndPortalSession();
             }
+            // The 1793 MLS repeats the sign-in on a connection its MAS login already bound: the signed
+            // ticket must name that account, and a plain development name is refused with an answer.
+            foreach (string bound in new[] {vector.GetProperty("player_name").GetString().ToLowerInvariant(), "someoneelse"})
+            {
+                var registry = new MagLoginRegistry();
+                var loginTicket = registry.IssueForAccount(bound, 7, 1, now);
+                var mls = new MagMlsSession {PortalTickets = new MagPortalTicketPolicy(settings, () => now)};
+                Check(mls.TryBind(new RT_MSG_CLIENT_CONNECT_TCP {AppId = 20231, TargetWorldId = 1, AccessToken = loginTicket.AccessToken,
+                    SessionKey = loginTicket.SessionKey}, registry, "synthetic-portal-mls", now) && mls.Accept(now) && mls.CompleteTransport(now),
+                    "1793 portal MLS bind failed");
+                mls.HandleMany(RawEnvelope(MagMessageCodec.SerializeForProtocol(new MagHello(), 20231, 1793)), now);
+                mls.HandleMany(RawEnvelope(MagMessageCodec.SerializeForProtocol(new MagProtocolInfo {ProtocolVersion = 1793}, 20231, 1793), 1), now);
+                MagMessage MlsSignIn(MagMessage request)
+                {
+                    var reply = mls.HandleMany(RawEnvelope(MagMessageCodec.SerializeForProtocol(request, 20231, 1793), 1), now).Single();
+                    bool ok = MagMessageCodec.TryParseForProtocol(reply.Payload, 20231, 1793, out var parsed);
+                    Check(ok && reply.PluginId == 1, "Malformed MLS sign-in reply");
+                    return parsed;
+                }
+                var plainName = new MagRetailNpAuthenticateRequest {FullTicketSize = 12, TicketChunkSize = 12, LastMessage = true};
+                Encoding.ASCII.GetBytes("synthetic212").CopyTo(plainName.TicketChunk, 0);
+                Check(MlsSignIn(plainName) is MagRetailNpAuthenticateResponse {Success: false}, "Required1793 MLS accepted a plain development name");
+                var signed = new MagRetailNpAuthenticateRequest {FullTicketSize = (ushort)bytes.Count,
+                    TicketChunkSize = (ushort)bytes.Count, LastMessage = true, TransactionId = 24};
+                bytes.CopyTo(signed.TicketChunk);
+                bool matches = bound != "someoneelse";
+                Check(MlsSignIn(signed) is MagRetailNpAuthenticateResponse {TransactionId: 24} answer && answer.Success == matches &&
+                    mls.StorageStatus == (matches ? "np-auth-bound-account" : "np-auth-other-account"),
+                    "1793 MLS signed ticket result wrong for bound account " + bound + ": " + mls.StorageStatus);
+                registry.Release("synthetic-portal-mls");
+            }
         }
         finally {Server.Medius.Program.Settings.MagApplicationId = oldApp; Server.Medius.Program.Settings.MagProtocolVersion = oldProtocol;}
     }
