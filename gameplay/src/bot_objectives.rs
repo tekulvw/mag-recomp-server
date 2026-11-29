@@ -421,6 +421,18 @@ impl Task {
         self.goal = None;
         self.retry_at = now;
     }
+    /// The bot stood in place too long (`bot_progress`): plan the task again
+    /// from where it stands, starting from the next destination candidate.
+    pub(super) fn replan_from_here(&mut self, now: Duration) {
+        self.goal = None;
+        self.continuing = false;
+        self.recovering = false;
+        self.routed = false;
+        self.retry_at = now;
+        self.candidate_attempts = self.candidate_attempts.saturating_add(1);
+        self.progress_distance = None;
+        self.progress_at = now;
+    }
 }
 pub(crate) fn eligible(state: replication::ObjectiveState) -> bool {
     use replication::ObjectiveState::*;

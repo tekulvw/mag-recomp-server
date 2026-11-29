@@ -269,6 +269,8 @@ pub(super) struct WorldBot {
     last_move_since: Option<Duration>,
     last_navigation_status: Option<String>,
     pub(super) task: crate::bot_objectives::Task,
+    /// Whether this life still gets anywhere (`bot_progress`).
+    pub(super) progress: crate::bot_progress::Watch,
 }
 /// A bot's varied kit identity and appearance; kept for all its lives.
 #[derive(Clone, Debug)]
@@ -1310,6 +1312,11 @@ impl<W: Write> Engine<W> {
                 grid.insert_reserved_body(bot.object_index, physical, body)?;
             }
         }
+        for (&id, bot) in &self.bot_registry.bots {
+            if bot.health > 0 && bot.progress.passing(now) {
+                grid.set_passing(id);
+            }
+        }
         Ok(grid)
     }
     pub fn bot_combat_snapshots(&self) -> Vec<BotCombatSnapshot> {
@@ -1750,6 +1757,8 @@ impl<W: Write> Engine<W> {
             .reservations
             .retain(|_, (_, until)| *until > now);
         let body = self.bot_movement_body();
+        // Before the actor grid: it lets the bots this marks pass (bot_progress).
+        self.tick_bot_progress(now, wall)?;
         let mut actors = self.actor_grid(now)?;
         let population = self.tick_timing_start();
         self.reconcile_bot_population(now, wall, &mut actors)?;
@@ -3916,6 +3925,7 @@ impl<W: Write> Engine<W> {
                     last_move_since: None,
                     last_navigation_status: None,
                     task: Default::default(),
+                    progress: Default::default(),
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;
