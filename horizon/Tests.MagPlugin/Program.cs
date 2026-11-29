@@ -28,6 +28,9 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 login reply 0x0031 field offsets and round trip", LoginReply212Checks.ReplyOffsets);
+Test("2.12 issued login reply carries the MLS keys at their offsets", LoginReply212Checks.IssuedReply);
+Test("2.12 login request 0x0030 field offsets", LoginReply212Checks.RequestOffsets);
 Test("2.12 Armory, player-card, nominations and respec IDs keep 1740 bodies", Ids212PostLoginChecks.WireIds);
 Test("2.12 MLS answers Armory, player-card and respec requests under 1793 IDs", Ids212PostLoginChecks.Session);
 Test("2.12 payload capture is off by default and limited to 1793 sessions", PayloadCapture212Checks.OffByDefault);
