@@ -77,6 +77,11 @@ Test("worker drain notices and subscription options parse strictly", WorkerDrain
 Test("configured registry subscription options and worker drain notices", WorkerDrainChecks.Run);
 Test("bundled server NEWS formatting and bounds", ServerNewsChecks.Formatting);
 Test("bundled server NEWS and EULA wire responses", ServerNewsChecks.Run);
+// The loader fixture must configure its synthetic input before a default MAPS
+// session first initializes the immutable, process-wide bundled NEWS value.
+// The production JSON committer requires Linux directory fsync; no bypass.
+if (OperatingSystem.IsLinux())
+    Test("2.12 TCP MAPS close and fresh MAS create login relogin", MapsMasTransportChecks.Run);
 
 Test("active Armory loadout refresh", ActiveLoadoutRefreshChecks.Run);
 Test("typed worker match profile bridge", MatchProfileBridgeChecks.Run);
