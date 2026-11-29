@@ -80,7 +80,7 @@ fn header_212(bytes: &[u8]) -> (BitIn<'_>, u32, u32) {
 #[test]
 fn a_join_snapshot_follows_the_212_field_lists() {
     let v1 = snapshot(1);
-    let done = to_v212(&v1, 1);
+    let done = to_v212(&v1, 1, u32::MAX);
     assert!(done.notes.is_empty(), "{:?}", done.notes);
     let (mut b, sequence, mask) = header_212(&done.bytes);
     assert_eq!(sequence, 1);
@@ -185,7 +185,7 @@ fn transcoding_back_restores_the_engine_bytes() {
     .unwrap();
     for v1 in [snapshot(0), snapshot(1), orders] {
         for entries in [1, 3] {
-            let up = to_v212(&v1, entries);
+            let up = to_v212(&v1, entries, u32::MAX);
             assert!(up.notes.is_empty(), "{:?}", up.notes);
             let back = to_v1(&up.bytes, entries).unwrap();
             assert_eq!(back.bytes, v1);
@@ -207,7 +207,7 @@ fn squad_orders_renumber_the_tagged_handle() {
     }
     .encode_with_profile(retail())
     .unwrap();
-    let done = to_v212(&v1, 1);
+    let done = to_v212(&v1, 1, u32::MAX);
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 9);
     assert_eq!(b.read(1).unwrap(), 1);
@@ -244,7 +244,7 @@ fn the_v1_squad_entry_is_entry_zero_or_dropped() {
     bits.write(0, 1).unwrap();
     let v1 = bits.finish();
     for entries in [1, 2] {
-        let done = to_v212(&v1, entries);
+        let done = to_v212(&v1, entries, u32::MAX);
         assert!(done.notes.is_empty());
         let (mut b, _, _) = header_212(&done.bytes);
         b.read(17).unwrap();
@@ -259,7 +259,7 @@ fn the_v1_squad_entry_is_entry_zero_or_dropped() {
         assert_eq!(b.read(1).unwrap(), 0);
         assert!(b.remaining() < 8);
     }
-    let done = to_v212(&v1, 0);
+    let done = to_v212(&v1, 0, u32::MAX);
     assert_eq!(done.notes, ["v212_field_without_212_slot"]);
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 9);
@@ -288,7 +288,7 @@ fn objectives_keep_their_fields_under_the_new_number() {
     }
     .encode_with_profile(profile)
     .unwrap();
-    let done = to_v212(&v1, 1);
+    let done = to_v212(&v1, 1, u32::MAX);
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 13);
     let mut v1_bits = BitReader::with_profile(&v1, profile);
@@ -320,7 +320,7 @@ fn types_without_a_212_layout_are_dropped() {
         bits.write(0, 1).unwrap();
     }
     bits.write(0, 1).unwrap();
-    let done = to_v212(&bits.finish(), 1);
+    let done = to_v212(&bits.finish(), 1, u32::MAX);
     assert_eq!(done.notes, ["v212_platoon_company_layout_unresolved"]);
     let (b, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (12, 0));
@@ -340,7 +340,7 @@ fn types_without_a_212_layout_are_dropped() {
     .unwrap();
     bits.write(1, 1).unwrap();
     bits.write(0, 16).unwrap();
-    let done = to_v212(&bits.finish(), 1);
+    let done = to_v212(&bits.finish(), 1, u32::MAX);
     assert_eq!(done.notes, ["v212_vehicle_schema_changed"]);
     let (_, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (13, 0));
@@ -442,4 +442,23 @@ fn handles_and_types_renumber_both_ways() {
     assert_eq!(field_to_v212(7, 9, 1), Some(11));
     assert_eq!(field_to_v212(8, 24, 0), None);
     assert_eq!(field_to_v212(8, 24, 2), Some(28));
+}
+
+#[test]
+fn filtered_types_are_parsed_past_and_dropped() {
+    let v1 = snapshot(1);
+    // Character and Squad only: GameState is parsed past and noted.
+    let done = to_v212(&v1, 1, 1 << 3 | 1 << 9);
+    assert_eq!(done.notes, ["v212_type_filtered"]);
+    let (_, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 3 | 1 << 9);
+    // Back to v1.0 it is the snapshot without its GameState list.
+    let back = to_v1(&done.bytes, 1).unwrap();
+    let update = replication::ObjectUpdate::decode_with_profile(&back.bytes, retail()).unwrap();
+    assert_eq!(update.header.object_type_mask, 1 << 3 | 1 << 8);
+    // Nothing allowed: the header alone, same sequence.
+    let done = to_v212(&v1, 1, 0);
+    let (b, sequence, mask) = header_212(&done.bytes);
+    assert_eq!((sequence, mask), (1, 0));
+    assert!(b.remaining() < 8);
 }

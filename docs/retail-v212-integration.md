@@ -334,6 +334,15 @@ confirm:
 | `MAG_GAMEPLAY_V212_SQUAD_ENTRIES` | `1` | Iterated (signed char, u16) entries at the end of a 2.12 Squad (0-16). The 2.12 client registers them while iterating a runtime container until a sentinel, so no code constant gives the count. v1.0 has one such entry (fields 24 and 25), carried as entry 0; with 0 it is dropped. |
 | `MAG_GAMEPLAY_V212_ROLE_TEAM` | `0` | GameInfo's attacker/defender role team (-1 to 2). The 2.12 server's fallback is the first team holding a role, team 0 in attack/defence modes. |
 
+Two diagnostic switches help bisect a native join:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_GAMEPLAY_V212_SNAPSHOT_TYPES` | all | The object types ObjectUpdates may carry, as names (`character`, `mine`, `dmgvolume`, `dsp`, `gamestate`, `squad`, `objective`, `projectile`) or 2.12 numbers, separated by `,` or `+`. Other lists are parsed past, dropped and noted as `v212_type_filtered`; an update left empty keeps its sequence. |
+| `MAG_GAMEPLAY_V212_HEXDUMP` | `0` | `1` records each transcoded outbound ObjectUpdate as `op: v212_update_hex` (the bytes sent). Client messages and the claim are never dumped. |
+
+Both are recorded in `match_configured` and `protocol_1793_enabled`.
+
 Platoon and Company layouts stay unresolved and are dropped; vehicle,
 emplacement and turret worlds are not supported under 1793.
 

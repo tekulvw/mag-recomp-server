@@ -25,16 +25,14 @@ const PSID: [u8; 16] = [
 fn config_defaults_and_bounds() {
     assert_eq!(
         LiveConfig::from_values(None, None),
-        Ok(LiveConfig {
-            squad_entries: 1,
-            role_team: 0
-        })
+        Ok(LiveConfig::default())
     );
     assert_eq!(
         LiveConfig::from_values(Some("0"), Some("-1")),
         Ok(LiveConfig {
             squad_entries: 0,
-            role_team: -1
+            role_team: -1,
+            ..LiveConfig::default()
         })
     );
     assert_eq!(
@@ -53,6 +51,29 @@ fn config_defaults_and_bounds() {
             Err("invalid_v212_role_team")
         );
     }
+}
+
+#[test]
+fn diagnostic_switches_parse_names_and_numbers() {
+    let base = LiveConfig::default();
+    assert_eq!(base.snapshot_types, (1 << 23) - 1);
+    let config = base
+        .with_diagnostics(Some("gamestate,character+objective 4"), Some("1"))
+        .unwrap();
+    assert_eq!(config.snapshot_type_numbers(), [3, 4, 8, 13]);
+    assert!(config.hexdump);
+    let all = base.with_diagnostics(Some(""), None).unwrap();
+    assert_eq!(all, base);
+    for bad in ["vehicle", "23", "x"] {
+        assert_eq!(
+            base.with_diagnostics(Some(bad), None),
+            Err("invalid_v212_snapshot_types")
+        );
+    }
+    assert_eq!(
+        base.with_diagnostics(None, Some("yes")),
+        Err("invalid_v212_hexdump")
+    );
 }
 
 #[test]

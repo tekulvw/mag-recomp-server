@@ -30,6 +30,13 @@ use super::{Message, OptIn, Sender, first_match, v1_message, v212_message};
 pub const SQUAD_ENTRIES_ENV: &str = "MAG_GAMEPLAY_V212_SQUAD_ENTRIES";
 /// The team GameInfo names as holding the attacker/defender role.
 pub const ROLE_TEAM_ENV: &str = "MAG_GAMEPLAY_V212_ROLE_TEAM";
+/// Bisecting aid: the object types ObjectUpdates may carry, as names or 2.12
+/// numbers separated by `,` or `+` (for example `character,gamestate`).
+/// Unset sends every supported type.
+pub const SNAPSHOT_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_SNAPSHOT_TYPES";
+/// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
+pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
+const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// Explicit assumptions a first native join confirms or corrects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,21 +48,71 @@ pub struct LiveConfig {
     /// GameInfo's attacker/defender role team. The 2.12 server's fallback is the
     /// first team holding a role; in attack/defence modes that is team 0.
     pub role_team: i8,
+    /// A mask of the 2.12 object types ObjectUpdates may carry.
+    pub snapshot_types: u32,
+    /// Record each transcoded outbound ObjectUpdate (`v212_update_hex`).
+    pub hexdump: bool,
 }
 impl Default for LiveConfig {
     fn default() -> Self {
         Self {
             squad_entries: 1,
             role_team: 0,
+            snapshot_types: ALL_TYPES,
+            hexdump: false,
         }
     }
 }
 impl LiveConfig {
     pub fn from_env() -> Result<Self, &'static str> {
+        let var = |name| std::env::var(name).ok();
         Self::from_values(
-            std::env::var(SQUAD_ENTRIES_ENV).ok().as_deref(),
-            std::env::var(ROLE_TEAM_ENV).ok().as_deref(),
+            var(SQUAD_ENTRIES_ENV).as_deref(),
+            var(ROLE_TEAM_ENV).as_deref(),
+        )?
+        .with_diagnostics(
+            var(SNAPSHOT_TYPES_ENV).as_deref(),
+            var(HEXDUMP_ENV).as_deref(),
         )
+    }
+    /// Applies the bisecting switches.
+    pub fn with_diagnostics(
+        mut self,
+        snapshot_types: Option<&str>,
+        hexdump: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        if let Some(list) = snapshot_types.filter(|v| !v.trim().is_empty()) {
+            let mut mask = 0;
+            for name in list.split([',', '+', ' ']).filter(|n| !n.is_empty()) {
+                mask |= match name.to_ascii_lowercase().as_str() {
+                    "character" => 1 << 3,
+                    "mine" => 1 << 4,
+                    "dmgvolume" => 1 << 5,
+                    "dsp" | "dynamicsupplypoint" => 1 << 6,
+                    "gamestate" => 1 << 8,
+                    "squad" => 1 << 9,
+                    "objective" => 1 << 13,
+                    "projectile" => 0b1111 << 17,
+                    number => match number.parse::<u8>() {
+                        Ok(n) if usize::from(n) < live_objects::V212_TYPE_BITS => 1 << n,
+                        _ => return Err("invalid_v212_snapshot_types"),
+                    },
+                };
+            }
+            self.snapshot_types = mask;
+        }
+        self.hexdump = match hexdump.unwrap_or("") {
+            "" | "0" => false,
+            "1" => true,
+            _ => return Err("invalid_v212_hexdump"),
+        };
+        Ok(self)
+    }
+    /// The allowed type numbers, ascending, for records.
+    pub fn snapshot_type_numbers(&self) -> Vec<u8> {
+        (0..live_objects::V212_TYPE_BITS as u8)
+            .filter(|t| self.snapshot_types & (1 << t) != 0)
+            .collect()
     }
     pub fn from_values(
         squad_entries: Option<&str>,
@@ -213,7 +270,11 @@ impl Dialect {
         match wire {
             V1_GAME_INFO => return self.game_info(bytes),
             OBJECT_UPDATE => {
-                let done = live_objects::to_v212(bytes, self.config.squad_entries);
+                let done = live_objects::to_v212(
+                    bytes,
+                    self.config.squad_entries,
+                    self.config.snapshot_types,
+                );
                 return Ok(Outbound {
                     messages: if done.bytes.is_empty() {
                         Vec::new()
