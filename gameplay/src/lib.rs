@@ -1430,6 +1430,8 @@ struct Active {
     /// reservation's later events are refused without being decoded.
     refused_protocol: Option<u32>,
 }
+/// Bridge error for a claim the client's profile cannot decode.
+const CLAIM_REFUSED: &str = "claim_refused";
 impl Active {
     fn is_indexed_hospital_gunner(&self) -> bool {
         self.wire_profile.application_id() == 20231
@@ -2074,6 +2076,9 @@ impl<W: Write> Engine<W> {
         if let Some(code) = self.refuse_client_protocol(&request, decoded.as_ref(), wall_secs) {
             return Response::error(request_id, code);
         }
+        if let Some(code) = self.refuse_undecodable_claim(&request, decoded.as_ref(), wall_secs) {
+            return Response::error(request_id, code);
+        }
         let hello = matches!(&request, Request::Hello { .. });
         let selection = matches!(&request, Request::SelectMatchProfile { .. });
         let terminal_allowed = matches!(
@@ -2195,6 +2200,46 @@ impl<W: Write> Engine<W> {
         }?;
         actor.refused_protocol = Some(info.protocol);
         Some(wire_profile::CLIENT_PROTOCOL_REFUSED)
+    }
+    /// A 2.12-shaped claim that this profile cannot decode is refused and recorded
+    /// by length only. 2.12 appends the console OpenPSID, a hardware identifier
+    /// that must never reach the evidence log, which records every other event's
+    /// raw payload. A v1.0 claim never has that shape, so v1.0 is unchanged.
+    fn refuse_undecodable_claim(
+        &mut self,
+        request: &Request,
+        decoded: Option<&DecodedEvent<'_>>,
+        wall_secs: u64,
+    ) -> Option<&'static str> {
+        let (
+            Request::Event {
+                reservation_id,
+                player_id,
+                ..
+            },
+            Some(DecodedEvent {
+                bytes,
+                message: Err(reason),
+                ..
+            }),
+        ) = (request, decoded)
+        else {
+            return None;
+        };
+        let profile = self.reservation_actor(reservation_id)?.wire_profile;
+        let claim = profile.wire_message_type(0x0003).to_be_bytes();
+        if bytes.get(..2) != Some(&claim[..]) || !protocol_v212::first_match::has_claim_shape(bytes)
+        {
+            return None;
+        }
+        if let Err(code) = self.record(
+            json!({"op":"claim_refused","reservation_id":reservation_id,"player_id":player_id,
+                "payload_bytes":bytes.len(),"reason":reason}),
+            wall_secs,
+        ) {
+            return Some(code);
+        }
+        Some(CLAIM_REFUSED)
     }
     fn discovery_response(&self, request_id: String) -> Response {
         let mut capabilities = vec![

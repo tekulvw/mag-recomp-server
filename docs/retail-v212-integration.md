@@ -243,10 +243,31 @@ only numbers, widths and orders are recorded in source.
   EnterGame, TimeRequest/Response, CorrectionAck items, Hit, FireGrenade,
   Heal, Death, the respawn, seat, squad and spawn-selection messages, and the
   others marked `Same` in the table.
-- ClaimReservation `0004`. The u32 local IP is removed, and a bool and two u64
-  values follow the three key strings, leaving the u64s bit-unaligned.
-- GameInfo `020C` as a sequence of positions and widths: level string, 2×u32,
-  4 enum bytes, 6×i16, i8, u8. It no longer carries the client index.
+- ClaimReservation `0004`. The u32 local IP is removed. After the three key
+  strings come a bool saying whether the console's voice port (headset) is
+  available, then the console's 16-byte **OpenPSID**: low 8 bytes, then high 8
+  bytes, both unaligned behind the bool, and zero if the console's lookup
+  failed.
+  - The OpenPSID is a hardware identifier. It is opaque
+    (`ConsoleOpenPsid`), never required or validated, and never logged.
+  - `Debug` redacts it, along with the NP identity and keys.
+  - A 2.12-shaped claim reaching a v1.0 worker is refused as `claim_refused`
+    and recorded by length only, because event records otherwise keep the raw
+    payload.
+  - Any voice-flag value is accepted.
+- GameInfo `020C`, in wire order:
+  1. level name;
+  2. u32 match start time, in ms on the server clock;
+  3. u32 unknown global (send 0);
+  4. three faction bytes for teams 0, 1 and 2 (`0xFF` for none);
+  5. i8 attacker/defender role team (−1 for none);
+  6. 3×i16 maximum (starting) points;
+  7. 3×i16 current points;
+  8. i8 game type (4 when there are no match settings, otherwise the mode);
+  9. u8 unknown flag (send 0).
+
+  A two-team match sends team 2 with faction `0xFF` and zero points
+  (`GameInfo::two_teams`). The message no longer carries the client index.
 - The new ClientReservationResponse `0005`, a u16 client index.
 - The ObjectUpdate header: v1.0 order, with a 23-bit type mask (151 bits).
 - Replication object types (`protocol_v212/objects.rs`):
@@ -277,7 +298,8 @@ only numbers, widths and orders are recorded in source.
   - vehicles and emplacements, whose turret blocks moved into separate Turret
     objects and whose throttle field uses an underived codec;
   - Turret, GroundDrone and Deployable;
-  - Squad, Platoon and Company, where the slot and list lengths are still open;
+  - Squad, Platoon and Company, whose trailing entries are registered while
+    iterating a runtime container, so their count needs a capture (below);
   - AiSquad and Observer, which are low confidence.
 
   No live encoder renumbers handles yet.
@@ -286,15 +308,36 @@ only numbers, widths and orders are recorded in source.
   announces 1740; when 1793 gameplay is enabled it should echo the client's
   value or send 1793. The gameplay worker refuses a 1793 ProtocolInfo either
   way.
-- **GameInfo meanings.** Only the level name is named. The two u32 values,
-  four enum bytes, six i16 values, the i8 and the trailing u8 are `unnamed_*`.
-  They probably hold times, factions, three-team scores and the game type,
-  which is not proven. The GameInfo-then-ClientReservationResponse send order
-  comes from a single code path.
-- **Other unnamed members.** The claim's bool and two u64 values, the
-  CharacterStats trailing bit and the two Repair vectors are unnamed. Team
-  values 2 and 3 in ScoreChange and EndOfGame are unnamed. The u64 values are
-  read as 64 MSB-first bits, like every other field.
+- **GameInfo.** Two members are provisional:
+  - Item 2 is read as the match start time because it takes v1.0's
+    start-time slot (medium confidence).
+  - Item 9, the trailing flag, is unknown; send 0.
+
+  Item 3 is also unknown; send 0. The GameInfo-then-ClientReservationResponse
+  send order comes from a single code path.
+- **Other unnamed members.** The CharacterStats trailing bit and the two Repair
+  vectors are unnamed. So are team values 2 and 3 in ScoreChange and
+  EndOfGame; they are presumably the third team.
+- **Squad, Platoon and Company layouts** (refused in code):
+  - **Squad (type 9).** The base has 18 fields:
+    - common active and owner;
+    - 8 member u16;
+    - leader, spawn point and objective u16;
+    - u32 order;
+    - waypoint vector;
+    - bool;
+    - a new bool and a new u32 (indices 16 and 17).
+
+    The MAG part follows: 8 ability-data fields (18 to 25), two u16 (26, 27),
+    then iterated (signed char, u16) entries from index 28. With no entries a
+    Squad has 28 fields.
+  - **Platoon (type 11).** 8 member u16 (2 to 9), then iterated signed-char
+    entries, then one more field (probably ability data).
+  - **Company (type 12).** 9 u16 (2 to 10), then iterated signed-char entries,
+    then one more field.
+  - **Entry counts.** The iterated entry counts are runtime data, not code
+    constants, so they need a capture or a live field-count read before the
+    first join.
 - **TaggedObject/frago collision.** SquadPlatoonFrago (u32 + u16) is
   constructed with TaggedObject's `0217`, while the receiver handles `0218`.
   The table splits `0217` by body length (4 bytes tag, 6 bytes frago) as a
@@ -310,11 +353,12 @@ Before 1793 gameplay can be enabled, it needs:
 - 2.12 body codecs for the infantry-path objects;
 - profile-aware encoders for every live message, including handle renumbering;
 - the DME protocol value;
-- named GameInfo fields, plus a decision on the new claim values;
+- confirmation of the provisional GameInfo members;
 - a 2.12 wire-profile entry selected by protocol;
 - a first native connect that confirms all of the above.
 
-Vehicles, squads and platoons need their open layouts resolved first.
+Vehicles need their open layouts resolved, and squads, platoons and companies
+need their entry counts, first.
 
 ## MLS wallet, server status and unlocks (protocol 1793)
 

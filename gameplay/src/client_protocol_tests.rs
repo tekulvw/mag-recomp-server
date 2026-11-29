@@ -125,3 +125,40 @@ fn any_protocol_other_than_the_profiles_is_refused_with_its_own_reason() {
     let logged = records(&engine, "client_protocol_refused");
     assert_eq!(logged[0]["reason"], "unsupported_gameplay_protocol");
 }
+
+#[test]
+fn a_212_claim_reaching_a_v1_worker_never_logs_its_open_psid() {
+    use crate::protocol_v212::{OptIn, first_match};
+    let mut engine = engine();
+    reserve(&mut engine, 0);
+    let opt_in = OptIn::from_value(Some("1")).unwrap();
+    let identity = [0x42; 36];
+    let psid = [
+        0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18, 0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f,
+        0x90,
+    ];
+    let claim = first_match::ClaimReservation {
+        np_identity: &identity,
+        clan: b"",
+        public_key: b"pk",
+        private_key: b"vk",
+        symmetric_key: b"sk",
+        voice_port_available: true,
+        console_open_psid: first_match::ConsoleOpenPsid::from_bytes(psid),
+    }
+    .encode(opt_in)
+    .unwrap();
+    // Without a ProtocolInfo first, the claim reaches the v1.0 decoder.
+    let response = event(&mut engine, 0, &claim);
+    assert_eq!(response.error.as_deref(), Some("claim_refused"));
+    let logged = records(&engine, "claim_refused");
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0]["payload_bytes"], claim.len());
+    let log = std::str::from_utf8(&engine.writer).unwrap().to_lowercase();
+    // Every byte-aligned and bit-shifted view of the identifier stays out.
+    let wire = protocol::encode_hex(&claim);
+    assert!(!log.contains(&wire));
+    assert!(!log.contains(&protocol::encode_hex(&claim[claim.len() - 17..])));
+    assert!(!log.contains(&protocol::encode_hex(&psid[..4])));
+    assert!(records(&engine, "event").is_empty());
+}

@@ -3,8 +3,8 @@
 //! an [`OptIn`] and nothing in the live engine calls them.
 //!
 //! Field names say what is known. Where the review recorded a field's position
-//! and width but not its meaning, the name says so (`unnamed_*`), and callers
-//! must supply the value explicitly; no codec invents a default.
+//! and width but not its meaning, the name says so (`unnamed_*` or `unknown_*`),
+//! and callers must supply the value explicitly.
 //!
 //! The ObjectUpdate codec reads and writes the header and its 23-bit type mask
 //! only. An update naming a type off the infantry path is refused with that
@@ -117,20 +117,68 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The console's 16-byte OpenPSID, which 2.12 appends to every claim. It is a
+/// **hardware identifier**: the server treats it as opaque, never requires or
+/// validates a value, and never logs it. `Debug` prints `<redacted>`, and the
+/// type has no `Display` or serialization. A client whose lookup failed sends
+/// all zeros.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ConsoleOpenPsid {
+    high: u64,
+    low: u64,
+}
+impl ConsoleOpenPsid {
+    /// The identifier in its natural byte order (high half first).
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        let (high, low) = bytes.split_at(8);
+        Self {
+            high: u64::from_be_bytes(high.try_into().expect("8 bytes")),
+            low: u64::from_be_bytes(low.try_into().expect("8 bytes")),
+        }
+    }
+    pub fn to_bytes(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&self.high.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.low.to_be_bytes());
+        bytes
+    }
+}
+impl std::fmt::Debug for ConsoleOpenPsid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// 2.12 ClaimReservation (`0x0004`, client). Against v1.0 the u32 local IP after
-/// the clan string is gone, and a bool and two u64 values follow the three key
-/// strings. That bool leaves both u64 values unaligned. Their meanings are not
-/// established; the first is the one the client writes first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// the clan string is gone. After the three key strings come a bool that says
+/// whether the console's voice port (headset) is available, then the console
+/// OpenPSID: its low 8 bytes, then its high 8 bytes, each unaligned behind the
+/// bool. Any bool value is accepted.
+///
+/// `Debug` shows only the voice flag and the string lengths: the identity, keys
+/// and OpenPSID are redacted.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClaimReservation<'a> {
     pub np_identity: &'a [u8; 36],
     pub clan: &'a [u8],
     pub public_key: &'a [u8],
     pub private_key: &'a [u8],
     pub symmetric_key: &'a [u8],
-    pub unnamed_flag: bool,
-    pub unnamed_first_u64: u64,
-    pub unnamed_second_u64: u64,
+    pub voice_port_available: bool,
+    pub console_open_psid: ConsoleOpenPsid,
+}
+impl std::fmt::Debug for ClaimReservation<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimReservation")
+            .field("np_identity", &format_args!("<redacted>"))
+            .field("clan_bytes", &self.clan.len())
+            .field("public_key_bytes", &self.public_key.len())
+            .field("private_key_bytes", &self.private_key.len())
+            .field("symmetric_key_bytes", &self.symmetric_key.len())
+            .field("voice_port_available", &self.voice_port_available)
+            .field("console_open_psid", &self.console_open_psid)
+            .finish()
+    }
 }
 impl<'a> ClaimReservation<'a> {
     pub fn decode(opt_in: OptIn, bytes: &'a [u8]) -> Result<Self, &'static str> {
@@ -140,18 +188,24 @@ impl<'a> ClaimReservation<'a> {
             .take(36)?
             .try_into()
             .map_err(|_| "invalid_np_identity_size")?;
-        let claim = Self {
-            np_identity,
-            clan: r.string()?,
-            public_key: r.string()?,
-            private_key: r.string()?,
-            symmetric_key: r.string()?,
-            unnamed_flag: r.read(1)? != 0,
-            unnamed_first_u64: r.read(64)?,
-            unnamed_second_u64: r.read(64)?,
-        };
+        let clan = r.string()?;
+        let public_key = r.string()?;
+        let private_key = r.string()?;
+        let symmetric_key = r.string()?;
+        let voice_port_available = r.read(1)? != 0;
+        // The low half is written first.
+        let low = r.read(64)?;
+        let high = r.read(64)?;
         r.finish()?;
-        Ok(claim)
+        Ok(Self {
+            np_identity,
+            clan,
+            public_key,
+            private_key,
+            symmetric_key,
+            voice_port_available,
+            console_open_psid: ConsoleOpenPsid { high, low },
+        })
     }
     pub fn encode(&self, opt_in: OptIn) -> Result<Vec<u8>, &'static str> {
         let mut b = Bits::new();
@@ -165,30 +219,76 @@ impl<'a> ClaimReservation<'a> {
         ] {
             b.string(value)?;
         }
-        b.write(self.unnamed_flag.into(), 1)?;
-        b.write(self.unnamed_first_u64, 64)?;
-        b.write(self.unnamed_second_u64, 64)?;
+        b.write(self.voice_port_available.into(), 1)?;
+        b.write(self.console_open_psid.low, 64)?;
+        b.write(self.console_open_psid.high, 64)?;
         Ok(b.finish())
     }
 }
 
+/// Whether `bytes` have the shape of a 2.12 claim. This needs no opt-in: the
+/// live engine uses it only to keep such a claim's OpenPSID out of its logs.
+pub(crate) fn has_claim_shape(bytes: &[u8]) -> bool {
+    ClaimReservation::decode(OptIn(()), bytes).is_ok()
+}
+
+/// A faction byte for a team the match does not have.
+pub const NO_FACTION: u8 = 0xff;
+/// The role-team value when no team is attacker or defender.
+pub const NO_ROLE_TEAM: i8 = -1;
+/// The game type a server without match settings announces.
+pub const GAME_TYPE_WITHOUT_MATCH_SETTINGS: i8 = 4;
+
 /// 2.12 GameInfo (`0x020C`, server). It no longer carries the client index; that
-/// moved to [`ClientReservationResponse`]. The level name is the only member
-/// whose meaning is established. By position the rest are two u32 values, four
-/// enum bytes, six i16 values, an i8 and a trailing u8. The review suggests they
-/// hold times, factions, three-team scores and the game type, which is not yet
-/// proven, so callers supply every value.
+/// moved to [`ClientReservationResponse`]. Every per-team member covers three
+/// teams. A two-team match sends [`NO_FACTION`] and zero points for team 2;
+/// [`GameInfo::two_teams`] builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameInfo {
     pub level_name: String,
-    pub unnamed_u32: [u32; 2],
-    pub unnamed_enums: [u8; 4],
-    pub unnamed_i16: [i16; 6],
-    pub unnamed_i8: i8,
-    pub unnamed_trailing_u8: u8,
+    /// Match start time on the server clock, in milliseconds. Provisional: it
+    /// takes v1.0's start-time slot, but its meaning is not fully proven.
+    pub match_start_time_ms: u32,
+    /// A global word of unknown meaning. Provisional: send 0.
+    pub unknown_global: u32,
+    /// Faction of teams 0, 1 and 2, or [`NO_FACTION`].
+    pub team_factions: [u8; 3],
+    /// The team that holds the attacker/defender role, or [`NO_ROLE_TEAM`].
+    pub role_team: i8,
+    /// Maximum (starting) points of teams 0, 1 and 2.
+    pub maximum_points: [i16; 3],
+    /// Current points of teams 0, 1 and 2.
+    pub current_points: [i16; 3],
+    /// The mode, or [`GAME_TYPE_WITHOUT_MATCH_SETTINGS`].
+    pub game_type: i8,
+    /// A flag of unknown meaning. Provisional: send 0.
+    pub unknown_flag: u8,
 }
 impl GameInfo {
     const FIXED_BYTES: usize = 2 + 2 + 8 + 4 + 12 + 1 + 1;
+    /// A two-team match: team 2 has no faction and zero points, and both
+    /// unknown members are 0.
+    pub fn two_teams(
+        level_name: String,
+        match_start_time_ms: u32,
+        team_factions: [u8; 2],
+        role_team: i8,
+        maximum_points: [i16; 2],
+        current_points: [i16; 2],
+        game_type: i8,
+    ) -> Self {
+        Self {
+            level_name,
+            match_start_time_ms,
+            unknown_global: 0,
+            team_factions: [team_factions[0], team_factions[1], NO_FACTION],
+            role_team,
+            maximum_points: [maximum_points[0], maximum_points[1], 0],
+            current_points: [current_points[0], current_points[1], 0],
+            game_type,
+            unknown_flag: 0,
+        }
+    }
     pub fn encode(&self, opt_in: OptIn) -> Result<Vec<u8>, &'static str> {
         if self.level_name.len() > MAX_MESSAGE_BYTES - Self::FIXED_BYTES {
             return Err("game_info_too_long");
@@ -196,15 +296,15 @@ impl GameInfo {
         let mut b = Bits::new();
         b.write(id(Message::GameInfo, opt_in).into(), 16)?;
         b.string(self.level_name.as_bytes())?;
-        for value in self.unnamed_u32 {
-            b.write(value.into(), 32)?;
+        b.write(self.match_start_time_ms.into(), 32)?;
+        b.write(self.unknown_global.into(), 32)?;
+        b.bytes(&self.team_factions)?;
+        b.write(u64::from(self.role_team as u8), 8)?;
+        for value in self.maximum_points.iter().chain(&self.current_points) {
+            b.write(u64::from(*value as u16), 16)?;
         }
-        b.bytes(&self.unnamed_enums)?;
-        for value in self.unnamed_i16 {
-            b.write(u64::from(value as u16), 16)?;
-        }
-        b.write(u64::from(self.unnamed_i8 as u8), 8)?;
-        b.write(self.unnamed_trailing_u8.into(), 8)?;
+        b.write(u64::from(self.game_type as u8), 8)?;
+        b.write(self.unknown_flag.into(), 8)?;
         Ok(b.finish())
     }
     pub fn decode(opt_in: OptIn, bytes: &[u8]) -> Result<Self, &'static str> {
@@ -213,27 +313,31 @@ impl GameInfo {
         let level_name = std::str::from_utf8(r.string()?)
             .map_err(|_| "invalid_game_info_level_name")?
             .to_owned();
-        let mut info = Self {
-            level_name,
-            unnamed_u32: [0; 2],
-            unnamed_enums: [0; 4],
-            unnamed_i16: [0; 6],
-            unnamed_i8: 0,
-            unnamed_trailing_u8: 0,
-        };
-        for value in &mut info.unnamed_u32 {
-            *value = r.read(32)? as u32;
-        }
-        for value in &mut info.unnamed_enums {
+        let match_start_time_ms = r.read(32)? as u32;
+        let unknown_global = r.read(32)? as u32;
+        let mut team_factions = [0; 3];
+        for value in &mut team_factions {
             *value = r.read(8)? as u8;
         }
-        for value in &mut info.unnamed_i16 {
+        let role_team = r.read(8)? as u8 as i8;
+        let mut points = [0i16; 6];
+        for value in &mut points {
             *value = r.read(16)? as u16 as i16;
         }
-        info.unnamed_i8 = r.read(8)? as u8 as i8;
-        info.unnamed_trailing_u8 = r.read(8)? as u8;
+        let game_type = r.read(8)? as u8 as i8;
+        let unknown_flag = r.read(8)? as u8;
         r.finish()?;
-        Ok(info)
+        Ok(Self {
+            level_name,
+            match_start_time_ms,
+            unknown_global,
+            team_factions,
+            role_team,
+            maximum_points: [points[0], points[1], points[2]],
+            current_points: [points[3], points[4], points[5]],
+            game_type,
+            unknown_flag,
+        })
     }
 }
 
@@ -518,25 +622,43 @@ mod tests {
     }
 
     #[test]
-    fn claim_drops_the_ip_and_appends_an_unaligned_flag_and_two_u64() {
+    fn claim_drops_the_ip_and_appends_the_voice_flag_and_open_psid() {
         let opt_in = opt_in();
         let identity = [0x11; 36];
+        // Invented identifier: high half 8000..0001, low half 0123..cdef.
+        let mut psid = [0; 16];
+        psid[0] = 0x80;
+        psid[7] = 0x01;
+        psid[8..].copy_from_slice(&0x0123_4567_89ab_cdef_u64.to_be_bytes());
         let claim = ClaimReservation {
             np_identity: &identity,
             clan: b"ab",
             public_key: b"p",
             private_key: b"",
             symmetric_key: b"sk",
-            unnamed_flag: true,
-            unnamed_first_u64: 0x0123_4567_89ab_cdef,
-            unnamed_second_u64: 0x8000_0000_0000_0001,
+            voice_port_available: true,
+            console_open_psid: ConsoleOpenPsid::from_bytes(psid),
         };
         let wire = claim.encode(opt_in).unwrap();
         // id, identity, four strings (2+2, 2+1, 2+0, 2+2), then 129 bits in 17 bytes.
         assert_eq!(wire.len(), 2 + 36 + 4 + 3 + 2 + 4 + 17);
         assert_eq!(&wire[..2], &[0x00, 0x04]);
         let tail = &wire[wire.len() - 17..];
+        // The flag bit, then the low half, then the high half.
         assert_eq!(hex(tail), "8091a2b3c4d5e6f7c00000000000000080");
+        let decoded = ClaimReservation::decode(opt_in, &wire).unwrap();
+        assert_eq!(decoded.console_open_psid.to_bytes(), psid);
+        // Any flag value is accepted, and an all-zero identifier is ordinary.
+        let quiet = ClaimReservation {
+            voice_port_available: false,
+            console_open_psid: ConsoleOpenPsid::from_bytes([0; 16]),
+            ..claim.clone()
+        };
+        let quiet_wire = quiet.encode(opt_in).unwrap();
+        assert_eq!(
+            ClaimReservation::decode(opt_in, &quiet_wire).unwrap(),
+            quiet
+        );
         assert_eq!(ClaimReservation::decode(opt_in, &wire).unwrap(), claim);
         for length in 0..wire.len() {
             assert!(ClaimReservation::decode(opt_in, &wire[..length]).is_err());
@@ -550,6 +672,50 @@ mod tests {
             ClaimReservation::decode(opt_in, &padded),
             Err("nonzero_v212_padding")
         );
+    }
+
+    #[test]
+    fn claim_debug_never_shows_the_open_psid_identity_or_keys() {
+        let identity = [0x5c; 36];
+        let psid = [
+            0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18, 0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e,
+            0x8f, 0x90,
+        ];
+        let claim = ClaimReservation {
+            np_identity: &identity,
+            clan: b"clan-secret",
+            public_key: b"public-secret",
+            private_key: b"private-secret",
+            symmetric_key: b"symmetric-secret",
+            voice_port_available: true,
+            console_open_psid: ConsoleOpenPsid::from_bytes(psid),
+        };
+        let high = u64::from_be_bytes(psid[..8].try_into().unwrap());
+        let low = u64::from_be_bytes(psid[8..].try_into().unwrap());
+        for text in [
+            format!("{claim:?}"),
+            format!("{claim:#?}"),
+            format!("{:?}", claim.console_open_psid),
+        ] {
+            assert!(text.contains("<redacted>"), "{text}");
+            let lower = text.to_lowercase();
+            for leak in [
+                format!("{high}"),
+                format!("{low}"),
+                format!("{high:x}"),
+                format!("{low:x}"),
+                format!("{psid:?}"),
+                format!("{:?}", &psid[..8]),
+                format!("{:?}", &psid[8..]),
+                crate::protocol::encode_hex(&psid),
+                psid[0].to_string(),
+                psid[15].to_string(),
+                format!("{:?}", &identity[..4]),
+                "secret".into(),
+            ] {
+                assert!(!lower.contains(&leak.to_lowercase()), "{leak} in {text}");
+            }
+        }
     }
 
     #[test]
@@ -568,11 +734,14 @@ mod tests {
         let opt_in = opt_in();
         let info = GameInfo {
             level_name: "synthetic".into(),
-            unnamed_u32: [0x0102_0304, 0xa0b0_c0d0],
-            unnamed_enums: [1, 2, 3, 4],
-            unnamed_i16: [-1, 2, -3, 4, -5, 6],
-            unnamed_i8: -2,
-            unnamed_trailing_u8: 0x7f,
+            match_start_time_ms: 0x0102_0304,
+            unknown_global: 0xa0b0_c0d0,
+            team_factions: [1, 2, 3],
+            role_team: 4,
+            maximum_points: [-1, 2, -3],
+            current_points: [4, -5, 6],
+            game_type: -2,
+            unknown_flag: 0x7f,
         };
         let [first, second] = claim_reply(opt_in, &info, 0x0102).unwrap();
         assert_eq!(&first[..2], &[0x02, 0x0c]);
@@ -588,6 +757,25 @@ mod tests {
             ClientReservationResponse {
                 client_index: 0x0102
             }
+        );
+        // A two-team match leaves team 2 without a faction or points.
+        let two = GameInfo::two_teams("synthetic".into(), 9, [0, 1], 1, [300, 300], [250, 300], 2);
+        assert_eq!(two.team_factions, [0, 1, NO_FACTION]);
+        assert_eq!((two.maximum_points[2], two.current_points[2]), (0, 0));
+        assert_eq!((two.unknown_global, two.unknown_flag), (0, 0));
+        let wire = two.encode(opt_in).unwrap();
+        assert_eq!(
+            hex(&wire[2 + 2 + 9..]),
+            "000000090000000000 01ff01 012c012c0000 00fa012c0000 0200".replace(' ', "")
+        );
+        let none = GameInfo {
+            role_team: NO_ROLE_TEAM,
+            game_type: GAME_TYPE_WITHOUT_MATCH_SETTINGS,
+            ..two
+        };
+        assert_eq!(
+            GameInfo::decode(opt_in, &none.encode(opt_in).unwrap()).unwrap(),
+            none
         );
         // v1.0 GameInfo was 0x0005; the 2.12 reservation response is not it.
         assert!(GameInfo::decode(opt_in, &second).is_err());
