@@ -34,6 +34,12 @@ namespace Server.Medius
 
         }
 
+        // A 2.12 session gives the lobby only its queue messages, translated to the v1.0 classes.
+        static bool TryParseGameplay(byte[] payload, int applicationId, uint protocol, out RT.Models.MAG.MagMessage message) =>
+            protocol == 1793
+                ? Mag212LobbyTranslation.TryParseLobbyRequest(payload, applicationId, out message)
+                : MagPluginRouting.TryParseClient(payload, applicationId, protocol, out message);
+
         static void RouteRetailQueueCancellation(IMagGameplayLobby lobby, MagMlsSession session,
             RT.Models.MAG.MagRetailCancelJoinRequest cancel)
         {
@@ -239,8 +245,13 @@ namespace Server.Medius
                         if (!Program.Settings.EnableMagAccountLogin || !MagPluginRouting.IsSelectedApplication(data.ApplicationId) || !data.MagMlsSession.IsBound)
                         { Logger.Warn("UNHANDLED MAG MLS plugin on unbound session."); break; }
                         if (Program.GameplayLobby != null && data.MagMlsSession.State == MagMlsSession.SessionState.Ready &&
-                            plugin.IsValid && MagPluginRouting.IsClientPluginId(data.ApplicationId, plugin.PluginId) && MagPluginRouting.TryParseClient(plugin.Payload, data.ApplicationId, data.MagMlsSession.WireProtocolVersion, out var gameplay))
+                            plugin.IsValid && MagPluginRouting.IsClientPluginId(data.ApplicationId, plugin.PluginId) && TryParseGameplay(plugin.Payload, data.ApplicationId, data.MagMlsSession.WireProtocolVersion, out var gameplay))
                         {
+                            // A 2.12 session's queue messages reach the lobby as the v1.0 classes; whatever it
+                            // sends back is written in the 2.12 forms (see Mag212LobbyTranslation).
+                            bool wire212 = data.MagMlsSession.WireProtocolVersion == 1793;
+                            RT.Models.MAG.MagMessage Wire(RT.Models.MAG.MagMessage lobbyMessage) =>
+                                wire212 ? Mag212LobbyTranslation.ToWire(lobbyMessage, (uint)Math.Max(0, Program.Settings.MagMaximumPlayers)) : lobbyMessage;
                             // These four kinds are answered here and never reach the session handler below.
                             if (MagPayloadCapture.Current is { } gameplayCapture && MagPayloadCapture.Applies(data.ApplicationId, data.MagMlsSession.WireProtocolVersion) &&
                                 gameplay is RT.Models.MAG.MagRetailPartyMessage or RT.Models.MAG.MagServerStatusRequest or RT.Models.MAG.MagRetailCancelJoinRequest or RT.Models.MAG.MagJoinGameRequest)
@@ -253,16 +264,19 @@ namespace Server.Medius
                                 break;
                             }
                             if (gameplay is RT.Models.MAG.MagServerStatusRequest status)
-                            { Queue(MagPluginRouting.ToMlsClient(Program.GameplayLobby.Status(status.TransactionId), data.ApplicationId), clientChannel); break; }
+                            { Queue(MagPluginRouting.ToMlsClient(Wire(Program.GameplayLobby.Status(status.TransactionId)), data.ApplicationId), clientChannel); break; }
                             if (gameplay is RT.Models.MAG.MagRetailCancelJoinRequest cancel)
                             { RouteRetailQueueCancellation(Program.GameplayLobby, data.MagMlsSession, cancel); break; }
+                            if (wire212 && gameplay is RT.Models.MAG.MagRetailJoinGameRequest join212 &&
+                                RT.Models.MAG.MagMessageCodec.TryParseForProtocol(plugin.Payload, data.ApplicationId, 1793, out var raw212) && raw212 is RT.Models.MAG.MagJoinGame212Request mask212)
+                                Logger.Info($"MAG 2.12 join kind={mask212.Kind} mask=0x{mask212.Value0:x} game_type={(join212.Value == Mag212LobbyTranslation.UnmappedMode ? "unmapped" : join212.Value.ToString())} value1={mask212.Value1} clientType={mask212.ClientType} partyId={mask212.PartyId}");
                             if (gameplay is RT.Models.MAG.MagJoinGameRequest queuedJoin && Program.GameplayLobby.UsesFactionMatchmaking)
                             {
                                 var queuedSession=data.MagMlsSession;var queuedCharacter=queuedSession.CharacterId;var queuedApplication=data.ApplicationId;
                                 bool CurrentQueueSession()=>clientChannel.Active && ReferenceEquals(data.MagMlsSession,queuedSession) &&
                                     queuedSession.CharacterId==queuedCharacter && queuedSession.State==MagMlsSession.SessionState.Ready && !queuedSession.IsExpired(DateTime.UtcNow);
                                 Program.GameplayLobby.QueueJoin(queuedSession,queuedJoin,
-                                    message=>{if(CurrentQueueSession())Queue(MagPluginRouting.ToMlsClient(message,queuedApplication),clientChannel);},
+                                    message=>{if(CurrentQueueSession())Queue(MagPluginRouting.ToMlsClient(Wire(message),queuedApplication),clientChannel);},
                                     CurrentQueueSession,
                                     record=>{if(CurrentQueueSession()&&record.AccountId==queuedCharacter)Queue(MagPluginRouting.ToMlsClient(
                                         new RT.Models.MAG.MagCharacterRecordNotification {Record=record},queuedApplication),clientChannel);});
@@ -271,11 +285,11 @@ namespace Server.Medius
                             if (gameplay is RT.Models.MAG.MagJoinGameRequest join)
                             { if (join is RT.Models.MAG.MagRetailJoinGameRequest retailJoin)
                                 Logger.Info($"MAG retail join preference={retailJoin.Preference} value0={retailJoin.Value} value1={retailJoin.Value1} clientType={retailJoin.ClientType} partyId={retailJoin.PartyId}");
-                              Queue(MagPluginRouting.ToMlsClient(await Program.GameplayLobby.JoinAsync(data.MagMlsSession, join, record => {
+                              Queue(MagPluginRouting.ToMlsClient(Wire(await Program.GameplayLobby.JoinAsync(data.MagMlsSession, join, record => {
                                 var session = data.MagMlsSession;
                                 if (clientChannel.Active && session.State == MagMlsSession.SessionState.Ready && !session.IsExpired(DateTime.UtcNow) && session.CharacterId == record.AccountId)
                                     Queue(MagPluginRouting.ToMlsClient(new RT.Models.MAG.MagCharacterRecordNotification { Record = record }, session.ApplicationId), clientChannel);
-                            }), data.ApplicationId), clientChannel); break; }
+                            })), data.ApplicationId), clientChannel); break; }
                         }
                         data.MagMlsSession.CharacterStore = Program.CreateCharacterStore();
                         data.MagMlsSession.PortalTickets = Program.PortalTickets;

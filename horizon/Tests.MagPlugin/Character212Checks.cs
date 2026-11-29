@@ -113,6 +113,16 @@ internal static class Character212Checks
             fixture.Env[variable] = value; Reject(() => fixture.Load(), variable);
             if (variable == "MAG_LOCAL_DME") fixture.Env[variable] = "0"; else fixture.Env.Remove(variable);
         }
+        // The opt-in single 2.12 world takes the local DME, and only together with it; never the registry.
+        fixture.Env[MagRetail212CharacterProfile.LocalGameplayVariable] = "1";
+        Reject(() => fixture.Load(), "local gameplay without MAG_LOCAL_DME=1");
+        fixture.Env["MAG_LOCAL_DME"] = "1";
+        Check(fixture.Load().Skills.MaximumSkillId == 159, "Opt-in local 2.12 world refused");
+        fixture.Env["MAG_WORLD_REGISTRY"] = "/x/registry.json"; Reject(() => fixture.Load(), "registry with local gameplay");
+        fixture.Env.Remove("MAG_WORLD_REGISTRY");
+        fixture.Env[MagRetail212CharacterProfile.LocalGameplayVariable] = "yes"; Reject(() => fixture.Load(), "malformed opt-in");
+        fixture.Env[MagRetail212CharacterProfile.LocalGameplayVariable] = "0"; Reject(() => fixture.Load(), "local DME with the opt-in off");
+        fixture.Env.Remove(MagRetail212CharacterProfile.LocalGameplayVariable); fixture.Env["MAG_LOCAL_DME"] = "0";
         foreach (string variable in new[] {"MAG_RETAIL_SKILL_CATALOG", "MAG_RETAIL_ARMORY_CATALOG", "MAG_PROGRESSION_CATALOG"})
         {
             string previous = fixture.Env[variable]; fixture.Env.Remove(variable); Reject(() => fixture.Load(), "missing " + variable);

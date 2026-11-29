@@ -333,7 +333,7 @@ namespace Server.Medius
                 // A 1793 profile has no gameplay lobby or worlds, so every join is refused at once the
                 // way 1740 refuses one it cannot place: a join response with result 2 and no endpoint.
                 var request = (MagJoinGame212Request)queueMessage;
-                StorageStatus = $"queue-join-refused-no-lobby/kind={request.Kind}/party={request.PartyId}";
+                StorageStatus = $"queue-join-refused-no-lobby/kind={request.Kind}/mask=0x{request.Value0:x}/party={request.PartyId}";
                 return new[] { MagPluginRouting.ToMlsClient(new MagJoinGame212Response { TransactionId = request.TransactionId, Result = 2 },
                     ApplicationId, WireProtocolVersion) };
             }
