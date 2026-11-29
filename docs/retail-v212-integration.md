@@ -417,8 +417,12 @@ sign-in; its next messages are the `01FC` clan queries. The 1793 MLS therefore:
   clan list `02` (no clans, status 9), events `15` (acknowledged, status 0) and
   invitations `0E` (none, status 9). Other subtypes are reported unanswered.
 
-The `0036`/`0030` bytes are never logged. Status 9 for an empty list and status
-0 for events are reader-inverse choices awaiting the real client's acceptance.
+The `0036`/`0030` bytes are never logged. A real 2.12 client reached the main
+menu with these replies. Its clan reply handlers treat statuses 0, 1 and 9 as
+success and the 1740 list status 10 as an error, so the list must stay 9. The
+client's repeated FEvent_KickedFromClan comes from its InClan poll, not from
+these replies; only server-pushed clan events (subtypes 22-30, never sent) raise
+it otherwise.
 
 Seven explicit 2.12 queue/status models support offline inspection through
 `TryParseForProtocol` / `SerializeForProtocol` with app 20231/protocol 1793:

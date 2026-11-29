@@ -42,6 +42,7 @@ Test("2.12 MLS sign-in refusals answer and 1740 MLS is unchanged", Mls212PostLog
 Test("2.12 MLS answers wallet and server status and records unlocks after sign-in", Mls212PostLoginChecks.PostSignIn);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
+Test("2.12 clan replies stay the accepted no-clan bytes (status 9, never 10)", Clan212WireChecks.LiveReplyPins);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);
 Test("2.12 offline queue update and confirm fields", Queue212WireChecks.UpdatesAndConfirm);
 Test("2.12 offline full status structure and IEEE bits", Queue212WireChecks.StatusLayout);

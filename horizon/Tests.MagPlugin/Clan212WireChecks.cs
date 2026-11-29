@@ -77,4 +77,19 @@ internal static class Clan212WireChecks
         Check(responseWithPrefix.Length==Invitations.Length && !MagMessageCodec.TryParseForProtocol(responseWithPrefix,20231,1793,out _),
             "An ambiguous clan response entered automatic decoding");
     }
+
+    // The exact 1793 "no clan" replies a real 2.12 client accepted at the main menu. Statuses 0, 1 and
+    // 9 are success in the 2.12 clan reply handlers; the 1740 list status 10 is an error there, and the
+    // events (0x15) ack has no final byte. Do not change these to the 1740 values.
+    public static void LiveReplyPins()
+    {
+        Check(MagClan212Codec.SerializeNoClansResponse(0x00000001,20231,1793).SequenceEqual(Convert.FromHexString("01fd02010000000900000001")),
+            "1793 no-clans reply changed");
+        Check(MagClan212Codec.SerializeNoInvitationsResponse(0x00000004,20231,1793).SequenceEqual(Convert.FromHexString("01fd0e040000000900000001")),
+            "1793 no-invitations reply changed");
+        Check(MagClan212Codec.SerializeSetEventsResponse(0x00000002,0,20231,1793).SequenceEqual(Convert.FromHexString("01fd150200000000000000")),
+            "1793 events ack changed");
+        Check(MagClan212Codec.EmptyStatus == 9 && MagClan212Codec.EmptyStatus != MagRetailClanCodec.StatusNoResults,
+            "1793 empty status must stay 9, not the 1740 list status");
+    }
 }
