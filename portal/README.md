@@ -231,3 +231,43 @@ only its hash is kept), revoke tokens and delete the account (its name stays res
 accounts get tickets through the same API as everyone else, and bans apply to them. Moderators can
 see them, with their tokens' labels and use, but cannot change them, ban them or revoke their
 tokens: they are operator infrastructure, so changing them needs an admin.
+# Optional empty-news process for the 2.12 integration branch
+
+`mag-portal serve-news` runs a separate stateless HTTP listener. It needs no
+database, Google/OIDC configuration, ticket key, portal account or game data:
+
+```sh
+mag-portal serve-news --listen 127.0.0.1:8080 --index-path /news-preview/index.xml
+```
+
+The configured exact `GET` path returns HTTP 200, `application/xml; charset=utf-8`,
+`Cache-Control: no-store` and exactly the 18 UTF-8 bytes `<news format="1"/>`
+(SHA-256 `82cf0c36dfc9313a8f9343980292504e754d85f404fe936521ba9a8a85afb97b`).
+This independently authored empty document follows a statically qualified 2.12
+news-reader branch; native HTTP/news acceptance and character login remain
+unverified. News is not treated as SVO, and success is not claimed as a global
+login requirement. No item URLs or additional downloads are supplied.
+
+`--index-path` is required, must end in `/index.xml`, and must be a canonical
+static ASCII path of at most 256 bytes. Prefix segments accept letters, digits,
+hyphens and underscores. Other methods return 405 with `Allow: GET`. Queries,
+bodies and transfer-encoded requests return 400. Unknown paths return 404 without
+redirects. `/healthz` provides readiness; the normal website, authentication and
+admin routes are absent. The command makes no outbound requests and logs no
+request headers, query strings or bodies.
+
+Route comparisons use the HTTP stack's parsed URI. It can discard a raw
+request-target fragment before the handler sees it; this server is not the
+authorization boundary for the original client URL. The separately qualified
+client HTTP guard must reject fragments before transport.
+
+A portal image built from this branch contains this command. A private deployment can
+explicitly bind `--listen 0.0.0.0:8080` and supply its qualified index path as
+container arguments; the default image command remains `serve`. Homelab owns a
+separate optional Deployment/Service, LAN source restrictions and address
+assignment so news can roll out independently of Medius/MAPS. Do not expose this
+client HTTP path through the shared public portal gateway or staff admin API.
+The client's original configuration preparation and exact local HTTP allowlist
+are separate prerequisites; this command authorizes no deployment or client run.
+Startup emits `news-listening=<bound socket address>`, including the selected port
+when `--listen 127.0.0.1:0` is used for an ephemeral local listener.

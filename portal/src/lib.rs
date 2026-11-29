@@ -10,6 +10,7 @@ pub mod config;
 pub mod db;
 pub mod game_admin;
 pub mod names;
+pub mod news;
 pub mod oidc;
 pub mod player_reports;
 pub mod player_reports_web;

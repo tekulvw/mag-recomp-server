@@ -12,7 +12,7 @@ use mag_portal::config::{self, Settings, TicketIssuer};
 use mag_portal::game_admin::GameAdmin;
 use mag_portal::oidc::{self, OidcClient, ProviderConfig};
 use mag_portal::report_store::StoreArgs;
-use mag_portal::{admin, db, reports, status, web};
+use mag_portal::{admin, db, news, reports, status, web};
 
 #[derive(Parser)]
 #[command(
@@ -29,6 +29,8 @@ struct Cli {
 enum Command {
     /// Serve the website and launcher API.
     Serve(Box<ServeArgs>),
+    /// Serve only the optional stateless empty-news index and health endpoint.
+    ServeNews(NewsArgs),
     /// Apply database migrations and exit.
     Migrate(DatabaseArgs),
     /// Write a new ticket signing key (PKCS#8 PEM) and print its public key.
@@ -68,6 +70,16 @@ struct DatabaseArgs {
     #[arg(long, env = "PORTAL_DB_ACQUIRE_TIMEOUT_SECONDS", default_value_t = 3,
           value_parser = clap::value_parser!(u64).range(1..=60))]
     db_acquire_timeout_seconds: u64,
+}
+
+#[derive(Args)]
+struct NewsArgs {
+    /// Bind explicitly to the container interface when deploying as a private service.
+    #[arg(long, default_value = "127.0.0.1:8080")]
+    listen: String,
+    /// Exact canonical index path, for example /news-preview/index.xml.
+    #[arg(long)]
+    index_path: String,
 }
 
 #[derive(Args)]
@@ -291,6 +303,25 @@ async fn main() -> anyhow::Result<()> {
         .init();
     match Cli::parse().command {
         Command::Serve(args) => serve(*args).await,
+        Command::ServeNews(args) => {
+            let router = news::router(&args.index_path)?;
+            let address: std::net::SocketAddr = args
+                .listen
+                .parse()
+                .context("news listener requires a literal IP address and port")?;
+            let listener = tokio::net::TcpListener::bind(address)
+                .await
+                .with_context(|| format!("listening on {}", args.listen))?;
+            // A stable startup line also supports operators using an ephemeral local port.
+            println!("news-listening={}", listener.local_addr()?);
+            tracing::info!(address = %args.listen, path = %args.index_path, "serving empty news");
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await?;
+            Ok(())
+        }
         Command::Migrate(database) => {
             let pool = connect(&database).await?;
             db::MIGRATOR.run(&pool).await?;
