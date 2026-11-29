@@ -15,24 +15,27 @@ internal static class Character212Checks
     private static void Reject(Action action, string what)
     {try {action();} catch (InvalidDataException) {return;} throw new Exception("Invalid character profile accepted: " + what);}
     private const string Engine = "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
-    private static JsonObject Identity() => new() {
+    internal static JsonObject Identity() => new() {
         ["profile"] = "retail-v2.12-character", ["application_id"] = 20231, ["protocol_version"] = 1793,
         ["engine_sha256"] = Engine, ["source_sha256"] = new JsonObject {
             ["headers"] = "9845c9c024dddbe035578d0afe09fe3022b2d19a7969a89dd0701f8a8e391326",
             ["classes"] = "b6c722ac6acb53710b470b96e394942a03c223a08c0703c42b2d7024d6562325",
             ["equipment"] = "e187f6989d363aef7f782d7d23ef1e38fd94aa338c449b390836fb2137e9d53d"}};
 
-    private sealed class SyntheticCommitter : ICharacterStoreCommitter
+    internal sealed class SyntheticCommitter : ICharacterStoreCommitter
     { public void WriteAtomically(string path, byte[] contents) => File.WriteAllBytes(path, contents); }
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         public readonly string Directory = Path.Combine(Path.GetTempPath(), "mag-character212-" + Guid.NewGuid().ToString("N"));
         public string ArmoryPath => Path.Combine(Directory, "retail-v212-lobby-armory.json");
         public string ProgressionPath => Path.Combine(Directory, "retail-v212-lobby-progression.json");
         public string SkillsPath => Path.Combine(Directory, "retail-v212-lobby-skills.json");
         public string ProfilePath => Path.Combine(Directory, "retail-v212-lobby-profile.json");
+        public string DepotPath => Path.Combine(Directory, "retail-v212-lobby-depot.json");
         public JsonObject Armory, Progression, Skills, Manifest;
+        /// <summary>An optional depot catalog; written and listed in the manifest only when set.</summary>
+        public JsonObject Depot;
         public Dictionary<string, string> Env;
 
         public Fixture()
@@ -78,15 +81,17 @@ internal static class Character212Checks
                 ["MAG_PROGRESSION_CATALOG"] = ProgressionPath, ["MAG_RETAIL_SKILL_CATALOG"] = SkillsPath,
                 ["MAG_TRAINING_COMPLETION_CATALOG"] = ProgressionPath, ["MAG_LOCAL_DME"] = "0"};
         }
-        private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
         public void Write()
         {
             File.WriteAllText(ArmoryPath, Armory.ToJsonString()); File.WriteAllText(ProgressionPath, Progression.ToJsonString());
             File.WriteAllText(SkillsPath, Skills.ToJsonString());
+            if (Depot != null) File.WriteAllText(DepotPath, Depot.ToJsonString());
             JsonObject Member(string path) => new() {["file"] = Path.GetFileName(path), ["sha256"] = Hash(path)};
             Manifest["catalogs"] = new JsonObject {["armory"] = Member(ArmoryPath), ["progression"] = Member(ProgressionPath), ["skills"] = Member(SkillsPath)};
+            if (Depot != null) Manifest["catalogs"]["depot"] = Member(DepotPath);
             File.WriteAllText(ProfilePath, Manifest.ToJsonString());
         }
+        internal static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
         public MagRetail212CharacterProfile Load(int app = 20231, uint protocol = 1793) =>
             MagRetail212CharacterProfile.Load(app, protocol, name => Env.GetValueOrDefault(name));
         public void Dispose() => System.IO.Directory.Delete(Directory, true);

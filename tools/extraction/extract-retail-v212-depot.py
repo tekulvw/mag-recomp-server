@@ -2,7 +2,8 @@
 """Build a private, source-bound 2.12 Supply Depot catalog.
 
 Reads the same exact engine and three effective resources as the 2.12 lobby
-extractor. Projects the depot's per-faction equipment lists (authored order,
+extractor, and writes the whole lobby set with the depot catalog listed in its
+profile manifest. Projects the depot's per-faction equipment lists (authored order,
 price, level gate, loadout cost, category and item group) joined to the 2.12
 ItemList wire IDs and ownership bits, the economy settings and the
 UnlockTable product lists (item packs such as downloadable gear, by 0-based
@@ -133,7 +134,8 @@ def main(argv=None):
         require(path.is_file() and path.stat().st_size <= (128 if name == 'engine' else 32) * 1024 * 1024,
                 'Source missing or exceeds byte budget: ' + name)
         inputs[name] = path.read_bytes()
-    outputs = render(inputs)
+    # The full lobby set, with the depot catalog listed in the lobby profile manifest.
+    outputs = character.render(inputs, extra={'depot': (FILE, render(inputs)[FILE])})
     bootstrap.write_outputs(args.output_dir, outputs)
     print(json.dumps({'profile': character.SUPPORTED.name, 'outputs': {name: sha(data) for name, data in outputs.items()}}))
 

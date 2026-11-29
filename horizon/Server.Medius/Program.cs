@@ -57,6 +57,8 @@ namespace Server.Medius
         public static MagSkillCatalog SkillCatalog { get; private set; }
         public static MagProgressionCatalog ProgressionCatalog { get; private set; }
         public static MagTrainingCompletionCatalog TrainingCompletionCatalog { get; private set; }
+        /// <summary>The 2.12 lobby profile's "everything owned" switch (MAG_V212_EVERYTHING_OWNED).</summary>
+        public static bool EverythingOwned212 { get; private set; }
         public static byte InitialSkillPoints { get; private set; }
         /// <summary>Optional operator starting level for new characters (MAG_STARTING_LEVEL).</summary>
         public static byte? StartingLevel { get; private set; }
@@ -86,6 +88,7 @@ namespace Server.Medius
             store.InitialSkillPoints = Settings.EnableMagCharacterCatalogs ? InitialSkillPoints : (byte)0;
             store.StartingLevel = StartingLevel; store.TrainingLevel = TrainingLevel; store.OpenMatchRowTtl = OpenMatchRowTtl;
             store.RespecPointsFloor = RespecPointsFloor; store.RespecFeeCap = RespecFeeCap;
+            store.EverythingOwned212 = EverythingOwned212;
             store.LedgerMaintenance = message => Logger.Info(message);
             return store;
         }
@@ -186,6 +189,7 @@ namespace Server.Medius
         }
         internal static void LoadCharacterCatalog()
         {
+            EverythingOwned212 = false;
             if (Settings.MagProtocolVersion == 1793 &&
                 MagRetail212CharacterProfile.IsCharacterManifest(Environment.GetEnvironmentVariable(MagRetail212BootstrapProfile.ProfileVariable)))
             {
@@ -199,6 +203,7 @@ namespace Server.Medius
                 InitialSkillPoints = 0;
                 SkillCatalog = character.Skills;
                 TrainingCompletionCatalog = character.Training;
+                EverythingOwned212 = character.EverythingOwned;
                 StartingLevel = ParseStartingLevel(Environment.GetEnvironmentVariable("MAG_STARTING_LEVEL"), ProgressionCatalog);
                 TrainingLevel = ParseTrainingLevel(Environment.GetEnvironmentVariable("MAG_TRAINING_LEVEL"), ProgressionCatalog, TrainingCompletionCatalog);
                 OpenMatchRowTtl = ParseOpenMatchRowTtl(Environment.GetEnvironmentVariable("MAG_REWARD_LEDGER_OPEN_MATCH_TTL_HOURS"));

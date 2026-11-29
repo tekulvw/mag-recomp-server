@@ -698,6 +698,9 @@ namespace RT.Models.MAG
                 writer.WriteBoolean(item != -1); if (item != -1) writer.WriteBits((uint)item, itemBits);
             }
         }
+        /// <summary>The full protocol 1793 character record, as 0x0267/0x0269 carry it, for the 2.12-only economy codec.</summary>
+        internal static void WriteRecord212(MagBitWriter writer, MagCharacterRecord record) => WriteRecord(writer, record, LoadoutItemBits(20231), true, true);
+        internal static MagCharacterRecord ReadRecord212(MagBitReader reader) => ReadRecord(reader, LoadoutItemBits(20231), true, true);
         private static MagCharacterRecord ReadRecord(MagBitReader reader, int itemBits, bool retail, bool retail212)
         {
             var c = new MagCharacterRecord { Name = reader.ReadCString(), AccountId = reader.ReadUInt32(),

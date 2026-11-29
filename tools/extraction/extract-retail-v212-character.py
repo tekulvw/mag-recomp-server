@@ -131,8 +131,9 @@ def skills_catalog(headers, items_by_wire, base, level_count, skill_count=SKILL_
                 equipment_tokens_without_item_ids=missing)
 
 
-def render(inputs, spec=SUPPORTED, skill_count=SKILL_COUNT):
-    """Pure projection over the bootstrap projection; synthetic callers supply an explicit identity spec."""
+def render(inputs, spec=SUPPORTED, skill_count=SKILL_COUNT, extra=None):
+    """Pure projection over the bootstrap projection; synthetic callers supply an explicit identity spec.
+    ``extra`` maps further manifest roles to (file name, payload), such as the Supply Depot catalog."""
     produced = bootstrap.render(inputs, spec)
     armory = json.loads(produced['retail-v212-bootstrap-armory.json'])
     progression = json.loads(produced['retail-v212-bootstrap-progression.json'])
@@ -152,6 +153,9 @@ def render(inputs, spec=SUPPORTED, skill_count=SKILL_COUNT):
         name = f'retail-v212-lobby-{role}.json'
         payload = encode(document)
         require(len(payload) <= 2 * 1024 * 1024, 'Normalized catalog exceeds runtime byte bound.')
+        outputs[name] = payload; members[role] = dict(file=name, sha256=sha(payload))
+    for role, (name, payload) in sorted((extra or {}).items()):
+        require(role not in members and name not in outputs and name.startswith('retail-v212-lobby-'), 'Conflicting extra catalog.')
         outputs[name] = payload; members[role] = dict(file=name, sha256=sha(payload))
     manifest = dict(base, format=FORMAT, catalogs=members, policy=POLICY, qualification=QUALIFICATION)
     del manifest['schema_version']

@@ -59,6 +59,10 @@ Test("2.12 skill trees: parent, prerequisite and level rules, ordinals to 159, r
 Test("2.12 MLS rewards Training once and answers tree purchases with the 1793 record", Character212Checks.TrainingAndPurchaseOverMls);
 Test("2.12 character profile startup applies Training level and respec floor/cap", Character212Checks.StartupWiring);
 Test("2.12 character profile grants every UnlockTable product item to every character on read", Character212Checks.EntitledItems);
+Test("2.12 Supply Depot codec: s16 item requests, record-on-success replies, 0x027C pair always sent", Economy212Checks.Codec);
+Test("2.12 everything-owned switch grants every depot and pack item per faction and fails closed", Economy212Checks.Profile);
+Test("2.12 MLS answers every depot request: success with the owning record, or an explicit failure", Economy212Checks.Session);
+Test("2.12 everything-owned startup wiring and reset", Economy212Checks.StartupWiring);
 Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
 Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
 Test("2.12 profile IDs and strict selection", Profile212Checks.WireIds);
