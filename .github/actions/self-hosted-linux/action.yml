@@ -21,7 +21,7 @@ runs:
       env:
         EXTRA_PACKAGES: ${{ inputs.packages }}
       run: |
-        sudo apt-get update -q
+        sudo sh "$GITHUB_ACTION_PATH/../../scripts/apt-get-update.sh" -q
         # shellcheck disable=SC2086 # EXTRA_PACKAGES is a word list
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
           build-essential clang lld cmake ninja-build pkg-config file xz-utils zstd zip \

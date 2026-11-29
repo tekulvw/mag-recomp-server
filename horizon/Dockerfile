@@ -11,7 +11,9 @@ RUN dotnet restore Horizon.Server.sln \
 # character-store checks run against a throwaway local server, reached over a Unix socket and
 # discarded with this stage; durability is pointless for it, so fsync is off.
 FROM build AS check
-RUN apt-get update -q \
+# ci/apt-get-update.sh keeps the image's Ubuntu sources unless the archive does not answer, and
+# then uses a mirror of the same signed suites.
+RUN sh ci/apt-get-update.sh -q \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postgresql \
     && rm -rf /var/lib/apt/lists/*
 RUN pg="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n1)" \
