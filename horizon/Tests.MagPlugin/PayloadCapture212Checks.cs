@@ -67,10 +67,24 @@ internal static class PayloadCapture212Checks
             !hex.Contains("11") && !hex.Contains("22"), "RSA header not masked: " + hex);
         Check(universe[2] == 0x11, "Masking changed the caller's payload");
         // A headerless or unknown message keeps its exact body, even where a header would sit.
-        byte[] unlocks = new byte[79]; unlocks[1] = 0x57; unlocks[3] = 0x05; unlocks[11] = 1; unlocks[15] = 2;
-        var exact = Parse(MagPayloadCapture.Line("mls", "c4", unlocks, null, 0, at));
-        Check(exact["header_masked"] == null && exact.Value<string>("hex") == Convert.ToHexString(unlocks).ToLowerInvariant(),
+        byte[] unknown = new byte[79]; unknown[1] = 0x57; unknown[3] = 0x05; unknown[11] = 1; unknown[15] = 2;
+        var exact = Parse(MagPayloadCapture.Line("mls", "c4", unknown, null, 0, at));
+        Check(exact["header_masked"] == null && exact.Value<string>("hex") == Convert.ToHexString(unknown).ToLowerInvariant(),
             "Headerless message body was masked: " + exact);
+        // Unlocks (0x0257) keeps its lists and never its identity tail (synthetic OpenPSID + SceNpId here).
+        byte[] tail = Enumerable.Repeat((byte)0xa5, 16).Concat(System.Text.Encoding.ASCII.GetBytes("synthetic-np-id").Concat(new byte[21])).ToArray();
+        byte[] unlocks = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 1, Array.Empty<int>(), tail);
+        Check(unlocks.Length == 79, "Synthetic unlocks shape");
+        string unlocksLine = MagPayloadCapture.Line("mls", "c5", unlocks, null, 0, at);
+        var listed = Parse(unlocksLine);
+        Check(listed.Value<string>("hex") == Convert.ToHexString(unlocks, 0, 27).ToLowerInvariant() && listed.Value<int>("tail_redacted") == 52 &&
+            listed["unlocks"]["owned"].ToObject<int[]>().SequenceEqual(new[] { 0, 1, 2, 3, 4 }) && listed["unlocks"].Value<int>("flag") == 1 &&
+            !listed["unlocks"]["title"].Any() && listed.Value<int>("length") == 79 && listed["redacted"] == null,
+            "Unlocks lists not recorded: " + unlocksLine);
+        Check(!unlocksLine.Contains("a5a5") && !unlocksLine.Contains("synthetic-np-id") && !unlocksLine.Contains(Convert.ToHexString(System.Text.Encoding.ASCII.GetBytes("synthetic")).ToLowerInvariant()),
+            "Unlocks identity tail written");
+        var unreadable = Parse(MagPayloadCapture.Line("mls", "c6", unlocks[..78], null, 0, at));
+        Check(unreadable.Value<bool>("redacted") && unreadable["hex"] == null, "Unreadable unlocks written");
         // Zero headers and short messages are written unchanged.
         byte[] protocol = Convert.FromHexString("00020000070100000000");
         var plain = Parse(MagPayloadCapture.Line("mls", "c3", protocol, "Ready/inactive", 0, at));
