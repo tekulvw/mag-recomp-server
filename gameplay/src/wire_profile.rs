@@ -33,9 +33,10 @@ pub const CLIENT_PROTOCOL_REFUSED: &str = "client_protocol_refused";
 /// explicit; a caller never falls back to another protocol's message table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProtocolRefusal {
-    /// Protocol 1793 (MAG 2.12) has no complete gameplay profile yet: its
-    /// replication schemas are unverified, so it is refused even when the
-    /// offline 2.12 tables are enabled.
+    /// Protocol 1793 (MAG 2.12) has no wire profile of its own. It is refused
+    /// unless the operator enabled the live transcoder
+    /// (`MAG_GAMEPLAY_PROTOCOL_1793=1`, `protocol_v212::live`), which serves it
+    /// in front of the v1.0 retail profile.
     Retail212Incomplete,
     /// The application/protocol pair names no known build.
     Unsupported,

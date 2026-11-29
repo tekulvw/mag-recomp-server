@@ -5,10 +5,10 @@
 //! 2.12 message (v1.0 `0x0217` DisMountSeat is 2.12 TaggedObject), so this is an
 //! explicit table and every lookup that misses fails closed.
 //!
-//! Offline only. Every lookup needs an [`OptIn`], which exists only when the
-//! operator sets `MAG_GAMEPLAY_PROTOCOL_1793=1`. Even then the live engine keeps
-//! refusing 1793 clients (`wire_profile::ProtocolRefusal::Retail212Incomplete`)
-//! until the replication schemas are verified; see
+//! Every lookup needs an [`OptIn`], which exists only when the operator sets
+//! `MAG_GAMEPLAY_PROTOCOL_1793=1`. With it, [`live`] serves 1793 worlds in
+//! front of the unchanged v1.0 engine; without it the engine keeps refusing
+//! 1793 (`wire_profile::ProtocolRefusal::Retail212Incomplete`). See
 //! `docs/retail-v212-integration.md`.
 //!
 //! The table covers every message the gameplay server handles for v1.0. IDs
@@ -16,6 +16,8 @@
 //! serializers; only the numbers and the body status are recorded here.
 
 pub mod first_match;
+pub mod live;
+pub(crate) mod live_objects;
 pub mod objects;
 
 /// Environment switch for the offline 2.12 gameplay tables. Only `1` enables it.

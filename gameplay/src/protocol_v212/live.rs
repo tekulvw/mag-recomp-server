@@ -1,0 +1,444 @@
+//! The live MAG 2.12 (protocol 1793) dialect: a boundary transcoder between a
+//! 1793 client and the engine, which keeps speaking v1.0 retail (1740)
+//! internally.
+//!
+//! Every client message is rewritten to its v1.0 form before the engine
+//! decodes or records it, and every message the engine sends is rewritten to
+//! its 2.12 form after the engine produced it. The engine's v1.0 behaviour is
+//! therefore unchanged, and a v1.0 world never reaches this module.
+//!
+//! The dialect exists only with an [`OptIn`] (`MAG_GAMEPLAY_PROTOCOL_1793=1`)
+//! and only for a world whose `configure_match` names protocol 1793.
+//!
+//! - **Inbound** ([`Dialect::inbound`]): IDs are renumbered from the 2.12 table.
+//!   Packed handles in bodies (Hit, Repair, Mount/Dismount, `03EA`,
+//!   TaggedObject, Resupply, Heal, Resuscitate, FireGrenade, rocket lock,
+//!   command ability) move back to v1.0 numbering. The claim is rewritten to
+//!   the v1.0 shape with a zero local IP, so the console OpenPSID and the voice
+//!   flag are dropped before anything can decode or log them. Repair's two
+//!   2.12 vectors are dropped. ObjectUpdate and CorrectionAck are transcoded.
+//! - **Outbound** ([`Dialect::outbound`]): GameInfo `0005` becomes GameInfo
+//!   `020C` followed by the new ClientReservationResponse `0005`.
+//!   ScoreChange and EndOfGame widen their team to 2 bits; CharacterStats gets
+//!   its trailing bit (0); `03EA` handles move; ObjectUpdate and CorrectionAck
+//!   are transcoded ([`super::live_objects`]). A message with no 2.12 form is
+//!   dropped and noted, never sent with its v1.0 number.
+use super::live_objects::{self, BitIn, BitOut};
+use super::{Message, OptIn, Sender, first_match, v1_message, v212_message};
+
+/// Iterated (signed char, u16) entries at the end of a 2.12 Squad.
+pub const SQUAD_ENTRIES_ENV: &str = "MAG_GAMEPLAY_V212_SQUAD_ENTRIES";
+/// The team GameInfo names as holding the attacker/defender role.
+pub const ROLE_TEAM_ENV: &str = "MAG_GAMEPLAY_V212_ROLE_TEAM";
+
+/// Explicit assumptions a first native join confirms or corrects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveConfig {
+    /// Iterated Squad entries the 2.12 client registers. Its loop runs over a
+    /// runtime container until a sentinel, so no code constant gives the count.
+    /// v1.0 has one such entry (fields 24, 25), so 1 is the default.
+    pub squad_entries: u8,
+    /// GameInfo's attacker/defender role team. The 2.12 server's fallback is the
+    /// first team holding a role; in attack/defence modes that is team 0.
+    pub role_team: i8,
+}
+impl Default for LiveConfig {
+    fn default() -> Self {
+        Self {
+            squad_entries: 1,
+            role_team: 0,
+        }
+    }
+}
+impl LiveConfig {
+    pub fn from_env() -> Result<Self, &'static str> {
+        Self::from_values(
+            std::env::var(SQUAD_ENTRIES_ENV).ok().as_deref(),
+            std::env::var(ROLE_TEAM_ENV).ok().as_deref(),
+        )
+    }
+    pub fn from_values(
+        squad_entries: Option<&str>,
+        role_team: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        let mut config = Self::default();
+        if let Some(value) = squad_entries.filter(|v| !v.is_empty()) {
+            config.squad_entries = value
+                .parse::<u8>()
+                .ok()
+                .filter(|n| *n <= 16)
+                .ok_or("invalid_v212_squad_entries")?;
+        }
+        if let Some(value) = role_team.filter(|v| !v.is_empty()) {
+            config.role_team = value
+                .parse::<i8>()
+                .ok()
+                .filter(|n| (-1..=2).contains(n))
+                .ok_or("invalid_v212_role_team")?;
+        }
+        Ok(config)
+    }
+}
+
+/// A live 1793 world's transcoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dialect {
+    opt_in: OptIn,
+    config: LiveConfig,
+}
+
+/// What becomes of a client message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Inbound {
+    /// Its v1.0 form, for the engine.
+    Forward(Vec<u8>),
+    /// A valid 2.12 message the engine has no v1.0 counterpart for. It is
+    /// recorded by number and length and otherwise ignored.
+    Ignore(&'static str),
+}
+
+/// The 2.12 messages for one engine message, and anything dropped on the way.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outbound {
+    pub messages: Vec<Vec<u8>>,
+    pub notes: Vec<&'static str>,
+}
+
+/// v1.0 retail wire numbers of the DME-level messages.
+const PROTOCOL_INFO: u16 = 0x0002;
+const CLAIM: u16 = 0x0004;
+const V1_GAME_INFO: u16 = 0x0005;
+const OBJECT_UPDATE: u16 = 0x0008;
+const CORRECTION_ACK: u16 = 0x0009;
+
+impl Dialect {
+    pub fn new(opt_in: OptIn, config: LiveConfig) -> Self {
+        Self { opt_in, config }
+    }
+    pub fn config(&self) -> LiveConfig {
+        self.config
+    }
+
+    /// A 2.12 client message → its v1.0 form. `Err` means the bytes are not a
+    /// valid 2.12 message (or carry a value v1.0 cannot express).
+    pub fn inbound(&self, bytes: &[u8]) -> Result<Inbound, &'static str> {
+        let wire = u16::from_be_bytes(
+            bytes
+                .get(..2)
+                .ok_or("truncated_v212_message")?
+                .try_into()
+                .expect("two bytes"),
+        );
+        let message = match v212_message(self.opt_in, wire, Sender::Client, bytes.len() - 2) {
+            Ok(message) => message,
+            Err("ambiguous_1793_tag_frago_length") => {
+                return Err("ambiguous_1793_tag_frago_length");
+            }
+            Err(_) => return Ok(Inbound::Ignore("v212_unmapped_client_message")),
+        };
+        let v1 = match message.v1_id() {
+            Some(v1) => v1,
+            None => return Ok(Inbound::Ignore("v212_client_message_without_v1")),
+        };
+        let mut out = bytes.to_vec();
+        out[..2].copy_from_slice(&v1.to_be_bytes());
+        match message {
+            Message::ClaimReservation => {
+                return claim_to_v1(self.opt_in, bytes).map(Inbound::Forward);
+            }
+            Message::ObjectUpdate => {
+                return live_objects::to_v1(bytes, self.config.squad_entries)
+                    .map(|done| Inbound::Forward(done.bytes));
+            }
+            Message::CorrectionAck => {
+                return self
+                    .correction_ack(bytes, live_objects::Direction::ToV1)
+                    .map(Inbound::Forward);
+            }
+            Message::Repair => {
+                if bytes.len() != first_match::Repair::WIRE_BYTES {
+                    return Err("invalid_v212_repair_length");
+                }
+                out.truncate(6);
+                handles_at(&mut out, &[2], to_v1)?;
+            }
+            Message::FireGrenade => {
+                // The target and shooter follow the 10-bit power, unaligned.
+                if bytes.len() != 57 {
+                    return Err("invalid_v212_grenade_length");
+                }
+                out = bit_handles(&out, &[354, 386], live_objects::Direction::ToV1)?;
+            }
+            Message::Heal => {
+                let count = usize::from(u16::from_be_bytes(
+                    out.get(2..4)
+                        .ok_or("invalid_v212_heal")?
+                        .try_into()
+                        .expect("two bytes"),
+                ));
+                if out.len() != 5 + 4 * count {
+                    return Err("invalid_v212_heal");
+                }
+                let offsets: Vec<usize> = (0..count).map(|i| 4 + 4 * i).collect();
+                handles_at(&mut out, &offsets, to_v1)?;
+            }
+            other => handles_at(&mut out, inbound_handles(other), to_v1)?,
+        }
+        Ok(Inbound::Forward(out))
+    }
+
+    /// One engine (v1.0) message → its 2.12 messages.
+    pub fn outbound(&self, bytes: &[u8]) -> Outbound {
+        match self.try_outbound(bytes) {
+            Ok(done) => done,
+            Err(reason) => Outbound {
+                messages: Vec::new(),
+                notes: vec![reason],
+            },
+        }
+    }
+
+    fn try_outbound(&self, bytes: &[u8]) -> Result<Outbound, &'static str> {
+        let wire = u16::from_be_bytes(
+            bytes
+                .get(..2)
+                .ok_or("truncated_v1_message")?
+                .try_into()
+                .expect("two bytes"),
+        );
+        let one = |bytes: Vec<u8>| Outbound {
+            messages: vec![bytes],
+            notes: Vec::new(),
+        };
+        match wire {
+            V1_GAME_INFO => return self.game_info(bytes),
+            OBJECT_UPDATE => {
+                let done = live_objects::to_v212(bytes, self.config.squad_entries);
+                return Ok(Outbound {
+                    messages: if done.bytes.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![done.bytes]
+                    },
+                    notes: done.notes,
+                });
+            }
+            CORRECTION_ACK => {
+                return self
+                    .correction_ack(bytes, live_objects::Direction::ToV212)
+                    .map(one);
+            }
+            PROTOCOL_INFO | CLAIM => return Err("v212_unexpected_server_message"),
+            _ => {}
+        }
+        let message = v1_message(wire, Sender::Server).ok_or("v212_unmapped_server_message")?;
+        let mut out = bytes.to_vec();
+        out[..2].copy_from_slice(&message.v212_id(self.opt_in).to_be_bytes());
+        match message {
+            Message::ScoreChange => out = widen_team(&out, &[16, 3])?,
+            Message::EndOfGame => out = widen_team(&out, &[1, 32])?,
+            // One trailing bool bit of unproven meaning: 0.
+            Message::CharacterStats => out.push(0),
+            Message::ObjectiveInteraction | Message::KillSelf => {
+                handles_at(&mut out, &[2], |h| Ok(live_objects::handle_to_v212(h)))?
+            }
+            _ => {}
+        }
+        Ok(one(out))
+    }
+
+    /// v1.0 GameInfo (`0005`) → GameInfo `020C`, then ClientReservationResponse
+    /// `0005` with the claimant's client index.
+    fn game_info(&self, bytes: &[u8]) -> Result<Outbound, &'static str> {
+        let mut r = Bytes { bytes, pos: 2 };
+        let client_index = r.u16()?;
+        let name_length = usize::from(r.u16()?);
+        let level_name = std::str::from_utf8(r.take(name_length)?)
+            .map_err(|_| "invalid_v1_game_info")?
+            .to_owned();
+        let start = r.u32()?;
+        let attacking = r.take(1)?[0];
+        let defending = r.take(1)?[0];
+        let mut points = [0i16; 4];
+        for value in &mut points {
+            *value = r.u16()? as i16;
+        }
+        let game_type = r.take(1)?[0] as i8;
+        if r.pos != bytes.len() {
+            return Err("invalid_v1_game_info");
+        }
+        // Team 0 is the attacking faction and team 1 the defending one.
+        let info = first_match::GameInfo::two_teams(
+            level_name,
+            start,
+            [attacking, defending],
+            self.config.role_team,
+            [points[0], points[1]],
+            [points[2], points[3]],
+            game_type,
+        );
+        Ok(Outbound {
+            messages: first_match::claim_reply(self.opt_in, &info, client_index)?.into(),
+            notes: Vec::new(),
+        })
+    }
+
+    /// CorrectionAck items: u8 count, then {u32, u32, u8 type, u16 index, u8 field}.
+    /// The object type and its field index are renumbered; an item for a field
+    /// the other build lacks is dropped.
+    fn correction_ack(
+        &self,
+        bytes: &[u8],
+        direction: live_objects::Direction,
+    ) -> Result<Vec<u8>, &'static str> {
+        let count = usize::from(*bytes.get(2).ok_or("invalid_correction_ack")?);
+        if count > 7 || bytes.len() != 3 + 12 * count {
+            return Err("invalid_correction_ack");
+        }
+        let mut items = Vec::new();
+        for item in bytes[3..].as_chunks::<12>().0 {
+            let (object_type, field) = match direction {
+                live_objects::Direction::ToV212 => (
+                    live_objects::type_to_v212(item[8]),
+                    live_objects::field_to_v212(item[8], item[11], self.config.squad_entries),
+                ),
+                live_objects::Direction::ToV1 => (
+                    live_objects::type_to_v1(item[8]),
+                    live_objects::field_to_v1(item[8], item[11], self.config.squad_entries),
+                ),
+            };
+            if let (Some(object_type), Some(field)) = (object_type, field) {
+                let mut item = item.to_vec();
+                item[8] = object_type;
+                item[11] = field;
+                items.push(item);
+            }
+        }
+        let mut out = bytes[..2].to_vec();
+        out.push(items.len() as u8);
+        items.iter().for_each(|item| out.extend(item));
+        Ok(out)
+    }
+}
+
+/// Byte offsets of packed handles in client bodies that keep their layout.
+fn inbound_handles(message: Message) -> &'static [usize] {
+    match message {
+        Message::SquadTaggedObject
+        | Message::KillSelf
+        | Message::Resuscitate
+        | Message::RocketLockState
+        | Message::ObjectiveInteraction => &[2],
+        Message::StaticResupply => &[3],
+        Message::VehicleReport => &[3, 7],
+        Message::Hit => &[9],
+        // Vehicle and character; the seat between them is not a handle.
+        Message::MountSeat | Message::DismountSeat => &[2, 10],
+        Message::CommandAbility => &[22],
+        _ => &[],
+    }
+}
+
+fn to_v1(handle: u32) -> Result<u32, &'static str> {
+    live_objects::handle_to_v1(handle)
+}
+
+fn handles_at(
+    bytes: &mut [u8],
+    offsets: &[usize],
+    convert: impl Fn(u32) -> Result<u32, &'static str>,
+) -> Result<(), &'static str> {
+    for &offset in offsets {
+        let field = bytes
+            .get_mut(offset..offset + 4)
+            .ok_or("truncated_v212_handle")?;
+        let value = convert(u32::from_be_bytes(
+            (&*field).try_into().expect("four bytes"),
+        ))?;
+        field.copy_from_slice(&value.to_be_bytes());
+    }
+    Ok(())
+}
+
+/// Renumbers u32 handles at bit offsets (ascending) in an unaligned body.
+fn bit_handles(
+    bytes: &[u8],
+    offsets: &[usize],
+    direction: live_objects::Direction,
+) -> Result<Vec<u8>, &'static str> {
+    let mut src = BitIn::new(bytes);
+    let mut dst = BitOut::new();
+    let mut position = 0;
+    for &offset in offsets {
+        dst.copy(&mut src, offset - position)?;
+        let handle = src.read(32)? as u32;
+        let handle = match direction {
+            live_objects::Direction::ToV212 => live_objects::handle_to_v212(handle),
+            live_objects::Direction::ToV1 => live_objects::handle_to_v1(handle)?,
+        };
+        dst.write(handle.into(), 32)?;
+        position = offset + 32;
+    }
+    dst.copy(&mut src, bytes.len() * 8 - position)?;
+    Ok(dst.finish())
+}
+
+/// Widens the 1-bit team right after the 16-bit number to 2 bits; `rest` are
+/// the widths of the fields after it.
+fn widen_team(bytes: &[u8], rest: &[usize]) -> Result<Vec<u8>, &'static str> {
+    let mut src = BitIn::new(bytes);
+    let mut dst = BitOut::new();
+    dst.copy(&mut src, 16)?;
+    dst.write(src.read(1)?, 2)?;
+    for &width in rest {
+        dst.copy(&mut src, width)?;
+    }
+    Ok(dst.finish())
+}
+
+/// 2.12 claim → v1.0 retail claim: identity, clan, a zero local IP, then the
+/// three keys. The voice flag and the OpenPSID are not carried.
+fn claim_to_v1(opt_in: OptIn, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let claim = first_match::ClaimReservation::decode(opt_in, bytes)?;
+    let mut out = CLAIM.to_be_bytes().to_vec();
+    out.extend_from_slice(claim.np_identity);
+    let string = |out: &mut Vec<u8>, value: &[u8]| {
+        out.extend((value.len() as u16).to_be_bytes());
+        out.extend_from_slice(value);
+    };
+    string(&mut out, claim.clan);
+    out.extend(0u32.to_be_bytes());
+    for value in [claim.public_key, claim.private_key, claim.symmetric_key] {
+        string(&mut out, value);
+    }
+    Ok(out)
+}
+
+struct Bytes<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+impl<'a> Bytes<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + n)
+            .ok_or("invalid_v1_game_info")?;
+        self.pos += n;
+        Ok(slice)
+    }
+    fn u16(&mut self) -> Result<u16, &'static str> {
+        Ok(u16::from_be_bytes(
+            self.take(2)?.try_into().expect("two bytes"),
+        ))
+    }
+    fn u32(&mut self) -> Result<u32, &'static str> {
+        Ok(u32::from_be_bytes(
+            self.take(4)?.try_into().expect("four bytes"),
+        ))
+    }
+}
+
+#[cfg(test)]
+#[path = "live_tests.rs"]
+mod tests;
