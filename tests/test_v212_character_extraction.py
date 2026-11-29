@@ -8,7 +8,8 @@ import sys
 import unittest
 
 from test_reflective_zrb import field, nested, obj
-from test_v212_bootstrap_extraction import BootstrapExtractionTests, integer, enum, vector
+import test_v212_bootstrap_extraction as bootstrap_tests
+from test_v212_bootstrap_extraction import integer, enum, vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/extraction'))
@@ -47,7 +48,7 @@ class CharacterExtractionTests(unittest.TestCase):
         self.api = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = self.api
         spec.loader.exec_module(self.api)
-        base = BootstrapExtractionTests('setUp')
+        base = bootstrap_tests.BootstrapExtractionTests('setUp')
         base.setUp()
         self.base = base
         self.equipment_token = 123  # The shared-bank item (wire 0) in the bootstrap fixture.
