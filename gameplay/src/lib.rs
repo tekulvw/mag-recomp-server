@@ -65,6 +65,7 @@ mod bot_perception;
 #[cfg(test)]
 mod bot_perception_tests;
 pub mod bot_physics;
+mod bot_progress;
 mod bot_regional_collision;
 pub mod bot_registry;
 mod bot_repair;
@@ -1933,6 +1934,13 @@ impl<W: Write> Engine<W> {
         self.navmesh_world = Some(std::sync::Arc::new(mesh));
         self.bind_movement_layers();
         self
+    }
+    /// The navmesh's native query contexts so far and Detour's bytes for
+    /// each (see `NavMesh::query_contexts`).
+    pub fn navmesh_query_contexts(&self) -> Option<(usize, usize)> {
+        self.navmesh_world
+            .as_deref()
+            .map(navmesh::NavMesh::query_contexts)
     }
     /// Bots move against the collision layers their navmesh was baked from.
     fn bind_movement_layers(&mut self) {
