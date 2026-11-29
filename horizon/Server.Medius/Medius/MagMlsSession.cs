@@ -106,14 +106,16 @@ namespace Server.Medius
                 ObserveActivity(now);
                 return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
             }
-            if (message is MagPurchaseSkillRequest purchase && State == SessionState.Ready)
+            if (State == SessionState.Ready && (message is MagPurchaseSkillRequest || (message is MagPurchaseSkill212Request && WireProtocolVersion == 1793)))
             {
+                // 1793 sends a signed 16-bit ordinal; the store accepts the same 0..127 range as 1740.
+                int skillId = message is MagPurchaseSkillRequest legacyPurchase ? legacyPurchase.SkillId : ((MagPurchaseSkill212Request)message).SkillId;
                 var response = new MagPurchaseSkillResponse();
                 try
                 {
                     if (CharacterStore != null && CharacterId != 0 && MagDevelopmentAccountPolicy.ValidAccount(AuthenticatedAccount))
                     {
-                        var outcome = CharacterStore.PurchaseSkillForAccount(AuthenticatedAccount, CharacterId, purchase.SkillId);
+                        var outcome = CharacterStore.PurchaseSkillForAccount(AuthenticatedAccount, CharacterId, skillId);
                         StorageStatus = outcome.Reason;
                         var character = CharacterStore.ReadForAccount(AuthenticatedAccount).SingleOrDefault(row => row.Id == CharacterId);
                         if (character != null)

@@ -34,7 +34,8 @@ Test("2.12 offline queue request and response fields", Queue212WireChecks.Reques
 Test("2.12 offline queue update and confirm fields", Queue212WireChecks.UpdatesAndConfirm);
 Test("2.12 offline full status structure and IEEE bits", Queue212WireChecks.StatusLayout);
 Test("2.12 offline queue boundaries preserve live refusal", Queue212WireChecks.Boundaries);
-Test("2.12 offline signed16 purchase wire preserves live refusal", Purchase212WireChecks.Run);
+Test("2.12 signed16 purchase wire and live dispatch", Purchase212WireChecks.Run);
+Test("2.12 MLS answers a purchase with the store result and full record", Purchase212WireChecks.LiveDenial);
 Test("2.12 bootstrap profile binds catalogs and refuses legacy gameplay inputs", Bootstrap212Checks.Run);
 Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
 Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
