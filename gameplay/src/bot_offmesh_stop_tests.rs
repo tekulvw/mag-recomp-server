@@ -9,7 +9,7 @@ const SLAB_Y: f64 = 3.;
 const SLAB_WEST_X: f64 = 10.;
 const BAND_X: f64 = SLAB_WEST_X + 0.4;
 
-fn slab_engine(x: f64) -> (Engine<Vec<u8>>, u16) {
+pub(crate) fn slab_engine(x: f64) -> (Engine<Vec<u8>>, u16) {
     let quads: [[f64; 5]; 2] = [
         // x0, x1, y, z0, z1
         [0., 30., 0., 0., 30.],
