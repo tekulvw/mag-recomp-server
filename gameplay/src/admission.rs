@@ -331,6 +331,7 @@ impl<W: Write> Engine<W> {
             published_wave_deadline: None,
             entered_game: false,
             owner_fields: player_tracking::ClientCharacterFields::default(),
+            refused_protocol: None,
         });
     }
 }

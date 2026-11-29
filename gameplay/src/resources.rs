@@ -675,6 +675,7 @@ pub(crate) mod tests {
                 minimum_players_per_team: [0; 2],
                 maximum_players: 2,
                 application_id: 20230,
+                protocol: None,
             },
             Duration::ZERO,
             1,
