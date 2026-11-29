@@ -161,4 +161,81 @@ internal static class Mls212PostLoginChecks
         return 0;
     });
     }
+
+    /// <summary>Wallet, server status and unlocks, which the 1793 client sends right after its MLS sign-in.</summary>
+    public static void PostSignIn()
+    {
+        // Wallet codec: a success bit, then 23 unaligned 32-bit values only when it is set.
+        byte[] empty = MagWallet212Codec.SerializeRetrieveResponse(true, new uint[23], 20231, 1793);
+        Check(empty.Length == 95 && empty[0] == 0x02 && empty[1] == 0x7a && empty[2] == 0x80 && empty.Skip(3).All(b => b == 0),
+            "Empty wallet bytes: " + Convert.ToHexString(empty));
+        Check(MagWallet212Codec.SerializeRetrieveResponse(false, null, 20231, 1793).SequenceEqual(Convert.FromHexString("027a00")), "Failed wallet bytes");
+        var values = Enumerable.Range(1, 23).Select(i => (uint)(0x01010101 * i)).ToArray();
+        byte[] full = MagWallet212Codec.SerializeRetrieveResponse(true, values, 20231, 1793);
+        Check(full.AsSpan(2, 6).SequenceEqual(Convert.FromHexString("808080808101")),
+            "Wallet values are not unaligned after the success bit: " + Convert.ToHexString(full));
+        Check(MagWallet212Codec.TryParseRetrieveResponse(full, 20231, 1793, out bool ok, out var back) && ok && back.SequenceEqual(values),
+            "Wallet response did not round-trip");
+        Check(!MagWallet212Codec.TryParseRetrieveResponse(full[..^1], 20231, 1793, out _, out _) &&
+            !MagWallet212Codec.TryParseRetrieveResponse(full.Append((byte)0).ToArray(), 20231, 1793, out _, out _) &&
+            !MagWallet212Codec.TryParseRetrieveResponse(full, 20231, 1740, out _, out _), "Wallet response bounds or profile not enforced");
+        try { MagWallet212Codec.SerializeRetrieveResponse(true, new uint[22], 20231, 1793); throw new Exception("Short wallet accepted"); }
+        catch (ArgumentException) { }
+        try { MagWallet212Codec.SerializeRetrieveResponse(true, new uint[23], 20231, 1740); throw new Exception("1740 wallet accepted"); }
+        catch (ArgumentException) { }
+        Check(MagWallet212Codec.IsRetrieveRequest(new byte[] {0x02, 0x79}, 20231, 1793) &&
+            !MagWallet212Codec.IsRetrieveRequest(new byte[] {0x02, 0x79, 0x00}, 20231, 1793) &&
+            !MagWallet212Codec.IsRetrieveRequest(new byte[] {0x02, 0x79}, 20231, 1740), "Wallet request shape not strict");
+
+        WithProfile(20231, 1793, () =>
+        {
+            var now = DateTime.UtcNow;
+            var registry = new MagLoginRegistry();
+            var mls = Ready(registry, "synthetic212", "synthetic-212-post", now);
+            IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> Send(byte[] payload, byte plugin = 1) => mls.HandleMany(Envelope(payload, plugin), now);
+            byte[] Wire(MagMessage message) => MagMessageCodec.SerializeForProtocol(message, 20231, 1793);
+            // Before Ready none of these is answered.
+            Check(Send(new byte[] {0x02, 0x79}, 0).Count == 0 && mls.LastRefusal == "wallet-before-ready", "Wallet answered before Ready");
+            Send(Wire(new MagHello()), 0);
+            Send(Wire(new MagProtocolInfo { ProtocolVersion = 1793 }));
+            Check(mls.State == MagMlsSession.SessionState.Ready, "1793 MLS not ready");
+
+            var wallet = Send(new byte[] {0x02, 0x79}).Single();
+            Check(wallet.PluginId == 1 && wallet.Payload.SequenceEqual(empty) && mls.StorageStatus == "wallet-empty" && mls.LastRefusal == null,
+                "Wallet request not answered with an empty wallet");
+            Check(Send(new byte[] {0x02, 0x79, 0x00}).Count == 0 && mls.LastRefusal == "malformed-wallet-request", "Malformed wallet request answered");
+
+            var statusRequest = new byte[70]; statusRequest[0] = 0x02; statusRequest[1] = 0x63;
+            statusRequest[67] = 0x1b; statusRequest[68] = 0x2a; statusRequest[69] = 0x3c;
+            var status = Send(statusRequest).Single();
+            Check(status.PluginId == 1 && status.Payload[0] == 0x02 && status.Payload[1] == 0x64 &&
+                MagMessageCodec.TryParseForProtocol(status.Payload, 20231, 1793, out var statusReply) &&
+                statusReply is MagServerStatus212Response { TransactionId: 0x001b2a3c } emptyStatus &&
+                emptyStatus.Counters0.All(v => v == 0) && emptyStatus.QueueControls.All(c => c.Value == 0 && c.Flags.All(f => !f)) &&
+                mls.StorageStatus == "server-status-empty-no-lobby", "Server status not answered with an empty 0x0264: " + mls.StorageStatus);
+            Check(Send(statusRequest[..69]).Count == 0 && mls.LastRefusal == "malformed-server-status-request", "Truncated status answered");
+
+            var unlocks = new byte[79]; unlocks[1] = 0x57; unlocks[3] = 0x05;
+            for (int i = 0; i < 5; i++) unlocks[4 + i * 4 + 3] = (byte)i;
+            unlocks[0] = 0x02;
+            Check(Send(unlocks).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-received-no-reply/bytes=79",
+                "Unlocks not recorded: " + mls.StorageStatus + "/" + mls.LastRefusal);
+            registry.Release("synthetic-212-post");
+            return 0;
+        });
+        WithProfile(20231, 1740, () =>
+        {
+            // 1740 has none of these messages: the same bytes stay unanswered.
+            var now = DateTime.UtcNow;
+            var registry = new MagLoginRegistry();
+            var mls = Ready(registry, "synthetic212", "synthetic-1740-post", now);
+            mls.HandleMany(Envelope(MagMessageCodec.SerializeForApplication(new MagHello(), 20231), 0), now);
+            mls.HandleMany(Envelope(MagMessageCodec.SerializeForApplication(new MagProtocolInfo { ProtocolVersion = 1740 }, 20231), 1), now);
+            Check(mls.HandleMany(Envelope(new byte[] {0x02, 0x79}, 1), now).Count == 0, "1740 answered a wallet request");
+            var status1740 = new byte[70]; status1740[0] = 0x02; status1740[1] = 0x63;
+            Check(mls.HandleMany(Envelope(status1740, 1), now).Count == 0, "1740 answered the 1793 status ID");
+            registry.Release("synthetic-1740-post");
+            return 0;
+        });
+    }
 }

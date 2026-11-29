@@ -39,6 +39,7 @@ Test("2.12 payload capture writes per-role daily JSON Lines under a size cap", P
 Test("2.12 payload capture disables itself on IO failure without throwing", PayloadCapture212Checks.IoFailure);
 Test("2.12 MLS answers the repeated sign-in and clan queries after login", Mls212PostLoginChecks.Sequence);
 Test("2.12 MLS sign-in refusals answer and 1740 MLS is unchanged", Mls212PostLoginChecks.Refusals);
+Test("2.12 MLS answers wallet and server status and records unlocks after sign-in", Mls212PostLoginChecks.PostSignIn);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);

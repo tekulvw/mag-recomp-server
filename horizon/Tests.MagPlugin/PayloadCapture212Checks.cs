@@ -57,13 +57,20 @@ internal static class PayloadCapture212Checks
         byte[] login = new byte[108]; login[1] = 0x30; login[107] = 0x77;
         var loginRow = Parse(MagPayloadCapture.Line("mas", "c1", login, "s", 1, at));
         Check(loginRow.Value<bool>("redacted") && loginRow["hex"] == null, "Account login was not redacted");
-        // Nonzero RSA words are zeroed in an otherwise recorded message.
-        byte[] universe = new byte[70]; universe[1] = 0x39; universe[2] = 0x11; universe[65] = 0x22; universe[66] = 0x33;
+        // Nonzero RSA words are zeroed in an otherwise recorded message that has the common header.
+        var universeRequest = new MagRetailUniverseListRequest { TransactionId = 0x33000000 };
+        universeRequest.RsaWords[0] = 0x11000000; universeRequest.RsaWords[15] = 0x22;
+        byte[] universe = MagMessageCodec.SerializeForProtocol(universeRequest, 20231, 1793);
         var masked = Parse(MagPayloadCapture.Line("maps", "c2", universe, null, 0, at));
         string hex = masked.Value<string>("hex");
         Check(masked.Value<bool>("header_masked") && hex == "0039" + new string('0', 128) + "33" + new string('0', 6) &&
             !hex.Contains("11") && !hex.Contains("22"), "RSA header not masked: " + hex);
         Check(universe[2] == 0x11, "Masking changed the caller's payload");
+        // A headerless or unknown message keeps its exact body, even where a header would sit.
+        byte[] unlocks = new byte[79]; unlocks[1] = 0x57; unlocks[3] = 0x05; unlocks[11] = 1; unlocks[15] = 2;
+        var exact = Parse(MagPayloadCapture.Line("mls", "c4", unlocks, null, 0, at));
+        Check(exact["header_masked"] == null && exact.Value<string>("hex") == Convert.ToHexString(unlocks).ToLowerInvariant(),
+            "Headerless message body was masked: " + exact);
         // Zero headers and short messages are written unchanged.
         byte[] protocol = Convert.FromHexString("00020000070100000000");
         var plain = Parse(MagPayloadCapture.Line("mls", "c3", protocol, "Ready/inactive", 0, at));

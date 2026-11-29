@@ -316,6 +316,28 @@ Before 1793 gameplay can be enabled, it needs:
 
 Vehicles, squads and platoons need their open layouts resolved first.
 
+## MLS wallet, server status and unlocks (protocol 1793)
+
+Right after its MLS sign-in the 2.12 client sends three messages that 1740
+lacks or sends elsewhere. It logs out 45 seconds later ("Operation timed out")
+when one of them goes unanswered.
+
+- `0279` RetrieveWallet request: the type alone, no common header. MLS
+  answers `027A`: a success bit, then, only when set, 23 unaligned 32-bit
+  values (five groups of one signed and three unsigned, then three unsigned).
+  This server has no wallet or currency, so the answer is success with every
+  value zero (95 bytes). The values' meanings are unknown.
+- `0263` server status request (1740 `024B`, common header only). 1740
+  answers from the gameplay lobby; a 1793 profile has none, so MLS answers
+  `0264` with the request's transaction and every counter, contract value and
+  queue control zero.
+- `0257` Unlocks (new in 2.12) has no response message. MLS records it
+  (`unlocks-received-no-reply`) and answers nothing.
+
+The payload capture now masks the RSA words only in messages the 1793 codec
+reads with the common header, so headerless and unknown messages such as
+`0257` are recorded byte for byte.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for
