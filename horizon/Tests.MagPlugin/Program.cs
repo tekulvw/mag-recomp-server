@@ -38,10 +38,6 @@ Test("2.12 offline signed16 purchase wire preserves live refusal", Purchase212Wi
 Test("2.12 bootstrap profile binds catalogs and refuses legacy gameplay inputs", Bootstrap212Checks.Run);
 Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
 Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
-// The production JSON committer deliberately requires Linux directory fsync.
-// This check uses that committer over owned loopback sockets, with no bypass.
-if (OperatingSystem.IsLinux())
-    Test("2.12 TCP MAPS close and fresh MAS create login relogin", MapsMasTransportChecks.Run);
 Test("2.12 profile IDs and strict selection", Profile212Checks.WireIds);
 Test("2.12 character slot create and record layouts", Profile212Checks.CharacterLayouts);
 
@@ -81,6 +77,11 @@ Test("worker drain notices and subscription options parse strictly", WorkerDrain
 Test("configured registry subscription options and worker drain notices", WorkerDrainChecks.Run);
 Test("bundled server NEWS formatting and bounds", ServerNewsChecks.Formatting);
 Test("bundled server NEWS and EULA wire responses", ServerNewsChecks.Run);
+// The loader fixture must configure its synthetic input before a default MAPS
+// session first initializes the immutable, process-wide bundled NEWS value.
+// The production JSON committer requires Linux directory fsync; no bypass.
+if (OperatingSystem.IsLinux())
+    Test("2.12 TCP MAPS close and fresh MAS create login relogin", MapsMasTransportChecks.Run);
 
 Test("active Armory loadout refresh", ActiveLoadoutRefreshChecks.Run);
 Test("typed worker match profile bridge", MatchProfileBridgeChecks.Run);
