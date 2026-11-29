@@ -65,6 +65,7 @@ mod bot_perception;
 #[cfg(test)]
 mod bot_perception_tests;
 pub mod bot_physics;
+mod bot_progress;
 mod bot_regional_collision;
 pub mod bot_registry;
 mod bot_repair;
@@ -245,6 +246,7 @@ pub mod projectile_motion;
 pub mod projectile_replication;
 mod projectile_scene;
 pub mod protocol;
+pub mod protocol_v212;
 pub mod replication;
 pub mod reply_budget;
 pub mod retail_armory;
@@ -485,6 +487,10 @@ pub enum Request {
         maximum_players: usize,
         #[serde(default = "wire_profile::default_application_id")]
         application_id: u32,
+        /// The clients' ProtocolInfo value. Bridges that omit it serve the
+        /// application's legacy protocol (1725 prototype, 1740 retail v1.0).
+        #[serde(default)]
+        protocol: Option<u32>,
     },
     Reserve {
         v: u8,
@@ -1420,6 +1426,9 @@ struct Active {
     published_wave_deadline: Option<Duration>,
     entered_game: bool,
     owner_fields: player_tracking::ClientCharacterFields,
+    /// The protocol a refused client's ProtocolInfo named. Set once; the
+    /// reservation's later events are refused without being decoded.
+    refused_protocol: Option<u32>,
 }
 impl Active {
     fn is_indexed_hospital_gunner(&self) -> bool {
@@ -1926,6 +1935,13 @@ impl<W: Write> Engine<W> {
         self.bind_movement_layers();
         self
     }
+    /// The navmesh's native query contexts so far and Detour's bytes for
+    /// each (see `NavMesh::query_contexts`).
+    pub fn navmesh_query_contexts(&self) -> Option<(usize, usize)> {
+        self.navmesh_world
+            .as_deref()
+            .map(navmesh::NavMesh::query_contexts)
+    }
     /// Bots move against the collision layers their navmesh was baked from.
     fn bind_movement_layers(&mut self) {
         if let Some(mesh) = &self.navmesh_world {
@@ -2022,6 +2038,15 @@ impl<W: Write> Engine<W> {
                 Err(code) => Response::error(request_id, code),
             };
         }
+        // A client whose ProtocolInfo named another protocol is never decoded
+        // again: 2.12 reuses v1.0 message numbers for different messages.
+        if let Request::Event { reservation_id, .. } = &request
+            && self
+                .reservation_actor(reservation_id)
+                .is_some_and(|actor| actor.refused_protocol.is_some())
+        {
+            return Response::error(request_id, wire_profile::CLIENT_PROTOCOL_REFUSED);
+        }
         // Public validation above guarantees bounded, valid hex. Own the bytes
         // here so every wrapper and planner can borrow one complete decode.
         let bytes = match &request {
@@ -2046,6 +2071,9 @@ impl<W: Write> Engine<W> {
             }
             _ => None,
         };
+        if let Some(code) = self.refuse_client_protocol(&request, decoded.as_ref(), wall_secs) {
+            return Response::error(request_id, code);
+        }
         let hello = matches!(&request, Request::Hello { .. });
         let selection = matches!(&request, Request::SelectMatchProfile { .. });
         let terminal_allowed = matches!(
@@ -2100,6 +2128,73 @@ impl<W: Write> Engine<W> {
             },
             Err(code) => Response::error(request_id, code),
         }
+    }
+    fn reservation_actor(&self, reservation_id: &str) -> Option<&Active> {
+        self.active
+            .as_ref()
+            .filter(|actor| actor.reservation.id == reservation_id)
+            .or_else(|| self.peers.get(reservation_id))
+    }
+    /// Pins a refusal on a client whose ProtocolInfo (0x0002, the same layout in
+    /// every retail protocol) does not name its profile's protocol. The refusal is
+    /// recorded before it takes effect; every later event from that reservation is
+    /// refused without being decoded.
+    fn refuse_client_protocol(
+        &mut self,
+        request: &Request,
+        decoded: Option<&DecodedEvent<'_>>,
+        wall_secs: u64,
+    ) -> Option<&'static str> {
+        let (
+            Request::Event {
+                reservation_id,
+                world_id,
+                player_id,
+                ..
+            },
+            Some(DecodedEvent {
+                message: Ok(protocol::GameMessage::ProtocolInfo(info)),
+                ..
+            }),
+        ) = (request, decoded)
+        else {
+            return None;
+        };
+        let actor = self.reservation_actor(reservation_id)?;
+        let expected = actor.wire_profile.protocol();
+        if info.protocol == expected
+            || actor.reservation.world != *world_id
+            || actor.reservation.player != *player_id
+        {
+            return None;
+        }
+        let reason = wire_profile::protocol_refusal(
+            actor.wire_profile.application_id(),
+            Some(info.protocol),
+        )
+        .map_or(
+            wire_profile::CLIENT_PROTOCOL_REFUSED,
+            wire_profile::ProtocolRefusal::code,
+        );
+        if let Err(code) = self.record(
+            json!({"op":"client_protocol_refused","reservation_id":reservation_id,
+                "player_id":player_id,"protocol":info.protocol,"build":info.build,
+                "expected_protocol":expected,"reason":reason}),
+            wall_secs,
+        ) {
+            return Some(code);
+        }
+        let actor = if self
+            .active
+            .as_ref()
+            .is_some_and(|actor| actor.reservation.id == *reservation_id)
+        {
+            self.active.as_mut()
+        } else {
+            self.peers.get_mut(reservation_id)
+        }?;
+        actor.refused_protocol = Some(info.protocol);
+        Some(wire_profile::CLIENT_PROTOCOL_REFUSED)
     }
     fn discovery_response(&self, request_id: String) -> Response {
         let mut capabilities = vec![
@@ -2258,8 +2353,19 @@ impl<W: Write> Engine<W> {
                 minimum_players_per_team,
                 maximum_players,
                 application_id,
+                protocol,
                 ..
             } => {
+                // Select by protocol first: 2.12 shares the retail application
+                // ID, and its clients must never reach the v1.0 message table.
+                if let Some(refusal) = wire_profile::protocol_refusal(application_id, protocol) {
+                    self.record(
+                        json!({"op":"gameplay_protocol_refused","application_id":application_id,
+                            "protocol":protocol,"reason":refusal.code()}),
+                        wall_secs,
+                    )?;
+                    return Err(refusal.code());
+                }
                 // A selected bot-filled profile may start with one human; bots
                 // fill both sides. Every other profile keeps one human per side.
                 let bot_filled = self.selected_match.is_some() && self.bot_registry.enabled();

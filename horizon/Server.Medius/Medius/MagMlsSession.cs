@@ -22,6 +22,11 @@ namespace Server.Medius
         public Action<string, uint> LoadoutCommitted { get; set; }
         public Func<bool> CanDeleteLoadout { get; set; }
         public string LoadoutRefreshStatus { get; private set; } = "inactive";
+        // Under 1793 the client signs in again on MLS (0x0036) before its main menu continues.
+        public MagPortalTicketPolicy PortalTickets { get; set; }
+        public bool DevelopmentAuthEnabled { get; set; }
+        public string PortalTicketStatus { get; private set; } = "inactive";
+        private readonly MagPortalTicketAssembly _portalTicket = new MagPortalTicketAssembly();
         public string SessionKey { get; private set; }
         private MagLoginRegistry _registry;
         private string _channelId;
@@ -47,6 +52,10 @@ namespace Server.Medius
         public static string PayloadHead(byte[] payload, int limit = 64) =>
             payload == null ? "" : Convert.ToHexString(payload, 0, Math.Min(payload.Length, limit)).ToLowerInvariant() +
                 (payload.Length > limit ? "..." : "");
+        // Under 1793 the NP sign-in (0x0036) and account login (0x0030) carry credentials: never log their bytes.
+        public string LoggedHead(byte[] payload) =>
+            WireProtocolVersion == 1793 && payload != null && payload.Length >= 2 && payload[0] == 0 && (payload[1] == 0x36 || payload[1] == 0x30)
+                ? "redacted" : PayloadHead(payload);
         public IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> HandleMany(RT_MSG_CLIENT_APP_TO_PLUGIN envelope, DateTime now)
         {
             LastRefusal = null;
@@ -55,6 +64,9 @@ namespace Server.Medius
             { LastRefusal = $"unexpected-plugin-id={envelope.PluginId}"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
             if (WireProtocolVersion != 1793 && MagRetailClanCodec.TryReadClanType(envelope.Payload, ApplicationId, out var clanType))
                 return HandleClan(envelope.Payload, clanType, now);
+            if (WireProtocolVersion == 1793 && ApplicationId == 20231 && envelope.Payload.Length >= 3 &&
+                envelope.Payload[0] == (MagClan212Codec.RequestMessageType >> 8) && envelope.Payload[1] == (MagClan212Codec.RequestMessageType & 0xff))
+                return HandleClan212(envelope.Payload, now);
             if (!MagPluginRouting.TryParseClient(envelope.Payload, ApplicationId, WireProtocolVersion, out var message))
             { LastRefusal = "unknown-or-malformed-type"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
             if (message is MagHello && State == SessionState.TransportReady)
@@ -69,6 +81,8 @@ namespace Server.Medius
                 ObserveActivity(now);
                 return new[] { MagPluginRouting.ToMlsClient(new MagKeepAlive(), ApplicationId, WireProtocolVersion) };
             }
+            if (message is MagRetailNpAuthenticateRequest signIn && ApplicationId == 20231 && WireProtocolVersion == 1793 && State == SessionState.Ready)
+                return AuthenticateBoundAccount(signIn, now);
             if (message is MagRetailAccountLogoutRequest logout && ApplicationId == 20231 && State == SessionState.Ready)
             {
                 // The launcher logs out just before it hands off to the engine, whose own login
@@ -253,6 +267,71 @@ namespace Server.Medius
                 return new[] { MagPluginRouting.ToMlsClient(response, ApplicationId, WireProtocolVersion) };
             }
             ObserveActivity(now); return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+        }
+        // The 1793 client repeats its NP sign-in on MLS after the protocol exchange and waits for the
+        // answer (about 30 s, then it logs out) before its clan queries and main menu. The connection
+        // is already bound to an account by its MAS login ticket, so the sign-in only has to name that
+        // same account; it is verified as MAS verifies it, without claiming a second portal session.
+        // Every final chunk is answered, a refusal with the success bit clear, so the client never waits.
+        private IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> AuthenticateBoundAccount(MagRetailNpAuthenticateRequest request, DateTime now)
+        {
+            ObserveActivity(now);
+            string account = null;
+            if (PortalTickets != null)
+            {
+                var outcome = PortalTickets.Authenticate(_portalTicket, request, null, now);
+                PortalTicketStatus = outcome.Reason.Code();
+                if (outcome.Reason == MagPortalTicketReason.Pending) { StorageStatus = "np-auth-pending"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                if (!outcome.Accepted)
+                {
+                    StorageStatus = "np-auth-ticket-refused";
+                    var refusal = MagPortalTicketPolicy.RefusalReply(request, outcome);
+                    return refusal == null ? Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>()
+                        : new[] { MagPluginRouting.ToMlsClient(refusal, ApplicationId, WireProtocolVersion) };
+                }
+                account = outcome.Account;
+            }
+            else if (DevelopmentAuthEnabled)
+            {
+                if (!request.LastMessage) { StorageStatus = "np-auth-pending"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                account = MagDevelopmentAccountPolicy.Account(request);
+            }
+            bool success = account != null && account == AuthenticatedAccount;
+            StorageStatus = success ? "np-auth-bound-account" : account == null ? "np-auth-refused" : "np-auth-other-account";
+            return new[] { MagPluginRouting.ToMlsClient(new MagRetailNpAuthenticateResponse { TransactionId = request.TransactionId, Success = success },
+                ApplicationId, WireProtocolVersion) };
+        }
+        // 1793 clan queries (outer 0x01FD) with the 1740 semantics below: every account is in no clan
+        // and has no invitations, and the events subscription (0x15, formerly 0x14) is acknowledged
+        // with status 0. Other subtypes stay unanswered and are reported.
+        private IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> HandleClan212(byte[] payload, DateTime now)
+        {
+            byte clanType = payload[2];
+            if (State != SessionState.Ready)
+            { LastRefusal = $"clan212-type={clanType:x2}-before-ready"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+            ObserveActivity(now);
+            byte[] reply;
+            switch (clanType)
+            {
+                case MagClan212Codec.GetClanListType when MagClan212Codec.TryParseGetClanListRequest(payload, ApplicationId, WireProtocolVersion, out var listId, out var listAccount):
+                    StorageStatus = listAccount == AccountId ? "clan-list-no-clans" : $"clan-list-no-clans-other-account={listAccount}/session={AccountId}";
+                    reply = MagClan212Codec.SerializeNoClansResponse(listId, ApplicationId, WireProtocolVersion);
+                    break;
+                case MagClan212Codec.GetInvitationsType when MagClan212Codec.TryParseGetInvitationsRequest(payload, ApplicationId, WireProtocolVersion, out var invitationsId, out _, out var invitationsAccount):
+                    StorageStatus = invitationsAccount == AccountId ? "clan-invitations-none"
+                        : $"clan-invitations-none-other-account={invitationsAccount}/session={AccountId}";
+                    reply = MagClan212Codec.SerializeNoInvitationsResponse(invitationsId, ApplicationId, WireProtocolVersion);
+                    break;
+                case MagClan212Codec.SetEventsType when MagClan212Codec.TryParseSetEventsRequest(payload, ApplicationId, WireProtocolVersion, out var eventsId, out var enabled):
+                    StorageStatus = $"clan-15-ack/enabled=0x{enabled:x2}";
+                    reply = MagClan212Codec.SerializeSetEventsResponse(eventsId, 0, ApplicationId, WireProtocolVersion);
+                    break;
+                case MagClan212Codec.GetClanListType or MagClan212Codec.GetInvitationsType or MagClan212Codec.SetEventsType:
+                    LastRefusal = $"malformed-clan212-type={clanType:x2}"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+                default:
+                    LastRefusal = $"unhandled-clan212-type={clanType:x2}"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+            }
+            return new[] { MagPluginRouting.ToMlsClient(reply, ApplicationId) };
         }
         // Retail clans are not implemented, so every account is in none. The Community screen asks for
         // the player's clan list before it shows anything (Friends included) and accepts "no results"

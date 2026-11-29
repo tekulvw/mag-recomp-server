@@ -287,6 +287,7 @@ impl<W: Write> Engine<W> {
                     .human_admission_capacity_for(20231)
                     .min(world_capacity::MAX_ADMITTED_HUMANS),
                 application_id: 20231,
+                protocol: None,
             },
         };
         let hello = Request::Hello {

@@ -925,6 +925,7 @@ fn forward_objective_links_fail_before_configuration_and_legacy_catalogs_are_unc
             minimum_players_per_team: [0; 2],
             maximum_players: 8,
             application_id: 20231,
+            protocol: None,
         },
         Duration::ZERO,
         1,
@@ -1020,6 +1021,8 @@ fn parachute_without_resolved_inventory_keeps_the_pending_wave_without_consumpti
 
 #[path = "acquisition_entry_tests.rs"]
 mod acquisition_entry;
+#[path = "client_protocol_tests.rs"]
+mod client_protocol;
 #[path = "control_plane_tests.rs"]
 mod control_plane_rebind;
 #[path = "ground_vehicle_runtime_tests.rs"]
