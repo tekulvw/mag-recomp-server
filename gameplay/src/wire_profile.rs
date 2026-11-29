@@ -19,6 +19,36 @@ pub struct MagInfoExtensionDefaults {
     pub member_0b: u8,
 }
 
+/// Protocol numbers the lobby and DME exchange in ProtocolInfo (0x0002). The
+/// application ID alone does not identify a gameplay wire format: retail v1.0
+/// and 2.12 share application 20231, and 2.12 renumbers and reshapes most
+/// gameplay messages.
+pub const PROTOTYPE_PROTOCOL: u32 = 1725;
+pub const RETAIL_V1_PROTOCOL: u32 = 1740;
+pub const RETAIL_V212_PROTOCOL: u32 = 1793;
+/// Bridge error for an event from a client whose ProtocolInfo was refused.
+pub const CLIENT_PROTOCOL_REFUSED: &str = "client_protocol_refused";
+
+/// Why no gameplay wire profile serves a requested protocol. Every refusal is
+/// explicit; a caller never falls back to another protocol's message table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtocolRefusal {
+    /// Protocol 1793 (MAG 2.12) has no complete gameplay profile yet: its
+    /// replication schemas are unverified, so it is refused even when the
+    /// offline 2.12 tables are enabled.
+    Retail212Incomplete,
+    /// The application/protocol pair names no known build.
+    Unsupported,
+}
+impl ProtocolRefusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Retail212Incomplete => "gameplay_protocol_1793_unsupported",
+            Self::Unsupported => "unsupported_gameplay_protocol",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WireProfile {
     application_id: u32,
@@ -37,6 +67,10 @@ impl WireProfile {
     }
     pub fn application_id(self) -> u32 {
         self.application_id
+    }
+    /// The ProtocolInfo value this profile's clients report.
+    pub fn protocol(self) -> u32 {
+        legacy_protocol(self.application_id).expect("catalog profiles have a known protocol")
     }
     pub fn object_type_bits(self) -> usize {
         self.object_type_bits
@@ -168,6 +202,20 @@ impl WireProfileCatalog {
         }
         Ok(Self { profiles })
     }
+    /// Select the gameplay profile for a client's application and protocol.
+    /// Only the v1.0 retail (1740) and prototype (1725) formats are complete;
+    /// MAG 2.12 (1793) is refused rather than decoded with the v1.0 table.
+    pub fn profile_for_protocol(
+        &self,
+        application_id: u32,
+        protocol: u32,
+    ) -> Result<WireProfile, ProtocolRefusal> {
+        if let Some(refusal) = protocol_refusal(application_id, Some(protocol)) {
+            return Err(refusal);
+        }
+        self.profile(application_id)
+            .map_err(|_| ProtocolRefusal::Unsupported)
+    }
     pub fn profile(&self, application_id: u32) -> Result<WireProfile, &'static str> {
         self.profiles
             .get(&application_id)
@@ -182,10 +230,58 @@ impl WireProfileCatalog {
 pub fn default_application_id() -> u32 {
     20230
 }
+/// The protocol a bridge request implies when it names only an application.
+/// Older bridges never send a protocol; they only ever served these formats.
+/// Why a bridge-named protocol cannot be served, or `None` when it is the
+/// application's legacy protocol or the bridge named none.
+pub fn protocol_refusal(application_id: u32, protocol: Option<u32>) -> Option<ProtocolRefusal> {
+    let protocol = protocol?;
+    if application_id == 20231 && protocol == RETAIL_V212_PROTOCOL {
+        Some(ProtocolRefusal::Retail212Incomplete)
+    } else if legacy_protocol(application_id) != Some(protocol) {
+        Some(ProtocolRefusal::Unsupported)
+    } else {
+        None
+    }
+}
+pub fn legacy_protocol(application_id: u32) -> Option<u32> {
+    match application_id {
+        20230 => Some(PROTOTYPE_PROTOCOL),
+        20231 => Some(RETAIL_V1_PROTOCOL),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_selection_uses_the_protocol_not_only_the_application() {
+        let catalog = WireProfileCatalog::embedded();
+        let retail = catalog.profile_for_protocol(20231, 1740).unwrap();
+        assert_eq!(retail, catalog.profile(20231).unwrap());
+        assert_eq!(retail.protocol(), RETAIL_V1_PROTOCOL);
+        let prototype = catalog.profile_for_protocol(20230, 1725).unwrap();
+        assert_eq!(prototype, catalog.profile(20230).unwrap());
+        assert_eq!(prototype.protocol(), PROTOTYPE_PROTOCOL);
+        // 2.12 shares application 20231 and must never fall back to v1.0.
+        assert_eq!(
+            catalog.profile_for_protocol(20231, 1793),
+            Err(ProtocolRefusal::Retail212Incomplete)
+        );
+        assert_eq!(
+            ProtocolRefusal::Retail212Incomplete.code(),
+            "gameplay_protocol_1793_unsupported"
+        );
+        for (application, protocol) in [(20231, 1725), (20230, 1740), (20230, 1793), (20231, 0)] {
+            assert_eq!(
+                catalog.profile_for_protocol(application, protocol),
+                Err(ProtocolRefusal::Unsupported),
+                "{application}/{protocol}"
+            );
+        }
+    }
 
     #[test]
     fn retail_only_catalog_needs_no_prototype_entry() {

@@ -142,6 +142,29 @@ tests. Exact addresses, storage and identity details belong in private receipts.
 catalogs must be verified before gameplay. The first live acceptance target is
 launcher boot, character creation and login using the isolated test identity.
 
+## Gameplay protocol selection
+
+The gameplay worker selects its wire profile by application **and protocol**.
+2.12 keeps application 20231 but renumbers and reshapes most gameplay
+messages, and many v1.0 numbers name a different 2.12 message (v1.0 `0x0217`
+DisMountSeat is 2.12 TaggedObject), so a 2.12 client decoded with the v1.0
+table would be misread rather than rejected.
+
+- `configure_match` accepts an optional `protocol`. Omitted, it means the
+  application's legacy protocol (1725 prototype, 1740 retail v1.0), so existing
+  bridges and v1.0 behaviour are unchanged. `protocol: 1793` is refused with
+  `gameplay_protocol_1793_unsupported`; any other mismatch is refused with
+  `unsupported_gameplay_protocol`. Each refusal is logged as
+  `gameplay_protocol_refused`.
+- A client whose ProtocolInfo (`0x0002`, the same layout in every retail
+  protocol) names a protocol other than its profile's is refused with
+  `client_protocol_refused` and logged once as `client_protocol_refused` with
+  the reported and expected protocols. Every later event from that reservation
+  is refused without being decoded.
+
+1793 stays refused until a complete 2.12 gameplay profile exists and is
+explicitly enabled. The mag-212 world runs no gameplay server.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for
