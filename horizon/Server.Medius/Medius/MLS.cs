@@ -274,6 +274,8 @@ namespace Server.Medius
                             }), data.ApplicationId), clientChannel); break; }
                         }
                         data.MagMlsSession.CharacterStore = Program.CreateCharacterStore();
+                        data.MagMlsSession.PortalTickets = Program.PortalTickets;
+                        data.MagMlsSession.DevelopmentAuthEnabled = Program.Settings.EnableMagDevelopmentAuth;
                         data.MagMlsSession.LoadoutCommitted = (account, character) => Program.GameplayLobby?.ArmoryLoadoutCommitted(account, character);
                         data.MagMlsSession.CanDeleteLoadout = () => Program.GameplayLobby?.SupportsLoadoutLayoutChanges == true;
                         var replies = data.MagMlsSession.HandleMany(plugin, magNow);
@@ -296,7 +298,7 @@ namespace Server.Medius
                         }
                         if (data.MagMlsSession.LastRefusal != null)
                             Logger.Warn($"MAG MLS unhandled plugin type={plugin.ApplicationMessageType:X4} plugin={plugin.PluginId} bytes={plugin.Payload?.Length ?? 0} " +
-                                $"reason={data.MagMlsSession.LastRefusal} head={MagMlsSession.PayloadHead(plugin.Payload)}");
+                                $"reason={data.MagMlsSession.LastRefusal} head={data.MagMlsSession.LoggedHead(plugin.Payload)}");
                         Logger.Info($"MAG MLS plugin type={plugin.ApplicationMessageType:X4} bytes={plugin.Payload?.Length ?? 0} state={data.MagMlsSession.State}/{data.MagMlsSession.StorageStatus} refresh={data.MagMlsSession.LoadoutRefreshStatus} replies={replies.Count}");
                         Queue(replies, clientChannel);
                         break;
