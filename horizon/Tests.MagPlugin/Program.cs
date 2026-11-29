@@ -28,6 +28,10 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 payload capture is off by default and limited to 1793 sessions", PayloadCapture212Checks.OffByDefault);
+Test("2.12 payload capture redacts tickets and logins and masks RSA headers", PayloadCapture212Checks.Redaction);
+Test("2.12 payload capture writes per-role daily JSON Lines under a size cap", PayloadCapture212Checks.Files);
+Test("2.12 payload capture disables itself on IO failure without throwing", PayloadCapture212Checks.IoFailure);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);

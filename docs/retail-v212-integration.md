@@ -142,6 +142,36 @@ tests. Exact addresses, storage and identity details belong in private receipts.
 catalogs must be verified before gameplay. The first live acceptance target is
 launcher boot, character creation and login using the isolated test identity.
 
+## Optional incoming payload capture
+
+`MAG_V212_PAYLOAD_CAPTURE_DIR=<dir>` records the client messages that sessions
+pinned to app 20231/protocol 1793 receive on MAPS, MAS and MLS. Unset or empty
+leaves it off: nothing is written and each message costs one null check. Other
+profiles are never recorded, even when the variable is set.
+
+Each process appends JSON Lines to `<dir>/v212-capture-<maps|mas|mls>-<UTC date>.jsonl`.
+A line has `ts`, `role`, `session` (the server's channel ID, never an account
+name), `msg` (wire ID), `length`, `hex` (the full payload), and the session
+`state` and `replies` after handling when they are known. MLS messages routed to
+the gameplay lobby (party, status, queue join/cancel) are written with state
+`gameplay-routed` and no reply count.
+
+Redaction:
+
+- `0x0036` (NP ticket) and `0x0030` (account login, which carries the common RSA
+  header and the DNAS signature) are written as `length` and `"redacted": true`
+  only. Any payload that parses as a ticket or login request is redacted too.
+- Many client messages start with sixteen RSA words. When those 64 bytes are
+  not all zero they are written as zeros and the line has `"header_masked": true`;
+  this applies to unknown message types as well.
+- Names and other fields in remaining payloads are kept.
+
+Each file stops at 64 MiB with one warning. Any IO error logs one warning and
+disables the capture for the process; it never fails a request. The 2.12
+no-reply log line also redacts `0x0036` and `0x0030` under protocol 1793.
+Capture files are private runtime data: keep them on private storage and never
+commit them.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for
