@@ -269,6 +269,10 @@ pub(super) struct WorldBot {
     last_move_since: Option<Duration>,
     last_navigation_status: Option<String>,
     pub(super) task: crate::bot_objectives::Task,
+    /// Whether this life still gets anywhere (`bot_progress`).
+    pub(super) progress: crate::bot_progress::Watch,
+    /// When a failed movement or idle step of this bot was last recorded.
+    step_failed_at: Option<Duration>,
 }
 /// A bot's varied kit identity and appearance; kept for all its lives.
 #[derive(Clone, Debug)]
@@ -319,6 +323,23 @@ struct PassageQueue {
     probe_cursor: usize,
     /// Since when the passage has had waiters, no owner and no staged waiter.
     idle_since: Option<Duration>,
+}
+/// A permit holder inside its passage (certified flight started, landed
+/// but not clear) that has not moved 0.5 m for this long is frozen there.
+const PASSAGE_STALL: Duration = Duration::from_secs(20);
+/// Any other permit holder not moving for this long, whatever its state,
+/// gives the permit up. Longer than `PASSAGE_STALL`, so a follower held back
+/// by a frozen convoy member ahead of it outlasts that member's recovery.
+const PERMIT_STALL: Duration = Duration::from_secs(45);
+/// The release reason of a permit holder that has stood still too long
+/// (`PASSAGE_STALL` inside its passage, `PERMIT_STALL` otherwise), if any.
+fn holder_stall(owner: &PassageOwner, now: Duration) -> Option<&'static str> {
+    let still = now.saturating_sub(owner.progress_at);
+    if owner.cert_started {
+        (still >= PASSAGE_STALL).then_some("stalled_in_passage")
+    } else {
+        (still >= PERMIT_STALL).then_some("stalled_holding_permit")
+    }
 }
 /// Whether a passage that has waiters, no owner and no staged waiter has been
 /// idle for `grant_ms` (`0`: never), starting the idle clock on first call.
@@ -761,6 +782,45 @@ impl WorldBot {
             })
     }
 
+    /// One bot's movement or idle step failed. A failing bot must not stop
+    /// the world tick: before this, the first such error returned from the
+    /// whole bot pass, every bot after it in index order stood still and
+    /// every later world phase (objectives, waves, firearms) was skipped, on
+    /// every tick from then on. A live-data headless Domination run froze so
+    /// for 950 s. The bot's move is abandoned and its task planned again;
+    /// the failure is recorded at most once a second per bot.
+    fn step_failed(
+        &mut self,
+        id: u16,
+        reason: &'static str,
+        moving: bool,
+        now: Duration,
+    ) -> Option<Value> {
+        self.target.pending_move = None;
+        if let Some(runtime) = self.target.runtime.as_mut() {
+            if matches!(runtime.phase, BotPhase::Relocating) {
+                runtime.phase = BotPhase::Complete;
+            }
+            runtime.navmesh_state.navigation_aborted = true;
+            runtime.last_update = now;
+        }
+        if moving {
+            self.task.replan_from_here(now);
+        }
+        if self
+            .step_failed_at
+            .is_some_and(|at| now.saturating_sub(at) < Duration::from_secs(1))
+        {
+            return None;
+        }
+        self.step_failed_at = Some(now);
+        let r = self.target.runtime?;
+        Some(
+            json!({"op":"bot_step_failed","timestamp_ms":now.as_millis() as u64,"object_index":id,
+            "generation":r.generation,"reason":reason,"moving":moving,"position":r.position,
+            "motion":r.physics_motion}),
+        )
+    }
     fn release_supply_passage(&mut self, drop_id: u32, cleared: bool) {
         // Freeze the still-owned parent at this safe pose. The seek must query a
         // fresh walking continuation before it can follow another segment.
@@ -929,6 +989,116 @@ pub(crate) fn human_in_actor_grid(a: &Active, now: Duration) -> bool {
 }
 
 impl<W: Write> Engine<W> {
+    /// A permit holder frozen too long (`holder_stall`) has given its permit
+    /// up. One frozen inside its passage stands at the passage's landing when
+    /// a body fits there on supported ground (nobody else there, on the
+    /// walking mesh); otherwise, and for a holder that never entered, it
+    /// stays where it is. Either way it leaves the passage, its route is
+    /// dropped and its task is planned again from where it now stands.
+    fn recover_stalled_holder(
+        &mut self,
+        owner: &PassageOwner,
+        drop_id: u32,
+        actors: &mut crate::actor_collision::ActorGrid,
+        now: Duration,
+    ) -> Result<Value, &'static str> {
+        let id = owner.life.id;
+        let body = self.bot_movement_body();
+        let landing = owner.passage.landing;
+        // Already down on the landing's floor (it only stopped short of
+        // walking clear): it stays where it is.
+        let down = self
+            .bot_registry
+            .bots
+            .get(&id)
+            .and_then(|b| b.target.runtime)
+            .and_then(|r| r.physics_motion)
+            .is_some_and(|m| {
+                m.grounded
+                    && (m.position[1] - landing[1]).abs() <= body.max_step
+                    && self
+                        .navmesh_world
+                        .as_ref()
+                        .is_none_or(|mesh| mesh.component_id(m.position).is_ok())
+            });
+        let placed = if owner.cert_started
+            && !down
+            && !actors.occupied(id, landing, actors.probe())?
+            && let Ok(terrain) =
+                bot_physics::WorldTerrain::new(self.collision_world.as_ref(), self.map_name())
+            && let Ok(start) = terrain.start_motion(landing, body)
+            && let Ok(settled) = terrain
+                .with_actors(crate::actor_collision::Query {
+                    grid: actors,
+                    actor: id,
+                })
+                .advance(start, [0.; 3], 0.5, body)
+            && settled.grounded
+            && (settled.position[1] - landing[1]).abs() <= body.max_step
+            && self
+                .navmesh_world
+                .as_ref()
+                .is_none_or(|mesh| mesh.component_id(settled.position).is_ok())
+        {
+            Some(settled)
+        } else {
+            None
+        };
+        let Some(b) = self.bot_registry.bots.get_mut(&id).filter(|b| {
+            b.target
+                .runtime
+                .is_some_and(|r| r.generation == owner.life.generation)
+        }) else {
+            return Ok(
+                json!({"op":"bot_drop_owner_recovery","timestamp_ms":now.as_millis() as u64,"drop_id":drop_id,"object_index":id,"generation":owner.life.generation,"placed":false,"life_gone":true}),
+            );
+        };
+        let mut runtime = b.target.runtime.unwrap();
+        let from = runtime.position;
+        if let Some(motion) = placed {
+            let position = replication::CharacterPosition {
+                x: motion.position[0] as f32,
+                y: motion.position[1] as f32,
+                z: motion.position[2] as f32,
+            };
+            let mut navmesh = development_bot_movement::NavmeshRuntime::default();
+            if runtime.navmesh_state.fall.is_some() {
+                let mut fall = fall_damage::PhysicalTracker::default();
+                fall.reset(runtime.generation, motion)?;
+                navmesh.fall = Some(fall);
+            }
+            navmesh.movement = runtime.navmesh_state.movement;
+            runtime.position = position;
+            runtime.physics_motion = Some(motion);
+            runtime.navmesh_state = navmesh;
+            b.target.position = position;
+            self.bot_registry.reservations.remove(&id);
+            // Later checks this pass (another frozen holder's landing) see it.
+            reserve_pose(actors, id, motion.position, body)?;
+        }
+        runtime.navigation_waypoint = 0;
+        runtime.phase = BotPhase::Complete;
+        runtime.since = now;
+        runtime.last_update = now;
+        runtime.navmesh_state.navigation_aborted = false;
+        b.target.runtime = Some(runtime);
+        b.target.pending_move = None;
+        b.drop_queue_passage = None;
+        b.drop_queue_since = None;
+        b.drop_holding_goal = None;
+        b.drop_resume = false;
+        b.drop_retreat = false;
+        b.drop_retreat_preentry = false;
+        b.drop_egress = false;
+        b.delay_episode = None;
+        b.task.replan_from_here(now);
+        Ok(
+            json!({"op":"bot_drop_owner_recovery","timestamp_ms":now.as_millis() as u64,"drop_id":drop_id,
+            "object_index":id,"generation":owner.life.generation,"entered":owner.cert_started,
+            "stalled_ms":now.saturating_sub(owner.progress_at).as_millis() as u64,
+            "from":from,"landing":landing,"placed":placed.is_some(),"position":runtime.position}),
+        )
+    }
     pub(super) fn bot_movement_body(&self) -> bot_physics::Body {
         self.navmesh_world
             .as_ref()
@@ -1308,6 +1478,11 @@ impl<W: Write> Engine<W> {
                 }
             } else {
                 grid.insert_reserved_body(bot.object_index, physical, body)?;
+            }
+        }
+        for (&id, bot) in &self.bot_registry.bots {
+            if bot.health > 0 && bot.progress.passing(now) {
+                grid.set_passing(id);
             }
         }
         Ok(grid)
@@ -1750,6 +1925,8 @@ impl<W: Write> Engine<W> {
             .reservations
             .retain(|_, (_, until)| *until > now);
         let body = self.bot_movement_body();
+        // Before the actor grid: it lets the bots this marks pass (bot_progress).
+        self.tick_bot_progress(now, wall)?;
         let mut actors = self.actor_grid(now)?;
         let population = self.tick_timing_start();
         self.reconcile_bot_population(now, wall, &mut actors)?;
@@ -2094,7 +2271,13 @@ impl<W: Write> Engine<W> {
                         bot.target.hold_regional_step(now);
                         None
                     }
-                    result => result?,
+                    Err(reason) => {
+                        if let Some(receipt) = bot.step_failed(id, reason, true, now) {
+                            receipts.push(receipt);
+                        }
+                        None
+                    }
+                    Ok(step) => step,
                 };
                 if let Some(mut step) = movement {
                     step.receipt["movement_purpose"] =
@@ -2241,11 +2424,17 @@ impl<W: Write> Engine<W> {
                             if reason == bot_physics::PhysicsError::RegionalBlocked.code() =>
                         {
                             bot.target.hold_regional_step(now);
-                            Ok(None)
+                            None
                         }
-                        result => result,
+                        Err(reason) => {
+                            if let Some(receipt) = bot.step_failed(id, reason, false, now) {
+                                receipts.push(receipt);
+                            }
+                            None
+                        }
+                        Ok(step) => step,
                     }
-                }?
+                }
             {
                 bot.target.runtime = Some(step.runtime);
                 if let Some(hp) = step.health {
@@ -2463,7 +2652,7 @@ impl<W: Write> Engine<W> {
                 b.delay_episode = Some(crate::bot_traffic_costs::Episode::new(key, now));
             }
         }
-        let actors = self.actor_grid(now)?;
+        let mut actors = self.actor_grid(now)?;
         let mut traffic_budget = policy.drop_traffic_query_budget;
         let mut yield_requests = BTreeSet::new();
         let exclusive = self.passage_exclusions(&policy);
@@ -2657,6 +2846,14 @@ impl<W: Write> Engine<W> {
                         } else {
                             "stalled_before_entry"
                         });
+                    } else if let Some(reason) = holder_stall(owner, now) {
+                        // A holder frozen where no rule above lets it go (part
+                        // way down, or holding its permit in a state the pre-entry
+                        // stall does not cover) would hold the passage forever.
+                        if !owner.cert_started && primary {
+                            rotate = Some(owner.life);
+                        }
+                        release = Some(reason);
                     }
                 } else {
                     release = Some("life_removed_noncollidable");
@@ -2717,6 +2914,11 @@ impl<W: Write> Engine<W> {
                         }
                     }
                     receipts.push(json!({"op":"bot_drop_admission","timestamp_ms":now.as_millis()as u64,"drop_id":drop_id,"object_index":owner.life.id,"generation":owner.life.generation,"action":"released","reason":reason,"convoy_member":!primary,"actual_position":r.map(|r|r.position),"actual_component":actual_component,"launch_component":launch_component,"left_spawn_component":actual_component.is_some() && actual_component!=launch_component}));
+                    if matches!(reason, "stalled_in_passage" | "stalled_holding_permit") {
+                        let receipt =
+                            self.recover_stalled_holder(owner, drop_id, &mut actors, now)?;
+                        receipts.push(receipt);
+                    }
                     if reason == "cleared" {
                         self.bot_registry.passage_last_clear.insert(drop_id, now);
                     }
@@ -2735,6 +2937,8 @@ impl<W: Write> Engine<W> {
                                 "supply_cancelled_before_entry"
                                     | "reroute_before_entry"
                                     | "route_changed_before_entry"
+                                    | "stalled_in_passage"
+                                    | "stalled_holding_permit"
                             ))
                     {
                         let r = b.target.runtime.unwrap();
@@ -3420,6 +3624,7 @@ impl<W: Write> Engine<W> {
                     let (mesh, rules, goals, starts) =
                         (mesh.clone(), rules.clone(), goals.clone(), starts.clone());
                     move || {
+                        crate::navmesh::lower_worker_priority();
                         let _ = answer.send(squad_routes(&mesh, &rules, &goals, &starts));
                     }
                 });
@@ -3915,6 +4120,8 @@ impl<W: Write> Engine<W> {
                     last_move_since: None,
                     last_navigation_status: None,
                     task: Default::default(),
+                    progress: Default::default(),
+                    step_failed_at: None,
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;
@@ -4462,6 +4669,9 @@ mod queued_grenade_reward_tests;
 #[cfg(test)]
 #[path = "bot_passage_retirement_tests.rs"]
 mod bot_passage_retirement_tests;
+#[cfg(test)]
+#[path = "bot_passage_stall_tests.rs"]
+mod bot_passage_stall_tests;
 
 #[cfg(test)]
 #[path = "healing_reward_relationship_tests.rs"]

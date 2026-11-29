@@ -142,6 +142,180 @@ tests. Exact addresses, storage and identity details belong in private receipts.
 catalogs must be verified before gameplay. The first live acceptance target is
 launcher boot, character creation and login using the isolated test identity.
 
+## Training completion (protocol 1793)
+
+`002D` keeps its ID and header-only layout. A 1740 MLS answers it with the
+rewarded record. No 2.12 training catalog is qualified (completion flag, bonus
+experience), so a 1793 MLS grants nothing and changes nothing, but answers with
+the character's unchanged record as the 1793 notification `0267` instead of
+staying silent. The status is `training-not-rewarded-catalog-not-qualified-for-1793`.
+
+## Armory, player card, nominations and respec IDs (protocol 1793)
+
+These 1740 bodies are unchanged under 1793; only their IDs move:
+
+| message | 1740 | 1793 |
+|---|---|---|
+| loadout update request/response | `021F`/`0220` | `0231`/`0232` |
+| loadout delete request/response | `0221`/`0222` | `0233`/`0234` |
+| player game-info request/response | `022B`/`022C` | `023F`/`0240` |
+| player online request/response | `022D`/`022E` | `0241`/`0242` |
+| nominations | `0243` | `025B` |
+| skill respec request/response | `0254`/`0255` | `026C`/`026D` |
+
+The 1793 game-info reply adds a third trailing byte; "not in a game" sends
+all three as `FF`. The respec reply's record uses the 1793 record tail. MLS
+serves these with the existing 1740 handlers. Under the bootstrap profile
+respec is refused (no skill catalog), and loadout delete is refused without
+a gameplay lobby's layout capability, exactly as 1740 would.
+
+## Optional incoming payload capture
+
+`MAG_V212_PAYLOAD_CAPTURE_DIR=<dir>` records the client messages that sessions
+pinned to app 20231/protocol 1793 receive on MAPS, MAS and MLS. Unset or empty
+leaves it off: nothing is written and each message costs one null check. Other
+profiles are never recorded, even when the variable is set.
+
+Each process appends JSON Lines to `<dir>/v212-capture-<maps|mas|mls>-<UTC date>.jsonl`.
+A line has `ts`, `role`, `session` (the server's channel ID, never an account
+name), `msg` (wire ID), `length`, `hex` (the full payload), and the session
+`state` and `replies` after handling when they are known. MLS messages routed to
+the gameplay lobby (party, status, queue join/cancel) are written with state
+`gameplay-routed` and no reply count.
+
+Redaction:
+
+- `0x0036` (NP ticket) and `0x0030` (account login, which carries the common RSA
+  header and the DNAS signature) are written as `length` and `"redacted": true`
+  only. Any payload that parses as a ticket or login request is redacted too.
+- Many client messages start with sixteen RSA words. When those 64 bytes are
+  not all zero they are written as zeros and the line has `"header_masked": true`;
+  this applies to unknown message types as well.
+- Names and other fields in remaining payloads are kept.
+
+Each file stops at 64 MiB with one warning. Any IO error logs one warning and
+disables the capture for the process; it never fails a request. The 2.12
+no-reply log line also redacts `0x0036` and `0x0030` under protocol 1793.
+Capture files are private runtime data: keep them on private storage and never
+commit them.
+
+## Gameplay protocol selection
+
+The gameplay worker selects its wire profile by application **and protocol**.
+2.12 keeps application 20231 but renumbers and reshapes most gameplay
+messages, and many v1.0 numbers name a different 2.12 message (v1.0 `0x0217`
+DisMountSeat is 2.12 TaggedObject), so a 2.12 client decoded with the v1.0
+table would be misread rather than rejected.
+
+- `configure_match` accepts an optional `protocol`. Omitted, it means the
+  application's legacy protocol (1725 prototype, 1740 retail v1.0), so existing
+  bridges and v1.0 behaviour are unchanged. `protocol: 1793` is refused with
+  `gameplay_protocol_1793_unsupported`; any other mismatch is refused with
+  `unsupported_gameplay_protocol`. Each refusal is logged as
+  `gameplay_protocol_refused`.
+- A client whose ProtocolInfo (`0x0002`, the same layout in every retail
+  protocol) names a protocol other than its profile's is refused with
+  `client_protocol_refused` and logged once as `client_protocol_refused` with
+  the reported and expected protocols. Every later event from that reservation
+  is refused without being decoded.
+
+1793 stays refused until a complete 2.12 gameplay profile exists and is
+explicitly enabled. The mag-212 world runs no gameplay server.
+
+### Offline 2.12 gameplay wire
+
+`gameplay/src/protocol_v212.rs` holds an explicit 1793 message-ID table for
+every message the gameplay server handles, and `protocol_v212/first_match.rs`
+holds the first-match codecs. Both are reachable only with an `OptIn`, which
+exists only when `MAG_GAMEPLAY_PROTOCOL_1793=1`. Nothing in the live engine uses
+them: the switch enables offline inspection, not 1793 gameplay. The IDs and
+layouts come from a private review of the 2.12 client's message serializers;
+only numbers, widths and orders are recorded in source.
+
+**Verified** (identical serializers, or the fields read one by one):
+
+- The ID table. The shift is not a constant offset, so no arithmetic mapping
+  is used. Lookups take the sending side, since a number can name different
+  messages in the two directions (2.12 `020F` is Death from the server, v1.0
+  `020F` is Hit from the client). Unknown numbers and v1.0 numbers the server
+  does not handle fail closed.
+- Bodies whose only change is their number: ProtocolInfo, ClientReady,
+  EnterGame, TimeRequest/Response, CorrectionAck items, Hit, FireGrenade,
+  Heal, Death, the respawn, seat, squad and spawn-selection messages, and the
+  others marked `Same` in the table.
+- ClaimReservation `0004`. The u32 local IP is removed, and a bool and two u64
+  values follow the three key strings, leaving the u64s bit-unaligned.
+- GameInfo `020C` as a sequence of positions and widths: level string, 2×u32,
+  4 enum bytes, 6×i16, i8, u8. It no longer carries the client index.
+- The new ClientReservationResponse `0005`, a u16 client index.
+- The ObjectUpdate header: v1.0 order, with a 23-bit type mask (151 bits).
+- Replication object types (`protocol_v212/objects.rs`):
+  - Deployable is inserted at type 7, so every v1.0 type from 7 up moves up by
+    one: GameState 8, Squad 9, Observer 10, Platoon 11, Company 12, Objective
+    13, Emplacement 14 and Projectiles 17 to 20.
+  - Turret (21) and GroundDrone (22) are new. Bits 15 and 16 name no type.
+  - Packed handles (`type << 24 | 0x800000 | index`) for those types move with
+    them. That includes handles inside Hit, Repair, MountSeat, `03EA` and
+    TaggedObject bodies, and the CorrectionAck object-type byte. Character
+    handles do not change.
+- Infantry-path object field lists:
+  - Character: 23 fields. An owner-only bool is new at index 15 (that index
+    comes from registration order), and the CharacterInfo team member is 2
+    bits.
+  - GameState: 12 fields, with spawn times for three teams. The flags byte is
+    at index 11.
+  - Objective, Projectile, Mine, DynamicSupplyPoint and DmgVolume keep their
+    v1.0 layouts.
+- CharacterStats `0215` appends one bit. ScoreChange `0219` and EndOfGame
+  `020D` widen the team to 2 bits. Repair `022F` appends two 3×f32 vectors.
+
+**Provisional or unknown** (each fails closed or needs an explicit value):
+
+- **Replication bodies.** No 2.12 object body is encoded or decoded yet. An
+  update naming only infantry-path types is refused as
+  `v212_object_bodies_unimplemented`. These types are refused by name:
+  - vehicles and emplacements, whose turret blocks moved into separate Turret
+    objects and whose throttle field uses an underived codec;
+  - Turret, GroundDrone and Deployable;
+  - Squad, Platoon and Company, where the slot and list lengths are still open;
+  - AiSquad and Observer, which are low confidence.
+
+  No live encoder renumbers handles yet.
+- **DME ProtocolInfo value.** The 2.12 client sends 1793 to the lobby. The
+  review found no client check on the DME's announced value. The DME still
+  announces 1740; when 1793 gameplay is enabled it should echo the client's
+  value or send 1793. The gameplay worker refuses a 1793 ProtocolInfo either
+  way.
+- **GameInfo meanings.** Only the level name is named. The two u32 values,
+  four enum bytes, six i16 values, the i8 and the trailing u8 are `unnamed_*`.
+  They probably hold times, factions, three-team scores and the game type,
+  which is not proven. The GameInfo-then-ClientReservationResponse send order
+  comes from a single code path.
+- **Other unnamed members.** The claim's bool and two u64 values, the
+  CharacterStats trailing bit and the two Repair vectors are unnamed. Team
+  values 2 and 3 in ScoreChange and EndOfGame are unnamed. The u64 values are
+  read as 64 MSB-first bits, like every other field.
+- **TaggedObject/frago collision.** SquadPlatoonFrago (u32 + u16) is
+  constructed with TaggedObject's `0217`, while the receiver handles `0218`.
+  The table splits `0217` by body length (4 bytes tag, 6 bytes frago) as a
+  provisional rule, refuses other lengths, and leaves `0218` unknown until a
+  capture shows the wire value.
+- **Voice.** VoiceCategory moves to `0271` with an unchanged one-byte body.
+  The relay channel/group numbering and the new Acquire/ReleaseVoiceChannel
+  messages (probably `0259`/`025A`) are unverified and not in the table.
+- **Not compared.** The PluginId `0011` body and v1.0 `01FC` / 2.12 `01FD`.
+
+Before 1793 gameplay can be enabled, it needs:
+
+- 2.12 body codecs for the infantry-path objects;
+- profile-aware encoders for every live message, including handle renumbering;
+- the DME protocol value;
+- named GameInfo fields, plus a decision on the new claim values;
+- a 2.12 wire-profile entry selected by protocol;
+- a first native connect that confirms all of the above.
+
+Vehicles, squads and platoons need their open layouts resolved first.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for
@@ -158,9 +332,27 @@ constructions checked against selected native readers; no native server writer,
 nonempty membership data, subscription behavior or live UI acceptance is claimed.
 
 Invitation requests and empty responses share subtype and length. Callers must
-select direction explicitly. The general message codec does not guess, and the
-live 1793 MLS clan gate remains closed. Existing 1740 clan APIs keep outer `01FC`,
-older subtypes and their existing no-clan status.
+select direction explicitly. The general message codec does not guess. Existing
+1740 clan APIs keep outer `01FC`, older subtypes and their existing no-clan status.
+
+## MLS after login (protocol 1793)
+
+A real 2.12 client, unlike 1740, repeats its NP sign-in on MLS: after `0001`/`0002`
+it sends `0036` and waits about 30 seconds for the answer, then sends logout
+`0032` and shows a universe connection error. A 1740 MLS never receives a
+sign-in; its next messages are the `01FC` clan queries. The 1793 MLS therefore:
+
+- answers `0036` with `0037` (the reply a 1793 MAS sends), success only when the
+  sign-in names the account the connection's MAS login ticket already bound.
+  Portal tickets are verified as on MAS but claim no second portal session;
+  without tickets the explicit development-name policy applies. A refusal is
+  answered with the success bit clear, so the client never waits;
+- answers `01FD` clan queries with the 1740 semantics through `MagClan212Codec`:
+  clan list `02` (no clans, status 9), events `15` (acknowledged, status 0) and
+  invitations `0E` (none, status 9). Other subtypes are reported unanswered.
+
+The `0036`/`0030` bytes are never logged. Status 9 for an empty list and status
+0 for events are reader-inverse choices awaiting the real client's acceptance.
 
 Seven explicit 2.12 queue/status models support offline inspection through
 `TryParseForProtocol` / `SerializeForProtocol` with app 20231/protocol 1793:
@@ -189,11 +381,14 @@ without the common RSA/transaction header. `MagPurchaseSkillResponse` uses
 failure. Use `TryParseForProtocol` / `SerializeForProtocol` with app 20231 and
 protocol 1793. The older request DTO and signed-byte format remain distinct.
 
-**Live purchase dispatch remains disabled.** `TryParseClientForProtocol` refuses
-the new request, and the bootstrap profile still rejects legacy skill inputs.
-The wire retains its full signed range for inspection; it does not authorize an
-ordinal. Native ownership supports 0..159, while complete purchase authorization,
-equipment rewards, default grants and native purchase acceptance remain separate
+**Live purchase dispatch uses the 1740 semantics.** A 1793 MLS parses `0268`
+and answers every request with `0269`: the result of the same character store
+call 1740 makes, with the character's full record even on failure. The store
+accepts ordinals 0..127 only (the wire keeps the full signed range). The
+bootstrap profile loads no skill catalog, so every purchase is currently an
+explicit denial (`skill-catalog-unavailable`, or `invalid-skill-purchase` out of
+range), and no character is changed. Native ownership supports 0..159; a 2.12
+skill catalog, equipment rewards and native purchase acceptance remain separate
 work. No legacy Tiers table is substituted for the changed 2.12 resource fields.
 
 ```sh
