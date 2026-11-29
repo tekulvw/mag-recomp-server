@@ -10,7 +10,7 @@
 !licenses/
 !licenses/**
 !Dockerfile
-!ci/apt-get-update.sh
+!ci/apt-install.sh
 # Runtime/generated/private material remains excluded even under an allowed path.
 **/bin/**
 **/obj/**
