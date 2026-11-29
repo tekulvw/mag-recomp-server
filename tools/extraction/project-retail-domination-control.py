@@ -13,7 +13,8 @@ IDENT = r'[A-Za-z_]\w*'
 STATES = {'Completed': 'completed', 'Locked': 'locked', 'Deactivated': 'deactivated'}
 ABILITIES = {'ClusterBomb': 'cluster_bomb', 'GasBombardment': 'gas_bombardment',
              'GuidedArtillery': 'guided_artillery', 'Sensor': 'sensor',
-             'PrecisionStrike': 'precision_strike', 'StrafingRun': 'strafing_run'}
+             'PrecisionStrike': 'precision_strike', 'StrafingRun': 'strafing_run',
+             'MortarBarrage': 'mortar_barrage', 'ReconUAV': 'recon_uav'}  # The last two are new in 2.12.
 EVENTS = {'CompletedScript': 'completed', 'DeactivatedScript': 'deactivated',
           'RepairedScript': 'repaired'}
 HASH = re.compile(r'[0-9a-f]{64}')

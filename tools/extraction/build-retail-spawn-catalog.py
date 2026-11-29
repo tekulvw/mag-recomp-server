@@ -52,6 +52,21 @@ def extractor():
     return module
 
 
+def creation_rules(key, creation):
+    """A mode's authored rule table and its JSON pointer. v1.0 keeps one table on the mode; 2.12
+    moved it into every level of the mode, so those copies must all be identical."""
+    base = f'/GameCreationPropertiesTable/m_gameCreationTypes/{key}/GameCreationType'
+    if 'm_gameRules' in creation:
+        return creation['m_gameRules'], base + '/m_gameRules'
+    levels = creation.get('m_gameLevels')
+    if not isinstance(levels, dict) or not levels:
+        raise SystemExit('Require one original selected mode rule table')
+    tables = [(name, wrapper.get('GameLevelData', {}).get('m_gameRules')) for name, wrapper in levels.items()]
+    if any(not isinstance(table, dict) for _, table in tables) or any(table != tables[0][1] for _, table in tables):
+        raise SystemExit('Per-level authored mode rules differ or are missing')
+    return tables[0][1], f'{base}/m_gameLevels/{tables[0][0]}/GameLevelData/m_gameRules'
+
+
 def original_rules(settings, mode_enum):
     """Parse the original literal table; never execute authored Lua/ZPR."""
     if sha(settings) != SETTINGS_SHA256:
@@ -64,7 +79,7 @@ def original_rules(settings, mode_enum):
     if len(matches) != 1:
         raise SystemExit('Require one original selected mode rule table')
     key, creation = matches[0]
-    rules = creation['m_gameRules']
+    rules, pointer = creation_rules(key, creation)
     points = [rules[f'StartingPointsTeam{team}'] for team in (0, 1)]
     waves = [rules[f'SpawnIntervalTeam{team}'] for team in (0, 1)]
     initial = [rules[f'SpawnInitialDelayTeam{team}'] for team in (0, 1)]
@@ -86,7 +101,7 @@ def original_rules(settings, mode_enum):
     return profile, {
         'member': '/run/mag/ps3/settings/gameproperties.zpr',
         'sha256': sha(settings),
-        'rules_json_pointer': f'/GameCreationPropertiesTable/m_gameCreationTypes/{key}/GameCreationType/m_gameRules',
+        'rules_json_pointer': pointer,
         'authored_maximum_players': creation['m_maxPlayers'],
         'authored_minimum_players': creation['m_minPlayers'],
         'literal_parser': 'tools/extraction/extract-item-catalog.py',

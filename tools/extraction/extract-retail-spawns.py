@@ -78,7 +78,7 @@ class Clv:
 
 def catalog_settings(text):
  result=[]
- for m in re.finditer(r'GameLevelData\s*=\s*\{([^{}]+)\}',text):
+ for m in re.finditer(r'GameLevelData\s*=\s*\{((?:[^{}]|\{[^{}]*\})+)\}',text):
   fields=dict(re.findall(r'(m_\w+)\s*=\s*"([^"]*)"',m[1]));mode=list(re.finditer(r'm_gameType\s*=\s*"([^"]+)"',text[:m.start()]))[-1][1]
   result.append({'map':fields['m_levelName'],'display_name':fields['m_displayName'],'owner_faction_enum':fields['m_owningFaction'],'owner_faction':FACTIONS.get(fields['m_owningFaction']),'mode_enum':mode,'mode':MODES.get(mode),'source':'settings/gameproperties.zpr','source_line':text.count('\n',0,m.start())+1})
  return result
@@ -135,8 +135,8 @@ def main():
  arc=Psarc(game);names=arc.names;extract=arc.extract;settings_name='/run/mag/ps3/settings/gameproperties.zpr';settings=extract(names.index(settings_name)+1)
  configured=catalog_settings(settings.decode());byname={m['map']:m for m in configured};maps=[]
  training_name='/run/mag/ps3/scripts/training_missions.zpr';training=extract(names.index(training_name)+1)
- for faction,level in re.findall(r'TrainingMission(FactionType\w+)\s*=\s*"([^"]+)"',training.decode()):
-  byname[level]={'map':level,'display_name':'Training','owner_faction':FACTIONS[faction],'owner_faction_enum':faction,'mode':'Training','mode_enum':'TrainingMission','source':training_name,'faction_basis':'Training mission selected for this faction; per-team character faction unverified'}
+ for faction,level in re.findall(r'TrainingMission(FactionType\w+|Simplified)\s*=\s*"([^"]+)"',training.decode()):
+  byname[level]={'map':level,'display_name':'Training','owner_faction':FACTIONS.get(faction),'owner_faction_enum':faction,'mode':'Training','mode_enum':'TrainingMission','source':training_name,'faction_basis':'Training mission selected for this faction; per-team character faction unverified'}
  localized_name='/run/mag/ps3/scripts/localized_mapnames.zpr';localized=extract(names.index(localized_name)+1)
  for level,tag in re.findall(r'm_mapName\s*=\s*"([^"]+)",\s*m_localizedTag\s*=\s*"([^"]+)"',localized.decode()):
   if level in byname:byname[level]['localized_name_tag']=tag
