@@ -314,6 +314,27 @@ namespace Server.Medius
                 return new[] { MagPluginRouting.ToMlsClient(new MagServerStatus212Response { TransactionId = status.TransactionId },
                     ApplicationId, WireProtocolVersion) };
             }
+            if (wire == 0x0012 || wire == 0x0015)
+            {
+                bool join = wire == 0x0012;
+                if (State != SessionState.Ready) { LastRefusal = join ? "queue-join-before-ready" : "queue-cancel-before-ready"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                if (!MagMessageCodec.TryParseForProtocol(payload, ApplicationId, WireProtocolVersion, out var queueMessage) ||
+                    (join ? queueMessage is not MagJoinGame212Request : queueMessage is not MagCancelJoin212Request))
+                { LastRefusal = join ? "malformed-queue-join" : "malformed-queue-cancel"; ObserveActivity(now); return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                ObserveActivity(now);
+                if (!join)
+                {
+                    // 1740 answers a cancel with nothing, and nothing is ever queued here.
+                    StorageStatus = $"queue-cancel-nothing-queued/party={((MagCancelJoin212Request)queueMessage).PartyId}";
+                    return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+                }
+                // A 1793 profile has no gameplay lobby or worlds, so every join is refused at once the
+                // way 1740 refuses one it cannot place: a join response with result 2 and no endpoint.
+                var request = (MagJoinGame212Request)queueMessage;
+                StorageStatus = $"queue-join-refused-no-lobby/kind={request.Kind}/party={request.PartyId}";
+                return new[] { MagPluginRouting.ToMlsClient(new MagJoinGame212Response { TransactionId = request.TransactionId, Result = 2 },
+                    ApplicationId, WireProtocolVersion) };
+            }
             if (wire == 0x0257)
             {
                 // NetMessageUnlocks, new in 2.12, sent by the client after sign-in. It has no response
