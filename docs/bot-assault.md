@@ -121,32 +121,39 @@ The population file's `assault` object. Omitted fields use these defaults:
 
 ## Measurements
 
-Headless 256-character sims, 2000 s each, on 0.19.0 code (bot downs and
-medics included): Baku with Raven and with Valor attacking, and Canal with
-S.V.E.R. attacking, two seeds each (one and three observers). The arms of each
-map and seed ran side by side in one pod. "Off" is `"enabled": false`. "First
-release" is this policy's first defaults (ring 2.5 to 7 m, rally 60% or 20 s).
-"Defaults" are the values above.
-
-| | off | first release | defaults |
-| --- | --- | --- | --- |
-| platoons on the final stage by 600 s | 16 of 24 | 23 of 24 | 23 of 24 |
-| platoons on the final stage by 2000 s | 20 of 24 | 24 of 24 | 24 of 24 |
-| attacker wins by 1800 s | 3 of 6 (997, 1447, 1502 s) | 5 of 6 (673 to 1407 s) | 2 of 6 (1318, 1609 s) |
-| captures reversed in their completion window | 73% | 53% | 54% |
-| deaths, attackers / defenders | 5762 / 5701 | 5542 / 4767 | 5877 / 4899 |
+Headless 256-character sims, 2000 s each: Baku with Raven and with Valor
+attacking, and Canal with S.V.E.R. attacking, two seeds each (one and three
+observers). The two arms of each map and seed ran side by side in one pod.
+"Off" is `"enabled": false`. "First release" is this policy's first
+defaults (ring 2.5 to 7 m, rally 60% or 20 s); "defaults" are the values
+above.
 
 The headless sims never start the score clock (no human spawns), so a win is
-computed from the retail bleed and the time the final points were held. With
-the defaults, defenders were left with 784, 368, 16, 272 and 272 points in
-their four wins (one of them ended at 1825 s, just past the limit): matches
-are decided near the end. Without the policy, the attackers either won
-outright or one or two platoons never reached the final stage.
+computed from the retail bleed (8 of the defenders' 1000 points per 15 s for
+each final point held) and the time the final points were held. The
+attackers' 1800 points run out at 1800 s.
 
-Tick work (tick time without `sim.worker_wait`, the sim waiting for cover and
-spawn-route workers that run off the tick live), medians of six runs: mean
-18.5 ms off, 20.1 ms first release, 20.9 ms defaults; p99 52, 59 and 60 ms.
-The bots' objective planning grows by about 0.7 to 0.9 ms per tick.
+On current code (bot downs, medics and parachute drop zones included):
+
+| | off | defaults |
+| --- | --- | --- |
+| platoons on the final stage by 600 s | 14 of 24 | 23 of 24 |
+| platoons on the final stage by 2000 s | 23 of 24 | 24 of 24 |
+| last platoon on the final stage | 758 to 1989 s | 300 to 604 s |
+| attacker wins by 1800 s | 0 of 6 | 4 of 6 (1001, 1292, 1421, 1463 s) |
+| defenders' points left at 1800 s | 416 to 840 | 32 and 72 in their two wins |
+| captures reversed in their completion window | 77% | 44% |
+| deaths, attackers / defenders | 8019 / 7407 | 8451 / 8030 |
+
+On 0.19.0 code the first release won 5 of 6 (673 to 1407 s), and these
+defaults 2 of 6 (1318, 1609 s), with the defenders left with 16 to 784
+points in their wins.
+
+Tick work (tick time without `sim.worker_wait`, which is the sim waiting for
+the cover and spawn-route workers that run off the tick live), medians of six
+runs on current code: mean 21.8 ms off, 23.3 ms defaults; p99 63.6 and 65.6
+ms; p99.9 98 and 100 ms. The bots' objective planning grows by about 0.5 ms
+per tick.
 
 ## Not implemented
 
