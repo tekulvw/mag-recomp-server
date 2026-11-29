@@ -354,11 +354,14 @@ without the common RSA/transaction header. `MagPurchaseSkillResponse` uses
 failure. Use `TryParseForProtocol` / `SerializeForProtocol` with app 20231 and
 protocol 1793. The older request DTO and signed-byte format remain distinct.
 
-**Live purchase dispatch remains disabled.** `TryParseClientForProtocol` refuses
-the new request, and the bootstrap profile still rejects legacy skill inputs.
-The wire retains its full signed range for inspection; it does not authorize an
-ordinal. Native ownership supports 0..159, while complete purchase authorization,
-equipment rewards, default grants and native purchase acceptance remain separate
+**Live purchase dispatch uses the 1740 semantics.** A 1793 MLS parses `0268`
+and answers every request with `0269`: the result of the same character store
+call 1740 makes, with the character's full record even on failure. The store
+accepts ordinals 0..127 only (the wire keeps the full signed range). The
+bootstrap profile loads no skill catalog, so every purchase is currently an
+explicit denial (`skill-catalog-unavailable`, or `invalid-skill-purchase` out of
+range), and no character is changed. Native ownership supports 0..159; a 2.12
+skill catalog, equipment rewards and native purchase acceptance remain separate
 work. No legacy Tiers table is substituted for the changed 2.12 resource fields.
 
 ```sh
