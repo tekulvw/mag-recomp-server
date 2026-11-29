@@ -71,6 +71,8 @@ Test("2.12 character slot create and record layouts", Profile212Checks.Character
 Test("2.12 patch request vector and strict boundaries", Patch212Checks.Request);
 Test("2.12 patch completion split settings and terminal bit", Patch212Checks.Completion);
 
+Test("Medius removes an expired channel once, not on every tick", ChannelRemovalChecks.RemovedOnce);
+Test("Medius channel removal schedule lets each removal through once", ChannelRemovalChecks.Schedule);
 Test("configured world registry validation and placement", ConfiguredRegistryChecks.Run);
 Test("configured registry simultaneous worlds and transfer", RegistryCoordinationChecks.Run);
 if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(RealRegistryWorkerChecks.BinaryVariable)))
