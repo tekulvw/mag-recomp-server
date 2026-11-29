@@ -462,3 +462,43 @@ fn the_medic_and_the_revived_bot_resume_their_objective_tasks() {
         "the medic resumes"
     );
 }
+
+/// A bot whose movement step fails (here its physics state is gone mid
+/// walk) is taken off its move and recorded; the world tick goes on for
+/// every other bot instead of failing from then on.
+#[test]
+fn a_bot_whose_step_fails_does_not_stop_the_world_tick() {
+    let slots = [(A, SA, 45., 60.), (A, SA, 60., 60.)];
+    let mut engine = world_with(&slots, &[(45., 60.)], Some((110., 110.)));
+    let (medic, patient) = (bot_at(&engine, 45., 60.), bot_at(&engine, 60., 60.));
+    down(&mut engine, patient, at(0));
+    let mut step = 1;
+    while !matches!(
+        engine.bot_registry.bots[&medic]
+            .target
+            .runtime
+            .unwrap()
+            .phase,
+        BotPhase::Relocating
+    ) {
+        engine.tick_bots(at(step * 50), 1).unwrap();
+        step += 1;
+        assert!(step < 100, "the medic never set off");
+    }
+    let bot = engine.bot_registry.bots.get_mut(&medic).unwrap();
+    let mut runtime = bot.target.runtime.unwrap();
+    runtime.physics_motion = None;
+    bot.target.runtime = Some(runtime);
+    for k in 0..40 {
+        engine.tick_bots(at((step + k) * 50), 1).unwrap();
+    }
+    let failed = records(&engine, "bot_step_failed");
+    assert!(!failed.is_empty() && failed.len() <= 2, "{failed:?}");
+    assert_eq!(failed[0]["object_index"], medic);
+    assert_eq!(failed[0]["reason"], "bot_physics_state_missing");
+    let bot = &engine.bot_registry.bots[&medic];
+    assert!(
+        bot.target.pending_move.is_none()
+            || !matches!(bot.target.runtime.unwrap().phase, BotPhase::Relocating)
+    );
+}

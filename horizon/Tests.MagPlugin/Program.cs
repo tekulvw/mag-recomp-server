@@ -30,13 +30,20 @@ void Test(string name, Action action)
 
 Test("2.12 Armory, player-card, nominations and respec IDs keep 1740 bodies", Ids212PostLoginChecks.WireIds);
 Test("2.12 MLS answers Armory, player-card and respec requests under 1793 IDs", Ids212PostLoginChecks.Session);
+Test("2.12 payload capture is off by default and limited to 1793 sessions", PayloadCapture212Checks.OffByDefault);
+Test("2.12 payload capture redacts tickets and logins and masks RSA headers", PayloadCapture212Checks.Redaction);
+Test("2.12 payload capture writes per-role daily JSON Lines under a size cap", PayloadCapture212Checks.Files);
+Test("2.12 payload capture disables itself on IO failure without throwing", PayloadCapture212Checks.IoFailure);
+Test("2.12 MLS answers the repeated sign-in and clan queries after login", Mls212PostLoginChecks.Sequence);
+Test("2.12 MLS sign-in refusals answer and 1740 MLS is unchanged", Mls212PostLoginChecks.Refusals);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);
 Test("2.12 offline queue update and confirm fields", Queue212WireChecks.UpdatesAndConfirm);
 Test("2.12 offline full status structure and IEEE bits", Queue212WireChecks.StatusLayout);
 Test("2.12 offline queue boundaries preserve live refusal", Queue212WireChecks.Boundaries);
-Test("2.12 offline signed16 purchase wire preserves live refusal", Purchase212WireChecks.Run);
+Test("2.12 signed16 purchase wire and live dispatch", Purchase212WireChecks.Run);
+Test("2.12 MLS answers a purchase with the store result and full record", Purchase212WireChecks.LiveDenial);
 Test("2.12 bootstrap profile binds catalogs and refuses legacy gameplay inputs", Bootstrap212Checks.Run);
 Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
 Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
