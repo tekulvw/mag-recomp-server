@@ -548,6 +548,35 @@ Server-side ownership gates, for reference:
   only; no catalog or runtime check uses it.
 - **Gameplay admission** does not check ownership.
 
+## Supply Depot and "everything owned" (protocol 1793)
+
+In 2.12 weapons and gear come from the Supply Depot. Its catalog (prices, level
+gates, categories, item groups) is client data; ownership travels in the
+character record's item bitset (bit = wire ID & 1023) and cash in the record's
+2.12 tail (u32[1] + u32[2]). The private depot catalog comes from
+`extract-retail-v212-depot.py`, which writes the whole lobby set with
+`retail-v212-lobby-depot.json` listed in the lobby manifest.
+
+`MAG_RETAIL_DEPOT_CATALOG` alone grants every UnlockTable product item (see
+the unlocks section). `MAG_V212_EVERYTHING_OWNED=1` additionally grants every
+2.12 character every depot item of its faction, merged on read and never stored,
+and shows 10,000,000 cash in every record (tail u32[1], u32[2] zero). Vehicle and
+turret weapons and other items outside the depot stay unowned. Unset or `0`
+turns it off; any other value, or the switch without the depot catalog, fails
+startup.
+
+MLS answers every depot request (the client has two pending slots with a 15 s
+timeout); none carries the common header:
+
+| request | answer with the switch | answer without it |
+|---|---|---|
+| `0275` purchase (s16 item) | `0276`: success and the unchanged record | `0276`: failure bit |
+| `0277` refund (s16 item) | `0278`: success and the unchanged record (the item stays owned) | `0278`: failure bit |
+| `027B` assign wallet (s32, s32) | `027C`: success, u32 0, u32 0, the empty 23-value wallet and the record | `027C`: failure bit, u32 0, u32 0 |
+
+Item -1 is refused. The wallet (`0279`/`027A`) holds account vouchers, not
+cash, and stays empty. Nothing is written to the store.
+
 ## MLS queue join and cancel without a lobby (protocol 1793)
 
 Join `0012`, join response `0013` and cancel `0015` keep their 1740 IDs and

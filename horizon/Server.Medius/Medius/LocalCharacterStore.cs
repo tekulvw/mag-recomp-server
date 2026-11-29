@@ -96,6 +96,10 @@ namespace Server.Medius
         internal uint? RecordRespecPointsFloor { get; set; }
         [JsonIgnore]
         internal uint? RecordRespecFeeCap { get; set; }
+        /// <summary>2.12 "everything owned": the economy cash shown in the record tail (u32[1], with u32[2] zero);
+        /// null leaves the tail as stored. Never persisted.</summary>
+        [JsonIgnore]
+        internal uint? RecordEconomyCash212 { get; set; }
         [JsonIgnore]
         internal MagSkillCatalog RecordSkillCatalog { get; set; }
         /// <summary>The respec count the client is sent: the stored one, unless a fee cap needs the client to show a
@@ -125,6 +129,7 @@ namespace Server.Medius
                 LeadershipNominations = Leadership?.Nominations ?? 0,
                 MatchesSinceLastCommand = Leadership?.MatchesSinceLastCommand ?? 0,
                 RespecCount = ClientRespecCount, RespecPoints = AvailableRespecPoints,
+                Patch212Unknown32 = RecordEconomyCash212 is uint cash ? new uint[] { 0, cash, 0, 0, 0 } : new uint[5],
                 AvailableItems = MergeMask(grants?.AvailableItems, UnlockedItems, 24), Skills = MergeMask(grants?.Skills, OwnedSkills, 5),
                 Loadouts = Loadouts?.Select(row => row.ToLoadout()).ToArray() ?? RecordCatalog?.DefaultsForFaction(Faction) ??
                     Enumerable.Range(0, 5).Select(_ => new MagLoadout()).ToArray()
@@ -354,6 +359,11 @@ namespace Server.Medius
         public MagSkillCatalog SkillCatalog { get; set; }
         public MagProgressionCatalog ProgressionCatalog { get; set; }
         public MagTrainingCompletionCatalog TrainingCompletionCatalog { get; set; }
+        /// <summary>The 2.12 "everything owned" switch: the Armory grants already include every depot item, so a
+        /// 1793 Supply Depot purchase succeeds without changing the character.</summary>
+        public bool EverythingOwned212 { get; set; }
+        /// <summary>The cash every 2.12 record shows under <see cref="EverythingOwned212"/>, so no price is greyed out.</summary>
+        public const uint EverythingOwnedCash212 = 10_000_000;
         // Local receipt bound: reject new awards when full. Active open matches keep every receipt; only
         // finalized and abandoned matches are compacted (see IsCompactable and CompactRewardLedger).
         public const int MaximumRewardReceipts = 4096;
@@ -433,6 +443,7 @@ namespace Server.Medius
             character.RecordInitialSkillPoints = InitialSkillPoints;
             character.RecordRespecPointsFloor = RespecPointsFloor;
             character.RecordRespecFeeCap = RespecFeeCap;
+            character.RecordEconomyCash212 = EverythingOwned212 ? EverythingOwnedCash212 : null;
             character.RecordSkillCatalog = SkillCatalog;
             character.RecordProgressionCatalog = ProgressionCatalog;
             if (ProgressionCatalog != null && (character.Level ?? 1) != ProgressionCatalog.LevelForExperience(character.Experience ?? 0))

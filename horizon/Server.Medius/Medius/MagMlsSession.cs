@@ -7,7 +7,7 @@ using RT.Models.MAG;
 
 namespace Server.Medius
 {
-    public sealed class MagMlsSession
+    public sealed partial class MagMlsSession
     {
         public uint WireProtocolVersion { get; } = Program.Settings.MagProtocolVersion;
         public enum SessionState { Unbound, Bound, Accepted, TransportReady, ProtocolSent, Ready }
@@ -294,6 +294,8 @@ namespace Server.Medius
         {
             if (payload.Length < 2) return null;
             ushort wire = (ushort)((payload[0] << 8) | payload[1]);
+            if (MagEconomy212Codec.RequestType(payload, ApplicationId, WireProtocolVersion) is ushort economy)
+                return HandleEconomy212(payload, economy, now);
             if (wire == MagWallet212Codec.RequestMessageType)
             {
                 if (State != SessionState.Ready) { LastRefusal = "wallet-before-ready"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }

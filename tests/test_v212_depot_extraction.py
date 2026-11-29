@@ -93,6 +93,20 @@ class DepotExtractionTests(unittest.TestCase):
         self.assertTrue(products['SubscriptionProducts'][0]['entitlement_gated'])
         self.assertEqual(outputs, self.render(self.headers()))
 
+    def test_lobby_manifest_lists_the_depot(self):
+        inputs = dict(self.lobby.inputs, headers=self.headers())
+        spec = self.lobby.spec(inputs)
+        depot = self.api.render(inputs, spec)['retail-v212-lobby-depot.json']
+        outputs = self.api.character.render(inputs, spec, skill_count=5, extra={'depot': ('retail-v212-lobby-depot.json', depot)})
+        manifest = json.loads(outputs['retail-v212-lobby-profile.json'])
+        self.assertEqual(sorted(manifest['catalogs']), ['armory', 'depot', 'progression', 'skills'])
+        self.assertEqual(outputs['retail-v212-lobby-depot.json'], depot)
+        plain = self.api.character.render(inputs, spec, skill_count=5)
+        self.assertEqual({k: v for k, v in outputs.items() if k not in ('retail-v212-lobby-depot.json', 'retail-v212-lobby-profile.json')},
+                         {k: v for k, v in plain.items() if k != 'retail-v212-lobby-profile.json'})
+        with self.assertRaises(ValueError):
+            self.api.character.render(inputs, spec, skill_count=5, extra={'skills': ('retail-v212-lobby-x.json', b'{}')})
+
     def test_bad_depots_fail_closed(self):
         good = [faction_rows(f, depot_row(123)) for f in range(3)]
         cases = {
