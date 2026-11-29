@@ -179,14 +179,22 @@ def match_rules(rules):
                 if row['GameCreationType']['m_gameType'] == 'GameType64']
     require(len(selected) == 1, 'ambiguous Sabotage game rules')
     name, creation = selected[0]
-    authored = creation['m_gameRules']
+    pointer = '/GameCreationPropertiesTable/m_gameCreationTypes/' + name + '/GameCreationType'
+    if 'm_gameRules' in creation:
+        authored, pointer = creation['m_gameRules'], pointer + '/m_gameRules'
+    else:  # 2.12 keeps an identical copy of the mode's rules in each of its levels.
+        levels = creation.get('m_gameLevels')
+        require(isinstance(levels, dict) and levels, 'missing Sabotage game rules')
+        tables = [(level, row.get('GameLevelData', {}).get('m_gameRules')) for level, row in levels.items()]
+        require(all(isinstance(table, dict) and table == tables[0][1] for _, table in tables),
+                'per-level Sabotage game rules differ or are missing')
+        authored, pointer = tables[0][1], pointer + '/m_gameLevels/' + tables[0][0] + '/GameLevelData/m_gameRules'
     return ({
         'end_game_delay_ms': uint(authored['EndGameDelay'], 3_600_000, 'EndGameDelay'),
         'major_victory_percent': uint(authored['MajorVictoryPercent'], 100, 'MajorVictoryPercent'),
     }, {
         'game_rules_sha256': digest(resource['sha256'], 'game rules resource SHA256'),
-        'game_rules_json_pointer': '/GameCreationPropertiesTable/m_gameCreationTypes/'
-                                  + name + '/GameCreationType/m_gameRules',
+        'game_rules_json_pointer': pointer,
     })
 
 

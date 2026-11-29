@@ -85,8 +85,9 @@ def extract(disc, game_archive, *, mode=None):
         return arc.extract(arc.names.index('/run/mag/ps3/' + name) + 1)
     configured = x['catalog_settings'](member('settings/gameproperties.zpr').decode())
     by_name = {row['map']: row for row in configured}
-    for faction, level in re.findall(r'TrainingMission(FactionType\w+)\s*=\s*"([^"]+)"', member('scripts/training_missions.zpr').decode()):
-        by_name[level] = {'map': level, 'display_name': 'Training', 'owner_faction': x['FACTIONS'][faction],
+    for faction, level in re.findall(r'TrainingMission(FactionType\w+|Simplified)\s*=\s*"([^"]+)"', member('scripts/training_missions.zpr').decode()):
+        # 2.12 adds a faction-neutral simplified mission; it has no owner faction.
+        by_name[level] = {'map': level, 'display_name': 'Training', 'owner_faction': x['FACTIONS'].get(faction),
                          'owner_faction_enum': faction, 'mode': 'Training', 'mode_enum': 'TrainingMission',
                          'faction_basis': 'Configured faction Training level; team assignment is not inferred'}
     registry = h['vehicle_registry'](h['parse_zpr'](member('scripts/vehicles.zpr').decode()))
