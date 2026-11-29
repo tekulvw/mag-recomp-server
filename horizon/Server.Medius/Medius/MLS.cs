@@ -241,6 +241,10 @@ namespace Server.Medius
                         if (Program.GameplayLobby != null && data.MagMlsSession.State == MagMlsSession.SessionState.Ready &&
                             plugin.IsValid && MagPluginRouting.IsClientPluginId(data.ApplicationId, plugin.PluginId) && MagPluginRouting.TryParseClient(plugin.Payload, data.ApplicationId, data.MagMlsSession.WireProtocolVersion, out var gameplay))
                         {
+                            // These four kinds are answered here and never reach the session handler below.
+                            if (MagPayloadCapture.Current is { } gameplayCapture && MagPayloadCapture.Applies(data.ApplicationId, data.MagMlsSession.WireProtocolVersion) &&
+                                gameplay is RT.Models.MAG.MagRetailPartyMessage or RT.Models.MAG.MagServerStatusRequest or RT.Models.MAG.MagRetailCancelJoinRequest or RT.Models.MAG.MagJoinGameRequest)
+                                gameplayCapture.Record("mls", clientChannel.Id.AsShortText(), plugin.Payload, "gameplay-routed", -1);
                             if (gameplay is RT.Models.MAG.MagRetailPartyMessage party)
                             {
                                 if (Program.GameplayLobby is not MagWorldRegistry registry ||
@@ -300,6 +304,9 @@ namespace Server.Medius
                             Logger.Warn($"MAG MLS unhandled plugin type={plugin.ApplicationMessageType:X4} plugin={plugin.PluginId} bytes={plugin.Payload?.Length ?? 0} " +
                                 $"reason={data.MagMlsSession.LastRefusal} head={data.MagMlsSession.LoggedHead(plugin.Payload)}");
                         Logger.Info($"MAG MLS plugin type={plugin.ApplicationMessageType:X4} bytes={plugin.Payload?.Length ?? 0} state={data.MagMlsSession.State}/{data.MagMlsSession.StorageStatus} refresh={data.MagMlsSession.LoadoutRefreshStatus} replies={replies.Count}");
+                        if (MagPayloadCapture.Current is { } capture && MagPayloadCapture.Applies(data.ApplicationId, data.MagMlsSession.WireProtocolVersion))
+                            capture.Record("mls", clientChannel.Id.AsShortText(), plugin.Payload,
+                                $"{data.MagMlsSession.State}/{data.MagMlsSession.StorageStatus}" + (data.MagMlsSession.LastRefusal == null ? "" : "/refused=" + data.MagMlsSession.LastRefusal), replies.Count);
                         Queue(replies, clientChannel);
                         break;
                     }
