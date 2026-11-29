@@ -1,0 +1,164 @@
+using System.Text;
+using RT.Models;
+using RT.Models.MAG;
+using Server.Common.Stream;
+using Server.Medius;
+
+// Invented accounts, request IDs and ticket bytes built in memory; no captures or game data.
+internal static class Mls212PostLoginChecks
+{
+    private static void Check(bool condition, string message)
+    { if (!condition) throw new Exception(message); }
+
+    private static RT_MSG_CLIENT_APP_TO_PLUGIN Envelope(byte[] payload, byte pluginId)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+        { writer.Write((ushort)payload.Length); writer.Write(pluginId); writer.Write(payload); }
+        stream.Position = 0;
+        using var reader = new MessageReader(stream);
+        var envelope = new RT_MSG_CLIENT_APP_TO_PLUGIN(); envelope.Deserialize(reader);
+        Check(envelope.IsValid, "Synthetic RT envelope rejected");
+        return envelope;
+    }
+
+    private static MagRetailNpAuthenticateRequest DevelopmentSignIn(string name, int transaction)
+    {
+        var request = new MagRetailNpAuthenticateRequest { FullTicketSize = (ushort)name.Length, TicketChunkSize = (ushort)name.Length,
+            LastMessage = true, TransactionId = transaction };
+        Encoding.ASCII.GetBytes(name).CopyTo(request.TicketChunk, 0);
+        return request;
+    }
+
+    private static T WithProfile<T>(int application, uint protocol, Func<T> action)
+    {
+        var settings = Server.Medius.Program.Settings;
+        int oldApp = settings.MagApplicationId; uint oldProtocol = settings.MagProtocolVersion;
+        try { settings.MagApplicationId = application; settings.MagProtocolVersion = protocol; return action(); }
+        finally { settings.MagApplicationId = oldApp; settings.MagProtocolVersion = oldProtocol; }
+    }
+
+    private static MagMlsSession Ready(MagLoginRegistry registry, string account, string channel, DateTime now, bool development = true)
+    {
+        var ticket = registry.IssueForAccount(account, 7, 1, now);
+        var session = new MagMlsSession { DevelopmentAuthEnabled = development };
+        Check(session.TryBind(new RT_MSG_CLIENT_CONNECT_TCP { AppId = 20231, TargetWorldId = 1, AccessToken = ticket.AccessToken, SessionKey = ticket.SessionKey },
+            registry, channel, now) && session.Accept(now) && session.CompleteTransport(now), "Synthetic MLS bind failed");
+        return session;
+    }
+
+    /// <summary>
+    /// The 1793 MLS sequence after login: 0001, 0002, the repeated 0036 sign-in answered with 0037,
+    /// then 01FD clan list, events and invitation queries answered with the 1740 "none" semantics.
+    /// </summary>
+    public static void Sequence() => WithProfile(20231, 1793, () =>
+    {
+        var now = DateTime.UtcNow;
+        var registry = new MagLoginRegistry();
+        var mls = Ready(registry, "synthetic212", "synthetic-212-mls", now);
+        IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> Send(byte[] payload, byte plugin = 1) => mls.HandleMany(Envelope(payload, plugin), now);
+        byte[] Wire(MagMessage message) => MagMessageCodec.SerializeForProtocol(message, 20231, 1793);
+
+        var protocol = Send(Wire(new MagHello()), 0).Single();
+        Check(protocol.PluginId == 1 && protocol.Payload.SequenceEqual(Convert.FromHexString("00020000070100000000")), "1793 MLS protocol reply changed");
+        Check(Send(Wire(new MagProtocolInfo { ProtocolVersion = 1793 })).Count == 0 && mls.State == MagMlsSession.SessionState.Ready, "1793 MLS not ready");
+
+        // Before Ready nothing is answered; once Ready the bound account's sign-in is accepted.
+        var signIn = Wire(DevelopmentSignIn("Synthetic212", 0x01020304));
+        Check(signIn[0] == 0x00 && signIn[1] == 0x36, "Synthetic sign-in not on wire 0x0036");
+        var accepted = Send(signIn).Single();
+        Check(accepted.PluginId == 1 && accepted.Payload[0] == 0x00 && accepted.Payload[1] == 0x37 &&
+            MagMessageCodec.TryParseForProtocol(accepted.Payload, 20231, 1793, out var reply) &&
+            reply is MagRetailNpAuthenticateResponse { Success: true, TransactionId: 0x01020304 } && mls.StorageStatus == "np-auth-bound-account",
+            "1793 MLS sign-in was not answered with 0x0037 success: " + mls.StorageStatus);
+        // The same reply a 1793 MAS sends for the same request.
+        var masReply = MagMessageCodec.SerializeForProtocol(new MagRetailNpAuthenticateResponse { TransactionId = 0x01020304, Success = true }, 20231, 1793);
+        Check(accepted.Payload.SequenceEqual(masReply), "MLS sign-in reply differs from the MAS reply");
+
+        // Clan list (02), events (15) and invitations (0E), each echoing its request id.
+        var list = Send(Convert.FromHexString("01fd02443322110700000000")[..11]).Single();
+        Check(list.PluginId == 1 && list.Payload.SequenceEqual(Convert.FromHexString("01fd02443322110900000001")) &&
+            mls.StorageStatus == "clan-list-no-clans", "1793 clan list not answered: " + mls.StorageStatus);
+        var events = Send(Convert.FromHexString("01fd1555667788")).Count;
+        Check(events == 0 && mls.LastRefusal == "malformed-clan212-type=15", "Truncated SetEvents accepted");
+        var events2 = Send(Convert.FromHexString("01fd155566778801")).Single();
+        Check(events2.Payload.SequenceEqual(Convert.FromHexString("01fd155566778800000000")) && mls.StorageStatus == "clan-15-ack/enabled=0x01",
+            "1793 clan SetEvents not acknowledged");
+        var invitations = Send(Convert.FromHexString("01fd0e99aabbcc0007000000")).Single();
+        Check(invitations.Payload.SequenceEqual(Convert.FromHexString("01fd0e99aabbcc0900000001")) && mls.StorageStatus == "clan-invitations-none",
+            "1793 clan invitations not answered: " + mls.StorageStatus);
+        var other = Send(Convert.FromHexString("01fd0e99aabbcc0063000000")).Single();
+        Check(other.Payload.SequenceEqual(Convert.FromHexString("01fd0e99aabbcc0900000001")) &&
+            mls.StorageStatus == "clan-invitations-none-other-account=99/session=7", "Other-account invitations not answered as none");
+        Check(Send(Convert.FromHexString("01fd7f00000000")).Count == 0 && mls.LastRefusal == "unhandled-clan212-type=7f",
+            "Unknown 1793 clan subtype was answered");
+        // The 1740 outer stays refused under 1793.
+        Check(Send(Convert.FromHexString("01fc020100000007000000")).Count == 0 && mls.LastRefusal == "unknown-or-malformed-type",
+            "1793 accepted the 1740 clan outer");
+
+        // Keepalive and logout continue.
+        Check(Send(Wire(new MagKeepAlive())).Single().Payload.SequenceEqual(Wire(new MagKeepAlive())), "1793 keepalive changed");
+        Check(MagMessageCodec.TryParseForProtocol(Send(Wire(new MagRetailAccountLogoutRequest { TransactionId = 9 })).Single().Payload, 20231, 1793, out var logout) &&
+            logout is MagRetailAccountLogoutResponse { Success: true }, "1793 logout changed");
+        Check(mls.LoggedHead(signIn) == "redacted" && mls.LoggedHead(Wire(new MagRetailAccountLoginRequest { AccountName = "x" })) == "redacted" &&
+            mls.LoggedHead(new byte[] { 0x00, 0x03 }) == "0003", "1793 credential head not redacted");
+        registry.Release("synthetic-212-mls");
+        return 0;
+    });
+
+    /// <summary>Refusals still answer with the success bit clear, and nothing changes before Ready or under 1740.</summary>
+    public static void Refusals()
+    {
+        WithProfile(20231, 1793, () =>
+    {
+        var now = DateTime.UtcNow;
+        var registry = new MagLoginRegistry();
+        byte[] Wire(MagMessage message) => MagMessageCodec.SerializeForProtocol(message, 20231, 1793);
+        MagMlsSession Handshake(MagMlsSession session)
+        {
+            session.HandleMany(Envelope(Wire(new MagHello()), 0), now);
+            session.HandleMany(Envelope(Wire(new MagProtocolInfo { ProtocolVersion = 1793 }), 1), now);
+            Check(session.State == MagMlsSession.SessionState.Ready, "Handshake failed");
+            return session;
+        }
+        bool Refused(MagMlsSession session, MagMessage request, string status)
+        {
+            var replies = session.HandleMany(Envelope(Wire(request), 1), now);
+            return replies.Count == 1 && MagMessageCodec.TryParseForProtocol(replies[0].Payload, 20231, 1793, out var reply) &&
+                reply is MagRetailNpAuthenticateResponse { Success: false } && session.StorageStatus == status;
+        }
+        var bound = Handshake(Ready(registry, "synthetic212", "c1", now));
+        Check(Refused(bound, DevelopmentSignIn("someoneelse", 1), "np-auth-other-account"), "Another account's sign-in accepted on MLS");
+        Check(Refused(bound, DevelopmentSignIn("x", 2), "np-auth-refused"), "Invalid development name accepted on MLS");
+        var withRsa = DevelopmentSignIn("synthetic212", 3); withRsa.RsaWords[0] = 1;
+        Check(Refused(bound, withRsa, "np-auth-refused"), "Nonzero RSA development sign-in accepted on MLS");
+        var partial = DevelopmentSignIn("synthetic212", 4); partial.LastMessage = false;
+        Check(bound.HandleMany(Envelope(Wire(partial), 1), now).Count == 0 && bound.StorageStatus == "np-auth-pending", "Partial chunk answered");
+        var noDevelopment = Handshake(Ready(registry, "synthetic213", "c2", now, development: false));
+        Check(Refused(noDevelopment, DevelopmentSignIn("synthetic213", 5), "np-auth-refused"), "Sign-in accepted without an auth policy");
+
+        // Before Ready the sign-in and clan queries are not answered.
+        var early = Ready(registry, "synthetic214", "c3", now);
+        Check(early.HandleMany(Envelope(Wire(DevelopmentSignIn("synthetic214", 6)), 0), now).Count == 0, "Sign-in answered before Ready");
+        Check(early.HandleMany(Envelope(Convert.FromHexString("01fd0244332211ddccbbaa"), 0), now).Count == 0 &&
+            early.LastRefusal == "clan212-type=02-before-ready", "Clan answered before Ready");
+        return 0;
+    });
+        WithProfile(20231, 1740, () =>
+    {
+        // The 1740 session ignores an NP sign-in on MLS and keeps its 01FC clan answers byte for byte.
+        var now = DateTime.UtcNow;
+        var registry = new MagLoginRegistry();
+        var mls = Ready(registry, "synthetic212", "c4", now);
+        mls.HandleMany(Envelope(MagMessageCodec.SerializeForApplication(new MagHello(), 20231), 0), now);
+        mls.HandleMany(Envelope(MagMessageCodec.SerializeForApplication(new MagProtocolInfo { ProtocolVersion = 1740 }, 20231), 1), now);
+        Check(mls.State == MagMlsSession.SessionState.Ready, "1740 handshake failed");
+        Check(mls.HandleMany(Envelope(MagMessageCodec.SerializeForApplication(DevelopmentSignIn("synthetic212", 1), 20231), 1), now).Count == 0,
+            "1740 MLS began answering an NP sign-in");
+        Check(mls.HandleMany(Envelope(Convert.FromHexString("01fc0244332211ddccbbaa"), 1), now).Single().Payload
+            .SequenceEqual(MagRetailClanCodec.SerializeNoClansResponse(0x11223344)), "1740 clan list changed");
+        Check(mls.HandleMany(Envelope(Convert.FromHexString("01fd0244332211ddccbbaa"), 1), now).Count == 0, "1740 accepted the 1793 clan outer");
+        return 0;
+    });
+    }
+}
