@@ -142,6 +142,14 @@ tests. Exact addresses, storage and identity details belong in private receipts.
 catalogs must be verified before gameplay. The first live acceptance target is
 launcher boot, character creation and login using the isolated test identity.
 
+## Training completion (protocol 1793)
+
+`002D` keeps its ID and header-only layout. A 1740 MLS answers it with the
+rewarded record. No 2.12 training catalog is qualified (completion flag, bonus
+experience), so a 1793 MLS grants nothing and changes nothing, but answers with
+the character's unchanged record as the 1793 notification `0267` instead of
+staying silent. The status is `training-not-rewarded-catalog-not-qualified-for-1793`.
+
 ## Armory, player card, nominations and respec IDs (protocol 1793)
 
 These 1740 bodies are unchanged under 1793; only their IDs move:

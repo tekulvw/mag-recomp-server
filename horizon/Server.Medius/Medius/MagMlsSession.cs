@@ -94,9 +94,20 @@ namespace Server.Medius
             }
             if (message is MagTrainingCompletedRequest && ApplicationId == 20231 && WireProtocolVersion == 1793 && State == SessionState.Ready)
             {
-                LastRefusal = "training-catalog-not-qualified-for-1793";
+                // 1740 answers a completed training with the rewarded record (0x024F). No 2.12 training
+                // catalog is qualified, so no reward or completion flag is granted; the client still gets
+                // an explicit answer: its unchanged record as the 1793 notification (0x0267).
                 ObserveActivity(now);
-                return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+                try
+                {
+                    var character = CharacterStore == null || CharacterId == 0 || !MagDevelopmentAccountPolicy.ValidAccount(AuthenticatedAccount) ? null
+                        : CharacterStore.ReadForAccount(AuthenticatedAccount).SingleOrDefault(row => row.Id == CharacterId);
+                    if (character == null) { StorageStatus = "training-identity-or-store-unavailable"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
+                    StorageStatus = "training-not-rewarded-catalog-not-qualified-for-1793";
+                    return new[] { MagPluginRouting.ToMlsClient(new MagCharacterRecordNotification { Record = character.ToRecord() }, ApplicationId, WireProtocolVersion) };
+                }
+                catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+                { StorageStatus = "training-storage-error-no-success"; return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>(); }
             }
             if (message is MagTrainingCompletedRequest && ApplicationId == 20231 && State == SessionState.Ready)
             {
