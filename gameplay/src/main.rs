@@ -2350,7 +2350,8 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             eprintln!(
                 "{}",
                 serde_json::json!({"event":"protocol_1793_enabled",
-                    "squad_entries":config.squad_entries,"role_team":config.role_team})
+                    "squad_entries":config.squad_entries,"role_team":config.role_team,
+                    "snapshot_types":config.snapshot_type_numbers(),"hexdump":config.hexdump})
             );
             engine.enable_protocol_1793(opt_in, config);
         }

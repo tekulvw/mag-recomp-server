@@ -2095,6 +2095,15 @@ impl<W: Write> Engine<W> {
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
             let out = dialect.outbound(&bytes);
+            if dialect.config().hexdump {
+                for payload in out.messages.iter().filter(|m| m.starts_with(&[0x00, 0x08])) {
+                    let _ = self.record(
+                        json!({"op":"v212_update_hex","reservation_id":message.reservation_id,
+                            "player_id":message.player_id,"hex":protocol::encode_hex(payload)}),
+                        wall_secs,
+                    );
+                }
+            }
             for reason in out.notes {
                 // A full log already stops the engine; the message still goes out.
                 let _ = self.note_v212(
@@ -2647,6 +2656,8 @@ impl<W: Write> Engine<W> {
                     configured["protocol"] = json!(wire_profile::RETAIL_V212_PROTOCOL);
                     configured["v212_squad_entries"] = json!(config.squad_entries);
                     configured["v212_role_team"] = json!(config.role_team);
+                    configured["v212_snapshot_types"] = json!(config.snapshot_type_numbers());
+                    configured["v212_hexdump"] = json!(config.hexdump);
                 }
                 self.record(configured, wall_secs)?;
                 self.v212 = dialect;

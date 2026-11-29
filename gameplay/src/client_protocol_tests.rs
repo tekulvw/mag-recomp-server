@@ -301,3 +301,47 @@ fn a_212_world_ignores_unmapped_client_messages_once() {
         Some("v212_handle_type_without_v1")
     );
 }
+
+#[test]
+fn the_hexdump_records_only_outbound_object_updates() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    let mut engine = engine();
+    let config = LiveConfig::default()
+        .with_diagnostics(Some("character,gamestate"), Some("1"))
+        .unwrap();
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
+    assert!(configure(&mut engine, Some(1793)).ok);
+    assert_eq!(
+        records(&engine, "match_configured")[0]["v212_snapshot_types"],
+        json!([3, 8])
+    );
+    reserve(&mut engine, 0);
+    assert!(event(&mut engine, 0, &protocol_info(1793)).ok);
+    let time = payloads(&event(&mut engine, 0, &[0x00, 0x0b, 0, 0, 0, 1]));
+    assert_eq!(&time[0][..2], &[0x00, 0x0c]);
+    assert!(records(&engine, "v212_update_hex").is_empty());
+    // An outbound update is recorded as sent, after the type filter.
+    let mut bits = crate::replication::BitWriter::with_profile(engine.wire_profile);
+    crate::replication::UpdateHeader {
+        sequence: 1,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 0,
+        timestamp_ms: 0,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    let mut response = Response::success("synthetic".into());
+    response.messages.push(OutboundMessage {
+        reservation_id: "synthetic-reservation-0000".into(),
+        world_id: 1,
+        player_id: 0,
+        plugin_id: 1,
+        payload_hex: protocol::encode_hex(&bits.finish()),
+    });
+    let dialect = engine.v212.unwrap();
+    engine.v212_outbound(dialect, &mut response, 1);
+    let dumped = records(&engine, "v212_update_hex");
+    assert_eq!(dumped.len(), 1);
+    assert_eq!(dumped[0]["hex"], response.messages[0].payload_hex);
+}

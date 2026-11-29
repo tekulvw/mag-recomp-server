@@ -440,8 +440,10 @@ pub(crate) struct Transcoded {
 
 /// v1.0 server update → 2.12. An update that cannot be transcoded still yields
 /// its header (same sequence, empty mask), so the client sees no sequence gap.
-pub(crate) fn to_v212(v1: &[u8], squad_entries: u8) -> Transcoded {
-    match transcode(v1, Direction::ToV212, squad_entries) {
+/// `allowed` is a mask of 2.12 type numbers; lists of other types are dropped
+/// and noted as `v212_type_filtered` (a bisecting aid, everything by default).
+pub(crate) fn to_v212(v1: &[u8], squad_entries: u8, allowed: u32) -> Transcoded {
+    match transcode(v1, Direction::ToV212, squad_entries, allowed) {
         Ok(done) => done,
         Err(reason) => Transcoded {
             bytes: header_only(v1).unwrap_or_default(),
@@ -452,7 +454,7 @@ pub(crate) fn to_v212(v1: &[u8], squad_entries: u8) -> Transcoded {
 /// 2.12 client update → v1.0. Client updates confer authority, so anything
 /// that cannot be transcoded exactly refuses the whole update.
 pub(crate) fn to_v1(v212: &[u8], squad_entries: u8) -> Result<Transcoded, &'static str> {
-    transcode(v212, Direction::ToV1, squad_entries)
+    transcode(v212, Direction::ToV1, squad_entries, u32::MAX)
 }
 
 fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -473,7 +475,12 @@ fn transcode(
     bytes: &[u8],
     direction: Direction,
     squad_entries: u8,
+    allowed: u32,
 ) -> Result<Transcoded, &'static str> {
+    let sent = |v1_type: u8| {
+        direction == Direction::ToV1
+            || type_to_v212(v1_type).is_some_and(|t| allowed & (1 << t) != 0)
+    };
     let (src_bits, dst_bits) = match direction {
         Direction::ToV212 => (V1_TYPE_BITS, V212_TYPE_BITS),
         Direction::ToV1 => (V212_TYPE_BITS, V1_TYPE_BITS),
@@ -509,7 +516,7 @@ fn transcode(
         // Once only identical layouts remain, the rest is copied as raw bits.
         if direction == Direction::ToV212
             && copies_verbatim(src_type)
-            && later.iter().all(|(t, _)| same_layout(*t))
+            && later.iter().all(|(t, _)| same_layout(*t) && sent(*t))
         {
             for (t, _) in later {
                 out_mask |= 1 << type_to_v212(*t).expect("verbatim types have 2.12 numbers");
@@ -538,6 +545,15 @@ fn transcode(
                 return Err(reason);
             }
         };
+        if !sent(src_type) {
+            // Parsed to find where the next list starts, then discarded.
+            while src.read(1)? == 1 {
+                src.read(16)?;
+                transcode_object(&layout, &mut src, &mut BitOut::new(), direction, &mut notes)?;
+            }
+            notes.push("v212_type_filtered");
+            continue;
+        }
         let dst_type = match direction {
             Direction::ToV212 => type_to_v212(src_type),
             Direction::ToV1 => v1_type,
