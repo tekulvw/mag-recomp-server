@@ -162,3 +162,142 @@ fn a_212_claim_reaching_a_v1_worker_never_logs_its_open_psid() {
     assert!(!log.contains(&protocol::encode_hex(&psid[..4])));
     assert!(records(&engine, "event").is_empty());
 }
+
+fn v212_engine() -> Engine<Vec<u8>> {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    let mut engine = engine();
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    engine
+}
+fn payloads(response: &Response) -> Vec<Vec<u8>> {
+    assert!(response.ok, "{:?}", response.error);
+    response
+        .messages
+        .iter()
+        .map(|m| protocol::decode_hex(&m.payload_hex))
+        .collect()
+}
+
+#[test]
+fn the_opt_in_alone_keeps_1740_worlds_byte_identical() {
+    let mut plain = engine();
+    let mut enabled = v212_engine();
+    for engine in [&mut plain, &mut enabled] {
+        assert!(configure(engine, Some(1740)).ok);
+        reserve(engine, 0);
+        assert!(event(engine, 0, &protocol_info(1740)).ok);
+    }
+    // A 1740 world on an opted-in worker still refuses a 1793 client.
+    reserve(&mut enabled, 1);
+    let refused = event(&mut enabled, 1, &protocol_info(1793));
+    assert_eq!(refused.error.as_deref(), Some("client_protocol_refused"));
+    assert!(records(&enabled, "v212_transcode_note").is_empty());
+    let configured = records(&enabled, "match_configured");
+    assert!(configured[0].get("protocol").is_none());
+}
+
+#[test]
+fn a_212_world_joins_through_the_live_transcoder() {
+    use crate::protocol_v212::{OptIn, first_match};
+    let opt_in = OptIn::from_value(Some("1")).unwrap();
+    let mut engine = v212_engine();
+    let configured = configure(&mut engine, Some(1793));
+    assert!(configured.ok, "{:?}", configured.error);
+    let logged = records(&engine, "match_configured");
+    assert_eq!(logged[0]["protocol"], 1793);
+    assert_eq!(logged[0]["v212_squad_entries"], 1);
+    reserve(&mut engine, 0);
+    reserve(&mut engine, 1);
+    // The world now expects 1793 and refuses 1740.
+    assert!(event(&mut engine, 0, &protocol_info(1793)).ok);
+    let refused = event(&mut engine, 1, &protocol_info(1740));
+    assert_eq!(refused.error.as_deref(), Some("client_protocol_refused"));
+    assert_eq!(
+        records(&engine, "client_protocol_refused")[0]["expected_protocol"],
+        1793
+    );
+
+    let identity = [0x42; 36];
+    let psid = [
+        0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18, 0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f,
+        0x90,
+    ];
+    let claim = first_match::ClaimReservation {
+        np_identity: &identity,
+        clan: b"",
+        public_key: b"pk",
+        private_key: b"vk",
+        symmetric_key: b"sk",
+        voice_port_available: false,
+        console_open_psid: first_match::ConsoleOpenPsid::from_bytes(psid),
+    }
+    .encode(opt_in)
+    .unwrap();
+    let reply = payloads(&event(&mut engine, 0, &claim));
+    assert_eq!(reply.len(), 2, "{reply:02x?}");
+    let info = first_match::GameInfo::decode(opt_in, &reply[0]).unwrap();
+    assert_eq!(info.team_factions[2], first_match::NO_FACTION);
+    assert_eq!(
+        first_match::ClientReservationResponse::decode(opt_in, &reply[1]).unwrap(),
+        first_match::ClientReservationResponse { client_index: 0 }
+    );
+
+    let ready = payloads(&event(&mut engine, 0, &[0x00, 0x06, 0x80]));
+    let snapshot = ready
+        .iter()
+        .find(|m| m[..2] == [0x00, 0x08])
+        .expect("initial objects");
+    let mut bits = crate::protocol_v212::live_objects::BitIn::new(snapshot);
+    bits.read(16 + 32).unwrap();
+    bits.read(32 + 16).unwrap();
+    let mask = bits.read(first_match::OBJECT_TYPE_BITS).unwrap();
+    // Character, GameState 8 and Squad 9 in 2.12 numbering.
+    assert_eq!(mask & (1 << 3 | 1 << 8 | 1 << 9), 1 << 3 | 1 << 8 | 1 << 9);
+    assert!(
+        payloads(&event(&mut engine, 0, &[0x00, 0x07]))
+            .iter()
+            .all(|m| m[..2] != [0x00, 0x05])
+    );
+    let time = payloads(&event(&mut engine, 0, &[0x00, 0x0b, 0, 0, 0, 1]));
+    assert!(time.iter().any(|m| m[..2] == [0x00, 0x0c]));
+
+    // Nothing the engine recorded holds the OpenPSID, the 2.12 claim or v1.0
+    // numbers that 2.12 reuses for other messages.
+    let log = std::str::from_utf8(&engine.writer).unwrap().to_lowercase();
+    assert!(!log.contains(&protocol::encode_hex(&claim)));
+    for window in psid.windows(3) {
+        assert!(!log.contains(&protocol::encode_hex(window)));
+    }
+    let notes = records(&engine, "v212_transcode_note");
+    // The join path needs nothing dropped.
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+#[test]
+fn a_212_world_ignores_unmapped_client_messages_once() {
+    let mut engine = v212_engine();
+    assert!(configure(&mut engine, Some(1793)).ok);
+    reserve(&mut engine, 0);
+    for _ in 0..3 {
+        let response = event(&mut engine, 0, &[0x02, 0x57, 0x01]);
+        assert!(response.ok, "{:?}", response.error);
+        assert!(response.messages.is_empty());
+    }
+    let notes = records(&engine, "v212_transcode_note");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["message"], "0x0257");
+    assert_eq!(notes[0]["reason"], "v212_unmapped_client_message");
+    assert_eq!(notes[0]["payload_bytes"], 3);
+    assert_eq!(
+        engine
+            .v212_notes()
+            .get(&(true, 0x0257, "v212_unmapped_client_message")),
+        Some(&3)
+    );
+    // An invalid 2.12 body is refused.
+    let refused = event(&mut engine, 0, &[0x02, 0x17, 0x07, 0x80, 0x00, 0x02]);
+    assert_eq!(
+        refused.error.as_deref(),
+        Some("v212_handle_type_without_v1")
+    );
+}

@@ -2343,6 +2343,17 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             );
             return Ok(());
         }
+        // MAG 2.12 worlds exist only with the operator's explicit opt-in.
+        if let Ok(opt_in) = mag_gameplay::protocol_v212::OptIn::from_env() {
+            let config = mag_gameplay::protocol_v212::live::LiveConfig::from_env()
+                .map_err(io::Error::other)?;
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"protocol_1793_enabled",
+                    "squad_entries":config.squad_entries,"role_team":config.role_team})
+            );
+            engine.enable_protocol_1793(opt_in, config);
+        }
         // Served workers wait for Horizon's configure_match before admission.
         engine.require_match_configuration();
         // From here on SIGTERM drains instead of being ignored by PID 1.

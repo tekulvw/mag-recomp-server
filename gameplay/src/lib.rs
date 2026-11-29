@@ -1467,6 +1467,14 @@ pub struct Engine<W: Write> {
     /// Served bridge workers refuse admission until `configure_match` has been
     /// accepted. In-process harnesses keep the singleton default.
     require_match_configuration: bool,
+    /// The operator's `MAG_GAMEPLAY_PROTOCOL_1793=1` opt-in and its explicit
+    /// assumptions. Without it a 1793 `configure_match` stays refused.
+    v212_enabled: Option<(protocol_v212::OptIn, protocol_v212::live::LiveConfig)>,
+    /// The live 1793 transcoder of a world configured for protocol 1793.
+    v212: Option<protocol_v212::live::Dialect>,
+    /// How often each (direction, message, reason) was dropped by the 1793
+    /// transcoder; only the first of each is recorded.
+    v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
     /// Wall time of the request being handled, for records made outside a plan.
     last_wall_secs: u64,
     /// The last planned event's gameplay denial, read back by `admin_kill`.
@@ -1983,6 +1991,162 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
     pub fn handle(&mut self, request: Request, now: Duration, wall_secs: u64) -> Response {
+        let Some(dialect) = self.v212 else {
+            return self.handle_v1(request, now, wall_secs);
+        };
+        let request = match self.v212_inbound(dialect, request, wall_secs) {
+            Ok(request) => request,
+            Err(response) => return *response,
+        };
+        let mut response = self.handle_v1(request, now, wall_secs);
+        self.v212_outbound(dialect, &mut response, wall_secs);
+        response
+    }
+    /// Enables protocol 1793 worlds behind the live transcoder. Call only with
+    /// the operator's `MAG_GAMEPLAY_PROTOCOL_1793=1` opt-in.
+    pub fn enable_protocol_1793(
+        &mut self,
+        opt_in: protocol_v212::OptIn,
+        config: protocol_v212::live::LiveConfig,
+    ) {
+        self.v212_enabled = Some((opt_in, config));
+    }
+    /// Rewrites a 1793 client event to its v1.0 form. A message the engine has
+    /// no counterpart for is answered with success and recorded once by
+    /// number and length; an invalid one is refused. Payload bytes are never
+    /// recorded here, so a 2.12 claim's OpenPSID cannot reach the log.
+    fn v212_inbound(
+        &mut self,
+        dialect: protocol_v212::live::Dialect,
+        mut request: Request,
+        wall_secs: u64,
+    ) -> Result<Request, Box<Response>> {
+        if request.validate().is_err() {
+            return Ok(request);
+        }
+        let Request::Event {
+            request_id,
+            payload_hex,
+            reservation_id,
+            player_id,
+            ..
+        } = &mut request
+        else {
+            return Ok(request);
+        };
+        let bytes = protocol::decode_hex(payload_hex);
+        let wire = bytes
+            .get(..2)
+            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+        match dialect.inbound(&bytes) {
+            Ok(protocol_v212::live::Inbound::Forward(v1)) => {
+                *payload_hex = protocol::encode_hex(&v1);
+                Ok(request)
+            }
+            Ok(protocol_v212::live::Inbound::Ignore(reason)) => {
+                let (request_id, reservation_id, player_id) =
+                    (request_id.clone(), reservation_id.clone(), *player_id);
+                if let Err(code) = self.note_v212(
+                    true,
+                    wire,
+                    reason,
+                    &reservation_id,
+                    player_id,
+                    bytes.len(),
+                    wall_secs,
+                ) {
+                    return Err(Box::new(Response::error(request_id, code)));
+                }
+                Err(Box::new(Response::success(request_id)))
+            }
+            Err(reason) => {
+                let (request_id, reservation_id, player_id) =
+                    (request_id.clone(), reservation_id.clone(), *player_id);
+                if let Err(code) = self.note_v212(
+                    true,
+                    wire,
+                    reason,
+                    &reservation_id,
+                    player_id,
+                    bytes.len(),
+                    wall_secs,
+                ) {
+                    return Err(Box::new(Response::error(request_id, code)));
+                }
+                Err(Box::new(Response::error(request_id, reason)))
+            }
+        }
+    }
+    /// Rewrites every engine message to its 2.12 form, in order. A message
+    /// with no 2.12 form is dropped and recorded once per number and reason.
+    fn v212_outbound(
+        &mut self,
+        dialect: protocol_v212::live::Dialect,
+        response: &mut Response,
+        wall_secs: u64,
+    ) {
+        if response.messages.is_empty() {
+            return;
+        }
+        let messages = std::mem::take(&mut response.messages);
+        for message in messages {
+            let bytes = protocol::decode_hex(&message.payload_hex);
+            let wire = bytes
+                .get(..2)
+                .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+            let out = dialect.outbound(&bytes);
+            for reason in out.notes {
+                // A full log already stops the engine; the message still goes out.
+                let _ = self.note_v212(
+                    false,
+                    wire,
+                    reason,
+                    &message.reservation_id,
+                    message.player_id,
+                    bytes.len(),
+                    wall_secs,
+                );
+            }
+            for payload in out.messages {
+                response.messages.push(OutboundMessage {
+                    payload_hex: protocol::encode_hex(&payload),
+                    ..message.clone()
+                });
+            }
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn note_v212(
+        &mut self,
+        from_client: bool,
+        wire: u16,
+        reason: &'static str,
+        reservation_id: &str,
+        player_id: u16,
+        payload_bytes: usize,
+        wall_secs: u64,
+    ) -> Result<(), &'static str> {
+        let count = self
+            .v212_noted
+            .entry((from_client, wire, reason))
+            .or_default();
+        *count += 1;
+        if *count > 1 {
+            return Ok(());
+        }
+        self.record(
+            json!({"op":"v212_transcode_note","direction":if from_client {"client"} else {"server"},
+                "message":format!("{wire:#06x}"),"reason":reason,"reservation_id":reservation_id,
+                "player_id":player_id,"payload_bytes":payload_bytes}),
+            wall_secs,
+        )
+    }
+    /// How often the 1793 transcoder dropped or changed something, by
+    /// (from the client, message number, reason).
+    pub fn v212_notes(&self) -> &std::collections::BTreeMap<(bool, u16, &'static str), u64> {
+        &self.v212_noted
+    }
+    fn handle_v1(&mut self, request: Request, now: Duration, wall_secs: u64) -> Response {
         let refresh = matches!(&request, Request::RefreshProgression { .. });
         if !refresh {
             self.last_wall_secs = wall_secs;
@@ -2166,7 +2330,11 @@ impl<W: Write> Engine<W> {
             return None;
         };
         let actor = self.reservation_actor(reservation_id)?;
-        let expected = actor.wire_profile.protocol();
+        let expected = if self.v212.is_some() {
+            wire_profile::RETAIL_V212_PROTOCOL
+        } else {
+            actor.wire_profile.protocol()
+        };
         if info.protocol == expected
             || actor.reservation.world != *world_id
             || actor.reservation.player != *player_id
@@ -2403,7 +2571,19 @@ impl<W: Write> Engine<W> {
             } => {
                 // Select by protocol first: 2.12 shares the retail application
                 // ID, and its clients must never reach the v1.0 message table.
-                if let Some(refusal) = wire_profile::protocol_refusal(application_id, protocol) {
+                // With the operator's opt-in, 1793 selects the live transcoder
+                // in front of the v1.0 retail engine.
+                let dialect = match (protocol, self.v212_enabled) {
+                    (Some(wire_profile::RETAIL_V212_PROTOCOL), Some((opt_in, config)))
+                        if application_id == 20231 =>
+                    {
+                        Some(protocol_v212::live::Dialect::new(opt_in, config))
+                    }
+                    _ => None,
+                };
+                if let Some(refusal) = wire_profile::protocol_refusal(application_id, protocol)
+                    && dialect.is_none()
+                {
                     self.record(
                         json!({"op":"gameplay_protocol_refused","application_id":application_id,
                             "protocol":protocol,"reason":refusal.code()}),
@@ -2440,6 +2620,7 @@ impl<W: Write> Engine<W> {
                     // Profile formations always configure an empty world.
                     if self.match_configured
                         && self.match_profiles.is_none()
+                        && self.v212 == dialect
                         && self.wire_profile.application_id() == application_id
                         && self.minimum_players == minimum_players
                         && self.minimum_players_per_team == minimum_players_per_team
@@ -2460,7 +2641,15 @@ impl<W: Write> Engine<W> {
                 {
                     return Err("dummy_slot_conflicts_with_multiplayer");
                 }
-                self.record(json!({"op":"match_configured","application_id":application_id,"object_type_bits":profile.object_type_bits(),"header_bits":profile.header_bits(),"inventory_item_bits":profile.inventory_item_bits(),"stat_encoding":profile.stat_encoding(),"minimum_players":minimum_players,"minimum_players_per_team":minimum_players_per_team,"maximum_players":maximum_players}),wall_secs)?;
+                let mut configured = json!({"op":"match_configured","application_id":application_id,"object_type_bits":profile.object_type_bits(),"header_bits":profile.header_bits(),"inventory_item_bits":profile.inventory_item_bits(),"stat_encoding":profile.stat_encoding(),"minimum_players":minimum_players,"minimum_players_per_team":minimum_players_per_team,"maximum_players":maximum_players});
+                if let Some(dialect) = dialect {
+                    let config = dialect.config();
+                    configured["protocol"] = json!(wire_profile::RETAIL_V212_PROTOCOL);
+                    configured["v212_squad_entries"] = json!(config.squad_entries);
+                    configured["v212_role_team"] = json!(config.role_team);
+                }
+                self.record(configured, wall_secs)?;
+                self.v212 = dialect;
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;
                 self.wire_profile = profile;

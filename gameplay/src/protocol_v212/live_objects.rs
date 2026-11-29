@@ -1,0 +1,642 @@
+//! Live 2.12 ObjectUpdate (`0x0008`) transcoding between the v1.0 retail body
+//! the engine writes and reads and the 2.12 body a 1793 client expects.
+//!
+//! The frame is the same in both builds apart from the type mask (20 bits in
+//! v1.0, 23 in 2.12): for each set type bit, in ascending order, a list of
+//! {1-bit present, u16 index, per registered field (1-bit changed + payload)}
+//! ended by a 0 bit. Each object is transcoded field by field from a table of
+//! the field codecs the engine uses, so a field is copied, renumbered or
+//! reordered, never guessed from a bit offset.
+//!
+//! - **Character (3):** 22 → 23 fields. 2.12 inserts an owner-only bool at 15;
+//!   the CharacterInfo team member is 2 bits instead of 1.
+//! - **GameState (7 → 8):** 10 → 12 fields; team 2's player and vehicle spawn
+//!   times sit before the flags byte.
+//! - **Squad (8 → 9):** a bool and a u32 are appended to the base (16, 17); 8
+//!   ability slots instead of 6 (18..25); the two masks (26, 27); then
+//!   `squad_entries` iterated (signed char, u16) entries. v1.0's single entry
+//!   (fields 24, 25) is entry 0. The entry count is runtime data in the 2.12
+//!   client, so it is configuration (see [`super::live::LiveConfig`]).
+//! - **Objective, Projectile, Mine, DynamicSupplyPoint, DmgVolume:** the same
+//!   fields under the new type number.
+//! - **Everything else** (vehicles, emplacements, platoons, companies, AiSquad,
+//!   Observer and the new 2.12 types) is dropped from the update and noted.
+//!
+//! Packed handles inside fields (squad tagged object, damage attacker and
+//! source, ability targets, projectile shooter) are renumbered too.
+
+/// v1.0 retail and 2.12 type-mask widths.
+pub(crate) const V1_TYPE_BITS: usize = 20;
+pub(crate) const V212_TYPE_BITS: usize = 23;
+const MESSAGE: u64 = 0x0008;
+const MAX_BYTES: usize = 1397;
+const HANDLE_FLAG: u32 = 0x0080_0000;
+/// Retail inventory item IDs are 12 bits in both builds.
+const ITEM_BITS: usize = 12;
+const INVENTORY_SLOTS: usize = 22;
+const INVENTORIES: usize = 5;
+
+/// MSB-first bit reader.
+pub(crate) struct BitIn<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+impl<'a> BitIn<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+    pub(crate) fn read(&mut self, width: usize) -> Result<u64, &'static str> {
+        if width > 64 || self.pos + width > self.bytes.len() * 8 {
+            return Err("v212_truncated_update");
+        }
+        let mut value = 0u64;
+        for _ in 0..width {
+            value = (value << 1) | u64::from((self.bytes[self.pos / 8] >> (7 - self.pos % 8)) & 1);
+            self.pos += 1;
+        }
+        Ok(value)
+    }
+    fn remaining(&self) -> usize {
+        self.bytes.len() * 8 - self.pos
+    }
+}
+
+/// MSB-first bit writer bounded by the unfragmented plugin-message limit.
+#[derive(Default)]
+pub(crate) struct BitOut {
+    bytes: Vec<u8>,
+    pos: usize,
+}
+impl BitOut {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+    pub(crate) fn write(&mut self, value: u64, width: usize) -> Result<(), &'static str> {
+        if width > 64 || (width < 64 && value >> width != 0) {
+            return Err("v212_value_out_of_range");
+        }
+        if (self.pos + width).div_ceil(8) > MAX_BYTES {
+            return Err("v212_update_too_long");
+        }
+        for shift in (0..width).rev() {
+            if self.pos.is_multiple_of(8) {
+                self.bytes.push(0);
+            }
+            self.bytes[self.pos / 8] |= (((value >> shift) & 1) as u8) << (7 - self.pos % 8);
+            self.pos += 1;
+        }
+        Ok(())
+    }
+    pub(crate) fn copy(
+        &mut self,
+        src: &mut BitIn<'_>,
+        mut width: usize,
+    ) -> Result<(), &'static str> {
+        while width > 0 {
+            let n = width.min(32);
+            self.write(src.read(n)?, n)?;
+            width -= n;
+        }
+        Ok(())
+    }
+    fn append(&mut self, other: &BitOut) -> Result<(), &'static str> {
+        let mut src = BitIn::new(&other.bytes);
+        self.copy(&mut src, other.pos)
+    }
+    pub(crate) fn finish(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// Which way a body is transcoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    /// Engine (v1.0) to a 2.12 client.
+    ToV212,
+    /// 2.12 client to the engine (v1.0).
+    ToV1,
+}
+
+/// A v1.0 replication type's 2.12 number.
+pub(crate) fn type_to_v212(v1: u8) -> Option<u8> {
+    match v1 {
+        0..=6 => Some(v1),
+        7..=13 | 16..=19 => Some(v1 + 1),
+        _ => None,
+    }
+}
+/// A 2.12 replication type's v1.0 number; `None` for types new in 2.12.
+pub(crate) fn type_to_v1(v212: u8) -> Option<u8> {
+    match v212 {
+        0..=6 => Some(v212),
+        8..=14 | 17..=20 => Some(v212 - 1),
+        _ => None,
+    }
+}
+
+/// Renumbers a packed handle (`type << 24 | 0x800000 | index`) for 2.12.
+/// Values without the flag bit, the all-ones sentinel and unknown types are
+/// passed unchanged: these fields also carry "none" values.
+pub(crate) fn handle_to_v212(handle: u32) -> u32 {
+    if handle & HANDLE_FLAG == 0 || handle == u32::MAX {
+        return handle;
+    }
+    match type_to_v212((handle >> 24) as u8) {
+        Some(t) => u32::from(t) << 24 | (handle & 0x00ff_ffff),
+        None => handle,
+    }
+}
+/// Renumbers a 2.12 packed handle for the engine. A handle to a type v1.0 does
+/// not have (Deployable, Turret, GroundDrone) is refused.
+pub(crate) fn handle_to_v1(handle: u32) -> Result<u32, &'static str> {
+    if handle & HANDLE_FLAG == 0 || handle == u32::MAX {
+        return Ok(handle);
+    }
+    let t = (handle >> 24) as u8;
+    match type_to_v1(t) {
+        Some(v1) => Ok(u32::from(v1) << 24 | (handle & 0x00ff_ffff)),
+        None if matches!(t, 7 | 21 | 22) => Err("v212_handle_type_without_v1"),
+        None => Ok(handle),
+    }
+}
+fn convert_handle(handle: u32, direction: Direction) -> Result<u32, &'static str> {
+    match direction {
+        Direction::ToV212 => Ok(handle_to_v212(handle)),
+        Direction::ToV1 => handle_to_v1(handle),
+    }
+}
+
+/// How one field's payload is written (after its changed bit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Codec {
+    /// A plain payload of this many bits (0 for NullFieldData).
+    Bits(u16),
+    /// A u32 packed object handle.
+    Handle,
+    /// NetDataCharacterInfo: team (1 bit in v1.0, 2 in 2.12), faction u8,
+    /// class u8, name (u16 length + bytes), client u16, squad u16, account u32
+    /// and the 36-byte NP identity.
+    CharacterInfo,
+    /// NetDataMAGDamageModel: u8, u16, attacker handle, source handle, u32.
+    Damage,
+    /// NetInventory: update u8, then 22 × (presence bit + 12-bit item).
+    Inventory,
+    /// NetCharacterInventoryArray: five inventories.
+    InventoryArray,
+    /// MagNetAbilityData: 3×f32, u16, u32, bool, target handle (177 bits).
+    Ability,
+    /// The engine never writes this field and its width is not recorded; a
+    /// changed one cannot be transcoded.
+    Unknown,
+}
+
+fn transcode_payload(
+    codec: Codec,
+    src: &mut BitIn<'_>,
+    dst: &mut BitOut,
+    direction: Direction,
+) -> Result<(), &'static str> {
+    match codec {
+        Codec::Bits(width) => dst.copy(src, width.into()),
+        Codec::Handle => {
+            let handle = src.read(32)? as u32;
+            dst.write(convert_handle(handle, direction)?.into(), 32)
+        }
+        Codec::CharacterInfo => {
+            let (from, to) = match direction {
+                Direction::ToV212 => (1, 2),
+                Direction::ToV1 => (2, 1),
+            };
+            let team = src.read(from)?;
+            if to == 1 && team > 1 {
+                return Err("v212_team_without_v1");
+            }
+            dst.write(team, to)?;
+            dst.copy(src, 16)?; // faction, class
+            let name = src.read(16)?;
+            dst.write(name, 16)?;
+            dst.copy(src, name as usize * 8)?;
+            dst.copy(src, 16 + 16 + 32 + 36 * 8)
+        }
+        Codec::Damage => {
+            dst.copy(src, 24)?;
+            transcode_payload(Codec::Handle, src, dst, direction)?;
+            transcode_payload(Codec::Handle, src, dst, direction)?;
+            dst.copy(src, 32)
+        }
+        Codec::Inventory => {
+            dst.copy(src, 8)?;
+            for _ in 0..INVENTORY_SLOTS {
+                let present = src.read(1)?;
+                dst.write(present, 1)?;
+                if present == 1 {
+                    dst.copy(src, ITEM_BITS)?;
+                }
+            }
+            Ok(())
+        }
+        Codec::InventoryArray => {
+            for _ in 0..INVENTORIES {
+                transcode_payload(Codec::Inventory, src, dst, direction)?;
+            }
+            Ok(())
+        }
+        Codec::Ability => {
+            dst.copy(src, 96 + 16 + 32 + 1)?;
+            transcode_payload(Codec::Handle, src, dst, direction)
+        }
+        Codec::Unknown => Err("v212_unknown_field_codec"),
+    }
+}
+
+/// A 2.12 field: a v1.0 field moved here, or a field new in 2.12 whose
+/// constructor value is kept (sent unchanged).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    V1(u8),
+    New(Codec),
+}
+
+struct Layout {
+    v1: Vec<Codec>,
+    v212: Vec<Slot>,
+}
+impl Layout {
+    fn same(v1: Vec<Codec>) -> Self {
+        let v212 = (0..v1.len() as u8).map(Slot::V1).collect();
+        Self { v1, v212 }
+    }
+    /// The 2.12 index of a v1.0 field, or `None` when 2.12 has no slot for it.
+    fn v212_index(&self, v1: u8) -> Option<u8> {
+        self.v212
+            .iter()
+            .position(|slot| *slot == Slot::V1(v1))
+            .map(|i| i as u8)
+    }
+    fn v1_index(&self, v212: u8) -> Option<u8> {
+        match self.v212.get(usize::from(v212))? {
+            Slot::V1(i) => Some(*i),
+            Slot::New(_) => None,
+        }
+    }
+}
+
+use Codec::{Ability, Bits, CharacterInfo, Damage, Handle, Inventory, InventoryArray, Unknown};
+
+fn v1_range(range: std::ops::RangeInclusive<u8>) -> impl Iterator<Item = Slot> {
+    range.map(Slot::V1)
+}
+
+/// The field layout of a v1.0 type, or why the type is dropped.
+fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
+    Ok(match v1_type {
+        3 => {
+            let v1 = vec![
+                Bits(1),
+                Bits(16),
+                Unknown,
+                CharacterInfo,
+                Bits(32), // state
+                Bits(49), // position
+                Bits(8),  // pitch
+                Bits(10), // yaw
+                Damage,
+                Bits(0), // NullFieldData placement trigger
+                Bits(1), // globally detected
+                Bits(24),
+                Bits(24),
+                Bits(1),
+                Bits(7), // ranged_int<0,127>
+                InventoryArray,
+                Inventory,
+                Bits(16), // inventory handle
+                Bits(64), // MagInfo with the retail 0x0A/0x0B bytes
+                Bits(8),
+                Bits(160), // owned-skill record
+                Bits(1),
+            ];
+            let v212 = v1_range(0..=14)
+                .chain([Slot::New(Bits(1))])
+                .chain(v1_range(15..=21))
+                .collect();
+            Layout { v1, v212 }
+        }
+        7 => {
+            let v1 = vec![
+                Bits(1),
+                Bits(16),
+                Bits(8),
+                Bits(128),
+                Bits(16),
+                Bits(32),
+                Bits(32),
+                Bits(32),
+                Bits(32),
+                Bits(8),
+            ];
+            let v212 = v1_range(0..=8)
+                .chain([Slot::New(Bits(32)), Slot::New(Bits(32)), Slot::V1(9)])
+                .collect();
+            Layout { v1, v212 }
+        }
+        8 => {
+            let mut v1 = vec![Bits(1)];
+            v1.extend([Bits(16); 12]); // owner, 8 members, leader, spawn, objective
+            v1.extend([Handle, Bits(49), Bits(1)]);
+            v1.extend([Ability; 6]);
+            v1.extend([Bits(16), Bits(16), Bits(8), Bits(16)]);
+            let mut v212: Vec<Slot> = v1_range(0..=15)
+                .chain([Slot::New(Bits(1)), Slot::New(Bits(32))])
+                .chain(v1_range(16..=21))
+                .chain([Slot::New(Ability), Slot::New(Ability)])
+                .chain(v1_range(22..=23))
+                .collect();
+            for entry in 0..squad_entries {
+                if entry == 0 {
+                    v212.extend(v1_range(24..=25));
+                } else {
+                    v212.extend([Slot::New(Bits(8)), Slot::New(Bits(16))]);
+                }
+            }
+            Layout { v1, v212 }
+        }
+        12 => Layout::same(vec![
+            Bits(1),
+            Bits(16),
+            Bits(56), // StateActor: state u8, change time u32, actor u16
+            Bits(32),
+            Bits(32),
+            Bits(1),
+            Bits(8),
+            Bits(8),
+            Bits(32),
+            Bits(32),
+            Bits(32),
+        ]),
+        16..=19 => Layout::same(vec![
+            Bits(1),
+            Bits(16),
+            Bits(16),
+            Bits(8),
+            Bits(32), // ammo token
+            Bits(49),
+            Bits(44), // rotation
+            Handle,   // shooter
+        ]),
+        4 => Layout::same(vec![
+            Bits(1),
+            Bits(16),
+            Unknown,
+            Unknown,
+            Unknown,
+            Unknown,
+            Unknown,
+            Unknown,
+        ]),
+        5 => Layout::same(vec![Bits(1), Bits(16), Unknown]),
+        6 => Layout::same(vec![
+            Bits(1),
+            Bits(16),
+            Unknown,
+            Unknown,
+            Unknown,
+            Unknown,
+            Unknown,
+        ]),
+        0 | 9 => return Err("v212_object_schema_unverified"),
+        1 | 2 | 13 => return Err("v212_vehicle_schema_changed"),
+        10 | 11 => return Err("v212_platoon_company_layout_unresolved"),
+        _ => return Err("v212_unknown_object_type"),
+    })
+}
+
+/// The types whose fields are identical in both builds.
+fn same_layout(v1_type: u8) -> bool {
+    matches!(v1_type, 4..=6 | 12 | 16..=19)
+}
+/// Same-layout types whose field widths the engine does not record. Their
+/// lists are copied as raw bits when nothing after them needs a change.
+fn copies_verbatim(v1_type: u8) -> bool {
+    matches!(v1_type, 4..=6)
+}
+
+/// The 2.12 field index of a v1.0 field, for CorrectionAck items.
+pub(crate) fn field_to_v212(v1_type: u8, v1_field: u8, squad_entries: u8) -> Option<u8> {
+    layout(v1_type, squad_entries).ok()?.v212_index(v1_field)
+}
+/// The v1.0 field index of a 2.12 field (`v212_type` is the 2.12 number).
+pub(crate) fn field_to_v1(v212_type: u8, v212_field: u8, squad_entries: u8) -> Option<u8> {
+    layout(type_to_v1(v212_type)?, squad_entries)
+        .ok()?
+        .v1_index(v212_field)
+}
+
+/// A transcoded update and what was dropped on the way.
+#[derive(Debug, Default)]
+pub(crate) struct Transcoded {
+    pub bytes: Vec<u8>,
+    pub notes: Vec<&'static str>,
+}
+
+/// v1.0 server update → 2.12. An update that cannot be transcoded still yields
+/// its header (same sequence, empty mask), so the client sees no sequence gap.
+pub(crate) fn to_v212(v1: &[u8], squad_entries: u8) -> Transcoded {
+    match transcode(v1, Direction::ToV212, squad_entries) {
+        Ok(done) => done,
+        Err(reason) => Transcoded {
+            bytes: header_only(v1).unwrap_or_default(),
+            notes: vec![reason],
+        },
+    }
+}
+/// 2.12 client update → v1.0. Client updates confer authority, so anything
+/// that cannot be transcoded exactly refuses the whole update.
+pub(crate) fn to_v1(v212: &[u8], squad_entries: u8) -> Result<Transcoded, &'static str> {
+    transcode(v212, Direction::ToV1, squad_entries)
+}
+
+fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut src = BitIn::new(v1);
+    if src.read(16)? != MESSAGE {
+        return Err("v212_wrong_update_message");
+    }
+    let mut dst = BitOut::new();
+    dst.write(MESSAGE, 16)?;
+    dst.copy(&mut src, 32 + 32 + 16)?;
+    src.read(V1_TYPE_BITS)?;
+    dst.write(0, V212_TYPE_BITS)?;
+    dst.copy(&mut src, 32)?;
+    Ok(dst.finish())
+}
+
+fn transcode(
+    bytes: &[u8],
+    direction: Direction,
+    squad_entries: u8,
+) -> Result<Transcoded, &'static str> {
+    let (src_bits, dst_bits) = match direction {
+        Direction::ToV212 => (V1_TYPE_BITS, V212_TYPE_BITS),
+        Direction::ToV1 => (V212_TYPE_BITS, V1_TYPE_BITS),
+    };
+    let mut src = BitIn::new(bytes);
+    if src.read(16)? != MESSAGE {
+        return Err("v212_wrong_update_message");
+    }
+    let mut head = BitOut::new();
+    head.write(MESSAGE, 16)?;
+    head.copy(&mut src, 32 + 32 + 16)?;
+    let mask = src.read(src_bits)? as u32;
+    let timestamp = src.read(32)?;
+    // Source type numbers in ascending order, paired with their v1.0 numbers.
+    let types: Vec<(u8, Option<u8>)> = (0..src_bits as u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|t| {
+            (
+                t,
+                match direction {
+                    Direction::ToV212 => Some(t),
+                    Direction::ToV1 => type_to_v1(t),
+                },
+            )
+        })
+        .collect();
+    let mut body = BitOut::new();
+    let mut out_mask = 0u32;
+    let mut notes = Vec::new();
+    let mut exact_end = true;
+    for (position, &(src_type, v1_type)) in types.iter().enumerate() {
+        let later = &types[position..];
+        // Once only identical layouts remain, the rest is copied as raw bits.
+        if direction == Direction::ToV212
+            && copies_verbatim(src_type)
+            && later.iter().all(|(t, _)| same_layout(*t))
+        {
+            for (t, _) in later {
+                out_mask |= 1 << type_to_v212(*t).expect("verbatim types have 2.12 numbers");
+            }
+            let rest = src.remaining();
+            body.copy(&mut src, rest)?;
+            exact_end = false;
+            break;
+        }
+        let layout = match v1_type
+            .ok_or("v212_object_type_new")
+            .and_then(|t| layout(t, squad_entries))
+        {
+            Ok(layout) => layout,
+            Err(reason) => {
+                // A dropped type is safe to skip only when its list is empty
+                // or nothing follows it.
+                if src.read(1)? == 0 {
+                    continue;
+                }
+                if direction == Direction::ToV212 && position + 1 == types.len() {
+                    notes.push(reason);
+                    exact_end = false;
+                    break;
+                }
+                return Err(reason);
+            }
+        };
+        let dst_type = match direction {
+            Direction::ToV212 => type_to_v212(src_type),
+            Direction::ToV1 => v1_type,
+        }
+        .ok_or("v212_unknown_object_type")?;
+        out_mask |= 1 << dst_type;
+        loop {
+            let present = src.read(1)?;
+            body.write(present, 1)?;
+            if present == 0 {
+                break;
+            }
+            body.copy(&mut src, 16)?;
+            transcode_object(&layout, &mut src, &mut body, direction, &mut notes)?;
+        }
+    }
+    if exact_end {
+        let rest = src.remaining();
+        if rest >= 8 || src.read(rest)? != 0 {
+            return Err("v212_trailing_update_bits");
+        }
+    }
+    head.write(out_mask.into(), dst_bits)?;
+    head.write(timestamp, 32)?;
+    head.append(&body)?;
+    notes.sort_unstable();
+    notes.dedup();
+    Ok(Transcoded {
+        bytes: head.finish(),
+        notes,
+    })
+}
+
+fn transcode_object(
+    layout: &Layout,
+    src: &mut BitIn<'_>,
+    dst: &mut BitOut,
+    direction: Direction,
+    notes: &mut Vec<&'static str>,
+) -> Result<(), &'static str> {
+    let mut payloads: Vec<Option<BitOut>> = (0..layout.v1.len()).map(|_| None).collect();
+    match direction {
+        Direction::ToV212 => {
+            for (index, codec) in layout.v1.iter().enumerate() {
+                if src.read(1)? == 1 {
+                    let mut payload = BitOut::new();
+                    transcode_payload(*codec, src, &mut payload, direction)?;
+                    payloads[index] = Some(payload);
+                }
+            }
+            for slot in &layout.v212 {
+                match slot {
+                    Slot::V1(index) => match payloads[usize::from(*index)].take() {
+                        Some(payload) => {
+                            dst.write(1, 1)?;
+                            dst.append(&payload)?;
+                        }
+                        None => dst.write(0, 1)?,
+                    },
+                    Slot::New(_) => dst.write(0, 1)?,
+                }
+            }
+            if payloads.iter().any(Option::is_some) {
+                notes.push("v212_field_without_212_slot");
+            }
+        }
+        Direction::ToV1 => {
+            for slot in &layout.v212 {
+                if src.read(1)? == 0 {
+                    continue;
+                }
+                match slot {
+                    Slot::V1(index) => {
+                        let mut payload = BitOut::new();
+                        let codec = layout.v1[usize::from(*index)];
+                        transcode_payload(codec, src, &mut payload, direction)?;
+                        payloads[usize::from(*index)] = Some(payload);
+                    }
+                    Slot::New(codec) => {
+                        // A 2.12-only field has no v1.0 meaning: skip its payload.
+                        transcode_payload(*codec, src, &mut BitOut::new(), direction)?;
+                        notes.push("v212_new_field_stripped");
+                    }
+                }
+            }
+            for payload in payloads {
+                match payload {
+                    Some(payload) => {
+                        dst.write(1, 1)?;
+                        dst.append(&payload)?;
+                    }
+                    None => dst.write(0, 1)?,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "live_objects_tests.rs"]
+mod tests;

@@ -278,16 +278,72 @@ table would be misread rather than rejected.
   the reported and expected protocols. Every later event from that reservation
   is refused without being decoded.
 
-1793 stays refused until a complete 2.12 gameplay profile exists and is
-explicitly enabled. The mag-212 world runs no gameplay server.
+Without the opt-in below, 1793 stays refused exactly as described here.
+
+### Live 1793 worlds (opt-in)
+
+A worker started with `MAG_GAMEPLAY_PROTOCOL_1793=1` accepts a
+`configure_match` with application 20231 and `protocol: 1793`. That world runs
+the unchanged v1.0 retail engine behind a boundary transcoder
+(`gameplay/src/protocol_v212/live.rs`): every client event is rewritten to its
+v1.0 form before the engine decodes or records it, and every engine message is
+rewritten to its 2.12 form before it leaves the worker (event replies and world
+frames alike). A 1740 world on the same worker, and every worker without the
+switch, never reach the transcoder, so v1.0 bytes are unchanged. The world's
+ProtocolInfo check then expects 1793, and a 1740 client is refused.
+
+`match_configured` records `protocol`, `v212_squad_entries` and
+`v212_role_team` for a 1793 world only. The worker logs
+`protocol_1793_enabled` at startup when the switch is set.
+
+- **Client to engine.** Message IDs come from the 2.12 table. Packed handles in
+  Hit, Repair, Mount/Dismount, `03EA`, TaggedObject, Resupply, Heal,
+  Resuscitate, FireGrenade, rocket lock and command ability bodies move back
+  to v1.0 numbering; a handle to a Deployable, Turret or GroundDrone is
+  refused. The claim is rewritten to the v1.0 layout with a zero local IP, so
+  the voice flag and the console OpenPSID are dropped before anything can
+  decode or record them. Repair's two vectors are dropped. Client
+  ObjectUpdates (Character owner fields, projectiles 17..20) are transcoded
+  field by field, and the 2.12-only Character bool (15) is stripped. A valid
+  2.12 message with no v1.0 counterpart (the platoon frago, unknown numbers) is
+  answered with success and recorded once per number and reason by length
+  only (`v212_transcode_note`); an invalid one is refused with its reason.
+- **Engine to client.** GameInfo `0005` becomes GameInfo `020C` (team 0 the
+  attacking faction, team 1 the defending one, team 2 absent) followed by
+  ClientReservationResponse `0005` with the claimant's client index.
+  ScoreChange and EndOfGame widen the team to 2 bits, CharacterStats gets its
+  trailing bit as 0, `03EA` handles are renumbered, CorrectionAck object types
+  and field indices are renumbered (an item for a field the other build lacks
+  is dropped). A message with no 2.12 form is dropped and noted.
+- **ObjectUpdate bodies** (`protocol_v212/live_objects.rs`) are transcoded
+  from a table of the field codecs the engine writes: Character 22 → 23
+  fields with the 2-bit team, GameState 10 → 12, Squad 26 → 28 plus the
+  configured entries, and Objective, Projectile, Mine, DynamicSupplyPoint and
+  DmgVolume under their new numbers. Handles inside fields (the squad tag,
+  damage attacker and source, ability targets, projectile shooter) are
+  renumbered. Vehicles, emplacements, platoons, companies, AiSquad, Observer
+  and the new 2.12 types are dropped from the update; when a dropped list sits
+  in front of a list that must be transcoded, only the header goes out, with
+  the same sequence, so the client sees no gap. Every drop is noted.
+
+Two assumptions are explicit configuration, for the first native join to
+confirm:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_GAMEPLAY_V212_SQUAD_ENTRIES` | `1` | Iterated (signed char, u16) entries at the end of a 2.12 Squad (0-16). The 2.12 client registers them while iterating a runtime container until a sentinel, so no code constant gives the count. v1.0 has one such entry (fields 24 and 25), carried as entry 0; with 0 it is dropped. |
+| `MAG_GAMEPLAY_V212_ROLE_TEAM` | `0` | GameInfo's attacker/defender role team (-1 to 2). The 2.12 server's fallback is the first team holding a role, team 0 in attack/defence modes. |
+
+Platoon and Company layouts stay unresolved and are dropped; vehicle,
+emplacement and turret worlds are not supported under 1793.
 
 ### Offline 2.12 gameplay wire
 
 `gameplay/src/protocol_v212.rs` holds an explicit 1793 message-ID table for
 every message the gameplay server handles, and `protocol_v212/first_match.rs`
 holds the first-match codecs. Both are reachable only with an `OptIn`, which
-exists only when `MAG_GAMEPLAY_PROTOCOL_1793=1`. Nothing in the live engine uses
-them: the switch enables offline inspection, not 1793 gameplay. The IDs and
+exists only when `MAG_GAMEPLAY_PROTOCOL_1793=1`. The live transcoder above
+builds on them. The IDs and
 layouts come from a private review of the 2.12 client's message serializers;
 only numbers, widths and orders are recorded in source.
 
@@ -361,7 +417,8 @@ only numbers, widths and orders are recorded in source.
     iterating a runtime container, so their count needs a capture (below);
   - AiSquad and Observer, which are low confidence.
 
-  No live encoder renumbers handles yet.
+  The live transcoder (above) supplies the infantry-path bodies and handle
+  renumbering for opted-in worlds.
 - **DME ProtocolInfo value.** The 2.12 client sends 1793 to the lobby. The
   review found no client check on the DME's announced value. The DME still
   announces 1740; when 1793 gameplay is enabled it should echo the client's
@@ -407,14 +464,11 @@ only numbers, widths and orders are recorded in source.
   messages (probably `0259`/`025A`) are unverified and not in the table.
 - **Not compared.** The PluginId `0011` body and v1.0 `01FC` / 2.12 `01FD`.
 
-Before 1793 gameplay can be enabled, it needs:
-
-- 2.12 body codecs for the infantry-path objects;
-- profile-aware encoders for every live message, including handle renumbering;
-- the DME protocol value;
-- confirmation of the provisional GameInfo members;
-- a 2.12 wire-profile entry selected by protocol;
-- a first native connect that confirms all of the above.
+The live transcoder covers the infantry path. Native acceptance still needs a
+first 2.12 connect that confirms the Squad entry count, the role team, the
+Character bool's index and the 2.12 item numbering of the world's data.
+Vehicles need their open layouts resolved, and platoons and companies their
+layouts and entry counts, before they can be sent.
 
 Vehicles need their open layouts resolved, and squads, platoons and companies
 need their entry counts, first.

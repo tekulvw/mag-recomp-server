@@ -1,0 +1,445 @@
+use super::*;
+use crate::replication::{
+    self, BitReader, CharacterCreation, CharacterInfo, MagCharacterInfo, MatchPhase,
+    MatchStateCreation, ObjectiveState, ObjectiveStateActor, ObjectiveStateDelta,
+    ObjectiveStateSnapshot, PlayerAndSquad, SquadCreation, SquadOrders,
+};
+use crate::wire_profile::{WireProfile, WireProfileCatalog};
+
+// Synthetic objects: invented names, indices and values only.
+fn retail() -> WireProfile {
+    WireProfileCatalog::embedded().profile(20231).unwrap()
+}
+fn snapshot(team: u8) -> Vec<u8> {
+    let squad_index = u16::from(team) * 16 + 2;
+    PlayerAndSquad {
+        sequence: 1,
+        timestamp_ms: 77,
+        player: CharacterCreation {
+            object_index: 5,
+            owner_index: 5,
+            info: CharacterInfo {
+                team,
+                faction: 2,
+                character_class: 21,
+                name: "Synthetic".into(),
+                client_index: 5,
+                squad_index,
+                account_id: 6,
+                np_identity: [0x11; 36],
+            },
+            mag_info: MagCharacterInfo {
+                nominations: 1,
+                level: 9,
+                leadership_level: 2,
+                skill_specialty: 0,
+                head_id: 3,
+                voice_id: 4,
+            },
+            skills: Some([1, 2, 3, 4, 5]),
+        },
+        squad: SquadCreation {
+            object_index: squad_index,
+            owner_index: 0x105,
+            members: [
+                5,
+                u16::MAX,
+                u16::MAX,
+                u16::MAX,
+                u16::MAX,
+                u16::MAX,
+                u16::MAX,
+                u16::MAX,
+            ],
+            leader_index: 5,
+        },
+    }
+    .encode_with_match_state_with_profile(
+        &MatchStateCreation {
+            object_index: 0,
+            owner_index: 0x105,
+            phase: MatchPhase::Playing,
+        },
+        retail(),
+    )
+    .unwrap()
+}
+
+/// Reads a 2.12 header and returns the reader positioned at the first list.
+fn header_212(bytes: &[u8]) -> (BitIn<'_>, u32, u32) {
+    let mut bits = BitIn::new(bytes);
+    assert_eq!(bits.read(16).unwrap(), 0x0008);
+    let sequence = bits.read(32).unwrap() as u32;
+    bits.read(32).unwrap();
+    bits.read(16).unwrap();
+    let mask = bits.read(V212_TYPE_BITS).unwrap() as u32;
+    bits.read(32).unwrap();
+    (bits, sequence, mask)
+}
+
+#[test]
+fn a_join_snapshot_follows_the_212_field_lists() {
+    let v1 = snapshot(1);
+    let done = to_v212(&v1, 1);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (mut b, sequence, mask) = header_212(&done.bytes);
+    assert_eq!(sequence, 1);
+    // Character 3, GameState 7 → 8, Squad 8 → 9.
+    assert_eq!(mask, 1 << 3 | 1 << 8 | 1 << 9);
+    // Character: 23 fields.
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 5);
+    for field in 0..23 {
+        let changed = b.read(1).unwrap();
+        match field {
+            0 => assert_eq!((changed, b.read(1).unwrap()), (1, 1)),
+            1 => assert_eq!((changed, b.read(16).unwrap()), (1, 5)),
+            3 => {
+                assert_eq!(changed, 1);
+                // Team is two bits wide.
+                assert_eq!(b.read(2).unwrap(), 1);
+                assert_eq!(b.read(8).unwrap(), 2);
+                assert_eq!(b.read(8).unwrap(), 21);
+                let name = b.read(16).unwrap();
+                assert_eq!(name, 9);
+                for _ in 0..name {
+                    b.read(8).unwrap();
+                }
+                assert_eq!(b.read(16).unwrap(), 5);
+                assert_eq!(b.read(16).unwrap(), 18);
+                assert_eq!(b.read(32).unwrap(), 6);
+                for _ in 0..36 {
+                    assert_eq!(b.read(8).unwrap(), 0x11);
+                }
+            }
+            // The new owner-only bool stays at its constructor value.
+            15 => assert_eq!(changed, 0),
+            // MagInfo moved from 18 to 19 with the retail extension bytes.
+            19 => {
+                assert_eq!(changed, 1);
+                assert_eq!(b.read(8).unwrap(), 1);
+                assert_eq!(b.read(8).unwrap(), 9);
+                b.read(64 - 16).unwrap();
+            }
+            // Skills moved from 20 to 21.
+            21 => {
+                assert_eq!(changed, 1);
+                for word in 1..=5 {
+                    assert_eq!(b.read(32).unwrap(), word);
+                }
+            }
+            _ => assert_eq!(changed, 0, "character field {field}"),
+        }
+    }
+    assert_eq!(b.read(1).unwrap(), 0);
+    // GameState: 12 fields, phase at 4.
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 0);
+    for field in 0..12 {
+        let changed = b.read(1).unwrap();
+        match field {
+            0 => assert_eq!((changed, b.read(1).unwrap()), (1, 1)),
+            1 => assert_eq!((changed, b.read(16).unwrap()), (1, 0x105)),
+            4 => assert_eq!(
+                (changed, b.read(16).unwrap()),
+                (1, MatchPhase::Playing as u64)
+            ),
+            _ => assert_eq!(changed, 0, "game state field {field}"),
+        }
+    }
+    assert_eq!(b.read(1).unwrap(), 0);
+    // Squad: 28 fields plus one (signed char, u16) entry.
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 18);
+    for field in 0..30 {
+        let changed = b.read(1).unwrap();
+        match field {
+            0 => assert_eq!((changed, b.read(1).unwrap()), (1, 1)),
+            1 => assert_eq!((changed, b.read(16).unwrap()), (1, 0x105)),
+            2 => assert_eq!((changed, b.read(16).unwrap()), (1, 5)),
+            3..=9 => assert_eq!((changed, b.read(16).unwrap()), (1, 0xffff)),
+            10 => assert_eq!((changed, b.read(16).unwrap()), (1, 5)),
+            _ => assert_eq!(changed, 0, "squad field {field}"),
+        }
+    }
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert!(b.remaining() < 8);
+}
+
+#[test]
+fn transcoding_back_restores_the_engine_bytes() {
+    let profile = retail();
+    let orders = SquadOrders {
+        sequence: 9,
+        timestamp_ms: 900,
+        squad_index: 16,
+        tagged_object: Some(0x0c80_1234),
+        waypoint_position: Some(replication::CharacterPosition {
+            x: 1.5,
+            y: -2.25,
+            z: 3.0,
+        }),
+        waypoint_active: Some(true),
+    }
+    .encode_with_profile(profile)
+    .unwrap();
+    for v1 in [snapshot(0), snapshot(1), orders] {
+        for entries in [1, 3] {
+            let up = to_v212(&v1, entries);
+            assert!(up.notes.is_empty(), "{:?}", up.notes);
+            let back = to_v1(&up.bytes, entries).unwrap();
+            assert_eq!(back.bytes, v1);
+            // The engine's own decoder accepts the result.
+            replication::ObjectUpdate::decode_with_profile(&back.bytes, profile).unwrap();
+        }
+    }
+}
+
+#[test]
+fn squad_orders_renumber_the_tagged_handle() {
+    let v1 = SquadOrders {
+        sequence: 3,
+        timestamp_ms: 30,
+        squad_index: 16,
+        tagged_object: Some(0x0c80_0007),
+        waypoint_position: None,
+        waypoint_active: None,
+    }
+    .encode_with_profile(retail())
+    .unwrap();
+    let done = to_v212(&v1, 1);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 9);
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 16);
+    for field in 0..13 {
+        assert_eq!(b.read(1).unwrap(), 0, "{field}");
+    }
+    assert_eq!(b.read(1).unwrap(), 1);
+    // Objective 12 → 13.
+    assert_eq!(b.read(32).unwrap(), 0x0d80_0007);
+}
+
+#[test]
+fn the_v1_squad_entry_is_entry_zero_or_dropped() {
+    // v1.0 Squad field 24 (signed char) changed, nothing else.
+    let mut bits = replication::BitWriter::with_profile(retail());
+    replication::UpdateHeader {
+        sequence: 6,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 8,
+        timestamp_ms: 60,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    bits.write(1, 1).unwrap();
+    bits.write(16, 16).unwrap();
+    for field in 0..26 {
+        bits.write(u32::from(field == 24), 1).unwrap();
+        if field == 24 {
+            bits.write(0xf6, 8).unwrap();
+        }
+    }
+    bits.write(0, 1).unwrap();
+    let v1 = bits.finish();
+    for entries in [1, 2] {
+        let done = to_v212(&v1, entries);
+        assert!(done.notes.is_empty());
+        let (mut b, _, _) = header_212(&done.bytes);
+        b.read(17).unwrap();
+        for field in 0..28 + 2 * usize::from(entries) {
+            let changed = b.read(1).unwrap();
+            if field == 28 {
+                assert_eq!((changed, b.read(8).unwrap()), (1, 0xf6));
+            } else {
+                assert_eq!(changed, 0, "{field}");
+            }
+        }
+        assert_eq!(b.read(1).unwrap(), 0);
+        assert!(b.remaining() < 8);
+    }
+    let done = to_v212(&v1, 0);
+    assert_eq!(done.notes, ["v212_field_without_212_slot"]);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 9);
+    b.read(17).unwrap();
+    for _ in 0..28 {
+        assert_eq!(b.read(1).unwrap(), 0);
+    }
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert!(b.remaining() < 8);
+}
+
+#[test]
+fn objectives_keep_their_fields_under_the_new_number() {
+    let profile = retail();
+    let v1 = ObjectiveStateSnapshot {
+        sequence: 4,
+        timestamp_ms: 40,
+        objectives: vec![ObjectiveStateDelta {
+            object_index: 10,
+            state_actor: ObjectiveStateActor {
+                state: ObjectiveState::Activating,
+                change_time_ms: 123,
+                actor_index: 7,
+            },
+        }],
+    }
+    .encode_with_profile(profile)
+    .unwrap();
+    let done = to_v212(&v1, 1);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 13);
+    let mut v1_bits = BitReader::with_profile(&v1, profile);
+    v1_bits.position = profile.header_bits();
+    // The body bits are identical.
+    while v1_bits.position < v1.len() * 8 && b.remaining() > 0 {
+        assert_eq!(b.read(1).unwrap(), u64::from(v1_bits.read(1).unwrap()));
+    }
+    assert_eq!(to_v1(&done.bytes, 1).unwrap().bytes, v1);
+}
+
+#[test]
+fn types_without_a_212_layout_are_dropped() {
+    let profile = retail();
+    // A platoon (v1.0 type 10) list on its own: the update keeps its sequence.
+    let mut bits = replication::BitWriter::with_profile(profile);
+    replication::UpdateHeader {
+        sequence: 12,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 10,
+        timestamp_ms: 5,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    bits.write(1, 1).unwrap();
+    bits.write(2, 16).unwrap();
+    for _ in 0..13 {
+        bits.write(0, 1).unwrap();
+    }
+    bits.write(0, 1).unwrap();
+    let done = to_v212(&bits.finish(), 1);
+    assert_eq!(done.notes, ["v212_platoon_company_layout_unresolved"]);
+    let (b, sequence, mask) = header_212(&done.bytes);
+    assert_eq!((sequence, mask), (12, 0));
+    assert!(b.remaining() < 8);
+
+    // A dropped type in front of a needed one cannot be skipped: the header
+    // alone goes out, with the reason.
+    let mut bits = replication::BitWriter::with_profile(profile);
+    replication::UpdateHeader {
+        sequence: 13,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 1 | 1 << 3,
+        timestamp_ms: 5,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    bits.write(1, 1).unwrap();
+    bits.write(0, 16).unwrap();
+    let done = to_v212(&bits.finish(), 1);
+    assert_eq!(done.notes, ["v212_vehicle_schema_changed"]);
+    let (_, sequence, mask) = header_212(&done.bytes);
+    assert_eq!((sequence, mask), (13, 0));
+}
+
+#[test]
+fn a_client_character_update_loses_only_the_new_bool() {
+    // A 2.12 owner update: position (5) and the new bool (15).
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(41, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << 3, V212_TYPE_BITS).unwrap();
+    b.write(500, 32).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(5, 16).unwrap();
+    for field in 0..23 {
+        match field {
+            5 => {
+                b.write(1, 1).unwrap();
+                b.write(100 * 32, 16).unwrap();
+                b.write(0, 1).unwrap();
+                b.write(3 * 32, 16).unwrap();
+                b.write(100 * 32, 16).unwrap();
+            }
+            15 => b.write(0b11, 2).unwrap(),
+            _ => b.write(0, 1).unwrap(),
+        }
+    }
+    b.write(0, 1).unwrap();
+    let done = to_v1(&b.finish(), 1).unwrap();
+    assert_eq!(done.notes, ["v212_new_field_stripped"]);
+    let update = replication::ObjectUpdate::decode_with_profile(&done.bytes, retail()).unwrap();
+    assert_eq!(update.header.sequence, 41);
+    let fields = crate::player_tracking::ClientCharacterFields::decode_for_owner_with_profile(
+        &update,
+        5,
+        retail(),
+    )
+    .unwrap();
+    assert_eq!(
+        fields.position,
+        Some(replication::CharacterPosition {
+            x: 100.,
+            y: 3.,
+            z: 100.
+        })
+    );
+}
+
+#[test]
+fn client_updates_naming_types_v1_lacks_are_refused_unless_empty() {
+    for (bit, list) in [(21u32, 1u64), (7, 1)] {
+        let mut b = BitOut::new();
+        b.write(0x0008, 16).unwrap();
+        b.write(1, 32).unwrap();
+        b.write(0, 32 + 16).unwrap();
+        b.write(1 << bit, V212_TYPE_BITS).unwrap();
+        b.write(0, 32).unwrap();
+        b.write(list, 1).unwrap();
+        b.write(0, 16).unwrap();
+        assert_eq!(to_v1(&b.finish(), 1).unwrap_err(), "v212_object_type_new");
+    }
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(1, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << 21, V212_TYPE_BITS).unwrap();
+    b.write(0, 32).unwrap();
+    b.write(0, 1).unwrap();
+    let done = to_v1(&b.finish(), 1).unwrap();
+    let update = replication::ObjectUpdate::decode_with_profile(&done.bytes, retail()).unwrap();
+    assert_eq!(update.header.object_type_mask, 0);
+}
+
+#[test]
+fn handles_and_types_renumber_both_ways() {
+    for (v1, v212) in [
+        (0x0380_0004, 0x0380_0004),
+        (0x0780_0000, 0x0880_0000),
+        (0x0c80_0005, 0x0d80_0005),
+        (0x0d80_0001, 0x0e80_0001),
+        (0x1380_0002, 0x1480_0002),
+    ] {
+        assert_eq!(handle_to_v212(v1), v212);
+        assert_eq!(handle_to_v1(v212), Ok(v1));
+    }
+    for sentinel in [u32::MAX, 0, 0x0000_0012] {
+        assert_eq!(handle_to_v212(sentinel), sentinel);
+        assert_eq!(handle_to_v1(sentinel), Ok(sentinel));
+    }
+    for new in [0x0780_0001, 0x1580_0000, 0x1680_0000] {
+        assert_eq!(handle_to_v1(new), Err("v212_handle_type_without_v1"));
+    }
+    assert_eq!(field_to_v212(3, 14, 1), Some(14));
+    assert_eq!(field_to_v212(3, 15, 1), Some(16));
+    assert_eq!(field_to_v1(3, 15, 1), None);
+    assert_eq!(field_to_v1(3, 22, 1), Some(21));
+    assert_eq!(field_to_v212(7, 9, 1), Some(11));
+    assert_eq!(field_to_v212(8, 24, 0), None);
+    assert_eq!(field_to_v212(8, 24, 2), Some(28));
+}
