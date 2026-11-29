@@ -195,6 +195,100 @@ table would be misread rather than rejected.
 1793 stays refused until a complete 2.12 gameplay profile exists and is
 explicitly enabled. The mag-212 world runs no gameplay server.
 
+### Offline 2.12 gameplay wire
+
+`gameplay/src/protocol_v212.rs` holds an explicit 1793 message-ID table for
+every message the gameplay server handles, and `protocol_v212/first_match.rs`
+holds the first-match codecs. Both are reachable only with an `OptIn`, which
+exists only when `MAG_GAMEPLAY_PROTOCOL_1793=1`. Nothing in the live engine uses
+them: the switch enables offline inspection, not 1793 gameplay. The IDs and
+layouts come from a private review of the 2.12 client's message serializers;
+only numbers, widths and orders are recorded in source.
+
+**Verified** (identical serializers, or the fields read one by one):
+
+- The ID table. The shift is not a constant offset, so no arithmetic mapping
+  is used. Lookups take the sending side, since a number can name different
+  messages in the two directions (2.12 `020F` is Death from the server, v1.0
+  `020F` is Hit from the client). Unknown numbers and v1.0 numbers the server
+  does not handle fail closed.
+- Bodies whose only change is their number: ProtocolInfo, ClientReady,
+  EnterGame, TimeRequest/Response, CorrectionAck items, Hit, FireGrenade,
+  Heal, Death, the respawn, seat, squad and spawn-selection messages, and the
+  others marked `Same` in the table.
+- ClaimReservation `0004`. The u32 local IP is removed, and a bool and two u64
+  values follow the three key strings, leaving the u64s bit-unaligned.
+- GameInfo `020C` as a sequence of positions and widths: level string, 2×u32,
+  4 enum bytes, 6×i16, i8, u8. It no longer carries the client index.
+- The new ClientReservationResponse `0005`, a u16 client index.
+- The ObjectUpdate header: v1.0 order, with a 23-bit type mask (151 bits).
+- Replication object types (`protocol_v212/objects.rs`):
+  - Deployable is inserted at type 7, so every v1.0 type from 7 up moves up by
+    one: GameState 8, Squad 9, Observer 10, Platoon 11, Company 12, Objective
+    13, Emplacement 14 and Projectiles 17 to 20.
+  - Turret (21) and GroundDrone (22) are new. Bits 15 and 16 name no type.
+  - Packed handles (`type << 24 | 0x800000 | index`) for those types move with
+    them. That includes handles inside Hit, Repair, MountSeat, `03EA` and
+    TaggedObject bodies, and the CorrectionAck object-type byte. Character
+    handles do not change.
+- Infantry-path object field lists:
+  - Character: 23 fields. An owner-only bool is new at index 15 (that index
+    comes from registration order), and the CharacterInfo team member is 2
+    bits.
+  - GameState: 12 fields, with spawn times for three teams. The flags byte is
+    at index 11.
+  - Objective, Projectile, Mine, DynamicSupplyPoint and DmgVolume keep their
+    v1.0 layouts.
+- CharacterStats `0215` appends one bit. ScoreChange `0219` and EndOfGame
+  `020D` widen the team to 2 bits. Repair `022F` appends two 3×f32 vectors.
+
+**Provisional or unknown** (each fails closed or needs an explicit value):
+
+- **Replication bodies.** No 2.12 object body is encoded or decoded yet. An
+  update naming only infantry-path types is refused as
+  `v212_object_bodies_unimplemented`. These types are refused by name:
+  - vehicles and emplacements, whose turret blocks moved into separate Turret
+    objects and whose throttle field uses an underived codec;
+  - Turret, GroundDrone and Deployable;
+  - Squad, Platoon and Company, where the slot and list lengths are still open;
+  - AiSquad and Observer, which are low confidence.
+
+  No live encoder renumbers handles yet.
+- **DME ProtocolInfo value.** The 2.12 client sends 1793 to the lobby. The
+  review found no client check on the DME's announced value. The DME still
+  announces 1740; when 1793 gameplay is enabled it should echo the client's
+  value or send 1793. The gameplay worker refuses a 1793 ProtocolInfo either
+  way.
+- **GameInfo meanings.** Only the level name is named. The two u32 values,
+  four enum bytes, six i16 values, the i8 and the trailing u8 are `unnamed_*`.
+  They probably hold times, factions, three-team scores and the game type,
+  which is not proven. The GameInfo-then-ClientReservationResponse send order
+  comes from a single code path.
+- **Other unnamed members.** The claim's bool and two u64 values, the
+  CharacterStats trailing bit and the two Repair vectors are unnamed. Team
+  values 2 and 3 in ScoreChange and EndOfGame are unnamed. The u64 values are
+  read as 64 MSB-first bits, like every other field.
+- **TaggedObject/frago collision.** SquadPlatoonFrago (u32 + u16) is
+  constructed with TaggedObject's `0217`, while the receiver handles `0218`.
+  The table splits `0217` by body length (4 bytes tag, 6 bytes frago) as a
+  provisional rule, refuses other lengths, and leaves `0218` unknown until a
+  capture shows the wire value.
+- **Voice.** VoiceCategory moves to `0271` with an unchanged one-byte body.
+  The relay channel/group numbering and the new Acquire/ReleaseVoiceChannel
+  messages (probably `0259`/`025A`) are unverified and not in the table.
+- **Not compared.** The PluginId `0011` body and v1.0 `01FC` / 2.12 `01FD`.
+
+Before 1793 gameplay can be enabled, it needs:
+
+- 2.12 body codecs for the infantry-path objects;
+- profile-aware encoders for every live message, including handle renumbering;
+- the DME protocol value;
+- named GameInfo fields, plus a decision on the new claim values;
+- a 2.12 wire-profile entry selected by protocol;
+- a first native connect that confirms all of the above.
+
+Vehicles, squads and platoons need their open layouts resolved first.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for
