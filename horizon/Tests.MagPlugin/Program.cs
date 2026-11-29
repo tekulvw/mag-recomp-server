@@ -28,6 +28,9 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 login reply 0x0031 field offsets and round trip", LoginReply212Checks.ReplyOffsets);
+Test("2.12 issued login reply carries the MLS keys at their offsets", LoginReply212Checks.IssuedReply);
+Test("2.12 login request 0x0030 field offsets", LoginReply212Checks.RequestOffsets);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);
