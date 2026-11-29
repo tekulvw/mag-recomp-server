@@ -3954,7 +3954,7 @@ mod local_floor_tests;
 mod obstructed_spot_tests;
 #[cfg(test)]
 #[path = "bot_offmesh_stop_tests.rs"]
-mod offmesh_stop_tests;
+pub(crate) mod offmesh_stop_tests;
 #[cfg(test)]
 #[path = "bot_progress_tests.rs"]
 mod progress_tests;
