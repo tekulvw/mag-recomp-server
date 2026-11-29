@@ -321,7 +321,7 @@ namespace Server.Medius
                     }
                     lock(_gate)if(!ReadyForAdmission||_matchmakingCancellation.IsCancellationRequested)return;
                     var startup=StartupFor(profile).WithProfileMaximum(profile.HumanCapacity);
-                    if(!await _bridge.RequestAsync(startup.ConfigureRequest(Id(),_applicationId)))
+                    if(!await _bridge.RequestAsync(startup.ConfigureRequest(Id(),_applicationId,_options.GameplayProtocol)))
                     {lock(_gate)_nextFormationAttempt=DateTime.UtcNow.AddSeconds(1);return;}
                     lock(_gate){if(!ReadyForAdmission||_matchmakingCancellation.IsCancellationRequested)return;_formationAdmissionEpoch = reply.SelectedMatch.AdmissionEpoch; _formationConfigured=true;}
                 }

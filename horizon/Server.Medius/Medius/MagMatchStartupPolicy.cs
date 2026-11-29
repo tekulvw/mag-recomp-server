@@ -25,11 +25,20 @@ namespace Server.Medius
         public MagMatchStartupPolicy WithProfileMaximum(int profileHumans) =>
             new MagMatchStartupPolicy(MinimumPlayers, Math.Min(MaximumPlayers, profileHumans), _minimumPerTeam);
 
-        public object ConfigureRequest(string requestId, int applicationId) => new
-        {
-            v = 2, request_id = requestId, op = "configure_match", application_id = applicationId,
-            minimum_players = MinimumPlayers, maximum_players = MaximumPlayers,
-            minimum_players_per_team = (int[])_minimumPerTeam.Clone()
-        };
+        /// <param name="protocol">The clients' wire protocol, sent only when given (1793 for 2.12). Omitted,
+        /// the worker assumes the application's legacy protocol, and the request is unchanged.</param>
+        public object ConfigureRequest(string requestId, int applicationId, uint? protocol = null) => protocol == null
+            ? new
+            {
+                v = 2, request_id = requestId, op = "configure_match", application_id = applicationId,
+                minimum_players = MinimumPlayers, maximum_players = MaximumPlayers,
+                minimum_players_per_team = (int[])_minimumPerTeam.Clone()
+            }
+            : new
+            {
+                v = 2, request_id = requestId, op = "configure_match", application_id = applicationId,
+                minimum_players = MinimumPlayers, maximum_players = MaximumPlayers,
+                minimum_players_per_team = (int[])_minimumPerTeam.Clone(), protocol = protocol.Value
+            };
     }
 }

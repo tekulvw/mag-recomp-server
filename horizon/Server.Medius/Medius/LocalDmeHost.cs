@@ -208,6 +208,7 @@ namespace Server.Medius
                 if (!UsesFactionMatchmaking && !await ConfigureGameplayAsync("startup"))
                     throw new IOException("Gameplay match configuration was not acknowledged.");
                 DmeProgram.SERVER_IP = _options.AdvertisedAddress;
+                DmeProgram.RetailGameplayProtocol = _options.GameplayProtocol ?? 1740;
                 DmeProgram.Settings.TCPPort = 10073;
                 DmeProgram.Settings.UDPPort = MagDmePortBudget.FirstPort;
                 DmeProgram.Settings.UDPPortLast = _portBudget.LastPort ?? 0;
@@ -234,14 +235,14 @@ namespace Server.Medius
         /// world stream retries on its normal one-second cadence.</remarks>
         async Task<bool> ConfigureGameplayAsync(string reason)
         {
-            var reply = await _bridge.RequestControlAsync(_startupPolicy.ConfigureRequest(Id(), _applicationId));
+            var reply = await _bridge.RequestControlAsync(_startupPolicy.ConfigureRequest(Id(), _applicationId, _options.GameplayProtocol));
             if (reply?.Ok != true)
             {
                 Logger.Warn($"Gameplay worker configuration refused: reason={reason} max={_maximumPlayers} min={_minimumPlayers} error={reply?.Error ?? "none"} failure={reply?.Failure.ToString() ?? "Unavailable"}; admission stays closed");
                 return false;
             }
             lock (_gate) _gameplayConfigured = true;
-            Logger.Info($"Configured gameplay worker: max={_maximumPlayers} min={_minimumPlayers} application={_applicationId} reason={reason}");
+            Logger.Info($"Configured gameplay worker: max={_maximumPlayers} min={_minimumPlayers} application={_applicationId}{(_options.GameplayProtocol is uint protocol ? $" protocol={protocol}" : "")} reason={reason}");
             return true;
         }
         /// <summary>A legacy worker refused admission as unconfigured: it restarted

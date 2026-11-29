@@ -19,6 +19,9 @@ namespace Server.Medius
         /// <summary>The largest world this host may form. A profile above 64 Characters is offered
         /// only when it fits; human admission stays within <see cref="StartupPolicy"/>.</summary>
         public int WorldCapacity { get; }
+        /// <summary>The clients' wire protocol when it is not the application's legacy one: 1793 for
+        /// 2.12 clients, else null. It is named in configure_match and in the DME ProtocolInfo.</summary>
+        public uint? GameplayProtocol { get; init; }
 
         public LocalDmeHostOptions(int applicationId, int gameType, int minimumPlayers, int maximumPlayers,
             int[] minimumPlayersPerTeam, int[] allowedFactions, IPAddress advertisedAddress, ushort gameTcpPort,
@@ -55,7 +58,8 @@ namespace Server.Medius
             var network = MagNetworkSettings.FromEnvironment();
             return new LocalDmeHostOptions(settings.MagApplicationId, settings.MagGameType, settings.MagMinimumPlayers,
                 settings.MagMaximumPlayers, settings.MagMinimumPlayersPerTeam, settings.MagAllowedFactions,
-                network.Address, network.GameTcpPort);
+                network.Address, network.GameTcpPort)
+            { GameplayProtocol = settings.MagApplicationId == 20231 && settings.MagProtocolVersion == 1793 ? 1793u : null };
         }
     }
 }

@@ -1,0 +1,166 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using RT.Models.MAG;
+
+namespace Server.Medius
+{
+    /// <summary>
+    /// The boundary between a 2.12 (protocol 1793) MLS session and the gameplay lobby, which keeps the v1.0
+    /// models. Requests are translated into the v1.0 classes before the lobby sees them, and everything the
+    /// lobby sends back is translated into the 2.12 models before it is serialized. A v1.0 session never
+    /// passes through here.
+    /// </summary>
+    /// <remarks>
+    /// <para>2.12 renumbered its game types (<see cref="GameTypes"/>). Every mode mask (the join's first preference
+    /// word, kind 1) sets bit i for 2.12 game type i, and every 18-slot array is indexed 2.12 type * 3 + faction
+    /// (types 0..5, Training has no slots). The lobby keeps the v1.0 numbering (Sabotage 0, Acquisition 1,
+    /// Domination 2, Suppression 3) and its 12-slot arrays, so both are translated through that one table. A mask
+    /// that names several modes, or a mode with no v1.0 counterpart, cannot name one v1.0 game type: it becomes
+    /// <see cref="UnmappedMode"/>, which the lobby refuses as a mode it does not serve.</para>
+    /// <para>Join 0x0012, response 0x0013 and cancel 0x0015 keep the v1.0 layouts. Status 0x0264 is filled from
+    /// the v1.0 status: players in game, Shadow War score, queue size, minimum and maximum players per type, and
+    /// queue-enabled per faction (the fourth to sixth bool of a type's queue control row). Its other fields (each
+    /// row's u16 and first bool, the control flags and the tail) are unknown and stay zero. The nine v1.0 contract
+    /// owners have no known place among the fifteen 2.12 ones, so all fifteen say "no owner" (-1), as v1.0's 255
+    /// does.</para>
+    /// <para>Join confirm 0x003B is never sent. The client only stores its mode mask and does not wait for it; the
+    /// v1.0 server never sent 0x0039 either.</para>
+    /// </remarks>
+    public static class Mag212LobbyTranslation
+    {
+        /// <summary>The v1.0 game type given to a join whose 2.12 mask names no single mapped mode.</summary>
+        public const uint UnmappedMode = uint.MaxValue;
+
+        /// <summary>The 2.12 game types, by value, with their v1.0 lobby game type (-1: none). Values 0 and 5 are
+        /// confirmed by real joins (masks 0x01 and 0x20); the others follow the engine's enum order and player
+        /// counts, so their mode is inferred.</summary>
+        public static readonly IReadOnlyList<(int Value212, string EngineName, string Mode, int LegacyGameType, bool Confirmed)> GameTypes = new[]
+        {
+            (0, "GameType64", "Sabotage", 0, true),
+            (1, "GameType_96_Sabotage", "96-player Sabotage variant", -1, false),
+            (2, "GameType128", "Acquisition", 1, false),
+            (3, "GameTypeInterdiction", "Interdiction", -1, false),
+            (4, "GameType256", "Domination", 2, false),
+            (5, "GameTypeFactionExercise", "Suppression", 3, true),
+            (6, "GameTypeTraining", "Training", -1, false)
+        };
+        /// <summary>2.12 game types with rows in the 18-slot arrays.</summary>
+        public const int ArrayGameTypes = 6;
+
+        /// <summary>The v1.0 game type a 2.12 join mask names, or <see cref="UnmappedMode"/>.</summary>
+        public static uint GameTypeFromMask(uint mask)
+        {
+            if (mask == 0 || (mask & (mask - 1)) != 0) return UnmappedMode;
+            int value = System.Numerics.BitOperations.TrailingZeroCount(mask);
+            foreach (var type in GameTypes)
+                if (type.Value212 == value && type.LegacyGameType >= 0) return (uint)type.LegacyGameType;
+            return UnmappedMode;
+        }
+
+        /// <summary>The 2.12 game type of a v1.0 game type, or -1 when it has none.</summary>
+        public static int GameType212Of(int legacyGameType)
+        {
+            foreach (var type in GameTypes)
+                if (legacyGameType >= 0 && type.LegacyGameType == legacyGameType) return type.Value212;
+            return -1;
+        }
+
+        /// <summary>Parses a 2.12 queue request (join, cancel or status) into the v1.0 class the lobby takes.
+        /// False for every other message, which the session handler then sees as before.</summary>
+        public static bool TryParseLobbyRequest(byte[] payload, int applicationId, out MagMessage lobbyRequest)
+        {
+            lobbyRequest = null;
+            if (applicationId != 20231 || !MagMessageCodec.TryParseForProtocol(payload, applicationId, 1793, out var parsed)) return false;
+            lobbyRequest = parsed switch
+            {
+                MagJoinGame212Request join => ToLobby(join),
+                MagCancelJoin212Request cancel => new MagRetailCancelJoinRequest
+                { RsaWords = (uint[])cancel.RsaWords.Clone(), TransactionId = cancel.TransactionId, PartyId = cancel.PartyId },
+                MagServerStatus212Request status => new MagServerStatusRequest
+                { RsaWords = (uint[])status.RsaWords.Clone(), TransactionId = status.TransactionId },
+                _ => null
+            };
+            return lobbyRequest != null;
+        }
+
+        public static MagRetailJoinGameRequest ToLobby(MagJoinGame212Request join) => new MagRetailJoinGameRequest
+        {
+            RsaWords = (uint[])join.RsaWords.Clone(), TransactionId = join.TransactionId,
+            Preference = join.Kind, Value = GameTypeFromMask(join.Value0), Value1 = join.Value1,
+            ClientType = join.ClientType, PartyId = join.PartyId
+        };
+
+        /// <summary>The 2.12 form of a message the lobby sends to a 2.12 session. Messages whose layout
+        /// the 2.12 codec already writes (the character record notification) pass unchanged.</summary>
+        /// <param name="maximumPlayers">The most players a served mode admits, for the status reply.</param>
+        public static MagMessage ToWire(MagMessage lobbyMessage, uint maximumPlayers = 0) => lobbyMessage switch
+        {
+            MagJoinGameResponse response => ToWire(response),
+            MagRetailJoinGameUpdate update => ToWire(update),
+            MagServerStatusResponse status => ToWire(status, maximumPlayers),
+            null => throw new ArgumentNullException(nameof(lobbyMessage)),
+            _ => lobbyMessage
+        };
+
+        public static MagJoinGame212Response ToWire(MagJoinGameResponse response) => new MagJoinGame212Response
+        {
+            RsaWords = (uint[])response.RsaWords.Clone(), TransactionId = response.TransactionId,
+            Result = unchecked((sbyte)response.Result), MediusWorldUid = response.MediusWorldUid,
+            ConnectionType = response.ConnectionType, AddressType = response.AddressType,
+            ServerAddress = (byte[])response.ServerAddress.Clone(), ServerPort = response.ServerPort,
+            WorldId = response.WorldId, AccessKey = (byte[])response.AccessKey.Clone(), Piuid = response.Piuid
+        };
+
+        public static MagJoinGame212Update ToWire(MagRetailJoinGameUpdate update)
+        {
+            // QueuedType is a game type: translated when it has a 2.12 value, else sent as it is.
+            int queued = GameType212Of(update.QueuedType);
+            return new MagJoinGame212Update
+            {
+                RsaWords = (uint[])update.RsaWords.Clone(), TransactionId = update.TransactionId,
+                Success = update.Success, QueuedType = queued < 0 ? update.QueuedType : (sbyte)queued,
+                QueueSizes = Slots(update.QueueSizes)
+            };
+        }
+
+        public static MagServerStatus212Response ToWire(MagServerStatusResponse status, uint maximumPlayers)
+        {
+            var reply = new MagServerStatus212Response
+            {
+                RsaWords = (uint[])status.RsaWords.Clone(), TransactionId = status.TransactionId,
+                Counters0 = Slots(status.PlayersInGame), Counters1 = Slots(status.ShadowWarScores), Counters2 = Slots(status.QueueSizes),
+                ContractValues = Enumerable.Repeat((sbyte)-1, 15).ToArray()
+            };
+            for (int legacy = 0; legacy < 4; legacy++)
+            {
+                int type = GameType212Of(legacy);
+                if (type < 0 || type >= ArrayGameTypes) continue;
+                bool served = false;
+                for (int faction = 0; faction < 3; faction++)
+                {
+                    bool enabled = status.QueueEnabled[legacy * 3 + faction];
+                    reply.QueueControls[type].Flags[1 + faction] = enabled;
+                    served |= enabled;
+                }
+                reply.Values174[type] = status.MinimumPlayers[legacy];
+                if (served) reply.Values18c[type] = maximumPlayers;
+            }
+            return reply;
+        }
+
+        /// <summary>A v1.0 12-slot array (v1.0 type * 3 + faction) in the 2.12 18-slot order (2.12 type * 3 + faction).
+        /// Slots of 2.12 types with no v1.0 counterpart are zero.</summary>
+        public static uint[] Slots(uint[] legacy)
+        {
+            var slots = new uint[ArrayGameTypes * 3];
+            for (int legacyType = 0; legacyType < 4; legacyType++)
+            {
+                int type = GameType212Of(legacyType);
+                if (type < 0 || type >= ArrayGameTypes) continue;
+                for (int faction = 0; faction < 3; faction++) slots[type * 3 + faction] = legacy[legacyType * 3 + faction];
+            }
+            return slots;
+        }
+    }
+}

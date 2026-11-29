@@ -48,6 +48,9 @@ namespace Server.Dme
         public static TcpServer TcpServer = new TcpServer();
         public static PluginsManager Plugins = null;
         public static ILocalGameplaySink LocalGameplay;
+        /// <summary>The protocol the retail ProtocolInfo greeting names: 1740 (v1.0) unless the
+        /// local gameplay host serves 2.12 clients (1793), which announce 1793 themselves.</summary>
+        public static uint RetailGameplayProtocol = 1740;
 
         private static FileLoggerProvider _fileLogger = null;
         private static ulong _sessionKeyCounter = 0;

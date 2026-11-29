@@ -477,11 +477,12 @@ namespace Server.Dme
                             Program.LocalGameplay.Connected(data.ClientObject);
                             if (data.ApplicationId == 20231)
                             {
-                                // Retail needs the plugin-id greeting (0x0011) and then a ProtocolInfo (protocol 1740)
-                                // before it sends its reservation claim; the order matters (original retail 0x1C3E20/0x1BFD14).
+                                // Retail needs the plugin-id greeting (0x0011) and then a ProtocolInfo (protocol 1740,
+                                // or 1793 for a 2.12 world) before it sends its reservation claim; the order matters
+                                // (original retail 0x1C3E20/0x1BFD14). Both layouts are the same in 2.12.
                                 var retailGreeting = RT.Models.MAG.MagMessageCodec.ToPluginMessage(new RT.Models.MAG.MagRetailGamePluginGreeting());
                                 retailGreeting.PluginId = 1; Queue(retailGreeting, clientChannel);
-                                var protocolInfo = RT.Models.MAG.MagMessageCodec.ToPluginMessage(new RT.Models.MAG.MagProtocolInfo { ProtocolVersion = 1740, BuildNumber = 0 });
+                                var protocolInfo = RT.Models.MAG.MagMessageCodec.ToPluginMessage(new RT.Models.MAG.MagProtocolInfo { ProtocolVersion = Program.RetailGameplayProtocol, BuildNumber = 0 });
                                 protocolInfo.PluginId = 1; Queue(protocolInfo, clientChannel);
                             }
                             else

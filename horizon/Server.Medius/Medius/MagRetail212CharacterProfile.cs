@@ -11,13 +11,17 @@ namespace Server.Medius
     /// Source-bound 2.12 character catalogs for protocol 1793 lobby testing: the Armory, progression (with its
     /// Training-completion rule) and the 2.12 skill trees. Unlike <see cref="MagRetail212BootstrapProfile"/> it
     /// accepts and hash-checks the skill and Training catalogs and leaves the starting level, Training level and
-    /// respec floor/cap to the usual operator settings. Gameplay worlds stay refused. Selected when the manifest
+    /// respec floor/cap to the usual operator settings. Gameplay worlds stay refused unless
+    /// <see cref="LocalGameplayVariable"/> opts in to one local world. Selected when the manifest
     /// named by <c>MAG_CHARACTER_BOOTSTRAP_PROFILE</c> has the format <see cref="Format"/>.
     /// </summary>
     public sealed class MagRetail212CharacterProfile
     {
         public const string Format = "mag-retail-v212-lobby-v1";
         public const string Name = "retail-v2.12-character";
+        /// <summary>Opt-in (value 1) to one local 2.12 gameplay world: <c>MAG_LOCAL_DME=1</c> with a single
+        /// gameplay worker and no registry. Unset or 0 keeps the lobby-only profile.</summary>
+        public const string LocalGameplayVariable = "MAG_V212_LOCAL_GAMEPLAY";
         public MagLoadoutCatalog Armory { get; private set; }
         public MagProgressionCatalog Progression { get; private set; }
         public MagSkillCatalog Skills { get; private set; }
@@ -44,8 +48,16 @@ namespace Server.Medius
                 throw new InvalidDataException("The 2.12 character profile requires application 20231/protocol 1793.");
             if (read == null) throw new InvalidDataException("Character profile configuration reader is missing.");
             string dme = read("MAG_LOCAL_DME");
-            if (!string.IsNullOrEmpty(dme) && dme != "0")
-                throw new InvalidDataException("The 2.12 character profile requires MAG_LOCAL_DME=0.");
+            string localGameplay = read(LocalGameplayVariable);
+            if (!string.IsNullOrEmpty(localGameplay) && localGameplay != "0" && localGameplay != "1")
+                throw new InvalidDataException(LocalGameplayVariable + " must be 0 or 1.");
+            if (localGameplay == "1")
+            {
+                // The opt-in single 2.12 world: one local DME with one gameplay worker.
+                if (dme != "1") throw new InvalidDataException(LocalGameplayVariable + "=1 requires MAG_LOCAL_DME=1.");
+            }
+            else if (!string.IsNullOrEmpty(dme) && dme != "0")
+                throw new InvalidDataException("The 2.12 character profile requires MAG_LOCAL_DME=0 unless " + LocalGameplayVariable + "=1.");
             if (!string.IsNullOrEmpty(read("MAG_WORLD_REGISTRY")))
                 throw new InvalidDataException("MAG_WORLD_REGISTRY is unqualified for the 2.12 character profile; omit it.");
             string profilePath = read(MagRetail212BootstrapProfile.ProfileVariable);

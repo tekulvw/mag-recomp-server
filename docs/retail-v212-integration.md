@@ -452,6 +452,72 @@ waits about 30 seconds, cancels and shows "Unable to connect to game server
 (`0014`, 18 counters) and confirms (`003B`, unverified bitset order) are never
 sent.
 
+## One local 2.12 gameplay world (protocol 1793, opt-in)
+
+With the 2.12 character profile, `MAG_V212_LOCAL_GAMEPLAY=1` together with
+`MAG_LOCAL_DME=1` starts the standalone local DME and its one gameplay worker
+(`MAG_GAMEPLAY_HOST`, `MAG_GAMEPLAY_PORT`, default `mag-gameplay:31000`). The
+world registry stays refused. Unset or `0`, the profile still requires
+`MAG_LOCAL_DME=0` and every join is refused as above. Nothing changes for 1740.
+
+- **configure_match** carries `"protocol": 1793` in addition to the usual
+  fields; a 1740 request is byte-for-byte unchanged (no `protocol` key). The
+  worker must accept it (`MAG_GAMEPLAY_PROTOCOL_1793=1`).
+- **DME ProtocolInfo** (`0002`, after the plugin-id greeting `0011`) names
+  1793 instead of 1740. The server sends it before the client's own, so it
+  states the world's protocol, which 2.12 clients share.
+- Horizon's DME forwards every client event and every worker message as raw
+  bytes in order. It parses no gameplay body (claims and GameInfo included),
+  so the 2.12 claim layout and the `020C` + `0005` pair need nothing here.
+
+MLS hands a 2.12 session's queue messages to the same lobby as 1740 and
+translates at that boundary (`Mag212LobbyTranslation`):
+
+| 2.12 game type | engine name | mode | mask bit | v1.0 lobby type | evidence |
+|---|---|---|---|---|---|
+| 0 | GameType64 | Sabotage | `0x01` | 0 | real joins |
+| 1 | GameType_96_Sabotage | 96-player Sabotage variant | `0x02` | none | enum order |
+| 2 | GameType128 | Acquisition | `0x04` | 1 | enum order, player count |
+| 3 | GameTypeInterdiction | Interdiction | `0x08` | none | enum order |
+| 4 | GameType256 | Domination | `0x10` | 2 | enum order, player count |
+| 5 | GameTypeFactionExercise | Suppression | `0x20` | 3 | real joins |
+| 6 | GameTypeTraining | Training | `0x40` | none | enum order |
+
+- **Join `0012`**, kind 1, names its mode as a mask (bit i = 2.12 game type
+  i). A mask with exactly one mapped bit becomes that v1.0 game type. Any other
+  mask (none, several, or a mode with no v1.0 lobby type) is refused like a
+  mode the world does not serve: `0013` result 2. Each join is logged with its
+  kind, mask and mapped type.
+- **Join response `0013`** keeps the v1.0 endpoint layout: world, address,
+  port and access key.
+- **Waiting update `0014`** has 18 counters indexed 2.12 type * 3 + faction;
+  its queued type is translated by the same table.
+- **Status `0264`** is filled from the lobby's status:
+  - players in game, Shadow War score and queue size, in the 18-slot order;
+  - minimum players and, for served modes, `MagMaximumPlayers` per type;
+  - queue enabled per faction (the last three bools of each type's control
+    row).
+  The other fields (each control row's u16 and first bool, the control flags
+  and the tail) are unknown and stay zero. The 15 contract owners are all -1
+  ("none"), since the v1.0 nine have no known place among them.
+- **Join confirm `003B`** is never sent. The 2.12 client only stores its mode
+  mask, and nothing in the join waits for it. A 1740 server never sends `0039`
+  either.
+
+Environment for the first 2.12 world (one Medius, one worker):
+
+```sh
+MAG_LOCAL_DME=1
+MAG_V212_LOCAL_GAMEPLAY=1
+MAG_GAMEPLAY_HOST=<gameplay service>   # bridge TCP
+MAG_GAMEPLAY_PORT=31000
+# no MAG_WORLD_REGISTRY
+```
+
+`MagGameType` (game type of a worker without match profiles; default 2,
+Domination) must name the worker's mode in the **v1.0** numbering: 0 for
+Sabotage.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for
@@ -507,12 +573,11 @@ the two float32 fields retain their exact bits, including negative zero and
 NaN payloads. Confirm has only a transaction word before its body, without
 the common RSA header. All fixed arrays and trailing padding are checked.
 
-**Live queue/status dispatch remains disabled.** The new models do not inherit
-the legacy request classes, and the client parser refuses them. Constructors'
-zero values are wire-model conveniences, not qualified empty-server or readiness
-policy. The current backend's four-mode indexing, new status values, native mode
-indices 0..6, world data and an accepted join lifecycle need separate work.
-Legacy queue DTOs are refused under 1793; older profiles retain their layouts.
+The new models do not inherit the legacy request classes, and the general
+client parser refuses them. Live dispatch goes only through the MLS answers
+described above: the no-lobby refusal, or the opt-in local world's
+translation to and from the v1.0 lobby. Legacy queue DTOs are refused under
+1793; older profiles retain their layouts.
 
 The explicit 1793 codec also supports offline purchase-message inspection:
 `MagPurchaseSkill212Request` uses wire ID `0268` and a signed 16-bit ordinal,
