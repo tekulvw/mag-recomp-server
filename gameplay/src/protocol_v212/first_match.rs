@@ -6,9 +6,10 @@
 //! and width but not its meaning, the name says so (`unnamed_*`), and callers
 //! must supply the value explicitly; no codec invents a default.
 //!
-//! Per-object replication schemas are not verified for 2.12. The ObjectUpdate
-//! codec reads and writes the header and its 23-bit type mask only, and refuses
-//! any object body.
+//! The ObjectUpdate codec reads and writes the header and its 23-bit type mask
+//! only. An update naming a type off the infantry path is refused with that
+//! type's reason, and any other update with objects is refused as
+//! [`OBJECT_BODIES_UNIMPLEMENTED`].
 use super::{Message, OptIn};
 
 /// Unfragmented plugin-message limit, the same as v1.0.
@@ -278,7 +279,7 @@ pub const OBJECT_TYPE_BITS: usize = 23;
 pub const UPDATE_HEADER_BITS: usize = 16 + 32 + 32 + 16 + OBJECT_TYPE_BITS + 32;
 
 /// 2.12 ObjectUpdate header (`0x0008`): the v1.0 field order with a 23-bit type
-/// mask. Which bit names which object type is not verified for 2.12.
+/// mask. [`super::objects`] names each mask bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpdateHeader {
     pub sequence: u32,
@@ -301,8 +302,11 @@ impl UpdateHeader {
             timestamp_ms: r.read(32)? as u32,
         };
         if header.object_type_mask != 0 {
-            // TODO(v212): decode object bodies once the 2.12 schemas are verified.
-            return Err(OBJECT_SCHEMAS_UNVERIFIED);
+            // Types off the infantry path are refused by name first.
+            super::objects::infantry_types(opt_in, header.object_type_mask)?;
+            // TODO(v212): decode infantry-path object bodies (Character 23
+            // fields, GameState 12, and the v1-layout types) from their schemas.
+            return Err(OBJECT_BODIES_UNIMPLEMENTED);
         }
         r.finish()?;
         Ok(header)
@@ -313,7 +317,8 @@ impl UpdateHeader {
             return Err("v212_value_out_of_range");
         }
         if self.object_type_mask != 0 {
-            return Err(OBJECT_SCHEMAS_UNVERIFIED);
+            super::objects::infantry_types(opt_in, self.object_type_mask)?;
+            return Err(OBJECT_BODIES_UNIMPLEMENTED);
         }
         let mut b = Bits::new();
         b.write(id(Message::ObjectUpdate, opt_in).into(), 16)?;
@@ -325,8 +330,9 @@ impl UpdateHeader {
         Ok(b.finish())
     }
 }
-/// Refusal for any 2.12 update that carries object fields.
-pub const OBJECT_SCHEMAS_UNVERIFIED: &str = "v212_object_schemas_unverified";
+/// Refusal for a 2.12 update whose objects are all on the infantry path: their
+/// field lists are known, but no 2.12 object body codec exists yet.
+pub const OBJECT_BODIES_UNIMPLEMENTED: &str = "v212_object_bodies_unimplemented";
 
 /// One stat entry; v1.0 and 2.12 share this encoding.
 pub use crate::protocol::StatValue;
@@ -609,12 +615,20 @@ mod tests {
         assert_eq!(wire.len(), 19);
         assert_eq!(hex(&wire), "000800000007000000060102000001bd5b7dde");
         assert_eq!(UpdateHeader::decode(opt_in, &wire).unwrap(), header);
-        // The highest mask bit is bit 22; bit 23 does not fit.
+        // The highest mask bit is bit 22 (GroundDrone); bit 23 does not fit.
         let top = UpdateHeader {
             object_type_mask: 1 << 22,
             ..header
         };
-        assert_eq!(top.encode_empty(opt_in), Err(OBJECT_SCHEMAS_UNVERIFIED));
+        assert_eq!(top.encode_empty(opt_in), Err("v212_object_type_new"));
+        let character = UpdateHeader {
+            object_type_mask: 1 << 3,
+            ..header
+        };
+        assert_eq!(
+            character.encode_empty(opt_in),
+            Err(OBJECT_BODIES_UNIMPLEMENTED)
+        );
         let wide = UpdateHeader {
             object_type_mask: 1 << 23,
             ..header
@@ -622,11 +636,18 @@ mod tests {
         assert_eq!(wide.encode_empty(opt_in), Err("v212_value_out_of_range"));
         // A header announcing an object is read, then refused visibly.
         let mut with_object = wire.clone();
-        // The mask's lowest bit is the second-to-last bit of byte 14.
+        // The mask's lowest bit (AiSquad) is the second-to-last bit of byte 14,
+        // and Character (bit 3) is the fifth-to-last.
         with_object[14] |= 0x02;
         assert_eq!(
             UpdateHeader::decode(opt_in, &with_object),
-            Err(OBJECT_SCHEMAS_UNVERIFIED)
+            Err("v212_object_schema_unverified")
+        );
+        let mut with_character = wire.clone();
+        with_character[14] |= 0x10;
+        assert_eq!(
+            UpdateHeader::decode(opt_in, &with_character),
+            Err(OBJECT_BODIES_UNIMPLEMENTED)
         );
         // A v1.0 empty update (20-bit mask, 148 bits) is not a 2.12 header.
         let v1_empty = crate::replication::ObjectUpdate {

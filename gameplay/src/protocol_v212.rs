@@ -16,6 +16,7 @@
 //! serializers; only the numbers and the body status are recorded here.
 
 pub mod first_match;
+pub mod objects;
 
 /// Environment switch for the offline 2.12 gameplay tables. Only `1` enables it.
 pub const OPT_IN_ENV: &str = "MAG_GAMEPLAY_PROTOCOL_1793";
