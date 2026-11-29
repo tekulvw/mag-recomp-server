@@ -382,6 +382,17 @@ The payload capture now masks the RSA words only in messages the 1793 codec
 reads with the common header, so headerless and unknown messages such as
 `0257` are recorded byte for byte.
 
+## MLS queue join and cancel without a lobby (protocol 1793)
+
+Join `0012`, join response `0013` and cancel `0015` keep their 1740 IDs and
+layouts. A 1793 profile has no gameplay lobby or worlds, so MLS refuses every
+join at once the way 1740 refuses a join it cannot place: `0013` with result 2,
+the request's transaction and an empty endpoint. Without that answer the client
+waits about 30 seconds, cancels and shows "Unable to connect to game server
+(13:2)". A cancel is recorded and, as in 1740, not answered. Join updates
+(`0014`, 18 counters) and confirms (`003B`, unverified bitset order) are never
+sent.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for

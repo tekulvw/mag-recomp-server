@@ -40,6 +40,7 @@ Test("2.12 payload capture disables itself on IO failure without throwing", Payl
 Test("2.12 MLS answers the repeated sign-in and clan queries after login", Mls212PostLoginChecks.Sequence);
 Test("2.12 MLS sign-in refusals answer and 1740 MLS is unchanged", Mls212PostLoginChecks.Refusals);
 Test("2.12 MLS answers wallet and server status and records unlocks after sign-in", Mls212PostLoginChecks.PostSignIn);
+Test("2.12 MLS refuses a queue join without a lobby and takes a cancel", Mls212PostLoginChecks.QueueRefusal);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
 Test("2.12 clan replies stay the accepted no-clan bytes (status 9, never 10)", Clan212WireChecks.LiveReplyPins);

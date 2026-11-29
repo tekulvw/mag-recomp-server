@@ -238,4 +238,55 @@ internal static class Mls212PostLoginChecks
             return 0;
         });
     }
+
+    /// <summary>Without a gameplay lobby a 1793 join is refused at once (0x0013, result 2) and a cancel is taken silently.</summary>
+    public static void QueueRefusal()
+    {
+        WithProfile(20231, 1793, () =>
+        {
+            var now = DateTime.UtcNow;
+            var registry = new MagLoginRegistry();
+            var mls = Ready(registry, "synthetic212", "synthetic-212-queue", now);
+            IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> Send(byte[] payload, byte plugin = 1) => mls.HandleMany(Envelope(payload, plugin), now);
+            byte[] Wire(MagMessage message) => MagMessageCodec.SerializeForProtocol(message, 20231, 1793);
+            var join = new MagJoinGame212Request { TransactionId = 0x0a0b0c0d, Kind = 1, Value0 = 0x7f, Value1 = 3, ClientType = 2, PartyId = 0 };
+            for (int i = 0; i < 16; i++) join.RsaWords[i] = 0x01020304u * (uint)(i + 1); // The client fills these on a join.
+            byte[] joinWire = Wire(join);
+            Check(joinWire.Length == 84 && joinWire[0] == 0x00 && joinWire[1] == 0x12, "Synthetic join shape: " + joinWire.Length);
+            Check(Send(joinWire, 0).Count == 0 && mls.LastRefusal == "queue-join-before-ready", "Join answered before Ready");
+            Send(Wire(new MagHello()), 0);
+            Send(Wire(new MagProtocolInfo { ProtocolVersion = 1793 }));
+
+            var reply = Send(joinWire).Single();
+            Check(reply.PluginId == 1 && reply.Payload.Length == 122 && reply.Payload[0] == 0x00 && reply.Payload[1] == 0x13 &&
+                MagMessageCodec.TryParseForProtocol(reply.Payload, 20231, 1793, out var parsed) &&
+                parsed is MagJoinGame212Response { TransactionId: 0x0a0b0c0d, Result: 2, MediusWorldUid: 0, ServerPort: 0, WorldId: 0 } refused &&
+                refused.ServerAddress.All(b => b == 0) && refused.AccessKey.All(b => b == 0) &&
+                mls.StorageStatus == "queue-join-refused-no-lobby/kind=1/party=0", "Join not refused with 0x0013 result 2: " + mls.StorageStatus);
+            Check(Send(joinWire[..83]).Count == 0 && mls.LastRefusal == "malformed-queue-join", "Truncated join answered");
+
+            byte[] cancelWire = Wire(new MagCancelJoin212Request { TransactionId = 5, PartyId = 0 });
+            Check(cancelWire.Length == 74, "Synthetic cancel shape");
+            Check(Send(cancelWire).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "queue-cancel-nothing-queued/party=0",
+                "Cancel not taken: " + mls.StorageStatus + "/" + mls.LastRefusal);
+            Check(Send(cancelWire[..73]).Count == 0 && mls.LastRefusal == "malformed-queue-cancel", "Truncated cancel accepted");
+            // The session keeps answering afterwards.
+            Check(Send(new byte[] {0x02, 0x79}).Count == 1, "Session stopped answering after the queue refusal");
+            registry.Release("synthetic-212-queue");
+            return 0;
+        });
+        WithProfile(20231, 1740, () =>
+        {
+            // Without a lobby, 1740 MLS still leaves a join to the gameplay path: no session answer.
+            var now = DateTime.UtcNow;
+            var registry = new MagLoginRegistry();
+            var mls = Ready(registry, "synthetic212", "synthetic-1740-queue", now);
+            mls.HandleMany(Envelope(MagMessageCodec.SerializeForApplication(new MagHello(), 20231), 0), now);
+            mls.HandleMany(Envelope(MagMessageCodec.SerializeForApplication(new MagProtocolInfo { ProtocolVersion = 1740 }, 20231), 1), now);
+            var legacyJoin = MagMessageCodec.SerializeForApplication(new MagRetailJoinGameRequest { TransactionId = 1, Preference = 1 }, 20231);
+            Check(mls.HandleMany(Envelope(legacyJoin, 1), now).Count == 0, "1740 MLS session began answering joins");
+            registry.Release("synthetic-1740-queue");
+            return 0;
+        });
+    }
 }
