@@ -136,7 +136,21 @@ fn game_info_becomes_020c_then_the_reservation_response() {
     assert_eq!(&v1[..2], &[0x00, 0x05]);
     let out = d.outbound(&v1);
     assert!(out.notes.is_empty());
-    assert_eq!(out.messages.len(), 2);
+    assert_eq!(out.messages.len(), 3);
+    // ClockEndGameTime: the start plus the default 1200 s.
+    let end: u32 = 1234 + 1_200_000;
+    let mut clock = vec![0x02, 0x0e];
+    clock.extend(end.to_be_bytes());
+    assert_eq!(out.messages[2], clock);
+    let none = Dialect::new(
+        d.opt_in,
+        LiveConfig::default().with_round_seconds(Some("0")).unwrap(),
+    )
+    .outbound(&v1);
+    assert_eq!(none.messages.len(), 2);
+    for bad in ["x", "86401", "-1"] {
+        assert!(LiveConfig::default().with_round_seconds(Some(bad)).is_err());
+    }
     let info = first_match::GameInfo::decode(d.opt_in, &out.messages[0]).unwrap();
     assert_eq!(
         info,

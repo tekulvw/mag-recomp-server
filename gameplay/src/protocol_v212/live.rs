@@ -55,6 +55,12 @@ pub const OBJECTIVE_STATES_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_STATES";
 /// Object types (names or 2.12 numbers) whose updates wait until the client
 /// sends EnterGame, whatever the snapshot hold does.
 pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
+/// The round length the 2.12 HUD counts down: GameInfo is followed by
+/// ClockEndGameTime (`020E`) at the match start plus this many seconds.
+/// Default 1200; 0 sends none.
+pub const ROUND_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_ROUND_SECONDS";
+/// 2.12 ClockEndGameTime: one u32, the round's end on the server clock (ms).
+pub const CLOCK_END_GAME_TIME: u16 = 0x020e;
 /// Bisecting aid: 2.12 message IDs (hex, `,`-separated) never sent.
 pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
@@ -87,6 +93,8 @@ pub struct LiveConfig {
     pub drop_messages: [u16; 8],
     /// A mask of 2.12 object types held until EnterGame.
     pub defer_types: u32,
+    /// Seconds from the match start to its end for ClockEndGameTime (0: none).
+    pub round_seconds: u32,
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -101,6 +109,7 @@ impl Default for LiveConfig {
             fields: live_objects::ALL_FIELDS,
             drop_messages: [0; 8],
             defer_types: 0,
+            round_seconds: 1200,
         }
     }
 }
@@ -129,7 +138,18 @@ impl LiveConfig {
             var(DROP_MESSAGES_ENV).as_deref(),
         )?
         .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
-        .with_defer_types(var(DEFER_TYPES_ENV).as_deref())
+        .with_defer_types(var(DEFER_TYPES_ENV).as_deref())?
+        .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())
+    }
+    pub fn with_round_seconds(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
+            self.round_seconds = value
+                .parse::<u32>()
+                .ok()
+                .filter(|s| *s <= 86_400)
+                .ok_or("invalid_v212_round_seconds")?;
+        }
+        Ok(self)
     }
     pub fn with_defer_types(mut self, list: Option<&str>) -> Result<Self, &'static str> {
         let mut mask = 0;
@@ -570,8 +590,17 @@ impl Dialect {
             [points[2], points[3]],
             game_type,
         );
+        let mut messages: Vec<Vec<u8>> =
+            first_match::claim_reply(self.opt_in, &info, client_index)?.into();
+        // The 2.12 HUD counts down to this end time; v1.0 derived it locally.
+        if self.config.round_seconds > 0 {
+            let end = start.wrapping_add(self.config.round_seconds * 1000);
+            let mut clock = CLOCK_END_GAME_TIME.to_be_bytes().to_vec();
+            clock.extend(end.to_be_bytes());
+            messages.push(clock);
+        }
         Ok(Outbound {
-            messages: first_match::claim_reply(self.opt_in, &info, client_index)?.into(),
+            messages,
             notes: Vec::new(),
             deferred: Vec::new(),
         })
