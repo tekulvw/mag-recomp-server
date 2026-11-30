@@ -757,3 +757,41 @@ fn an_acquisition_profile_with_field_hospitals_still_allows_squad_changes() {
         17
     );
 }
+
+#[test]
+fn a_1793_world_without_hospitals_starts_a_hospital_life_on_foot() {
+    // The 2.12 client never receives hospitals while emplacements are off, so
+    // a life selected at one starts on foot at the alternate insertion.
+    let mut engine = fixture();
+    await_respawn_at(&mut engine, 2);
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        crate::protocol_v212::live::LiveConfig::default(),
+    ));
+    assert!(engine.v212_mount_hidden(true) && engine.v212_mount_hidden(false));
+    tick_until_alive(&mut engine);
+    let actor = engine.active.as_ref().unwrap();
+    assert!(actor.life.is_alive(), "{:?}", actor.life);
+    assert_eq!(actor.mounted_bunker, None);
+    assert_eq!(actor.mounted_seat, None);
+    let at = actor.tracking.sample.unwrap().position;
+    assert_eq!((at.x, at.z), (11., 13.));
+    let log = String::from_utf8(engine.writer.clone()).unwrap();
+    assert!(
+        log.contains(r#""reason":"v212_hospital_not_sent""#),
+        "{log}"
+    );
+    // With emplacements sent, the hospital seats the player as before.
+    let mut engine = fixture();
+    await_respawn_at(&mut engine, 2);
+    let config = crate::protocol_v212::live::LiveConfig::default()
+        .with_vehicles(Some("emplacement"), None, None)
+        .unwrap();
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    ));
+    assert!(!engine.v212_mount_hidden(true));
+    tick_until_alive(&mut engine);
+    assert_eq!(engine.active.as_ref().unwrap().mounted_bunker, Some(6));
+}
