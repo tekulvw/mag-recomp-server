@@ -2858,6 +2858,7 @@ impl<W: Write> Engine<W> {
                         json!(config.indices.vehicles().turret_inventory_slots());
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
+                    configured["v212_seat_mount_messages"] = json!(config.seat_mount_messages);
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;
                         configured["v212_squad_index_map"] =

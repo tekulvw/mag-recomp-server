@@ -504,3 +504,107 @@ fn one_emplacement_can_be_sent_alone_at_a_chosen_index() {
             .is_err()
     );
 }
+
+/// A character seated in a hospital names the emplacement in its state's
+/// user data: the 2.12 client needs the 2.12 type (14) and index.
+#[test]
+fn a_seated_character_names_the_212_emplacement() {
+    let v1 = replication::AlphaSeatTransition {
+        sequence: 40,
+        timestamp_ms: 5,
+        action: replication::AlphaSeatAction::Mount {
+            seat: 12,
+            client_index: 7,
+        },
+    }
+    .encode_for_bunker_with_profile(4, 7, None, retail())
+    .unwrap();
+    let map = IndexMap::default()
+        .with(IndexKind::Emplacement, "4=11")
+        .unwrap();
+    let done = to_v212(&v1, 1, u32::MAX, &map);
+    assert_eq!(done.notes, ["v212_vehicle_dropped"]);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 3);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 7);
+    assert_eq!(b.read(4).unwrap(), 0);
+    assert_eq!(b.read(1).unwrap(), 1, "state");
+    // Seated (14), emplacement type 14, 2.12 index 11, seat 12.
+    assert_eq!(b.read(32).unwrap(), 0x0e0e_0b0c);
+
+    // The client's own seated state goes back to the engine's numbering.
+    let mut out = BitOut::new();
+    out.write(0x0008, 16).unwrap();
+    out.write(41, 32).unwrap();
+    out.write(0, 32 + 16).unwrap();
+    out.write(1 << 3, V212_TYPE_BITS).unwrap();
+    out.write(500, 32).unwrap();
+    out.write(1, 1).unwrap();
+    out.write(7, 16).unwrap();
+    out.write(0, 4).unwrap();
+    out.write(1, 1).unwrap();
+    out.write(0x0e0e_0b0c, 32).unwrap();
+    out.write(0, 18).unwrap();
+    out.write(0, 1).unwrap();
+    let back = to_v1(&out.finish(), 1, &map).unwrap();
+    let mut b = BitIn::new(&back.bytes);
+    skip(&mut b, 16 + 32 + 32 + 16 + V1_TYPE_BITS + 32 + 1 + 16 + 4);
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(32).unwrap(), 0x0e0d_040c);
+
+    // Other states keep their user data.
+    let standing = replication::AlphaSeatTransition {
+        sequence: 42,
+        timestamp_ms: 5,
+        action: replication::AlphaSeatAction::Exit {
+            yaw: 3,
+            position: replication::CharacterPosition {
+                x: 10.,
+                y: 2.,
+                z: 10.,
+            },
+        },
+    }
+    .encode_for_bunker_with_profile(4, 7, None, retail())
+    .unwrap();
+    let done = to_v212(&standing, 1, u32::MAX, &map);
+    let (mut b, _, _) = header_212(&done.bytes);
+    b.read(1 + 16 + 4 + 1).unwrap();
+    assert_eq!(b.read(32).unwrap(), 0x0100_0000);
+}
+
+/// Test aid: a seating update can be followed by a 2.12 MountSeat.
+#[test]
+fn a_seating_update_can_be_followed_by_a_mount_seat() {
+    use super::super::live::{Dialect, LiveConfig};
+    let v1 = replication::AlphaSeatTransition {
+        sequence: 40,
+        timestamp_ms: 5,
+        action: replication::AlphaSeatAction::Mount {
+            seat: 12,
+            client_index: 7,
+        },
+    }
+    .encode_for_bunker_with_profile(4, 7, None, retail())
+    .unwrap();
+    let opt_in = super::super::OptIn::from_value(Some("1")).unwrap();
+    let mut config = LiveConfig::default()
+        .with_vehicles(None, None, Some("4=11"))
+        .unwrap();
+    let off = Dialect::new(opt_in, config).outbound(&v1);
+    assert!(off.messages.iter().all(|m| m[..2] == [0x00, 0x08]));
+    config = config.with_seat_mount_messages(Some("1")).unwrap();
+    let on = Dialect::new(opt_in, config).outbound(&v1);
+    let mount = on.messages.last().unwrap();
+    assert_eq!(
+        mount,
+        &[
+            0x02, 0x28, 0x0e, 0x80, 0x00, 0x0b, 0, 0, 0, 12, 0x03, 0x80, 0x00, 0x07
+        ]
+    );
+    assert!(
+        LiveConfig::default()
+            .with_seat_mount_messages(Some("2"))
+            .is_err()
+    );
+}

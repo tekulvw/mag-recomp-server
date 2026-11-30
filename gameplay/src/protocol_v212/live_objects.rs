@@ -40,6 +40,8 @@ const HANDLE_FLAG: u32 = 0x0080_0000;
 const ITEM_BITS: usize = 12;
 const INVENTORY_SLOTS: usize = 22;
 const INVENTORIES: usize = 5;
+/// The Character state of a seated character (in a vehicle or emplacement).
+const SEATED: u64 = 14;
 /// Item slots the engine writes in a v1.0 NetTurretInventory.
 const TURRET_INVENTORY_SLOTS: usize = 3;
 
@@ -474,6 +476,17 @@ pub(crate) struct Cx<'a> {
     pub fields: &'a FieldFilter,
     /// The v1.0 index of the object being transcoded, when known.
     pub object: Option<u16>,
+    /// Collects the seated characters an outbound update names.
+    pub seats: Option<&'a std::cell::RefCell<Vec<Seat>>>,
+}
+
+/// A character seated in a vehicle, in 2.12 numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seat {
+    pub character: u16,
+    pub object_type: u8,
+    pub object_index: u8,
+    pub seat: u8,
 }
 impl Cx<'_> {
     pub(super) fn index(&self, kind: IndexKind, index: u16) -> u16 {
@@ -528,6 +541,11 @@ pub(super) enum Codec {
     /// NetFieldStateActor: state u8 (renumbered by configuration), change
     /// time u32, actor u16; 2.12 appends two u8 members (sent as 0).
     StateActor,
+    /// NetCharacterStateData: stance (2 bits) and state (6 bits), then three
+    /// user-data bytes. A seated character (state 14) names its vehicle in
+    /// them: object type, index, seat. The type is renumbered and an
+    /// emplacement's index remapped.
+    CharacterState,
     /// NetTurretInventory: version u8, then per slot a presence bit and, when
     /// present, a 12-bit item. The slot count is not sent; the engine writes
     /// three.
@@ -551,6 +569,43 @@ pub(super) fn transcode_payload(
             dst.write(convert_handle(handle, cx)?.into(), 32)
         }
         Codec::ObjectiveIndex => cx.remap16(IndexKind::Objective, src, dst),
+        Codec::CharacterState => {
+            let state = src.read(8)?;
+            let [kind, index, seat] = [src.read(8)?, src.read(8)?, src.read(8)?];
+            dst.write(state, 8)?;
+            if state & 0x3f != SEATED {
+                for byte in [kind, index, seat] {
+                    dst.write(byte, 8)?;
+                }
+                return Ok(());
+            }
+            let (to, v1_kind) = match direction {
+                Direction::ToV212 => (type_to_v212(kind as u8), kind as u8),
+                Direction::ToV1 => {
+                    let v1 = type_to_v1(kind as u8);
+                    (v1, v1.unwrap_or(kind as u8))
+                }
+            };
+            let to = to.ok_or("v212_seat_object_type_without_counterpart")?;
+            let index = match IndexKind::of_v1_type(v1_kind) {
+                Some(remap) => u8::try_from(cx.index(remap, index as u16))
+                    .map_err(|_| "v212_seat_object_index_out_of_range")?,
+                None => index as u8,
+            };
+            if direction == Direction::ToV212
+                && let (Some(sink), Some(character)) = (cx.seats, cx.object)
+            {
+                sink.borrow_mut().push(Seat {
+                    character,
+                    object_type: to,
+                    object_index: index,
+                    seat: seat as u8,
+                });
+            }
+            dst.write(to.into(), 8)?;
+            dst.write(index.into(), 8)?;
+            dst.write(seat, 8)
+        }
         Codec::StateActor => {
             let state = src.read(8)? as u8;
             dst.write(cx.map.state(direction, state).into(), 8)?;
@@ -674,7 +729,7 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
                 Bits(16),
                 Unknown,
                 CharacterInfo,
-                Bits(32), // state
+                Codec::CharacterState,
                 Bits(49), // position
                 Bits(8),  // pitch
                 Bits(10), // yaw
@@ -896,6 +951,7 @@ pub(crate) fn to_v212_with(
         map,
         fields,
         object: None,
+        seats: None,
     };
     match transcode(v1, cx, squad_entries, allowed) {
         Ok(done) => done,
@@ -904,6 +960,21 @@ pub(crate) fn to_v212_with(
             notes: vec![reason],
         },
     }
+}
+/// The characters a v1.0 server update seats, in 2.12 numbering (for the
+/// optional MountSeat messages). Empty when nothing is seated or the update
+/// cannot be parsed.
+pub(crate) fn seated_v212(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Vec<Seat> {
+    let sink = std::cell::RefCell::new(Vec::new());
+    let cx = Cx {
+        direction: Direction::ToV212,
+        map,
+        fields: &ALL_FIELDS,
+        object: None,
+        seats: Some(&sink),
+    };
+    let _ = transcode(v1, cx, squad_entries, 1 << 3);
+    sink.into_inner()
 }
 /// Splits a v1.0 server update in two at an object boundary, for a 2.12
 /// encoding that outgrows the unfragmented message limit (2.12 objects are
@@ -916,6 +987,7 @@ pub(crate) fn split_v1(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Option<[
         map,
         fields: &ALL_FIELDS,
         object: None,
+        seats: None,
     };
     let mut src = BitIn::new(v1);
     if src.read(16).ok()? != MESSAGE {
@@ -1014,6 +1086,7 @@ pub(crate) fn to_v1(
         map,
         fields: &ALL_FIELDS,
         object: None,
+        seats: None,
     };
     transcode(v212, cx, squad_entries, u32::MAX)
 }
