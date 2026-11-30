@@ -1398,8 +1398,7 @@ impl Runtime {
             .setup
             .bindings
             .plan_fsp(token, spawn, entry.delta.state_actor.state)?;
-        let actor = entry.delta.state_actor.actor_index;
-        let completer = (actor != u16::MAX).then_some(actor);
+        let completer = demolition_character(&entry, frame.engine);
         let (spawns, ()) = fsp::stage_spawn_effects(frame.spawns, &plan)?.complete(|requests| {
             for &request in requests {
                 if spawn.vehicle {
@@ -1413,6 +1412,25 @@ impl Runtime {
         *frame.spawns = spawns;
         Ok(())
     }
+}
+
+/// The character index a structural entry's kills belong to: the human who
+/// armed it (the native reward actor), else the bot whose plant armed it
+/// while that bot's allocation is unchanged, else the entry's wire actor. A
+/// fuse completion carries no wire actor, so before this a bot-armed hospital
+/// credited each occupant with killing itself.
+fn demolition_character<W: Write>(entry: &NativeEntry, engine: &crate::Engine<W>) -> Option<u16> {
+    let human = entry.reward_actor.filter(|actor| *actor != u16::MAX);
+    let bot = entry.bot_plant.and_then(|plant| {
+        engine
+            .bot_registry
+            .bots
+            .get(&plant.player)
+            .filter(|bot| bot.allocation_generation == plant.allocation)
+            .map(|_| plant.player)
+    });
+    let wire = Some(entry.delta.state_actor.actor_index).filter(|actor| *actor != u16::MAX);
+    human.or(bot).or(wire)
 }
 
 impl<W: Write> Frame<'_, W> {
