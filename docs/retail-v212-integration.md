@@ -300,7 +300,8 @@ ProtocolInfo check then expects 1793, and a 1740 client is refused.
   Hit, Repair, Mount/Dismount, `03EA`, TaggedObject, Resupply, Heal,
   Resuscitate, FireGrenade, rocket lock and command ability bodies move back
   to v1.0 numbering; a handle to a Deployable, Turret or GroundDrone is
-  refused. The claim is rewritten to the v1.0 layout with a zero local IP, so
+  refused, except that a Repair or Hit aimed at a Turret goes to its parent
+  vehicle (see the ground vehicles below). The claim is rewritten to the v1.0 layout with a zero local IP, so
   the voice flag and the console OpenPSID are dropped before anything can
   decode or record them. Repair's two vectors are dropped. Client
   ObjectUpdates (Character owner fields, projectiles 17..20) are transcoded
@@ -450,6 +451,8 @@ to one of them:
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements. The 2.12 client binds an emplacement to its level entity's authored index; list indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client probably binds an emplacement to its hospital by spawn point (field 12) rather than by index; sending the same emplacement at two indices tells. |
 | `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` | on with `turret` | By default, the Turrets an update creates go out in an update of their own, ahead of the update that creates their parent with its `turret_N` (`v212_turret_created_first`). That update has the same header and only the Turret list: active, owner 0x105, `turret_owner`, inventory. `0` restores the single update. The 2.12 client decodes an update's lists in ascending type order. An emplacement (14) created in the same update as its Turret (21) therefore names a Turret that does not exist yet, and the seat's turret kit is never attached. Live (2026-11-30), only the separate order gave the gunner its tracers, heat bar and hits, and gave other clients the turret's rotation, fire and kills. |
+| `MAG_GAMEPLAY_V212_GROUND_ONLY` | unset | Test aid: `<v1 index>` (0-31) sends that one ground vehicle and its Turrets and drops every other (`v212_ground_filtered`), to bisect a client hang on the ground list. The vehicle keeps its index, so its seats, handles, driver reports and Turret slots need no remap. A life whose spawn would seat it in another vehicle starts on foot (`spawn_fallback` reason `v212_ground_vehicle_not_sent`). |
+| `MAG_GAMEPLAY_V212_GROUND_THROTTLE` | `1` | Fallback: `0` strips the GroundVehicle throttle (2.12 f19, v1.0 28) in both directions (`v212_ground_throttle_stripped`). The width is one constant, `GROUND_THROTTLE_BITS` in `live_vehicles.rs` (10, client-confirmed); stripping cannot fix a wrong width in client reports, only the constant can. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 A seated character (Character state 14) names its vehicle in the state's
@@ -508,8 +511,17 @@ settings are recorded in `match_configured` (`v212_vehicles`,
 
 With `ground`, a v1.0 ground vehicle (30 fields) goes out as a 2.12
 GroundVehicle (21 fields): the 16 shared fields as for emplacements, then
-position, rotation, brake, throttle and smoke screen from v1.0 25-29 (the same
-49, 44, 1, 10 and 1 bits in both builds). Its index is unchanged. With
+v1.0 fields 25-29 as 2.12 f16-f20, with the same widths in both builds
+(client-confirmed, 2026-11-30):
+- f16 position, 49 bits (x u16, y s17, z u16; 11 integer and 5 fraction bits);
+- f17 rotation, 4 × s11 (a sign, 2 integer and 8 fraction bits);
+- f18 a bool (v1.0 27, the engine's brake; 2.12 has no brake, steer or gear
+  field, and the bool's 2.12 meaning is not yet named);
+- f19 throttle, 10 bits (ThrottleFloatMarkup: a sign, 1 integer and 8
+  fraction bits);
+- f20 a bool (v1.0 29, smoke screen).
+
+Its index is unchanged. With
 `turret` too, ground block 0 becomes Turret slot `32 + index` (indices 0-31)
 and block 1 slot `64 + index` (indices 0-7). A driver's 2.12 report goes back
 to the engine as v1.0 fields 25-29, merged with the same vehicle's gunner
@@ -520,6 +532,17 @@ shared fields, then path time and flight state from v1.0 25 and 26. Helos have
 no turret slot (`v212_turret_without_slot` if the engine ever writes one), and
 client helo updates stay refused. GroundDrone (22) shares the ground field
 list, but the client has no pool for it, so none is ever sent.
+
+The engine names a ground vehicle `0x0100_0000 | index`, without the handle
+flag, in its repair, collision and seat checks. A 2.12 Repair target, the
+vehicle of a VehicleReport (collision) and the vehicle of a MountSeat or
+DisMountSeat therefore reach it in that form whether or not the client set
+the flag. A Repair or Hit aimed at a Turret goes to its parent: an
+emplacement's as its packed handle, a ground vehicle's (slots 32-71) as
+`0x0100_0000 | index`. A seated character's user data (type 1, index, seat)
+passes unchanged: the Escort's 2.12 seats equal v1.0's (driver 0, gunner 1 on
+Turret `32 + index`, passengers 2-9). The APC's 2.12 seats changed, so APC
+crew stays off until a seat remap exists.
 
 #### Hospital turrets and hospital destruction
 
@@ -563,6 +586,25 @@ not to the objective itself. The objective's restore brings the hospital back,
 wrecked turret included. `0` restores v1.0 behaviour: damage destroys the hospital as the
 objective does. `match_configured` records the setting as
 `v212_hospital_turret_wreck`.
+
+#### Acquisition test levers (2.12 only)
+
+Three levers help test Acquisition on 2.12 without a full match. Each is off
+unless set, applies only to a 1793 world, and is recorded in
+`match_configured` (`v212_dev_acq_capture_ms`, `v212_dev_acq_auto_deliver_ms`,
+`v212_dev_spawn_point`). `MAG_GAMEPLAY_V212_ROUND_SECONDS` covers the round
+clock.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS` | unset | A human's Acquisition capture (or retake) takes this many seconds (0 excluded, up to 3600, fractions allowed) instead of the objective's authored time. The capture time modifier still applies on top. Structural objectives, defusing and bot captures are unchanged. |
+| `MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIVER` | unset | This many seconds (0-3600) after a capture completes, while its Arrival is open and its Escort is operational, the server delivers the Escort wherever it is, with or without a driver. The delivery is the ordinary one (occupant exits, Arrival Completed, the award, the next objective and the round end), recorded as `acquisition_delivery` with rule `v212_dev_auto_deliver`. A driver gets the delivery credit; without one the Arrival has no actor and no delivery reward. |
+| `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT` | unset | `<token>` or `<token>@<dx>,<dy>,<dz>` (decimal or `0x` token, offset in metres, each at most 100). A human life that would start on foot starts at that spawn point's authored position plus the offset instead, whatever point it chose. Seated and parachute lives are unchanged. The token is any point of the map's pool, for example a capture's FSP from `objectives[].fsp.spawn_point_token` in the Acquisition configuration. That point is the Escort's own source, so give an offset that clears the vehicle. The owner update record carries `v212_dev_spawn_point` (the point index and position, or why it was not used: `v212_dev_spawn_point_unknown`, `v212_dev_spawn_point_out_of_range`). |
+
+The 2.12 client is expected to send the Arrival Activate (`03EA`, target the
+2.12 objective handle `0x0D80_0000 | ID`) from the Escort's driver, as v1.0
+does; that is not yet confirmed live. Without it only the auto delivery
+completes an Arrival.
 
 #### Acquisition field-hospital occupant kills
 

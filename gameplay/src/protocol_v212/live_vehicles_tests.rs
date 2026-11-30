@@ -1019,3 +1019,123 @@ fn an_emplacement_update_can_carry_the_turret_active_flag_and_u8() {
     assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 3, "f8");
     assert_eq!(b.read(1).unwrap(), 0);
 }
+
+/// The 2.12 GroundVehicle tail has the v1.0 widths (client-confirmed): the
+/// driver fields are relayed as they are.
+#[test]
+fn ground_tail_widths_match_the_engine() {
+    use super::super::live_vehicles::GROUND_THROTTLE_BITS;
+    assert_eq!(GROUND_THROTTLE_BITS, 10);
+    let v1 = super::super::live_objects::v1_vehicle_codecs(1).unwrap();
+    assert_eq!(v1.len(), 30);
+    assert_eq!(
+        v1[25..].to_vec(),
+        [49, 44, 1, GROUND_THROTTLE_BITS as u16, 1]
+            .map(super::super::live_objects::Codec::Bits)
+            .to_vec()
+    );
+}
+
+fn relay(index: u16) -> Vec<u8> {
+    crate::ground_vehicles::OwnerDynamics {
+        index,
+        position: Some(replication::CharacterPosition {
+            x: 100.,
+            y: -3.,
+            z: 50.,
+        }),
+        rotation_xyzw: None,
+        brake: Some(true),
+        throttle: Some(-0.75),
+        smoke_screen: None,
+    }
+    .encode_relay(retail(), 5)
+    .unwrap()
+}
+
+/// Test aid: `MAG_GAMEPLAY_V212_GROUND_ONLY` sends one ground vehicle.
+#[test]
+fn one_ground_vehicle_can_be_sent_alone() {
+    let only = |value: &str| {
+        IndexMap::default().with_vehicles(
+            super::super::live_vehicles::Vehicles::parse(Some("ground"), None)
+                .unwrap()
+                .with_ground_only(Some(value))
+                .unwrap(),
+        )
+    };
+    let done = to_v212(&relay(3), 1, u32::MAX, &only("3"));
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (mut b, _, _) = header_212(&done.bytes);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3);
+
+    let done = to_v212(&relay(3), 1, u32::MAX, &only("5"));
+    assert_eq!(done.notes, ["v212_ground_filtered"]);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 1);
+    assert_eq!(b.read(1).unwrap(), 0, "an empty ground list");
+    let vehicles = only("5").vehicles();
+    assert!(vehicles.ground_sent(5) && !vehicles.ground_sent(3));
+    assert!(
+        super::super::live_vehicles::Vehicles::NONE
+            .with_ground_only(Some("32"))
+            .is_err()
+    );
+}
+
+/// Fallback: `MAG_GAMEPLAY_V212_GROUND_THROTTLE=0` strips the throttle both
+/// ways and keeps the other driver fields.
+#[test]
+fn the_ground_throttle_can_be_stripped_both_ways() {
+    let map = IndexMap::default().with_vehicles(
+        super::super::live_vehicles::Vehicles::parse(Some("ground"), None)
+            .unwrap()
+            .with_ground_throttle(Some("0"))
+            .unwrap(),
+    );
+    assert!(!map.vehicles().ground_throttle());
+    let done = to_v212(&relay(3), 1, u32::MAX, &map);
+    assert_eq!(done.notes, ["v212_ground_throttle_stripped"]);
+    let (mut b, _, _) = header_212(&done.bytes);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3);
+    assert_eq!(b.read(16).unwrap(), 0, "shared fields");
+    assert_eq!(b.read(1).unwrap(), 1, "position");
+    skip(&mut b, 49);
+    assert_eq!(b.read(1).unwrap(), 0, "rotation");
+    assert_eq!(b.read(2).unwrap(), 0b11, "f18");
+    assert_eq!(b.read(1).unwrap(), 0, "no throttle");
+    assert_eq!(b.read(2).unwrap(), 0, "smoke, end");
+
+    // A driver report with position and throttle: only the position goes on.
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(90, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << 1, V212_TYPE_BITS).unwrap();
+    b.write(500, 32).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(3, 16).unwrap();
+    for field in 0..21 {
+        match field {
+            16 => {
+                b.write(1, 1).unwrap();
+                b.write(0, 49).unwrap();
+            }
+            19 => {
+                b.write(1, 1).unwrap();
+                b.write(0x40, 10).unwrap();
+            }
+            _ => b.write(0, 1).unwrap(),
+        }
+    }
+    b.write(0, 1).unwrap();
+    let done = to_v1(&b.finish(), 1, &map).unwrap();
+    assert_eq!(done.notes, ["v212_ground_throttle_stripped"]);
+    let update = replication::ObjectUpdate::decode_with_profile(&done.bytes, retail()).unwrap();
+    let mut bits = replication::BitReader::with_profile(update.wire, retail());
+    bits.position = retail().header_bits();
+    let rows = crate::ground_vehicles::decode_owner_updates(&mut bits).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].dynamics.position.is_some());
+    assert_eq!(rows[0].dynamics.throttle, None);
+}

@@ -867,3 +867,74 @@ fn arrival_contact_for_another_chain_or_outside_the_trigger_is_refused_or_waits(
         Some(ObjectiveState::Deactivated)
     );
 }
+
+fn with_v212_dev(engine: &mut Engine<Vec<u8>>, auto_deliver: &str) {
+    let config = crate::protocol_v212::live::LiveConfig::default()
+        .with_dev_levers(None, Some(auto_deliver), None)
+        .unwrap();
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    ));
+}
+
+/// SYNTHETIC: `MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIVER` delivers a captured
+/// Escort the configured time after its capture completed, away from its
+/// Arrival and without a client contact; the stage then completes as usual.
+#[test]
+fn a_v212_dev_auto_delivery_completes_the_arrival_after_the_delay() {
+    let mut engine = delivery_fixture_with_container(false);
+    with_v212_dev(&mut engine, "2");
+    let a = FIRST_CAPTURE;
+    // Far from the Arrival trigger.
+    position(&mut engine, 1000., 1000.);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
+        .unwrap();
+    assert_eq!(vehicle_state(&engine, 4), 2, "not yet due");
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(5300), 4)
+        .unwrap();
+    assert_eq!(vehicle_state(&engine, 4), 8);
+    let delivery = delivery_rule(&engine);
+    assert_eq!(delivery["rule"], "v212_dev_auto_deliver");
+    assert_eq!(delivery["requested"], false);
+    assert_eq!(delivery["driver"], 0);
+    assert_eq!(
+        engine.acquisition_round.as_ref().unwrap().points(),
+        [1200, 400]
+    );
+    assert_eq!(
+        engine.objective_world.as_ref().unwrap().state(a + 1),
+        Some(ObjectiveState::Locked)
+    );
+    assert!(engine.active.as_ref().unwrap().ground_seat.is_none());
+}
+
+/// SYNTHETIC: the auto delivery needs no driver; without one it has no actor.
+#[test]
+fn a_v212_dev_auto_delivery_needs_no_driver() {
+    let mut engine = delivery_fixture_with_container(false);
+    with_v212_dev(&mut engine, "0.5");
+    engine.active.as_mut().unwrap().ground_seat = None;
+    position(&mut engine, 1000., 1000.);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3800), 3)
+        .unwrap();
+    assert_eq!(vehicle_state(&engine, 4), 8);
+    let delivery = delivery_rule(&engine);
+    assert_eq!(delivery["rule"], "v212_dev_auto_deliver");
+    assert_eq!(delivery["driver"], u16::MAX);
+}
+
+/// SYNTHETIC: without the lever (or on v1.0) an Escort away from its Arrival
+/// is never delivered.
+#[test]
+fn without_the_dev_lever_an_escort_away_from_its_arrival_stays() {
+    let mut engine = delivery_fixture_with_container(false);
+    position(&mut engine, 1000., 1000.);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(60_000), 3)
+        .unwrap();
+    assert_eq!(vehicle_state(&engine, 4), 2);
+}

@@ -140,9 +140,16 @@ impl<W: Write> Engine<W> {
                 continue;
             };
             let requested = runtime.arrival_requests.contains_key(&chain.arrival_token);
+            let forced = self.acquisition_auto_delivery_due(runtime, chain, now);
             let previous = self.ground_runtime.replace(ground.clone());
-            let planned =
-                self.plan_acquisition_delivery(&setup, chain.arrival_token, key, now, requested);
+            let planned = self.plan_acquisition_delivery(
+                &setup,
+                chain.arrival_token,
+                key,
+                now,
+                requested,
+                forced,
+            );
             self.ground_runtime = previous;
             let Some(delivery) = (match planned {
                 Err("ground_exit_no_qualified_current_candidate") => {
@@ -200,6 +207,11 @@ impl<W: Write> Engine<W> {
     ///   Arrival's client sequence; without that collision the ray has nothing
     ///   to hit, so the chassis must overlap the authored trigger instead.
     /// - Without a client contact the server needs both the overlap and the ray.
+    ///
+    /// `forced` (the 2.12 test lever `MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIVER`)
+    /// delivers wherever the Escort is, with or without a driver
+    /// (`v212_dev_auto_deliver`); a driverless delivery has no actor (u16::MAX)
+    /// and no delivery reward.
     fn plan_acquisition_delivery(
         &self,
         setup: &acquisition_gameplay_engine::Setup,
@@ -207,8 +219,21 @@ impl<W: Write> Engine<W> {
         key: Key,
         now: Duration,
         requested: bool,
+        forced: bool,
     ) -> Result<Option<Delivery>, &'static str> {
-        let Some(driver) = self.ground_driver_owner(key.index) else {
+        let driver = self.ground_driver_owner(key.index);
+        if forced {
+            let vehicle = self
+                .current_ground_vehicle(key.index)
+                .ok_or("acquisition_delivery_vehicle_missing")?;
+            let exits = self.plan_acquisition_occupant_exits(&vehicle, now)?;
+            return Ok(Some(Delivery {
+                driver: driver.unwrap_or(u16::MAX),
+                exits,
+                rule: "v212_dev_auto_deliver",
+            }));
+        }
+        let Some(driver) = driver else {
             return Ok(None);
         };
         let vehicle = self
@@ -281,6 +306,27 @@ impl<W: Write> Engine<W> {
             exits,
             rule,
         }))
+    }
+
+    /// `MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIVER`: whether the configured time
+    /// has passed since `chain`'s capture completed. Only asked while the
+    /// capture is Completed, its Arrival open and its Escort operational.
+    fn acquisition_auto_delivery_due(
+        &self,
+        runtime: &Runtime,
+        chain: &acquisition_control::Chain,
+        now: Duration,
+    ) -> bool {
+        let Some(after_ms) = self.v212_dev().acq_auto_deliver_ms else {
+            return false;
+        };
+        runtime
+            .state
+            .objective(chain.capture_token)
+            .is_some_and(|capture| {
+                let completed = capture.replication.state_actor.change_time_ms;
+                (now.as_millis() as u32).wrapping_sub(completed) >= after_ms
+            })
     }
 
     /// The Arrival objective that `target_object_id` names, when it is one.

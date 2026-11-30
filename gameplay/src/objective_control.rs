@@ -31,6 +31,10 @@ pub struct ObjectiveActor {
 pub struct ActionTimingModifiers {
     pub secure_and_hold: f32,
     pub demolition: f32,
+    /// Replaces the authored base time of a timed capture (activation or
+    /// retake) before `secure_and_hold` applies: the 2.12 test lever
+    /// `MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS`. `None` keeps it.
+    pub activate_ms: Option<u32>,
 }
 
 pub struct InteractionOutcome {
@@ -1195,10 +1199,11 @@ impl ObjectiveWorld {
                 if object.state.state_actor.state != ObjectiveState::Deactivated {
                     return InteractionOutcome::denied("objective_not_deactivated");
                 }
+                let base = timings.activate_ms.unwrap_or(rule.activate_ms);
                 let duration = if timings.secure_and_hold == 0.0 {
-                    Some(rule.activate_ms)
+                    Some(base)
                 } else {
-                    modified_action_duration(rule.activate_ms, timings.secure_and_hold)
+                    modified_action_duration(base, timings.secure_and_hold)
                 };
                 let Some(duration) = duration else {
                     return InteractionOutcome::denied("invalid_objective_modifier");
@@ -1673,7 +1678,9 @@ fn stage_native_interaction(
             Err(reason) => return InteractionOutcome::denied(reason),
         };
         let base = match transition.target() {
-            ObjectiveState::Activating | ObjectiveState::Retaking => Some(rule.activate_ms),
+            ObjectiveState::Activating | ObjectiveState::Retaking => {
+                Some(timings.activate_ms.unwrap_or(rule.activate_ms))
+            }
             ObjectiveState::Deactivating | ObjectiveState::CancelRetaken => {
                 Some(rule.deactivate_ms)
             }
@@ -3240,7 +3247,8 @@ pub(crate) mod trigger_box_tests {
                         now,
                         ActionTimingModifiers {
                             secure_and_hold: 0.25,
-                            demolition: f32::NAN
+                            demolition: f32::NAN,
+                            ..Default::default()
                         },
                     )
                     .accepted
@@ -3266,6 +3274,7 @@ pub(crate) mod trigger_box_tests {
         let invalid = ActionTimingModifiers {
             secure_and_hold: f32::NAN,
             demolition: f32::NAN,
+            ..Default::default()
         };
         let request = timing_request(actor, Activate);
         assert_eq!(
@@ -3315,6 +3324,7 @@ pub(crate) mod trigger_box_tests {
             ActionTimingModifiers {
                 secure_and_hold: -0.2,
                 demolition: f32::NAN,
+                ..Default::default()
             },
         );
         assert_eq!(outcome.changed.unwrap().expiration_time_ms, 108);
@@ -3326,6 +3336,7 @@ pub(crate) mod trigger_box_tests {
             ActionTimingModifiers {
                 secure_and_hold: f32::NAN,
                 demolition: 0.0,
+                ..Default::default()
             },
         );
         assert!(duplicate.accepted && duplicate.changed.is_none());

@@ -589,6 +589,7 @@ fn player_start_and_release_commit_synchronously_with_reply_and_provider_guard()
             ActionTimingModifiers {
                 secure_and_hold: -0.5,
                 demolition: f32::NAN,
+                ..Default::default()
             },
             Spy::default(),
         )

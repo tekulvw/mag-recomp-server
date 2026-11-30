@@ -85,8 +85,23 @@ pub const EMPLACEMENT_ONLY_ENV: &str = "MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY";
 /// instead of in its own update ahead of it (the default with `turret`; see
 /// [`Vehicles::with_turret_create_first`]).
 pub const TURRET_CREATE_FIRST_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST";
+/// Test aid: `<v1 index>` sends that one ground vehicle (and its Turrets) and
+/// drops every other (`v212_ground_filtered`), to bisect a client hang on
+/// the ground list.
+pub const GROUND_ONLY_ENV: &str = "MAG_GAMEPLAY_V212_GROUND_ONLY";
+/// Fallback: `0` strips the GroundVehicle throttle (2.12 f19, v1.0 28) in
+/// both directions (`v212_ground_throttle_stripped`), in case its width is
+/// not [`GROUND_THROTTLE_BITS`]. Unset or `1` relays it.
+pub const GROUND_THROTTLE_ENV: &str = "MAG_GAMEPLAY_V212_GROUND_THROTTLE";
 
 const GROUND: u8 = 1;
+/// The 2.12 GroundVehicle throttle width (f19): ThrottleFloatMarkup, a sign,
+/// one integer and eight fraction bits, as v1.0 field 28. Client-confirmed
+/// (2026-11-30); the only place the 2.12 width is set.
+pub const GROUND_THROTTLE_BITS: usize = 10;
+/// The 2.12 GroundVehicle throttle field and its v1.0 counterpart.
+const GROUND_THROTTLE_212: usize = 19;
+const GROUND_THROTTLE_V1: usize = 28;
 const HELO: u8 = 2;
 const EMPLACEMENT_V1: u8 = 13;
 const EMPLACEMENT_V212: u8 = 14;
@@ -112,6 +127,8 @@ pub struct Vehicles {
     turret_inventory_slots: Option<u8>,
     emplacement_only: Option<(u16, u16)>,
     turret_create_first: bool,
+    ground_only: Option<u16>,
+    strip_ground_throttle: bool,
 }
 impl Vehicles {
     pub const NONE: Self = Self {
@@ -122,6 +139,8 @@ impl Vehicles {
         turret_inventory_slots: None,
         emplacement_only: None,
         turret_create_first: false,
+        ground_only: None,
+        strip_ground_throttle: false,
     };
     /// The 2.12 client decodes an update's lists in ascending type order, so
     /// a parent (emplacement 14, ground vehicle 1) created in the same update
@@ -166,6 +185,42 @@ impl Vehicles {
     }
     pub fn emplacement_only(self) -> Option<(u16, u16)> {
         self.emplacement_only
+    }
+    /// Sends one ground vehicle only, `<v1 index>` (below 32, the client's
+    /// pool). It keeps its index, so its seats, handles, driver reports and
+    /// Turret slots need no remap.
+    pub fn with_ground_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.ground_only = match value.map(str::trim).filter(|v| !v.is_empty()) {
+            None => None,
+            Some(value) => Some(
+                value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|n| *n < 32)
+                    .ok_or("invalid_v212_ground_only")?,
+            ),
+        };
+        Ok(self)
+    }
+    pub fn ground_only(self) -> Option<u16> {
+        self.ground_only
+    }
+    /// Whether a 1793 client receives ground vehicle `index`.
+    pub fn ground_sent(self, index: u16) -> bool {
+        self.ground && self.ground_only.is_none_or(|only| only == index)
+    }
+    /// `MAG_GAMEPLAY_V212_GROUND_THROTTLE`: unset or `1` relays the
+    /// throttle, `0` strips it both ways.
+    pub fn with_ground_throttle(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.strip_ground_throttle = match value.unwrap_or("").trim() {
+            "" | "1" => false,
+            "0" => true,
+            _ => return Err("invalid_v212_ground_throttle"),
+        };
+        Ok(self)
+    }
+    pub fn ground_throttle(self) -> bool {
+        !self.strip_ground_throttle
     }
     pub fn parse(list: Option<&str>, inventory_slots: Option<&str>) -> Result<Self, &'static str> {
         let mut vehicles = Self::NONE;
@@ -260,6 +315,22 @@ pub fn turret_parent(slot: u16) -> Option<(Parent, u16, u16)> {
         64..=71 => Some((Parent::Ground, slot - 64, 1)),
         _ => None,
     }
+}
+
+/// The engine's name for the parent vehicle of a 2.12 Turret handle (type 21,
+/// flagged or not): an emplacement as its packed v1.0 handle
+/// (`0x0d80_0000 | index`), a ground vehicle as `0x0100_0000 | index`, the
+/// flagless form the engine's repair, collision and seat checks match (its hit
+/// check reads the type and index only). `None` for any other ID.
+pub fn turret_parent_id(id: u32) -> Option<u32> {
+    if id >> 24 != u32::from(TURRET) || id == u32::MAX || id & 0x007f_0000 != 0 {
+        return None;
+    }
+    let (parent, index, _) = turret_parent(id as u16)?;
+    Some(match parent {
+        Parent::Emplacement => 0x0d80_0000 | u32::from(index),
+        Parent::Ground => 0x0100_0000 | u32::from(index),
+    })
 }
 
 /// v1.0 emplacement fields of each turret block: owner, yaw, pitch,
@@ -541,6 +612,15 @@ fn vehicle(
         }
         out_index = at;
     }
+    if kind.v1_type == GROUND && !cx.map.vehicles().ground_sent(index) {
+        for codec in v1_vehicle_codecs(kind.v1_type).expect("vehicle fields") {
+            if src.read(1)? == 1 {
+                transcode_payload(codec, src, &mut BitOut::new(), cx)?;
+            }
+        }
+        notes.push("v212_ground_filtered");
+        return Ok(());
+    }
     let mut v1: Vec<Option<BitOut>> = Vec::new();
     for codec in v1_vehicle_codecs(kind.v1_type).expect("vehicle fields") {
         v1.push(if src.read(1)? == 1 {
@@ -550,6 +630,12 @@ fn vehicle(
         } else {
             None
         });
+    }
+    if kind.v1_type == GROUND
+        && cx.map.vehicles().strip_ground_throttle
+        && v1[GROUND_THROTTLE_V1].take().is_some()
+    {
+        notes.push("v212_ground_throttle_stripped");
     }
     let turrets = cx.map.vehicles().turrets;
     // A v1.0 active field without the vehicle type token is no creation: on a
@@ -743,16 +829,38 @@ fn client_turret(
     Ok(())
 }
 
-/// 2.12 GroundVehicle field widths (21 fields).
+/// 2.12 GroundVehicle field widths (21 fields): the 16 shared ones, then
+/// position (49: x u16, y s17, z u16), rotation (4 x s11), a bool, the
+/// throttle and a bool (client-confirmed, 2026-11-30).
 const GROUND_212_WIDTHS: [usize; 21] = [
-    1, 16, 16, 32, 8, 8, 16, 16, 16, 16, 120, 8, 16, 8, 8, 1, 49, 44, 1, 10, 1,
+    1,
+    16,
+    16,
+    32,
+    8,
+    8,
+    16,
+    16,
+    16,
+    16,
+    120,
+    8,
+    16,
+    8,
+    8,
+    1,
+    49,
+    44,
+    1,
+    GROUND_THROTTLE_BITS,
+    1,
 ];
 
 /// One 2.12 driver report (after its present bit) → v1.0 ground vehicle
 /// fields 25-29. The shared fields are server-owned and stripped.
 fn client_ground(
     src: &mut BitIn<'_>,
-    _cx: Cx<'_>,
+    cx: Cx<'_>,
     pending: &mut Pending,
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
@@ -764,6 +872,10 @@ fn client_ground(
         }
         let mut payload = BitOut::new();
         payload.copy(src, width)?;
+        if field == GROUND_THROTTLE_212 && cx.map.vehicles().strip_ground_throttle {
+            notes.push("v212_ground_throttle_stripped");
+            continue;
+        }
         match GROUND_VEHICLE.tail.get(field.wrapping_sub(BASE_FIELDS)) {
             Some(v1_field) if field >= BASE_FIELDS => mapped.push((*v1_field, payload)),
             _ => notes.push("v212_vehicle_server_field_stripped"),

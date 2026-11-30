@@ -860,3 +860,97 @@ fn split_parts_take_consecutive_sequences_and_naks_map_back() {
     assert_eq!(&ack[3..7], &8u32.to_be_bytes());
     assert_eq!(&ack[7..11], &4u32.to_be_bytes());
 }
+
+/// Ground vehicles reach the engine as `0x0100_0000 | index` in the messages
+/// whose checks match that form (repair, collision, seats), flagged by the
+/// client or not; a Turret names its parent vehicle.
+#[test]
+fn ground_vehicle_ids_reach_the_engine_in_its_form() {
+    let d = dialect();
+    let repair = |target: u32| {
+        let mut bytes = vec![0x02, 0x2f];
+        bytes.extend(target.to_be_bytes());
+        bytes.extend([0x3f; 24]);
+        forward(&d, &bytes)[2..].to_vec()
+    };
+    for target in [0x0100_0004, 0x0180_0004, 0x1580_0024, 0x1500_0024] {
+        assert_eq!(repair(target), 0x0100_0004u32.to_be_bytes(), "{target:#x}");
+    }
+    // A ground vehicle's second turret (slot 64 + g).
+    assert_eq!(repair(0x1580_0043), 0x0100_0003u32.to_be_bytes());
+    // Emplacement Turrets keep the packed emplacement handle.
+    assert_eq!(repair(0x1580_0009), 0x0d80_0004u32.to_be_bytes());
+    assert_eq!(
+        d.inbound(&{
+            let mut bytes = vec![0x02, 0x2f];
+            bytes.extend(0x1580_0048u32.to_be_bytes());
+            bytes.extend([0x3f; 24]);
+            bytes
+        }),
+        Err("v212_handle_type_without_v1"),
+        "a slot past 71 has no vehicle"
+    );
+
+    // MountSeat / DisMountSeat: the vehicle, then the seat and character.
+    for (v212, v1) in [([0x02, 0x28], [0x02, 0x16]), ([0x02, 0x29], [0x02, 0x17])] {
+        for vehicle in [0x0100_0005u32, 0x0180_0005] {
+            let mut bytes = v212.to_vec();
+            bytes.extend(vehicle.to_be_bytes());
+            bytes.extend(1u32.to_be_bytes());
+            bytes.extend(0x0380_0002u32.to_be_bytes());
+            let mut expected = v1.to_vec();
+            expected.extend(0x0100_0005u32.to_be_bytes());
+            expected.extend(1u32.to_be_bytes());
+            expected.extend(0x0380_0002u32.to_be_bytes());
+            assert_eq!(forward(&d, &bytes), expected);
+        }
+    }
+
+    // VehicleReport: kind, the vehicle, the character it hit.
+    for vehicle in [0x0100_0006u32, 0x0180_0006] {
+        let mut bytes = vec![0x02, 0x1f, 0];
+        bytes.extend(vehicle.to_be_bytes());
+        bytes.extend(0x0380_0001u32.to_be_bytes());
+        let mut expected = vec![0x02, 0x0d, 0];
+        expected.extend(0x0100_0006u32.to_be_bytes());
+        expected.extend(0x0380_0001u32.to_be_bytes());
+        assert_eq!(forward(&d, &bytes), expected);
+    }
+
+    // A Hit on a ground vehicle's Turret hits the vehicle.
+    let mut hit = vec![0x02, 0x21, 1, 2, 3, 0, 0, 0, 9];
+    hit.extend(0x1580_0021u32.to_be_bytes());
+    hit.extend([0u8; 26]);
+    assert_eq!(forward(&d, &hit)[9..13], 0x0100_0001u32.to_be_bytes());
+}
+
+/// The `MAG_GAMEPLAY_V212_DEV_*` levers are off unless set and refuse bad
+/// values.
+#[test]
+fn dev_levers_parse() {
+    assert_eq!(LiveConfig::default().dev, DevLevers::default());
+    let dev = DevLevers::parse(Some("1.5"), Some(" 20 "), Some("0x10@1,-0.5,2")).unwrap();
+    assert_eq!(dev.acq_capture_ms, Some(1500));
+    assert_eq!(dev.acq_auto_deliver_ms, Some(20_000));
+    let point = dev.spawn_point.unwrap();
+    assert_eq!((point.token, point.offset_cm), (16, [100, -50, 200]));
+    assert_eq!(point.describe(), "16@1,-0.5,2");
+    let plain = DevLevers::parse(None, Some("0"), Some("1496454278")).unwrap();
+    assert_eq!(plain.acq_capture_ms, None);
+    assert_eq!(plain.acq_auto_deliver_ms, Some(0));
+    assert_eq!(plain.spawn_point.unwrap().offset_cm, [0; 3]);
+    assert_eq!(
+        DevLevers::parse(Some(""), Some(" "), Some("")),
+        Ok(DevLevers::default())
+    );
+    for (capture, deliver, point) in [
+        (Some("0"), None, None),
+        (Some("-1"), None, None),
+        (None, Some("x"), None),
+        (None, None, Some("0")),
+        (None, None, Some("12@1,2")),
+        (None, None, Some("12@1,2,500")),
+    ] {
+        assert!(DevLevers::parse(capture, deliver, point).is_err());
+    }
+}

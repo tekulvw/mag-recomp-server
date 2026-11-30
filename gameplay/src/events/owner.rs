@@ -141,6 +141,9 @@ pub(super) fn object_update<W: Write>(
         "life_generation":if plan.replication.spawn_delta.is_some(){active.life.next_generation()}else{None},
         "equipped_inventory_index":plan.session.new_inventory_handle.map(|h|h.inventory_index),
         "replication_sequence":if plan.replication.spawn_delta.is_some() || plan.replication.wave_delta.is_some(){Some(next_sequence)}else{None}});
+    if let Some(dev) = &plan.audit.dev_spawn_point {
+        audit["v212_dev_spawn_point"] = dev.clone();
+    }
     if !plan.audit.ground_grenade_checks.is_empty() {
         audit["ground_grenade_checks"] = json!(plan.audit.ground_grenade_checks);
     }
