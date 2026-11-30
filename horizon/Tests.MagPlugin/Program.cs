@@ -116,6 +116,8 @@ if (OperatingSystem.IsLinux())
 
 Test("active Armory loadout refresh", ActiveLoadoutRefreshChecks.Run);
 Test("typed worker match profile bridge", MatchProfileBridgeChecks.Run);
+Test("2.12 extra local world settings and status merge", LeadershipProgressionChecks.LocalWorldSettings);
+Test("2.12 local worlds route joins by mode and refuse unserved factions at once", LeadershipProgressionChecks.LocalWorldRouting);
 Test("world capacity codec gates rows above 64 on world_capacity_v1", WorldCapacityChecks.Codec);
 Test("world capacity matchmaking caps humans per side and per world", WorldCapacityChecks.Matchmaking);
 Test("world capacity grouped cohort masks at the human side bound", WorldCapacityChecks.GroupedCohortBound);

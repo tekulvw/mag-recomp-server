@@ -22,6 +22,10 @@ namespace Server.Medius
         /// <summary>The clients' wire protocol when it is not the application's legacy one: 1793 for
         /// 2.12 clients, else null. It is named in configure_match and in the DME ProtocolInfo.</summary>
         public uint? GameplayProtocol { get; init; }
+        /// <summary>Accept a worker that advertises only some ordered faction pairs for a mode (a test
+        /// world serving one map). A join from a faction no advertised pair of its mode includes is
+        /// refused with the ordinary no-world result. Off: every pair is required, as before.</summary>
+        public bool PartialFactionPairs { get; init; }
 
         public LocalDmeHostOptions(int applicationId, int gameType, int minimumPlayers, int maximumPlayers,
             int[] minimumPlayersPerTeam, int[] allowedFactions, IPAddress advertisedAddress, ushort gameTcpPort,

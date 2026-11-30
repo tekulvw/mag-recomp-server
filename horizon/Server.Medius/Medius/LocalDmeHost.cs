@@ -106,6 +106,8 @@ namespace Server.Medius
         bool _supportsAssistRewards;
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
+        // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
+        bool _sharedDme;
         public DmeWorld World { get; private set; }
         public MagDmePortBudget PortBudget => _portBudget;
         public bool IsReady { get { lock (_gate) return ReadyForAdmission; } }
@@ -200,13 +202,7 @@ namespace Server.Medius
             BeginStart();
             try
             {
-                var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" });
-                InitializeGameplayHello(hello);
-                bool hasDominationProfiles = UsesFactionMatchmaking && _matchProfiles.Any(profile => profile.GameType == 2);
-                if (_maximumPlayers > SupportedMaximumPlayers(_applicationId, _gameType, hasDominationProfiles))
-                    throw new IOException("Expanded retail Domination admission requires all ordered faction profiles.");
-                if (!UsesFactionMatchmaking && !await ConfigureGameplayAsync("startup"))
-                    throw new IOException("Gameplay match configuration was not acknowledged.");
+                await HelloAndConfigureAsync();
                 DmeProgram.SERVER_IP = _options.AdvertisedAddress;
                 DmeProgram.RetailGameplayProtocol = _options.GameplayProtocol ?? 1740;
                 DmeProgram.Settings.TCPPort = 10073;
@@ -221,6 +217,41 @@ namespace Server.Medius
                 DmeProgram.LocalGameplay = this;
                 await StartWorldStreamAsync();
                 await DmeProgram.TcpServer.StartAsync(); lock (_gate) _ready = true;
+            }
+            catch { await DisposeAsync(); throw; }
+        }
+        async Task HelloAndConfigureAsync()
+        {
+            var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" });
+            InitializeGameplayHello(hello);
+            bool hasDominationProfiles = UsesFactionMatchmaking && _matchProfiles.Any(profile => profile.GameType == 2);
+            if (_maximumPlayers > SupportedMaximumPlayers(_applicationId, _gameType, hasDominationProfiles))
+                throw new IOException("Expanded retail Domination admission requires all ordered faction profiles.");
+            if (!UsesFactionMatchmaking && !await ConfigureGameplayAsync("startup"))
+                throw new IOException("Gameplay match configuration was not acknowledged.");
+        }
+        /// <summary>Start this world on a local DME another owner runs (<see cref="MagLocalGameplayWorlds"/>):
+        /// the same worker handshake and configuration as <see cref="StartAsync"/>, a world on
+        /// <paramref name="manager"/>, and no DME globals, listener or transport of its own. The owner
+        /// ticks it with <see cref="TickWorldAsync"/> and <see cref="FlushWorldOutput"/>.</summary>
+        public async Task StartSharedAsync(Server.Dme.MediusManager manager)
+        {
+            if (InRegistry) throw new InvalidOperationException("Use registry startup for a configured gameplay worker.");
+            if (manager?.LocalOnly != true || manager.ApplicationId != _applicationId)
+                throw new ArgumentException("A shared local world requires the local DME manager for its application.", nameof(manager));
+            BeginStart();
+            try
+            {
+                lock (_gate) _sharedDme = true;
+                await HelloAndConfigureAsync();
+                CreateWorld(manager);
+                await StartWorldStreamAsync();
+                lock (_gate) _ready = true;
+            }
+            catch (TimeoutException error)
+            {
+                await DisposeAsync();
+                throw new IOException("Shared local gameplay did not establish its world stream.", error);
             }
             catch { await DisposeAsync(); throw; }
         }
@@ -1165,7 +1196,7 @@ namespace Server.Medius
         }
         public async Task TickAsync()
         {
-            if (InRegistry) throw new InvalidOperationException("The registry owns the shared DME server tick.");
+            if (InRegistry || _sharedDme) throw new InvalidOperationException("The DME owner runs the shared DME server tick.");
             if (!await MaintainWorldAsync()) return;
             await DmeProgram.TcpServer.HandleIncomingMessages();
             var clients = ClientsForTick();
@@ -1175,7 +1206,7 @@ namespace Server.Medius
         }
         public async Task TickWorldAsync(bool flushOutput = true)
         {
-            if (!InRegistry) throw new InvalidOperationException("Only a configured worker has a registry-owned tick.");
+            if (!InRegistry && !_sharedDme) throw new InvalidOperationException("Only a configured or shared world has an owner tick.");
             if (!await MaintainWorldAsync()) return;
             var clients = ClientsForTick();
             await Task.WhenAll(clients.Select(client => client.HandleIncomingMessages()));
@@ -1185,7 +1216,7 @@ namespace Server.Medius
         /// <summary>Flush worker application output after the shared TCP server sends its SCERT control output.</summary>
         public void FlushWorldOutput()
         {
-            if (!InRegistry) throw new InvalidOperationException("Only a configured worker has a registry-owned tick.");
+            if (!InRegistry && !_sharedDme) throw new InvalidOperationException("Only a configured or shared world has an owner tick.");
             foreach (var client in ClientsForTick()) client.HandleOutgoingMessages();
         }
         DmeClient[] ClientsForTick()

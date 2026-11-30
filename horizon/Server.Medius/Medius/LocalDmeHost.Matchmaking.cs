@@ -52,6 +52,8 @@ namespace Server.Medius
             if(!enabled && hello.MatchProfiles.Count==0)return;
             if(!enabled || _applicationId!=20231 || hello.MatchProfiles.Count==0)
                 throw new IOException("Incomplete retail match-profile capability.");
+            // A partial-pair world (a standalone test world) serves only the pairs its worker advertises.
+            if(!(_options.PartialFactionPairs&&!InRegistry))
             foreach(var mode in hello.MatchProfiles.Select(p=>p.GameType).Distinct())
                 for(byte a=0;a<3;a++)for(byte d=0;d<3;d++)if(a!=d &&
                     !hello.MatchProfiles.Any(p=>p.GameType==mode&&p.AttackingFaction==a&&p.DefendingFaction==d))
@@ -117,6 +119,15 @@ namespace Server.Medius
             {
                 var character=_store.ReadForAccount(session.AuthenticatedAccount).SingleOrDefault(c=>c.Id==session.CharacterId);
                 if(character==null||character.Faction>2){send(JoinResponse(request.TransactionId,2));return;}
+                // A standalone world places a faction only in a pair it serves; with every pair
+                // advertised this never refuses. Waiting for a pair that never forms would hang.
+                if(!InRegistry&&!_matchProfiles.Any(p=>(uint)p.GameType==request.Value&&
+                    (p.AttackingFaction==character.Faction||p.DefendingFaction==character.Faction)))
+                {
+                    LogJoinRejection($"faction_not_served faction={character.Faction}",request);
+                    send(JoinResponse(request.TransactionId,2));
+                    return;
+                }
                 var queued=new QueuedJoin {Session=session,Request=request,Account=session.AuthenticatedAccount,
                     Character=session.CharacterId,Connected=connected,Send=send,Notify=notify};
                 byte result = 0;
