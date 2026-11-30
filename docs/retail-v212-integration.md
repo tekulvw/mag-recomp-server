@@ -331,6 +331,16 @@ ProtocolInfo check then expects 1793, and a 1740 client is refused.
   and the new 2.12 types are dropped from the update; when a dropped list sits
   in front of a list that must be transcoded, only the header goes out, with
   the same sequence, so the client sees no gap. Every drop is noted.
+- **Oversized updates are split, not dropped.** 2.12 objects are wider (an
+  objective StateActor gains 16 bits), so an update the engine filled near
+  the 1397-byte limit can outgrow it in 2.12; the 90-objective Domination
+  mission start did. Such an update is split in two at an object boundary
+  (a vehicle list moves whole), again until every part fits, and noted
+  `v212_update_split`. The parts take consecutive 2.12 sequences and every
+  later update to that client moves up by the extra parts; the client's NAKs
+  and CorrectionAck server sequences are mapped back to the engine's, and a
+  resent update keeps its numbers. Until a client's first split the mapping
+  is the identity, so nothing else changes.
 
 Two assumptions are explicit configuration, for the first native join to
 confirm:

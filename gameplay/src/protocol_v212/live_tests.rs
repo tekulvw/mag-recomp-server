@@ -724,3 +724,124 @@ fn a_multi_byte_total_experience_is_leb128_in_the_final_sheet() {
         first_match::CharacterStats::decode(d.opt_in, &d.outbound(&row).messages[0]).unwrap();
     assert_eq!(stats[0].value, 111_829);
 }
+
+fn many_objectives(count: u16) -> Vec<u8> {
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    crate::replication::ObjectiveControlSnapshot {
+        sequence: 7,
+        timestamp_ms: 9,
+        objectives: (0..count)
+            .map(|object_index| crate::replication::ObjectiveControlDelta {
+                object_index,
+                state_actor: crate::replication::ObjectiveStateActor {
+                    state: crate::replication::ObjectiveState::Deactivated,
+                    change_time_ms: 0x0102_0304,
+                    actor_index: 0xffff,
+                },
+                expiration_time_ms: 0x1111_2222,
+                deactivation_time_ms: 0x3333_4444,
+                health_percent: 100,
+            })
+            .collect(),
+    }
+    .encode_with_profile(retail)
+    .unwrap()
+}
+
+fn objective_indices(v1: &[u8]) -> Vec<u16> {
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    let update = crate::replication::ObjectUpdate::decode_with_profile(v1, retail).unwrap();
+    assert_eq!(update.header.object_type_mask, 1 << 12);
+    // Walk the v1.0 objective list: {present, index, 11 fields}.
+    let mut indices = Vec::new();
+    let mut b = BitIn::new(v1);
+    for width in [16, 32, 32, 16, 20, 32] {
+        b.read(width).unwrap();
+    }
+    while b.read(1).unwrap() == 1 {
+        let index = b.read(16).unwrap() as u16;
+        indices.push(index);
+        // Fields 0..10 of a control delta: changed bit + payload.
+        for width in [1usize, 16, 56, 32, 32, 1, 8, 8, 32, 32, 32] {
+            if b.read(1).unwrap() == 1 {
+                for chunk in [width.min(32), width.saturating_sub(32)] {
+                    b.read(chunk).unwrap();
+                }
+            }
+        }
+    }
+    indices
+}
+
+#[test]
+fn an_update_too_long_for_212_is_split_at_object_boundaries() {
+    let d = dialect();
+    let v1 = many_objectives(70);
+    assert!(
+        v1.len() <= 1397,
+        "the engine update fits v1.0: {}",
+        v1.len()
+    );
+    let out = d.outbound(&v1);
+    assert!(out.notes.contains(&"v212_update_split"), "{:?}", out.notes);
+    assert!(
+        !out.notes.contains(&"v212_update_too_long"),
+        "{:?}",
+        out.notes
+    );
+    assert!(out.messages.len() >= 2);
+    let mut seen = Vec::new();
+    for part in &out.messages {
+        assert!(part.len() <= 1397);
+        // Every part keeps the engine's sequence (the engine renumbers) and
+        // transcodes back to a v1.0 objective update.
+        assert_eq!(super::update_sequences(part).unwrap(), (7, 0));
+        let back = forward(&d, part);
+        seen.extend(objective_indices(&back));
+    }
+    assert_eq!(seen, (0..70).collect::<Vec<_>>());
+    // An update that fits is unchanged.
+    let small = many_objectives(40);
+    assert_eq!(d.outbound(&small).messages.len(), 1);
+    assert!(d.outbound(&small).notes.is_empty());
+}
+
+#[test]
+fn split_parts_take_consecutive_sequences_and_naks_map_back() {
+    let mut map = super::SequenceMap::default();
+    assert!(map.is_identity());
+    assert_eq!(map.outbound(5, 1), 5);
+    assert_eq!(map.inbound(5), 5);
+    // Engine update 6 goes out as three parts: 6, 7, 8; later updates move up.
+    assert_eq!(map.outbound(6, 3), 6);
+    assert!(!map.is_identity());
+    assert_eq!(map.outbound(7, 1), 9);
+    assert_eq!(map.outbound(8, 2), 10);
+    assert_eq!(map.outbound(9, 1), 12);
+    // A resend keeps its first number; earlier updates keep theirs.
+    assert_eq!(map.outbound(6, 3), 6);
+    assert_eq!(map.outbound(5, 1), 5);
+    assert_eq!(map.outbound(7, 1), 9);
+    // NAKs name 2.12 sequences: a part names its engine update.
+    for (v212, v1) in [
+        (5, 5),
+        (6, 6),
+        (7, 6),
+        (8, 6),
+        (9, 7),
+        (10, 8),
+        (11, 8),
+        (12, 9),
+        (20, 17),
+    ] {
+        assert_eq!(map.inbound(v212), v1, "{v212}");
+    }
+    let mut update = vec![0x00, 0x08, 0, 0, 0, 1, 0, 0, 0, 7, 0xaa];
+    super::set_update_sequence(&mut update, 0x0102_0304);
+    super::set_update_nak(&mut update, 9);
+    assert_eq!(super::update_sequences(&update), Some((0x0102_0304, 9)));
+    let mut ack = vec![0x00, 0x09, 1, 0, 0, 0, 10, 0, 0, 0, 4, 3, 0, 1, 2];
+    super::map_correction_ack_server_sequences(&mut ack, |s| map.inbound(s));
+    assert_eq!(&ack[3..7], &8u32.to_be_bytes());
+    assert_eq!(&ack[7..11], &4u32.to_be_bytes());
+}

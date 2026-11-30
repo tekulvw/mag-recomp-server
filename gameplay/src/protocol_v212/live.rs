@@ -87,6 +87,106 @@ pub fn game_type_to_v212(v1: i8) -> i8 {
     }
 }
 
+/// Per-recipient translation between the engine's ObjectUpdate sequence
+/// space and the 2.12 client's. They are equal until an update is split
+/// ([`Dialect::outbound`] returns several 0x0008 parts for one engine update):
+/// its parts take consecutive 2.12 sequences and every later update moves up
+/// by the extra parts. The client's NAKs and CorrectionAck items name 2.12
+/// sequences and are mapped back. Bounded: splits older than the retained
+/// window map as the oldest retained offset.
+#[derive(Clone, Debug, Default)]
+pub struct SequenceMap {
+    /// (engine sequence, its first 2.12 sequence, part count), ascending.
+    splits: std::collections::VecDeque<(u32, u32, u32)>,
+    /// Extra 2.12 sequences before the oldest retained split.
+    base_offset: u32,
+}
+const SEQUENCE_SPLITS_KEPT: usize = 1024;
+impl SequenceMap {
+    /// Whether no update was ever split (the mapping is the identity).
+    pub fn is_identity(&self) -> bool {
+        self.splits.is_empty() && self.base_offset == 0
+    }
+    /// Extra 2.12 sequences used by splits of engine updates before `v1`.
+    fn offset_before(&self, v1: u32) -> u32 {
+        self.splits
+            .iter()
+            .take_while(|(seq, _, _)| *seq < v1)
+            .fold(self.base_offset, |o, (_, _, parts)| {
+                o.wrapping_add(parts - 1)
+            })
+    }
+    /// The first 2.12 sequence of engine update `v1` sent as `parts` updates;
+    /// a first split of `v1` is recorded. A resent update keeps its numbers.
+    pub fn outbound(&mut self, v1: u32, parts: u32) -> u32 {
+        if let Some((_, first, _)) = self.splits.iter().find(|(seq, _, _)| *seq == v1) {
+            return *first;
+        }
+        let first = v1.wrapping_add(self.offset_before(v1));
+        if parts > 1 && self.splits.back().is_none_or(|(seq, _, _)| *seq < v1) {
+            self.splits.push_back((v1, first, parts));
+            if self.splits.len() > SEQUENCE_SPLITS_KEPT
+                && let Some((_, _, parts)) = self.splits.pop_front()
+            {
+                self.base_offset = self.base_offset.wrapping_add(parts - 1);
+            }
+        }
+        first
+    }
+    /// The engine sequence a 2.12 sequence stands for (a split's part names
+    /// its engine update).
+    pub fn inbound(&self, v212: u32) -> u32 {
+        let mut offset = self.base_offset;
+        for &(seq, first, parts) in &self.splits {
+            if v212 < first {
+                break;
+            }
+            if v212 < first.wrapping_add(parts) {
+                return seq;
+            }
+            offset = offset.wrapping_add(parts - 1);
+        }
+        v212.wrapping_sub(offset)
+    }
+}
+
+/// Rewrites the sequence (bytes 2..6) of a 0x0008 update.
+pub fn set_update_sequence(update: &mut [u8], sequence: u32) {
+    if update.len() >= 6 && update[..2] == [0x00, 0x08] {
+        update[2..6].copy_from_slice(&sequence.to_be_bytes());
+    }
+}
+/// The sequence and NAK (bytes 2..6, 6..10) of a 0x0008 update.
+pub fn update_sequences(update: &[u8]) -> Option<(u32, u32)> {
+    (update.len() >= 10 && update[..2] == [0x00, 0x08]).then(|| {
+        (
+            u32::from_be_bytes(update[2..6].try_into().unwrap()),
+            u32::from_be_bytes(update[6..10].try_into().unwrap()),
+        )
+    })
+}
+/// Rewrites the NAK (bytes 6..10) of a 0x0008 update.
+pub fn set_update_nak(update: &mut [u8], nak: u32) {
+    if update.len() >= 10 && update[..2] == [0x00, 0x08] {
+        update[6..10].copy_from_slice(&nak.to_be_bytes());
+    }
+}
+/// Maps each CorrectionAck (0x0009) item's server sequence (u32 at item
+/// offset 0; items of 12 bytes after the u8 count).
+pub fn map_correction_ack_server_sequences(ack: &mut [u8], map: impl Fn(u32) -> u32) {
+    if ack.len() < 3 || ack[..2] != [0x00, 0x09] {
+        return;
+    }
+    let count = usize::from(ack[2]);
+    for item in 0..count {
+        let at = 3 + item * 12;
+        if let Some(word) = ack.get_mut(at..at + 4) {
+            let value = u32::from_be_bytes((&*word).try_into().unwrap());
+            word.copy_from_slice(&map(value).to_be_bytes());
+        }
+    }
+}
+
 /// Explicit assumptions a first native join confirms or corrects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveConfig {
@@ -576,6 +676,40 @@ impl Dialect {
         }
     }
 
+    /// One engine ObjectUpdate as 2.12 updates. 2.12 objects are wider, so an
+    /// update the engine filled near the limit can outgrow it; it is then split
+    /// at object boundaries into several updates (`v212_update_split`) instead
+    /// of being dropped. The caller gives each part its own sequence
+    /// ([`SequenceMap`]).
+    fn bounded_update(&self, bytes: &[u8]) -> (Vec<Vec<u8>>, Vec<&'static str>) {
+        let done = live_objects::to_v212_with(
+            bytes,
+            self.config.squad_entries,
+            self.config.snapshot_types,
+            &self.config.indices,
+            &self.config.fields,
+        );
+        if done.notes.contains(&"v212_update_too_long")
+            && let Some([first, second]) =
+                live_objects::split_v1(bytes, self.config.squad_entries, &self.config.indices)
+        {
+            let (mut messages, mut notes) = self.bounded_update(&first);
+            let (more, more_notes) = self.bounded_update(&second);
+            messages.extend(more);
+            notes.extend(more_notes);
+            notes.push("v212_update_split");
+            notes.sort_unstable();
+            notes.dedup();
+            return (messages, notes);
+        }
+        let messages = if done.bytes.is_empty() {
+            Vec::new()
+        } else {
+            vec![done.bytes]
+        };
+        (messages, done.notes)
+    }
+
     fn try_outbound(&self, bytes: &[u8]) -> Result<Outbound, &'static str> {
         let wire = u16::from_be_bytes(
             bytes
@@ -632,20 +766,10 @@ impl Dialect {
                         deferred: vec![later.bytes],
                     });
                 }
-                let done = live_objects::to_v212_with(
-                    bytes,
-                    self.config.squad_entries,
-                    self.config.snapshot_types,
-                    &self.config.indices,
-                    &self.config.fields,
-                );
+                let (messages, notes) = self.bounded_update(bytes);
                 return Ok(Outbound {
-                    messages: if done.bytes.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![done.bytes]
-                    },
-                    notes: done.notes,
+                    messages,
+                    notes,
                     deferred: Vec::new(),
                 });
             }

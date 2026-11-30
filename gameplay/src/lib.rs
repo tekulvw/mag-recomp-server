@@ -1480,9 +1480,15 @@ pub struct Engine<W: Write> {
     /// GameState #0 as the engine last set it, per 1793 recipient.
     v212_game_state:
         std::collections::BTreeMap<String, protocol_v212::live_objects::GameStateFields>,
+    /// Engine ↔ 2.12 ObjectUpdate sequences per 1793 recipient (identity until
+    /// an update is split).
+    v212_sequences: std::collections::BTreeMap<String, protocol_v212::live::SequenceMap>,
     /// How often each (direction, message, reason) was dropped by the 1793
-    /// transcoder; only the first of each is recorded.
+    /// transcoder.
     v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
+    /// The (direction, message, reason, player) already recorded: each client's
+    /// first of each is recorded, so one client's note never hides another's.
+    v212_noted_players: std::collections::BTreeSet<(bool, u16, &'static str, u16)>,
     /// Wall time of the request being handled, for records made outside a plan.
     last_wall_secs: u64,
     /// The last planned event's gameplay denial, read back by `admin_kill`.
@@ -2004,6 +2010,11 @@ impl<W: Write> Engine<W> {
         let Some(dialect) = self.v212 else {
             return self.handle_v1(request, now, wall_secs);
         };
+        if let Request::Reserve { reservation_id, .. } | Request::Release { reservation_id, .. } =
+            &request
+        {
+            self.v212_sequences.remove(reservation_id);
+        }
         if let (
             Request::Reserve { reservation_id, .. } | Request::Release { reservation_id, .. },
             Some(holds),
@@ -2057,7 +2068,20 @@ impl<W: Write> Engine<W> {
             .get(..2)
             .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
         match dialect.inbound(&bytes) {
-            Ok(protocol_v212::live::Inbound::Forward(v1)) => {
+            Ok(protocol_v212::live::Inbound::Forward(mut v1)) => {
+                // NAKs and correction acknowledgements name 2.12 sequences.
+                if let Some(map) = self.v212_sequences.get(reservation_id.as_str())
+                    && !map.is_identity()
+                {
+                    if let Some((_, nak)) = protocol_v212::live::update_sequences(&v1)
+                        && nak != 0
+                    {
+                        protocol_v212::live::set_update_nak(&mut v1, map.inbound(nak));
+                    }
+                    protocol_v212::live::map_correction_ack_server_sequences(&mut v1, |s| {
+                        map.inbound(s)
+                    });
+                }
                 // EnterGame ends the hold on this client's gameplay messages.
                 if v1 == [0x00, 0x07]
                     && let Some(holds) = self.v212_holds.as_mut()
@@ -2130,11 +2154,32 @@ impl<W: Write> Engine<W> {
             let wire = bytes
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            let out = if final_sheets.contains(&index) {
+            let mut out = if final_sheets.contains(&index) {
                 dialect.final_stats(&bytes)
             } else {
                 dialect.outbound(&bytes)
             };
+            // A split update's parts take consecutive 2.12 sequences; later
+            // updates follow them (identity until the first split).
+            let mut first_sequence = None;
+            if let Some((sequence, _)) = protocol_v212::live::update_sequences(&bytes) {
+                let is_update = |m: &Vec<u8>| m.starts_with(&[0x00, 0x08]);
+                let parts = out.messages.iter().filter(|m| is_update(m)).count().max(1);
+                let map = self
+                    .v212_sequences
+                    .entry(message.reservation_id.clone())
+                    .or_default();
+                let first = map.outbound(sequence, parts as u32);
+                first_sequence = Some(first);
+                let mut next = first;
+                for part in out.messages.iter_mut().filter(|m| is_update(m)) {
+                    protocol_v212::live::set_update_sequence(part, next);
+                    next = next.wrapping_add(1);
+                }
+                for part in out.deferred.iter_mut().filter(|m| is_update(m)) {
+                    protocol_v212::live::set_update_sequence(part, first);
+                }
+            }
             if dialect.config().hexdump {
                 // ObjectUpdates, CharacterStats(+Complete) and ClockEndGameTime.
                 let dumped = |m: &&Vec<u8>| {
@@ -2179,7 +2224,10 @@ impl<W: Write> Engine<W> {
                         let preview = (payload.starts_with(&[0x00, 0x08])
                             && state.observe(&bytes, config.squad_entries, &config.indices))
                         .then(|| {
-                            let p = state.full_update(config.game_state_flags);
+                            let mut p = state.full_update(config.game_state_flags);
+                            if let Some(first) = first_sequence {
+                                protocol_v212::live::set_update_sequence(&mut p, first);
+                            }
                             let size = p.len();
                             (
                                 OutboundMessage {
@@ -2256,7 +2304,10 @@ impl<W: Write> Engine<W> {
             .entry((from_client, wire, reason))
             .or_default();
         *count += 1;
-        if *count > 1 {
+        if !self
+            .v212_noted_players
+            .insert((from_client, wire, reason, player_id))
+        {
             return Ok(());
         }
         self.record(

@@ -937,6 +937,103 @@ pub(crate) fn to_v212_with(
         },
     }
 }
+/// Splits a v1.0 server update in two at an object boundary, for a 2.12
+/// encoding that outgrows the unfragmented message limit (2.12 objects are
+/// wider). Both halves keep the header (sequence, timestamp); each names only
+/// the types it carries, and a vehicle list moves whole. None when the update
+/// has fewer than two parts to split or a list cannot be parsed.
+pub(crate) fn split_v1(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Option<[Vec<u8>; 2]> {
+    let cx = Cx {
+        direction: Direction::ToV212,
+        map,
+        fields: &ALL_FIELDS,
+        object: None,
+    };
+    let mut src = BitIn::new(v1);
+    if src.read(16).ok()? != MESSAGE {
+        return None;
+    }
+    let header = (src.read(32).ok()?, src.read(32).ok()?, src.read(16).ok()?);
+    let mask = src.read(V1_TYPE_BITS).ok()? as u32;
+    let timestamp = src.read(32).ok()?;
+    // (type, start bit, end bit, a whole list with its terminator)
+    let mut chunks: Vec<(u8, usize, usize, bool)> = Vec::new();
+    let mut empty_types = 0u32;
+    for t in (0..V1_TYPE_BITS as u8).filter(|t| mask & (1 << t) != 0) {
+        if let Some(codecs) = v1_vehicle_codecs(t) {
+            let start = src.pos;
+            skip_vehicle_list(&codecs, &mut src, cx).ok()?;
+            chunks.push((t, start, src.pos, true));
+            continue;
+        }
+        let Ok(layout) = layout(t, squad_entries) else {
+            // Another dropped type: only an empty list can be carried over.
+            if src.read(1).ok()? != 0 {
+                return None;
+            }
+            empty_types |= 1 << t;
+            continue;
+        };
+        let mut objects = 0;
+        loop {
+            let start = src.pos;
+            if src.read(1).ok()? == 0 {
+                break;
+            }
+            let index = src.read(16).ok()? as u16;
+            let object_cx = Cx {
+                object: Some(index),
+                ..cx
+            };
+            transcode_object(
+                &layout,
+                &mut src,
+                &mut BitOut::new(),
+                object_cx,
+                u64::MAX,
+                &mut Vec::new(),
+            )
+            .ok()?;
+            chunks.push((t, start, src.pos, false));
+            objects += 1;
+        }
+        if objects == 0 {
+            empty_types |= 1 << t;
+        }
+    }
+    if chunks.len() < 2 {
+        return None;
+    }
+    let half = chunks.len() / 2;
+    let build = |part: &[(u8, usize, usize, bool)], extra_mask: u32| -> Option<Vec<u8>> {
+        let mut out = BitOut::new();
+        out.write(MESSAGE, 16).ok()?;
+        out.write(header.0, 32).ok()?;
+        out.write(header.1, 32).ok()?;
+        out.write(header.2, 16).ok()?;
+        let types = part.iter().fold(extra_mask, |m, c| m | 1 << c.0);
+        out.write(types.into(), V1_TYPE_BITS).ok()?;
+        out.write(timestamp, 32).ok()?;
+        for t in (0..V1_TYPE_BITS as u8).filter(|t| types & (1 << t) != 0) {
+            let mut whole = false;
+            for &(_, start, end, list) in part.iter().filter(|c| c.0 == t) {
+                let mut from = BitIn::new(v1);
+                from.pos = start;
+                out.copy(&mut from, end - start).ok()?;
+                whole |= list;
+            }
+            if !whole {
+                out.write(0, 1).ok()?;
+            }
+        }
+        Some(out.finish())
+    };
+    Some([
+        build(&chunks[..half], empty_types)?,
+        build(&chunks[half..], 0)?,
+    ])
+}
+
 /// 2.12 client update → v1.0. Client updates confer authority, so anything
 /// that cannot be transcoded exactly refuses the whole update.
 pub(crate) fn to_v1(
