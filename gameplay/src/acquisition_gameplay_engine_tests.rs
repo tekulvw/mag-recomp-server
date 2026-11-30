@@ -2026,3 +2026,35 @@ fn bot_planner_places_an_arrival_at_its_trigger_for_the_capture_owner() {
     // An object outside every chain is still unplaceable.
     assert_eq!(e.bot_objective_center(120), None);
 }
+
+/// SYNTHETIC: `MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS` replaces the
+/// capture's authored time for a client Activate in a 2.12 world.
+#[test]
+fn a_v212_dev_capture_time_shortens_a_client_capture() {
+    let capture = |lever: Option<&str>| {
+        let mut e = capture_fixture();
+        prepare_capture_actor(&mut e, 0, 100);
+        if let Some(seconds) = lever {
+            e.v212 = Some(crate::protocol_v212::live::Dialect::new(
+                crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+                crate::protocol_v212::live::LiveConfig::default()
+                    .with_dev_levers(Some(seconds), None, None)
+                    .unwrap(),
+            ));
+        }
+        let request = protocol::ObjectiveInteraction {
+            kind: protocol::ObjectiveInteractionKind::Activate,
+            target_object_id: 0x0c80_0000 | u32::from(FIRST_CAPTURE),
+            actor_index: 0,
+            trigger_index: 0,
+        };
+        dispatch(&mut e, &request.encode(), 200).unwrap();
+        let world = e.objective_world.as_ref().unwrap();
+        assert_eq!(world.state(FIRST_CAPTURE), Some(ObjectiveState::Activating));
+        world.expiration_ms(FIRST_CAPTURE).unwrap()
+    };
+    let authored = capture(None);
+    let short = capture(Some("0.5"));
+    assert!(authored > 1000, "{authored}");
+    assert_eq!(short, 200 + 500);
+}

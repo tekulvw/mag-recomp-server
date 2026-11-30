@@ -168,6 +168,41 @@ mod bound_emplacements {
         assert!(record.contains("bunker_spawn_not_operational_or_wrong_side"));
     }
 
+    /// SYNTHETIC: `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT` starts an on-foot life
+    /// at the named point plus its offset, whatever point the life used.
+    #[test]
+    fn a_v212_dev_spawn_point_moves_an_on_foot_life() {
+        let mut engine = acquisition();
+        let target = *engine
+            .active
+            .as_ref()
+            .unwrap()
+            .squad_catalog
+            .as_ref()
+            .map_pool()
+            .locations
+            .iter()
+            .find(|point| point.index != 2)
+            .unwrap();
+        engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+            crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            crate::protocol_v212::live::LiveConfig::default()
+                .with_dev_levers(None, None, Some(&format!("{}@1,2,3", target.token)))
+                .unwrap(),
+        ));
+        await_hospital_respawn(&mut engine, 2);
+        let actor = engine.active.as_ref().unwrap();
+        assert!(actor.life.is_alive(), "{:?}", actor.life);
+        let expected = replication::CharacterPosition {
+            x: target.position.x + 1.,
+            y: target.position.y + 2.,
+            z: target.position.z + 3.,
+        };
+        assert_eq!(actor.tracking.sample.unwrap().position, expected);
+        let record = String::from_utf8_lossy(&engine.writer);
+        assert!(record.contains("\"v212_dev_spawn_point\":{"), "{record}");
+    }
+
     #[test]
     fn acquisition_hospital_mounts_use_the_indexed_emplacement() {
         let mut engine = acquisition();

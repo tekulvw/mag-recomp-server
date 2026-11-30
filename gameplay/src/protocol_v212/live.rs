@@ -84,6 +84,17 @@ pub const OBJECTIVE_FIELD_OVERRIDE_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_FIEL
 /// `0`: a hospital emptied by damage is destroyed as in v1.0 instead of only
 /// losing its turret (see [`LiveConfig::hospital_turret_wreck`]).
 pub const HOSPITAL_TURRET_WRECK_ENV: &str = "MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK";
+/// Test aid: Acquisition timed captures take this many seconds (the base
+/// before the capture modifier) instead of the objective's authored time.
+pub const DEV_ACQ_CAPTURE_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS";
+/// Test aid: this many seconds after a capture completes (and its Escort is
+/// operational), the server delivers the Escort to its Arrival, with or
+/// without a driver.
+pub const DEV_ACQ_AUTO_DELIVER_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIVER";
+/// Test aid: `<spawn point token>` or `<token>@<dx>,<dy>,<dz>` (metres): a
+/// human life that would start on foot starts at that point's authored
+/// position plus the offset instead.
+pub const DEV_SPAWN_POINT_ENV: &str = "MAG_GAMEPLAY_V212_DEV_SPAWN_POINT";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
@@ -238,6 +249,103 @@ pub struct LiveConfig {
     pub hospital_turret_wreck: bool,
     /// How a wrecked turret's hospital goes on the wire.
     pub turret_wreck_wire: crate::structures::WreckWire,
+    /// Test levers, all off by default.
+    pub dev: DevLevers,
+}
+
+/// 2.12 test-world levers (`MAG_GAMEPLAY_V212_DEV_*`). Each is off unless
+/// set, and none changes a v1.0 world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DevLevers {
+    /// Acquisition capture time in milliseconds.
+    pub acq_capture_ms: Option<u32>,
+    /// Milliseconds from a capture's completion to its Escort's delivery.
+    pub acq_auto_deliver_ms: Option<u32>,
+    /// Spawn point token and offset in centimetres.
+    pub spawn_point: Option<DevSpawnPoint>,
+}
+/// `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DevSpawnPoint {
+    pub token: u32,
+    pub offset_cm: [i32; 3],
+}
+impl DevSpawnPoint {
+    /// The offset in metres.
+    pub fn offset_m(self) -> [f32; 3] {
+        self.offset_cm.map(|cm| cm as f32 / 100.)
+    }
+    pub fn describe(self) -> String {
+        let [x, y, z] = self.offset_m();
+        format!("{}@{x},{y},{z}", self.token)
+    }
+}
+impl DevLevers {
+    /// Parses the three levers (unset or empty: off).
+    pub fn parse(
+        capture_seconds: Option<&str>,
+        auto_deliver: Option<&str>,
+        spawn_point: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        let seconds = |value: Option<&str>, error| -> Result<Option<u32>, &'static str> {
+            value
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| {
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|s| s.is_finite() && (0.0..=3600.0).contains(s))
+                        .map(|s| (s * 1000.).round() as u32)
+                        .ok_or(error)
+                })
+                .transpose()
+        };
+        let acq_capture_ms = seconds(capture_seconds, "invalid_v212_dev_acq_capture_seconds")?;
+        if acq_capture_ms == Some(0) {
+            return Err("invalid_v212_dev_acq_capture_seconds");
+        }
+        let acq_auto_deliver_ms = seconds(auto_deliver, "invalid_v212_dev_acq_auto_deliver")?;
+        const SPAWN: &str = "invalid_v212_dev_spawn_point";
+        let spawn_point = match spawn_point.map(str::trim).filter(|v| !v.is_empty()) {
+            None => None,
+            Some(value) => {
+                let (token, offset) = match value.split_once('@') {
+                    Some((token, offset)) => (token, Some(offset)),
+                    None => (value, None),
+                };
+                let token = token.trim();
+                let token = match token.strip_prefix("0x") {
+                    Some(hex) => u32::from_str_radix(hex, 16),
+                    None => token.parse::<u32>(),
+                }
+                .ok()
+                .filter(|t| *t != 0)
+                .ok_or(SPAWN)?;
+                let mut offset_cm = [0; 3];
+                if let Some(offset) = offset {
+                    let parts: Vec<&str> = offset.split(',').collect();
+                    if parts.len() != 3 {
+                        return Err(SPAWN);
+                    }
+                    for (slot, part) in offset_cm.iter_mut().zip(parts) {
+                        *slot = part
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|m| m.is_finite() && m.abs() <= 100.)
+                            .map(|m| (m * 100.).round() as i32)
+                            .ok_or(SPAWN)?;
+                    }
+                }
+                Some(DevSpawnPoint { token, offset_cm })
+            }
+        };
+        Ok(Self {
+            acq_capture_ms,
+            acq_auto_deliver_ms,
+            spawn_point,
+        })
+    }
 }
 
 /// `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES`: whether, and in which form, a
@@ -278,6 +386,7 @@ impl Default for LiveConfig {
             seat_mount_messages: SeatMountEcho::Off,
             hospital_turret_wreck: true,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
+            dev: DevLevers::default(),
         }
     }
 }
@@ -315,6 +424,13 @@ impl LiveConfig {
         )?
         .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
         .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
+        .with_ground_only(var(super::live_vehicles::GROUND_ONLY_ENV).as_deref())?
+        .with_ground_throttle(var(super::live_vehicles::GROUND_THROTTLE_ENV).as_deref())?
+        .with_dev_levers(
+            var(DEV_ACQ_CAPTURE_SECONDS_ENV).as_deref(),
+            var(DEV_ACQ_AUTO_DELIVER_ENV).as_deref(),
+            var(DEV_SPAWN_POINT_ENV).as_deref(),
+        )?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
@@ -358,6 +474,30 @@ impl LiveConfig {
         self.indices = self
             .indices
             .with_vehicles(self.indices.vehicles().with_turret_create_first(value)?);
+        Ok(self)
+    }
+    /// Sends one ground vehicle only (`<v1 index>`), a test aid.
+    pub fn with_ground_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_vehicles(self.indices.vehicles().with_ground_only(value)?);
+        Ok(self)
+    }
+    /// `0` strips the GroundVehicle throttle both ways (a fallback).
+    pub fn with_ground_throttle(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_vehicles(self.indices.vehicles().with_ground_throttle(value)?);
+        Ok(self)
+    }
+    /// The `MAG_GAMEPLAY_V212_DEV_*` test levers.
+    pub fn with_dev_levers(
+        mut self,
+        capture_seconds: Option<&str>,
+        auto_deliver: Option<&str>,
+        spawn_point: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.dev = DevLevers::parse(capture_seconds, auto_deliver, spawn_point)?;
         Ok(self)
     }
     /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
@@ -675,17 +815,37 @@ impl Dialect {
                     return Err("invalid_v212_repair_length");
                 }
                 out.truncate(6);
-                // A repair aimed at an emplacement's Turret (type 21) repairs
-                // the emplacement: v1.0 has no Turret objects.
-                let target = u32::from_be_bytes(out[2..6].try_into().expect("four bytes"));
-                if target >> 24 == u32::from(super::live_vehicles::TURRET)
-                    && let Some((super::live_vehicles::Parent::Emplacement, index, _)) =
-                        super::live_vehicles::turret_parent(target as u16)
-                {
-                    out[2..6].copy_from_slice(&(0x0d80_0000 | u32::from(index)).to_be_bytes());
-                } else {
-                    handles_at(&mut out, &[2], back)?;
-                }
+                // A repair aimed at a Turret (type 21) repairs its parent: v1.0
+                // has no Turret objects. A ground vehicle goes to the engine in
+                // the flagless form its repair check matches.
+                handles_at(
+                    &mut out,
+                    &[2],
+                    |target| match super::live_vehicles::turret_parent_id(target) {
+                        Some(parent) => Ok(parent),
+                        None => back(target).map(flagless_ground),
+                    },
+                )?;
+            }
+            Message::Hit => {
+                // A hit on a Turret hits its parent vehicle.
+                handles_at(
+                    &mut out,
+                    &[9],
+                    |target| match super::live_vehicles::turret_parent_id(target) {
+                        Some(parent) => Ok(parent),
+                        None => back(target),
+                    },
+                )?;
+            }
+            Message::VehicleReport | Message::MountSeat | Message::DismountSeat => {
+                // The vehicle (the collision's attacker, the seat's vehicle)
+                // reaches the engine as `0x0100_0000 | index` when it is a
+                // ground vehicle, the form its collision and seat checks match,
+                // whether or not the 2.12 client set the handle flag.
+                let offsets = inbound_handles(message);
+                handles_at(&mut out, offsets, back)?;
+                handles_at(&mut out, &offsets[..1], |id| Ok(flagless_ground(id)))?;
             }
             Message::FireGrenade => {
                 // The target and shooter follow the 10-bit power, unaligned.
@@ -1109,12 +1269,20 @@ fn inbound_handles(message: Message) -> &'static [usize] {
         | Message::RocketLockState
         | Message::ObjectiveInteraction => &[2],
         Message::StaticResupply => &[3],
+        // The vehicle first: [`Dialect::inbound`] also normalises it.
         Message::VehicleReport => &[3, 7],
         Message::Hit => &[9],
         // Vehicle and character; the seat between them is not a handle.
         Message::MountSeat | Message::DismountSeat => &[2, 10],
         _ => &[],
     }
+}
+
+/// A ground vehicle (type 1) as the engine names it in repair, collision and
+/// seat checks: `0x0100_0000 | index`, without the handle flag. Other IDs
+/// are unchanged.
+fn flagless_ground(id: u32) -> u32 {
+    if id >> 24 == 1 { id & !0x0080_0000 } else { id }
 }
 
 fn handles_at(

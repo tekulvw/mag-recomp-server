@@ -290,6 +290,9 @@ struct EventAudit {
     spawned_point: Option<u16>,
     /// (selected point, point used, reason) when a vehicle or hospital could not seat the life.
     spawn_fallback: Option<(u16, u16, &'static str)>,
+    /// `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT`: the token, the point's index and
+    /// the position used, or the reason it was not.
+    dev_spawn_point: Option<Value>,
 }
 
 fn plan_message<W: Write>(

@@ -702,9 +702,15 @@ pub(super) fn plan_respawn<W: Write>(
     // A 1793 client gets only the vehicle families its world sends. A seat in
     // a vehicle or hospital it never received leaves it with no life on
     // screen, so such a point starts the life on foot instead.
-    let ground_hidden = ground_passenger && ctx.engine.v212_mount_hidden(false);
+    let mut ground_hidden = ground_passenger && ctx.engine.v212_mount_hidden(false);
     let ground_seat = if ground_passenger && !ground_hidden {
         match ground_spawn_seat(ctx, point.index) {
+            // `MAG_GAMEPLAY_V212_GROUND_ONLY` sends one vehicle: a seat in
+            // another is one the client never received.
+            Ok(seat) if ctx.engine.v212_ground_hidden(seat.vehicle_index) => {
+                ground_hidden = true;
+                None
+            }
             Ok(seat) => Some(seat),
             Err(reason) => {
                 mount_failure = Some(reason);
@@ -792,6 +798,40 @@ pub(super) fn plan_respawn<W: Write>(
         };
         spawn_position = point.parachute_position(ordinal)?;
         plan.parachute_spawn = Some((point.index, deadline, ordinal));
+    }
+    // Test aid: an on-foot life starts at the configured point instead.
+    if on_foot_at_point
+        && point.parachute.is_none()
+        && let Some(dev) = ctx.engine.v212_dev().spawn_point
+    {
+        let target = active
+            .squad_catalog
+            .as_ref()
+            .map_pool()
+            .locations
+            .iter()
+            .find(|location| location.token == dev.token);
+        let [dx, dy, dz] = dev.offset_m();
+        let moved = target.map(|target| {
+            (
+                target.index,
+                replication::CharacterPosition {
+                    x: target.position.x + dx,
+                    y: target.position.y + dy,
+                    z: target.position.z + dz,
+                },
+            )
+        });
+        plan.audit.dev_spawn_point = Some(match moved {
+            Some((index, position)) if position.validate().is_ok() => {
+                spawn_position = position;
+                json!({"token":dev.token,"index":index,
+                    "position":[position.x, position.y, position.z]})
+            }
+            Some((index, _)) => json!({"token":dev.token,"index":index,
+                "reason":"v212_dev_spawn_point_out_of_range"}),
+            None => json!({"token":dev.token,"reason":"v212_dev_spawn_point_unknown"}),
+        });
     }
     let wire_position = if helo_passenger.is_some() {
         domination_helo::mounted_wire_position(spawn_position)

@@ -1926,6 +1926,12 @@ impl<W: Write> Engine<W> {
         self.v212
             .is_some_and(|dialect| dialect.config().hospital_turret_wreck)
     }
+    /// The 2.12 test levers (`MAG_GAMEPLAY_V212_DEV_*`); all off for v1.0.
+    pub(crate) fn v212_dev(&self) -> protocol_v212::live::DevLevers {
+        self.v212
+            .map(|dialect| dialect.config().dev)
+            .unwrap_or_default()
+    }
     /// Starts hospitals at the configured health (`--development-hospital-health`).
     pub fn with_development_hospital_health(
         mut self,
@@ -2365,6 +2371,12 @@ impl<W: Write> Engine<W> {
     }
     /// Whether a 1793 world's clients never receive this mount: hospitals
     /// (emplacements) or ground vehicles, when their family is not sent.
+    /// Whether a 1793 client was never sent ground vehicle `index` (the
+    /// `ground` family off, or `MAG_GAMEPLAY_V212_GROUND_ONLY` naming another).
+    pub(crate) fn v212_ground_hidden(&self, index: u16) -> bool {
+        self.v212
+            .is_some_and(|dialect| !dialect.config().indices.vehicles().ground_sent(index))
+    }
     pub(crate) fn v212_mount_hidden(&self, hospital: bool) -> bool {
         self.v212.is_some_and(|dialect| {
             let families = dialect.config().indices.vehicles();
@@ -2906,6 +2918,14 @@ impl<W: Write> Engine<W> {
                         json!(config.indices.vehicles().turret_create_first());
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
+                    configured["v212_ground_only"] = json!(config.indices.vehicles().ground_only());
+                    configured["v212_ground_throttle"] =
+                        json!(config.indices.vehicles().ground_throttle());
+                    configured["v212_dev_acq_capture_ms"] = json!(config.dev.acq_capture_ms);
+                    configured["v212_dev_acq_auto_deliver_ms"] =
+                        json!(config.dev.acq_auto_deliver_ms);
+                    configured["v212_dev_spawn_point"] =
+                        json!(config.dev.spawn_point.map(|point| point.describe()));
                     configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
                     configured["v212_turret_wreck_wire"] =
                         json!(config.turret_wreck_wire.describe());

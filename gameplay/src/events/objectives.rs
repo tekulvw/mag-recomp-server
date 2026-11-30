@@ -10,6 +10,7 @@ pub(super) fn action_timing(
     ActionTimingModifiers {
         secure_and_hold: modifiers.value("kCharModSecureAndHoldTime"),
         demolition: modifiers.value("kCharModDemolitionTime"),
+        activate_ms: None,
     }
 }
 
@@ -54,7 +55,11 @@ pub(super) fn interaction<W: Write>(
     } else if let Some(actor) = actor(ctx.active) {
         if let Some(mut world) = ctx.engine.objective_world.clone() {
             let previous_owner = world.interaction_owner(request.target_object_id as u16);
-            let timings = action_timing(ctx.active, &plan.leadership);
+            let mut timings = action_timing(ctx.active, &plan.leadership);
+            // 2.12 test lever: a shorter Acquisition capture.
+            if ctx.engine.acquisition_gameplay.is_some() {
+                timings.activate_ms = ctx.engine.v212_dev().acq_capture_ms;
+            }
             let outcome = world.interact_with_action_timing(request, actor, ctx.now, timings);
             if let Some(delta) = outcome.changed
                 && let Some((player, generation, trigger)) = previous_owner
