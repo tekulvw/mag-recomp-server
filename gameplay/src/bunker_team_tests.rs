@@ -106,6 +106,7 @@ pub(super) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
                 hospital: None,
                 vehicle_state: VehicleState::Operational,
                 turret_destruction_started: false,
+                turret_wrecked: false,
             },
         )]),
         vehicle_token: 1,
@@ -370,6 +371,93 @@ fn bunker_hits_preserve_weapon_mount_and_life_admission() {
         assert!(bullet(&mut engine, 1000).is_empty(), "{guard}");
         assert_eq!(health(&engine), before, "{guard}");
     }
+}
+
+/// 2.12: the engineer repair tool restores a critical or wrecked turret
+/// (health 0) per the hospital's data; once rebuilt, the hospital goes back to
+/// Operational with its gunner seat open.
+#[test]
+fn v212_repair_restores_a_wrecked_turret() {
+    let mut engine = fixture(0, 0, true);
+    equip_repair(&mut engine);
+    engine.runtime_application_id = Some(20231);
+    engine.wire_profile = engine.wire_profiles.profile(20231).unwrap();
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        crate::protocol_v212::live::LiveConfig::default(),
+    ));
+    assert!(engine.hospital_turret_wreck(), "on by default for 2.12");
+    let actor = engine.active.as_mut().unwrap();
+    actor.wire_profile = engine.wire_profile;
+    actor.emplacement_creation = Some(Vec::new());
+    let retail = crate::resources::tests::retail_items();
+    let mut raw = retail.raw().clone();
+    raw["items"]["FactionItemList0:2"]["name"] = json!("repairkit");
+    raw["items"]["FactionItemList0:2"]["definition"]["name"] = json!("repairkit");
+    raw["definitions"]["active_items"] = json!({"repairkit":{"parameters":{}}});
+    engine.item_catalog = Arc::new(
+        item_catalog::ItemCatalog::from_value_for_application(
+            raw,
+            retail.character_blast_rules(),
+            20231,
+        )
+        .unwrap(),
+    );
+    let world = engine.bunker_world.as_mut().unwrap();
+    world.hospital_spawn_sha256 = Some("qualified synthetic profile".into());
+    world.catalog = StructureCatalog::from_value({
+        let mut raw = synthetic_structure_catalog();
+        raw["repair"]["item_id"] = json!(2);
+        raw
+    })
+    .unwrap();
+    let bunker = world.bunkers.get_mut(&0).unwrap();
+    bunker.hospital = Some(HospitalAccess {
+        mount_radii: vec![],
+        max_occupancy: 12,
+        passenger_seats: 12,
+        direct_damage: true,
+    });
+    bunker.profile.can_repair_destroyed = true;
+    bunker.health.rebuild_percent = 100.0;
+    // Wrecked by damage: health 0, the hospital still in action.
+    bunker.health.damage(1000.0).unwrap();
+    bunker.turret_wrecked = true;
+    let max = bunker.health.max;
+    engine
+        .active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[0]
+        .slots[3] = Some(2);
+
+    // A repair from 0 is accepted (no critical or destroyed refusal).
+    assert!(!repair(&mut engine).is_empty());
+    assert!(health(&engine) > 0.0);
+    assert!(engine.bunker_world.as_ref().unwrap().bunkers[&0].turret_wrecked);
+    // The use that reaches full health rebuilds the turret.
+    engine
+        .bunker_world
+        .as_mut()
+        .unwrap()
+        .bunkers
+        .get_mut(&0)
+        .unwrap()
+        .health
+        .set(max - 0.5);
+    assert!(!repair(&mut engine).is_empty());
+    let world = engine.bunker_world.as_ref().unwrap();
+    assert!(!world.bunkers[&0].turret_wrecked);
+    assert_eq!(world.bunkers[&0].wire_state(), VehicleState::Operational);
+    assert!(!world.bunkers[&0].health.destroyed);
+    let log = String::from_utf8_lossy(&engine.writer).to_string();
+    assert!(
+        !log.contains("critical_bunker_repair_requires_destruction"),
+        "{log}"
+    );
 }
 
 #[test]

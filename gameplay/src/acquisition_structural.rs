@@ -1464,6 +1464,7 @@ impl<W: Write> Frame<'_, W> {
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),
                 damage_id,
+                None,
                 self.native,
                 self.now,
             );

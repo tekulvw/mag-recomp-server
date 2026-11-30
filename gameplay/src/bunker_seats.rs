@@ -76,7 +76,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<acquisition_character_effects::Candidate, &'static str> {
         self.prepare_acquisition_character_callback(native, now, |engine, native| {
-            engine.stage_bunker_occupants(index, last_attacker, native, now)
+            engine.stage_bunker_occupants(index, last_attacker, None, native, now)
         })
     }
 
@@ -84,6 +84,7 @@ impl<W: Write> Engine<W> {
         &mut self,
         index: u16,
         last_attacker: u32,
+        only_seat: Option<u8>,
         native: &mut std::collections::BTreeMap<u32, acquisition_character_effects::NativeState>,
         now: Duration,
     ) -> Result<(Vec<Value>, Vec<OutboundMessage>), &'static str> {
@@ -99,6 +100,7 @@ impl<W: Write> Engine<W> {
             .iter()
             .chain(self.peers.values())
             .filter(|actor| actor.mounted_bunker == Some(index))
+            .filter(|actor| only_seat.is_none_or(|seat| actor.mounted_seat == Some(seat)))
             .filter_map(|actor| {
                 Some((
                     actor.mounted_seat?,

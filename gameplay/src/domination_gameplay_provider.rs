@@ -528,10 +528,13 @@ pub(crate) fn retire_destroyed_hospital_spawns(
 
 impl<W: Write> Provider<'_, W> {
     fn prepare_hospital_damage_presence(&mut self) -> Result<(), &'static str> {
+        let turret_only = self.engine.hospital_turret_wreck();
         let Some(bunkers) = self.bunkers.as_mut() else {
             return Ok(());
         };
-        for (update, attribution) in bunkers.advance_domination_hospital_damage(self.now)? {
+        for (update, attribution) in
+            bunkers.advance_domination_hospital_damage_with(self.now, turret_only)?
+        {
             self.stage_hospital_update(update, attribution)?;
         }
         Ok(())
@@ -557,11 +560,12 @@ impl<W: Write> Provider<'_, W> {
         update: crate::structures::HospitalUpdate,
         damage_id: u32,
     ) -> Result<(), &'static str> {
-        if update.kills_occupants() {
+        if update.kills_occupants() || update.kills_gunner() {
             let previous = self.engine.bunker_world.replace(bunkers.clone());
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),
                 damage_id,
+                (!update.kills_occupants()).then_some(0),
                 self.native,
                 self.now,
             );

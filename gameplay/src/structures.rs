@@ -250,7 +250,10 @@ pub struct IndexedHospital<'a> {
     pub faction: u8,
     pub(crate) properties_source: &'a str,
     pub(crate) turret_qualified: bool,
+    /// In action: spawns and passenger seats (also with a wrecked turret).
     pub operational: bool,
+    /// The turret (gunner seat) is usable.
+    pub(crate) turret_operational: bool,
     pub position: replication::CharacterPosition,
     pub max_occupancy: u8,
     pub passenger_seats: u8,
@@ -376,9 +379,21 @@ struct Bunker {
     hospital: Option<HospitalAccess>,
     vehicle_state: VehicleState,
     turret_destruction_started: bool,
+    /// 2.12: damage destroyed the turret only. The hospital stays in action
+    /// (spawns and passenger seats) and goes out as Destroyed (f5 4) until a
+    /// repair or its objective cycle restores it.
+    turret_wrecked: bool,
 }
 
 impl Bunker {
+    /// The emplacement state clients see.
+    fn wire_state(&self) -> VehicleState {
+        if self.turret_wrecked {
+            VehicleState::Destroyed
+        } else {
+            self.vehicle_state
+        }
+    }
     fn domination_damageable(&self) -> bool {
         self.hospital
             .as_ref()
@@ -604,6 +619,7 @@ impl BunkerWorld {
                     exit: None,
                     hospital: None,
                     vehicle_state: VehicleState::Operational,
+                    turret_wrecked: false,
                     turret_destruction_started: false,
                 },
             );
@@ -699,6 +715,7 @@ impl BunkerWorld {
                         direct_damage,
                     }),
                     vehicle_state: VehicleState::Operational,
+                    turret_wrecked: false,
                     turret_destruction_started: false,
                 },
             );
@@ -788,6 +805,7 @@ impl BunkerWorld {
                 state: None,
                 damage: Some(damage),
                 kills_occupants: false,
+                kills_gunner: false,
                 destroys_turret: false,
                 restores_turret: false,
             }))
@@ -887,18 +905,33 @@ impl BunkerWorld {
 
     /// Family-13 Update advances the damage clock, then reconciles the
     /// defensive-emplacement body against the damage model's dead bit.
+    #[cfg(test)]
     pub(crate) fn advance_domination_hospital_damage(
         &mut self,
         now: Duration,
     ) -> Result<Vec<(HospitalUpdate, u32)>, &'static str> {
+        self.advance_domination_hospital_damage_with(now, false)
+    }
+
+    /// With `turret_only` (2.12), damage that empties a hospital's health
+    /// wrecks its turret instead of destroying the hospital: only the gunner
+    /// dies, spawns and passenger seats stay, and a repair restores it. The
+    /// hospital itself is destroyed only through its objective cycle.
+    pub(crate) fn advance_domination_hospital_damage_with(
+        &mut self,
+        now: Duration,
+        turret_only: bool,
+    ) -> Result<Vec<(HospitalUpdate, u32)>, &'static str> {
         let mut changes = Vec::new();
         let mut deaths = Vec::new();
+        let mut wrecks = Vec::new();
         for (&index, bunker) in &mut self.bunkers {
             if !bunker
                 .hospital
                 .as_ref()
                 .is_some_and(|access| access.direct_damage)
                 || bunker.vehicle_state != VehicleState::Operational
+                || bunker.turret_wrecked
             {
                 continue;
             }
@@ -912,7 +945,24 @@ impl BunkerWorld {
                 bunker.damage.health_quarter_points = bunker.health.wire_health();
                 bunker.damage.conditions = bunker.health.conditions();
             }
-            if bunker.health.destroyed {
+            if bunker.health.destroyed && turret_only {
+                bunker.turret_wrecked = true;
+                bunker.damage.health_quarter_points = bunker.health.wire_health();
+                bunker.damage.conditions = bunker.health.conditions();
+                wrecks.push(index);
+                changes.push((
+                    HospitalUpdate {
+                        object_index: index,
+                        state: Some(VehicleState::Destroyed),
+                        damage: Some(bunker.damage),
+                        kills_occupants: false,
+                        kills_gunner: true,
+                        destroys_turret: false,
+                        restores_turret: false,
+                    },
+                    bunker.damage.last_attacker,
+                ));
+            } else if bunker.health.destroyed {
                 deaths.push((bunker.spawn, bunker.damage.last_attacker));
             } else if previous.health_quarter_points != bunker.damage.health_quarter_points
                 || previous.conditions != bunker.damage.conditions
@@ -923,11 +973,17 @@ impl BunkerWorld {
                         state: None,
                         damage: Some(bunker.damage),
                         kills_occupants: false,
+                        kills_gunner: false,
                         destroys_turret: false,
                         restores_turret: false,
                     },
                     bunker.damage.last_attacker,
                 ));
+            }
+        }
+        for index in wrecks {
+            if let Some(turret) = self.hospital_turrets.get_mut(&index) {
+                turret.revoke();
             }
         }
         for (spawn, attacker) in deaths {
@@ -948,7 +1004,10 @@ impl BunkerWorld {
             properties_source: &bunker.profile.properties_source,
             turret_qualified: self.hospital_turrets.contains_key(&index),
             operational: bunker.vehicle_state == VehicleState::Operational
-                && !bunker.health.destroyed,
+                && (!bunker.health.destroyed || bunker.turret_wrecked),
+            turret_operational: bunker.vehicle_state == VehicleState::Operational
+                && !bunker.health.destroyed
+                && !bunker.turret_wrecked,
             position: exit.transform.position,
             max_occupancy: access.max_occupancy,
             passenger_seats: access.passenger_seats,
@@ -985,7 +1044,8 @@ impl BunkerWorld {
         } else {
             VehicleState::Destroyed
         };
-        let state_changed = bunker.vehicle_state != state;
+        let was_wrecked = std::mem::take(&mut bunker.turret_wrecked);
+        let state_changed = bunker.vehicle_state != state || (enabled && was_wrecked);
         let destroys_turret = !enabled && !bunker.turret_destruction_started;
         let restores_turret = enabled && bunker.turret_destruction_started;
         if enabled {
@@ -1015,6 +1075,7 @@ impl BunkerWorld {
             state: state_changed.then_some(state),
             damage: (!enabled || state_changed).then_some(bunker.damage),
             kills_occupants: !enabled,
+            kills_gunner: false,
             destroys_turret,
             restores_turret,
         })
@@ -1082,6 +1143,7 @@ impl BunkerWorld {
         for b in self.bunkers.values_mut() {
             b.vehicle_state = VehicleState::Operational;
             b.turret_destruction_started = false;
+            b.turret_wrecked = false;
             b.health = BunkerHealth::for_profile(&b.profile, &self.catalog).unwrap();
             b.damage.health_quarter_points = b.health.wire_health();
             b.damage.conditions = 0;
@@ -1112,7 +1174,7 @@ impl BunkerWorld {
                 vehicle_type_token: self.vehicle_token,
                 faction: b.faction,
                 modifier: 0,
-                state: b.vehicle_state,
+                state: b.wire_state(),
                 turret_owners: [u16::MAX; 2],
                 damage: b.damage,
                 team: b.team,
@@ -1144,6 +1206,8 @@ pub struct HospitalUpdate {
     state: Option<VehicleState>,
     damage: Option<VehicleDamage>,
     kills_occupants: bool,
+    /// 2.12 turret destruction: only the gunner (seat 0) dies.
+    kills_gunner: bool,
     destroys_turret: bool,
     restores_turret: bool,
 }
@@ -1155,6 +1219,9 @@ impl HospitalUpdate {
 
     pub fn kills_occupants(self) -> bool {
         self.kills_occupants
+    }
+    pub fn kills_gunner(self) -> bool {
+        self.kills_gunner
     }
 
     /// The first destruction also requires native hulk, physics and blast effects.
@@ -1497,6 +1564,8 @@ impl<W: Write> Engine<W> {
         let mut repair_mount_distance = None;
         let mut repair_leadership = None;
         let mut repair_credit_input = None;
+        let turret_wreck = self.hospital_turret_wreck();
+        let mut turret_restored = false;
         let (target, amount, location, userdata, kind) = match message {
             protocol::GameMessage::Repair(r) => (r.target_object_id, 0.0, 0, 0, 0),
             protocol::GameMessage::Hit(r) if r.defender & 0xff000000 == 0x0d000000 => {
@@ -1585,7 +1654,9 @@ impl<W: Write> Engine<W> {
                 {
                     return Err("repair_tool_not_equipped");
                 }
-                if bunker.health.conditions() & 4 != 0 && !bunker.health.destroyed {
+                // 2.12 repairs a critical or wrecked turret directly.
+                if bunker.health.conditions() & 4 != 0 && !bunker.health.destroyed && !turret_wreck
+                {
                     return Err("critical_bunker_repair_requires_destruction");
                 }
                 if bunker.health.hp() == bunker.profile.max_health {
@@ -1624,6 +1695,10 @@ impl<W: Write> Engine<W> {
                     .value("kCharModRepairAmount");
                 amount = w.catalog.repair_amount(&bunker.profile, modifier)?;
                 next.health.repair(amount)?;
+                if next.turret_wrecked && !next.health.destroyed {
+                    next.turret_wrecked = false;
+                    turret_restored = true;
+                }
                 // The health change is measured before quarter-point wire projection.
                 if retail_hospital_repair
                     && next.health.hp() > bunker.health.hp()
@@ -1679,19 +1754,35 @@ impl<W: Write> Engine<W> {
             }
             next.damage.health_quarter_points = next.health.wire_health();
             next.damage.conditions = next.health.conditions();
-            let packet = BunkerDelta {
-                index,
-                damage: next.damage,
-            }
-            .encode_with_profile(
-                if retail_hospital_repair {
-                    1
-                } else {
-                    active.next_sequence()?
-                },
-                now.as_millis() as u32,
-                self.wire_profile,
-            )?;
+            let sequence = if retail_hospital_repair {
+                1
+            } else {
+                active.next_sequence()?
+            };
+            // A repaired wreck goes back to Operational (f5 2) with its health.
+            let packet = if turret_restored {
+                HospitalUpdate {
+                    object_index: index,
+                    state: Some(VehicleState::Operational),
+                    damage: Some(next.damage),
+                    kills_occupants: false,
+                    kills_gunner: false,
+                    destroys_turret: false,
+                    restores_turret: false,
+                }
+                .encode(sequence, now.as_millis() as u32, self.wire_profile)?
+                .ok_or("hospital_restore_packet_empty")?
+            } else {
+                BunkerDelta {
+                    index,
+                    damage: next.damage,
+                }
+                .encode_with_profile(
+                    sequence,
+                    now.as_millis() as u32,
+                    self.wire_profile,
+                )?
+            };
             Ok::<_, &'static str>((index, next, amount, packet, retail_hospital_repair))
         })();
         let id = active.reservation.id.clone();
@@ -1991,6 +2082,96 @@ mod domination_placement_tests {
         });
         world.bunkers.insert(11, bunker);
         world
+    }
+
+    /// 2.12: damage that empties a hospital wrecks only its turret. The
+    /// gunner dies, passengers and spawns stay, the gunner seat closes, and
+    /// the wire state is Destroyed (4). Only the objective cycle destroys the
+    /// hospital itself (all occupants die), and either restores it.
+    #[test]
+    fn v212_damage_wrecks_only_the_turret_and_the_objective_destroys_the_hospital() {
+        let mut world = hospital_world();
+        world
+            .bunkers
+            .get_mut(&11)
+            .unwrap()
+            .profile
+            .critical_loss_percent_per_second = 3.0;
+        let request = bullet_hit::NetMessageHit {
+            gear_index: 0,
+            fire_mode: 0,
+            hit_location: 2,
+            client_data: 123,
+            defender: 0x0d80_000b,
+            hit_origin: [1.; 3],
+            hit_dest: [2.; 3],
+            penetration_milli: 1000,
+        };
+        let attacker = 0x0380_0007;
+        world
+            .apply_domination_hospital_bullet(11, 190.0, attacker, &request, Duration::from_secs(1))
+            .unwrap();
+        world
+            .advance_domination_hospital_damage_with(Duration::from_secs(2), true)
+            .unwrap();
+        let wreck = world
+            .advance_domination_hospital_damage_with(Duration::from_secs(3), true)
+            .unwrap();
+        assert_eq!(wreck.len(), 1);
+        let (update, by) = wreck[0];
+        assert_eq!(by, attacker);
+        assert_eq!(update.state, Some(VehicleState::Destroyed));
+        assert_eq!(update.damage.unwrap().health_quarter_points, 0);
+        assert!(update.kills_gunner() && !update.kills_occupants());
+        assert!(!update.destroys_turret(), "no hulk: the body stands");
+        let hospital = world.hospital(11).unwrap();
+        assert!(hospital.operational, "spawns and passenger seats stay");
+        assert!(!hospital.turret_operational, "the gunner seat closes");
+        assert_eq!(world.bunkers[&11].wire_state(), VehicleState::Destroyed);
+        assert_eq!(world.bunkers[&11].vehicle_state, VehicleState::Operational);
+        // A wreck takes no more damage or bleed.
+        assert!(!world.hospital_damageable(11));
+        assert!(
+            world
+                .advance_domination_hospital_damage_with(Duration::from_secs(9), true)
+                .unwrap()
+                .is_empty()
+        );
+        // Repair brings it back once it reaches full health.
+        let mut next = world.bunkers[&11].clone();
+        // 2.12 hospitals rebuild at 100 % (RepairedHealthPct).
+        next.health.rebuild_percent = 100.0;
+        next.health.repair(next.health.max / 2.0).unwrap();
+        assert!(next.health.destroyed, "still a wreck at half health");
+        next.health.repair(next.health.max).unwrap();
+        assert!(!next.health.destroyed);
+
+        // The objective cycle destroys the hospital itself: everyone dies.
+        let spawn = world.bunkers[&11].spawn;
+        let destroyed = world.apply_hospital_cycle(spawn, false, attacker).unwrap();
+        assert!(destroyed.kills_occupants());
+        assert_eq!(destroyed.state, Some(VehicleState::Destroyed));
+        assert!(!world.hospital(11).unwrap().operational, "spawns withdrawn");
+        // Its restore clears a wreck too.
+        let restored = world.apply_hospital_cycle(spawn, true, attacker).unwrap();
+        assert_eq!(restored.state, Some(VehicleState::Operational));
+        let hospital = world.hospital(11).unwrap();
+        assert!(hospital.operational && hospital.turret_operational);
+
+        // A wreck restored by its objective (no destruction in between).
+        let mut world = hospital_world();
+        world.bunkers.get_mut(&11).unwrap().turret_wrecked = true;
+        world
+            .bunkers
+            .get_mut(&11)
+            .unwrap()
+            .health
+            .damage(1000.0)
+            .unwrap();
+        let restored = world.apply_hospital_cycle(spawn, true, attacker).unwrap();
+        assert_eq!(restored.state, Some(VehicleState::Operational));
+        assert!(world.hospital(11).unwrap().turret_operational);
+        assert_eq!(world.bunkers[&11].wire_state(), VehicleState::Operational);
     }
 
     #[test]

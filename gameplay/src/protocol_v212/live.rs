@@ -74,6 +74,9 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
+/// `0`: a hospital emptied by damage is destroyed as in v1.0 instead of only
+/// losing its turret (see [`LiveConfig::hospital_turret_wreck`]).
+pub const HOSPITAL_TURRET_WRECK_ENV: &str = "MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
@@ -221,6 +224,11 @@ pub struct LiveConfig {
     pub round_seconds: u32,
     /// Follow a seating update with a MountSeat (`0228`), a test aid.
     pub seat_mount_messages: SeatMountEcho,
+    /// On (the default): damage that empties a hospital's health destroys
+    /// its turret only. The gunner dies, passengers stay, the hospital keeps
+    /// its spawns, and the engineer repair tool restores it (also from
+    /// critical). Only the hospital's objective destroys the hospital itself.
+    pub hospital_turret_wreck: bool,
 }
 
 /// `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES`: whether, and in which form, a
@@ -259,6 +267,7 @@ impl Default for LiveConfig {
             defer_types: 0,
             round_seconds: 1200,
             seat_mount_messages: SeatMountEcho::Off,
+            hospital_turret_wreck: true,
         }
     }
 }
@@ -297,7 +306,17 @@ impl LiveConfig {
         .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
         .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
+        .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+    }
+    /// `MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK`: unset or `1` on, `0` off.
+    pub fn with_hospital_turret_wreck(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.hospital_turret_wreck = match value.unwrap_or("").trim() {
+            "" | "1" => true,
+            "0" => false,
+            _ => return Err("invalid_v212_hospital_turret_wreck"),
+        };
+        Ok(self)
     }
     pub fn with_seat_mount_messages(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.seat_mount_messages = match value.unwrap_or("").trim() {

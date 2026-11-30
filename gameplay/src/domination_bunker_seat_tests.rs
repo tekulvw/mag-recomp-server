@@ -844,3 +844,54 @@ fn development_hospital_health_starts_low_and_repairs_to_full() {
     let applied = world.apply_development_health(&Config::default().with_value("40").unwrap());
     assert!(applied.iter().all(|(index, ..)| *index != 5));
 }
+
+/// 2.12: a hospital whose turret damage wrecked keeps its passenger seats;
+/// only the gunner seat is closed until it is repaired.
+#[test]
+fn a_wrecked_turret_closes_only_the_gunner_seat() {
+    let mut engine = fixture();
+    crate::hospital_turrets::tests::enable_synthetic_hospital_turrets(&mut engine);
+    let bunker = engine
+        .bunker_world
+        .as_mut()
+        .unwrap()
+        .bunkers
+        .get_mut(&5)
+        .unwrap();
+    bunker.health.damage(10_000.0).unwrap();
+    bunker.turret_wrecked = true;
+    let hospital = engine.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+    assert!(hospital.operational && !hospital.turret_operational);
+    assert!(mount(&mut engine, 5, 0).is_empty());
+    let log = String::from_utf8_lossy(&engine.writer).to_string();
+    assert!(log.contains("bunker_turret_destroyed"), "{log}");
+    assert!(!mount(&mut engine, 5, 1).is_empty(), "a passenger seat");
+    assert_eq!(engine.active.as_ref().unwrap().mounted_seat, Some(1));
+}
+
+/// A wrecked turret kills only its gunner (seat 0); passengers live. The
+/// objective path (no seat filter) kills every occupant.
+#[test]
+fn a_turret_wreck_kills_only_the_gunner() {
+    let (mut engine, mut native) = occupant_fixture();
+    // The active player gunner of hospital 5, the peer a passenger there.
+    engine.active.as_mut().unwrap().mounted_seat = Some(0);
+    let peer = engine.peers.values_mut().next().unwrap();
+    peer.mounted_bunker = Some(5);
+    peer.mounted_seat = Some(3);
+    let (audit, _) = engine
+        .stage_bunker_occupants(5, u32::MAX, Some(0), &mut native, Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(audit[0]["seat"], 0);
+
+    let (mut engine, mut native) = occupant_fixture();
+    engine.active.as_mut().unwrap().mounted_seat = Some(0);
+    let peer = engine.peers.values_mut().next().unwrap();
+    peer.mounted_bunker = Some(5);
+    peer.mounted_seat = Some(3);
+    let (audit, _) = engine
+        .stage_bunker_occupants(5, u32::MAX, None, &mut native, Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(audit.len(), 2, "the objective path kills everyone");
+}
