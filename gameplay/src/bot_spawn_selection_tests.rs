@@ -1585,3 +1585,24 @@ fn a_squad_on_its_authored_default_queues_no_point_routes() {
         "the population slot comes first: nothing to route"
     );
 }
+
+#[test]
+fn admission_falls_back_from_a_withdrawn_squad_spawn() {
+    let mut catalog = spawns();
+    assert_eq!(catalog.set_runtime_default_or_available(6), Ok(6));
+    assert_eq!(catalog.default_spawn(), 6);
+    // An objective withdrew the shared spawn: the next available one serves.
+    catalog.set_runtime_point_active(6, 106, false).unwrap();
+    assert_eq!(catalog.set_runtime_default_or_available(6), Ok(7));
+    assert_eq!(catalog.default_spawn(), 7);
+    // Nothing left: still refused.
+    for (index, token) in [(7, 107), (8, 108), (9, 109)] {
+        catalog
+            .set_runtime_point_active(index, token, false)
+            .unwrap();
+    }
+    assert_eq!(
+        catalog.set_runtime_default_or_available(6),
+        Err("unavailable_squad_spawn")
+    );
+}
