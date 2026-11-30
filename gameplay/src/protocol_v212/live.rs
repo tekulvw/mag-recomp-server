@@ -74,8 +74,6 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
-/// `1`: each ObjectUpdate's header client field names its recipient.
-pub const UPDATE_CLIENT_INDEX_ENV: &str = "MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
@@ -162,12 +160,6 @@ pub fn set_update_sequence(update: &mut [u8], sequence: u32) {
         update[2..6].copy_from_slice(&sequence.to_be_bytes());
     }
 }
-/// Rewrites a 0x0008 update's header client field (bytes 10..12).
-pub fn set_update_client(update: &mut [u8], client: u16) {
-    if update.len() >= 12 && update[..2] == [0x00, 0x08] {
-        update[10..12].copy_from_slice(&client.to_be_bytes());
-    }
-}
 /// The sequence and NAK (bytes 2..6, 6..10) of a 0x0008 update.
 pub fn update_sequences(update: &[u8]) -> Option<(u32, u32)> {
     (update.len() >= 10 && update[..2] == [0x00, 0x08]).then(|| {
@@ -229,11 +221,6 @@ pub struct LiveConfig {
     pub round_seconds: u32,
     /// Follow a seating update with a MountSeat (`0228`), a test aid.
     pub seat_mount_messages: SeatMountEcho,
-    /// Write each ObjectUpdate's header client field (bytes 10..12) as the
-    /// recipient's client index instead of the engine's 0. The 2.12 client
-    /// compares an object's owner with that field, so with 0 everywhere only
-    /// client 0 acts as a turret's owner.
-    pub update_client_index: bool,
 }
 
 /// `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES`: whether, and in which form, a
@@ -272,7 +259,6 @@ impl Default for LiveConfig {
             defer_types: 0,
             round_seconds: 1200,
             seat_mount_messages: SeatMountEcho::Off,
-            update_client_index: false,
         }
     }
 }
@@ -311,17 +297,7 @@ impl LiveConfig {
         .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
         .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
-        .with_update_client_index(var(UPDATE_CLIENT_INDEX_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
-    }
-    /// `MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX`: `1` or unset/`0`.
-    pub fn with_update_client_index(mut self, value: Option<&str>) -> Result<Self, &'static str> {
-        self.update_client_index = match value.unwrap_or("").trim() {
-            "" | "0" => false,
-            "1" => true,
-            _ => return Err("invalid_v212_update_client_index"),
-        };
-        Ok(self)
     }
     pub fn with_seat_mount_messages(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.seat_mount_messages = match value.unwrap_or("").trim() {

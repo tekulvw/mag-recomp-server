@@ -449,8 +449,7 @@ to one of them:
 | `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`, `ground`, `helo`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. A life selected at a hospital (with `emplacement` off) or at a vehicle passenger point (with `ground` off) starts on foot at the squad's alternate insertion instead (`spawn_fallback` reason `v212_hospital_not_sent` / `v212_ground_vehicle_not_sent`): the client never received that mount and would get a life it cannot show. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements. The 2.12 client binds an emplacement to its level entity's authored index; list indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client probably binds an emplacement to its hospital by spawn point (field 12) rather than by index; sending the same emplacement at two indices tells. |
-| `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` | unset | Test aid: `1` sends the Turrets an update creates in an update of their own (same header, the Turret list only: active, owner `0xffff` unless a gunner is set, `turret_owner` = the parent's 2.12 index, inventory), ahead of the update that creates their parent with its `turret_N` (`v212_turret_created_first`). The 2.12 client decodes an update's lists in ascending type order, so an emplacement (14) created together with its Turret (21) names a Turret that does not exist yet; the client probably attaches the seat's turret kit only to a Turret that is already live. |
-| `MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX` | unset | `1` writes each outbound ObjectUpdate's header client field (bytes 10-11) as the recipient's client index (the one its ClientReservationResponse gave it). The engine writes 0 for every recipient. The 2.12 client compares an object's owner with that field, so with 0 only client 0 ever acts as a turret's owner. Live, a Turret owned by client 1 is not equipped or fired by client 1, and client 0 sends its equip instead (refused, `hospital_turret_requires_living_exclusive_owner`). The 2.12 client also echoes the field in its own updates (both clients sent 0). |
+| `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` | unset | Test aid: `1` sends the Turrets an update creates in an update of their own (same header, the Turret list only: active, owner 0x105, `turret_owner`, inventory), ahead of the update that creates their parent with its `turret_N` (`v212_turret_created_first`). The 2.12 client decodes an update's lists in ascending type order, so an emplacement (14) created together with its Turret (21) names a Turret that does not exist yet; the client probably attaches the seat's turret kit only to a Turret that is already live. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 A seated character (Character state 14) names its vehicle in the state's
@@ -486,9 +485,16 @@ With `turret`, each turret block becomes a Turret (21) object at a fixed slot,
 `2 × v1.0 emplacement index + block` (0-31 of the client's 72), because the
 transcoder keeps no state; the real server takes the first free slot, and the
 client only follows the parent's `turret_N`. Block 0 is created with its
-emplacement (active, `turret_owner` = the emplacement's 2.12 index, and the
-parent's `turret_0`); block 1 only when the engine gives it a gunner or turret
-fields. Turret fields: owner (the gunner) from v1.0 6/7, yaw and pitch (the
+emplacement: active and owner 0x105 (the server) on the Turret, `turret_0` on
+the parent. Block 1 is created only when the engine gives it a gunner or turret
+fields. The parent's `turret_N` goes with the creation only, because re-sending
+it resets the client's turret kit. Turret `turret_owner` (f2) is the gunner's
+client index (from v1.0 6/7), or 0xffff when the turret is empty, including at
+creation. It is sent whenever the engine's turret owner changes (mount, seat
+change, exit). The 2.12 client gives a Turret's client-authored fields (aim,
+items, u8) to its `turret_owner`, not to its owner (f1). With the parent's index
+in f2, client 0 owned every hospital turret in a live test, and no other
+gunner could equip or fire (2026-11-30). Other Turret fields: yaw and pitch (the
 same 11 and 10 bits in both builds), inventory (re-encoded to the configured
 slot count; an item past it is dropped, `v212_turret_item_dropped`) and the
 primary and secondary items. The Turret's last u8 is never sent. A gunner's

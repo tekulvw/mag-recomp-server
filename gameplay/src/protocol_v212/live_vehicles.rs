@@ -32,8 +32,8 @@
 //! | 2.12 | from v1.0 (block 0 / block 1) | meaning |
 //! |---|---|---|
 //! | 0 | 0, on creation | active |
-//! | 1 | 6 / 7 | owner: the gunner's client index |
-//! | 2 | the parent's 2.12 index, on creation | `turret_owner` |
+//! | 1 | 0x105, on creation | owner: the server |
+//! | 2 | 6 / 7 | `turret_owner`: the gunner's client index (0xffff: none) |
 //! | 3 | 8 / 13 | yaw (11 bits in both builds) |
 //! | 4 | 9 / 14 | pitch (10 bits in both builds) |
 //! | 5 | 10 / 15 | inventory, re-encoded to the client's slot count |
@@ -94,6 +94,8 @@ pub(super) const TURRET: u8 = 21;
 const BASE_FIELDS: usize = 16;
 const TURRET_FIELDS: usize = 9;
 const NO_OWNER: u64 = 0xffff;
+/// The server's owner index.
+const SERVER_OWNER: u64 = 0x105;
 const ITEM_BITS: usize = 12;
 /// Item slots the engine writes in a v1.0 NetTurretInventory.
 const V1_INVENTORY_SLOTS: usize = 3;
@@ -327,8 +329,7 @@ impl Pending {
     }
     /// With `turret_create_first`, removes the Turrets this update creates
     /// and returns them as a Turret list (with its end bit) for an update of
-    /// their own, sent ahead. A created Turret without an owner gets the
-    /// server's (0xffff).
+    /// their own, sent ahead.
     pub(super) fn take_created_turrets(
         &mut self,
         cx: Cx<'_>,
@@ -346,9 +347,6 @@ impl Pending {
             let Some(mut fields) = self.turrets.remove(&slot) else {
                 continue;
             };
-            if fields[1].is_none() {
-                fields[1] = Some(value(NO_OWNER, 16)?);
-            }
             write_object(&mut list, slot, &mut fields, allowed, notes)?;
         }
         list.write(0, 1)?;
@@ -576,16 +574,18 @@ fn vehicle(
             continue;
         };
         let mut turret = no_fields::<TURRET_FIELDS>();
-        // The binding (the parent's turret_N and the Turret's turret_owner) is
-        // sent with the creation only: re-sending it on a mount resets the
-        // client's turret kit, which then neither equips nor fires.
+        // The parent's turret_N goes with the creation only: re-sending it
+        // resets the client's turret kit. The Turret itself is server-owned
+        // (f1); its gunner is `turret_owner` (f2), the client index that
+        // authors its aim and items, sent whenever the engine's turret owner
+        // changes (mount, seat change, exit) and 0xffff when empty.
         if creation {
             turret[0] = Some(value(1, 1)?);
-            turret[2] = Some(value(out_index.into(), 16)?);
+            turret[1] = Some(value(SERVER_OWNER, 16)?);
             turret_refs[block] = Some(slot);
             pending.created.push(slot);
         }
-        turret[1] = v1[fields[0]].take();
+        turret[2] = v1[fields[0]].take();
         turret[3] = v1[fields[1]].take();
         turret[4] = v1[fields[2]].take();
         turret[5] = v1[fields[3]]

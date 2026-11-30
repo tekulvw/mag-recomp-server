@@ -199,69 +199,6 @@ fn the_opt_in_alone_keeps_1740_worlds_byte_identical() {
     assert!(configured[0].get("protocol").is_none());
 }
 
-/// With `MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX=1`, each ObjectUpdate header's
-/// client field names its recipient (the index its ClientReservationResponse
-/// gave it), not the engine's 0.
-#[test]
-fn a_212_update_header_can_name_its_recipient() {
-    use crate::protocol_v212::{OptIn, first_match, live::LiveConfig};
-    let opt_in = OptIn::from_value(Some("1")).unwrap();
-    let mut engine = engine();
-    engine.enable_protocol_1793(
-        opt_in,
-        LiveConfig::default()
-            .with_update_client_index(Some("1"))
-            .unwrap(),
-    );
-    assert!(configure(&mut engine, Some(1793)).ok);
-    assert_eq!(
-        records(&engine, "match_configured")[0]["v212_update_client_index"],
-        true
-    );
-    reserve(&mut engine, 0);
-    reserve(&mut engine, 1);
-    assert!(event(&mut engine, 1, &protocol_info(1793)).ok);
-    let claim = first_match::ClaimReservation {
-        np_identity: &[0x42; 36],
-        clan: b"",
-        public_key: b"pk",
-        private_key: b"vk",
-        symmetric_key: b"sk",
-        voice_port_available: false,
-        console_open_psid: first_match::ConsoleOpenPsid::from_bytes([0x11; 16]),
-    }
-    .encode(opt_in)
-    .unwrap();
-    let reply = payloads(&event(&mut engine, 1, &claim));
-    assert_eq!(
-        first_match::ClientReservationResponse::decode(opt_in, &reply[1]).unwrap(),
-        first_match::ClientReservationResponse { client_index: 1 }
-    );
-    assert!(event(&mut engine, 1, &[0x00, 0x06, 0x80]).ok);
-    let _ = event_at(
-        &mut engine,
-        1,
-        &[0x00, 0x0b, 0, 0, 0, 2],
-        Duration::from_millis(1500),
-    );
-    let entered = payloads(&event_at(
-        &mut engine,
-        1,
-        &[0x00, 0x07],
-        Duration::from_millis(1600),
-    ));
-    let updates: Vec<_> = entered.iter().filter(|m| m[..2] == [0x00, 0x08]).collect();
-    assert!(!updates.is_empty(), "{entered:02x?}");
-    for update in updates {
-        assert_eq!(&update[10..12], &[0, 1], "client field");
-    }
-    assert!(
-        LiveConfig::default()
-            .with_update_client_index(Some("2"))
-            .is_err()
-    );
-}
-
 #[test]
 fn a_212_world_joins_through_the_live_transcoder() {
     use crate::protocol_v212::{OptIn, first_match};
@@ -366,8 +303,6 @@ fn a_212_world_joins_through_the_live_transcoder() {
         .iter()
         .find(|m| m[..2] == [0x00, 0x08])
         .expect("initial objects");
-    // By default the header's client field stays the engine's 0.
-    assert_eq!(&snapshot[10..12], &[0, 0]);
     // Character, GameState 8 and Squad 9 in 2.12 numbering.
     assert_eq!(
         mask_of(snapshot) & (1 << 3 | 1 << 8 | 1 << 9),
