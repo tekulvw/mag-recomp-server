@@ -1917,6 +1917,11 @@ impl<W: Write> Engine<W> {
     }
     /// 2.12 hospitals lose only their turret to damage
     /// (`MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK`, on by default for 2.12).
+    pub(crate) fn turret_wreck_wire(&self) -> crate::structures::WreckWire {
+        self.v212
+            .map(|dialect| dialect.config().turret_wreck_wire)
+            .unwrap_or_default()
+    }
     pub(crate) fn hospital_turret_wreck(&self) -> bool {
         self.v212
             .is_some_and(|dialect| dialect.config().hospital_turret_wreck)
@@ -2902,6 +2907,8 @@ impl<W: Write> Engine<W> {
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
                     configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
+                    configured["v212_turret_wreck_wire"] =
+                        json!(config.turret_wreck_wire.describe());
                     configured["v212_objective_field_overrides"] =
                         json!(config.indices.describe_objective_field_overrides());
                     configured["v212_seat_mount_messages"] =

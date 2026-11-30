@@ -74,6 +74,9 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
+/// How a 2.12 turret wreck is sent: `operational` (default),
+/// `operational-1qp`, `destroyed` or `destroyed-nobit`.
+pub const TURRET_WRECK_WIRE_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_WRECK_WIRE";
 /// Test aid: `<v1.0 objective index>:f<field>=<value>,...` fixes objective
 /// fields 0, 5, 6, 7 or 9 on every outbound update carrying the objective.
 pub const OBJECTIVE_FIELD_OVERRIDE_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE";
@@ -232,6 +235,8 @@ pub struct LiveConfig {
     /// its spawns, and the engineer repair tool restores it (also from
     /// critical). Only the hospital's objective destroys the hospital itself.
     pub hospital_turret_wreck: bool,
+    /// How a wrecked turret's hospital goes on the wire.
+    pub turret_wreck_wire: crate::structures::WreckWire,
 }
 
 /// `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES`: whether, and in which form, a
@@ -271,6 +276,7 @@ impl Default for LiveConfig {
             round_seconds: 1200,
             seat_mount_messages: SeatMountEcho::Off,
             hospital_turret_wreck: true,
+            turret_wreck_wire: crate::structures::WreckWire::Operational,
         }
     }
 }
@@ -310,6 +316,7 @@ impl LiveConfig {
         .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
+        .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
     }
@@ -320,6 +327,10 @@ impl LiveConfig {
         self.indices = self
             .indices
             .with_objective_field_overrides(list.unwrap_or(""))?;
+        Ok(self)
+    }
+    pub fn with_turret_wreck_wire(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.turret_wreck_wire = crate::structures::WreckWire::parse(value)?;
         Ok(self)
     }
     /// `MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK`: unset or `1` on, `0` off.

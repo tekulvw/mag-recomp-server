@@ -114,6 +114,7 @@ pub(super) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
         hospital_structure_sha256: None,
         hospital_turrets: Default::default(),
         pending_placements: 0,
+        wreck_wire: Default::default(),
         commands: BTreeMap::new(),
     });
     engine
@@ -420,6 +421,10 @@ fn v212_repair_restores_a_wrecked_turret() {
     });
     bunker.profile.can_repair_destroyed = true;
     bunker.health.rebuild_percent = 100.0;
+    world
+        .hospital_turrets
+        .insert(0, crate::hospital_turrets::Runtime::new(4, Some(5)));
+    let bunker = world.bunkers.get_mut(&0).unwrap();
     // Wrecked by damage: health 0, the hospital still in action.
     bunker.health.damage(1000.0).unwrap();
     bunker.turret_wrecked = true;
@@ -451,7 +456,29 @@ fn v212_repair_restores_a_wrecked_turret() {
     assert!(!repair(&mut engine).is_empty());
     let world = engine.bunker_world.as_ref().unwrap();
     assert!(!world.bunkers[&0].turret_wrecked);
-    assert_eq!(world.bunkers[&0].wire_state(), VehicleState::Operational);
+    // The restore puts the hospital back to Operational with the turret's
+    // full inventory (its weapons were emptied while wrecked).
+    let restore = HospitalUpdate {
+        object_index: 0,
+        state: Some(VehicleState::Operational),
+        damage: Some(world.bunkers[&0].damage),
+        kills_occupants: false,
+        kills_gunner: false,
+        turret_inventory: Some(world.hospital_turrets[&0].definition(false)),
+        destroys_turret: false,
+        restores_turret: false,
+    }
+    .encode(1, 1000, engine.wire_profile)
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        engine.active.as_ref().unwrap().pending_shared.back(),
+        Some(&restore)
+    );
+    assert_eq!(
+        world.bunkers[&0].wire_state(WreckWire::Destroyed),
+        VehicleState::Operational
+    );
     assert!(!world.bunkers[&0].health.destroyed);
     let log = String::from_utf8_lossy(&engine.writer).to_string();
     assert!(

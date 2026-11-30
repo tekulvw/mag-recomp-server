@@ -529,9 +529,11 @@ pub(crate) fn retire_destroyed_hospital_spawns(
 impl<W: Write> Provider<'_, W> {
     fn prepare_hospital_damage_presence(&mut self) -> Result<(), &'static str> {
         let turret_only = self.engine.hospital_turret_wreck();
+        let wire = self.engine.turret_wreck_wire();
         let Some(bunkers) = self.bunkers.as_mut() else {
             return Ok(());
         };
+        bunkers.set_wreck_wire(wire);
         for (update, attribution) in
             bunkers.advance_domination_hospital_damage_with(self.now, turret_only)?
         {
@@ -545,23 +547,21 @@ impl<W: Write> Provider<'_, W> {
         update: crate::structures::HospitalUpdate,
         damage_id: u32,
     ) -> Result<(), &'static str> {
-        self.stage_hospital_update_with(update, damage_id, damage_id)
+        self.stage_hospital_update_with(update, damage_id)
     }
 
-    /// [`Self::stage_hospital_update`] with a separate attacker for killed
-    /// occupants.
+    /// [`Self::stage_hospital_update`] with `attacker` as the source of the
+    /// killed occupants and the destroy blast.
     fn stage_hospital_update_with(
         &mut self,
         update: crate::structures::HospitalUpdate,
-        damage_id: u32,
         occupant_attacker: u32,
     ) -> Result<(), &'static str> {
         let mut bunkers = self
             .bunkers
             .take()
             .ok_or("domination_hospital_world_required")?;
-        let result =
-            self.stage_hospital_presence(&mut bunkers, update, damage_id, occupant_attacker);
+        let result = self.stage_hospital_presence(&mut bunkers, update, occupant_attacker);
         self.bunkers = Some(bunkers);
         result
     }
@@ -570,7 +570,6 @@ impl<W: Write> Provider<'_, W> {
         &mut self,
         bunkers: &mut BunkerWorld,
         update: crate::structures::HospitalUpdate,
-        damage_id: u32,
         occupant_attacker: u32,
     ) -> Result<(), &'static str> {
         if update.kills_occupants() || update.kills_gunner() {
@@ -635,11 +634,14 @@ impl<W: Write> Provider<'_, W> {
                 std::mem::replace(&mut self.engine.ground_runtime, self.ground.clone());
             let previous_bunkers = self.engine.bunker_world.replace(bunkers.clone());
             let result = (|| {
+                // On 2.12 the destroy blast is the completing player's, like
+                // the occupant kills (`occupant_attacker`); otherwise the
+                // objective's.
                 let work = self.engine.collect_domination_blast(
                     BlastSource::Hospital {
                         body_id: 0x0d80_0000 | u32::from(update.object_index()),
                     },
-                    damage_id,
+                    occupant_attacker,
                     blast,
                     BlastCollision {
                         filter_rows: &self.state.filter_rows,
@@ -1261,7 +1263,7 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
                 }
                 _ => damage_id,
             };
-            self.stage_hospital_update_with(update, damage_id, occupant_attacker)?;
+            self.stage_hospital_update_with(update, occupant_attacker)?;
         }
         Ok(())
     }

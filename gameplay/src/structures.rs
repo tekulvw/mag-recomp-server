@@ -387,9 +387,9 @@ struct Bunker {
 
 impl Bunker {
     /// The emplacement state clients see.
-    fn wire_state(&self) -> VehicleState {
+    fn wire_state(&self, wreck: WreckWire) -> VehicleState {
         if self.turret_wrecked {
-            VehicleState::Destroyed
+            wreck.state()
         } else {
             self.vehicle_state
         }
@@ -438,6 +438,67 @@ pub struct BunkerWorld {
     pub(crate) hospital_turrets: BTreeMap<u16, crate::hospital_turrets::Runtime>,
     pending_placements: usize,
     commands: BTreeMap<String, (u16, f32)>,
+    /// How a 2.12 turret wreck goes on the wire (set by the damage pass).
+    wreck_wire: WreckWire,
+}
+
+/// How a 2.12 hospital whose turret damage wrecked is sent to clients
+/// (`MAG_GAMEPLAY_V212_TURRET_WRECK_WIRE`). The server state is the same in
+/// every mode: the gunner seat is closed until a repair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WreckWire {
+    /// f5 4 (Destroyed), f10 health 0 with the destroyed condition bit: the
+    /// roof turret shows as a wreck, but the client greys the hospital's
+    /// spawn and its repair tool does not target it.
+    Destroyed,
+    /// f5 4, f10 health 0 without the destroyed bit.
+    DestroyedNoBit,
+    /// f5 2 (Operational), f10 health at least 1 quarter point with the
+    /// damage bits but without the destroyed bit, and the Turret's inventory
+    /// emptied: the spawn stays usable and the client can repair it.
+    #[default]
+    Operational,
+}
+impl WreckWire {
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        Ok(match value.unwrap_or("").trim() {
+            "" | "operational" | "operational-1qp" => Self::Operational,
+            "destroyed" => Self::Destroyed,
+            "destroyed-nobit" => Self::DestroyedNoBit,
+            _ => return Err("invalid_v212_turret_wreck_wire"),
+        })
+    }
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Destroyed => "destroyed",
+            Self::DestroyedNoBit => "destroyed-nobit",
+            Self::Operational => "operational",
+        }
+    }
+    fn state(self) -> VehicleState {
+        match self {
+            Self::Destroyed | Self::DestroyedNoBit => VehicleState::Destroyed,
+            Self::Operational => VehicleState::Operational,
+        }
+    }
+    /// The wreck's damage model as sent.
+    fn damage(self, mut damage: VehicleDamage) -> VehicleDamage {
+        if self != Self::Destroyed {
+            damage.conditions &= !8;
+        }
+        if self == Self::Operational {
+            damage.health_quarter_points = damage.health_quarter_points.max(1);
+        }
+        damage
+    }
+    /// The Turret inventory a wreck sends: none for `Operational` (no
+    /// weapons while wrecked), unchanged otherwise.
+    fn inventory(self) -> Option<crate::hospital_turret_wire::InventoryDefinition> {
+        (self == Self::Operational).then_some(crate::hospital_turret_wire::InventoryDefinition {
+            version: 1,
+            items: [None; 3],
+        })
+    }
 }
 
 #[derive(Default)]
@@ -636,6 +697,7 @@ impl BunkerWorld {
             hospital_turrets: Default::default(),
             pending_placements,
             commands: Default::default(),
+            wreck_wire: WreckWire::default(),
         })
     }
     /// Load independently qualified hospital placements for this exact spawn
@@ -728,6 +790,7 @@ impl BunkerWorld {
             hospital_structure_sha256: Some(raw.structure_catalog_sha256),
             hospital_turrets: Default::default(),
             pending_placements: 0,
+            wreck_wire: WreckWire::default(),
             commands: BTreeMap::new(),
         })
     }
@@ -806,6 +869,7 @@ impl BunkerWorld {
                 damage: Some(damage),
                 kills_occupants: false,
                 kills_gunner: false,
+                turret_inventory: None,
                 destroys_turret: false,
                 restores_turret: false,
             }))
@@ -922,6 +986,7 @@ impl BunkerWorld {
         now: Duration,
         turret_only: bool,
     ) -> Result<Vec<(HospitalUpdate, u32)>, &'static str> {
+        let wire = self.wreck_wire;
         let mut changes = Vec::new();
         let mut deaths = Vec::new();
         let mut wrecks = Vec::new();
@@ -949,14 +1014,16 @@ impl BunkerWorld {
                 bunker.turret_wrecked = true;
                 bunker.damage.health_quarter_points = bunker.health.wire_health();
                 bunker.damage.conditions = bunker.health.conditions();
+                bunker.damage = wire.damage(bunker.damage);
                 wrecks.push(index);
                 changes.push((
                     HospitalUpdate {
                         object_index: index,
-                        state: Some(VehicleState::Destroyed),
+                        state: Some(wire.state()),
                         damage: Some(bunker.damage),
                         kills_occupants: false,
                         kills_gunner: true,
+                        turret_inventory: wire.inventory(),
                         destroys_turret: false,
                         restores_turret: false,
                     },
@@ -974,6 +1041,7 @@ impl BunkerWorld {
                         damage: Some(bunker.damage),
                         kills_occupants: false,
                         kills_gunner: false,
+                        turret_inventory: None,
                         destroys_turret: false,
                         restores_turret: false,
                     },
@@ -1076,6 +1144,7 @@ impl BunkerWorld {
             damage: (!enabled || state_changed).then_some(bunker.damage),
             kills_occupants: !enabled,
             kills_gunner: false,
+            turret_inventory: None,
             destroys_turret,
             restores_turret,
         })
@@ -1092,6 +1161,7 @@ impl BunkerWorld {
             hospital_structure_sha256: None,
             hospital_turrets: Default::default(),
             pending_placements: 0,
+            wreck_wire: WreckWire::default(),
             commands: Default::default(),
         })
     }
@@ -1108,6 +1178,10 @@ impl BunkerWorld {
     }
     pub fn unresolved_count(&self) -> usize {
         self.pending_placements
+    }
+    /// Sets how 2.12 turret wrecks go on the wire.
+    pub(crate) fn set_wreck_wire(&mut self, wire: WreckWire) {
+        self.wreck_wire = wire;
     }
     /// `--development-hospital-health`: sets each operational hospital's
     /// current health (not its maximum) to the configured quarter points and
@@ -1174,7 +1248,7 @@ impl BunkerWorld {
                 vehicle_type_token: self.vehicle_token,
                 faction: b.faction,
                 modifier: 0,
-                state: b.wire_state(),
+                state: b.wire_state(self.wreck_wire),
                 turret_owners: [u16::MAX; 2],
                 damage: b.damage,
                 team: b.team,
@@ -1208,6 +1282,8 @@ pub struct HospitalUpdate {
     kills_occupants: bool,
     /// 2.12 turret destruction: only the gunner (seat 0) dies.
     kills_gunner: bool,
+    /// A Turret inventory definition (v1.0 field 10) to send with the update.
+    turret_inventory: Option<crate::hospital_turret_wire::InventoryDefinition>,
     destroys_turret: bool,
     restores_turret: bool,
 }
@@ -1239,7 +1315,7 @@ impl HospitalUpdate {
         timestamp_ms: u32,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Option<Vec<u8>>, &'static str> {
-        if self.state.is_none() && self.damage.is_none() {
+        if self.state.is_none() && self.damage.is_none() && self.turret_inventory.is_none() {
             return Ok(None);
         }
         let mut bits = BitWriter::with_profile(profile);
@@ -1262,6 +1338,10 @@ impl HospitalUpdate {
                 (18, _, Some(damage)) => {
                     bits.write(1, 1)?;
                     damage.encode(&mut bits)?;
+                }
+                (10, ..) if self.turret_inventory.is_some() => {
+                    bits.write(1, 1)?;
+                    self.turret_inventory.unwrap().encode(&mut bits)?;
                 }
                 _ => bits.write(0, 1)?,
             }
@@ -1754,6 +1834,10 @@ impl<W: Write> Engine<W> {
             }
             next.damage.health_quarter_points = next.health.wire_health();
             next.damage.conditions = next.health.conditions();
+            if next.turret_wrecked {
+                // A wreck being repaired keeps its wire representation.
+                next.damage = w.wreck_wire.damage(next.damage);
+            }
             let sequence = if retail_hospital_repair {
                 1
             } else {
@@ -1767,6 +1851,11 @@ impl<W: Write> Engine<W> {
                     damage: Some(next.damage),
                     kills_occupants: false,
                     kills_gunner: false,
+                    // The rebuilt turret's weapons again.
+                    turret_inventory: w
+                        .hospital_turrets
+                        .get(&index)
+                        .map(|turret| turret.definition(false)),
                     destroys_turret: false,
                     restores_turret: false,
                 }
@@ -2120,15 +2209,73 @@ mod domination_placement_tests {
         assert_eq!(wreck.len(), 1);
         let (update, by) = wreck[0];
         assert_eq!(by, attacker);
-        assert_eq!(update.state, Some(VehicleState::Destroyed));
-        assert_eq!(update.damage.unwrap().health_quarter_points, 0);
+        // The default wire (`operational`) keeps the hospital a usable spawn:
+        // f5 2, health 1 qp with the damage bits but not the destroyed bit,
+        // and the Turret's inventory emptied.
+        assert_eq!(update.state, Some(VehicleState::Operational));
+        let damage = update.damage.unwrap();
+        assert_eq!(damage.health_quarter_points, 1);
+        assert_eq!(damage.conditions, 0b0111);
+        assert_eq!(
+            update.turret_inventory,
+            Some(crate::hospital_turret_wire::InventoryDefinition {
+                version: 1,
+                items: [None; 3]
+            })
+        );
+        let packet = update
+            .encode(
+                1,
+                0,
+                crate::wire_profile::WireProfileCatalog::embedded()
+                    .profile(20231)
+                    .unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!packet.is_empty());
         assert!(update.kills_gunner() && !update.kills_occupants());
         assert!(!update.destroys_turret(), "no hulk: the body stands");
         let hospital = world.hospital(11).unwrap();
         assert!(hospital.operational, "spawns and passenger seats stay");
         assert!(!hospital.turret_operational, "the gunner seat closes");
-        assert_eq!(world.bunkers[&11].wire_state(), VehicleState::Destroyed);
+        assert_eq!(
+            world.bunkers[&11].wire_state(WreckWire::Destroyed),
+            VehicleState::Destroyed
+        );
+        assert_eq!(
+            world.bunkers[&11].wire_state(WreckWire::Operational),
+            VehicleState::Operational
+        );
         assert_eq!(world.bunkers[&11].vehicle_state, VehicleState::Operational);
+        // The `destroyed` wire sends the old form: f5 4, health 0, destroyed
+        // bit, inventory unchanged.
+        let mut old = hospital_world();
+        old.set_wreck_wire(WreckWire::Destroyed);
+        old.bunkers
+            .get_mut(&11)
+            .unwrap()
+            .profile
+            .critical_loss_percent_per_second = 3.0;
+        old.apply_domination_hospital_bullet(11, 190.0, attacker, &request, Duration::from_secs(1))
+            .unwrap();
+        old.advance_domination_hospital_damage_with(Duration::from_secs(2), true)
+            .unwrap();
+        let (destroyed, _) = old
+            .advance_domination_hospital_damage_with(Duration::from_secs(3), true)
+            .unwrap()[0];
+        assert_eq!(destroyed.state, Some(VehicleState::Destroyed));
+        assert_eq!(destroyed.damage.unwrap().health_quarter_points, 0);
+        assert_eq!(destroyed.damage.unwrap().conditions, 0b1111);
+        assert!(destroyed.turret_inventory.is_none());
+        assert_eq!(
+            WreckWire::parse(Some("destroyed-nobit"))
+                .unwrap()
+                .damage(destroyed.damage.unwrap())
+                .conditions,
+            0b0111
+        );
+        assert!(WreckWire::parse(Some("wrecked")).is_err());
         // A wreck takes no more damage or bleed.
         assert!(!world.hospital_damageable(11));
         assert!(
@@ -2171,7 +2318,10 @@ mod domination_placement_tests {
         let restored = world.apply_hospital_cycle(spawn, true, attacker).unwrap();
         assert_eq!(restored.state, Some(VehicleState::Operational));
         assert!(world.hospital(11).unwrap().turret_operational);
-        assert_eq!(world.bunkers[&11].wire_state(), VehicleState::Operational);
+        assert_eq!(
+            world.bunkers[&11].wire_state(WreckWire::Destroyed),
+            VehicleState::Operational
+        );
     }
 
     #[test]
