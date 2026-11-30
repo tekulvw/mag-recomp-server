@@ -94,7 +94,12 @@ namespace Server.Medius
         }
 
         /// <summary>The status of this process: the configured registry, else the single local world.</summary>
-        public static object Capture(MagWorldRegistry registry, LocalDmeHost single, MagDmePortBudget ports, string markerDirectory, DateTime now)
+        public static object Capture(MagWorldRegistry registry, LocalDmeHost single, MagDmePortBudget ports, string markerDirectory, DateTime now) =>
+            Capture(registry, single, null, ports, markerDirectory, now);
+
+        /// <summary>As above; <paramref name="local"/> (two local worlds by game type) is reported as mode
+        /// <c>local-worlds</c> with one row per started world.</summary>
+        public static object Capture(MagWorldRegistry registry, LocalDmeHost single, MagLocalGameplayWorlds local, MagDmePortBudget ports, string markerDirectory, DateTime now)
         {
             string mode;
             IReadOnlyList<MagWorldStatus> worlds;
@@ -104,6 +109,13 @@ namespace Server.Medius
                 mode = "registry";
                 worlds = registry.StatusWorlds();
                 queued = registry.QueuedByGameType();
+            }
+            else if (local != null)
+            {
+                mode = "local-worlds";
+                var capacity = (ports ?? MagDmePortBudget.Unbounded()).Capacity;
+                worlds = local.AdminGameplayHosts().Select(host => Describe(host.WorkerId, false, host.Host.GetPlacement(), capacity)).ToArray();
+                queued = new int[3];
             }
             else if (single != null)
             {

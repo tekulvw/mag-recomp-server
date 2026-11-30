@@ -49,10 +49,12 @@ namespace Server.Medius
         /// <summary>Portal ticket sign-in (MAG_PORTAL_TICKETS=required); null keeps the development identity policy.</summary>
         public static MagPortalTicketPolicy PortalTickets { get; private set; }
         public static LocalDmeHost LocalDme;
+        /// <summary>The local DME's worlds when an extra world serves another mode (2.12 Domination), else null.</summary>
+        public static MagLocalGameplayWorlds LocalWorlds;
         public static MagWorldRegistry WorldRegistry;
         /// <summary>DME humans across every world (MAG_DME_UDP_PORT_END, MAG_DME_HUMAN_CAPACITY).</summary>
         public static MagDmePortBudget DmePortBudget { get; private set; } = MagDmePortBudget.Unbounded();
-        public static IMagGameplayLobby GameplayLobby => (IMagGameplayLobby)WorldRegistry ?? LocalDme;
+        public static IMagGameplayLobby GameplayLobby => (IMagGameplayLobby)WorldRegistry ?? (IMagGameplayLobby)LocalWorlds ?? LocalDme;
         public static MagLoadoutCatalog LoadoutCatalog { get; private set; }
         public static MagSkillCatalog SkillCatalog { get; private set; }
         public static MagProgressionCatalog ProgressionCatalog { get; private set; }
@@ -369,6 +371,7 @@ namespace Server.Medius
                 // Tick manager
                 await Manager.Tick();
                     if (WorldRegistry != null) await WorldRegistry.TickAsync();
+                    else if (LocalWorlds != null) await LocalWorlds.TickAsync();
                     else if (LocalDme != null) await LocalDme.TickAsync();
 
                 // Tick plugins
@@ -395,6 +398,7 @@ namespace Server.Medius
                 Logger.Error(ex);
 
                 if (WorldRegistry != null) await WorldRegistry.DisposeAsync();
+                else if (LocalWorlds != null) await LocalWorlds.DisposeAsync();
                 else if (LocalDme != null) await LocalDme.DisposeAsync();
                 await AuthenticationServer.Stop();
                 await LobbyServer.Stop();
@@ -417,7 +421,7 @@ namespace Server.Medius
 
         /// <summary>The hosts an operator kill searches: every configured world, or the one local world.</summary>
         static IReadOnlyList<MagAdminGameplayHost> AdminGameplayHosts() =>
-            WorldRegistry?.AdminGameplayHosts() ??
+            WorldRegistry?.AdminGameplayHosts() ?? LocalWorlds?.AdminGameplayHosts() ??
             (LocalDme != null ? new[] { new MagAdminGameplayHost("gameplay", LocalDme) } : Array.Empty<MagAdminGameplayHost>());
 
         /// <summary>The in-memory voice mutes and bans the DME relay checks per talker; only main Medius
@@ -440,7 +444,7 @@ namespace Server.Medius
             // The status reads the registry or local world when asked, so it follows their start.
             AdminApi = new MagAdminApi(settings.Listen, settings.Secret, CreateCharacterStore(),
                 MagAdminOperations.BackupDirectory(storePath), markers, () => DateTime.UtcNow, message => Logger.Info(message),
-                DmePortBudget, now => MagServerStatus.Capture(WorldRegistry, LocalDme, DmePortBudget, markers, now),
+                DmePortBudget, now => MagServerStatus.Capture(WorldRegistry, LocalDme, LocalWorlds, DmePortBudget, markers, now),
                 AdminGameplayHosts, () => VoiceSanctionCache.Current?.RequestRefresh());
             AdminApi.Start();
             Logger.Info($"Admin API listening on {AdminApi.LocalEndPoint}.");
@@ -480,7 +484,19 @@ namespace Server.Medius
                 } else {
                     LocalDme = new LocalDmeHost(new GameplayBridge(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_HOST") ?? "mag-gameplay",
                         int.Parse(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_PORT") ?? "31000")), CreateCharacterStore(), DmePortBudget);
-                    await LocalDme.StartAsync();
+                    var extra = ExtraWorldSettings.FromEnvironment(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
+                    if (extra == null) await LocalDme.StartAsync();
+                    else
+                    {
+                        // 2.12 test world: a second worker serves Domination on the same local DME.
+                        var network = MagNetworkSettings.FromEnvironment();
+                        LocalWorlds = new MagLocalGameplayWorlds(LocalDme, ExtraWorldSettings.GameType,
+                            () => new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
+                                extra.Options(network.Address, network.GameTcpPort), portBudget: DmePortBudget),
+                            Settings.MagApplicationId, network.Address, 1793u, DmePortBudget);
+                        Logger.Info($"Local gameplay worlds: main game_type={Settings.MagGameType}, domination worker={extra.Host}:{extra.Port} humans={extra.MinimumPlayers}..{extra.MaximumPlayers} world_capacity={extra.WorldCapacity}");
+                        await LocalWorlds.StartAsync();
+                    }
                 }
             }
             Logger.Info("Starting medius components...");

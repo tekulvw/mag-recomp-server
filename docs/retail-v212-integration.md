@@ -791,6 +791,39 @@ MAG_GAMEPLAY_PORT=31000
 Domination) must name the worker's mode in the **v1.0** numbering: 0 for
 Sabotage.
 
+## A second local 2.12 world for Domination (opt-in)
+
+The one local world above serves one mode. `MAG_V212_DOMINATION_GAMEPLAY_HOST`
+adds a second gameplay worker for Domination on the same local DME, so the
+main world (Sabotage, `MagGameType` 0) and Domination run side by side. It is
+accepted only with the 2.12 character profile, `MAG_LOCAL_DME=1`,
+`MAG_V212_LOCAL_GAMEPLAY=1` and no `MAG_WORLD_REGISTRY`; anything else refuses
+to start. Unset, Medius runs the single world exactly as before.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_V212_DOMINATION_GAMEPLAY_HOST` | unset (off) | Bridge host of the Domination worker. |
+| `MAG_V212_DOMINATION_GAMEPLAY_PORT` | `31000` | Its bridge port. |
+| `MAG_V212_DOMINATION_MINIMUM_PLAYERS` | `2` | Humans a match needs (at least one per side). |
+| `MAG_V212_DOMINATION_MAXIMUM_PLAYERS` | `32` | Humans the world admits (2-64). |
+| `MAG_V212_DOMINATION_WORLD_CAPACITY` | `256` | Characters the world may hold; profiles larger than this are not offered. |
+
+- The Domination worker runs `--match-profiles`. Its world may advertise only
+  some ordered faction pairs (the 2.12 test world serves one, Baku with Valor
+  attacking SVER). A join from a faction that no advertised pair includes is
+  refused at once with result 2 and logged as `faction_not_served`. It does not
+  wait in a queue that could never form a match.
+- A 2.12 join's mode mask is translated to the v1.0 game type (mask `0x10`,
+  GameType256, is Domination, 2). Joins for Domination go to the Domination
+  world's faction matchmaking. Every other join goes to the main world as
+  before, answered through the queue reply.
+- Status `0x0264` adds the Domination world's rows to the main world's.
+- The main world must start. If the Domination worker cannot be reached, the
+  main world still starts, Domination joins are refused with result 2
+  (`extra_world_unavailable`), and the Domination world is started again every
+  10 s. Its admin name (kill, status) is `domination`, and the status mode is
+  `local-worlds`.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for
