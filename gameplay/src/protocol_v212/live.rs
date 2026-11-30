@@ -55,6 +55,11 @@ pub const OBJECTIVE_STATES_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_STATES";
 /// Object types (names or 2.12 numbers) whose updates wait until the client
 /// sends EnterGame, whatever the snapshot hold does.
 pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
+/// Test aid: the deferred types ([`DEFER_TYPES_ENV`]) wait this many ms
+/// after EnterGame instead of going out at once (0-120000; unset 0). With
+/// `ground`, the GroundVehicle creates arrive once the client's vehicle packs
+/// are resident.
+pub const DEFER_DELAY_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_DELAY_MS";
 /// The round length the 2.12 HUD counts down: GameInfo is followed by
 /// ClockEndGameTime (`020E`) at the match start plus this many seconds.
 /// Default 1200; 0 sends none.
@@ -241,6 +246,8 @@ pub struct LiveConfig {
     pub drop_messages: [u16; 8],
     /// A mask of 2.12 object types held until EnterGame.
     pub defer_types: u32,
+    /// How long after EnterGame the deferred types wait.
+    pub defer_delay: std::time::Duration,
     /// Seconds from the match start to its end for ClockEndGameTime (0: none).
     pub round_seconds: u32,
     /// Follow a seating update with a MountSeat (`0228`), a test aid.
@@ -391,6 +398,7 @@ impl Default for LiveConfig {
             fields: live_objects::ALL_FIELDS,
             drop_messages: [0; 8],
             defer_types: 0,
+            defer_delay: std::time::Duration::ZERO,
             round_seconds: 1200,
             seat_mount_messages: SeatMountEcho::Off,
             hospital_turret_wreck: true,
@@ -426,6 +434,7 @@ impl LiveConfig {
         )?
         .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
         .with_defer_types(var(DEFER_TYPES_ENV).as_deref())?
+        .with_defer_delay(var(DEFER_DELAY_ENV).as_deref())?
         .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())?
         .with_vehicles(
             var(super::live_vehicles::VEHICLES_ENV).as_deref(),
@@ -590,6 +599,18 @@ impl LiveConfig {
                 .filter(|s| *s <= 86_400)
                 .ok_or("invalid_v212_round_seconds")?;
         }
+        Ok(self)
+    }
+    pub fn with_defer_delay(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.defer_delay = match value.map(str::trim).filter(|v| !v.is_empty()) {
+            None => std::time::Duration::ZERO,
+            Some(ms) => ms
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| *ms <= 120_000)
+                .map(std::time::Duration::from_millis)
+                .ok_or("invalid_v212_defer_delay")?,
+        };
         Ok(self)
     }
     pub fn with_defer_types(mut self, list: Option<&str>) -> Result<Self, &'static str> {

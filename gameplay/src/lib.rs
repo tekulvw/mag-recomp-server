@@ -2925,6 +2925,8 @@ impl<W: Write> Engine<W> {
                     configured["v212_fields"] = json!(config.fields.describe());
                     configured["v212_drop_messages"] = json!(config.dropped_messages());
                     configured["v212_defer_types"] = json!(config.defer_type_numbers());
+                    configured["v212_defer_delay_ms"] =
+                        json!(config.defer_delay.as_millis() as u64);
                     configured["v212_round_seconds"] = json!(config.round_seconds);
                     configured["v212_stateactor_extra"] = json!(config.indices.state_extra());
                     configured["v212_objective_states"] = json!(config.indices.describe_states());
@@ -2968,7 +2970,10 @@ impl<W: Write> Engine<W> {
                 }
                 self.record(configured, wall_secs)?;
                 self.v212 = dialect;
-                self.v212_holds = dialect.map(|d| protocol_v212::hold::Holds::new(d.config().hold));
+                self.v212_holds = dialect.map(|d| {
+                    protocol_v212::hold::Holds::new(d.config().hold)
+                        .with_deferred_delay(d.config().defer_delay)
+                });
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;
                 self.wire_profile = profile;

@@ -96,6 +96,10 @@ struct Recipient<T> {
     /// Messages of deferred object types, sent only after EnterGame.
     deferred: VecDeque<(T, usize)>,
     deferred_noted: bool,
+    /// When the client was first seen entered, for the deferred delay.
+    entered_at: Option<Duration>,
+    /// The deferred types were released: later ones go out at once.
+    deferred_open: bool,
 }
 impl<T> Default for Recipient<T> {
     fn default() -> Self {
@@ -109,6 +113,8 @@ impl<T> Default for Recipient<T> {
             entered: false,
             deferred: VecDeque::new(),
             deferred_noted: false,
+            entered_at: None,
+            deferred_open: false,
         }
     }
 }
@@ -118,6 +124,8 @@ impl<T> Default for Recipient<T> {
 pub struct Holds<T> {
     mode: Hold,
     recipients: BTreeMap<String, Recipient<T>>,
+    /// How long after EnterGame the deferred types wait (0: at once).
+    deferred_delay: Duration,
 }
 
 /// A stage a recipient reached in this call (`v212_snapshot_stage`).
@@ -136,7 +144,14 @@ impl<T> Holds<T> {
         Self {
             mode,
             recipients: BTreeMap::new(),
+            deferred_delay: Duration::ZERO,
         }
+    }
+    /// The deferred object types wait this long after EnterGame (the 2.12
+    /// test lever `MAG_GAMEPLAY_V212_DEFER_DELAY_MS`).
+    pub fn with_deferred_delay(mut self, delay: Duration) -> Self {
+        self.deferred_delay = delay;
+        self
     }
     pub fn mode(&self) -> Hold {
         self.mode
@@ -160,7 +175,8 @@ impl<T> Holds<T> {
         let recipient = self.recipients.entry(reservation_id.into()).or_default();
         let main_clear =
             self.mode == Hold::Off || (recipient.released.is_some() && recipient.queue.is_empty());
-        if recipient.entered && recipient.deferred.is_empty() && main_clear {
+        let delay_passed = self.deferred_delay.is_zero() || recipient.deferred_open;
+        if recipient.entered && recipient.deferred.is_empty() && main_clear && delay_passed {
             return Some(message.0);
         }
         recipient.deferred.push_back(message);
@@ -261,7 +277,17 @@ impl<T> Holds<T> {
         for (reservation_id, recipient) in &mut self.recipients {
             let main_clear = self.mode == Hold::Off
                 || (recipient.released.is_some() && recipient.queue.is_empty());
-            if !recipient.entered || !main_clear || recipient.deferred.is_empty() {
+            if recipient.entered {
+                recipient.entered_at.get_or_insert(now);
+            }
+            let delay_passed = recipient
+                .entered_at
+                .is_some_and(|at| now.saturating_sub(at) >= self.deferred_delay);
+            if !recipient.entered || !main_clear || !delay_passed {
+                continue;
+            }
+            if recipient.deferred.is_empty() {
+                recipient.deferred_open = true;
                 continue;
             }
             if !recipient.deferred_noted {
@@ -281,6 +307,9 @@ impl<T> Holds<T> {
                 messages -= 1;
                 bytes -= size;
                 out.push(message);
+            }
+            if recipient.deferred.is_empty() {
+                recipient.deferred_open = true;
             }
         }
         (out, stages)
@@ -399,6 +428,29 @@ mod tests {
         assert_eq!(off.defer("r", (1, 10)), None);
         off.entered("r");
         assert_eq!(off.drain(ms(0), 10, 100).0, [1]);
+    }
+
+    #[test]
+    fn deferred_types_can_wait_a_delay_after_enter() {
+        let mut holds = Holds::new(Hold::Off).with_deferred_delay(ms(5000));
+        assert_eq!(holds.defer("r", (1, 10)), None);
+        holds.entered("r");
+        // First seen entered at 1000: nothing before 6000.
+        assert!(holds.drain(ms(1000), 10, 100).0.is_empty());
+        assert_eq!(holds.defer("r", (2, 10)), None, "still waiting");
+        assert!(holds.drain(ms(5999), 10, 100).0.is_empty());
+        let (out, stages) = holds.drain(ms(6000), 10, 100);
+        assert_eq!(out, [1, 2]);
+        assert_eq!(stages[0].stage, "deferred_released");
+        // Then straight out.
+        assert_eq!(holds.defer("r", (3, 10)), Some(3));
+        // A recipient that never had deferred messages opens after the delay too.
+        let mut quiet = Holds::<u8>::new(Hold::Off).with_deferred_delay(ms(5000));
+        quiet.entered("q");
+        quiet.drain(ms(0), 10, 100);
+        assert_eq!(quiet.defer("q", (7, 10)), None);
+        quiet.drain(ms(5000), 10, 100);
+        assert_eq!(quiet.defer("q", (8, 10)), Some(8));
     }
 
     #[test]
