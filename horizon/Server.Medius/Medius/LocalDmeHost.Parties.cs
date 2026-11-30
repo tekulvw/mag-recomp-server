@@ -289,6 +289,7 @@ namespace Server.Medius
                     parties[index].Ticket.Value.WithPartyOwnership(() => WithAllOwners(index + 1));
                 if (!WithAllOwners(0)) return false;
                 foreach (var owner in owners) ArmoryLoadoutCommitted(owner.Account, owner.CharacterId);
+                foreach (var owner in owners) PublishAdmissionRecord(owner);
                 return true;
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is ArgumentException)

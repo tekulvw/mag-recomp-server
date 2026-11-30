@@ -40,6 +40,13 @@ namespace Server.Medius
                 ? Mag212LobbyTranslation.TryParseLobbyRequest(payload, applicationId, out message)
                 : MagPluginRouting.TryParseClient(payload, applicationId, protocol, out message);
 
+        // The record a reward commit publishes to the player's MLS session: say which encoding it went out
+        // in, or why it was not sent (the next character query repairs a missed one).
+        static void LogRecordSent(string path, MagMlsSession session, RT.Models.MAG.MagCharacterRecord record) =>
+            _logger.Info($"MAG MLS character record sent: path={path} character={record.AccountId} level={record.Level} xp={record.Experience} protocol={session.WireProtocolVersion}");
+        static void LogRecordDropped(string path, MagMlsSession session, RT.Models.MAG.MagCharacterRecord record) =>
+            _logger.Warn($"MAG MLS character record not sent: path={path} character={record.AccountId} level={record.Level} reason=session_not_current state={session.State}");
+
         static void RouteRetailQueueCancellation(IMagGameplayLobby lobby, MagMlsSession session,
             RT.Models.MAG.MagRetailCancelJoinRequest cancel)
         {
@@ -264,7 +271,7 @@ namespace Server.Medius
                                 break;
                             }
                             if (gameplay is RT.Models.MAG.MagServerStatusRequest status)
-                            { Queue(MagPluginRouting.ToMlsClient(Wire(Program.GameplayLobby.Status(status.TransactionId)), data.ApplicationId), clientChannel); break; }
+                            { Queue(MagPluginRouting.ToMlsSession(Wire(Program.GameplayLobby.Status(status.TransactionId)), data.ApplicationId, data.MagMlsSession), clientChannel); break; }
                             if (gameplay is RT.Models.MAG.MagRetailCancelJoinRequest cancel)
                             { RouteRetailQueueCancellation(Program.GameplayLobby, data.MagMlsSession, cancel); break; }
                             if (wire212 && gameplay is RT.Models.MAG.MagRetailJoinGameRequest join212 &&
@@ -276,20 +283,27 @@ namespace Server.Medius
                                 bool CurrentQueueSession()=>clientChannel.Active && ReferenceEquals(data.MagMlsSession,queuedSession) &&
                                     queuedSession.CharacterId==queuedCharacter && queuedSession.State==MagMlsSession.SessionState.Ready && !queuedSession.IsExpired(DateTime.UtcNow);
                                 Program.GameplayLobby.QueueJoin(queuedSession,queuedJoin,
-                                    message=>{if(CurrentQueueSession())Queue(MagPluginRouting.ToMlsClient(Wire(message),queuedApplication),clientChannel);},
+                                    message=>{if(CurrentQueueSession())Queue(MagPluginRouting.ToMlsSession(Wire(message),queuedApplication,queuedSession),clientChannel);},
                                     CurrentQueueSession,
-                                    record=>{if(CurrentQueueSession()&&record.AccountId==queuedCharacter)Queue(MagPluginRouting.ToMlsClient(
-                                        new RT.Models.MAG.MagCharacterRecordNotification {Record=record},queuedApplication),clientChannel);});
+                                    record=>{if(record.AccountId!=queuedCharacter)return;
+                                        if(!CurrentQueueSession()){LogRecordDropped("queue",queuedSession,record);return;}
+                                        Queue(MagPluginRouting.ToMlsSession(new RT.Models.MAG.MagCharacterRecordNotification {Record=record},queuedApplication,queuedSession),clientChannel);
+                                        LogRecordSent("queue",queuedSession,record);});
                                 break;
                             }
                             if (gameplay is RT.Models.MAG.MagJoinGameRequest join)
                             { if (join is RT.Models.MAG.MagRetailJoinGameRequest retailJoin)
                                 Logger.Info($"MAG retail join preference={retailJoin.Preference} value0={retailJoin.Value} value1={retailJoin.Value1} clientType={retailJoin.ClientType} partyId={retailJoin.PartyId}");
-                              Queue(MagPluginRouting.ToMlsClient(Wire(await Program.GameplayLobby.JoinAsync(data.MagMlsSession, join, record => {
+                              var joinSession = data.MagMlsSession;
+                              Queue(MagPluginRouting.ToMlsSession(Wire(await Program.GameplayLobby.JoinAsync(joinSession, join, record => {
+                                // Resolved when the record is published, so a session that signed in again gets its own encoding.
                                 var session = data.MagMlsSession;
-                                if (clientChannel.Active && session.State == MagMlsSession.SessionState.Ready && !session.IsExpired(DateTime.UtcNow) && session.CharacterId == record.AccountId)
-                                    Queue(MagPluginRouting.ToMlsClient(new RT.Models.MAG.MagCharacterRecordNotification { Record = record }, session.ApplicationId), clientChannel);
-                            })), data.ApplicationId), clientChannel); break; }
+                                if (session.CharacterId != record.AccountId) return;
+                                if (!clientChannel.Active || session.State != MagMlsSession.SessionState.Ready || session.IsExpired(DateTime.UtcNow))
+                                { LogRecordDropped("join", session, record); return; }
+                                Queue(MagPluginRouting.ToMlsSession(new RT.Models.MAG.MagCharacterRecordNotification { Record = record }, session.ApplicationId, session), clientChannel);
+                                LogRecordSent("join", session, record);
+                            })), data.ApplicationId, joinSession), clientChannel); break; }
                         }
                         data.MagMlsSession.CharacterStore = Program.CreateCharacterStore();
                         data.MagMlsSession.PortalTickets = Program.PortalTickets;
@@ -306,12 +320,14 @@ namespace Server.Medius
                             void SendPartyMessage(RT.Models.MAG.MagMessage reply)
                             {
                                 if (CurrentPartySession())
-                                    Queue(MagPluginRouting.ToMlsClient(reply, partySession.ApplicationId), clientChannel);
+                                    Queue(MagPluginRouting.ToMlsSession(reply, partySession.ApplicationId, partySession), clientChannel);
                             }
                             partyRegistry.RegisterPartySession(partySession, CurrentPartySession, SendPartyMessage, record =>
                             {
-                                if (record.AccountId == partyCharacter)
-                                    SendPartyMessage(new RT.Models.MAG.MagCharacterRecordNotification {Record = record});
+                                if (record.AccountId != partyCharacter) return;
+                                if (!CurrentPartySession()) { LogRecordDropped("party", partySession, record); return; }
+                                SendPartyMessage(new RT.Models.MAG.MagCharacterRecordNotification {Record = record});
+                                LogRecordSent("party", partySession, record);
                             });
                         }
                         if (data.MagMlsSession.LastRefusal != null)

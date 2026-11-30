@@ -48,6 +48,12 @@ namespace Server.Medius
             return envelope;
         }
 
+        // A message pushed to one MLS session outside its own request handling (queue and status
+        // replies, the character record after an in-match reward, party traffic) is written in the
+        // protocol that session pinned at login, not whatever the server setting says at send time.
+        public static RT_MSG_SERVER_PLUGIN_TO_APP ToMlsSession(MagMessage message, int applicationId, MagMlsSession session) =>
+            ToMlsClient(message, applicationId, (session ?? throw new System.ArgumentNullException(nameof(session))).WireProtocolVersion);
+
         // For payloads outside the MAG message codec, such as retail clan messages.
         public static RT_MSG_SERVER_PLUGIN_TO_APP ToMlsClient(byte[] payload, int applicationId) =>
             new RT_MSG_SERVER_PLUGIN_TO_APP { PluginId = MlsPluginId(applicationId), Payload = payload };
