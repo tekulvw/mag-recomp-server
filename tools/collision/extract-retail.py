@@ -21,6 +21,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='New private bulk-output directory')
     parser.add_argument('--only-map')
     parser.add_argument('--summary-output', type=Path, help='Optional compact metadata report to track in Git')
+    parser.add_argument('--build', default='retail-bcus98110-01.00',
+                        choices=('retail-bcus98110-01.00', 'retail-bcus98110-02.12'),
+                        help='Build label recorded in each map report (2.12 levels come from overlay_levels.py)')
     args = parser.parse_args()
     if args.output.resolve().is_relative_to(args.disc.resolve()) or (args.summary_output and args.summary_output.resolve().is_relative_to(args.disc.resolve())):
         raise ValueError('Outputs must be outside the original disc tree')
@@ -44,7 +47,7 @@ def main():
     maps = []
     for row in selected:
         relative = row['source']['archive']
-        maps.append(catalog.map((args.disc / relative).read_bytes(), 'retail-bcus98110-01.00',
+        maps.append(catalog.map((args.disc / relative).read_bytes(), args.build,
                                 row['map']['map'], {'archive': relative}, row['source']['archive_sha256']))
     totals = {'maps': len(maps), 'unique_packfiles': len(catalog.known),
               'unique_resource_members': len(catalog.resources),
