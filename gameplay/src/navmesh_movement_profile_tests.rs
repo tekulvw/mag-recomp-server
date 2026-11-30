@@ -446,3 +446,50 @@ fn legacy_with_shape(mut artifact: Artifact, shape: Option<BodyShape>) -> Artifa
     artifact.body_shape = shape;
     artifact
 }
+
+/// The projector's exact output for a source set: identities and the
+/// authored angle only.
+fn projected(elf: &str, archive: &str, zpr: &str) -> Vec<u8> {
+    format!(
+        "{{\n  \"schema_version\": 1,\n  \"application_id\": 20231,\n  \"source\": {{\n    \"retail_elf_sha256\": \"{elf}\",\n    \"game_archive_sha256\": \"{archive}\",\n    \"character_zpr_sha256\": \"{zpr}\"\n  }},\n  \"max_ascent_degrees\": 54.0,\n  \"max_no_slide_degrees\": 54.0\n}}\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn the_v1_and_212_projections_are_the_accepted_rules() {
+    let v1 = projected(
+        "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+        "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f",
+        "87c76a863bbe869891ade8719eab12f451b38b22f094cfbc86a294b0bd8b9f98",
+    );
+    let v212 = projected(
+        "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+        "f139102f4c51fdf9ea8ce85b8211c30c013dd8cde164fccaccd1b6f17e4f1a40",
+        "3c9840bb4ff2ee1e4814da761d3473d17e77c98bd74e0bdb232a207f29e6b57a",
+    );
+    for (bytes, digest) in [
+        (
+            &v1,
+            "af01772b4d570e6e5c3bbf92a57101c5e066571cc6a586e8b9ed964cd512070a",
+        ),
+        (
+            &v212,
+            "8f3bf5dc57fa8683d45d52442d5bae382408a3554caefd01650c49f573241918",
+        ),
+    ] {
+        let rules = MovementProfile::from_bytes(bytes).unwrap();
+        assert_eq!(rules.source_sha256(), digest);
+        assert_eq!(rules.slope_degrees(), 54.);
+    }
+    // Mixing the builds' sources is not a projection either build makes.
+    let mixed = projected(
+        "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+        "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f",
+        "3c9840bb4ff2ee1e4814da761d3473d17e77c98bd74e0bdb232a207f29e6b57a",
+    );
+    assert!(matches!(
+        MovementProfile::from_bytes(&mixed),
+        Err(Error("movement_profile_source_mismatch"))
+    ));
+}

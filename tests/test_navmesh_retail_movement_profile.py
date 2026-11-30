@@ -25,10 +25,10 @@ class RetailMovementProfileTests(unittest.TestCase):
         self.elf.write_bytes(b'invented ELF source')
         self.sources = self.tool['SOURCES']
 
-    def stage(self, settings, *, member=MEMBER):
+    def stage(self, settings, *, member=MEMBER, sources=None):
         member_data = f'CharacterSettings = {{ {settings} }}'.encode()
         self.archive.write_bytes(archive_bytes({member: member_data}))
-        self.sources.update(
+        (self.sources if sources is None else sources).update(
             retail_elf_sha256=sha(self.elf.read_bytes()),
             game_archive_sha256=sha(self.archive.read_bytes()),
             character_zpr_sha256=sha(member_data),
@@ -77,3 +77,18 @@ class RetailMovementProfileTests(unittest.TestCase):
                 self.stage(settings)
                 with self.assertRaises(ValueError):
                     self.produce()
+
+    def test_the_212_build_reads_its_own_source_set_only(self):
+        self.assertEqual(self.tool['BUILDS'], {'v1': self.sources, 'v212': self.tool['SOURCES_V212']})
+        v212 = self.tool['SOURCES_V212']
+        self.stage('fMaxAscentAngle = 54, fMaxNoSlideAngle = 54', sources=v212)
+        self.assertEqual(self.tool['produce'](self.elf, self.archive, v212), {
+            'schema_version': 1,
+            'application_id': 20231,
+            'source': v212,
+            'max_ascent_degrees': 54.0,
+            'max_no_slide_degrees': 54.0,
+        })
+        # The default (v1.0) set refuses the 2.12 inputs.
+        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+            self.produce()
