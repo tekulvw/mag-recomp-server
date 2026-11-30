@@ -545,11 +545,23 @@ impl<W: Write> Provider<'_, W> {
         update: crate::structures::HospitalUpdate,
         damage_id: u32,
     ) -> Result<(), &'static str> {
+        self.stage_hospital_update_with(update, damage_id, damage_id)
+    }
+
+    /// [`Self::stage_hospital_update`] with a separate attacker for killed
+    /// occupants.
+    fn stage_hospital_update_with(
+        &mut self,
+        update: crate::structures::HospitalUpdate,
+        damage_id: u32,
+        occupant_attacker: u32,
+    ) -> Result<(), &'static str> {
         let mut bunkers = self
             .bunkers
             .take()
             .ok_or("domination_hospital_world_required")?;
-        let result = self.stage_hospital_presence(&mut bunkers, update, damage_id);
+        let result =
+            self.stage_hospital_presence(&mut bunkers, update, damage_id, occupant_attacker);
         self.bunkers = Some(bunkers);
         result
     }
@@ -559,12 +571,13 @@ impl<W: Write> Provider<'_, W> {
         bunkers: &mut BunkerWorld,
         update: crate::structures::HospitalUpdate,
         damage_id: u32,
+        occupant_attacker: u32,
     ) -> Result<(), &'static str> {
         if update.kills_occupants() || update.kills_gunner() {
             let previous = self.engine.bunker_world.replace(bunkers.clone());
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),
-                damage_id,
+                occupant_attacker,
                 (!update.kills_occupants()).then_some(0),
                 self.native,
                 self.now,
@@ -1187,7 +1200,11 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
         Ok(())
     }
 
-    fn prepare_vehicles(&mut self, requests: &[VehicleRequest]) -> Result<(), &'static str> {
+    fn prepare_vehicles(
+        &mut self,
+        requests: &[VehicleRequest],
+        completer: Option<u16>,
+    ) -> Result<(), &'static str> {
         for request in requests {
             let spawn = request.point.native_id as u16;
             if self.state.known_empty_vehicle_spawns.contains(&spawn) {
@@ -1232,7 +1249,19 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
                 request.hook == VehicleHook::OnFspActivate,
                 damage_id,
             )?;
-            self.stage_hospital_update(update, damage_id)?;
+            // 2.12: the occupants of a hospital destroyed by its objective are
+            // killed by the player who completed it (kill feed and credit),
+            // not by the objective, which credits each victim with itself.
+            let occupant_attacker = match completer {
+                Some(player)
+                    if request.hook == VehicleHook::OnFspDeactivate
+                        && self.engine.v212.is_some() =>
+                {
+                    0x0380_0000 | u32::from(player)
+                }
+                _ => damage_id,
+            };
+            self.stage_hospital_update_with(update, damage_id, occupant_attacker)?;
         }
         Ok(())
     }
