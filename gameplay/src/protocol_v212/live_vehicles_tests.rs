@@ -912,3 +912,60 @@ fn a_gunner_owns_the_turret_until_it_leaves() {
         Some(0xffff)
     );
 }
+
+/// Test aid: `MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE` fixes an objective's
+/// f5 (bool) and f9 (s32 sequence index) on every update that carries it.
+#[test]
+fn objective_fields_can_be_overridden_for_one_objective() {
+    let v1 = replication::ObjectiveSequenceDelta::encode_batches(
+        &[
+            replication::ObjectiveSequenceDelta {
+                object_index: 47,
+                sequence_index: 3,
+                start_time_ms: 9,
+            },
+            replication::ObjectiveSequenceDelta {
+                object_index: 48,
+                sequence_index: 0,
+                start_time_ms: 9,
+            },
+        ],
+        5,
+        retail(),
+    )
+    .unwrap()
+    .remove(0);
+    let map = IndexMap::default()
+        .with_objective_field_overrides("48:f9=1, 48:f5=1,48:f0=1")
+        .unwrap();
+    let done = to_v212(&v1, 1, u32::MAX, &map);
+    assert_eq!(done.notes, ["v212_objective_field_overridden"]);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 13);
+    // Objective 47 unchanged: only f9 3 and f10.
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 47);
+    assert_eq!(b.read(9).unwrap(), 0);
+    assert_eq!(b.read(1 + 32).unwrap(), 1 << 32 | 3);
+    assert_eq!(b.read(1 + 32).unwrap(), 1 << 32 | 9);
+    // Objective 48: f0 (active) 1 and f5 1 added, f9 1 instead of 0, f10 kept.
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 48);
+    assert_eq!(b.read(2).unwrap(), 0b11, "f0 active");
+    assert_eq!(b.read(4).unwrap(), 0);
+    assert_eq!(b.read(2).unwrap(), 0b11, "f5");
+    assert_eq!(b.read(3).unwrap(), 0);
+    assert_eq!(b.read(1 + 32).unwrap(), 1 << 32 | 1, "f9");
+    assert_eq!(b.read(1 + 32).unwrap(), 1 << 32 | 9);
+    assert_eq!(b.read(1).unwrap(), 0);
+    for bad in ["48:f2=1", "48:f5=2", "x:f9=1", "48:f9", "48:f9=1,48:f9=2"] {
+        assert!(
+            IndexMap::default()
+                .with_objective_field_overrides(bad)
+                .is_err(),
+            "{bad}"
+        );
+    }
+    let negative = IndexMap::default()
+        .with_objective_field_overrides("3:f9=-1")
+        .unwrap();
+    assert_eq!(negative.describe_objective_field_overrides(), ["3:f9=-1"]);
+}
