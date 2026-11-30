@@ -307,6 +307,8 @@ fn a_212_world_joins_through_the_live_transcoder() {
         1 << 3 | 1 << 8 | 1 << 9
     );
     assert!(entered.iter().any(|m| m[..2] == [0x02, 0x15]));
+    // ClockEndGameTime was held with the rest and goes out first.
+    assert_eq!(&entered[0][..2], &[0x02, 0x0e]);
     let stages = records(&engine, "v212_snapshot_stage");
     assert_eq!(stages[1]["stage"], "released");
     assert_eq!(stages[1]["trigger"], "enter");

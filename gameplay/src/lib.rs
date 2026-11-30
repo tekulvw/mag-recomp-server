@@ -2749,6 +2749,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_fields"] = json!(config.fields.describe());
                     configured["v212_drop_messages"] = json!(config.dropped_messages());
                     configured["v212_defer_types"] = json!(config.defer_type_numbers());
+                    configured["v212_round_seconds"] = json!(config.round_seconds);
                     configured["v212_objective_states"] = json!(config.indices.describe_states());
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;
