@@ -962,14 +962,23 @@ MAG_GAMEPLAY_PORT=31000
 Domination) must name the worker's mode in the **v1.0** numbering: 0 for
 Sabotage.
 
-## A second local 2.12 world for Domination (opt-in)
+## Extra local 2.12 worlds for Domination and Acquisition (opt-in)
 
-The one local world above serves one mode. `MAG_V212_DOMINATION_GAMEPLAY_HOST`
-adds a second gameplay worker for Domination on the same local DME, so the
-main world (Sabotage, `MagGameType` 0) and Domination run side by side. It is
-accepted only with the 2.12 character profile, `MAG_LOCAL_DME=1`,
-`MAG_V212_LOCAL_GAMEPLAY=1` and no `MAG_WORLD_REGISTRY`; anything else refuses
-to start. Unset, Medius runs the single world exactly as before.
+The one local world above serves one mode. Each mode below may add one more
+gameplay worker of its own on the same local DME, so the main world (Sabotage,
+`MagGameType` 0) and the extra worlds run side by side. A mode's world is enabled
+by its `_GAMEPLAY_HOST` variable; its other variables without that host refuse
+to start. Any extra world is accepted only with the 2.12 character profile,
+`MAG_LOCAL_DME=1`, `MAG_V212_LOCAL_GAMEPLAY=1` and no `MAG_WORLD_REGISTRY`;
+anything else refuses to start. With no extra world set, Medius runs the single
+world exactly as before.
+
+| Mode | 2.12 mask | v1.0 type | Admin name | Default minimum | Per-side minimum |
+|---|---|---|---|---|---|
+| Domination | `0x10` | 2 | `domination` | 2 (lowest 2) | 1 and 1 |
+| Acquisition | `0x04` | 1 | `acquisition` | 1 (lowest 1) | 0 and 0 |
+
+Domination:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -979,21 +988,37 @@ to start. Unset, Medius runs the single world exactly as before.
 | `MAG_V212_DOMINATION_MAXIMUM_PLAYERS` | `32` | Humans the world admits (2-64). |
 | `MAG_V212_DOMINATION_WORLD_CAPACITY` | `256` | Characters the world may hold; profiles larger than this are not offered. |
 
-- The Domination worker runs `--match-profiles`. Its world may advertise only
-  some ordered faction pairs (the 2.12 test world serves one, Baku with Valor
+Acquisition:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_V212_ACQUISITION_GAMEPLAY_HOST` | unset (off) | Bridge host of the Acquisition worker. |
+| `MAG_V212_ACQUISITION_GAMEPLAY_PORT` | `31000` | Its bridge port. |
+| `MAG_V212_ACQUISITION_MINIMUM_PLAYERS` | `1` | Humans a match needs (1-maximum). No side needs a human. |
+| `MAG_V212_ACQUISITION_MAXIMUM_PLAYERS` | `32` | Humans the world admits (1-64). |
+| `MAG_V212_ACQUISITION_WORLD_CAPACITY` | `256` | Characters the world may hold; profiles larger than this are not offered. |
+
+- Each worker runs `--match-profiles`. Its world may advertise only some ordered
+  faction pairs (the 2.12 Domination test world serves one, Baku with Valor
   attacking SVER). A join from a faction that no advertised pair includes is
   refused at once with result 2 and logged as `faction_not_served`. It does not
   wait in a queue that could never form a match.
+- Acquisition's per-side minimum of 0 lets one human start a match alone, but
+  only on a profile the worker fills with bots (`bot_fill_total`, capability
+  `bot_fill_v1`). A profile without bots still needs a human on each side.
 - A 2.12 join's mode mask is translated to the v1.0 game type (mask `0x10`,
-  GameType256, is Domination, 2). Joins for Domination go to the Domination
-  world's faction matchmaking. Every other join goes to the main world as
-  before, answered through the queue reply.
-- Status `0x0264` adds the Domination world's rows to the main world's.
-- The main world must start. If the Domination worker cannot be reached, the
-  main world still starts, Domination joins are refused with result 2
-  (`extra_world_unavailable`), and the Domination world is started again every
-  10 s. Its admin name (kill, status) is `domination`, and the status mode is
-  `local-worlds`.
+  GameType256, is Domination, 2; mask `0x04`, GameType128, is Acquisition, 1).
+  A join for a mode with an extra world goes to that world's faction
+  matchmaking. Every other join goes to the main world as before, answered
+  through the queue reply; with `MAG_V212_ACQUISITION_GAMEPLAY_HOST` unset, an
+  Acquisition join is refused there as `mode_not_current`, as before.
+- Status `0x0264` adds each started extra world's rows to the main world's, and
+  takes that mode's minimum players from its world.
+- The main world must start. If an extra world's worker cannot be reached, the
+  main world and the other extra worlds still start, that mode's joins are
+  refused with result 2 (`extra_world_unavailable`), and that world is started
+  again every 10 s. Each extra world's admin name (kill, status) is its mode
+  name above, and the status mode is `local-worlds`.
 
 ## Offline checks
 
