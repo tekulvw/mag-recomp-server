@@ -652,3 +652,41 @@ fn seat_messages_name_the_engine_emplacement() {
         Ok(Inbound::Forward(message([0x02, 0x16], 0x0d80_0004, 2, &[])))
     );
 }
+
+/// Objective interactions (03EA) carry flagged handles both ways; the
+/// flag-agnostic conversion leaves them exactly as the handle conversion did.
+#[test]
+fn objective_interaction_handles_are_unchanged() {
+    use super::super::live::{Dialect, Inbound, LiveConfig};
+    let opt_in = super::super::OptIn::from_value(Some("1")).unwrap();
+    let dialect = Dialect::new(opt_in, LiveConfig::default());
+    // Live 1793 Domination captures: the client names objective 0x0d80_00NN
+    // and the engine receives 0x0c80_00NN (Sabotage uplink 1, Domination 0x27).
+    for index in [1u8, 0x27] {
+        let client = [0x03, 0xea, 0x0d, 0x80, 0x00, index, 0x02, 0x00, 0x01, 0x00];
+        let engine = [0x03, 0xea, 0x0c, 0x80, 0x00, index, 0x02, 0x00, 0x01, 0x00];
+        assert_eq!(
+            dialect.inbound(&client),
+            Ok(Inbound::Forward(engine.to_vec()))
+        );
+        assert_eq!(dialect.outbound(&engine).messages, vec![client.to_vec()]);
+    }
+    // Every flagged handle converts as before, both ways.
+    let map = IndexMap::default();
+    for direction in [Direction::ToV212, Direction::ToV1] {
+        let cx = Cx {
+            direction,
+            map: &map,
+            fields: &ALL_FIELDS,
+            object: None,
+            seats: None,
+        };
+        for t in 0..=22u32 {
+            for index in [0u32, 1, 0x27, 0xffff] {
+                let handle = t << 24 | 0x0080_0000 | index;
+                assert_eq!(cx.object_id(handle), cx.handle(handle), "{handle:#x}");
+            }
+        }
+        assert_eq!(cx.object_id(u32::MAX), Ok(u32::MAX));
+    }
+}
