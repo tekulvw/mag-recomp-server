@@ -854,7 +854,7 @@ fn the_state_actor_names_the_owner_and_the_controlling_team() {
 }
 
 #[test]
-fn capture_points_name_the_holder_and_the_capturing_team() {
+fn capture_points_name_the_acting_team_then_the_holder() {
     let profile = retail();
     let update = |state| {
         ObjectiveStateSnapshot {
@@ -878,15 +878,16 @@ fn capture_points_name_the_holder_and_the_capturing_team() {
         .with_capture_teams(true);
     assert!(map.capture_teams());
     for (state, expected) in [
+        // [acting team, holding team]
         (ObjectiveState::Inactive, [1, 1]),
         (ObjectiveState::Deactivated, [1, 1]),
-        (ObjectiveState::Activating, [1, 0]),
+        (ObjectiveState::Activating, [0, 1]),
         (ObjectiveState::Activated, [0, 0]),
-        (ObjectiveState::Deactivating, [0, 1]),
+        (ObjectiveState::Deactivating, [1, 0]),
         (ObjectiveState::Completed, [0, 0]),
-        (ObjectiveState::Retaking, [0, 1]),
+        (ObjectiveState::Retaking, [1, 0]),
         (ObjectiveState::Retaken, [1, 1]),
-        (ObjectiveState::CancelRetaken, [1, 0]),
+        (ObjectiveState::CancelRetaken, [0, 1]),
         (ObjectiveState::Locked, [1, 1]),
     ] {
         let v1 = update(state);

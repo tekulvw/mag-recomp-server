@@ -316,11 +316,12 @@ impl IndexMap {
     /// objective they activated, are holding, completed or are retaking from;
     /// otherwise its owner does. Unknown owners count as team 0.
     ///
-    /// With capture teams (Domination), the first member is the team holding
-    /// the point now and the second the team acting on it: the capturing team
-    /// while a capture or its reversal runs (the client's progress bar shows
-    /// that team's capture), else the holder. The catalog owner is the
-    /// defender and its other team the attacker.
+    /// With capture teams (Domination), the first member is the team acting
+    /// on the point (the capturing team while a capture or its reversal runs,
+    /// else the team holding it) and the second the team holding it now. A
+    /// live 2.12 client takes the first member as the securing team: with the
+    /// holder first, a Valor capture read as the enemy's. The catalog owner is
+    /// the defender and its other team the attacker.
     fn owner_and_controller(&self, object: Option<u16>, state: u8) -> [u8; 2] {
         if let Some(extra) = self.state_extra {
             return extra;
@@ -332,14 +333,14 @@ impl IndexMap {
         if self.capture_teams && owner <= 1 {
             let (defender, attacker) = (owner, 1 - owner);
             return match state {
-                // Activating: defenders hold, attackers capture.
-                // CancelRetaken: defenders hold again, attackers reverse it.
-                2 | 12 => [defender, attacker],
+                // Activating: attackers capture, defenders hold.
+                // CancelRetaken: attackers reverse it, defenders hold again.
+                2 | 12 => [attacker, defender],
                 // Activated, Completed: attackers hold.
                 3 | 7 => [attacker, attacker],
-                // Deactivating, Repairing, Retaking: attackers hold,
-                // defenders act on the point.
-                4 | 5 | 10 => [attacker, defender],
+                // Deactivating, Repairing, Retaking: defenders act on the
+                // point, attackers hold.
+                4 | 5 | 10 => [defender, attacker],
                 // Inactive, Deactivated, Repaired, Failed, Locked, Retaken
                 // and anything else: defenders hold.
                 _ => [defender, defender],
