@@ -449,6 +449,7 @@ to one of them:
 | `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`, `ground`, `helo`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. A life selected at a hospital (with `emplacement` off) or at a vehicle passenger point (with `ground` off) starts on foot at the squad's alternate insertion instead (`spawn_fallback` reason `v212_hospital_not_sent` / `v212_ground_vehicle_not_sent`): the client never received that mount and would get a life it cannot show. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements. The 2.12 client binds an emplacement to its level entity's authored index; list indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client probably binds an emplacement to its hospital by spawn point (field 12) rather than by index; sending the same emplacement at two indices tells. |
+| `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` | unset | Test aid: `1` sends the Turrets an update creates in an update of their own (same header, the Turret list only: active, owner `0xffff` unless a gunner is set, `turret_owner` = the parent's 2.12 index, inventory), ahead of the update that creates their parent with its `turret_N` (`v212_turret_created_first`). The 2.12 client decodes an update's lists in ascending type order, so an emplacement (14) created together with its Turret (21) names a Turret that does not exist yet; the client probably attaches the seat's turret kit only to a Turret that is already live. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 A seated character (Character state 14) names its vehicle in the state's
@@ -463,28 +464,13 @@ remapped like handles (an emplacement is 14 from the client, 13 for the engine).
 (a test aid, off by default) follows every outbound ObjectUpdate that seats a
 character with a 2.12 MountSeat (`0228`: the vehicle's packed handle, the
 seat, the character's packed handle), in case the 2.12 client needs the mount
-event as well as the state; the engine never sends MountSeat. The server
+event as well as the state; the engine never sends MountSeat. `flagless` sends
+the vehicle as `type << 24 | index`, the form the client's own MountSeat uses.
+The client keeps its own Character state: it answers a server-written state
+for its own character with a refused CorrectionAck (field 4), whether that
+state seats or unseats it. The server
 sends no seat-type values, so 2.12's renumbered seat types (None 3 → 5) need
 no change here.
-
-`MAG_GAMEPLAY_V212_SEAT_REENTRY_MS=<1-5000>` (off by default, unset or 0) sends
-a seat change within one hospital (the 2.12 client's [C]) in two steps. The 2.12
-client binds the gunner to the emplacement's turret kit only when its Character
-enters the mounted state (14). A seated-to-seated update changes only the seat
-bytes, so the client never enters that state again. With the switch on:
-
-1. The reply to the MountSeat puts the occupant on foot in place (state 1, no
-   position or yaw) and frees its seat in the emplacement ownership.
-2. After the given milliseconds, the world tick sends every client the seated
-   Character state alone.
-3. A separate update follows with the emplacement and Turret ownership and the
-   gunner seat's inventory.
-
-With `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES=1`, a MountSeat goes out between
-steps 2 and 3. The engine records `v212_seat_reentry` with phase `seated`, or
-`stale` when the occupant left, died or changed seat again before the delay
-passed. Fresh mounts and spawns into a seat already enter the mounted state and
-are unchanged.
 
 With `emplacement`, a v1.0 emplacement (type 13, 25 fields) goes out as a 2.12
 emplacement (type 14, 16 fields): fields 0-5 as in v1.0 (active, owner, update

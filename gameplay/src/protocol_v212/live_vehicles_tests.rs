@@ -201,6 +201,62 @@ fn a_created_emplacement_creates_its_first_turret() {
     assert_eq!(done.notes, ["v212_field_without_212_slot"]);
 }
 
+/// With `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST=1`, a created emplacement's
+/// Turret goes out first in an update of its own, so it exists when the
+/// emplacement's `turret_0` names it; the emplacement follows without a
+/// Turret list.
+#[test]
+fn a_created_turret_can_go_out_ahead_of_its_emplacement() {
+    use super::super::live::{Dialect, LiveConfig};
+    let v1 = replication::DefensiveEmplacementCreation::encode_list_with_profile(
+        20,
+        5,
+        &[emplacement(4, 9)],
+        retail(),
+    )
+    .unwrap();
+    let map = vehicles("emplacement,turret", None);
+    let map = map.with_vehicles(map.vehicles().with_turret_create_first(Some("1")).unwrap());
+    let done = to_v212(&v1, 1, u32::MAX, &map);
+    assert_eq!(done.notes, ["v212_turret_created_first"]);
+    let ahead = done.ahead.as_deref().expect("the Turret update");
+    let (mut b, sequence, mask) = header_212(ahead);
+    assert_eq!((sequence, mask), (20, 1 << 21));
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
+    assert_eq!(b.read(2).unwrap(), 0b11, "active");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 0xffff, "owner");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11, "turret_owner");
+    assert_eq!(b.read(6).unwrap(), 0);
+    assert_eq!(b.read(1).unwrap(), 0, "end of turrets");
+    assert!(b.remaining() < 8);
+
+    let (mut b, sequence, mask) = header_212(&done.bytes);
+    assert_eq!((sequence, mask), (20, 1 << 14), "no Turret list");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11);
+    skip(&mut b, 1 + 1 + 1 + 16 + 1 + 1 + 32 + 1 + 8 + 1 + 8);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8, "turret_0");
+
+    // The Turret update is the first of two, each numbered by the caller.
+    let opt_in = super::super::OptIn::from_value(Some("1")).unwrap();
+    let config = LiveConfig::default()
+        .with_vehicles(Some("emplacement,turret"), None, Some("4=11"))
+        .unwrap()
+        .with_turret_create_first(Some("1"))
+        .unwrap();
+    let out = Dialect::new(opt_in, config).outbound(&v1);
+    assert_eq!(out.messages, [ahead.to_vec(), done.bytes.clone()]);
+    // Off by default: one update, as before.
+    let config = LiveConfig::default()
+        .with_vehicles(Some("emplacement,turret"), None, Some("4=11"))
+        .unwrap();
+    assert_eq!(Dialect::new(opt_in, config).outbound(&v1).messages.len(), 1);
+    assert!(
+        LiveConfig::default()
+            .with_turret_create_first(Some("yes"))
+            .is_err()
+    );
+}
+
 #[test]
 fn turret_aim_and_inventory_go_to_the_turret_object() {
     let v1 = hospital_aim(4);
@@ -600,6 +656,15 @@ fn a_seating_update_can_be_followed_by_a_mount_seat() {
         mount,
         &[
             0x02, 0x28, 0x0e, 0x80, 0x00, 0x0b, 0, 0, 0, 12, 0x03, 0x80, 0x00, 0x07
+        ]
+    );
+    // `flagless` names the vehicle as the client's own MountSeat does.
+    config = config.with_seat_mount_messages(Some("flagless")).unwrap();
+    let flagless = Dialect::new(opt_in, config).outbound(&v1);
+    assert_eq!(
+        flagless.messages.last().unwrap(),
+        &[
+            0x02, 0x28, 0x0e, 0x00, 0x00, 0x0b, 0, 0, 0, 12, 0x03, 0x80, 0x00, 0x07
         ]
     );
     assert!(

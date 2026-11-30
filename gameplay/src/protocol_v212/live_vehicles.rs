@@ -81,12 +81,15 @@ pub const TURRET_INVENTORY_SLOTS_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_INVENTORY
 /// Test aid: `<v1 index>:<2.12 index>` sends that one emplacement, at that
 /// 2.12 index, and drops every other (`v212_emplacement_filtered`).
 pub const EMPLACEMENT_ONLY_ENV: &str = "MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY";
+/// `1`: a newly created Turret goes out in its own update ahead of its
+/// parent's (see [`Vehicles::with_turret_create_first`]).
+pub const TURRET_CREATE_FIRST_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST";
 
 const GROUND: u8 = 1;
 const HELO: u8 = 2;
 const EMPLACEMENT_V1: u8 = 13;
 const EMPLACEMENT_V212: u8 = 14;
-const TURRET: u8 = 21;
+pub(super) const TURRET: u8 = 21;
 /// The 2.12 fields every vehicle shares.
 const BASE_FIELDS: usize = 16;
 const TURRET_FIELDS: usize = 9;
@@ -105,6 +108,7 @@ pub struct Vehicles {
     helos: bool,
     turret_inventory_slots: Option<u8>,
     emplacement_only: Option<(u16, u16)>,
+    turret_create_first: bool,
 }
 impl Vehicles {
     pub const NONE: Self = Self {
@@ -114,7 +118,25 @@ impl Vehicles {
         helos: false,
         turret_inventory_slots: None,
         emplacement_only: None,
+        turret_create_first: false,
     };
+    /// The 2.12 client decodes an update's lists in ascending type order, so
+    /// a parent (emplacement 14, ground vehicle 1) created in the same update
+    /// as its Turrets (21) names Turrets that do not exist yet, and the client
+    /// attaches no turret kit to the seat. With this on, the Turrets a parent
+    /// creates go out first in their own update (active, turret_owner, owner,
+    /// inventory), followed by the parent's update with its `turret_N`.
+    pub fn with_turret_create_first(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.turret_create_first = match value.unwrap_or("").trim() {
+            "" | "0" => false,
+            "1" => true,
+            _ => return Err("invalid_v212_turret_create_first"),
+        };
+        Ok(self)
+    }
+    pub fn turret_create_first(self) -> bool {
+        self.turret_create_first
+    }
     /// Sends one emplacement only, `<v1 index>:<2.12 index>` (both below 16).
     pub fn with_emplacement_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.emplacement_only = match value.map(str::trim).filter(|v| !v.is_empty()) {
@@ -284,6 +306,8 @@ fn write_object(
 pub(super) struct Pending {
     /// To 2.12: Turret objects by slot.
     turrets: BTreeMap<u16, Fields<TURRET_FIELDS>>,
+    /// To 2.12: the slots of Turrets created by this update.
+    created: Vec<u16>,
     /// To v1.0: vehicle fields from client reports, by v1.0 type and index.
     v1_objects: BTreeMap<(u8, u16), Vec<Option<BitOut>>>,
     /// To v1.0: where each written list starts in the body, by v1.0 type.
@@ -300,6 +324,36 @@ impl Pending {
     }
     pub(super) fn is_empty(&self) -> bool {
         self.turrets.is_empty() && self.v1_objects.is_empty()
+    }
+    /// With `turret_create_first`, removes the Turrets this update creates
+    /// and returns them as a Turret list (with its end bit) for an update of
+    /// their own, sent ahead. A created Turret without an owner gets the
+    /// server's (0xffff).
+    pub(super) fn take_created_turrets(
+        &mut self,
+        cx: Cx<'_>,
+        notes: &mut Vec<&'static str>,
+    ) -> Result<Option<BitOut>, &'static str> {
+        if cx.direction != Direction::ToV212
+            || !cx.map.vehicles().turret_create_first
+            || self.created.is_empty()
+        {
+            return Ok(None);
+        }
+        let allowed = cx.fields.allowed(TURRET);
+        let mut list = BitOut::new();
+        for slot in std::mem::take(&mut self.created) {
+            let Some(mut fields) = self.turrets.remove(&slot) else {
+                continue;
+            };
+            if fields[1].is_none() {
+                fields[1] = Some(value(NO_OWNER, 16)?);
+            }
+            write_object(&mut list, slot, &mut fields, allowed, notes)?;
+        }
+        list.write(0, 1)?;
+        notes.push("v212_turret_created_first");
+        Ok(Some(list))
     }
     fn v1_object(&mut self, v1_type: u8, index: u16) -> &mut Vec<Option<BitOut>> {
         let fields = v1_vehicle_codecs(v1_type).map_or(0, |codecs| codecs.len());
@@ -529,6 +583,7 @@ fn vehicle(
             turret[0] = Some(value(1, 1)?);
             turret[2] = Some(value(out_index.into(), 16)?);
             turret_refs[block] = Some(slot);
+            pending.created.push(slot);
         }
         turret[1] = v1[fields[0]].take();
         turret[3] = v1[fields[1]].take();
