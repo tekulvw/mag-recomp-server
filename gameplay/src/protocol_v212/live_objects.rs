@@ -19,8 +19,13 @@
 //!   the pair count.
 //! - **Objective, Projectile, Mine, DynamicSupplyPoint, DmgVolume:** the same
 //!   fields under the new type number.
-//! - **Everything else** (vehicles, emplacements, platoons, companies, AiSquad,
-//!   Observer and the new 2.12 types) is dropped from the update and noted.
+//! - **Vehicles and emplacements** (v1.0 types 1, 2 and 13): the engine's
+//!   lists are parsed with their v1.0 field lists and dropped
+//!   (`v212_vehicle_dropped`), so the rest of the update still goes out.
+//!   2.12 splits their turrets into Turret (21) objects.
+//! - **Everything else** (platoons, companies, AiSquad, Observer and the new
+//!   2.12 types) is dropped from the update and noted. GroundDrone (22) has no
+//!   2.12 client pool, so it is never sent.
 //!
 //! Packed handles inside fields (squad tagged object, damage attacker and
 //! source, ability targets, projectile shooter) are renumbered too.
@@ -35,6 +40,8 @@ const HANDLE_FLAG: u32 = 0x0080_0000;
 const ITEM_BITS: usize = 12;
 const INVENTORY_SLOTS: usize = 22;
 const INVENTORIES: usize = 5;
+/// Item slots the engine writes in a v1.0 NetTurretInventory.
+const TURRET_INVENTORY_SLOTS: usize = 3;
 
 /// MSB-first bit reader.
 pub(crate) struct BitIn<'a> {
@@ -487,6 +494,10 @@ enum Codec {
     /// NetFieldStateActor: state u8 (renumbered by configuration), change
     /// time u32, actor u16; 2.12 appends two u8 members (sent as 0).
     StateActor,
+    /// NetTurretInventory: version u8, then per slot a presence bit and, when
+    /// present, a 12-bit item. The slot count is not sent; the engine writes
+    /// three.
+    TurretInventory,
     /// The engine never writes this field and its width is not recorded; a
     /// changed one cannot be transcoded.
     Unknown,
@@ -566,6 +577,17 @@ fn transcode_payload(
             cx.remap16(IndexKind::Squad, src, dst)?;
             dst.copy(src, 32 + 1)?;
             transcode_payload(Codec::Handle, src, dst, cx)
+        }
+        Codec::TurretInventory => {
+            dst.copy(src, 8)?;
+            for _ in 0..TURRET_INVENTORY_SLOTS {
+                let present = src.read(1)?;
+                dst.write(present, 1)?;
+                if present == 1 {
+                    dst.copy(src, ITEM_BITS)?;
+                }
+            }
+            Ok(())
         }
         Codec::Unknown => Err("v212_unknown_field_codec"),
     }
@@ -724,6 +746,72 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
         10 | 11 => return Err("v212_platoon_company_layout_unresolved"),
         _ => return Err("v212_unknown_object_type"),
     })
+}
+
+/// The v1.0 field lists the engine writes for the vehicle family: ground
+/// vehicles (1), helos (2) and defensive emplacements (13). Their 2.12 lists
+/// are different (turret blocks become Turret objects), so these lists are
+/// only parsed, to drop them without losing the rest of the update.
+///
+/// Every vehicle starts with the same 25 fields: active, owner, u16, type
+/// token, faction/modifier u8, state u8, two turret owners (u16), two turret
+/// blocks {yaw 11, pitch 10, inventory, primary, secondary}, damage model,
+/// team u8, spawn point u16, overheat u8 and three fields the engine never
+/// writes. Ground vehicles add position, rotation, brake, throttle and smoke;
+/// helos add path time and flight state.
+fn v1_vehicle_codecs(v1_type: u8) -> Option<Vec<Codec>> {
+    let turret = [
+        Bits(11),
+        Bits(10),
+        Codec::TurretInventory,
+        Bits(24),
+        Bits(24),
+    ];
+    let mut codecs = vec![
+        Bits(1),
+        Bits(16),
+        Bits(16),
+        Bits(32),
+        Bits(8),
+        Bits(8),
+        Bits(16),
+        Bits(16),
+    ];
+    codecs.extend(turret);
+    codecs.extend(turret);
+    codecs.extend([
+        Damage,
+        Bits(8),
+        Bits(16),
+        Bits(8),
+        Unknown,
+        Unknown,
+        Unknown,
+    ]);
+    match v1_type {
+        1 => codecs.extend([Bits(49), Bits(44), Bits(1), Bits(10), Bits(1)]),
+        2 => codecs.extend([Bits(8), Bits(8)]),
+        13 => {}
+        _ => return None,
+    }
+    Some(codecs)
+}
+
+/// Parses one v1.0 vehicle-family list to its end bit and discards it.
+fn skip_vehicle_list(
+    codecs: &[Codec],
+    src: &mut BitIn<'_>,
+    cx: Cx<'_>,
+) -> Result<(), &'static str> {
+    while src.read(1)? == 1 {
+        src.read(16)?;
+        for codec in codecs {
+            if src.read(1)? == 1 {
+                transcode_payload(*codec, src, &mut BitOut::new(), cx)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The types whose fields are identical in both builds.
@@ -983,8 +1071,20 @@ fn transcode(
         {
             Ok(layout) => layout,
             Err(reason) => {
-                // A dropped type is safe to skip only when its list is empty
-                // or nothing follows it.
+                // The engine's vehicle lists are parsed past, so the types
+                // after them still go out.
+                if direction == Direction::ToV212
+                    && let Some(codecs) = v1_type.and_then(v1_vehicle_codecs)
+                {
+                    let start = src.pos;
+                    skip_vehicle_list(&codecs, &mut src, cx)?;
+                    if src.pos > start + 1 {
+                        notes.push("v212_vehicle_dropped");
+                    }
+                    continue;
+                }
+                // Another dropped type is safe to skip only when its list is
+                // empty or nothing follows it.
                 if src.read(1)? == 0 {
                     continue;
                 }
