@@ -795,3 +795,52 @@ fn a_1793_world_without_hospitals_starts_a_hospital_life_on_foot() {
     tick_until_alive(&mut engine);
     assert_eq!(engine.active.as_ref().unwrap().mounted_bunker, Some(6));
 }
+
+/// `--development-hospital-health` starts operational hospitals at the given
+/// quarter points (per index or for all), keeps their maximum, reapplies on a
+/// match reset and records it; repair still reaches full health.
+#[test]
+fn development_hospital_health_starts_low_and_repairs_to_full() {
+    use crate::development_hospital_health::Config;
+    let config = Config::default()
+        .with_value("108")
+        .unwrap()
+        .with_value("6:500")
+        .unwrap();
+    let mut engine = fixture().with_development_hospital_health(config);
+    let world = engine.bunker_world.as_ref().unwrap();
+    let max = world.bunkers[&5].health.max;
+    assert_eq!(world.bunkers[&5].damage.health_quarter_points, 108);
+    assert_eq!(
+        world.bunkers[&6].damage.health_quarter_points,
+        500.min((max * 4.0) as u16)
+    );
+    assert_eq!(
+        world.bunkers[&5].damage.conditions,
+        world.bunkers[&5].health.conditions()
+    );
+    // A reset restores full health, then the lever applies again.
+    engine.reset_bunker_world(0).unwrap();
+    let world = engine.bunker_world.as_mut().unwrap();
+    assert_eq!(world.bunkers[&5].damage.health_quarter_points, 108);
+    assert_eq!(world.bunkers[&5].health.max, max, "maximum unchanged");
+    world
+        .bunkers
+        .get_mut(&5)
+        .unwrap()
+        .health
+        .repair(max)
+        .unwrap();
+    assert_eq!(world.bunkers[&5].health.wire_health(), (max * 4.0) as u16);
+    let log = String::from_utf8_lossy(&engine.writer).to_string();
+    assert!(
+        log.contains(r#""op":"development_hospital_health""#),
+        "{log}"
+    );
+    assert!(log.contains(r#""quarter_points":108"#), "{log}");
+    // A destroyed hospital is left alone.
+    let mut world = engine.bunker_world.clone().unwrap();
+    world.bunkers.get_mut(&5).unwrap().vehicle_state = VehicleState::Destroyed;
+    let applied = world.apply_development_health(&Config::default().with_value("40").unwrap());
+    assert!(applied.iter().all(|(index, ..)| *index != 5));
+}

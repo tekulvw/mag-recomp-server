@@ -95,6 +95,7 @@ pub mod correction_ack;
 pub mod damage;
 mod death_notifications;
 mod development_bot_movement;
+pub mod development_hospital_health;
 pub mod development_spawn_correction;
 pub mod domination_callbacks;
 pub mod domination_control;
@@ -1542,6 +1543,8 @@ pub struct Engine<W: Write> {
     development_dummy_position: Option<replication::CharacterPosition>,
     /// `--development-spawn-correction`; `None` leaves every output unchanged.
     development_spawn_correction: Option<development_spawn_correction::Config>,
+    /// `--development-hospital-health`; `None` leaves every output unchanged.
+    development_hospital_health: Option<development_hospital_health::Config>,
     collision_world: Option<collision::CollisionWorld>,
     navmesh_world: Option<std::sync::Arc<navmesh::NavMesh>>,
     spawn_catalog: Option<spawn_catalog::SpawnCatalog>,
@@ -1911,6 +1914,38 @@ impl<W: Write> Engine<W> {
     pub fn with_per_recipient_reply_budget(mut self) -> Self {
         self.per_recipient_reply_budget = true;
         self
+    }
+    /// Starts hospitals at the configured health (`--development-hospital-health`).
+    pub fn with_development_hospital_health(
+        mut self,
+        config: development_hospital_health::Config,
+    ) -> Self {
+        if !config.is_empty() {
+            if let Some(world) = &mut self.bunker_world {
+                world.apply_development_health(&config);
+            }
+            self.development_hospital_health = Some(config);
+        }
+        self
+    }
+    /// Resets the hospitals for a new match, then applies
+    /// `--development-hospital-health` and records what it set.
+    pub(crate) fn reset_bunker_world(&mut self, wall: u64) -> Result<(), &'static str> {
+        let Some(world) = &mut self.bunker_world else {
+            return Ok(());
+        };
+        world.reset();
+        if let Some(config) = &self.development_hospital_health {
+            let applied = world.apply_development_health(config);
+            self.record(
+                json!({"op":"development_hospital_health","hospitals":applied.iter()
+                    .map(|(index, points, conditions)| json!({"index":index,
+                        "quarter_points":points,"conditions":conditions}))
+                    .collect::<Vec<_>>()}),
+                wall,
+            )?;
+        }
+        Ok(())
     }
     pub fn with_development_grenade_radius(mut self) -> Self {
         self.development_grenade_radius = true;
@@ -2898,9 +2933,7 @@ impl<W: Write> Engine<W> {
                 }
                 self.validate_objective_configuration(self.wire_profile)?;
                 if self.active.is_none() && self.peers.is_empty() {
-                    if let Some(world) = &mut self.bunker_world {
-                        world.reset();
-                    }
+                    self.reset_bunker_world(wall_secs)?;
                     self.next_repair.clear();
                     self.pending_bunker_damage.clear();
                 }

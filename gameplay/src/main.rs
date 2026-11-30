@@ -188,6 +188,8 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
     let mut development_spawn_correction =
         mag_gameplay::development_spawn_correction::Config::default();
     let mut development_spawn_correction_delay = None;
+    let mut development_hospital_health =
+        mag_gameplay::development_hospital_health::Config::default();
     let mut coalesce_character_replication = false;
     let mut owner_skills_record = false;
     let mut per_recipient_reply_budget = false;
@@ -628,6 +630,16 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     .with_point(faction, position)
                     .map_err(io::Error::other)?;
             }
+            "--development-hospital-health" => {
+                let value = args.next().ok_or_else(|| {
+                    io::Error::other(
+                        "--development-hospital-health requires [INDEX:]QUARTER_POINTS",
+                    )
+                })?;
+                development_hospital_health = development_hospital_health
+                    .with_value(&value)
+                    .map_err(io::Error::other)?;
+            }
             "--development-spawn-correction-delay-ms" => {
                 let value = args.next().ok_or_else(|| {
                     io::Error::other("--development-spawn-correction-delay-ms requires MS")
@@ -708,7 +720,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             }
             _ => {
                 return Err(io::Error::other(
-                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--development-spawn-correction FACTION:x,y,z ... [--development-spawn-correction-delay-ms MS]] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
+                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--development-spawn-correction FACTION:x,y,z ... [--development-spawn-correction-delay-ms MS]] [--development-hospital-health [INDEX:]QUARTER_POINTS ...] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
                 ));
             }
         }
@@ -2291,6 +2303,14 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "config":development_spawn_correction.describe()})
             );
             engine = engine.with_development_spawn_correction(development_spawn_correction);
+        }
+        if !development_hospital_health.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"development_hospital_health_enabled",
+                    "config":development_hospital_health.describe()})
+            );
+            engine = engine.with_development_hospital_health(development_hospital_health);
         }
         if let Some(position) = development_dummy_position {
             engine = engine
