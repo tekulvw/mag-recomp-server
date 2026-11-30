@@ -38,11 +38,16 @@ pub(crate) enum CaptureCredit {
 }
 
 impl Gameplay {
-    /// Each capture and Arrival as (v1.0 object index, owning team).
-    pub(crate) fn owner_teams(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
-        self.objectives
-            .values()
-            .map(|objective| (objective.replication.object_index, objective.owner_team))
+    /// Each capture and Arrival as (v1.0 object index, owning team, whether
+    /// it is an Arrival: an objective without a forward spawn).
+    pub(crate) fn owner_teams(&self) -> impl Iterator<Item = (u16, u8, bool)> + '_ {
+        self.objectives.values().map(|objective| {
+            (
+                objective.replication.object_index,
+                objective.owner_team,
+                objective.fsp.is_none(),
+            )
+        })
     }
 }
 

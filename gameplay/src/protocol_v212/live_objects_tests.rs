@@ -937,8 +937,11 @@ fn acquisition_arrivals_and_locked_captures_stay_with_the_attackers() {
         [0, 1],
         "the old, wrong sides"
     );
-    let map = before.with_acquisition_objectives([(3, 1), (4, 1)]);
-    assert_eq!(sides(&map, 3, ObjectiveState::Deactivated), [1, 1]);
+    let map = before.with_acquisition_objectives([(3, 1, true), (4, 1, false)]);
+    // An enabled Arrival: its Escort is in transit, the attackers' badge.
+    assert_eq!(sides(&map, 3, ObjectiveState::Deactivated), [1, 0]);
+    // A capture before it is taken stays the defenders'.
+    assert_eq!(sides(&map, 4, ObjectiveState::Deactivated), [1, 1]);
     assert_eq!(
         sides(&map, 3, ObjectiveState::Completed),
         [1, 0],

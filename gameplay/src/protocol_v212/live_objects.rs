@@ -237,6 +237,10 @@ pub struct IndexMap {
     /// Objectives whose Locked state follows the attackers' completion
     /// (Acquisition captures and Arrivals): the attackers keep control.
     attacker_locked: [bool; MAX_OBJECTIVES],
+    /// Acquisition Arrivals: enabled (Deactivated) only while their Escort is
+    /// in transit, when the client shows them on the same badge as the
+    /// captured point, so the attackers control them then too.
+    arrivals: [bool; MAX_OBJECTIVES],
     /// Test aid: fixed values for objective fields, as (v1.0 objective
     /// index, field, value) (`MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE`).
     objective_fields: [(u16, u8, u32); MAX_FIELD_OVERRIDES],
@@ -259,6 +263,7 @@ impl Default for IndexMap {
             state_extra: None,
             owners: [0xff; MAX_OBJECTIVES],
             attacker_locked: [false; MAX_OBJECTIVES],
+            arrivals: [false; MAX_OBJECTIVES],
             objective_fields: [(0, 0, 0); MAX_FIELD_OVERRIDES],
             objective_field_count: 0,
         }
@@ -360,18 +365,20 @@ impl IndexMap {
         }
         self
     }
-    /// Acquisition captures and Arrivals (v1.0 index, owning team): their
-    /// owners, which the objective catalog does not name for Arrivals, and
-    /// their post-completion Locked state, which stays the attackers'.
+    /// Acquisition captures and Arrivals (v1.0 index, owning team, Arrival):
+    /// their owners, which the objective catalog does not name for Arrivals,
+    /// their post-completion Locked state, which stays the attackers', and an
+    /// Arrival's enabled (in-transit) state, which is the attackers' too.
     pub fn with_acquisition_objectives(
         mut self,
-        objectives: impl IntoIterator<Item = (u16, u8)>,
+        objectives: impl IntoIterator<Item = (u16, u8, bool)>,
     ) -> Self {
-        for (index, team) in objectives {
+        for (index, team, arrival) in objectives {
             let index = usize::from(index);
             if index < MAX_OBJECTIVES {
                 self.owners[index] = team;
                 self.attacker_locked[index] = true;
+                self.arrivals[index] = arrival;
             }
         }
         self
@@ -399,7 +406,15 @@ impl IndexMap {
                     .copied()
                     .unwrap_or(false)
             });
-        let attacker_holds = matches!(state, 3 | 4 | 7 | 10) || attacker_locked;
+        let arrival_in_transit = state == 1
+            && object.is_some_and(|index| {
+                self.arrivals
+                    .get(usize::from(index))
+                    .copied()
+                    .unwrap_or(false)
+            });
+        let attacker_holds =
+            matches!(state, 3 | 4 | 7 | 10) || attacker_locked || arrival_in_transit;
         let controller = if attacker_holds && owner <= 1 {
             1 - owner
         } else {
