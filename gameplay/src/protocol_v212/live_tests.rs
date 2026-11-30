@@ -386,3 +386,33 @@ fn index_maps_reach_message_bodies() {
         &[0x03, 0xea, 0x0d, 0x80, 0x01, 0x2c]
     );
 }
+
+#[test]
+fn game_state_flags_parse_decimal_and_hex() {
+    let base = LiveConfig::default();
+    assert_eq!(base.game_state_flags, None);
+    assert_eq!(
+        base.with_game_state_flags(Some("1"))
+            .unwrap()
+            .game_state_flags,
+        Some(1)
+    );
+    assert_eq!(
+        base.with_game_state_flags(Some("0xFF"))
+            .unwrap()
+            .game_state_flags,
+        Some(255)
+    );
+    assert_eq!(
+        base.with_game_state_flags(Some(""))
+            .unwrap()
+            .game_state_flags,
+        None
+    );
+    for bad in ["256", "0x1ff", "x"] {
+        assert_eq!(
+            base.with_game_state_flags(Some(bad)),
+            Err("invalid_v212_gamestate_flags")
+        );
+    }
+}

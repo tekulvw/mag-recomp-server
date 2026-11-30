@@ -544,3 +544,38 @@ fn index_maps_move_squads_objectives_and_their_handles() {
         );
     }
 }
+
+#[test]
+fn the_full_game_state_update_sends_every_field() {
+    let mut state = GameStateFields::default();
+    assert!(!state.observe(&[0x00, 0x0c, 0, 0], 1, &IndexMap::default()));
+    assert!(state.observe(&snapshot(0), 1, &IndexMap::default()));
+    assert_eq!(state.sequence, 1);
+    assert_eq!(state.values[4], Some(MatchPhase::Playing as u128));
+    for flags in [None, Some(0xa5u8)] {
+        let wire = state.full_update(flags);
+        let (mut b, sequence, mask) = header_212(&wire);
+        assert_eq!((sequence, mask), (1, 1 << 8));
+        assert_eq!(b.read(1).unwrap(), 1);
+        assert_eq!(b.read(16).unwrap(), 0);
+        for (index, width) in GAME_STATE_WIDTHS.into_iter().enumerate() {
+            assert_eq!(b.read(1).unwrap(), 1, "field {index}");
+            let high = if width > 64 {
+                b.read(width - 64).unwrap()
+            } else {
+                0
+            };
+            let value = u128::from(high) << 64 | u128::from(b.read(width.min(64)).unwrap());
+            let expected = match index {
+                0 => 1,
+                1 => 0x105,
+                4 => MatchPhase::Playing as u128,
+                11 => flags.map_or(0, u128::from),
+                _ => 0,
+            };
+            assert_eq!(value, expected, "field {index}");
+        }
+        assert_eq!(b.read(1).unwrap(), 0);
+        assert!(b.remaining() < 8);
+    }
+}

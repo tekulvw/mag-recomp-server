@@ -622,20 +622,103 @@ pub(crate) fn to_v1(
     transcode(v212, cx, squad_entries, u32::MAX)
 }
 
-/// Whether a 2.12 update carries exactly GameState #0 with its active field set.
-pub(crate) fn creates_game_state(v212: &[u8]) -> bool {
-    let mut src = BitIn::new(v212);
-    let header = (|| {
-        src.read(16 + 32)?;
-        src.read(32 + 16)?;
-        let mask = src.read(V212_TYPE_BITS)?;
-        src.read(32)?;
-        Ok::<_, &'static str>(mask)
-    })();
-    matches!(header, Ok(mask) if mask == 1 << 8)
-        && src.read(1) == Ok(1)
-        && src.read(16) == Ok(0)
-        && src.read(2) == Ok(0b11)
+/// 2.12 GameState field widths (12 fields, three teams).
+pub const GAME_STATE_WIDTHS: [usize; 12] = [1, 16, 8, 128, 16, 32, 32, 32, 32, 32, 32, 8];
+/// The 2.12 index of the GameState flags byte.
+pub const GAME_STATE_FLAGS: usize = 11;
+
+/// GameState #0's 2.12 field values as the engine last set them, with the
+/// header of the update that last carried it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameStateFields {
+    pub values: [Option<u128>; 12],
+    pub sequence: u32,
+    pub timestamp_ms: u32,
+}
+impl GameStateFields {
+    /// Records the GameState #0 fields a v1.0 update changes. Returns whether
+    /// it carried GameState #0.
+    pub fn observe(&mut self, v1: &[u8], squad_entries: u8, map: &IndexMap) -> bool {
+        if v1.get(..2) != Some(&[0x00, 0x08]) {
+            return false;
+        }
+        let done = to_v212(v1, squad_entries, 1 << 8, map);
+        if done.notes.iter().any(|note| *note != "v212_type_filtered") {
+            return false;
+        }
+        let mut src = BitIn::new(&done.bytes);
+        let parsed = (|| {
+            src.read(16)?;
+            let sequence = src.read(32)? as u32;
+            src.read(32 + 16)?;
+            if src.read(V212_TYPE_BITS)? != 1 << 8 {
+                return Ok(None);
+            }
+            let timestamp_ms = src.read(32)? as u32;
+            if src.read(1)? != 1 || src.read(16)? != 0 {
+                return Ok(None);
+            }
+            let mut values = [None; 12];
+            for (value, width) in values.iter_mut().zip(GAME_STATE_WIDTHS) {
+                if src.read(1)? == 1 {
+                    let high = if width > 64 { src.read(width - 64)? } else { 0 };
+                    let low = src.read(width.min(64))?;
+                    *value = Some(u128::from(high) << 64 | u128::from(low));
+                }
+            }
+            Ok::<_, &'static str>(Some((sequence, timestamp_ms, values)))
+        })();
+        let Ok(Some((sequence, timestamp_ms, values))) = parsed else {
+            return false;
+        };
+        self.sequence = sequence;
+        self.timestamp_ms = timestamp_ms;
+        for (stored, value) in self.values.iter_mut().zip(values) {
+            if value.is_some() {
+                *stored = value;
+            }
+        }
+        true
+    }
+    /// One 2.12 update with every GameState #0 field present: the recorded
+    /// value, else active 1 and zero, and `flags` over index 11 when given.
+    pub fn full_update(&self, flags: Option<u8>) -> Vec<u8> {
+        let mut out = BitOut::new();
+        let mut write = || -> Result<(), &'static str> {
+            out.write(MESSAGE, 16)?;
+            out.write(self.sequence.into(), 32)?;
+            out.write(0, 32 + 16)?;
+            out.write(1 << 8, V212_TYPE_BITS)?;
+            out.write(self.timestamp_ms.into(), 32)?;
+            out.write(1, 1)?;
+            out.write(0, 16)?;
+            for (index, width) in GAME_STATE_WIDTHS.into_iter().enumerate() {
+                let value = match index {
+                    GAME_STATE_FLAGS if flags.is_some() => flags.map(u128::from),
+                    _ => self.values[index],
+                }
+                .unwrap_or(u128::from(index == 0));
+                out.write(1, 1)?;
+                if width > 64 {
+                    out.write((value >> 64) as u64, width - 64)?;
+                }
+                out.write(
+                    value as u64 & u64::MAX >> (64 - width.min(64)),
+                    width.min(64),
+                )?;
+            }
+            out.write(0, 1)
+        };
+        write().expect("a GameState update fits");
+        out.finish()
+    }
+    /// Field values for records, as hex (absent fields `null`).
+    pub fn describe(&self) -> Vec<Option<String>> {
+        self.values
+            .iter()
+            .map(|v| v.map(|v| format!("{v:#x}")))
+            .collect()
+    }
 }
 
 fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {

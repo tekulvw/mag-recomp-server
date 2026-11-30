@@ -44,6 +44,9 @@ pub const OBJECTIVE_INDEX_MAP_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_INDEX_MAP
 pub const SNAPSHOT_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_SNAPSHOT_HOLD";
 /// The hold's delay in milliseconds (default 1500).
 pub const SNAPSHOT_DELAY_ENV: &str = "MAG_GAMEPLAY_V212_SNAPSHOT_DELAY_MS";
+/// A u8 (decimal or `0x..`) sent as the GameState flags byte (index 11) in
+/// the hold's GameState update.
+pub const GAMESTATE_FLAGS_ENV: &str = "MAG_GAMEPLAY_V212_GAMESTATE_FLAGS";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
 pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
@@ -66,6 +69,8 @@ pub struct LiveConfig {
     pub indices: live_objects::IndexMap,
     /// When held gameplay messages are released.
     pub hold: super::hold::Hold,
+    /// Overrides the flags byte in the hold's GameState update.
+    pub game_state_flags: Option<u8>,
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -76,6 +81,7 @@ impl Default for LiveConfig {
             hexdump: false,
             indices: live_objects::IndexMap::default(),
             hold: super::hold::Hold::GameStateThenEnter(super::hold::DEFAULT_DELAY),
+            game_state_flags: None,
         }
     }
 }
@@ -97,7 +103,24 @@ impl LiveConfig {
         .with_hold(
             var(SNAPSHOT_HOLD_ENV).as_deref(),
             var(SNAPSHOT_DELAY_ENV).as_deref(),
-        )
+        )?
+        .with_game_state_flags(var(GAMESTATE_FLAGS_ENV).as_deref())
+    }
+    pub fn with_game_state_flags(mut self, flags: Option<&str>) -> Result<Self, &'static str> {
+        self.game_state_flags = match flags.map(str::trim).filter(|v| !v.is_empty()) {
+            None => None,
+            Some(value) => Some(
+                match value
+                    .strip_prefix("0x")
+                    .or_else(|| value.strip_prefix("0X"))
+                {
+                    Some(hex) => u8::from_str_radix(hex, 16),
+                    None => value.parse::<u8>(),
+                }
+                .map_err(|_| "invalid_v212_gamestate_flags")?,
+            ),
+        };
+        Ok(self)
     }
     pub fn with_hold(
         mut self,
@@ -106,17 +129,6 @@ impl LiveConfig {
     ) -> Result<Self, &'static str> {
         self.hold = super::hold::Hold::parse(mode, delay_ms)?;
         Ok(self)
-    }
-    /// The GameState-only 2.12 form of a v1.0 update that creates GameState
-    /// #0 (field 0 set), for the hold's first stage.
-    pub fn game_state_preview(&self, v1: &[u8]) -> Option<Vec<u8>> {
-        if v1.get(..2) != Some(&[0x00, 0x08]) {
-            return None;
-        }
-        let done = live_objects::to_v212(v1, self.squad_entries, 1 << 8, &self.indices);
-        (done.notes.iter().all(|note| *note == "v212_type_filtered")
-            && live_objects::creates_game_state(&done.bytes))
-        .then_some(done.bytes)
     }
     /// Applies `v1=v212,...` squad and objective index remaps.
     pub fn with_index_maps(

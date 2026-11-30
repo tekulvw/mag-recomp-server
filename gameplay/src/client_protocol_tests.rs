@@ -276,6 +276,16 @@ fn a_212_world_joins_through_the_live_transcoder() {
     let updates: Vec<_> = later.iter().filter(|m| m[..2] == [0x00, 0x08]).collect();
     assert_eq!(updates.len(), 1, "{later:02x?}");
     assert_eq!(mask_of(updates[0]), 1 << 8);
+    // Every GameState field is present in it.
+    let fields: usize = crate::protocol_v212::live_objects::GAME_STATE_WIDTHS
+        .iter()
+        .map(|w| w + 1)
+        .sum();
+    assert_eq!(updates[0].len(), (151 + 17 + fields + 1).div_ceil(8));
+    assert_eq!(
+        records(&engine, "v212_snapshot_stage")[0]["game_state_fields"][4],
+        "0x2"
+    );
     assert_eq!(
         records(&engine, "v212_snapshot_stage")[0]["stage"],
         "gamestate_sent"

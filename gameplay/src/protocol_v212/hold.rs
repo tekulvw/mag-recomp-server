@@ -5,7 +5,7 @@
 //! (`0007`) only once it holds GameState #0. So, by default
 //! ([`Hold::GameStateThenEnter`]), every gameplay message for a 1793
 //! recipient is held in order; after a delay from the first held message, one
-//! update carrying only GameState #0 is sent; everything held is released when
+//! update carrying every GameState #0 field is sent; everything held is released when
 //! the client sends EnterGame. [`Hold::DelayAll`] releases everything after
 //! the delay instead. A long queue drains within the bridge's reply bounds
 //! over several replies and world frames. The DME-level messages
@@ -86,7 +86,7 @@ pub const MAX_HELD: usize = 4096;
 struct Recipient<T> {
     queue: VecDeque<(T, usize)>,
     first_held: Option<Duration>,
-    /// The GameState-only update, sent once after the delay.
+    /// The latest GameState update, sent once after the delay.
     preview: Option<(T, usize)>,
     preview_sent: bool,
     released: Option<&'static str>,
@@ -165,7 +165,8 @@ impl<T> Holds<T> {
             return Some(message.0);
         }
         recipient.first_held.get_or_insert(now);
-        if recipient.preview.is_none() && !recipient.preview_sent {
+        // The latest GameState form wins until it is sent.
+        if !recipient.preview_sent && preview.is_some() {
             recipient.preview = preview;
         }
         recipient.queue.push_back(message);
@@ -306,7 +307,7 @@ mod tests {
         // Before the delay nothing goes; at it, only the first GameState form.
         assert_eq!(holds.drain(ms(2499), 100, 1000).0, Vec::<i32>::new());
         let (out, stages) = holds.drain(ms(2500), 100, 1000);
-        assert_eq!(out, [100]);
+        assert_eq!(out, [200]);
         assert_eq!(stages[0].stage, "gamestate_sent");
         assert_eq!(stages[0].queued, 4);
         assert!(holds.drain(ms(9000), 100, 1000).0.is_empty());

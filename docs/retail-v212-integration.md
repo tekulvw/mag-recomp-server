@@ -338,8 +338,10 @@ confirm:
 lazily after GameInfo, and an ObjectUpdate that arrives before they exist hangs
 it in its loading screen. It sends EnterGame only once it holds GameState #0.
 So every gameplay message for a 1793 recipient is held, in order; after the
-delay from the first held message, one update carrying only GameState #0
-(the same sequence as the snapshot it comes from) is sent; the client's
+delay from the first held message, one update carrying only GameState #0,
+with every one of its 12 fields present (the values the engine last set, else
+active 1 and zero) under the sequence of the latest update that changed it, is
+sent; the client's
 EnterGame releases the rest. A long queue drains within the bridge's reply
 bounds (at most 112 held messages and 20,000 bytes per reply) over the next
 replies and world frames. The DME-level messages (ProtocolInfo, TimeResponse,
@@ -351,6 +353,10 @@ trigger and the queue length).
 |---|---|---|
 | `MAG_GAMEPLAY_V212_SNAPSHOT_HOLD` | `gamestate-then-enter` | `delay-all` releases everything after the delay instead; `off` sends at once (the v1.0 timing). |
 | `MAG_GAMEPLAY_V212_SNAPSHOT_DELAY_MS` | `1500` | The delay, 0-120000 ms. |
+| `MAG_GAMEPLAY_V212_GAMESTATE_FLAGS` | unset | A u8 (decimal or `0x..`) sent as the flags byte (index 11) in that GameState update. The v1.0 engine never sets its flags byte. |
+
+The `gamestate_sent` stage records the field values sent (`game_state_fields`,
+hex, `null` for defaults) and the flags override.
 
 2.12 builds no client pool for types 0, 6 (DynamicSupplyPoint), 7, 15, 16 or
 22, so no update for them is ever sent.

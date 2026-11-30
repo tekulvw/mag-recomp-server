@@ -1474,6 +1474,9 @@ pub struct Engine<W: Write> {
     v212: Option<protocol_v212::live::Dialect>,
     /// Gameplay messages held per 1793 recipient until it can take them.
     v212_holds: Option<protocol_v212::hold::Holds<OutboundMessage>>,
+    /// GameState #0 as the engine last set it, per 1793 recipient.
+    v212_game_state:
+        std::collections::BTreeMap<String, protocol_v212::live_objects::GameStateFields>,
     /// How often each (direction, message, reason) was dropped by the 1793
     /// transcoder; only the first of each is recorded.
     v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
@@ -2002,6 +2005,7 @@ impl<W: Write> Engine<W> {
         ) = (&request, self.v212_holds.as_mut())
         {
             holds.forget(reservation_id);
+            self.v212_game_state.remove(reservation_id);
         }
         let request = match self.v212_inbound(dialect, request, wall_secs) {
             Ok(request) => request,
@@ -2137,7 +2141,15 @@ impl<W: Write> Engine<W> {
                 };
                 let outbound = match self.v212_holds.as_mut() {
                     Some(holds) => {
-                        let preview = dialect.config().game_state_preview(&bytes).map(|p| {
+                        let config = dialect.config();
+                        let state = self
+                            .v212_game_state
+                            .entry(message.reservation_id.clone())
+                            .or_default();
+                        let preview = (payload.starts_with(&[0x00, 0x08])
+                            && state.observe(&bytes, config.squad_entries, &config.indices))
+                        .then(|| {
+                            let p = state.full_update(config.game_state_flags);
                             let size = p.len();
                             (
                                 OutboundMessage {
@@ -2175,11 +2187,16 @@ impl<W: Write> Engine<W> {
         );
         response.messages.extend(released);
         for stage in stages {
-            let _ = self.record(
-                json!({"op":"v212_snapshot_stage","reservation_id":stage.reservation_id,
-                    "stage":stage.stage,"trigger":stage.trigger,"queued":stage.queued}),
-                wall_secs,
-            );
+            let mut record = json!({"op":"v212_snapshot_stage","reservation_id":stage.reservation_id,
+                "stage":stage.stage,"trigger":stage.trigger,"queued":stage.queued});
+            if stage.stage == "gamestate_sent"
+                && let Some(state) = self.v212_game_state.get(&stage.reservation_id)
+            {
+                // Every field as sent: recorded values, else defaults.
+                record["game_state_fields"] = json!(state.describe());
+                record["game_state_flags_override"] = json!(dialect.config().game_state_flags);
+            }
+            let _ = self.record(record, wall_secs);
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -2717,6 +2734,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_snapshot_types"] = json!(config.snapshot_type_numbers());
                     configured["v212_hexdump"] = json!(config.hexdump);
                     configured["v212_snapshot_hold"] = json!(config.hold.describe());
+                    configured["v212_gamestate_flags"] = json!(config.game_state_flags);
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;
                         configured["v212_squad_index_map"] =
