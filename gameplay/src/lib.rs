@@ -1472,6 +1472,8 @@ pub struct Engine<W: Write> {
     v212_enabled: Option<(protocol_v212::OptIn, protocol_v212::live::LiveConfig)>,
     /// The live 1793 transcoder of a world configured for protocol 1793.
     v212: Option<protocol_v212::live::Dialect>,
+    /// Gameplay messages held per 1793 recipient until it can take them.
+    v212_holds: Option<protocol_v212::hold::Holds<OutboundMessage>>,
     /// How often each (direction, message, reason) was dropped by the 1793
     /// transcoder; only the first of each is recorded.
     v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
@@ -1994,12 +1996,19 @@ impl<W: Write> Engine<W> {
         let Some(dialect) = self.v212 else {
             return self.handle_v1(request, now, wall_secs);
         };
+        if let (
+            Request::Reserve { reservation_id, .. } | Request::Release { reservation_id, .. },
+            Some(holds),
+        ) = (&request, self.v212_holds.as_mut())
+        {
+            holds.forget(reservation_id);
+        }
         let request = match self.v212_inbound(dialect, request, wall_secs) {
             Ok(request) => request,
             Err(response) => return *response,
         };
         let mut response = self.handle_v1(request, now, wall_secs);
-        self.v212_outbound(dialect, &mut response, wall_secs);
+        self.v212_outbound(dialect, &mut response, now, wall_secs);
         response
     }
     /// Enables protocol 1793 worlds behind the live transcoder. Call only with
@@ -2040,6 +2049,12 @@ impl<W: Write> Engine<W> {
             .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
         match dialect.inbound(&bytes) {
             Ok(protocol_v212::live::Inbound::Forward(v1)) => {
+                // EnterGame ends the hold on this client's gameplay messages.
+                if v1 == [0x00, 0x07]
+                    && let Some(holds) = self.v212_holds.as_mut()
+                {
+                    holds.entered(reservation_id);
+                }
                 *payload_hex = protocol::encode_hex(&v1);
                 Ok(request)
             }
@@ -2083,11 +2098,9 @@ impl<W: Write> Engine<W> {
         &mut self,
         dialect: protocol_v212::live::Dialect,
         response: &mut Response,
+        now: Duration,
         wall_secs: u64,
     ) {
-        if response.messages.is_empty() {
-            return;
-        }
         let messages = std::mem::take(&mut response.messages);
         for message in messages {
             let bytes = protocol::decode_hex(&message.payload_hex);
@@ -2117,11 +2130,56 @@ impl<W: Write> Engine<W> {
                 );
             }
             for payload in out.messages {
-                response.messages.push(OutboundMessage {
+                let gameplay = !protocol_v212::hold::passes(&payload);
+                let outbound = OutboundMessage {
                     payload_hex: protocol::encode_hex(&payload),
                     ..message.clone()
-                });
+                };
+                let outbound = match self.v212_holds.as_mut() {
+                    Some(holds) => {
+                        let preview = dialect.config().game_state_preview(&bytes).map(|p| {
+                            let size = p.len();
+                            (
+                                OutboundMessage {
+                                    payload_hex: protocol::encode_hex(&p),
+                                    ..message.clone()
+                                },
+                                size,
+                            )
+                        });
+                        holds.offer(
+                            &message.reservation_id,
+                            (outbound, payload.len()),
+                            gameplay,
+                            preview,
+                            now,
+                        )
+                    }
+                    None => Some(outbound),
+                };
+                response.messages.extend(outbound);
             }
+        }
+        let Some(holds) = self.v212_holds.as_mut() else {
+            return;
+        };
+        let bytes: usize = response
+            .messages
+            .iter()
+            .map(|m| m.payload_hex.len() / 2)
+            .sum();
+        let (released, stages) = holds.drain(
+            now,
+            protocol_v212::hold::REPLY_MESSAGES.saturating_sub(response.messages.len()),
+            protocol_v212::hold::REPLY_BYTES.saturating_sub(bytes),
+        );
+        response.messages.extend(released);
+        for stage in stages {
+            let _ = self.record(
+                json!({"op":"v212_snapshot_stage","reservation_id":stage.reservation_id,
+                    "stage":stage.stage,"trigger":stage.trigger,"queued":stage.queued}),
+                wall_secs,
+            );
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -2658,9 +2716,18 @@ impl<W: Write> Engine<W> {
                     configured["v212_role_team"] = json!(config.role_team);
                     configured["v212_snapshot_types"] = json!(config.snapshot_type_numbers());
                     configured["v212_hexdump"] = json!(config.hexdump);
+                    configured["v212_snapshot_hold"] = json!(config.hold.describe());
+                    if !config.indices.is_empty() {
+                        use protocol_v212::live_objects::IndexKind;
+                        configured["v212_squad_index_map"] =
+                            json!(config.indices.describe(IndexKind::Squad));
+                        configured["v212_objective_index_map"] =
+                            json!(config.indices.describe(IndexKind::Objective));
+                    }
                 }
                 self.record(configured, wall_secs)?;
                 self.v212 = dialect;
+                self.v212_holds = dialect.map(|d| protocol_v212::hold::Holds::new(d.config().hold));
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;
                 self.wire_profile = profile;

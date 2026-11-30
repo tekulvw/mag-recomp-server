@@ -16,8 +16,9 @@
 //! serializers; only the numbers and the body status are recorded here.
 
 pub mod first_match;
+pub mod hold;
 pub mod live;
-pub(crate) mod live_objects;
+pub mod live_objects;
 pub mod objects;
 
 /// Environment switch for the offline 2.12 gameplay tables. Only `1` enables it.

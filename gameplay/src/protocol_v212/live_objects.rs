@@ -159,10 +159,161 @@ pub(crate) fn handle_to_v1(handle: u32) -> Result<u32, &'static str> {
         None => Ok(handle),
     }
 }
-fn convert_handle(handle: u32, direction: Direction) -> Result<u32, &'static str> {
-    match direction {
-        Direction::ToV212 => Ok(handle_to_v212(handle)),
-        Direction::ToV1 => handle_to_v1(handle),
+fn convert_handle(handle: u32, cx: Cx<'_>) -> Result<u32, &'static str> {
+    let converted = match cx.direction {
+        Direction::ToV212 => handle_to_v212(handle),
+        Direction::ToV1 => handle_to_v1(handle)?,
+    };
+    if converted & HANDLE_FLAG == 0 || converted == u32::MAX {
+        return Ok(converted);
+    }
+    // Remap the index of squad and objective handles (v1.0 types 8 and 12).
+    let v1_type = match cx.direction {
+        Direction::ToV212 => (handle >> 24) as u8,
+        Direction::ToV1 => (converted >> 24) as u8,
+    };
+    let Some(kind) = IndexKind::of_v1_type(v1_type) else {
+        return Ok(converted);
+    };
+    let index = (converted & 0xffff) as u16;
+    Ok(converted & !0xffff | u32::from(cx.index(kind, index)))
+}
+
+/// Objects whose 2.12 indices come from level data rather than the v1.0 pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexKind {
+    Squad,
+    Objective,
+}
+impl IndexKind {
+    fn of_v1_type(v1_type: u8) -> Option<Self> {
+        match v1_type {
+            8 => Some(Self::Squad),
+            12 => Some(Self::Objective),
+            _ => None,
+        }
+    }
+}
+
+/// Explicit v1.0 → 2.12 index pairs for squads and objectives. Unlisted
+/// indices are unchanged. Both sides of a list are unique.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexMap {
+    squad: [(u16, u16); MAX_REMAPS],
+    squads: usize,
+    objective: [(u16, u16); MAX_REMAPS],
+    objectives: usize,
+}
+const MAX_REMAPS: usize = 64;
+impl Default for IndexMap {
+    fn default() -> Self {
+        Self {
+            squad: [(0, 0); MAX_REMAPS],
+            squads: 0,
+            objective: [(0, 0); MAX_REMAPS],
+            objectives: 0,
+        }
+    }
+}
+impl IndexMap {
+    /// Sets one kind from `v1=v212` pairs separated by `,` (empty for none).
+    pub fn with(mut self, kind: IndexKind, list: &str) -> Result<Self, &'static str> {
+        let mut pairs = Vec::new();
+        for pair in list.split([',', ' ']).filter(|p| !p.is_empty()) {
+            let (from, to) = pair.split_once('=').ok_or("invalid_v212_index_map")?;
+            let from = from
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "invalid_v212_index_map")?;
+            let to = to
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "invalid_v212_index_map")?;
+            if from == u16::MAX || to == u16::MAX {
+                return Err("invalid_v212_index_map");
+            }
+            if pairs.iter().any(|(f, t)| *f == from || *t == to) {
+                return Err("duplicate_v212_index_map");
+            }
+            pairs.push((from, to));
+        }
+        if pairs.len() > MAX_REMAPS {
+            return Err("invalid_v212_index_map");
+        }
+        let (slots, count) = match kind {
+            IndexKind::Squad => (&mut self.squad, &mut self.squads),
+            IndexKind::Objective => (&mut self.objective, &mut self.objectives),
+        };
+        *slots = [(0, 0); MAX_REMAPS];
+        slots[..pairs.len()].copy_from_slice(&pairs);
+        *count = pairs.len();
+        Ok(self)
+    }
+    fn pairs(&self, kind: IndexKind) -> &[(u16, u16)] {
+        match kind {
+            IndexKind::Squad => &self.squad[..self.squads],
+            IndexKind::Objective => &self.objective[..self.objectives],
+        }
+    }
+    /// The 2.12 index of a v1.0 index.
+    pub fn to_v212(&self, kind: IndexKind, index: u16) -> u16 {
+        self.pairs(kind)
+            .iter()
+            .find(|(from, _)| *from == index)
+            .map_or(index, |(_, to)| *to)
+    }
+    /// The v1.0 index of a 2.12 index.
+    pub fn to_v1(&self, kind: IndexKind, index: u16) -> u16 {
+        self.pairs(kind)
+            .iter()
+            .find(|(_, to)| *to == index)
+            .map_or(index, |(from, _)| *from)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.squads == 0 && self.objectives == 0
+    }
+    /// `v1=v212` pairs per kind, for records.
+    pub fn describe(&self, kind: IndexKind) -> String {
+        self.pairs(kind)
+            .iter()
+            .map(|(from, to)| format!("{from}={to}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+/// The transcoding direction and its index remaps.
+#[derive(Clone, Copy)]
+pub(crate) struct Cx<'a> {
+    pub direction: Direction,
+    pub map: &'a IndexMap,
+}
+impl Cx<'_> {
+    fn index(&self, kind: IndexKind, index: u16) -> u16 {
+        if index == u16::MAX {
+            return index;
+        }
+        match self.direction {
+            Direction::ToV212 => self.map.to_v212(kind, index),
+            Direction::ToV1 => self.map.to_v1(kind, index),
+        }
+    }
+    fn remap16(
+        &self,
+        kind: IndexKind,
+        src: &mut BitIn<'_>,
+        dst: &mut BitOut,
+    ) -> Result<(), &'static str> {
+        let index = src.read(16)? as u16;
+        dst.write(self.index(kind, index).into(), 16)
+    }
+    /// Converts a packed handle in a message body.
+    pub(crate) fn handle(&self, handle: u32) -> Result<u32, &'static str> {
+        convert_handle(handle, *self)
+    }
+    /// Converts a bare squad pool index in a message body.
+    pub(crate) fn squad(&self, index: u16) -> u16 {
+        self.index(IndexKind::Squad, index)
     }
 }
 
@@ -183,8 +334,10 @@ enum Codec {
     Inventory,
     /// NetCharacterInventoryArray: five inventories.
     InventoryArray,
-    /// MagNetAbilityData: 3×f32, u16, u32, bool, target handle (177 bits).
+    /// MagNetAbilityData: 3×f32, squad u16, u32, bool, target handle (177 bits).
     Ability,
+    /// A u16 objective index (0xffff for none).
+    ObjectiveIndex,
     /// The engine never writes this field and its width is not recorded; a
     /// changed one cannot be transcoded.
     Unknown,
@@ -194,14 +347,16 @@ fn transcode_payload(
     codec: Codec,
     src: &mut BitIn<'_>,
     dst: &mut BitOut,
-    direction: Direction,
+    cx: Cx<'_>,
 ) -> Result<(), &'static str> {
+    let direction = cx.direction;
     match codec {
         Codec::Bits(width) => dst.copy(src, width.into()),
         Codec::Handle => {
             let handle = src.read(32)? as u32;
-            dst.write(convert_handle(handle, direction)?.into(), 32)
+            dst.write(convert_handle(handle, cx)?.into(), 32)
         }
+        Codec::ObjectiveIndex => cx.remap16(IndexKind::Objective, src, dst),
         Codec::CharacterInfo => {
             let (from, to) = match direction {
                 Direction::ToV212 => (1, 2),
@@ -216,12 +371,14 @@ fn transcode_payload(
             let name = src.read(16)?;
             dst.write(name, 16)?;
             dst.copy(src, name as usize * 8)?;
-            dst.copy(src, 16 + 16 + 32 + 36 * 8)
+            dst.copy(src, 16)?; // client index
+            cx.remap16(IndexKind::Squad, src, dst)?;
+            dst.copy(src, 32 + 36 * 8)
         }
         Codec::Damage => {
             dst.copy(src, 24)?;
-            transcode_payload(Codec::Handle, src, dst, direction)?;
-            transcode_payload(Codec::Handle, src, dst, direction)?;
+            transcode_payload(Codec::Handle, src, dst, cx)?;
+            transcode_payload(Codec::Handle, src, dst, cx)?;
             dst.copy(src, 32)
         }
         Codec::Inventory => {
@@ -237,13 +394,15 @@ fn transcode_payload(
         }
         Codec::InventoryArray => {
             for _ in 0..INVENTORIES {
-                transcode_payload(Codec::Inventory, src, dst, direction)?;
+                transcode_payload(Codec::Inventory, src, dst, cx)?;
             }
             Ok(())
         }
         Codec::Ability => {
-            dst.copy(src, 96 + 16 + 32 + 1)?;
-            transcode_payload(Codec::Handle, src, dst, direction)
+            dst.copy(src, 96)?;
+            cx.remap16(IndexKind::Squad, src, dst)?;
+            dst.copy(src, 32 + 1)?;
+            transcode_payload(Codec::Handle, src, dst, cx)
         }
         Codec::Unknown => Err("v212_unknown_field_codec"),
     }
@@ -341,7 +500,8 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
         }
         8 => {
             let mut v1 = vec![Bits(1)];
-            v1.extend([Bits(16); 12]); // owner, 8 members, leader, spawn, objective
+            v1.extend([Bits(16); 11]); // owner, 8 members, leader, spawn
+            v1.push(Codec::ObjectiveIndex);
             v1.extend([Handle, Bits(49), Bits(1)]);
             v1.extend([Ability; 6]);
             v1.extend([Bits(16), Bits(16), Bits(8), Bits(16)]);
@@ -394,15 +554,8 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
             Unknown,
         ]),
         5 => Layout::same(vec![Bits(1), Bits(16), Unknown]),
-        6 => Layout::same(vec![
-            Bits(1),
-            Bits(16),
-            Unknown,
-            Unknown,
-            Unknown,
-            Unknown,
-            Unknown,
-        ]),
+        // 2.12 builds no client pool for DynamicSupplyPoint (or 0, 7, 15, 16, 22).
+        6 => return Err("v212_no_client_pool"),
         0 | 9 => return Err("v212_object_schema_unverified"),
         1 | 2 | 13 => return Err("v212_vehicle_schema_changed"),
         10 | 11 => return Err("v212_platoon_company_layout_unresolved"),
@@ -412,12 +565,12 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
 
 /// The types whose fields are identical in both builds.
 fn same_layout(v1_type: u8) -> bool {
-    matches!(v1_type, 4..=6 | 12 | 16..=19)
+    matches!(v1_type, 4 | 5 | 12 | 16..=19)
 }
 /// Same-layout types whose field widths the engine does not record. Their
 /// lists are copied as raw bits when nothing after them needs a change.
 fn copies_verbatim(v1_type: u8) -> bool {
-    matches!(v1_type, 4..=6)
+    matches!(v1_type, 4 | 5)
 }
 
 /// The 2.12 field index of a v1.0 field, for CorrectionAck items.
@@ -442,8 +595,12 @@ pub(crate) struct Transcoded {
 /// its header (same sequence, empty mask), so the client sees no sequence gap.
 /// `allowed` is a mask of 2.12 type numbers; lists of other types are dropped
 /// and noted as `v212_type_filtered` (a bisecting aid, everything by default).
-pub(crate) fn to_v212(v1: &[u8], squad_entries: u8, allowed: u32) -> Transcoded {
-    match transcode(v1, Direction::ToV212, squad_entries, allowed) {
+pub(crate) fn to_v212(v1: &[u8], squad_entries: u8, allowed: u32, map: &IndexMap) -> Transcoded {
+    let cx = Cx {
+        direction: Direction::ToV212,
+        map,
+    };
+    match transcode(v1, cx, squad_entries, allowed) {
         Ok(done) => done,
         Err(reason) => Transcoded {
             bytes: header_only(v1).unwrap_or_default(),
@@ -453,8 +610,32 @@ pub(crate) fn to_v212(v1: &[u8], squad_entries: u8, allowed: u32) -> Transcoded 
 }
 /// 2.12 client update → v1.0. Client updates confer authority, so anything
 /// that cannot be transcoded exactly refuses the whole update.
-pub(crate) fn to_v1(v212: &[u8], squad_entries: u8) -> Result<Transcoded, &'static str> {
-    transcode(v212, Direction::ToV1, squad_entries, u32::MAX)
+pub(crate) fn to_v1(
+    v212: &[u8],
+    squad_entries: u8,
+    map: &IndexMap,
+) -> Result<Transcoded, &'static str> {
+    let cx = Cx {
+        direction: Direction::ToV1,
+        map,
+    };
+    transcode(v212, cx, squad_entries, u32::MAX)
+}
+
+/// Whether a 2.12 update carries exactly GameState #0 with its active field set.
+pub(crate) fn creates_game_state(v212: &[u8]) -> bool {
+    let mut src = BitIn::new(v212);
+    let header = (|| {
+        src.read(16 + 32)?;
+        src.read(32 + 16)?;
+        let mask = src.read(V212_TYPE_BITS)?;
+        src.read(32)?;
+        Ok::<_, &'static str>(mask)
+    })();
+    matches!(header, Ok(mask) if mask == 1 << 8)
+        && src.read(1) == Ok(1)
+        && src.read(16) == Ok(0)
+        && src.read(2) == Ok(0b11)
 }
 
 fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -473,10 +654,11 @@ fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {
 
 fn transcode(
     bytes: &[u8],
-    direction: Direction,
+    cx: Cx<'_>,
     squad_entries: u8,
     allowed: u32,
 ) -> Result<Transcoded, &'static str> {
+    let direction = cx.direction;
     let sent = |v1_type: u8| {
         direction == Direction::ToV1
             || type_to_v212(v1_type).is_some_and(|t| allowed & (1 << t) != 0)
@@ -549,7 +731,7 @@ fn transcode(
             // Parsed to find where the next list starts, then discarded.
             while src.read(1)? == 1 {
                 src.read(16)?;
-                transcode_object(&layout, &mut src, &mut BitOut::new(), direction, &mut notes)?;
+                transcode_object(&layout, &mut src, &mut BitOut::new(), cx, &mut notes)?;
             }
             notes.push("v212_type_filtered");
             continue;
@@ -566,8 +748,11 @@ fn transcode(
             if present == 0 {
                 break;
             }
-            body.copy(&mut src, 16)?;
-            transcode_object(&layout, &mut src, &mut body, direction, &mut notes)?;
+            match v1_type.and_then(IndexKind::of_v1_type) {
+                Some(kind) => cx.remap16(kind, &mut src, &mut body)?,
+                None => body.copy(&mut src, 16)?,
+            }
+            transcode_object(&layout, &mut src, &mut body, cx, &mut notes)?;
         }
     }
     if exact_end {
@@ -591,16 +776,17 @@ fn transcode_object(
     layout: &Layout,
     src: &mut BitIn<'_>,
     dst: &mut BitOut,
-    direction: Direction,
+    cx: Cx<'_>,
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
+    let direction = cx.direction;
     let mut payloads: Vec<Option<BitOut>> = (0..layout.v1.len()).map(|_| None).collect();
     match direction {
         Direction::ToV212 => {
             for (index, codec) in layout.v1.iter().enumerate() {
                 if src.read(1)? == 1 {
                     let mut payload = BitOut::new();
-                    transcode_payload(*codec, src, &mut payload, direction)?;
+                    transcode_payload(*codec, src, &mut payload, cx)?;
                     payloads[index] = Some(payload);
                 }
             }
@@ -629,12 +815,12 @@ fn transcode_object(
                     Slot::V1(index) => {
                         let mut payload = BitOut::new();
                         let codec = layout.v1[usize::from(*index)];
-                        transcode_payload(codec, src, &mut payload, direction)?;
+                        transcode_payload(codec, src, &mut payload, cx)?;
                         payloads[usize::from(*index)] = Some(payload);
                     }
                     Slot::New(codec) => {
                         // A 2.12-only field has no v1.0 meaning: skip its payload.
-                        transcode_payload(*codec, src, &mut BitOut::new(), direction)?;
+                        transcode_payload(*codec, src, &mut BitOut::new(), cx)?;
                         notes.push("v212_new_field_stripped");
                     }
                 }

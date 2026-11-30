@@ -334,6 +334,27 @@ confirm:
 | `MAG_GAMEPLAY_V212_SQUAD_ENTRIES` | `1` | Iterated (signed char, u16) entries at the end of a 2.12 Squad (0-16). The 2.12 client registers them while iterating a runtime container until a sentinel, so no code constant gives the count. v1.0 has one such entry (fields 24 and 25), carried as entry 0; with 0 it is dropped. |
 | `MAG_GAMEPLAY_V212_ROLE_TEAM` | `0` | GameInfo's attacker/defender role team (-1 to 2). The 2.12 server's fallback is the first team holding a role, team 0 in attack/defence modes. |
 
+**Holding gameplay messages.** The 2.12 client builds its replication pools
+lazily after GameInfo, and an ObjectUpdate that arrives before they exist hangs
+it in its loading screen. It sends EnterGame only once it holds GameState #0.
+So every gameplay message for a 1793 recipient is held, in order; after the
+delay from the first held message, one update carrying only GameState #0
+(the same sequence as the snapshot it comes from) is sent; the client's
+EnterGame releases the rest. A long queue drains within the bridge's reply
+bounds (at most 112 held messages and 20,000 bytes per reply) over the next
+replies and world frames. The DME-level messages (ProtocolInfo, TimeResponse,
+GameInfo, ClientReservationResponse, PluginId) are never held. Each step is
+recorded as `v212_snapshot_stage` (`gamestate_sent` or `released`, with its
+trigger and the queue length).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_GAMEPLAY_V212_SNAPSHOT_HOLD` | `gamestate-then-enter` | `delay-all` releases everything after the delay instead; `off` sends at once (the v1.0 timing). |
+| `MAG_GAMEPLAY_V212_SNAPSHOT_DELAY_MS` | `1500` | The delay, 0-120000 ms. |
+
+2.12 builds no client pool for types 0, 6 (DynamicSupplyPoint), 7, 15, 16 or
+22, so no update for them is ever sent.
+
 Two diagnostic switches help bisect a native join:
 
 | Variable | Default | Meaning |
@@ -342,6 +363,16 @@ Two diagnostic switches help bisect a native join:
 | `MAG_GAMEPLAY_V212_HEXDUMP` | `0` | `1` records each transcoded outbound ObjectUpdate as `op: v212_update_hex` (the bytes sent). Client messages and the claim are never dumped. |
 
 Both are recorded in `match_configured` and `protocol_1793_enabled`.
+
+`MAG_GAMEPLAY_V212_SQUAD_INDEX_MAP` and `MAG_GAMEPLAY_V212_OBJECTIVE_INDEX_MAP`
+take `v1=v212` index pairs (for example `0=12,1=13`) for a 2.12 level that
+registers squads or objectives under other indices. They apply to object list
+indices, packed handles in fields and message bodies, CharacterInfo's squad,
+the squad's objective field, ability squad indices, ChangePlayerSquad,
+CommandAbility and CorrectionAck items. Unlisted indices are unchanged; both
+sides of a list must be unique. The Sabotage Cosmodrome level authors no
+objective IDs, and its objective and squad order matches v1.0, so no remap is
+needed there.
 
 Platoon and Company layouts stay unresolved and are dropped; vehicle,
 emplacement and turret worlds are not supported under 1793.

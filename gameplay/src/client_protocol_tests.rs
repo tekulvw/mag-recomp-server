@@ -2,6 +2,9 @@ use super::*;
 
 // Synthetic protocol fixtures: invented reservations in the real shared engine.
 fn event(engine: &mut Engine<Vec<u8>>, player: u16, payload: &[u8]) -> Response {
+    event_at(engine, player, payload, Duration::ZERO)
+}
+fn event_at(engine: &mut Engine<Vec<u8>>, player: u16, payload: &[u8], now: Duration) -> Response {
     engine.handle(
         Request::Event {
             v: BRIDGE_VERSION,
@@ -15,7 +18,7 @@ fn event(engine: &mut Engine<Vec<u8>>, player: u16, payload: &[u8]) -> Response 
             plugin_id: Some(1),
             payload_hex: protocol::encode_hex(payload),
         },
-        Duration::ZERO,
+        now,
         1,
     )
 }
@@ -242,23 +245,67 @@ fn a_212_world_joins_through_the_live_transcoder() {
         first_match::ClientReservationResponse { client_index: 0 }
     );
 
+    let mask_of = |update: &[u8]| {
+        let mut bits = crate::protocol_v212::live_objects::BitIn::new(update);
+        bits.read(16 + 32).unwrap();
+        bits.read(32 + 16).unwrap();
+        bits.read(first_match::OBJECT_TYPE_BITS).unwrap()
+    };
+    // Ready: the engine's initial objects are held, not sent.
     let ready = payloads(&event(&mut engine, 0, &[0x00, 0x06, 0x80]));
-    let snapshot = ready
+    assert!(ready.iter().all(|m| m[..2] != [0x00, 0x08]), "{ready:02x?}");
+    // Before the delay only DME-level replies go out.
+    let early = payloads(&event_at(
+        &mut engine,
+        0,
+        &[0x00, 0x0b, 0, 0, 0, 1],
+        Duration::from_millis(1499),
+    ));
+    assert!(
+        early.iter().all(|m| crate::protocol_v212::hold::passes(m)),
+        "{early:02x?}"
+    );
+    assert!(early.iter().any(|m| m[..2] == [0x00, 0x0c]));
+    // After it, one update with GameState #0 alone (2.12 type 8).
+    let later = payloads(&event_at(
+        &mut engine,
+        0,
+        &[0x00, 0x0b, 0, 0, 0, 2],
+        Duration::from_millis(1500),
+    ));
+    let updates: Vec<_> = later.iter().filter(|m| m[..2] == [0x00, 0x08]).collect();
+    assert_eq!(updates.len(), 1, "{later:02x?}");
+    assert_eq!(mask_of(updates[0]), 1 << 8);
+    assert_eq!(
+        records(&engine, "v212_snapshot_stage")[0]["stage"],
+        "gamestate_sent"
+    );
+    // EnterGame releases everything held, the full snapshot first.
+    let entered = payloads(&event_at(
+        &mut engine,
+        0,
+        &[0x00, 0x07],
+        Duration::from_millis(1600),
+    ));
+    let snapshot = entered
         .iter()
         .find(|m| m[..2] == [0x00, 0x08])
         .expect("initial objects");
-    let mut bits = crate::protocol_v212::live_objects::BitIn::new(snapshot);
-    bits.read(16 + 32).unwrap();
-    bits.read(32 + 16).unwrap();
-    let mask = bits.read(first_match::OBJECT_TYPE_BITS).unwrap();
     // Character, GameState 8 and Squad 9 in 2.12 numbering.
-    assert_eq!(mask & (1 << 3 | 1 << 8 | 1 << 9), 1 << 3 | 1 << 8 | 1 << 9);
-    assert!(
-        payloads(&event(&mut engine, 0, &[0x00, 0x07]))
-            .iter()
-            .all(|m| m[..2] != [0x00, 0x05])
+    assert_eq!(
+        mask_of(snapshot) & (1 << 3 | 1 << 8 | 1 << 9),
+        1 << 3 | 1 << 8 | 1 << 9
     );
-    let time = payloads(&event(&mut engine, 0, &[0x00, 0x0b, 0, 0, 0, 1]));
+    assert!(entered.iter().any(|m| m[..2] == [0x02, 0x15]));
+    let stages = records(&engine, "v212_snapshot_stage");
+    assert_eq!(stages[1]["stage"], "released");
+    assert_eq!(stages[1]["trigger"], "enter");
+    let time = payloads(&event_at(
+        &mut engine,
+        0,
+        &[0x00, 0x0b, 0, 0, 0, 3],
+        Duration::from_millis(1700),
+    ));
     assert!(time.iter().any(|m| m[..2] == [0x00, 0x0c]));
 
     // Nothing the engine recorded holds the OpenPSID, the 2.12 claim or v1.0
@@ -308,6 +355,8 @@ fn the_hexdump_records_only_outbound_object_updates() {
     let mut engine = engine();
     let config = LiveConfig::default()
         .with_diagnostics(Some("character,gamestate"), Some("1"))
+        .unwrap()
+        .with_hold(Some("off"), None)
         .unwrap();
     engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
     assert!(configure(&mut engine, Some(1793)).ok);
@@ -340,7 +389,7 @@ fn the_hexdump_records_only_outbound_object_updates() {
         payload_hex: protocol::encode_hex(&bits.finish()),
     });
     let dialect = engine.v212.unwrap();
-    engine.v212_outbound(dialect, &mut response, 1);
+    engine.v212_outbound(dialect, &mut response, Duration::ZERO, 1);
     let dumped = records(&engine, "v212_update_hex");
     assert_eq!(dumped.len(), 1);
     assert_eq!(dumped[0]["hex"], response.messages[0].payload_hex);
