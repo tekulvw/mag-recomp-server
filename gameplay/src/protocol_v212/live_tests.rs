@@ -193,6 +193,33 @@ fn game_info_renumbers_the_mode() {
     // v1.0 Domination (2) is 2.12 GameType256 (4); its points pass unchanged.
     assert_eq!(info.game_type, 4);
     assert_eq!(info.maximum_points, [1800, 1000, 0]);
+    // Sabotage (0) keeps the bytes it had before renumbering: the same GameInfo
+    // with game type 0 as written directly.
+    let sabotage = protocol::GameInfo {
+        client_index: 0,
+        level_name: "synthetic_level".into(),
+        start_time_ms: 0,
+        attacking_faction: 0,
+        defending_faction: 2,
+        maximum_points: [100, 200],
+        current_points: [100, 200],
+        game_type: 0,
+    }
+    .encode_with_profile(WireProfileCatalog::embedded().profile(20231).unwrap())
+    .unwrap();
+    let out = d.outbound(&sabotage);
+    let direct = first_match::GameInfo::two_teams(
+        "synthetic_level".into(),
+        0,
+        [0, 2],
+        0,
+        [100, 200],
+        [100, 200],
+        0,
+    )
+    .encode(d.opt_in)
+    .unwrap();
+    assert_eq!(out.messages[0], direct);
 }
 
 #[test]
