@@ -535,6 +535,14 @@ When damage, or the critical bleed, empties the hospital's health:
     hospital whose state is not 1, 2 or 6, and its repair tool skips a
     Destroyed emplacement.
   - `destroyed-nobit`: f5 4 with health 0, without the destroyed bit.
+  - Turret-object variants (untested on the client). Each is `operational`,
+    plus the wreck carried by the Turret, undone by the rebuild:
+    - `operational-destroyedbit` keeps the f10 destroyed bit;
+    - `operational-turret-inactive` sets Turret f0 to 0;
+    - `operational-turret-f8:<0-255>` sets Turret f8.
+    The engine carries the Turret's active flag in the emplacement's active
+    field without the type token, and the Turret's u8 in the overheat byte,
+    which also still goes to the emplacement's f13.
 - the turret is released (Turret f2 0xffff), and only its gunner (seat 0) is
   killed;
 - the passengers stay seated and alive;

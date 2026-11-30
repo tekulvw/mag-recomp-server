@@ -75,7 +75,8 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
 /// How a 2.12 turret wreck is sent: `operational` (default),
-/// `operational-1qp`, `destroyed` or `destroyed-nobit`.
+/// `operational-destroyedbit`, `operational-turret-inactive`,
+/// `operational-turret-f8:<n>`, `destroyed` or `destroyed-nobit`.
 pub const TURRET_WRECK_WIRE_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_WRECK_WIRE";
 /// Test aid: `<v1.0 objective index>:f<field>=<value>,...` fixes objective
 /// fields 0, 5, 6, 7 or 9 on every outbound update carrying the objective.

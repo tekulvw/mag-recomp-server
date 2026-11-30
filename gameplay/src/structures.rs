@@ -458,35 +458,66 @@ pub enum WreckWire {
     /// emptied: the spawn stays usable and the client can repair it.
     #[default]
     Operational,
+    /// As `Operational`, with the f10 destroyed bit kept.
+    OperationalDestroyedBit,
+    /// As `Operational`, with the Turret inactive (f0 0) until rebuilt.
+    OperationalTurretInactive,
+    /// As `Operational`, with the Turret's u8 (f8) set to this value until
+    /// rebuilt (0 again then).
+    OperationalTurretF8(u8),
 }
 impl WreckWire {
     pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
         Ok(match value.unwrap_or("").trim() {
             "" | "operational" | "operational-1qp" => Self::Operational,
+            "operational-destroyedbit" => Self::OperationalDestroyedBit,
+            "operational-turret-inactive" => Self::OperationalTurretInactive,
+            other if other.starts_with("operational-turret-f8:") => Self::OperationalTurretF8(
+                other["operational-turret-f8:".len()..]
+                    .parse()
+                    .map_err(|_| "invalid_v212_turret_wreck_wire")?,
+            ),
             "destroyed" => Self::Destroyed,
             "destroyed-nobit" => Self::DestroyedNoBit,
             _ => return Err("invalid_v212_turret_wreck_wire"),
         })
     }
-    pub fn describe(self) -> &'static str {
+    pub fn describe(self) -> String {
         match self {
-            Self::Destroyed => "destroyed",
-            Self::DestroyedNoBit => "destroyed-nobit",
-            Self::Operational => "operational",
+            Self::Destroyed => "destroyed".into(),
+            Self::DestroyedNoBit => "destroyed-nobit".into(),
+            Self::Operational => "operational".into(),
+            Self::OperationalDestroyedBit => "operational-destroyedbit".into(),
+            Self::OperationalTurretInactive => "operational-turret-inactive".into(),
+            Self::OperationalTurretF8(value) => format!("operational-turret-f8:{value}"),
+        }
+    }
+    fn operational(self) -> bool {
+        !matches!(self, Self::Destroyed | Self::DestroyedNoBit)
+    }
+    /// The first Turret's active flag while wrecked (v1.0 field 0, no token).
+    fn turret_active(self) -> Option<bool> {
+        (self == Self::OperationalTurretInactive).then_some(false)
+    }
+    /// The first Turret's u8 while wrecked (v1.0 overheat byte 21).
+    fn turret_f8(self) -> Option<u8> {
+        match self {
+            Self::OperationalTurretF8(value) => Some(value),
+            _ => None,
         }
     }
     fn state(self) -> VehicleState {
         match self {
             Self::Destroyed | Self::DestroyedNoBit => VehicleState::Destroyed,
-            Self::Operational => VehicleState::Operational,
+            _ => VehicleState::Operational,
         }
     }
     /// The wreck's damage model as sent.
     fn damage(self, mut damage: VehicleDamage) -> VehicleDamage {
-        if self != Self::Destroyed {
+        if !matches!(self, Self::Destroyed | Self::OperationalDestroyedBit) {
             damage.conditions &= !8;
         }
-        if self == Self::Operational {
+        if self.operational() {
             damage.health_quarter_points = damage.health_quarter_points.max(1);
         }
         damage
@@ -494,10 +525,11 @@ impl WreckWire {
     /// The Turret inventory a wreck sends: none for `Operational` (no
     /// weapons while wrecked), unchanged otherwise.
     fn inventory(self) -> Option<crate::hospital_turret_wire::InventoryDefinition> {
-        (self == Self::Operational).then_some(crate::hospital_turret_wire::InventoryDefinition {
-            version: 1,
-            items: [None; 3],
-        })
+        self.operational()
+            .then_some(crate::hospital_turret_wire::InventoryDefinition {
+                version: 1,
+                items: [None; 3],
+            })
     }
 }
 
@@ -870,6 +902,8 @@ impl BunkerWorld {
                 kills_occupants: false,
                 kills_gunner: false,
                 turret_inventory: None,
+                turret_active: None,
+                overheat: None,
                 destroys_turret: false,
                 restores_turret: false,
             }))
@@ -1024,6 +1058,8 @@ impl BunkerWorld {
                         kills_occupants: false,
                         kills_gunner: true,
                         turret_inventory: wire.inventory(),
+                        turret_active: wire.turret_active(),
+                        overheat: wire.turret_f8(),
                         destroys_turret: false,
                         restores_turret: false,
                     },
@@ -1042,6 +1078,8 @@ impl BunkerWorld {
                         kills_occupants: false,
                         kills_gunner: false,
                         turret_inventory: None,
+                        turret_active: None,
+                        overheat: None,
                         destroys_turret: false,
                         restores_turret: false,
                     },
@@ -1145,6 +1183,8 @@ impl BunkerWorld {
             kills_occupants: !enabled,
             kills_gunner: false,
             turret_inventory: None,
+            turret_active: None,
+            overheat: None,
             destroys_turret,
             restores_turret,
         })
@@ -1284,6 +1324,10 @@ pub struct HospitalUpdate {
     kills_gunner: bool,
     /// A Turret inventory definition (v1.0 field 10) to send with the update.
     turret_inventory: Option<crate::hospital_turret_wire::InventoryDefinition>,
+    /// The first Turret's active flag (v1.0 field 0 without the type token).
+    turret_active: Option<bool>,
+    /// The overheat byte (v1.0 field 21; also the first Turret's f8).
+    overheat: Option<u8>,
     destroys_turret: bool,
     restores_turret: bool,
 }
@@ -1315,7 +1359,12 @@ impl HospitalUpdate {
         timestamp_ms: u32,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Option<Vec<u8>>, &'static str> {
-        if self.state.is_none() && self.damage.is_none() && self.turret_inventory.is_none() {
+        if self.state.is_none()
+            && self.damage.is_none()
+            && self.turret_inventory.is_none()
+            && self.turret_active.is_none()
+            && self.overheat.is_none()
+        {
             return Ok(None);
         }
         let mut bits = BitWriter::with_profile(profile);
@@ -1342,6 +1391,14 @@ impl HospitalUpdate {
                 (10, ..) if self.turret_inventory.is_some() => {
                     bits.write(1, 1)?;
                     self.turret_inventory.unwrap().encode(&mut bits)?;
+                }
+                (0, ..) if self.turret_active.is_some() => {
+                    bits.write(1, 1)?;
+                    bits.write(u32::from(self.turret_active.unwrap()), 1)?;
+                }
+                (21, ..) if self.overheat.is_some() => {
+                    bits.write(1, 1)?;
+                    bits.write(self.overheat.unwrap().into(), 8)?;
                 }
                 _ => bits.write(0, 1)?,
             }
@@ -1856,6 +1913,8 @@ impl<W: Write> Engine<W> {
                         .hospital_turrets
                         .get(&index)
                         .map(|turret| turret.definition(false)),
+                    turret_active: w.wreck_wire.turret_active().map(|_| true),
+                    overheat: w.wreck_wire.turret_f8().map(|_| 0),
                     destroys_turret: false,
                     restores_turret: false,
                 }
@@ -2276,6 +2335,23 @@ mod domination_placement_tests {
             0b0111
         );
         assert!(WreckWire::parse(Some("wrecked")).is_err());
+        // Turret-object variants: f5 stays 2 and the Turret carries the wreck.
+        for (mode, active, f8, destroyed_bit) in [
+            ("operational-destroyedbit", None, None, true),
+            ("operational-turret-inactive", Some(false), None, false),
+            ("operational-turret-f8:3", None, Some(3), false),
+        ] {
+            let wire = WreckWire::parse(Some(mode)).unwrap();
+            assert_eq!(wire.describe(), mode);
+            assert_eq!(wire.state(), VehicleState::Operational);
+            assert_eq!(wire.turret_active(), active);
+            assert_eq!(wire.turret_f8(), f8);
+            let damage = wire.damage(destroyed.damage.unwrap());
+            assert_eq!(damage.conditions & 8 != 0, destroyed_bit, "{mode}");
+            assert_eq!(damage.health_quarter_points, 1);
+            assert!(wire.inventory().is_some());
+        }
+        assert!(WreckWire::parse(Some("operational-turret-f8:300")).is_err());
         // A wreck takes no more damage or bleed.
         assert!(!world.hospital_damageable(11));
         assert!(
