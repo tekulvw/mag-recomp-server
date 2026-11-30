@@ -160,7 +160,32 @@ impl LiveConfig {
         .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
         .with_defer_types(var(DEFER_TYPES_ENV).as_deref())?
         .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())?
+        .with_vehicles(
+            var(super::live_vehicles::VEHICLES_ENV).as_deref(),
+            var(super::live_vehicles::TURRET_INVENTORY_SLOTS_ENV).as_deref(),
+            var(super::live_vehicles::EMPLACEMENT_INDEX_MAP_ENV).as_deref(),
+        )?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+    }
+    /// Selects the vehicle-family objects sent, the client's turret inventory
+    /// slot count and the emplacement index map.
+    pub fn with_vehicles(
+        mut self,
+        families: Option<&str>,
+        turret_inventory_slots: Option<&str>,
+        emplacements: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_vehicles(super::live_vehicles::Vehicles::parse(
+                families,
+                turret_inventory_slots,
+            )?)
+            .with(
+                live_objects::IndexKind::Emplacement,
+                emplacements.unwrap_or(""),
+            )?;
+        Ok(self)
     }
     pub fn with_state_actor_extra(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
@@ -337,6 +362,8 @@ fn type_mask(name: &str) -> Result<u32, &'static str> {
         "gamestate" => 1 << 8,
         "squad" => 1 << 9,
         "objective" => 1 << 13,
+        "emplacement" => 1 << 14,
+        "turret" => 1 << 21,
         "projectile" => 0b1111 << 17,
         number => match number.parse::<u8>() {
             Ok(n) if usize::from(n) < live_objects::V212_TYPE_BITS => 1 << n,
@@ -722,11 +749,7 @@ impl Dialect {
                     live_objects::Direction::ToV212 => item[8],
                     live_objects::Direction::ToV1 => object_type,
                 };
-                let kind = match v1_type {
-                    8 => Some(live_objects::IndexKind::Squad),
-                    12 => Some(live_objects::IndexKind::Objective),
-                    _ => None,
-                };
+                let kind = live_objects::IndexKind::of_v1_type(v1_type);
                 if let Some(kind) = kind {
                     let index = u16::from_be_bytes([item[9], item[10]]);
                     let index = match direction {

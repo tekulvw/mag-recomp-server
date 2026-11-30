@@ -106,9 +106,17 @@ impl BitOut {
         }
         Ok(())
     }
-    fn append(&mut self, other: &BitOut) -> Result<(), &'static str> {
+    pub(super) fn append(&mut self, other: &BitOut) -> Result<(), &'static str> {
         let mut src = BitIn::new(&other.bytes);
         self.copy(&mut src, other.pos)
+    }
+    /// A reader over the bits written so far.
+    pub(super) fn reader(&self) -> BitIn<'_> {
+        BitIn::new(&self.bytes)
+    }
+    /// The number of bits written.
+    pub(super) fn bits(&self) -> usize {
+        self.pos
     }
     pub(crate) fn finish(self) -> Vec<u8> {
         self.bytes
@@ -191,12 +199,16 @@ fn convert_handle(handle: u32, cx: Cx<'_>) -> Result<u32, &'static str> {
 pub enum IndexKind {
     Squad,
     Objective,
+    /// A 2.12 defensive emplacement is bound to its level entity's authored
+    /// index (v1.0 type 13, 2.12 type 14).
+    Emplacement,
 }
 impl IndexKind {
-    fn of_v1_type(v1_type: u8) -> Option<Self> {
+    pub(crate) fn of_v1_type(v1_type: u8) -> Option<Self> {
         match v1_type {
             8 => Some(Self::Squad),
             12 => Some(Self::Objective),
+            13 => Some(Self::Emplacement),
             _ => None,
         }
     }
@@ -210,6 +222,10 @@ pub struct IndexMap {
     squads: usize,
     objective: [(u16, u16); MAX_REMAPS],
     objectives: usize,
+    emplacement: [(u16, u16); MAX_REMAPS],
+    emplacements: usize,
+    /// The 2.12 vehicle-family objects sent (see [`super::live_vehicles`]).
+    vehicles: super::live_vehicles::Vehicles,
     /// v1.0 objective state → 2.12 state (identity by default).
     states: [u8; 256],
     /// The two u8 members 2.12 appends to the StateActor, when overridden.
@@ -229,6 +245,9 @@ impl Default for IndexMap {
             squads: 0,
             objective: [(0, 0); MAX_REMAPS],
             objectives: 0,
+            emplacement: [(0, 0); MAX_REMAPS],
+            emplacements: 0,
+            vehicles: super::live_vehicles::Vehicles::NONE,
             states: std::array::from_fn(|i| i as u8),
             state_extra: None,
             owners: [0xff; MAX_OBJECTIVES],
@@ -260,6 +279,14 @@ impl IndexMap {
     pub fn with_state_extra(mut self, extra: [u8; 2]) -> Self {
         self.state_extra = Some(extra);
         self
+    }
+    /// Selects the 2.12 vehicle-family objects sent (none by default).
+    pub fn with_vehicles(mut self, vehicles: super::live_vehicles::Vehicles) -> Self {
+        self.vehicles = vehicles;
+        self
+    }
+    pub fn vehicles(&self) -> super::live_vehicles::Vehicles {
+        self.vehicles
     }
     /// The override, if any.
     pub fn state_extra(&self) -> Option<[u8; 2]> {
@@ -369,6 +396,7 @@ impl IndexMap {
         let (slots, count) = match kind {
             IndexKind::Squad => (&mut self.squad, &mut self.squads),
             IndexKind::Objective => (&mut self.objective, &mut self.objectives),
+            IndexKind::Emplacement => (&mut self.emplacement, &mut self.emplacements),
         };
         *slots = [(0, 0); MAX_REMAPS];
         slots[..pairs.len()].copy_from_slice(&pairs);
@@ -379,6 +407,7 @@ impl IndexMap {
         match kind {
             IndexKind::Squad => &self.squad[..self.squads],
             IndexKind::Objective => &self.objective[..self.objectives],
+            IndexKind::Emplacement => &self.emplacement[..self.emplacements],
         }
     }
     /// The 2.12 index of a v1.0 index.
@@ -398,6 +427,7 @@ impl IndexMap {
     pub fn is_empty(&self) -> bool {
         self.squads == 0
             && self.objectives == 0
+            && self.emplacements == 0
             && self.describe_states().is_empty()
             && self.state_extra.is_none()
     }
@@ -449,7 +479,7 @@ impl FieldFilter {
         }
         Ok(filter)
     }
-    fn allowed(&self, v212_type: u8) -> u64 {
+    pub(super) fn allowed(&self, v212_type: u8) -> u64 {
         self.0[usize::from(v212_type)]
     }
     /// The restricted types and their fields, for records.
@@ -478,7 +508,7 @@ pub(crate) struct Cx<'a> {
     pub object: Option<u16>,
 }
 impl Cx<'_> {
-    fn index(&self, kind: IndexKind, index: u16) -> u16 {
+    pub(super) fn index(&self, kind: IndexKind, index: u16) -> u16 {
         if index == u16::MAX {
             return index;
         }
@@ -508,7 +538,7 @@ impl Cx<'_> {
 
 /// How one field's payload is written (after its changed bit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Codec {
+pub(super) enum Codec {
     /// A plain payload of this many bits (0 for NullFieldData).
     Bits(u16),
     /// A u32 packed object handle.
@@ -539,7 +569,7 @@ enum Codec {
     Unknown,
 }
 
-fn transcode_payload(
+pub(super) fn transcode_payload(
     codec: Codec,
     src: &mut BitIn<'_>,
     dst: &mut BitOut,
@@ -632,14 +662,14 @@ fn transcode_payload(
 /// A 2.12 field: a v1.0 field moved here, or a field new in 2.12 whose
 /// constructor value is kept (sent unchanged).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Slot {
+pub(super) enum Slot {
     V1(u8),
     New(Codec),
 }
 
-struct Layout {
-    v1: Vec<Codec>,
-    v212: Vec<Slot>,
+pub(super) struct Layout {
+    pub(super) v1: Vec<Codec>,
+    pub(super) v212: Vec<Slot>,
 }
 impl Layout {
     fn same(v1: Vec<Codec>) -> Self {
@@ -795,7 +825,7 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
 /// team u8, spawn point u16, overheat u8 and three fields the engine never
 /// writes. Ground vehicles add position, rotation, brake, throttle and smoke;
 /// helos add path time and flight state.
-fn v1_vehicle_codecs(v1_type: u8) -> Option<Vec<Codec>> {
+pub(super) fn v1_vehicle_codecs(v1_type: u8) -> Option<Vec<Codec>> {
     let turret = [
         Bits(11),
         Bits(10),
@@ -834,7 +864,7 @@ fn v1_vehicle_codecs(v1_type: u8) -> Option<Vec<Codec>> {
 }
 
 /// Parses one v1.0 vehicle-family list to its end bit and discards it.
-fn skip_vehicle_list(
+pub(super) fn skip_vehicle_list(
     codecs: &[Codec],
     src: &mut BitIn<'_>,
     cx: Cx<'_>,
@@ -1086,10 +1116,13 @@ fn transcode(
     let mut out_mask = 0u32;
     let mut notes = Vec::new();
     let mut exact_end = true;
+    let mut vehicles = super::live_vehicles::Pending::default();
     for (position, &(src_type, v1_type)) in types.iter().enumerate() {
         let later = &types[position..];
+        vehicles.list_starts(src_type, direction, body.bits());
         // Once only identical layouts remain, the rest is copied as raw bits.
         if direction == Direction::ToV212
+            && vehicles.is_empty()
             && copies_verbatim(src_type)
             && later.iter().all(|(t, _)| same_layout(*t) && sent(*t))
         {
@@ -1100,6 +1133,19 @@ fn transcode(
             body.copy(&mut src, rest)?;
             exact_end = false;
             break;
+        }
+        // Switched-on vehicle families have their own transcoding.
+        if super::live_vehicles::transcode_list(
+            src_type,
+            &mut src,
+            &mut body,
+            cx,
+            sent(src_type),
+            &mut out_mask,
+            &mut vehicles,
+            &mut notes,
+        )? {
+            continue;
         }
         let layout = match v1_type
             .ok_or("v212_object_type_new")
@@ -1186,6 +1232,7 @@ fn transcode(
             return Err("v212_trailing_update_bits");
         }
     }
+    let body = vehicles.finish(body, cx, &mut out_mask, &mut notes)?;
     head.write(out_mask.into(), dst_bits)?;
     head.write(timestamp, 32)?;
     head.append(&body)?;
@@ -1273,3 +1320,6 @@ fn transcode_object(
 #[cfg(test)]
 #[path = "live_objects_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "live_vehicles_tests.rs"]
+mod vehicle_tests;

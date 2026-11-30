@@ -2795,12 +2795,17 @@ impl<W: Write> Engine<W> {
                     configured["v212_stateactor_extra"] = json!(config.indices.state_extra());
                     configured["v212_capture_teams"] = json!(config.indices.capture_teams());
                     configured["v212_objective_states"] = json!(config.indices.describe_states());
+                    configured["v212_vehicles"] = json!(config.indices.vehicles().describe());
+                    configured["v212_turret_inventory_slots"] =
+                        json!(config.indices.vehicles().turret_inventory_slots());
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;
                         configured["v212_squad_index_map"] =
                             json!(config.indices.describe(IndexKind::Squad));
                         configured["v212_objective_index_map"] =
                             json!(config.indices.describe(IndexKind::Objective));
+                        configured["v212_emplacement_index_map"] =
+                            json!(config.indices.describe(IndexKind::Emplacement));
                     }
                 }
                 self.record(configured, wall_secs)?;
