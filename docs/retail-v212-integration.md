@@ -546,6 +546,18 @@ included. `0` restores v1.0 behaviour: damage destroys the hospital as the
 objective does. `match_configured` records the setting as
 `v212_hospital_turret_wreck`.
 
+#### Objective field override (test aid)
+
+`MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE=<index>:f<field>=<value>,...`
+(unset: off) fixes objective fields on every outbound update that carries the
+objective. Only fields 0 (active), 5 (bool), 6 and 7 (u8) and 9 (s32, the
+native sequence index) can be set, and the index is the engine's (v1.0) objective index. Each
+override is noted as `v212_objective_field_overridden`, and the setting is
+recorded in `match_configured` as `v212_objective_field_overrides`.
+
+A Repair (`022F`) aimed at an emplacement's Turret (type 21) repairs the
+Turret's parent emplacement. v1.0 has no Turret objects.
+
 #### Test-only hospital starting health
 
 `--development-hospital-health QUARTER_POINTS`, or `INDEX:QUARTER_POINTS` for

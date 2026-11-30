@@ -2902,6 +2902,8 @@ impl<W: Write> Engine<W> {
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
                     configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
+                    configured["v212_objective_field_overrides"] =
+                        json!(config.indices.describe_objective_field_overrides());
                     configured["v212_seat_mount_messages"] =
                         json!(config.seat_mount_messages.describe());
                     if !config.indices.is_empty() {

@@ -74,6 +74,9 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
+/// Test aid: `<v1.0 objective index>:f<field>=<value>,...` fixes objective
+/// fields 0, 5, 6, 7 or 9 on every outbound update carrying the objective.
+pub const OBJECTIVE_FIELD_OVERRIDE_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE";
 /// `0`: a hospital emptied by damage is destroyed as in v1.0 instead of only
 /// losing its turret (see [`LiveConfig::hospital_turret_wreck`]).
 pub const HOSPITAL_TURRET_WRECK_ENV: &str = "MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK";
@@ -307,7 +310,17 @@ impl LiveConfig {
         .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
+        .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+    }
+    pub fn with_objective_field_overrides(
+        mut self,
+        list: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_objective_field_overrides(list.unwrap_or(""))?;
+        Ok(self)
     }
     /// `MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK`: unset or `1` on, `0` off.
     pub fn with_hospital_turret_wreck(mut self, value: Option<&str>) -> Result<Self, &'static str> {
@@ -650,7 +663,17 @@ impl Dialect {
                     return Err("invalid_v212_repair_length");
                 }
                 out.truncate(6);
-                handles_at(&mut out, &[2], back)?;
+                // A repair aimed at an emplacement's Turret (type 21) repairs
+                // the emplacement: v1.0 has no Turret objects.
+                let target = u32::from_be_bytes(out[2..6].try_into().expect("four bytes"));
+                if target >> 24 == u32::from(super::live_vehicles::TURRET)
+                    && let Some((super::live_vehicles::Parent::Emplacement, index, _)) =
+                        super::live_vehicles::turret_parent(target as u16)
+                {
+                    out[2..6].copy_from_slice(&(0x0d80_0000 | u32::from(index)).to_be_bytes());
+                } else {
+                    handles_at(&mut out, &[2], back)?;
+                }
             }
             Message::FireGrenade => {
                 // The target and shooter follow the 10-bit power, unaligned.

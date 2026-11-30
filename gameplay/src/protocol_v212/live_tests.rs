@@ -334,6 +334,21 @@ fn client_messages_are_renumbered_with_their_handles() {
         d.inbound(&repair[..6]).unwrap_err(),
         "invalid_v212_repair_length"
     );
+    // A repair on an objective (2.12 type 13) reaches the engine as a v1.0
+    // objective (type 12), the hospital-objective repair route.
+    let mut objective = vec![0x02, 0x2f];
+    objective.extend(0x0d80_0030u32.to_be_bytes());
+    objective.extend([0x3f; 24]);
+    assert_eq!(
+        forward(&d, &objective),
+        [0x02, 0x1d, 0x0c, 0x80, 0x00, 0x30]
+    );
+    // A repair on an emplacement's Turret (type 21, slot 2e + b) repairs the
+    // v1.0 emplacement e.
+    let mut turret = vec![0x02, 0x2f];
+    turret.extend(0x1580_0009u32.to_be_bytes());
+    turret.extend([0x3f; 24]);
+    assert_eq!(forward(&d, &turret), [0x02, 0x1d, 0x0d, 0x80, 0x00, 0x04]);
 
     // Tag, objective interaction, heal and simple bodies.
     assert_eq!(

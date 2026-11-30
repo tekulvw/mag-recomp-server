@@ -234,7 +234,12 @@ pub struct IndexMap {
     state_extra: Option<[u8; 2]>,
     /// Each objective's owning (defending) team by v1.0 index; 0xff unknown.
     owners: [u8; MAX_OBJECTIVES],
+    /// Test aid: fixed values for objective fields, as (v1.0 objective
+    /// index, field, value) (`MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE`).
+    objective_fields: [(u16, u8, u32); MAX_FIELD_OVERRIDES],
+    objective_field_count: usize,
 }
+const MAX_FIELD_OVERRIDES: usize = 16;
 const MAX_OBJECTIVES: usize = 128;
 const MAX_REMAPS: usize = 64;
 impl Default for IndexMap {
@@ -250,10 +255,62 @@ impl Default for IndexMap {
             states: std::array::from_fn(|i| i as u8),
             state_extra: None,
             owners: [0xff; MAX_OBJECTIVES],
+            objective_fields: [(0, 0, 0); MAX_FIELD_OVERRIDES],
+            objective_field_count: 0,
         }
     }
 }
 impl IndexMap {
+    /// `<v1.0 objective index>:f<field>=<value>`, `,`-separated (fields 0
+    /// and 5, 6, 7 and 9 only: active, the bool, the two u8s and the s32
+    /// sequence index).
+    /// Every outbound update that carries the objective then carries the
+    /// field with this value. A test aid.
+    pub fn with_objective_field_overrides(mut self, list: &str) -> Result<Self, &'static str> {
+        const ERROR: &str = "invalid_v212_objective_field_override";
+        self.objective_field_count = 0;
+        for entry in list.split([',', ' ']).filter(|e| !e.is_empty()) {
+            let (index, rest) = entry.split_once(':').ok_or(ERROR)?;
+            let (field, value) = rest
+                .strip_prefix('f')
+                .and_then(|r| r.split_once('='))
+                .ok_or(ERROR)?;
+            let index: u16 = index.trim().parse().map_err(|_| ERROR)?;
+            let field: u8 = field.parse().map_err(|_| ERROR)?;
+            let value: i64 = value.trim().parse().map_err(|_| ERROR)?;
+            let value = match field {
+                0 | 5 if (0..=1).contains(&value) => value as u32,
+                6 | 7 if (0..=255).contains(&value) => value as u32,
+                9 if (i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&value) => {
+                    value as i32 as u32
+                }
+                _ => return Err(ERROR),
+            };
+            if usize::from(index) >= MAX_OBJECTIVES
+                || self.objective_field_count == MAX_FIELD_OVERRIDES
+                || self.objective_fields[..self.objective_field_count]
+                    .iter()
+                    .any(|&(i, f, _)| (i, f) == (index, field))
+            {
+                return Err(ERROR);
+            }
+            self.objective_fields[self.objective_field_count] = (index, field, value);
+            self.objective_field_count += 1;
+        }
+        Ok(self)
+    }
+    pub fn describe_objective_field_overrides(&self) -> Vec<String> {
+        self.objective_fields[..self.objective_field_count]
+            .iter()
+            .map(|(index, field, value)| format!("{index}:f{field}={}", *value as i32))
+            .collect()
+    }
+    fn objective_field_override(&self, index: u16, field: usize) -> Option<u32> {
+        self.objective_fields[..self.objective_field_count]
+            .iter()
+            .find(|&&(i, f, _)| i == index && usize::from(f) == field)
+            .map(|&(_, _, value)| value)
+    }
     /// Sets objective state renumbering from `v1=v212` pairs (u8 each).
     pub fn with_states(mut self, list: &str) -> Result<Self, &'static str> {
         self.states = std::array::from_fn(|i| i as u8);
@@ -1376,7 +1433,11 @@ fn transcode(
                 object: Some(v1_index),
                 ..cx
             };
-            transcode_object(&layout, &mut src, &mut body, object_cx, fields, &mut notes)?;
+            if direction == Direction::ToV212 && v1_type == Some(12) {
+                transcode_objective(&layout, &mut src, &mut body, object_cx, fields, &mut notes)?;
+            } else {
+                transcode_object(&layout, &mut src, &mut body, object_cx, fields, &mut notes)?;
+            }
         }
     }
     if exact_end {
@@ -1410,6 +1471,46 @@ fn transcode(
         notes,
         ahead,
     })
+}
+
+/// An objective (v1.0 type 12, 2.12 type 13; same field list in both
+/// builds), with any configured field overrides applied.
+fn transcode_objective(
+    layout: &Layout,
+    src: &mut BitIn<'_>,
+    dst: &mut BitOut,
+    cx: Cx<'_>,
+    allowed_fields: u64,
+    notes: &mut Vec<&'static str>,
+) -> Result<(), &'static str> {
+    let index = cx.object.unwrap_or(u16::MAX);
+    if cx.map.objective_field_count == 0
+        || !cx.map.objective_fields[..cx.map.objective_field_count]
+            .iter()
+            .any(|&(i, ..)| i == index)
+    {
+        return transcode_object(layout, src, dst, cx, allowed_fields, notes);
+    }
+    for (field, codec) in layout.v1.iter().enumerate() {
+        let present = src.read(1)? == 1;
+        let mut payload = BitOut::new();
+        if present {
+            transcode_payload(*codec, src, &mut payload, cx)?;
+        }
+        match (cx.map.objective_field_override(index, field), codec) {
+            (Some(value), Codec::Bits(width)) => {
+                dst.write(1, 1)?;
+                dst.write(u64::from(value), usize::from(*width))?;
+                notes.push("v212_objective_field_overridden");
+            }
+            _ if present => {
+                dst.write(1, 1)?;
+                dst.append(&payload)?;
+            }
+            _ => dst.write(0, 1)?,
+        }
+    }
+    Ok(())
 }
 
 fn transcode_object(
