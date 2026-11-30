@@ -528,11 +528,6 @@ impl Dialect {
         self.config.indices = self.config.indices.with_objective_owners(owners);
         self
     }
-    /// Selects the capture-point StateActor teams for a Domination match.
-    pub fn with_capture_teams(mut self, enabled: bool) -> Self {
-        self.config.indices = self.config.indices.with_capture_teams(enabled);
-        self
-    }
     fn cx(&self, direction: live_objects::Direction) -> live_objects::Cx<'_> {
         live_objects::Cx {
             direction,

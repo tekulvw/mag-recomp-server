@@ -232,9 +232,6 @@ pub struct IndexMap {
     state_extra: Option<[u8; 2]>,
     /// Each objective's owning (defending) team by v1.0 index; 0xff unknown.
     owners: [u8; MAX_OBJECTIVES],
-    /// Capture-point teams (Domination): the StateActor names the team
-    /// holding the objective now and the team acting on it, from its state.
-    capture_teams: bool,
 }
 const MAX_OBJECTIVES: usize = 128;
 const MAX_REMAPS: usize = 64;
@@ -251,7 +248,6 @@ impl Default for IndexMap {
             states: std::array::from_fn(|i| i as u8),
             state_extra: None,
             owners: [0xff; MAX_OBJECTIVES],
-            capture_teams: false,
         }
     }
 }
@@ -301,27 +297,14 @@ impl IndexMap {
         }
         self
     }
-    /// Selects the capture-point StateActor teams (see
-    /// [`IndexMap::owner_and_controller`]); off keeps the Sabotage rule.
-    pub fn with_capture_teams(mut self, enabled: bool) -> Self {
-        self.capture_teams = enabled;
-        self
-    }
-    /// Whether the capture-point StateActor teams are selected.
-    pub fn capture_teams(&self) -> bool {
-        self.capture_teams
-    }
     /// The StateActor's 2.12 members for one objective in a v1.0 state:
     /// the owning team, then the controlling team. Attackers control an
     /// objective they activated, are holding, completed or are retaking from;
     /// otherwise its owner does. Unknown owners count as team 0.
     ///
-    /// With capture teams (Domination), the first member is the team acting
-    /// on the point (the capturing team while a capture or its reversal runs,
-    /// else the team holding it) and the second the team holding it now. A
-    /// live 2.12 client takes the first member as the securing team: with the
-    /// holder first, a Valor capture read as the enemy's. The catalog owner is
-    /// the defender and its other team the attacker.
+    /// Domination uses this rule too. A capture-specific order (the acting
+    /// team first, PRs #492/#503) flipped the sides on live 2.12 clients,
+    /// while this one is client-verified in Sabotage.
     fn owner_and_controller(&self, object: Option<u16>, state: u8) -> [u8; 2] {
         if let Some(extra) = self.state_extra {
             return extra;
@@ -330,22 +313,6 @@ impl IndexMap {
             .and_then(|index| self.owners.get(usize::from(index)).copied())
             .filter(|team| *team <= 2)
             .unwrap_or(0);
-        if self.capture_teams && owner <= 1 {
-            let (defender, attacker) = (owner, 1 - owner);
-            return match state {
-                // Activating: attackers capture, defenders hold.
-                // CancelRetaken: attackers reverse it, defenders hold again.
-                2 | 12 => [attacker, defender],
-                // Activated, Completed: attackers hold.
-                3 | 7 => [attacker, attacker],
-                // Deactivating, Repairing, Retaking: defenders act on the
-                // point, attackers hold.
-                4 | 5 | 10 => [defender, attacker],
-                // Inactive, Deactivated, Repaired, Failed, Locked, Retaken
-                // and anything else: defenders hold.
-                _ => [defender, defender],
-            };
-        }
         let attacker_holds = matches!(state, 3 | 4 | 7 | 10);
         let controller = if attacker_holds && owner <= 1 {
             1 - owner
