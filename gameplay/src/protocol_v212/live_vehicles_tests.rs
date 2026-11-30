@@ -164,7 +164,11 @@ fn a_created_emplacement_creates_its_first_turret() {
         retail(),
     )
     .unwrap();
-    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement,turret", None));
+    // In one update (`MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST=0`).
+    let map = vehicles("emplacement,turret", None);
+    let map = map.with_vehicles(map.vehicles().with_turret_create_first(Some("0")).unwrap());
+    let done = to_v212(&v1, 1, u32::MAX, &map);
+    assert!(done.ahead.is_none());
     // The unused second block's empty owner is consumed with it.
     assert!(done.notes.is_empty(), "{:?}", done.notes);
     let (mut b, _, mask) = header_212(&done.bytes);
@@ -209,7 +213,7 @@ fn a_created_emplacement_creates_its_first_turret() {
     assert_eq!(done.notes, ["v212_field_without_212_slot"]);
 }
 
-/// With `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST=1`, a created emplacement's
+/// By default (`MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` unset or `1`), a created emplacement's
 /// Turret goes out first in an update of its own, so it exists when the
 /// emplacement's `turret_0` names it; the emplacement follows without a
 /// Turret list.
@@ -223,8 +227,14 @@ fn a_created_turret_can_go_out_ahead_of_its_emplacement() {
         retail(),
     )
     .unwrap();
+    // The default with `turret`; `1` asks for it explicitly.
     let map = vehicles("emplacement,turret", None);
-    let map = map.with_vehicles(map.vehicles().with_turret_create_first(Some("1")).unwrap());
+    assert!(map.vehicles().turret_create_first());
+    let explicit = map.with_vehicles(map.vehicles().with_turret_create_first(Some("1")).unwrap());
+    assert_eq!(
+        to_v212(&v1, 1, u32::MAX, &explicit).ahead,
+        to_v212(&v1, 1, u32::MAX, &map).ahead
+    );
     let done = to_v212(&v1, 1, u32::MAX, &map);
     assert_eq!(done.notes, ["v212_turret_created_first"]);
     let ahead = done.ahead.as_deref().expect("the Turret update");
@@ -257,14 +267,12 @@ fn a_created_turret_can_go_out_ahead_of_its_emplacement() {
     let config = LiveConfig::default()
         .with_vehicles(Some("emplacement,turret"), None, Some("4=11"))
         .unwrap()
-        .with_turret_create_first(Some("1"))
+        .with_turret_create_first(None)
         .unwrap();
     let out = Dialect::new(opt_in, config).outbound(&v1);
     assert_eq!(out.messages, [ahead.to_vec(), done.bytes.clone()]);
-    // Off by default: one update, as before.
-    let config = LiveConfig::default()
-        .with_vehicles(Some("emplacement,turret"), None, Some("4=11"))
-        .unwrap();
+    // `0` restores the single update.
+    let config = config.with_turret_create_first(Some("0")).unwrap();
     assert_eq!(Dialect::new(opt_in, config).outbound(&v1).messages.len(), 1);
     assert!(
         LiveConfig::default()
