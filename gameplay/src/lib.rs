@@ -1542,6 +1542,9 @@ pub struct Engine<W: Write> {
     development_dummy_position: Option<replication::CharacterPosition>,
     /// `--development-spawn-correction`; `None` leaves every output unchanged.
     development_spawn_correction: Option<development_spawn_correction::Config>,
+    /// Hospital seat changes waiting to re-enter the seated state (see
+    /// `events::bunker_seats`), released by the world tick.
+    pending_seat_entries: Vec<bunker_seats::PendingSeatEntry>,
     collision_world: Option<collision::CollisionWorld>,
     navmesh_world: Option<std::sync::Arc<navmesh::NavMesh>>,
     spawn_catalog: Option<spawn_catalog::SpawnCatalog>,
@@ -2859,6 +2862,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
                     configured["v212_seat_mount_messages"] = json!(config.seat_mount_messages);
+                    configured["v212_seat_reentry_ms"] = json!(config.seat_reentry_ms);
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;
                         configured["v212_squad_index_map"] =

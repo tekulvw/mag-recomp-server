@@ -467,6 +467,25 @@ event as well as the state; the engine never sends MountSeat. The server
 sends no seat-type values, so 2.12's renumbered seat types (None 3 → 5) need
 no change here.
 
+`MAG_GAMEPLAY_V212_SEAT_REENTRY_MS=<1-5000>` (off by default, unset or 0) sends
+a seat change within one hospital (the 2.12 client's [C]) in two steps. The 2.12
+client binds the gunner to the emplacement's turret kit only when its Character
+enters the mounted state (14). A seated-to-seated update changes only the seat
+bytes, so the client never enters that state again. With the switch on:
+
+1. The reply to the MountSeat puts the occupant on foot in place (state 1, no
+   position or yaw) and frees its seat in the emplacement ownership.
+2. After the given milliseconds, the world tick sends every client the seated
+   Character state alone.
+3. A separate update follows with the emplacement and Turret ownership and the
+   gunner seat's inventory.
+
+With `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES=1`, a MountSeat goes out between
+steps 2 and 3. The engine records `v212_seat_reentry` with phase `seated`, or
+`stale` when the occupant left, died or changed seat again before the delay
+passed. Fresh mounts and spawns into a seat already enter the mounted state and
+are unchanged.
+
 With `emplacement`, a v1.0 emplacement (type 13, 25 fields) goes out as a 2.12
 emplacement (type 14, 16 fields): fields 0-5 as in v1.0 (active, owner, update
 rate, type token, faction and modifier, state), `turret_0..3` (6-9, Turret slot

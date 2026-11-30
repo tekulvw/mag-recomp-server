@@ -80,6 +80,9 @@ struct EventPlan {
     helo_damage_relay: Vec<Vec<u8>>,
     helo_damage_requires_creation: bool,
     hospital_turret: Option<(u16, crate::hospital_turrets::Runtime)>,
+    /// A seat change's re-entry and the seated transition its duplicate
+    /// requests replay.
+    seat_reentry: Option<(crate::bunker_seats::PendingSeatEntry, Vec<u8>)>,
     hospital_aim_packets: Vec<Vec<u8>>,
     hospital_redeploy_ownership: Option<Vec<u8>>,
     hospital_late_join: Vec<Vec<u8>>,
@@ -1410,6 +1413,10 @@ impl<W: Write> Engine<W> {
         if let Some(delta) = plan.replication.seat_transition {
             active.seat_transitions.push(delta);
         }
+        if let Some((_, seated)) = &plan.seat_reentry {
+            // A repeated MountSeat is answered with the seat, not the step.
+            active.seat_transitions.push(seated.clone());
+        }
         if let Some(seat) = plan.session.new_mounted_seat {
             active.mounted_seat = seat;
             active.mounted_bunker = seat.and(plan.session.new_mounted_bunker);
@@ -1677,6 +1684,11 @@ impl<W: Write> Engine<W> {
             for packet in &plan.ground_turret_packets {
                 peer.queue_shared(packet.clone());
             }
+        }
+        if let Some((entry, _)) = plan.seat_reentry {
+            self.pending_seat_entries
+                .retain(|pending| pending.reservation != entry.reservation);
+            self.pending_seat_entries.push(entry);
         }
         if let Some((index, turret)) = plan.hospital_turret {
             if self

@@ -268,3 +268,101 @@ impl<W: Write> Engine<W> {
         Err("bunker_exit_no_qualified_current_candidate")
     }
 }
+
+/// A hospital seat change sent as an on-foot state, waiting to re-enter the
+/// new seat (`MAG_GAMEPLAY_V212_SEAT_REENTRY_MS`). The 2.12 client binds a
+/// gunner to the emplacement's turret kit only when it enters its mounted
+/// state; a seated-to-seated update changes the seat bytes without an entry.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSeatEntry {
+    pub(crate) reservation: String,
+    pub(crate) bunker: u16,
+    pub(crate) seat: u8,
+    pub(crate) definition: Option<crate::hospital_turret_wire::InventoryDefinition>,
+    pub(crate) due: std::time::Duration,
+}
+
+impl<W: Write> Engine<W> {
+    /// The on-foot interval of a hospital seat change, when switched on.
+    pub(crate) fn seat_reentry_delay(&self) -> Option<std::time::Duration> {
+        self.v212
+            .map(|dialect| dialect.config().seat_reentry_ms)
+            .filter(|&ms| ms > 0)
+            .map(|ms| std::time::Duration::from_millis(ms.into()))
+    }
+
+    /// Sends each due seat change's seated Character state, then (in a
+    /// separate update) the emplacement and Turret ownership, to every
+    /// client. An actor that left the seat, died or changed seat again in the
+    /// meantime is dropped (`stale`).
+    pub(crate) fn release_pending_seat_entries(
+        &mut self,
+        now: std::time::Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        if self.pending_seat_entries.is_empty() {
+            return Ok(());
+        }
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_seat_entries)
+            .into_iter()
+            .partition(|entry| entry.due <= now);
+        self.pending_seat_entries = waiting;
+        for entry in due {
+            let player = self
+                .peers
+                .values()
+                .chain(self.active.iter())
+                .find(|actor| {
+                    actor.reservation.id == entry.reservation
+                        && actor.life.is_alive()
+                        && actor.mounted_bunker == Some(entry.bunker)
+                        && actor.mounted_seat == Some(entry.seat)
+                })
+                .map(|actor| actor.reservation.player);
+            let Some(player) = player else {
+                self.record(
+                    json!({"op":"v212_seat_reentry","phase":"stale",
+                        "reservation_id":entry.reservation,"bunker":entry.bunker,"seat":entry.seat}),
+                    wall,
+                )?;
+                continue;
+            };
+            let timestamp = now.as_millis() as u32;
+            let seated = replication::encode_character_seat_state(
+                player,
+                replication::CharacterState {
+                    state: 14,
+                    stance: 0,
+                    user_data: [13, entry.bunker as u8, entry.seat],
+                },
+                timestamp,
+                self.wire_profile,
+            )?;
+            let ownership = self
+                .bunker_ownership_after(entry.bunker, player, Some(entry.seat))
+                .encode_bunker_update_with_definition(
+                    entry.bunker,
+                    entry.definition,
+                    1,
+                    timestamp,
+                    self.wire_profile,
+                )?;
+            for recipient in self
+                .peers
+                .values_mut()
+                .chain(self.active.iter_mut())
+                .filter(|actor| actor.initial_objects.is_some())
+            {
+                recipient.queue_shared(seated.clone());
+                recipient.queue_shared(ownership.clone());
+            }
+            self.record(
+                json!({"op":"v212_seat_reentry","phase":"seated",
+                    "reservation_id":entry.reservation,"bunker":entry.bunker,"seat":entry.seat,
+                    "turret_inventory":entry.definition.is_some()}),
+                wall,
+            )?;
+        }
+        Ok(())
+    }
+}

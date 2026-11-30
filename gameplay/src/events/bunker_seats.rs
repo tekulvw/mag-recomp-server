@@ -120,14 +120,15 @@ pub(super) fn mount<W: Write>(
                 }
             }
         }
-        let packet = replication::AlphaSeatTransition {
+        let transition = |action| replication::AlphaSeatTransition {
             sequence: ctx.next_sequence,
             timestamp_ms: ctx.now.as_millis() as u32,
-            action: replication::AlphaSeatAction::Mount {
-                seat,
-                client_index: active.reservation.player,
-            },
-        }
+            action,
+        };
+        let mut packet = transition(replication::AlphaSeatAction::Mount {
+            seat,
+            client_index: active.reservation.player,
+        })
         .encode_bunker_with_definition(
             index,
             active.reservation.player,
@@ -138,6 +139,33 @@ pub(super) fn mount<W: Write>(
             definition,
             ctx.engine.wire_profile,
         )?;
+        if switching && let Some(delay) = ctx.engine.seat_reentry_delay() {
+            // A seated-to-seated update does not enter the client's mounted
+            // state again, so its turret kit is not bound to the new seat:
+            // step on foot in place now, and enter the new seat later.
+            let seated = std::mem::replace(
+                &mut packet,
+                replication::encode_bunker_standing(
+                    ctx.next_sequence,
+                    ctx.now.as_millis() as u32,
+                    index,
+                    active.reservation.player,
+                    ctx.engine
+                        .bunker_ownership_after(index, active.reservation.player, None),
+                    ctx.engine.wire_profile,
+                )?,
+            );
+            plan.seat_reentry = Some((
+                crate::bunker_seats::PendingSeatEntry {
+                    reservation: active.reservation.id.clone(),
+                    bunker: index,
+                    seat,
+                    definition,
+                    due: ctx.now + delay,
+                },
+                seated,
+            ));
+        }
         plan.outgoing = Some(packet.clone());
         plan.replication.seat_transition = Some(packet);
         plan.session.new_mounted_seat = Some(Some(seat));
@@ -153,6 +181,7 @@ pub(super) fn mount<W: Write>(
     Ok(
         json!({"type":"mount_seat","vehicle_id":request.vehicle_id,"seat_id":request.seat_id,
         "character_id":request.character_id,"indexed_hospital":true,"seat_change":switching,
+        "seat_reentry":plan.seat_reentry.is_some(),
         "transition_sent":plan.replication.seat_transition.is_some()}),
     )
 }
