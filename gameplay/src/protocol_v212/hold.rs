@@ -91,6 +91,11 @@ struct Recipient<T> {
     preview_sent: bool,
     released: Option<&'static str>,
     released_noted: bool,
+    /// The client sent EnterGame.
+    entered: bool,
+    /// Messages of deferred object types, sent only after EnterGame.
+    deferred: VecDeque<(T, usize)>,
+    deferred_noted: bool,
 }
 impl<T> Default for Recipient<T> {
     fn default() -> Self {
@@ -101,6 +106,9 @@ impl<T> Default for Recipient<T> {
             preview_sent: false,
             released: None,
             released_noted: false,
+            entered: false,
+            deferred: VecDeque::new(),
+            deferred_noted: false,
         }
     }
 }
@@ -139,13 +147,24 @@ impl<T> Holds<T> {
     }
     /// The client entered the game.
     pub fn entered(&mut self, reservation_id: &str) {
+        let recipient = self.recipients.entry(reservation_id.into()).or_default();
+        recipient.entered = true;
         if matches!(self.mode, Hold::GameStateThenEnter(_)) {
-            self.recipients
-                .entry(reservation_id.into())
-                .or_default()
-                .released
-                .get_or_insert("enter");
+            recipient.released.get_or_insert("enter");
         }
+    }
+    /// Routes a message of a deferred object type: `Some` to send it now
+    /// (the client entered and nothing is waiting before it), `None` when it
+    /// waits for EnterGame.
+    pub fn defer(&mut self, reservation_id: &str, message: (T, usize)) -> Option<T> {
+        let recipient = self.recipients.entry(reservation_id.into()).or_default();
+        let main_clear =
+            self.mode == Hold::Off || (recipient.released.is_some() && recipient.queue.is_empty());
+        if recipient.entered && recipient.deferred.is_empty() && main_clear {
+            return Some(message.0);
+        }
+        recipient.deferred.push_back(message);
+        None
     }
     /// Routes one message: `Some` to send it now, `None` when it was held.
     /// `preview` is its GameState-only form, when it carries GameState #0.
@@ -232,6 +251,33 @@ impl<T> Holds<T> {
                     break;
                 }
                 let (message, size) = recipient.queue.pop_front().expect("front");
+                messages -= 1;
+                bytes -= size;
+                out.push(message);
+            }
+        }
+        // Deferred types follow once the client entered and the main queue
+        // has drained.
+        for (reservation_id, recipient) in &mut self.recipients {
+            let main_clear = self.mode == Hold::Off
+                || (recipient.released.is_some() && recipient.queue.is_empty());
+            if !recipient.entered || !main_clear || recipient.deferred.is_empty() {
+                continue;
+            }
+            if !recipient.deferred_noted {
+                recipient.deferred_noted = true;
+                stages.push(Stage {
+                    reservation_id: reservation_id.clone(),
+                    stage: "deferred_released",
+                    trigger: "enter",
+                    queued: recipient.deferred.len(),
+                });
+            }
+            while let Some((_, size)) = recipient.deferred.front() {
+                if messages == 0 || *size > bytes {
+                    break;
+                }
+                let (message, size) = recipient.deferred.pop_front().expect("front");
                 messages -= 1;
                 bytes -= size;
                 out.push(message);
@@ -329,6 +375,30 @@ mod tests {
         assert_eq!(holds.offer("r", (5, 10), true, None, ms(9005)), Some(5));
         holds.forget("r");
         assert_eq!(holds.offer("r", (6, 10), true, None, ms(9006)), None);
+    }
+
+    #[test]
+    fn deferred_types_wait_for_enter_and_the_main_queue() {
+        let mut holds = Holds::new(Hold::DelayAll(ms(3000)));
+        assert_eq!(holds.offer("r", (1, 10), true, None, ms(0)), None);
+        assert_eq!(holds.defer("r", (50, 10)), None);
+        // The delay releases the main queue, not the deferred one.
+        let (out, _) = holds.drain(ms(3000), 10, 1000);
+        assert_eq!(out, [1]);
+        assert!(holds.drain(ms(4000), 10, 1000).0.is_empty());
+        holds.entered("r");
+        assert_eq!(holds.defer("r", (51, 10)), None);
+        let (out, stages) = holds.drain(ms(4001), 10, 1000);
+        assert_eq!(out, [50, 51]);
+        assert_eq!(stages[0].stage, "deferred_released");
+        assert_eq!(stages[0].queued, 2);
+        // After that, deferred types go straight out.
+        assert_eq!(holds.defer("r", (52, 10)), Some(52));
+        // With the hold off, they still wait for EnterGame.
+        let mut off = Holds::new(Hold::Off);
+        assert_eq!(off.defer("r", (1, 10)), None);
+        off.entered("r");
+        assert_eq!(off.drain(ms(0), 10, 100).0, [1]);
     }
 
     #[test]

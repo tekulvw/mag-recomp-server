@@ -52,6 +52,9 @@ pub const GAMESTATE_FLAGS_ENV: &str = "MAG_GAMEPLAY_V212_GAMESTATE_FLAGS";
 pub const FIELDS_ENV: &str = "MAG_GAMEPLAY_V212_FIELDS";
 /// `v1=v212` objective state renumbering (u8), in case 2.12 renumbered them.
 pub const OBJECTIVE_STATES_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_STATES";
+/// Object types (names or 2.12 numbers) whose updates wait until the client
+/// sends EnterGame, whatever the snapshot hold does.
+pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
 /// Bisecting aid: 2.12 message IDs (hex, `,`-separated) never sent.
 pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
@@ -82,6 +85,8 @@ pub struct LiveConfig {
     pub fields: live_objects::FieldFilter,
     /// 2.12 message IDs never sent (unused slots are 0).
     pub drop_messages: [u16; 8],
+    /// A mask of 2.12 object types held until EnterGame.
+    pub defer_types: u32,
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -95,6 +100,7 @@ impl Default for LiveConfig {
             game_state_flags: None,
             fields: live_objects::ALL_FIELDS,
             drop_messages: [0; 8],
+            defer_types: 0,
         }
     }
 }
@@ -122,7 +128,26 @@ impl LiveConfig {
             var(FIELDS_ENV).as_deref(),
             var(DROP_MESSAGES_ENV).as_deref(),
         )?
-        .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())
+        .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
+        .with_defer_types(var(DEFER_TYPES_ENV).as_deref())
+    }
+    pub fn with_defer_types(mut self, list: Option<&str>) -> Result<Self, &'static str> {
+        let mut mask = 0;
+        for name in list
+            .unwrap_or("")
+            .split([',', '+', ' '])
+            .filter(|n| !n.is_empty())
+        {
+            mask |= type_mask(name).map_err(|_| "invalid_v212_defer_types")?;
+        }
+        self.defer_types = mask;
+        Ok(self)
+    }
+    /// The deferred type numbers, ascending, for records.
+    pub fn defer_type_numbers(&self) -> Vec<u8> {
+        (0..live_objects::V212_TYPE_BITS as u8)
+            .filter(|t| self.defer_types & (1 << t) != 0)
+            .collect()
     }
     pub fn with_objective_states(mut self, list: Option<&str>) -> Result<Self, &'static str> {
         self.indices = self.indices.with_states(list.unwrap_or(""))?;
@@ -286,6 +311,8 @@ pub enum Inbound {
 pub struct Outbound {
     pub messages: Vec<Vec<u8>>,
     pub notes: Vec<&'static str>,
+    /// The deferred object types' part of an update, sent after EnterGame.
+    pub deferred: Vec<Vec<u8>>,
 }
 
 /// v1.0 retail wire numbers of the DME-level messages.
@@ -411,6 +438,7 @@ impl Dialect {
             Err(reason) => Outbound {
                 messages: Vec::new(),
                 notes: vec![reason],
+                deferred: Vec::new(),
             },
         }
     }
@@ -426,10 +454,51 @@ impl Dialect {
         let one = |bytes: Vec<u8>| Outbound {
             messages: vec![bytes],
             notes: Vec::new(),
+            deferred: Vec::new(),
         };
         match wire {
             V1_GAME_INFO => return self.game_info(bytes),
             OBJECT_UPDATE => {
+                let deferred = self.config.defer_types & self.config.snapshot_types;
+                let carried = live_objects::v1_mask(bytes)
+                    .map(|mask| {
+                        (0..live_objects::V1_TYPE_BITS as u8)
+                            .filter(|t| mask & (1 << t) != 0)
+                            .filter_map(live_objects::type_to_v212)
+                            .fold(0u32, |m, t| m | 1 << t)
+                    })
+                    .unwrap_or(0);
+                if carried & deferred != 0 {
+                    let part = |allowed| {
+                        live_objects::to_v212_with(
+                            bytes,
+                            self.config.squad_entries,
+                            allowed,
+                            &self.config.indices,
+                            &self.config.fields,
+                        )
+                    };
+                    let now = part(self.config.snapshot_types & !deferred);
+                    let later = part(deferred);
+                    let keep = |notes: Vec<&'static str>| {
+                        notes
+                            .into_iter()
+                            .filter(|n| *n != "v212_type_filtered")
+                            .collect::<Vec<_>>()
+                    };
+                    let mut notes = keep(now.notes);
+                    notes.extend(keep(later.notes));
+                    return Ok(Outbound {
+                        // An update of deferred types alone waits whole.
+                        messages: if carried & !deferred == 0 {
+                            Vec::new()
+                        } else {
+                            vec![now.bytes]
+                        },
+                        notes,
+                        deferred: vec![later.bytes],
+                    });
+                }
                 let done = live_objects::to_v212_with(
                     bytes,
                     self.config.squad_entries,
@@ -444,6 +513,7 @@ impl Dialect {
                         vec![done.bytes]
                     },
                     notes: done.notes,
+                    deferred: Vec::new(),
                 });
             }
             CORRECTION_ACK => {
@@ -503,6 +573,7 @@ impl Dialect {
         Ok(Outbound {
             messages: first_match::claim_reply(self.opt_in, &info, client_index)?.into(),
             notes: Vec::new(),
+            deferred: Vec::new(),
         })
     }
 

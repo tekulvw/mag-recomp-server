@@ -1,8 +1,8 @@
 use super::*;
 use crate::replication::{
-    self, BitReader, CharacterCreation, CharacterInfo, MagCharacterInfo, MatchPhase,
-    MatchStateCreation, ObjectiveState, ObjectiveStateActor, ObjectiveStateDelta,
-    ObjectiveStateSnapshot, PlayerAndSquad, SquadCreation, SquadOrders,
+    self, CharacterCreation, CharacterInfo, MagCharacterInfo, MatchPhase, MatchStateCreation,
+    ObjectiveState, ObjectiveStateActor, ObjectiveStateDelta, ObjectiveStateSnapshot,
+    PlayerAndSquad, SquadCreation, SquadOrders,
 };
 use crate::wire_profile::{WireProfile, WireProfileCatalog};
 
@@ -291,12 +291,18 @@ fn objectives_keep_their_fields_under_the_new_number() {
     let done = to_v212(&v1, 1, u32::MAX, &IndexMap::default());
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 13);
-    let mut v1_bits = BitReader::with_profile(&v1, profile);
-    v1_bits.position = profile.header_bits();
-    // The body bits are identical.
-    while v1_bits.position < v1.len() * 8 && b.remaining() > 0 {
-        assert_eq!(b.read(1).unwrap(), u64::from(v1_bits.read(1).unwrap()));
-    }
+    // Objective #10: fields 0 and 1 unchanged, field 2 the 2.12 StateActor
+    // (state, change time, actor, then two new u8 members), 3..10 unchanged.
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 10);
+    assert_eq!(b.read(3).unwrap(), 0b001);
+    assert_eq!(b.read(8).unwrap(), ObjectiveState::Activating as u64);
+    assert_eq!(b.read(32).unwrap(), 123);
+    assert_eq!(b.read(16).unwrap(), 7);
+    assert_eq!(b.read(16).unwrap(), 0);
+    assert_eq!(b.read(8).unwrap(), 0);
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert!(b.remaining() < 8);
     assert_eq!(
         to_v1(&done.bytes, 1, &IndexMap::default()).unwrap().bytes,
         v1

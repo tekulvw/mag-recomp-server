@@ -435,7 +435,7 @@ enum Codec {
     /// A u16 objective index (0xffff for none).
     ObjectiveIndex,
     /// NetFieldStateActor: state u8 (renumbered by configuration), change
-    /// time u32, actor u16.
+    /// time u32, actor u16; 2.12 appends two u8 members (sent as 0).
     StateActor,
     /// The engine never writes this field and its width is not recorded; a
     /// changed one cannot be transcoded.
@@ -459,7 +459,12 @@ fn transcode_payload(
         Codec::StateActor => {
             let state = src.read(8)? as u8;
             dst.write(cx.map.state(direction, state).into(), 8)?;
-            dst.copy(src, 32 + 16)
+            dst.copy(src, 32 + 16)?;
+            // 2.12 appends two u8 members (64 bits in all); v1.0 has neither.
+            match direction {
+                Direction::ToV212 => dst.write(0, 16),
+                Direction::ToV1 => src.read(16).map(|_| ()),
+            }
         }
         Codec::CharacterInfo => {
             let (from, to) = match direction {
@@ -736,6 +741,15 @@ pub(crate) fn to_v1(
         fields: &ALL_FIELDS,
     };
     transcode(v212, cx, squad_entries, u32::MAX)
+}
+
+/// The v1.0 type mask of an ObjectUpdate.
+pub(crate) fn v1_mask(v1: &[u8]) -> Option<u32> {
+    let mut src = BitIn::new(v1);
+    (src.read(16).ok()? == MESSAGE).then_some(())?;
+    src.read(32 + 32).ok()?;
+    src.read(16).ok()?;
+    src.read(V1_TYPE_BITS).ok().map(|m| m as u32)
 }
 
 /// 2.12 GameState field widths (12 fields, three teams).

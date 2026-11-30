@@ -490,3 +490,40 @@ fn field_filters_and_dropped_messages_bisect_without_rebuilds() {
         assert!(LiveConfig::default().with_bisect(fields, drops).is_err());
     }
 }
+
+#[test]
+fn deferred_types_split_from_the_rest_of_an_update() {
+    let config = LiveConfig::default()
+        .with_defer_types(Some("objective"))
+        .unwrap();
+    assert_eq!(config.defer_type_numbers(), [13]);
+    let d = Dialect::new(OptIn::from_value(Some("1")).unwrap(), config);
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    let objectives = crate::replication::ObjectiveStateSnapshot {
+        sequence: 3,
+        timestamp_ms: 3,
+        objectives: vec![crate::replication::ObjectiveStateDelta {
+            object_index: 0,
+            state_actor: crate::replication::ObjectiveStateActor {
+                state: crate::replication::ObjectiveState::Deactivated,
+                change_time_ms: 1,
+                actor_index: 0xffff,
+            },
+        }],
+    }
+    .encode_with_profile(retail)
+    .unwrap();
+    // An update of objectives alone waits whole.
+    let out = d.outbound(&objectives);
+    assert!(out.messages.is_empty());
+    assert_eq!(out.deferred.len(), 1);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    // Without the switch it goes out at once.
+    let plain = Dialect::new(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    assert_eq!(plain.outbound(&objectives).messages, out.deferred);
+    assert!(
+        LiveConfig::default()
+            .with_defer_types(Some("vehicle"))
+            .is_err()
+    );
+}
