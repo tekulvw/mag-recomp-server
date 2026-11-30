@@ -37,6 +37,15 @@ pub(crate) enum CaptureCredit {
     Bot,
 }
 
+impl Gameplay {
+    /// Each capture and Arrival as (v1.0 object index, owning team).
+    pub(crate) fn owner_teams(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
+        self.objectives
+            .values()
+            .map(|objective| (objective.replication.object_index, objective.owner_team))
+    }
+}
+
 impl Objective {
     pub fn object_id(&self) -> u32 {
         0x0c80_0000 | u32::from(self.replication.object_index)

@@ -234,6 +234,9 @@ pub struct IndexMap {
     state_extra: Option<[u8; 2]>,
     /// Each objective's owning (defending) team by v1.0 index; 0xff unknown.
     owners: [u8; MAX_OBJECTIVES],
+    /// Objectives whose Locked state follows the attackers' completion
+    /// (Acquisition captures and Arrivals): the attackers keep control.
+    attacker_locked: [bool; MAX_OBJECTIVES],
     /// Test aid: fixed values for objective fields, as (v1.0 objective
     /// index, field, value) (`MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE`).
     objective_fields: [(u16, u8, u32); MAX_FIELD_OVERRIDES],
@@ -255,6 +258,7 @@ impl Default for IndexMap {
             states: std::array::from_fn(|i| i as u8),
             state_extra: None,
             owners: [0xff; MAX_OBJECTIVES],
+            attacker_locked: [false; MAX_OBJECTIVES],
             objective_fields: [(0, 0, 0); MAX_FIELD_OVERRIDES],
             objective_field_count: 0,
         }
@@ -356,6 +360,22 @@ impl IndexMap {
         }
         self
     }
+    /// Acquisition captures and Arrivals (v1.0 index, owning team): their
+    /// owners, which the objective catalog does not name for Arrivals, and
+    /// their post-completion Locked state, which stays the attackers'.
+    pub fn with_acquisition_objectives(
+        mut self,
+        objectives: impl IntoIterator<Item = (u16, u8)>,
+    ) -> Self {
+        for (index, team) in objectives {
+            let index = usize::from(index);
+            if index < MAX_OBJECTIVES {
+                self.owners[index] = team;
+                self.attacker_locked[index] = true;
+            }
+        }
+        self
+    }
     /// The StateActor's 2.12 members for one objective in a v1.0 state:
     /// the owning team, then the controlling team. Attackers control an
     /// objective they activated, are holding, completed or are retaking from;
@@ -372,7 +392,14 @@ impl IndexMap {
             .and_then(|index| self.owners.get(usize::from(index)).copied())
             .filter(|team| *team <= 2)
             .unwrap_or(0);
-        let attacker_holds = matches!(state, 3 | 4 | 7 | 10);
+        let attacker_locked = state == 9
+            && object.is_some_and(|index| {
+                self.attacker_locked
+                    .get(usize::from(index))
+                    .copied()
+                    .unwrap_or(false)
+            });
+        let attacker_holds = matches!(state, 3 | 4 | 7 | 10) || attacker_locked;
         let controller = if attacker_holds && owner <= 1 {
             1 - owner
         } else {

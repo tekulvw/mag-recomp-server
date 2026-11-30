@@ -2828,9 +2828,15 @@ impl<W: Write> Engine<W> {
                             .as_ref()
                             .map(|catalog| catalog.owner_teams().collect())
                             .unwrap_or_default();
+                        let acquisition: Vec<(u16, u8)> = self
+                            .acquisition_gameplay
+                            .as_ref()
+                            .map(|runtime| runtime.state.owner_teams().collect())
+                            .unwrap_or_default();
                         Some(
                             protocol_v212::live::Dialect::new(opt_in, config)
-                                .with_objective_owners(owners),
+                                .with_objective_owners(owners)
+                                .with_acquisition_objectives(acquisition),
                         )
                     }
                     _ => None,
