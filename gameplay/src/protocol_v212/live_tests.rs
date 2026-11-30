@@ -162,11 +162,37 @@ fn game_info_becomes_020c_then_the_reservation_response() {
             role_team: 0,
             maximum_points: [100, 200, 0],
             current_points: [90, 180, 0],
-            game_type: 1,
+            // v1.0 Acquisition (1) is 2.12 GameType128 (2).
+            game_type: 2,
             unknown_flag: 0,
         }
     );
     assert_eq!(out.messages[1], [0x00, 0x05, 0x00, 0x03]);
+}
+
+#[test]
+fn game_info_renumbers_the_mode() {
+    for (v1, v212) in [(0, 0), (1, 2), (2, 4), (3, 5), (-1, -1), (7, 7)] {
+        assert_eq!(game_type_to_v212(v1), v212, "{v1}");
+    }
+    let d = dialect();
+    let v1 = protocol::GameInfo {
+        client_index: 0,
+        level_name: "synthetic_level".into(),
+        start_time_ms: 0,
+        attacking_faction: 0,
+        defending_faction: 2,
+        maximum_points: [1800, 1000],
+        current_points: [1800, 1000],
+        game_type: 2,
+    }
+    .encode_with_profile(WireProfileCatalog::embedded().profile(20231).unwrap())
+    .unwrap();
+    let out = d.outbound(&v1);
+    let info = first_match::GameInfo::decode(d.opt_in, &out.messages[0]).unwrap();
+    // v1.0 Domination (2) is 2.12 GameType256 (4); its points pass unchanged.
+    assert_eq!(info.game_type, 4);
+    assert_eq!(info.maximum_points, [1800, 1000, 0]);
 }
 
 #[test]
