@@ -289,7 +289,13 @@ pub trait ExternalEffects {
         spawns: &SpawnCatalog,
     ) -> Result<(), &'static str>;
 
-    fn prepare_vehicles(&mut self, requests: &[VehicleRequest]) -> Result<(), &'static str>;
+    /// `completer`: the objective entry's actor (for example the player
+    /// whose charge completed it), if any.
+    fn prepare_vehicles(
+        &mut self,
+        requests: &[VehicleRequest],
+        completer: Option<u16>,
+    ) -> Result<(), &'static str>;
 
     fn prepare_class_entry(
         &mut self,
@@ -852,7 +858,9 @@ impl<E: ExternalEffects> Candidate<E> {
                     if requests.is_empty() {
                         Ok(())
                     } else {
-                        self.effects.prepare_vehicles(requests)
+                        let actor = entry.delta.state_actor.actor_index;
+                        self.effects
+                            .prepare_vehicles(requests, (actor != u16::MAX).then_some(actor))
                     }
                 })?;
             self.effects

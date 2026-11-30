@@ -186,10 +186,15 @@ impl ExternalEffects for Spy {
         Ok(())
     }
 
-    fn prepare_vehicles(&mut self, requests: &[VehicleRequest]) -> Result<(), &'static str> {
+    fn prepare_vehicles(
+        &mut self,
+        requests: &[VehicleRequest],
+        completer: Option<u16>,
+    ) -> Result<(), &'static str> {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].point.token, FSP);
-        self.calls.push(("vehicle", 0));
+        // The entry's actor (the completing player), if any.
+        self.calls.push(("vehicle", completer.unwrap_or(u16::MAX)));
         Ok(())
     }
 
@@ -328,7 +333,8 @@ fn staged_mission_uses_committed_entries_and_preserves_qualified_order() {
         accepted.effects.calls,
         [
             ("class_prefix", 0),
-            ("vehicle", 0),
+            // No actor: the FSP vehicle hook has no completing player.
+            ("vehicle", u16::MAX),
             ("class_suffix", 0),
             ("immediate", 0),
             ("assignment", 0),
@@ -815,7 +821,8 @@ fn precision_completion_uses_the_normal_entry_and_rolls_back_on_effect_failure()
             ("assignment", 0),
             ("sequence", 0),
             ("class_prefix", 0),
-            ("vehicle", 0),
+            // The completing actor (3) reaches the vehicle hook.
+            ("vehicle", 3),
             ("class_suffix", 0),
             ("explosion", 0),
             ("assignment", 0),
