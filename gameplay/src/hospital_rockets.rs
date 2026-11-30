@@ -12,6 +12,11 @@ use std::collections::BTreeSet;
 
 const RETAIL_ELF_SHA256: &str = "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c";
 const RETAIL_GAME_SHA256: &str = "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f";
+/// The 2.12 install's game archive. Its weapon and ammo definitions are the
+/// v1.0 ones; 2.12 worlds bind the v1.0-derived rocket rules to it (with the
+/// same retail ELF, main archive and token overrides as v1.0).
+const RETAIL_V212_GAME_SHA256: &str =
+    "be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40";
 const RETAIL_MAIN_SHA256: &str = "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad";
 const TOKEN_OVERRIDE_SHA256: &str =
     "2ef0ffb844d509ced081e1a181659b5c8b5b73c97ce766a8541e846ddff7e8bf";
@@ -323,7 +328,8 @@ impl Source {
             && self.retail_elf_sha256 == RETAIL_ELF_SHA256
             && self.retail_elf_sha256 == native_elf
             && self.retail_elf_sha256 == hospital.retail_elf_sha256
-            && self.retail_archive_sha256 == RETAIL_GAME_SHA256
+            && [RETAIL_GAME_SHA256, RETAIL_V212_GAME_SHA256]
+                .contains(&self.retail_archive_sha256.as_str())
             && self.retail_archive_sha256 == hospital.retail_archive_sha256
             && items.raw()["build"]["source_archive_sha256"].as_str()
                 == Some(self.retail_archive_sha256.as_str())
@@ -524,6 +530,7 @@ pub(crate) mod tests {
         items: Value,
         hospital: Value,
         catalog_sha: String,
+        archive: String,
     }
 
     impl Fixture {
@@ -615,6 +622,7 @@ pub(crate) mod tests {
                 items,
                 hospital,
                 catalog_sha,
+                archive: GAME.into(),
             }
         }
 
@@ -628,7 +636,7 @@ pub(crate) mod tests {
             let combat = json!({"schema_version":2,"application_id":20231,"status":"synthetic",
                 "authority":{"bullet_damage":true,"armor_reduction":true,"body_damage":true,
                     "grenade_damage":false,"grenade_physics":false,"healing_schedule":false,"ammo_tokens":false},
-                "provenance":{"catalog_sha256":self.catalog_sha,"source_archive_sha256":GAME},
+                "provenance":{"catalog_sha256":self.catalog_sha,"source_archive_sha256":self.archive},
                 "bullets":{},"armor":{},"grenades":{},"healing":{},"unsupported":{},
                 "body":(0..16).map(|location| json!({"location":location,"armor_area":0,
                     "multiplier":1.0,"source":{}})).collect::<Vec<_>>(),"limitations":[]});
@@ -644,6 +652,16 @@ pub(crate) mod tests {
                 &encode(&self.hospital),
                 ELF,
             )
+        }
+
+        /// Every source names `archive` as the game archive.
+        fn with_archive(mut self, archive: &str) -> Self {
+            self.archive = archive.into();
+            self.rules["source"]["retail_archive_sha256"] = json!(archive);
+            self.items["build"]["source_archive_sha256"] = json!(archive);
+            self.hospital["source"]["retail_archive_sha256"] = json!(archive);
+            self.bind_changed_hospital();
+            self
         }
 
         fn bind_changed_hospital(&mut self) {
@@ -682,6 +700,29 @@ pub(crate) mod tests {
             );
         }
         assert!(catalog.secondary_for(3, 0).is_none());
+    }
+
+    /// 2.12 worlds bind the same rules to the 2.12 game archive; any other
+    /// archive is refused.
+    #[test]
+    fn catalog_accepts_the_v212_game_archive_only_besides_v1() {
+        let catalog = Fixture::new()
+            .with_archive(RETAIL_V212_GAME_SHA256)
+            .load()
+            .unwrap();
+        assert_eq!(catalog.variants().len(), 3);
+        assert_eq!(
+            Fixture::new()
+                .with_archive(&"9".repeat(64))
+                .load()
+                .unwrap_err(),
+            "hospital_rocket_source_mismatch"
+        );
+        // The archive must agree across the rules, the hospital turret rules
+        // and the item catalog.
+        let mut mixed = Fixture::new().with_archive(RETAIL_V212_GAME_SHA256);
+        mixed.rules["source"]["retail_archive_sha256"] = json!(GAME);
+        assert_eq!(mixed.load().unwrap_err(), "hospital_rocket_source_mismatch");
     }
 
     #[test]
