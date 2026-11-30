@@ -129,8 +129,11 @@ impl<W: Write> Engine<W> {
                 *state,
                 now,
             )?;
-            audit.push(json!({"op":"hospital_occupant_damage","bunker_index":index,"seat":seat,
-                "character_id":target.character_id,"generation":target.generation,"effect":plan.audit()}));
+            audit.push(
+                json!({"op":"hospital_occupant_damage","bunker_index":index,"seat":seat,
+                "character_id":target.character_id,"generation":target.generation,
+                "last_attacker":last_attacker,"effect":plan.audit()}),
+            );
             messages.extend(self.commit_acquisition_character_effect(plan, state)?);
         }
         let after = self.bunker_ownership_after(index, u16::MAX, None);
