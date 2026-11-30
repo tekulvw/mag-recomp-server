@@ -57,6 +57,8 @@ Test("2.12 bootstrap profile binds catalogs and refuses legacy gameplay inputs",
 Test("2.12 character profile binds skill and Training catalogs and fails closed", Character212Checks.Profile);
 Test("2.12 skill trees: parent, prerequisite and level rules, ordinals to 159, respec keeps the starter", Character212Checks.TreePurchasesAndRespec);
 Test("2.12 MLS rewards Training once and answers tree purchases with the 1793 record", Character212Checks.TrainingAndPurchaseOverMls);
+Test("In-match character records go out in each MLS session's own protocol (0x0267 for 2.12, 0x024F for v1.0)", MlsRecordProtocolChecks.PushedRecordUsesSessionProtocol);
+Test("2.12 character record 0x0267 is the v1.0 body plus exactly 256 tail bits", MlsRecordProtocolChecks.RecordTailIsV1BodyPlus256Bits);
 Test("2.12 character profile startup applies Training level and respec floor/cap", Character212Checks.StartupWiring);
 Test("2.12 character profile grants every UnlockTable product item to every character on read", Character212Checks.EntitledItems);
 Test("2.12 Supply Depot codec: s16 item requests, record-on-success replies, 0x027C pair always sent", Economy212Checks.Codec);
@@ -199,6 +201,7 @@ Test("leadership terminal award retention and compatibility floor", LeadershipPr
 Test("leadership final context requires an authored catalog", LeadershipProgressionChecks.MissingCatalogRetry);
 Test("leadership admission capability follows the catalog", LeadershipProgressionChecks.AdmissionCapability);
 Test("leadership reconnect admission serializes reward settlement", LeadershipProgressionChecks.AdmissionRewardRace);
+Test("2.12 admission sends the current character record; v1.0 admission sends none", LeadershipProgressionChecks.AdmissionRecord212);
 Test("leadership commit failure, retry, and overflow", LeadershipProgressionChecks.FailedCommit);
 Test("leadership nomination preference wire", LeadershipProgressionChecks.NominationPreferenceWire);
 Test("leadership nomination preference reaches admission", LeadershipProgressionChecks.NominationPreferenceAdmission);

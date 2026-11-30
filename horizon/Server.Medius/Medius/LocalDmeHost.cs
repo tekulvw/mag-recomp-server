@@ -22,7 +22,7 @@ namespace Server.Medius
     {
         sealed class Reservation
         {
-            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
+            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
             public MagMlsSession QueueSession;
             public MagJoinGameRequest QueueRequest;
             // This human's DME UDP port, held until its transport has stopped.
@@ -568,6 +568,7 @@ namespace Server.Medius
                 // the initial store read and registration/reserve acknowledgement.
                 ArmoryLoadoutCommitted(reservation.Account, reservation.CharacterId);
                 Logger.Info($"Gameplay admission accepted: {StreamScope} player={client.DmeId} dme_ports={_portBudget.InUse}/{_portBudget.Capacity?.ToString() ?? "unbounded"}");
+                PublishAdmissionRecord(reservation);
                 return PrepareJoinDescriptor(request.TransactionId, client);
             }
             finally
@@ -577,6 +578,23 @@ namespace Server.Medius
                 _admission.Release();
             }
         }
+        /// <summary>A 2.12 client takes its in-match level, XP, skill points and leadership from the last
+        /// 0x0267 character record it received, and its results screen compares that record with the one
+        /// published after rewards. Each admitted 2.12 player is therefore sent its current record through
+        /// its reservation's callback, which writes it in the session's own protocol. v1.0 sessions are
+        /// sent nothing new here.</summary>
+        void PublishAdmissionRecord(Reservation reservation)
+        {
+            if (reservation.WireProtocol != 1793 || reservation.Notify == null) return;
+            StoredCharacter current;
+            try { current = _store.ReadCharacter(reservation.Account, reservation.CharacterId); }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+            { Logger.Warn($"Gameplay admission record not sent: character={reservation.CharacterId} error={e.GetType().Name}"); return; }
+            if (current == null) { Logger.Warn($"Gameplay admission record not sent: character={reservation.CharacterId} reason=character_missing"); return; }
+            try { reservation.Notify(current.ToRecord()); }
+            catch (ArgumentException e) { Logger.Warn($"Gameplay admission record not sent: character={reservation.CharacterId} error={e.GetType().Name}"); }
+        }
+
         (Reservation Owner, Dictionary<string, object> Character) PrepareReservation(
             MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify,
             StoredCharacter character, MagCharacterRecord record, GameplayAdmissionLoadouts admissionLoadouts, DmeClient client)
@@ -585,7 +603,7 @@ namespace Server.Medius
         bool assistRewardsEnabled = _supportsAssistRewards && _applicationId == 20231 && progressionCatalog?.AssistRewardsEnabled == true;
         var reservation = new Reservation {
             Id = Id(), AccountId = character.Id, Account = session.AuthenticatedAccount, CharacterId = character.Id,
-            Faction = character.Faction, Notify = notify, Client = client, Deadline = DateTime.UtcNow.AddSeconds(30),
+            Faction = character.Faction, Notify = notify, WireProtocol = session.WireProtocolVersion, Client = client, Deadline = DateTime.UtcNow.AddSeconds(30),
             QueueSession = request == null ? null : session,
             QueueRequest = request,
             FragoActionBonusEnabled = _supportsFragoActionBonus && _applicationId == 20231 && progressionCatalog?.FragoActionBonusEnabled == true,
