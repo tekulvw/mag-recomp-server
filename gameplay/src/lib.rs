@@ -3004,7 +3004,7 @@ impl<W: Write> Engine<W> {
                 let shared_spawn = self
                     .squad_spawn_for(squad_catalog.squad_index())
                     .ok_or("missing_squad_spawn")?;
-                squad_catalog.set_runtime_default(shared_spawn)?;
+                let shared_spawn = squad_catalog.set_runtime_default_or_available(shared_spawn)?;
                 let round_number = if self.peers.is_empty() {
                     self.round_number
                         .checked_add(1)

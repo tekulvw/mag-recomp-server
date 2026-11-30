@@ -659,6 +659,27 @@ impl SpawnCatalog {
             .default_spawn = index;
         Ok(())
     }
+    /// Admission's squad spawn: `preferred` (the squad's shared spawn) when it
+    /// is still available, otherwise the squad's first available spawn in
+    /// authored order. A forward spawn its objective withdrew (a destroyed
+    /// field hospital, a captured point) no longer refuses the join.
+    pub(crate) fn set_runtime_default_or_available(
+        &mut self,
+        preferred: u16,
+    ) -> Result<u16, &'static str> {
+        let index = if self.alpha(preferred).is_some() {
+            preferred
+        } else {
+            self.selection()
+                .available
+                .iter()
+                .copied()
+                .find(|index| self.alpha(*index).is_some())
+                .ok_or("unavailable_squad_spawn")?
+        };
+        self.set_runtime_default(index)?;
+        Ok(index)
+    }
     fn selection(&self) -> &ActiveSpawns {
         self.runtime_selection.as_ref().unwrap_or(&self.active)
     }
