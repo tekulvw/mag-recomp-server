@@ -2,7 +2,11 @@
 //! a player's own Character position, a fixed delay after each life starts.
 //!
 //! Off by default; with no point configured nothing here runs and no record,
-//! message or tracked state changes. With a point for the player's faction
+//! message or tracked state changes. Repeating the flag for one faction gives
+//! it an ordered list of points: each player's first life in a round goes to
+//! the first point, the second life to the second, and so on, wrapping after
+//! the last. A new round (a new `round_number`) starts the list again.
+//! With a point for the player's faction
 //! (0 Valor, 1 Raven, 2 SVER), the world tick notes each new life once the
 //! player has entered the game, and after the delay queues one ordinary
 //! reliable Character update carrying only field 5 (position) to every
@@ -32,16 +36,19 @@ pub const MAX_DELAY: Duration = Duration::from_secs(120);
 /// How long a pushed correction may wait for the owner's ACK.
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The configured points, by faction, and the delay.
+/// The most points one faction's list may hold.
+pub const MAX_POINTS_PER_FACTION: usize = 8;
+
+/// The configured points, by faction in life order, and the delay.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
-    points: [Option<replication::CharacterPosition>; 3],
+    points: [[Option<replication::CharacterPosition>; MAX_POINTS_PER_FACTION]; 3],
     delay: Duration,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
-            points: [None; 3],
+            points: [[None; MAX_POINTS_PER_FACTION]; 3],
             delay: DEFAULT_DELAY,
         }
     }
@@ -68,7 +75,7 @@ impl Config {
             .map_err(|_| INVALID)?;
         Ok((faction, position))
     }
-    /// Adds one faction's point; a faction may be named once.
+    /// Appends a point to one faction's list, in life order.
     pub fn with_point(
         mut self,
         faction: u8,
@@ -77,10 +84,10 @@ impl Config {
         let slot = self
             .points
             .get_mut(usize::from(faction))
-            .ok_or("invalid_development_spawn_correction")?;
-        if slot.is_some() {
-            return Err("duplicate_development_spawn_correction_faction");
-        }
+            .ok_or("invalid_development_spawn_correction")?
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or("too_many_development_spawn_correction_points")?;
         *slot = Some(correction_ack::quantized(position)?);
         Ok(self)
     }
@@ -92,10 +99,19 @@ impl Config {
         Ok(self)
     }
     pub fn is_empty(&self) -> bool {
-        self.points.iter().all(Option::is_none)
+        (0..3).all(|faction| self.points(faction).is_empty())
     }
-    pub fn point(&self, faction: u8) -> Option<replication::CharacterPosition> {
-        self.points.get(usize::from(faction)).copied().flatten()
+    /// One faction's points, in life order.
+    pub fn points(&self, faction: u8) -> Vec<replication::CharacterPosition> {
+        self.points
+            .get(usize::from(faction))
+            .map(|list| list.iter().map_while(|p| *p).collect())
+            .unwrap_or_default()
+    }
+    /// The point for a player's `life`-th life in a round (0-based), wrapping.
+    pub fn point(&self, faction: u8, life: u32) -> Option<replication::CharacterPosition> {
+        let points = self.points(faction);
+        (!points.is_empty()).then(|| points[life as usize % points.len()])
     }
     pub fn delay(&self) -> Duration {
         self.delay
@@ -103,7 +119,8 @@ impl Config {
     /// For the startup record.
     pub fn describe(&self) -> Value {
         json!({"delay_ms":self.delay.as_millis() as u64,"ack_timeout_ms":ACK_TIMEOUT.as_millis() as u64,
-            "points":(0..3u8).filter_map(|f| self.point(f).map(|p| json!({"faction":f,"position":p}))).collect::<Vec<_>>()})
+            "points":(0..3u8).flat_map(|f| self.points(f).into_iter().enumerate()
+                .map(move |(i, p)| json!({"faction":f,"index":i,"position":p}))).collect::<Vec<_>>()})
     }
 }
 
@@ -111,12 +128,17 @@ impl Config {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LifeCorrection {
     generation: u32,
+    /// The round this player's lives are counted in.
+    round: u64,
+    /// This life's 0-based place among the player's lives in that round.
+    life: u32,
     phase: Phase,
 }
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     Waiting {
         due: Duration,
+        position: replication::CharacterPosition,
     },
     Sent {
         at: Duration,
@@ -144,7 +166,7 @@ impl LifeCorrection {
 }
 
 enum Step {
-    Start,
+    Start(u32, replication::CharacterPosition),
     Send(replication::CharacterPosition),
     Skip,
     Resolved,
@@ -200,30 +222,55 @@ impl<W: Write> Engine<W> {
             return Ok(());
         };
         let faction = actor.reservation.character.faction;
-        let Some(point) = config.point(faction) else {
+        let count = config.points(faction).len();
+        if count == 0 {
             return Ok(());
-        };
+        }
         let CharacterLife::Alive { generation, .. } = actor.life else {
             return Ok(());
         };
         if !actor.entered_game || !actor.ready_for_updates || actor.initial_objects.is_none() {
             return Ok(());
         }
+        let round = self.round_number;
         let step = match actor.spawn_correction {
-            Some(life) if life.generation == generation => match life.phase {
-                Phase::Waiting { due } if now >= due => {
-                    if actor.is_mounted() {
-                        Step::Skip
-                    } else {
-                        Step::Send(point)
+            Some(life) if life.generation == generation && life.round == round => {
+                match life.phase {
+                    Phase::Waiting { due, position } if now >= due => {
+                        if actor.is_mounted() {
+                            Step::Skip
+                        } else {
+                            Step::Send(position)
+                        }
                     }
+                    Phase::Sent { .. } if !actor.tracking.correction_pending() => Step::Resolved,
+                    Phase::Sent { at, .. } if now >= at.saturating_add(ACK_TIMEOUT) => {
+                        Step::Abandon
+                    }
+                    _ => return Ok(()),
                 }
-                Phase::Sent { .. } if !actor.tracking.correction_pending() => Step::Resolved,
-                Phase::Sent { at, .. } if now >= at.saturating_add(ACK_TIMEOUT) => Step::Abandon,
-                _ => return Ok(()),
-            },
-            _ => Step::Start,
+            }
+            previous => {
+                // The player's next life in this round, or its first.
+                let life = previous
+                    .filter(|p| p.round == round)
+                    .map_or(0, |p| p.life.saturating_add(1));
+                Step::Start(
+                    life,
+                    config
+                        .point(faction, life)
+                        .ok_or("development_spawn_correction_point_missing")?,
+                )
+            }
         };
+        let life = match step {
+            Step::Start(life, _) => life,
+            _ => actor.spawn_correction.map_or(0, |l| l.life),
+        };
+        // Only a list of more than one point names its place in the records.
+        let cycle = (count > 1).then(
+            || json!({"life_index":life,"point_index":life as usize % count,"point_count":count}),
+        );
         let player = actor.reservation.player;
         let world = actor.reservation.world;
         let base = json!({"op":"development_spawn_correction","reservation_id":id,"player_id":player,
@@ -235,8 +282,12 @@ impl<W: Write> Engine<W> {
             }
             base
         };
+        let base = match cycle {
+            Some(cycle) => with(base, cycle),
+            None => base,
+        };
         match step {
-            Step::Start => {
+            Step::Start(life, position) => {
                 let due = now
                     .checked_add(config.delay)
                     .ok_or("development_spawn_correction_time_overflow")?;
@@ -244,7 +295,9 @@ impl<W: Write> Engine<W> {
                     .ok_or("development_spawn_correction_actor_missing")?
                     .spawn_correction = Some(LifeCorrection {
                     generation,
-                    phase: Phase::Waiting { due },
+                    round,
+                    life,
+                    phase: Phase::Waiting { due, position },
                 });
             }
             Step::Skip => {
@@ -256,6 +309,8 @@ impl<W: Write> Engine<W> {
                     .ok_or("development_spawn_correction_actor_missing")?
                     .spawn_correction = Some(LifeCorrection {
                     generation,
+                    round,
+                    life,
                     phase: Phase::Done,
                 });
             }
@@ -306,6 +361,8 @@ impl<W: Write> Engine<W> {
                 actor.owner_fields.position = Some(position);
                 actor.spawn_correction = Some(LifeCorrection {
                     generation,
+                    round,
+                    life,
                     phase: Phase::Sent {
                         at: now,
                         position,
@@ -374,6 +431,8 @@ impl<W: Write> Engine<W> {
                 }
                 actor.spawn_correction = Some(LifeCorrection {
                     generation,
+                    round,
+                    life,
                     phase: Phase::Done,
                 });
                 if let Some(packet) = publication {

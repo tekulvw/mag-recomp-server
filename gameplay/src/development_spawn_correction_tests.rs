@@ -102,9 +102,20 @@ fn points_parse_by_number_or_name_and_refuse_bad_values() {
         assert!(Config::parse_point(bad).is_err(), "{bad}");
     }
     let config = Config::default().with_point(0, point(1., 2., 3.)).unwrap();
+    // One point: every life goes there.
+    for life in 0..4 {
+        assert_eq!(config.point(0, life), Some(point(1., 2., 3.)));
+    }
+    assert_eq!(config.point(1, 0), None);
+    // Repeating a faction appends, up to the bound.
+    let mut full = config;
+    for i in 1..MAX_POINTS_PER_FACTION {
+        full = full.with_point(0, point(i as f32, 2., 3.)).unwrap();
+    }
+    assert_eq!(full.points(0).len(), MAX_POINTS_PER_FACTION);
     assert_eq!(
-        config.with_point(0, point(4., 5., 6.)),
-        Err("duplicate_development_spawn_correction_faction")
+        full.with_point(0, point(9., 9., 9.)),
+        Err("too_many_development_spawn_correction_points")
     );
     assert_eq!(config.delay(), DEFAULT_DELAY);
     assert!(
@@ -155,7 +166,7 @@ fn one_correction_per_life_after_the_delay_reaches_owner_and_peers() {
     let config = sver_config()
         .with_delay(Duration::from_millis(3000))
         .unwrap();
-    let target = config.point(2).unwrap();
+    let target = config.point(2, 0).unwrap();
     let mut engine = sver_owner(Some(config));
     let owner = engine.active.as_ref().unwrap().reservation.player;
     let before = actor(&engine, OWNER).tracking.sample.unwrap().position;
@@ -397,4 +408,87 @@ fn on_the_1793_path_the_push_is_a_position_only_character_update_and_its_ack_bin
     );
     tick(&mut engine, 1150);
     assert_eq!(phases(&engine), ["queued", "sent", "resolved"]);
+}
+
+/// Three SVER points in life order.
+fn sver_cycle() -> Config {
+    [
+        point(10., 120., 20.),
+        point(30., 121., 40.),
+        point(50., 122., 60.),
+    ]
+    .into_iter()
+    .fold(Config::default(), |config, p| {
+        config.with_point(2, p).unwrap()
+    })
+    .with_delay(Duration::from_millis(0))
+    .unwrap()
+}
+/// Starts life `generation`, ticks until its correction is queued, and
+/// returns the queued position.
+fn next_life(
+    engine: &mut Engine<Vec<u8>>,
+    generation: u32,
+    start_ms: u64,
+) -> replication::CharacterPosition {
+    engine.active.as_mut().unwrap().life = CharacterLife::Alive {
+        generation,
+        health_quarter_points: 120,
+    };
+    let mut seen = Vec::new();
+    for ms in (start_ms..start_ms + 500).step_by(50) {
+        let response = tick(engine, ms);
+        seen.extend(owner_updates(engine, &response, OWNER));
+    }
+    assert_eq!(seen.len(), 1, "one correction per life: {seen:?}");
+    seen[0].1
+}
+
+#[test]
+fn a_list_of_points_cycles_per_life_and_wraps() {
+    let mut engine = sver_owner(Some(sver_cycle()));
+    let order: Vec<_> = (0..7)
+        .map(|life| next_life(&mut engine, 4 + life, 1000 + u64::from(life) * 1000))
+        .collect();
+    let [a, b, c] = [
+        point(10., 120., 20.),
+        point(30., 121., 40.),
+        point(50., 122., 60.),
+    ];
+    assert_eq!(order, [a, b, c, a, b, c, a]);
+    let queued: Vec<_> = records(&engine, "development_spawn_correction")
+        .into_iter()
+        .filter(|r| r["phase"] == "queued")
+        .collect();
+    assert_eq!(queued.len(), 7);
+    for (life, record) in queued.iter().enumerate() {
+        assert_eq!(record["life_index"], life);
+        assert_eq!(record["point_index"], life % 3);
+        assert_eq!(record["point_count"], 3);
+    }
+}
+
+#[test]
+fn a_new_round_starts_the_list_again() {
+    let mut engine = sver_owner(Some(sver_cycle()));
+    assert_eq!(next_life(&mut engine, 4, 1000), point(10., 120., 20.));
+    assert_eq!(next_life(&mut engine, 5, 2000), point(30., 121., 40.));
+    engine.round_number += 1;
+    // Even the same life generation counts as the first life of the new round.
+    assert_eq!(next_life(&mut engine, 5, 3000), point(10., 120., 20.));
+    assert_eq!(next_life(&mut engine, 6, 4000), point(30., 121., 40.));
+}
+
+#[test]
+fn a_single_point_names_no_place_in_its_records() {
+    let mut engine = sver_owner(Some(
+        sver_config().with_delay(Duration::from_millis(0)).unwrap(),
+    ));
+    let target = point(150.25, 120.5, 300.75);
+    assert_eq!(next_life(&mut engine, 4, 1000), target);
+    assert_eq!(next_life(&mut engine, 5, 2000), target);
+    for record in records(&engine, "development_spawn_correction") {
+        assert!(record.get("life_index").is_none(), "{record}");
+        assert!(record.get("point_index").is_none(), "{record}");
+    }
 }
