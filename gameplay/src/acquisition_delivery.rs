@@ -181,6 +181,9 @@ impl<W: Write> Engine<W> {
                 rewards.insert(chain.arrival_token, witness);
             }
             entry_actors.insert(chain.arrival_token, delivery.driver);
+            if delivery.driver == u16::MAX {
+                runtime.driverless_deliveries.insert(chain.arrival_token);
+            }
             // Arrival publishes the inactive vehicle and both ownership revocations together.
             let fields = changes.entry(key.index).or_default();
             *fields |= (1 << 1) | (1 << 5);

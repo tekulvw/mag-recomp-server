@@ -911,7 +911,8 @@ fn a_v212_dev_auto_delivery_completes_the_arrival_after_the_delay() {
     assert!(engine.active.as_ref().unwrap().ground_seat.is_none());
 }
 
-/// SYNTHETIC: the auto delivery needs no driver; without one it has no actor.
+/// SYNTHETIC: the auto delivery needs no driver; without one it has no actor
+/// and no reward, but the defenders still lose the delivery's score.
 #[test]
 fn a_v212_dev_auto_delivery_needs_no_driver() {
     let mut engine = delivery_fixture_with_container(false);
@@ -925,6 +926,10 @@ fn a_v212_dev_auto_delivery_needs_no_driver() {
     let delivery = delivery_rule(&engine);
     assert_eq!(delivery["rule"], "v212_dev_auto_deliver");
     assert_eq!(delivery["driver"], u16::MAX);
+    assert_eq!(
+        engine.acquisition_round.as_ref().unwrap().points(),
+        [1200, 400]
+    );
 }
 
 /// SYNTHETIC: without the lever (or on v1.0) an Escort away from its Arrival
