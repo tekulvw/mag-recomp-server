@@ -511,6 +511,16 @@ impl Cx<'_> {
     pub(crate) fn handle(&self, handle: u32) -> Result<u32, &'static str> {
         convert_handle(handle, *self)
     }
+    /// Converts an object ID in a message body: a packed handle, or the same
+    /// `type << 24 | index` without the 0x800000 flag, as the seat messages
+    /// carry their vehicle. A flagless type the builds number differently
+    /// (7 and up) is renumbered and its index remapped like a handle's.
+    pub(crate) fn object_id(&self, id: u32) -> Result<u32, &'static str> {
+        if id & HANDLE_FLAG != 0 || id == u32::MAX || !(7..=22).contains(&(id >> 24)) {
+            return self.handle(id);
+        }
+        Ok(self.handle(id | HANDLE_FLAG)? & !HANDLE_FLAG)
+    }
     /// Converts a bare squad pool index in a message body.
     pub(crate) fn squad(&self, index: u16) -> u16 {
         self.index(IndexKind::Squad, index)

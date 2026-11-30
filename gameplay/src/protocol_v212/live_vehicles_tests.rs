@@ -608,3 +608,47 @@ fn a_seating_update_can_be_followed_by_a_mount_seat() {
             .is_err()
     );
 }
+
+/// The seat messages name their vehicle as `type << 24 | index` without the
+/// handle flag; an emplacement's must reach the engine as type 13.
+#[test]
+fn seat_messages_name_the_engine_emplacement() {
+    use super::super::live::{Dialect, Inbound, LiveConfig};
+    let opt_in = super::super::OptIn::from_value(Some("1")).unwrap();
+    let config = LiveConfig::default()
+        .with_vehicles(None, None, Some("4=11"))
+        .unwrap();
+    let dialect = Dialect::new(opt_in, config);
+    let message = |id: [u8; 2], vehicle: u32, seat: u32, tail: &[u8]| {
+        let mut out = id.to_vec();
+        out.extend(vehicle.to_be_bytes());
+        out.extend(seat.to_be_bytes());
+        out.extend(0x0380_0001u32.to_be_bytes());
+        out.extend(tail);
+        out
+    };
+    // DisMountSeat 0229 from the hospital at 2.12 index 11, seat 12.
+    assert_eq!(
+        dialect.inbound(&message([0x02, 0x29], 0x0e00_000b, 12, &[0, 0, 0, 0xcf])),
+        Ok(Inbound::Forward(message(
+            [0x02, 0x17],
+            0x0d00_0004,
+            12,
+            &[0, 0, 0, 0xcf]
+        )))
+    );
+    // MountSeat 0228 (a seat change to the gunner seat).
+    assert_eq!(
+        dialect.inbound(&message([0x02, 0x28], 0x0e00_000b, 0, &[])),
+        Ok(Inbound::Forward(message([0x02, 0x16], 0x0d00_0004, 0, &[])))
+    );
+    // Ground vehicles keep their number; flagged handles convert as before.
+    assert_eq!(
+        dialect.inbound(&message([0x02, 0x28], 0x0100_0003, 2, &[])),
+        Ok(Inbound::Forward(message([0x02, 0x16], 0x0100_0003, 2, &[])))
+    );
+    assert_eq!(
+        dialect.inbound(&message([0x02, 0x28], 0x0e80_000b, 2, &[])),
+        Ok(Inbound::Forward(message([0x02, 0x16], 0x0d80_0004, 2, &[])))
+    );
+}
