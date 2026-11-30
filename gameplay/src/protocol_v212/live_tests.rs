@@ -979,11 +979,7 @@ fn the_defer_delay_is_bounded() {
     let config = LiveConfig::default();
     assert!(config.defer_delay.is_zero());
     assert_eq!(
-        config
-            .clone()
-            .with_defer_delay(Some("4000"))
-            .unwrap()
-            .defer_delay,
+        config.with_defer_delay(Some("4000")).unwrap().defer_delay,
         std::time::Duration::from_millis(4000)
     );
     assert_eq!(
