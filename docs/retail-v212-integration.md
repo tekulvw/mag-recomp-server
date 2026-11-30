@@ -526,8 +526,15 @@ list, but the client has no pool for it, so none is ever sent.
 `MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK` is on unless set to `0`. With it on,
 damage (bullets, frags, rockets, C4) can destroy only a 2.12 hospital's turret.
 When damage, or the critical bleed, empties the hospital's health:
-- the emplacement goes out as Destroyed (f5 4) with health 0, and the client
-  shows the roof turret as a wreck;
+- the hospital is sent as `MAG_GAMEPLAY_V212_TURRET_WRECK_WIRE` says:
+  - `operational` (default): f5 stays 2 (Operational). f10 carries the damage
+    bits without the destroyed bit, with health at least 1 quarter point. The
+    Turret's inventory (f5) goes out empty, so there are no weapons.
+  - `destroyed`: f5 4 (Destroyed) with health 0 and the destroyed bit. The
+    client shows the roof turret as a wreck, but its spawn picker greys a
+    hospital whose state is not 1, 2 or 6, and its repair tool skips a
+    Destroyed emplacement.
+  - `destroyed-nobit`: f5 4 with health 0, without the destroyed bit.
 - the turret is released (Turret f2 0xffff), and only its gunner (seat 0) is
   killed;
 - the passengers stay seated and alive;
@@ -537,12 +544,15 @@ When damage, or the critical bleed, empties the hospital's health:
 The engineer repair tool fixes a damaged, critical or wrecked turret per the
 hospital's data. 2.12 hospitals take 40 s to repair and rebuild at 100 %. The
 use that reaches full health puts the hospital back to Operational (f5 2) and
-opens the gunner seat. turret_owner stays 0xffff until someone mounts.
+opens the gunner seat. The same update restores the Turret's inventory.
+turret_owner stays 0xffff until someone mounts.
 
 The hospital itself is destroyed only by completing its objective (the v1.0
 objective cycle). That kills every occupant, withdraws its spawn points and
-swaps in the hulk. The objective's restore brings it back, wrecked turret
-included. `0` restores v1.0 behaviour: damage destroys the hospital as the
+swaps in the hulk. On 2.12, the occupants it kills and its destroy blast are
+credited to the player who completed the objective (the objective's actor),
+not to the objective itself. The objective's restore brings the hospital back,
+wrecked turret included. `0` restores v1.0 behaviour: damage destroys the hospital as the
 objective does. `match_configured` records the setting as
 `v212_hospital_turret_wreck`.
 
