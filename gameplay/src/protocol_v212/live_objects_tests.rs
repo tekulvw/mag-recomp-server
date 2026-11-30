@@ -335,14 +335,14 @@ fn types_without_a_212_layout_are_dropped() {
     assert_eq!((sequence, mask), (12, 0));
     assert!(b.remaining() < 8);
 
-    // A dropped type in front of a needed one cannot be skipped: the header
-    // alone goes out, with the reason.
+    // A dropped type without a parsed v1.0 list (AiSquad) in front of a
+    // needed one cannot be skipped: the header alone goes out, with the reason.
     let mut bits = replication::BitWriter::with_profile(profile);
     replication::UpdateHeader {
         sequence: 13,
         nak_sequence: 0,
         client_index: 0,
-        object_type_mask: 1 << 1 | 1 << 3,
+        object_type_mask: 1 | 1 << 3,
         timestamp_ms: 5,
     }
     .encode(&mut bits)
@@ -350,9 +350,196 @@ fn types_without_a_212_layout_are_dropped() {
     bits.write(1, 1).unwrap();
     bits.write(0, 16).unwrap();
     let done = to_v212(&bits.finish(), 1, u32::MAX, &IndexMap::default());
-    assert_eq!(done.notes, ["v212_vehicle_schema_changed"]);
+    assert_eq!(done.notes, ["v212_object_schema_unverified"]);
     let (_, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (13, 0));
+}
+
+fn vehicle_damage() -> replication::VehicleDamage {
+    replication::VehicleDamage {
+        last_location_and_type: 3,
+        health_quarter_points: 4000,
+        conditions: 4,
+        last_attacker: 0x0380_0002,
+        last_source_object: 0x0d80_0001,
+        last_user_data: 9,
+    }
+}
+fn emplacement(index: u16, spawn_point_index: u16) -> replication::DefensiveEmplacementCreation {
+    replication::DefensiveEmplacementCreation {
+        sequence: 20,
+        timestamp_ms: 5,
+        object_index: index,
+        owner_index: 0x105,
+        vehicle_type_token: 0x1234_5678,
+        faction: 2,
+        modifier: 1,
+        state: replication::VehicleState::Operational,
+        turret_owners: [u16::MAX, u16::MAX],
+        damage: vehicle_damage(),
+        team: 1,
+        spawn_point_index,
+    }
+}
+
+/// Engine-written vehicle lists, alone in their update: each one is parsed to
+/// its exact end (the transcoder checks the trailing bits) and dropped.
+#[test]
+fn engine_vehicle_lists_are_parsed_to_their_end_and_dropped() {
+    let profile = retail();
+    let definition = crate::hospital_turret_wire::InventoryDefinition {
+        version: 2,
+        items: [Some(1107), Some(1108), None],
+    };
+    let turret = crate::hospital_turret_wire::Fields {
+        yaw: Some(crate::hospital_turret_wire::Yaw::new(0x401).unwrap()),
+        pitch: Some(crate::hospital_turret_wire::Pitch::new(0x21).unwrap()),
+        primary: Some(replication::InventoryItem {
+            inventory_update_id: 2,
+            gear_slot: 0,
+            ammo_pool: 0,
+            ammo_count: 200,
+            reloading: false,
+        }),
+        secondary: None,
+        overheat_info: Some(7),
+    };
+    let updates = [
+        replication::DefensiveEmplacementCreation::encode_list_with_profile(
+            20,
+            5,
+            &[emplacement(0, 3), emplacement(4, 9)],
+            profile,
+        )
+        .unwrap(),
+        crate::hospital_turret_wire::encode_updates(
+            21,
+            5,
+            &[crate::hospital_turret_wire::ServerUpdate {
+                index: 4,
+                definition: Some(definition),
+                fields: turret,
+            }],
+            profile,
+        )
+        .unwrap()
+        .remove(0),
+        crate::domination_helo::HeloCreation {
+            base: emplacement(1, 5),
+            flight_state: crate::domination_helo::FlightState::Inbound,
+            path_elapsed: 17,
+        }
+        .encode(profile)
+        .unwrap(),
+        crate::ground_vehicles::OwnerDynamics {
+            index: 2,
+            position: Some(replication::CharacterPosition {
+                x: 100.,
+                y: -3.,
+                z: 50.,
+            }),
+            rotation_xyzw: Some([0., 0.5, 0., -0.5]),
+            brake: Some(true),
+            throttle: Some(-0.75),
+            smoke_screen: Some(false),
+        }
+        .encode_relay(profile, 5)
+        .unwrap(),
+    ];
+    for v1 in updates {
+        let done = to_v212(&v1, 1, u32::MAX, &IndexMap::default());
+        assert_eq!(done.notes, ["v212_vehicle_dropped"]);
+        let (b, _, mask) = header_212(&done.bytes);
+        assert_eq!(mask, 0);
+        assert!(b.remaining() < 8);
+    }
+}
+
+/// A ground vehicle list in front of a Character list, and an emplacement
+/// list behind it: the Character still goes out.
+#[test]
+fn vehicle_lists_no_longer_blank_the_update() {
+    let profile = retail();
+    let mut bits = replication::BitWriter::with_profile(profile);
+    replication::UpdateHeader {
+        sequence: 30,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 1 | 1 << 3 | 1 << 13,
+        timestamp_ms: 5,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    // Ground vehicle #2: owner and throttle.
+    bits.write(1, 1).unwrap();
+    bits.write(2, 16).unwrap();
+    for field in 0..30 {
+        match field {
+            1 => {
+                bits.write(1, 1).unwrap();
+                bits.write(7, 16).unwrap();
+            }
+            28 => {
+                bits.write(1, 1).unwrap();
+                bits.write(0x155, 10).unwrap();
+            }
+            _ => bits.write(0, 1).unwrap(),
+        }
+    }
+    bits.write(0, 1).unwrap();
+    // Character #7: state only.
+    bits.write(1, 1).unwrap();
+    bits.write(7, 16).unwrap();
+    for field in 0..22 {
+        bits.write(u32::from(field == 4), 1).unwrap();
+        if field == 4 {
+            bits.write(0xdead_beef, 32).unwrap();
+        }
+    }
+    bits.write(0, 1).unwrap();
+    // Emplacement #3: damage only.
+    bits.write(1, 1).unwrap();
+    bits.write(3, 16).unwrap();
+    for field in 0..25 {
+        bits.write(u32::from(field == 18), 1).unwrap();
+        if field == 18 {
+            vehicle_damage().encode(&mut bits).unwrap();
+        }
+    }
+    bits.write(0, 1).unwrap();
+    let done = to_v212(&bits.finish(), 1, u32::MAX, &IndexMap::default());
+    assert_eq!(done.notes, ["v212_vehicle_dropped"]);
+    let (mut b, sequence, mask) = header_212(&done.bytes);
+    assert_eq!((sequence, mask), (30, 1 << 3));
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 7);
+    for field in 0..23 {
+        assert_eq!(b.read(1).unwrap(), u64::from(field == 4), "field {field}");
+        if field == 4 {
+            assert_eq!(b.read(32).unwrap(), 0xdead_beef);
+        }
+    }
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert!(b.remaining() < 8);
+
+    // A vehicle list that sets a field the engine never writes still refuses.
+    let mut bits = replication::BitWriter::with_profile(profile);
+    replication::UpdateHeader {
+        sequence: 31,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 13,
+        timestamp_ms: 5,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    bits.write(1, 1).unwrap();
+    bits.write(0, 16).unwrap();
+    for field in 0..23 {
+        bits.write(u32::from(field == 22), 1).unwrap();
+    }
+    let done = to_v212(&bits.finish(), 1, u32::MAX, &IndexMap::default());
+    assert_eq!(done.notes, ["v212_unknown_field_codec"]);
 }
 
 #[test]

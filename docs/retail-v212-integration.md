@@ -415,6 +415,18 @@ Platoon and Company stay dropped until a live send confirms their layouts
 (each is expected to end with exactly one signed char); vehicle,
 emplacement and turret worlds are not supported under 1793.
 
+**Vehicles, emplacements and turrets.** 2.12 moves every vehicle's turrets
+into separate Turret (21) objects that the parent references by slot index, so
+the engine's v1.0 ground vehicle (1), helo (2) and defensive emplacement (13)
+lists have no 2.12 form yet. They are parsed with the engine's v1.0 field
+lists (the 25 shared vehicle fields; ground vehicles add position, rotation,
+brake, throttle and smoke, helos add path time and flight state) and dropped,
+noted `v212_vehicle_dropped`. The other lists in the same update still go out.
+A vehicle list setting a field the engine never writes still refuses the
+update (`v212_unknown_field_codec`, header only). GroundDrone (22) has no 2.12
+client pool, so a drone is never sent. The Sabotage maps author no vehicle,
+emplacement or turret spawn points in either build.
+
 #### Test-only spawn position correction
 
 `--development-spawn-correction FACTION:x,y,z` (faction `0`/`valor`,
