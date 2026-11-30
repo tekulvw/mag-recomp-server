@@ -410,6 +410,35 @@ Platoon and Company stay dropped until a live send confirms their layouts
 (each is expected to end with exactly one signed char); vehicle,
 emplacement and turret worlds are not supported under 1793.
 
+#### Test-only spawn position correction
+
+`--development-spawn-correction FACTION:x,y,z` (repeatable, one per faction:
+`0`/`valor`, `1`/`raven`, `2`/`sver`) and
+`--development-spawn-correction-delay-ms MS` (default 3000, at most 120000)
+move a player of that faction to a fixed point a delay after each life
+starts, so test clients can meet each other or an objective quickly. It is
+off by default; without the flag the logs and messages are unchanged. It is
+for test worlds only: the point applies to every map the worker serves.
+
+The push is one ordinary reliable Character update with only field 5
+(position) set, sent to every recipient in the world, the owner included, with
+each recipient's next sequence. Character keeps type 3 and field indices
+below 15 under 1793, so the transcoder carries it unchanged in the 23-field
+layout. The 2.12 client is expected to apply a server position to its own
+Character when the update's sequence is newer than its last correction, and
+to answer with `0009` items `{u32 server sequence, u32 client sequence,
+u8 type 3, u16 index, u8 field 5}`; that expectation comes from reading the
+client and still needs a live check. Until the ACK, the server holds the new
+position and queues the owner's reports, as for any server correction; a push
+not acknowledged within 5 s is dropped and the owner's newest report wins.
+A player seated when the delay ends is left alone for that life.
+
+The worker logs `development_spawn_correction_enabled` at startup and
+records `op: development_spawn_correction` with `phase` `queued` (position,
+previous position, recipients, update hex), `sent` (the owner's
+`update_sequence`), `resolved` (normally the ACK, which the event record also
+shows as a `correction_ack`), `abandoned` or `skipped`.
+
 ### Offline 2.12 gameplay wire
 
 `gameplay/src/protocol_v212.rs` holds an explicit 1793 message-ID table for

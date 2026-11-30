@@ -277,6 +277,7 @@ impl<W: Write> Engine<W> {
             primary_equipped: true,
             dummy_created: false,
             development_target: None,
+            spawn_correction: None,
             target_commands: std::collections::BTreeMap::new(),
             dummy_health: None,
             latest_owner_sequence: 0,

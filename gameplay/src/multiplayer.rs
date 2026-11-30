@@ -1502,6 +1502,7 @@ impl<W: Write> Engine<W> {
                 wall,
             )?;
         }
+        let mut spawn_corrections_bound = Vec::new();
         for (id, packet, stat, frames) in planned {
             if let Some(stat) = stat {
                 self.commit_shared_statistic(&id, stat);
@@ -1524,8 +1525,14 @@ impl<W: Write> Engine<W> {
                 })
                 .flatten();
             actor.remember(packet)?;
-            if let Some((sequence, position)) = correction {
-                actor.tracking.bind_correction(sequence, position);
+            if let Some((sequence, position)) = correction
+                && actor.tracking.bind_correction(sequence, position)
+                && actor
+                    .spawn_correction
+                    .as_mut()
+                    .is_some_and(|life| life.bound(sequence))
+            {
+                spawn_corrections_bound.push((id.clone(), actor.reservation.player, sequence));
             }
             for _ in 0..frames {
                 actor.pop_shared();
@@ -1535,6 +1542,8 @@ impl<W: Write> Engine<W> {
             }
         }
         self.shared_drain_cursor = next_cursor;
+        // Only `--development-spawn-correction` pushes are listed here.
+        self.record_spawn_corrections_bound(spawn_corrections_bound, wall)?;
         messages.extend(recipients);
         if !deferred.is_empty() {
             self.report_shared_deferral(

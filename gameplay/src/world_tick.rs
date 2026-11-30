@@ -73,6 +73,7 @@ impl<W: Write> Engine<W> {
                 self.tick_leadership_auto_repair(now, wall)?;
                 self.tick_leadership_auto_heal(now, wall)?;
                 self.queue_squad_orders(now, wall)?;
+                self.tick_development_spawn_corrections(now, wall)?;
                 self.queue_active_ability_state(now, wall)
             })?;
             messages.extend(timed!(self, Phase::Projectiles, {
