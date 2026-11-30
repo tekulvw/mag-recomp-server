@@ -541,3 +541,60 @@ fn deferred_types_split_from_the_rest_of_an_update() {
             .is_err()
     );
 }
+
+#[test]
+fn stat_ids_follow_the_212_table() {
+    for (v1, v212) in [
+        (0x00, 0x00),
+        (0x02, 0x02),
+        (0x03, 0x04),
+        (0x06, 0x07),
+        (0x07, 0x09),
+        (0x09, 0x0b),
+        (0x0a, 0x0e),
+        (0x0c, 0x10),
+        (0x0d, 0x11),
+        (0x0f, 0x13),
+        (0x12, 0x16),
+        (0x13, 0x18),
+        (0x14, 0x19),
+        (0x15, 0x1b),
+        (0x27, 0x2d),
+        (0x78, 0x7e),
+    ] {
+        assert_eq!(stat_to_v212(v1), Some(v212), "{v1:#04x}");
+    }
+    assert_eq!(stat_to_v212(0x79), None);
+    let d = dialect();
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    let stats = protocol::StatUpdate {
+        character_index: 2,
+        stats: vec![
+            protocol::StatValue {
+                stat: 2,
+                value: 300,
+            },
+            protocol::StatValue {
+                stat: 0x0c,
+                value: 1,
+            },
+            protocol::StatValue {
+                stat: 0x79,
+                value: 4,
+            },
+        ],
+    }
+    .encode_with_profile(retail)
+    .unwrap();
+    let out = d.outbound(&stats);
+    assert_eq!(out.notes, ["v212_stat_without_212_id"]);
+    // 0215, index 2, two entries (BattleExperience 300, Deaths 1), bit 0.
+    assert_eq!(
+        out.messages[0],
+        [
+            0x02, 0x15, 0x00, 0x02, 2, 0x02, 0xac, 0x02, 0x10, 0x01, 0x00
+        ]
+    );
+    let sheet = d.final_stats(&stats);
+    assert_eq!(*sheet.messages[0].last().unwrap(), 0x80);
+}

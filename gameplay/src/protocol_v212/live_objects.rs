@@ -14,9 +14,9 @@
 //!   times sit before the flags byte.
 //! - **Squad (8 → 9):** a bool and a u32 are appended to the base (16, 17); 8
 //!   ability slots instead of 6 (18..25); the two masks (26, 27); then
-//!   `squad_entries` iterated (signed char, u16) entries. v1.0's single entry
-//!   (fields 24, 25) is entry 0. The entry count is runtime data in the 2.12
-//!   client, so it is configuration (see [`super::live::LiveConfig`]).
+//!   the (signed char, u16) "spawnMembers" pair, exactly one in 2.12 (v1.0
+//!   fields 24, 25), for 30 fields. [`super::live::LiveConfig`] can override
+//!   the pair count.
 //! - **Objective, Projectile, Mine, DynamicSupplyPoint, DmgVolume:** the same
 //!   fields under the new type number.
 //! - **Everything else** (vehicles, emplacements, platoons, companies, AiSquad,

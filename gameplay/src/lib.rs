@@ -2106,12 +2106,30 @@ impl<W: Write> Engine<W> {
         wall_secs: u64,
     ) {
         let messages = std::mem::take(&mut response.messages);
-        for message in messages {
+        // A recipient's last own StatUpdate before CharacterStatsComplete is
+        // its end-of-game sheet, which 2.12 takes with the trailing bit set.
+        let mut final_sheets = std::collections::BTreeSet::new();
+        for (index, message) in messages.iter().enumerate() {
+            if !message.payload_hex.starts_with("0205") {
+                continue;
+            }
+            let own = format!("0204{:04x}", message.player_id);
+            if let Some(sheet) = messages[..index].iter().rposition(|m| {
+                m.reservation_id == message.reservation_id && m.payload_hex.starts_with(&own)
+            }) {
+                final_sheets.insert(sheet);
+            }
+        }
+        for (index, message) in messages.into_iter().enumerate() {
             let bytes = protocol::decode_hex(&message.payload_hex);
             let wire = bytes
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            let out = dialect.outbound(&bytes);
+            let out = if final_sheets.contains(&index) {
+                dialect.final_stats(&bytes)
+            } else {
+                dialect.outbound(&bytes)
+            };
             if dialect.config().hexdump {
                 for payload in out.messages.iter().filter(|m| m.starts_with(&[0x00, 0x08])) {
                     let _ = self.record(
