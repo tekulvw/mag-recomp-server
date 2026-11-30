@@ -416,3 +416,77 @@ fn game_state_flags_parse_decimal_and_hex() {
         );
     }
 }
+
+#[test]
+fn field_filters_and_dropped_messages_bisect_without_rebuilds() {
+    let config = LiveConfig::default()
+        .with_bisect(Some("character:0,1,3; 9:0"), Some("0215, 0x03ea"))
+        .unwrap();
+    assert_eq!(config.fields.describe(), "3:0,1,3;9:0");
+    assert_eq!(config.dropped_messages(), ["0x0215", "0x03ea"]);
+    let d = Dialect::new(OptIn::from_value(Some("1")).unwrap(), config);
+    // Character fields 16, 19 and 21 of the snapshot are sent as unchanged.
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    let snapshot = crate::replication::PlayerAndSquad {
+        sequence: 1,
+        timestamp_ms: 1,
+        player: crate::replication::CharacterCreation {
+            object_index: 0,
+            owner_index: 0,
+            info: crate::replication::CharacterInfo {
+                team: 0,
+                faction: 0,
+                character_class: 21,
+                name: "S".into(),
+                client_index: 0,
+                squad_index: 0,
+                account_id: 1,
+                np_identity: [0; 36],
+            },
+            mag_info: crate::replication::MagCharacterInfo {
+                nominations: 0,
+                level: 1,
+                leadership_level: 0,
+                skill_specialty: 0,
+                head_id: 0,
+                voice_id: 0,
+            },
+            skills: Some([1, 0, 0, 0, 0]),
+        },
+        squad: crate::replication::SquadCreation {
+            object_index: 0,
+            owner_index: 0x105,
+            members: [0, 65535, 65535, 65535, 65535, 65535, 65535, 65535],
+            leader_index: 0,
+        },
+    }
+    .encode_with_profile(retail)
+    .unwrap();
+    let out = d.outbound(&snapshot);
+    assert!(
+        out.notes.contains(&"v212_field_filtered"),
+        "{:?}",
+        out.notes
+    );
+    let full = Dialect::new(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default())
+        .outbound(&snapshot);
+    assert!(out.messages[0].len() < full.messages[0].len());
+    // A dropped message ID never goes out.
+    let stats = protocol::StatUpdate {
+        character_index: 0,
+        stats: vec![protocol::StatValue { stat: 2, value: 1 }],
+    }
+    .encode_with_profile(retail)
+    .unwrap();
+    let out = d.outbound(&stats);
+    assert!(out.messages.is_empty());
+    assert_eq!(out.notes, ["v212_message_dropped_by_config"]);
+    for (fields, drops) in [
+        (Some("vehicle:1"), None),
+        (Some("3:x"), None),
+        (Some("3"), None),
+        (None, Some("zz")),
+    ] {
+        assert!(LiveConfig::default().with_bisect(fields, drops).is_err());
+    }
+}

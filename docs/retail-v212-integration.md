@@ -368,7 +368,14 @@ Two diagnostic switches help bisect a native join:
 | `MAG_GAMEPLAY_V212_SNAPSHOT_TYPES` | all | The object types ObjectUpdates may carry, as names (`character`, `mine`, `dmgvolume`, `dsp`, `gamestate`, `squad`, `objective`, `projectile`) or 2.12 numbers, separated by `,` or `+`. Other lists are parsed past, dropped and noted as `v212_type_filtered`; an update left empty keeps its sequence. |
 | `MAG_GAMEPLAY_V212_HEXDUMP` | `0` | `1` records each transcoded outbound ObjectUpdate as `op: v212_update_hex` (the bytes sent). Client messages and the claim are never dumped. |
 
-Both are recorded in `match_configured` and `protocol_1793_enabled`.
+Both are recorded in `match_configured` and `protocol_1793_enabled`. Two
+finer switches go with them:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_GAMEPLAY_V212_FIELDS` | all | `type:field,...;type:...` with type names or 2.12 numbers and 2.12 field indices. A changed field not listed for its type goes out unchanged (noted `v212_field_filtered`); unlisted types keep every field. |
+| `MAG_GAMEPLAY_V212_OBJECTIVE_STATES` | identity | `v1=v212` pairs (u8) renumbering the objective StateActor state, in case 2.12 renumbered its states. |
+| `MAG_GAMEPLAY_V212_DROP_MESSAGES` | none | Up to 8 hex 2.12 message IDs (for example `0215`) that are never sent (noted `v212_message_dropped_by_config`). |
 
 `MAG_GAMEPLAY_V212_SQUAD_INDEX_MAP` and `MAG_GAMEPLAY_V212_OBJECTIVE_INDEX_MAP`
 take `v1=v212` index pairs (for example `0=12,1=13`) for a 2.12 level that

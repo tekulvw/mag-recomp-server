@@ -47,6 +47,13 @@ pub const SNAPSHOT_DELAY_ENV: &str = "MAG_GAMEPLAY_V212_SNAPSHOT_DELAY_MS";
 /// A u8 (decimal or `0x..`) sent as the GameState flags byte (index 11) in
 /// the hold's GameState update.
 pub const GAMESTATE_FLAGS_ENV: &str = "MAG_GAMEPLAY_V212_GAMESTATE_FLAGS";
+/// Bisecting aid: `type:field,...;type:...` (2.12 field indices) that outbound
+/// updates may set; others go out unchanged.
+pub const FIELDS_ENV: &str = "MAG_GAMEPLAY_V212_FIELDS";
+/// `v1=v212` objective state renumbering (u8), in case 2.12 renumbered them.
+pub const OBJECTIVE_STATES_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_STATES";
+/// Bisecting aid: 2.12 message IDs (hex, `,`-separated) never sent.
+pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
 pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
@@ -71,6 +78,10 @@ pub struct LiveConfig {
     pub hold: super::hold::Hold,
     /// Overrides the flags byte in the hold's GameState update.
     pub game_state_flags: Option<u8>,
+    /// Outbound field allow-lists.
+    pub fields: live_objects::FieldFilter,
+    /// 2.12 message IDs never sent (unused slots are 0).
+    pub drop_messages: [u16; 8],
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -82,6 +93,8 @@ impl Default for LiveConfig {
             indices: live_objects::IndexMap::default(),
             hold: super::hold::Hold::GameStateThenEnter(super::hold::DEFAULT_DELAY),
             game_state_flags: None,
+            fields: live_objects::ALL_FIELDS,
+            drop_messages: [0; 8],
         }
     }
 }
@@ -104,7 +117,49 @@ impl LiveConfig {
             var(SNAPSHOT_HOLD_ENV).as_deref(),
             var(SNAPSHOT_DELAY_ENV).as_deref(),
         )?
-        .with_game_state_flags(var(GAMESTATE_FLAGS_ENV).as_deref())
+        .with_game_state_flags(var(GAMESTATE_FLAGS_ENV).as_deref())?
+        .with_bisect(
+            var(FIELDS_ENV).as_deref(),
+            var(DROP_MESSAGES_ENV).as_deref(),
+        )?
+        .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())
+    }
+    pub fn with_objective_states(mut self, list: Option<&str>) -> Result<Self, &'static str> {
+        self.indices = self.indices.with_states(list.unwrap_or(""))?;
+        Ok(self)
+    }
+    /// Applies the field allow-lists and the dropped message IDs.
+    pub fn with_bisect(
+        mut self,
+        fields: Option<&str>,
+        drop_messages: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.fields = live_objects::FieldFilter::parse(fields.unwrap_or(""), type_mask)?;
+        self.drop_messages = [0; 8];
+        let ids: Vec<&str> = drop_messages
+            .unwrap_or("")
+            .split([',', ' '])
+            .filter(|v| !v.is_empty())
+            .collect();
+        if ids.len() > 8 {
+            return Err("invalid_v212_drop_messages");
+        }
+        for (slot, id) in self.drop_messages.iter_mut().zip(ids) {
+            let id = id.trim_start_matches("0x");
+            *slot = u16::from_str_radix(id, 16)
+                .ok()
+                .filter(|v| *v != 0)
+                .ok_or("invalid_v212_drop_messages")?;
+        }
+        Ok(self)
+    }
+    /// The dropped message IDs, for records.
+    pub fn dropped_messages(&self) -> Vec<String> {
+        self.drop_messages
+            .iter()
+            .filter(|id| **id != 0)
+            .map(|id| format!("{id:#06x}"))
+            .collect()
     }
     pub fn with_game_state_flags(mut self, flags: Option<&str>) -> Result<Self, &'static str> {
         self.game_state_flags = match flags.map(str::trim).filter(|v| !v.is_empty()) {
@@ -151,20 +206,7 @@ impl LiveConfig {
         if let Some(list) = snapshot_types.filter(|v| !v.trim().is_empty()) {
             let mut mask = 0;
             for name in list.split([',', '+', ' ']).filter(|n| !n.is_empty()) {
-                mask |= match name.to_ascii_lowercase().as_str() {
-                    "character" => 1 << 3,
-                    "mine" => 1 << 4,
-                    "dmgvolume" => 1 << 5,
-                    "dsp" | "dynamicsupplypoint" => 1 << 6,
-                    "gamestate" => 1 << 8,
-                    "squad" => 1 << 9,
-                    "objective" => 1 << 13,
-                    "projectile" => 0b1111 << 17,
-                    number => match number.parse::<u8>() {
-                        Ok(n) if usize::from(n) < live_objects::V212_TYPE_BITS => 1 << n,
-                        _ => return Err("invalid_v212_snapshot_types"),
-                    },
-                };
+                mask |= type_mask(name)?;
             }
             self.snapshot_types = mask;
         }
@@ -202,6 +244,24 @@ impl LiveConfig {
         }
         Ok(config)
     }
+}
+
+/// The 2.12 type bits a name (or number) names.
+fn type_mask(name: &str) -> Result<u32, &'static str> {
+    Ok(match name.to_ascii_lowercase().as_str() {
+        "character" => 1 << 3,
+        "mine" => 1 << 4,
+        "dmgvolume" => 1 << 5,
+        "dsp" | "dynamicsupplypoint" => 1 << 6,
+        "gamestate" => 1 << 8,
+        "squad" => 1 << 9,
+        "objective" => 1 << 13,
+        "projectile" => 0b1111 << 17,
+        number => match number.parse::<u8>() {
+            Ok(n) if usize::from(n) < live_objects::V212_TYPE_BITS => 1 << n,
+            _ => return Err("invalid_v212_snapshot_types"),
+        },
+    })
 }
 
 /// A live 1793 world's transcoder.
@@ -246,6 +306,7 @@ impl Dialect {
         live_objects::Cx {
             direction,
             map: &self.config.indices,
+            fields: &live_objects::ALL_FIELDS,
         }
     }
 
@@ -336,7 +397,17 @@ impl Dialect {
     /// One engine (v1.0) message → its 2.12 messages.
     pub fn outbound(&self, bytes: &[u8]) -> Outbound {
         match self.try_outbound(bytes) {
-            Ok(done) => done,
+            Ok(mut done) => {
+                let before = done.messages.len();
+                done.messages.retain(|m| {
+                    let id = m.get(..2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+                    !self.config.drop_messages.contains(&id)
+                });
+                if done.messages.len() != before {
+                    done.notes.push("v212_message_dropped_by_config");
+                }
+                done
+            }
             Err(reason) => Outbound {
                 messages: Vec::new(),
                 notes: vec![reason],
@@ -359,11 +430,12 @@ impl Dialect {
         match wire {
             V1_GAME_INFO => return self.game_info(bytes),
             OBJECT_UPDATE => {
-                let done = live_objects::to_v212(
+                let done = live_objects::to_v212_with(
                     bytes,
                     self.config.squad_entries,
                     self.config.snapshot_types,
                     &self.config.indices,
+                    &self.config.fields,
                 );
                 return Ok(Outbound {
                     messages: if done.bytes.is_empty() {

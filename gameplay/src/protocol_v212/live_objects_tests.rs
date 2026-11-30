@@ -579,3 +579,35 @@ fn the_full_game_state_update_sends_every_field() {
         assert!(b.remaining() < 8);
     }
 }
+
+#[test]
+fn objective_states_renumber_both_ways() {
+    let profile = retail();
+    let v1 = ObjectiveStateSnapshot {
+        sequence: 4,
+        timestamp_ms: 40,
+        objectives: vec![ObjectiveStateDelta {
+            object_index: 3,
+            state_actor: ObjectiveStateActor {
+                state: ObjectiveState::Deactivated,
+                change_time_ms: 9,
+                actor_index: 0xffff,
+            },
+        }],
+    }
+    .encode_with_profile(profile)
+    .unwrap();
+    let map = IndexMap::default().with_states("1=5, 2=6").unwrap();
+    assert_eq!(map.describe_states(), "1=5,2=6");
+    let done = to_v212(&v1, 1, u32::MAX, &map);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 13);
+    // present, index 3, fields 0 and 1 unchanged, field 2 changed.
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 3);
+    assert_eq!(b.read(3).unwrap(), 0b001);
+    assert_eq!(b.read(8).unwrap(), 5);
+    assert_eq!(to_v1(&done.bytes, 1, &map).unwrap().bytes, v1);
+    assert!(IndexMap::default().with_states("1").is_err());
+    assert!(IndexMap::default().with_states("1=300").is_err());
+}

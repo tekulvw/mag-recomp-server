@@ -203,6 +203,8 @@ pub struct IndexMap {
     squads: usize,
     objective: [(u16, u16); MAX_REMAPS],
     objectives: usize,
+    /// v1.0 objective state → 2.12 state (identity by default).
+    states: [u8; 256],
 }
 const MAX_REMAPS: usize = 64;
 impl Default for IndexMap {
@@ -212,10 +214,46 @@ impl Default for IndexMap {
             squads: 0,
             objective: [(0, 0); MAX_REMAPS],
             objectives: 0,
+            states: std::array::from_fn(|i| i as u8),
         }
     }
 }
 impl IndexMap {
+    /// Sets objective state renumbering from `v1=v212` pairs (u8 each).
+    pub fn with_states(mut self, list: &str) -> Result<Self, &'static str> {
+        self.states = std::array::from_fn(|i| i as u8);
+        for pair in list.split([',', ' ']).filter(|p| !p.is_empty()) {
+            let (from, to) = pair
+                .split_once('=')
+                .ok_or("invalid_v212_objective_states")?;
+            let from = from
+                .trim()
+                .parse::<u8>()
+                .map_err(|_| "invalid_v212_objective_states")?;
+            let to = to
+                .trim()
+                .parse::<u8>()
+                .map_err(|_| "invalid_v212_objective_states")?;
+            self.states[usize::from(from)] = to;
+        }
+        Ok(self)
+    }
+    fn state(&self, direction: Direction, state: u8) -> u8 {
+        match direction {
+            Direction::ToV212 => self.states[usize::from(state)],
+            Direction::ToV1 => (0..=255u8)
+                .find(|v1| self.states[usize::from(*v1)] == state)
+                .unwrap_or(state),
+        }
+    }
+    /// Renumbered objective states, for records.
+    pub fn describe_states(&self) -> String {
+        (0..=255u8)
+            .filter(|v1| self.states[usize::from(*v1)] != *v1)
+            .map(|v1| format!("{v1}={}", self.states[usize::from(v1)]))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     /// Sets one kind from `v1=v212` pairs separated by `,` (empty for none).
     pub fn with(mut self, kind: IndexKind, list: &str) -> Result<Self, &'static str> {
         let mut pairs = Vec::new();
@@ -270,7 +308,7 @@ impl IndexMap {
             .map_or(index, |(from, _)| *from)
     }
     pub fn is_empty(&self) -> bool {
-        self.squads == 0 && self.objectives == 0
+        self.squads == 0 && self.objectives == 0 && self.describe_states().is_empty()
     }
     /// `v1=v212` pairs per kind, for records.
     pub fn describe(&self, kind: IndexKind) -> String {
@@ -282,11 +320,69 @@ impl IndexMap {
     }
 }
 
-/// The transcoding direction and its index remaps.
+/// Bisecting aid: per 2.12 type, the field indices outbound updates may set.
+/// Other changed fields are sent as unchanged and noted as
+/// `v212_field_filtered`. Everything is allowed by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldFilter([u64; V212_TYPE_BITS]);
+pub const ALL_FIELDS: FieldFilter = FieldFilter([u64::MAX; V212_TYPE_BITS]);
+impl Default for FieldFilter {
+    fn default() -> Self {
+        ALL_FIELDS
+    }
+}
+impl FieldFilter {
+    /// `type:field,field;type:...`, with type names or 2.12 numbers (as for
+    /// the snapshot types); unnamed types keep every field.
+    pub fn parse(
+        list: &str,
+        types: impl Fn(&str) -> Result<u32, &'static str>,
+    ) -> Result<Self, &'static str> {
+        let mut filter = ALL_FIELDS;
+        for entry in list.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+            let (names, fields) = entry.split_once(':').ok_or("invalid_v212_fields")?;
+            let mut allowed = 0u64;
+            for field in fields.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+                let field = field.parse::<u8>().map_err(|_| "invalid_v212_fields")?;
+                if field >= 64 {
+                    return Err("invalid_v212_fields");
+                }
+                allowed |= 1 << field;
+            }
+            let mask = types(names.trim()).map_err(|_| "invalid_v212_fields")?;
+            for t in 0..V212_TYPE_BITS {
+                if mask & (1 << t) != 0 {
+                    filter.0[t] = allowed;
+                }
+            }
+        }
+        Ok(filter)
+    }
+    fn allowed(&self, v212_type: u8) -> u64 {
+        self.0[usize::from(v212_type)]
+    }
+    /// The restricted types and their fields, for records.
+    pub fn describe(&self) -> String {
+        (0..V212_TYPE_BITS)
+            .filter(|t| self.0[*t] != u64::MAX)
+            .map(|t| {
+                let fields: Vec<String> = (0..64)
+                    .filter(|f| self.0[t] & (1 << f) != 0)
+                    .map(|f| f.to_string())
+                    .collect();
+                format!("{t}:{}", fields.join(","))
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+}
+
+/// The transcoding direction, its index remaps and outbound field filter.
 #[derive(Clone, Copy)]
 pub(crate) struct Cx<'a> {
     pub direction: Direction,
     pub map: &'a IndexMap,
+    pub fields: &'a FieldFilter,
 }
 impl Cx<'_> {
     fn index(&self, kind: IndexKind, index: u16) -> u16 {
@@ -338,6 +434,9 @@ enum Codec {
     Ability,
     /// A u16 objective index (0xffff for none).
     ObjectiveIndex,
+    /// NetFieldStateActor: state u8 (renumbered by configuration), change
+    /// time u32, actor u16.
+    StateActor,
     /// The engine never writes this field and its width is not recorded; a
     /// changed one cannot be transcoded.
     Unknown,
@@ -357,6 +456,11 @@ fn transcode_payload(
             dst.write(convert_handle(handle, cx)?.into(), 32)
         }
         Codec::ObjectiveIndex => cx.remap16(IndexKind::Objective, src, dst),
+        Codec::StateActor => {
+            let state = src.read(8)? as u8;
+            dst.write(cx.map.state(direction, state).into(), 8)?;
+            dst.copy(src, 32 + 16)
+        }
         Codec::CharacterInfo => {
             let (from, to) = match direction {
                 Direction::ToV212 => (1, 2),
@@ -523,7 +627,7 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
         12 => Layout::same(vec![
             Bits(1),
             Bits(16),
-            Bits(56), // StateActor: state u8, change time u32, actor u16
+            Codec::StateActor,
             Bits(32),
             Bits(32),
             Bits(1),
@@ -596,9 +700,20 @@ pub(crate) struct Transcoded {
 /// `allowed` is a mask of 2.12 type numbers; lists of other types are dropped
 /// and noted as `v212_type_filtered` (a bisecting aid, everything by default).
 pub(crate) fn to_v212(v1: &[u8], squad_entries: u8, allowed: u32, map: &IndexMap) -> Transcoded {
+    to_v212_with(v1, squad_entries, allowed, map, &ALL_FIELDS)
+}
+/// [`to_v212`] with a field filter.
+pub(crate) fn to_v212_with(
+    v1: &[u8],
+    squad_entries: u8,
+    allowed: u32,
+    map: &IndexMap,
+    fields: &FieldFilter,
+) -> Transcoded {
     let cx = Cx {
         direction: Direction::ToV212,
         map,
+        fields,
     };
     match transcode(v1, cx, squad_entries, allowed) {
         Ok(done) => done,
@@ -618,6 +733,7 @@ pub(crate) fn to_v1(
     let cx = Cx {
         direction: Direction::ToV1,
         map,
+        fields: &ALL_FIELDS,
     };
     transcode(v212, cx, squad_entries, u32::MAX)
 }
@@ -814,7 +930,14 @@ fn transcode(
             // Parsed to find where the next list starts, then discarded.
             while src.read(1)? == 1 {
                 src.read(16)?;
-                transcode_object(&layout, &mut src, &mut BitOut::new(), cx, &mut notes)?;
+                transcode_object(
+                    &layout,
+                    &mut src,
+                    &mut BitOut::new(),
+                    cx,
+                    u64::MAX,
+                    &mut notes,
+                )?;
             }
             notes.push("v212_type_filtered");
             continue;
@@ -835,7 +958,8 @@ fn transcode(
                 Some(kind) => cx.remap16(kind, &mut src, &mut body)?,
                 None => body.copy(&mut src, 16)?,
             }
-            transcode_object(&layout, &mut src, &mut body, cx, &mut notes)?;
+            let fields = cx.fields.allowed(dst_type);
+            transcode_object(&layout, &mut src, &mut body, cx, fields, &mut notes)?;
         }
     }
     if exact_end {
@@ -860,6 +984,7 @@ fn transcode_object(
     src: &mut BitIn<'_>,
     dst: &mut BitOut,
     cx: Cx<'_>,
+    allowed_fields: u64,
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
     let direction = cx.direction;
@@ -873,12 +998,17 @@ fn transcode_object(
                     payloads[index] = Some(payload);
                 }
             }
-            for slot in &layout.v212 {
+            for (position, slot) in layout.v212.iter().enumerate() {
+                let allowed = position >= 64 || allowed_fields & (1 << position) != 0;
                 match slot {
                     Slot::V1(index) => match payloads[usize::from(*index)].take() {
-                        Some(payload) => {
+                        Some(payload) if allowed => {
                             dst.write(1, 1)?;
                             dst.append(&payload)?;
+                        }
+                        Some(_) => {
+                            notes.push("v212_field_filtered");
+                            dst.write(0, 1)?;
                         }
                         None => dst.write(0, 1)?,
                     },

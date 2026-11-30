@@ -2735,6 +2735,9 @@ impl<W: Write> Engine<W> {
                     configured["v212_hexdump"] = json!(config.hexdump);
                     configured["v212_snapshot_hold"] = json!(config.hold.describe());
                     configured["v212_gamestate_flags"] = json!(config.game_state_flags);
+                    configured["v212_fields"] = json!(config.fields.describe());
+                    configured["v212_drop_messages"] = json!(config.dropped_messages());
+                    configured["v212_objective_states"] = json!(config.indices.describe_states());
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;
                         configured["v212_squad_index_map"] =
