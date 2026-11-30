@@ -16,6 +16,10 @@ pub(crate) struct HospitalBlastCandidate {
     pub(crate) audit: Vec<Value>,
 }
 
+/// Hospitals this far beyond a blast's outer radius are left out of its
+/// no-dose audit.
+const NEAR_MISS_MARGIN_M: f32 = 10.;
+
 struct HospitalBlastCredit {
     world: u32,
     attacker: u32,
@@ -173,7 +177,13 @@ impl<W: Write> Engine<W> {
             return Err("invalid_domination_hospital_vehicle_blast");
         }
         let mut candidate = HospitalBlastCandidate::default();
-        if blasts.is_empty() || collision.filter_rows[6] & (1 << 22) == 0 {
+        if blasts.is_empty() {
+            return Ok(candidate);
+        }
+        if collision.filter_rows[6] & (1 << 22) == 0 {
+            candidate
+                .audit
+                .push(json!({"skipped":"blast_filter_row_excludes_hospital_layer"}));
             return Ok(candidate);
         }
         let state = &self
@@ -191,6 +201,9 @@ impl<W: Write> Engine<W> {
             .ok_or("domination_hospital_blast_bunkers_required")?;
         let targets: Vec<_> = bunkers.damageable_domination_hospitals().collect();
         if targets.is_empty() {
+            candidate
+                .audit
+                .push(json!({"skipped":"no_damageable_hospitals"}));
             return Ok(candidate);
         }
         let assets = state
@@ -246,39 +259,53 @@ impl<W: Write> Engine<W> {
                 {
                     return Err("domination_hospital_blast_mesh_mismatch");
                 }
+                let (displacement, squared) = separation(
+                    origin.map(|axis| axis as f32),
+                    live_pose.translation.map(|axis| axis as f32),
+                )?;
+                // Hospitals near the blast that take no dose say why.
+                let near = squared.sqrt() <= blast.outer_radius + NEAR_MISS_MARGIN_M;
+                let mut miss = |reason: &str| {
+                    if near {
+                        candidate.audit.push(json!({
+                            "vehicle_index":index,"projectile_id":blast.projectile_id,
+                            "distance_m":squared.sqrt(),"no_dose":reason,
+                        }));
+                    }
+                };
                 if !surface.overlaps_sphere(
                     surface.local(origin),
                     &sphere,
                     collision.limits,
                     &mut overlap_budget,
                 )? {
+                    miss("no_body_overlap");
                     continue;
                 }
-                let (displacement, squared) = separation(
-                    origin.map(|axis| axis as f32),
-                    live_pose.translation.map(|axis| axis as f32),
-                )?;
                 let scale = armor::native_radial_scale(
                     squared.sqrt(),
                     blast.half_radius,
                     blast.outer_radius,
                 )?;
                 let packed_target = 0x0d80_0000 | u32::from(index);
-                if scale <= 0.
-                    || !collision.clear_path(
-                        scene,
-                        &snapshot,
-                        BlastRay {
-                            start: origin,
-                            end: live_pose.translation,
-                            excludes: [Some(u64::from(packed_target)), None],
-                            penetration: blast.penetration,
-                            zero_penetration_strike: false,
-                            filter_static: true,
-                        },
-                        &mut static_budget,
-                    )?
-                {
+                if scale <= 0. {
+                    miss("outside_radial_falloff");
+                    continue;
+                }
+                if !collision.clear_path(
+                    scene,
+                    &snapshot,
+                    BlastRay {
+                        start: origin,
+                        end: live_pose.translation,
+                        excludes: [Some(u64::from(packed_target)), None],
+                        penetration: blast.penetration,
+                        zero_penetration_strike: false,
+                        filter_static: true,
+                    },
+                    &mut static_budget,
+                )? {
+                    miss("blast_path_blocked");
                     continue;
                 }
                 let location = rules.location(target.faction, live_pose, origin)?;
@@ -299,6 +326,7 @@ impl<W: Write> Engine<W> {
                         now,
                     )?
                 else {
+                    miss("no_health_change");
                     continue;
                 };
                 changed.insert(index);
