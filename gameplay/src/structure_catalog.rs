@@ -40,7 +40,8 @@ pub struct StructureCatalog {
     health_rules: NativeStructureRules,
     friendly_fire_multiplier: f32,
     armor: Vec<ArmorParameters>,
-    body: [BodyParameters; 16],
+    /// Indexed by hit location: 16 rows in v1.0, 11 in 2.12.
+    body: Vec<BodyParameters>,
     repair: RepairParameters,
     repair_modifiers: BTreeMap<u8, f32>,
 }
@@ -153,11 +154,28 @@ impl StructureCatalog {
         // Reject ambiguity rather than silently choosing a different game mode.
         let modes = raw.pointer("/resources/settings~1gameproperties.zpr/GameCreationPropertiesTable/m_gameCreationTypes").and_then(Value::as_object).filter(|v| !v.is_empty()).ok_or_else(|| invalid("missing authored game creation modes"))?;
         for wrapper in modes.values() {
-            let rules = wrapper
-                .pointer("/GameCreationType/m_gameRules")
-                .ok_or_else(|| invalid("missing game creation rules"))?;
-            if number(rules, "FriendlyFireDamageMultiplier")? != friendly_fire_multiplier {
-                return Err(invalid("ambiguous mode-specific friendly-fire multiplier"));
+            // v1.0 authors one rule set per mode; 2.12 authors one per level
+            // of the mode (`m_gameLevels/*/GameLevelData/m_gameRules`).
+            let rules: Vec<&Value> = match wrapper.pointer("/GameCreationType/m_gameRules") {
+                Some(rules) => vec![rules],
+                None => wrapper
+                    .pointer("/GameCreationType/m_gameLevels")
+                    .and_then(Value::as_object)
+                    .map(|levels| {
+                        levels
+                            .values()
+                            .filter_map(|level| level.pointer("/GameLevelData/m_gameRules"))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+            if rules.is_empty() {
+                return Err(invalid("missing game creation rules"));
+            }
+            for rules in rules {
+                if number(rules, "FriendlyFireDamageMultiplier")? != friendly_fire_multiplier {
+                    return Err(invalid("ambiguous mode-specific friendly-fire multiplier"));
+                }
             }
         }
         let armor_rows = raw
@@ -203,12 +221,15 @@ impl StructureCatalog {
                 "/resources/vehicle_collision_info.lua/VehicleCollisionData/CollisionBodyMapping",
             )
             .and_then(Value::as_object)
-            .filter(|v| v.len() == 16)
+            .filter(|v| (1..=16).contains(&v.len()))
             .ok_or_else(|| invalid("invalid vehicle body table width"))?;
-        let mut body = [BodyParameters {
-            armor_area: 0,
-            multiplier: 0.0,
-        }; 16];
+        let mut body = vec![
+            BodyParameters {
+                armor_area: 0,
+                multiplier: 0.0,
+            };
+            body_rows.len()
+        ];
         for (index, entry) in body.iter_mut().enumerate() {
             let p = body_rows
                 .get(&format!("CollisionBodyInfo{index}"))
