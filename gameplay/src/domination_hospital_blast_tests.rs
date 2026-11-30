@@ -360,9 +360,20 @@ fn ordinary_frag_hospital_accumulates_same_event_fuses_into_one_final_batch() {
     );
     crate::spawn_progression::dispatch(&mut engine, &wire, 1100).unwrap();
     let audit = event(&engine);
-    let rows = audit["decoded"]["hospital_grenade_checks"]
+    let checks = audit["decoded"]["hospital_grenade_checks"]
         .as_array()
         .unwrap();
+    // Hospitals near a blast that take no dose are audited with a reason.
+    assert!(
+        checks
+            .iter()
+            .filter(|row| row.get("no_dose").is_some())
+            .all(|row| row["no_dose"].is_string() && row["distance_m"].is_number())
+    );
+    let rows: Vec<_> = checks
+        .iter()
+        .filter(|row| row.get("health_before_quarter_points").is_some())
+        .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["health_before_quarter_points"], 800);
     assert_eq!(rows[0]["health_after_quarter_points"], 672);
