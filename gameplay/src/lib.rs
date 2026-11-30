@@ -1483,6 +1483,9 @@ pub struct Engine<W: Write> {
     /// Engine ↔ 2.12 ObjectUpdate sequences per 1793 recipient (identity until
     /// an update is split).
     v212_sequences: std::collections::BTreeMap<String, protocol_v212::live::SequenceMap>,
+    /// Reservations whose Ready asked for their client index again
+    /// (`MAG_GAMEPLAY_V212_RESEND_CLIENT_INDEX=ready`).
+    v212_index_resends: std::collections::BTreeSet<String>,
     /// How often each (direction, message, reason) was dropped by the 1793
     /// transcoder.
     v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
@@ -2082,6 +2085,12 @@ impl<W: Write> Engine<W> {
                         map.inbound(s)
                     });
                 }
+                let resend = dialect.config().resend_client_index;
+                if (resend.ready && v1.starts_with(&[0x00, 0x06]))
+                    || (resend.enter && v1 == [0x00, 0x07])
+                {
+                    self.v212_index_resends.insert(reservation_id.clone());
+                }
                 // EnterGame ends the hold on this client's gameplay messages.
                 if v1 == [0x00, 0x07]
                     && let Some(holds) = self.v212_holds.as_mut()
@@ -2180,9 +2189,13 @@ impl<W: Write> Engine<W> {
                     protocol_v212::live::set_update_sequence(part, first);
                 }
             }
-            if dialect.config().update_client_index {
+            if let Some(client) = dialect
+                .config()
+                .update_client_index
+                .for_recipient(message.player_id)
+            {
                 for part in out.messages.iter_mut().chain(out.deferred.iter_mut()) {
-                    protocol_v212::live::set_update_client(part, message.player_id);
+                    protocol_v212::live::set_update_client(part, client);
                 }
             }
             if dialect.config().hexdump {
@@ -2266,6 +2279,22 @@ impl<W: Write> Engine<W> {
                 response.messages.extend(now_out);
             }
         }
+        // A Ready or EnterGame that asked for the client index again: answered
+        // with the first message this response carries for that client.
+        if !self.v212_index_resends.is_empty() {
+            let mut sent = Vec::new();
+            for id in std::mem::take(&mut self.v212_index_resends) {
+                match response.messages.iter().find(|m| m.reservation_id == id) {
+                    Some(template) => sent.push(template.clone()),
+                    None => {
+                        self.v212_index_resends.insert(id);
+                    }
+                }
+            }
+            for template in sent {
+                self.push_client_index(dialect, response, template, "client", wall_secs);
+            }
+        }
         let Some(holds) = self.v212_holds.as_mut() else {
             return;
         };
@@ -2279,6 +2308,21 @@ impl<W: Write> Engine<W> {
             protocol_v212::hold::REPLY_MESSAGES.saturating_sub(response.messages.len()),
             protocol_v212::hold::REPLY_BYTES.saturating_sub(bytes),
         );
+        if dialect.config().resend_client_index.release {
+            let releasing: Vec<OutboundMessage> = stages
+                .iter()
+                .filter(|stage| stage.stage == "released")
+                .filter_map(|stage| {
+                    released
+                        .iter()
+                        .find(|m| m.reservation_id == stage.reservation_id)
+                        .cloned()
+                })
+                .collect();
+            for template in releasing {
+                self.push_client_index(dialect, response, template, "release", wall_secs);
+            }
+        }
         response.messages.extend(released);
         for stage in stages {
             let mut record = json!({"op":"v212_snapshot_stage","reservation_id":stage.reservation_id,
@@ -2292,6 +2336,27 @@ impl<W: Write> Engine<W> {
             }
             let _ = self.record(record, wall_secs);
         }
+    }
+    /// Sends a client its ClientReservationResponse again, as `template`'s
+    /// recipient, and records it (`v212_client_index_resent`).
+    fn push_client_index(
+        &mut self,
+        dialect: protocol_v212::live::Dialect,
+        response: &mut Response,
+        template: OutboundMessage,
+        trigger: &'static str,
+        wall_secs: u64,
+    ) {
+        let payload = dialect.client_index_message(template.player_id);
+        let _ = self.record(
+            json!({"op":"v212_client_index_resent","reservation_id":template.reservation_id,
+                "player_id":template.player_id,"trigger":trigger}),
+            wall_secs,
+        );
+        response.messages.push(OutboundMessage {
+            payload_hex: protocol::encode_hex(&payload),
+            ..template
+        });
     }
     #[allow(clippy::too_many_arguments)]
     fn note_v212(
@@ -2865,7 +2930,10 @@ impl<W: Write> Engine<W> {
                         json!(config.indices.vehicles().turret_create_first());
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
-                    configured["v212_update_client_index"] = json!(config.update_client_index);
+                    configured["v212_resend_client_index"] =
+                        json!(config.resend_client_index.describe());
+                    configured["v212_update_client_index"] =
+                        json!(config.update_client_index.describe());
                     configured["v212_seat_mount_messages"] =
                         json!(config.seat_mount_messages.describe());
                     if !config.indices.is_empty() {

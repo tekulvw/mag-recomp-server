@@ -74,8 +74,11 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
-/// `1`: each ObjectUpdate's header client field names its recipient.
+/// The ObjectUpdate header client field (see [`UpdateClient`]).
 pub const UPDATE_CLIENT_INDEX_ENV: &str = "MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX";
+/// When to send a client its ClientReservationResponse (`0005`) again (see
+/// [`IndexResend`]).
+pub const RESEND_CLIENT_INDEX_ENV: &str = "MAG_GAMEPLAY_V212_RESEND_CLIENT_INDEX";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
@@ -229,11 +232,109 @@ pub struct LiveConfig {
     pub round_seconds: u32,
     /// Follow a seating update with a MountSeat (`0228`), a test aid.
     pub seat_mount_messages: SeatMountEcho,
-    /// Write each ObjectUpdate's header client field (bytes 10..12) as the
-    /// recipient's client index instead of the engine's 0. The 2.12 client
-    /// compares an object's owner with that field, so with 0 everywhere only
-    /// client 0 acts as a turret's owner.
-    pub update_client_index: bool,
+    /// The ObjectUpdate header client field (bytes 10..12) each recipient
+    /// gets (`MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX`); the engine writes 0.
+    pub update_client_index: UpdateClient,
+    /// Extra ClientReservationResponses, a test aid.
+    pub resend_client_index: IndexResend,
+}
+
+/// When a client gets its ClientReservationResponse (`0005`, its own client
+/// index) again, besides the claim reply. The 2.12 client keeps that index as
+/// the owner it acts for; if its object manager is reset when the level
+/// loads, after the claim reply, the index would be lost (2026-11-30: client
+/// 1 never acted as the owner of its own turret).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IndexResend {
+    /// After each of the client's Readys (`0006`): one follows the claim,
+    /// another the level load.
+    pub ready: bool,
+    /// After the client's EnterGame (`0007`), at the end of its level load.
+    pub enter: bool,
+    /// Just ahead of the held snapshot's release.
+    pub release: bool,
+}
+impl IndexResend {
+    /// `,`-separated `ready`, `release`, `enter`; unset or `0`: none.
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        let mut resend = Self::default();
+        for name in value
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && *n != "0")
+        {
+            match name {
+                "ready" => resend.ready = true,
+                "release" => resend.release = true,
+                "enter" => resend.enter = true,
+                _ => return Err("invalid_v212_resend_client_index"),
+            }
+        }
+        Ok(resend)
+    }
+    pub fn describe(self) -> Vec<&'static str> {
+        [
+            ("ready", self.ready),
+            ("release", self.release),
+            ("enter", self.enter),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect()
+    }
+}
+
+/// What goes in each outbound ObjectUpdate header's client field.
+///
+/// Live (2026-11-30): with the engine's 0 for every recipient, only client 0
+/// ever acted as a turret's owner (client 1 never equipped its own turret);
+/// with each recipient's own index, client 1 hung loading on its first
+/// update. The field's meaning on the 2.12 client is still being worked out,
+/// so the value is a test aid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateClient {
+    /// The engine's value (0), unchanged.
+    #[default]
+    Engine,
+    /// The recipient's client index.
+    Recipient,
+    /// One value for every recipient (`server` is 0x105, the server owner).
+    Fixed(u16),
+}
+impl UpdateClient {
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        let value = value.unwrap_or("").trim();
+        Ok(match value {
+            "" | "0" => Self::Engine,
+            "1" | "recipient" => Self::Recipient,
+            "server" => Self::Fixed(0x105),
+            _ => Self::Fixed(
+                value
+                    .strip_prefix("fixed:")
+                    .and_then(|n| match n.strip_prefix("0x") {
+                        Some(hex) => u16::from_str_radix(hex, 16).ok(),
+                        None => n.parse().ok(),
+                    })
+                    .ok_or("invalid_v212_update_client_index")?,
+            ),
+        })
+    }
+    /// The header value for a recipient, or `None` to keep the engine's.
+    pub fn for_recipient(self, player: u16) -> Option<u16> {
+        match self {
+            Self::Engine => None,
+            Self::Recipient => Some(player),
+            Self::Fixed(value) => Some(value),
+        }
+    }
+    pub fn describe(self) -> String {
+        match self {
+            Self::Engine => "engine".into(),
+            Self::Recipient => "recipient".into(),
+            Self::Fixed(value) => format!("fixed:{value:#06x}"),
+        }
+    }
 }
 
 /// `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES`: whether, and in which form, a
@@ -272,7 +373,12 @@ impl Default for LiveConfig {
             defer_types: 0,
             round_seconds: 1200,
             seat_mount_messages: SeatMountEcho::Off,
-            update_client_index: false,
+            update_client_index: UpdateClient::Engine,
+            resend_client_index: IndexResend {
+                ready: false,
+                release: false,
+                enter: false,
+            },
         }
     }
 }
@@ -312,15 +418,17 @@ impl LiveConfig {
         .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_update_client_index(var(UPDATE_CLIENT_INDEX_ENV).as_deref())?
+        .with_resend_client_index(var(RESEND_CLIENT_INDEX_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
     }
-    /// `MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX`: `1` or unset/`0`.
+    /// `MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX`: unset/`0` (the engine's 0),
+    /// `1` or `recipient`, `server` (0x105) or `fixed:<u16>`.
+    pub fn with_resend_client_index(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.resend_client_index = IndexResend::parse(value)?;
+        Ok(self)
+    }
     pub fn with_update_client_index(mut self, value: Option<&str>) -> Result<Self, &'static str> {
-        self.update_client_index = match value.unwrap_or("").trim() {
-            "" | "0" => false,
-            "1" => true,
-            _ => return Err("invalid_v212_update_client_index"),
-        };
+        self.update_client_index = UpdateClient::parse(value)?;
         Ok(self)
     }
     pub fn with_seat_mount_messages(mut self, value: Option<&str>) -> Result<Self, &'static str> {
@@ -587,6 +695,10 @@ const OBJECT_UPDATE: u16 = 0x0008;
 const CORRECTION_ACK: u16 = 0x0009;
 
 impl Dialect {
+    /// A client's ClientReservationResponse in 2.12 form.
+    pub fn client_index_message(&self, client_index: u16) -> Vec<u8> {
+        first_match::ClientReservationResponse { client_index }.encode(self.opt_in)
+    }
     pub fn new(opt_in: OptIn, config: LiveConfig) -> Self {
         Self { opt_in, config }
     }

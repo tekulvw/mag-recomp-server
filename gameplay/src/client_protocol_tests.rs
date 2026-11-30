@@ -216,7 +216,7 @@ fn a_212_update_header_can_name_its_recipient() {
     assert!(configure(&mut engine, Some(1793)).ok);
     assert_eq!(
         records(&engine, "match_configured")[0]["v212_update_client_index"],
-        true
+        "recipient"
     );
     reserve(&mut engine, 0);
     reserve(&mut engine, 1);
@@ -258,6 +258,108 @@ fn a_212_update_header_can_name_its_recipient() {
     assert!(
         LiveConfig::default()
             .with_update_client_index(Some("2"))
+            .is_err()
+    );
+}
+
+/// `MAG_GAMEPLAY_V212_RESEND_CLIENT_INDEX=ready,release` sends client 1 its
+/// ClientReservationResponse again after its Ready and just ahead of the
+/// held snapshot; `MAG_GAMEPLAY_V212_UPDATE_CLIENT_INDEX=server` puts 0x105
+/// in every update header.
+#[test]
+fn a_212_client_can_get_its_index_again_after_loading() {
+    use crate::protocol_v212::{OptIn, first_match, live::LiveConfig};
+    let opt_in = OptIn::from_value(Some("1")).unwrap();
+    let mut engine = engine();
+    engine.enable_protocol_1793(
+        opt_in,
+        LiveConfig::default()
+            .with_resend_client_index(Some("ready, release,enter"))
+            .unwrap()
+            .with_update_client_index(Some("server"))
+            .unwrap(),
+    );
+    assert!(configure(&mut engine, Some(1793)).ok);
+    let configured = &records(&engine, "match_configured")[0];
+    assert_eq!(
+        configured["v212_resend_client_index"],
+        json!(["ready", "release", "enter"])
+    );
+    assert_eq!(configured["v212_update_client_index"], "fixed:0x0105");
+    reserve(&mut engine, 0);
+    reserve(&mut engine, 1);
+    assert!(event(&mut engine, 1, &protocol_info(1793)).ok);
+    let claim = first_match::ClaimReservation {
+        np_identity: &[0x42; 36],
+        clan: b"",
+        public_key: b"pk",
+        private_key: b"vk",
+        symmetric_key: b"sk",
+        voice_port_available: false,
+        console_open_psid: first_match::ConsoleOpenPsid::from_bytes([0x11; 16]),
+    }
+    .encode(opt_in)
+    .unwrap();
+    let index = first_match::ClientReservationResponse { client_index: 1 }.encode(opt_in);
+    let reply = payloads(&event(&mut engine, 1, &claim));
+    assert_eq!(reply.iter().filter(|m| **m == index).count(), 1);
+    // Ready: answered with the index (with the first reply message it gets).
+    let mut seen = payloads(&event(&mut engine, 1, &[0x00, 0x06, 0x80]));
+    seen.extend(payloads(&event_at(
+        &mut engine,
+        1,
+        &[0x00, 0x0b, 0, 0, 0, 1],
+        Duration::from_millis(1000),
+    )));
+    assert_eq!(
+        seen.iter().filter(|m| **m == index).count(),
+        1,
+        "{seen:02x?}"
+    );
+    // The release: the index first, then the snapshot.
+    let _ = event_at(
+        &mut engine,
+        1,
+        &[0x00, 0x0b, 0, 0, 0, 2],
+        Duration::from_millis(1500),
+    );
+    let entered = payloads(&event_at(
+        &mut engine,
+        1,
+        &[0x00, 0x07],
+        Duration::from_millis(1600),
+    ));
+    let at = entered
+        .iter()
+        .position(|m| *m == index)
+        .expect("index before the snapshot");
+    let first_update = entered
+        .iter()
+        .position(|m| m[..2] == [0x00, 0x08])
+        .expect("snapshot");
+    assert!(at < first_update, "{entered:02x?}");
+    for update in entered.iter().filter(|m| m[..2] == [0x00, 0x08]) {
+        assert_eq!(&update[10..12], &[0x01, 0x05]);
+    }
+    // EnterGame asks again; the next reply carries it.
+    let time = payloads(&event_at(
+        &mut engine,
+        1,
+        &[0x00, 0x0b, 0, 0, 0, 3],
+        Duration::from_millis(1700),
+    ));
+    let entered_index = entered.iter().filter(|m| **m == index).count();
+    let time_index = time.iter().filter(|m| **m == index).count();
+    assert_eq!(entered_index + time_index, 2, "{entered:02x?} {time:02x?}");
+    let resent = records(&engine, "v212_client_index_resent");
+    let triggers: Vec<_> = resent.iter().map(|r| r["trigger"].clone()).collect();
+    assert_eq!(
+        triggers,
+        [json!("client"), json!("release"), json!("client")]
+    );
+    assert!(
+        LiveConfig::default()
+            .with_resend_client_index(Some("load"))
             .is_err()
     );
 }
