@@ -165,7 +165,15 @@ impl LiveConfig {
             var(super::live_vehicles::TURRET_INVENTORY_SLOTS_ENV).as_deref(),
             var(super::live_vehicles::EMPLACEMENT_INDEX_MAP_ENV).as_deref(),
         )?
+        .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+    }
+    /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
+    pub fn with_emplacement_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_vehicles(self.indices.vehicles().with_emplacement_only(value)?);
+        Ok(self)
     }
     /// Selects the vehicle-family objects sent, the client's turret inventory
     /// slot count and the emplacement index map.
@@ -355,6 +363,8 @@ impl LiveConfig {
 /// The 2.12 type bits a name (or number) names.
 fn type_mask(name: &str) -> Result<u32, &'static str> {
     Ok(match name.to_ascii_lowercase().as_str() {
+        "ground" | "groundvehicle" => 1 << 1,
+        "helo" => 1 << 2,
         "character" => 1 << 3,
         "mine" => 1 << 4,
         "dmgvolume" => 1 << 5,
