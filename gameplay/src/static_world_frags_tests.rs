@@ -482,3 +482,50 @@ fn a_registry_sabotage_profile_frag_damages_by_its_own_friendly_fire_rule() {
     let dealt = 400 - health(victim(&friendly));
     assert!(dealt.abs_diff(expected / 2) <= 1, "{dealt} vs {expected}");
 }
+
+#[test]
+fn a_covered_character_inside_the_radius_is_logged_as_an_occluded_miss() {
+    let misses = |engine: &Engine<Vec<u8>>| -> Vec<Value> {
+        events(engine)
+            .iter()
+            .filter_map(|row| row["decoded"]["native_grenade_character_misses"].as_array())
+            .flatten()
+            .cloned()
+            .collect()
+    };
+    let mut covered = sabotage(Some(101.5), 1.);
+    detonate(&mut covered);
+    assert_eq!(health(victim(&covered)), 400);
+    let logged = misses(&covered);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let miss = &logged[0];
+    assert_eq!(miss["character_id"], 0x0380_0000);
+    assert_eq!(miss["visibility"], "occluded");
+    assert_eq!(miss["damaged"], false);
+    assert!(miss["scale"].as_f64().unwrap() > 0.);
+    let distance = miss["distance"].as_f64().unwrap() as f32;
+    assert!(distance > 0. && distance <= OUTER_M, "{distance}");
+    // The blocking hit lies on the wall plane between blast and victim.
+    let hit = &miss["blocking_hit"];
+    assert!(
+        (hit["position"][2].as_f64().unwrap() - 101.5).abs() < 1e-3,
+        "{hit}"
+    );
+    assert!(hit["fraction"].as_f64().unwrap() < 1.);
+    assert!(hit["instance"].is_string());
+    // No dose was recorded for it.
+    assert!(
+        events(&covered)
+            .iter()
+            .all(|row| row["decoded"]["native_grenade_character_checks"].is_null())
+    );
+
+    // A visible victim is a check, not a miss; one outside the radius is neither.
+    let mut visible = sabotage(None, 1.);
+    detonate(&mut visible);
+    assert!(misses(&visible).is_empty());
+    let mut far = sabotage(None, 1.);
+    place_victim(&mut far, [100., 3., 100. + OUTER_M]);
+    detonate(&mut far);
+    assert!(misses(&far).is_empty());
+}

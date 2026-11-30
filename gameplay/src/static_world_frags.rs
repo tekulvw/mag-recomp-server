@@ -76,7 +76,9 @@ impl<W: Write> Engine<W> {
 
     /// Characters in `world` reached by a blast at `origin`. The event's
     /// Character uses its accepted same-event pose; others use their latest
-    /// tracked position and owner stance.
+    /// tracked position and owner stance. Each Character inside the outer
+    /// radius that the blast does not reach is recorded in `misses` (log only).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn collect_static_frag_blast(
         &self,
         scene: &CollisionWorld,
@@ -85,6 +87,7 @@ impl<W: Write> Engine<W> {
         half_radius_m: f32,
         outer_radius_m: f32,
         accepted: OnFootBlastPose,
+        misses: &mut Vec<serde_json::Value>,
     ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
         if !origin.into_iter().all(f64::is_finite)
             || !half_radius_m.is_finite()
@@ -178,11 +181,17 @@ impl<W: Write> Engine<W> {
                 .sqrt();
             let scale = armor::native_radial_scale(distance, half_radius_m, outer_radius_m)?;
             if scale <= 0. {
+                if distance <= outer_radius_m {
+                    misses.push(serde_json::json!({
+                        "character_id": target.character_id, "distance": distance,
+                        "anchor": anchor, "scale": scale, "visibility": "no_falloff_dose",
+                    }));
+                }
                 continue;
             }
             let end = anchor.map(f64::from);
-            if end != origin
-                && scene
+            if end != origin {
+                let query = scene
                     .raycast_row_bounded(
                         origin,
                         end,
@@ -195,11 +204,20 @@ impl<W: Write> Engine<W> {
                         } else {
                             "static_world_frag_blast_query_invalid"
                         }
-                    })?
-                    .nearest
-                    .is_some()
-            {
-                continue;
+                    })?;
+                if let Some(hit) = &query.nearest {
+                    // Cover: the straight line to the anchor crosses a static
+                    // triangle. Record where, and on which instance.
+                    misses.push(serde_json::json!({
+                        "character_id": target.character_id, "distance": distance,
+                        "anchor": anchor, "scale": scale, "visibility": "occluded",
+                        "blocking_hit": {
+                            "position": hit.position, "fraction": hit.fraction,
+                            "instance": hit.instance_id, "triangle": hit.triangle_index,
+                        },
+                    }));
+                    continue;
+                }
             }
             observations.push(CharacterBlastObservation {
                 target,
