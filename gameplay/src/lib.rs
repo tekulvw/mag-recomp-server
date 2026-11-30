@@ -2921,6 +2921,10 @@ impl<W: Write> Engine<W> {
                     configured["v212_ground_only"] = json!(config.indices.vehicles().ground_only());
                     configured["v212_ground_throttle"] =
                         json!(config.indices.vehicles().ground_throttle());
+                    configured["v212_ground_create_fields"] =
+                        json!(config.indices.vehicles().ground_create_fields());
+                    configured["v212_ground_rotation"] =
+                        json!(config.indices.vehicles().ground_rotation());
                     configured["v212_dev_acq_capture_ms"] = json!(config.dev.acq_capture_ms);
                     configured["v212_dev_acq_auto_deliver_ms"] =
                         json!(config.dev.acq_auto_deliver_ms);

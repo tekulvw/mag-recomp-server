@@ -426,6 +426,8 @@ impl LiveConfig {
         .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
         .with_ground_only(var(super::live_vehicles::GROUND_ONLY_ENV).as_deref())?
         .with_ground_throttle(var(super::live_vehicles::GROUND_THROTTLE_ENV).as_deref())?
+        .with_ground_create_fields(var(super::live_vehicles::GROUND_CREATE_FIELDS_ENV).as_deref())?
+        .with_ground_rotation(var(super::live_vehicles::GROUND_ROTATION_ENV).as_deref())?
         .with_dev_levers(
             var(DEV_ACQ_CAPTURE_SECONDS_ENV).as_deref(),
             var(DEV_ACQ_AUTO_DELIVER_ENV).as_deref(),
@@ -481,6 +483,22 @@ impl LiveConfig {
         self.indices = self
             .indices
             .with_vehicles(self.indices.vehicles().with_ground_only(value)?);
+        Ok(self)
+    }
+    /// Fills 2.12 GroundVehicle creation fields the engine leaves out
+    /// (`f<n>=<value>,...`), a test aid.
+    pub fn with_ground_create_fields(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_vehicles(self.indices.vehicles().with_ground_create_fields(value)?);
+        Ok(self)
+    }
+    /// `0` leaves the GroundVehicle rotation out of server-sent updates, a
+    /// test aid.
+    pub fn with_ground_rotation(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_vehicles(self.indices.vehicles().with_ground_rotation(value)?);
         Ok(self)
     }
     /// `0` strips the GroundVehicle throttle both ways (a fallback).
