@@ -84,6 +84,9 @@ pub const OBJECTIVE_FIELD_OVERRIDE_ENV: &str = "MAG_GAMEPLAY_V212_OBJECTIVE_FIEL
 /// `0`: a hospital emptied by damage is destroyed as in v1.0 instead of only
 /// losing its turret (see [`LiveConfig::hospital_turret_wreck`]).
 pub const HOSPITAL_TURRET_WRECK_ENV: &str = "MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK";
+/// `0`: no GameState vehicle-wave deadlines (see
+/// [`LiveConfig::vehicle_wave_deadlines`]). Unset or `1` publishes them.
+pub const VEHICLE_WAVE_DEADLINES_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES";
 /// Test aid: Acquisition timed captures take this many seconds (the base
 /// before the capture modifier) instead of the objective's authored time.
 pub const DEV_ACQ_CAPTURE_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS";
@@ -247,6 +250,12 @@ pub struct LiveConfig {
     /// its spawns, and the engineer repair tool restores it (also from
     /// critical). Only the hospital's objective destroys the hospital itself.
     pub hospital_turret_wreck: bool,
+    /// Each team's next vehicle wave goes to its players as the GameState
+    /// vehicle spawn deadline (v1.0 field 6 + 2 * team, the same 2.12
+    /// field). The 2.12 client spawns ground vehicles from its own vehicle
+    /// spawn system, which waits for that deadline; v1.0 never needed it.
+    /// On by default for 2.12; `0` turns it off.
+    pub vehicle_wave_deadlines: bool,
     /// How a wrecked turret's hospital goes on the wire.
     pub turret_wreck_wire: crate::structures::WreckWire,
     /// Test levers, all off by default.
@@ -385,6 +394,7 @@ impl Default for LiveConfig {
             round_seconds: 1200,
             seat_mount_messages: SeatMountEcho::Off,
             hospital_turret_wreck: true,
+            vehicle_wave_deadlines: true,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             dev: DevLevers::default(),
         }
@@ -435,6 +445,7 @@ impl LiveConfig {
         )?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
+        .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
@@ -458,6 +469,17 @@ impl LiveConfig {
             "" | "1" => true,
             "0" => false,
             _ => return Err("invalid_v212_hospital_turret_wreck"),
+        };
+        Ok(self)
+    }
+    pub fn with_vehicle_wave_deadlines(
+        mut self,
+        value: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.vehicle_wave_deadlines = match value.unwrap_or("").trim() {
+            "" | "1" => true,
+            "0" => false,
+            _ => return Err("invalid_v212_vehicle_wave_deadlines"),
         };
         Ok(self)
     }
