@@ -61,9 +61,10 @@ pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
 pub const ROUND_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_ROUND_SECONDS";
 /// 2.12 ClockEndGameTime: one u32, the round's end on the server clock (ms).
 pub const CLOCK_END_GAME_TIME: u16 = 0x020e;
-/// `<a>,<b>`: the two u8 members 2.12 appends to an objective's StateActor
-/// (default `0,0`). Each is a number or `attacker` (team 0) / `defender`
-/// (team 1).
+/// `<owner>,<controller>`: overrides the two team indices 2.12 appends to
+/// every objective's StateActor (by default the catalog's owning team and
+/// the team controlling it now). Each is a number or `attacker` (team 0) /
+/// `defender` (team 1).
 pub const STATEACTOR_EXTRA_ENV: &str = "MAG_GAMEPLAY_V212_STATEACTOR_EXTRA";
 /// Bisecting aid: 2.12 message IDs (hex, `,`-separated) never sent.
 pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
@@ -369,11 +370,18 @@ impl Dialect {
     pub fn config(&self) -> LiveConfig {
         self.config
     }
+    /// Records each objective's owning team (v1.0 index, team) for the
+    /// StateActor's owner and controller members.
+    pub fn with_objective_owners(mut self, owners: impl IntoIterator<Item = (u16, u8)>) -> Self {
+        self.config.indices = self.config.indices.with_objective_owners(owners);
+        self
+    }
     fn cx(&self, direction: live_objects::Direction) -> live_objects::Cx<'_> {
         live_objects::Cx {
             direction,
             map: &self.config.indices,
             fields: &live_objects::ALL_FIELDS,
+            object: None,
         }
     }
 

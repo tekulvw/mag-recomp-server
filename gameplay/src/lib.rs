@@ -2690,7 +2690,15 @@ impl<W: Write> Engine<W> {
                     (Some(wire_profile::RETAIL_V212_PROTOCOL), Some((opt_in, config)))
                         if application_id == 20231 =>
                     {
-                        Some(protocol_v212::live::Dialect::new(opt_in, config))
+                        let owners: Vec<(u16, u8)> = self
+                            .objective_catalog
+                            .as_ref()
+                            .map(|catalog| catalog.owner_teams().collect())
+                            .unwrap_or_default();
+                        Some(
+                            protocol_v212::live::Dialect::new(opt_in, config)
+                                .with_objective_owners(owners),
+                        )
                     }
                     _ => None,
                 };

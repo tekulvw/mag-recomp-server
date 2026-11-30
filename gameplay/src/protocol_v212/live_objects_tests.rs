@@ -617,3 +617,51 @@ fn objective_states_renumber_both_ways() {
     assert!(IndexMap::default().with_states("1").is_err());
     assert!(IndexMap::default().with_states("1=300").is_err());
 }
+
+#[test]
+fn the_state_actor_names_the_owner_and_the_controlling_team() {
+    let profile = retail();
+    let update = |state| {
+        ObjectiveStateSnapshot {
+            sequence: 4,
+            timestamp_ms: 40,
+            objectives: vec![ObjectiveStateDelta {
+                object_index: 3,
+                state_actor: ObjectiveStateActor {
+                    state,
+                    change_time_ms: 9,
+                    actor_index: 0xffff,
+                },
+            }],
+        }
+        .encode_with_profile(profile)
+        .unwrap()
+    };
+    let map = IndexMap::default().with_objective_owners([(3, 1), (4, 0)]);
+    for (state, expected) in [
+        (ObjectiveState::Deactivated, [1, 1]),
+        (ObjectiveState::Activating, [1, 1]),
+        (ObjectiveState::Activated, [1, 0]),
+        (ObjectiveState::Completed, [1, 0]),
+        (ObjectiveState::Retaken, [1, 1]),
+    ] {
+        let v1 = update(state);
+        let done = to_v212(&v1, 1, u32::MAX, &map);
+        let (mut b, _, _) = header_212(&done.bytes);
+        b.read(1 + 16 + 3).unwrap();
+        b.read(8 + 32 + 16).unwrap();
+        assert_eq!(
+            [b.read(8).unwrap() as u8, b.read(8).unwrap() as u8],
+            expected,
+            "{state:?}"
+        );
+        assert_eq!(to_v1(&done.bytes, 1, &map).unwrap().bytes, v1);
+    }
+    // An override wins for every objective.
+    let forced = map.with_state_extra([2, 2]);
+    let done = to_v212(&update(ObjectiveState::Completed), 1, u32::MAX, &forced);
+    let (mut b, _, _) = header_212(&done.bytes);
+    b.read(1 + 16 + 3).unwrap();
+    b.read(8 + 32 + 16).unwrap();
+    assert_eq!(b.read(16).unwrap(), 0x0202);
+}

@@ -206,6 +206,8 @@ fn a_212_world_joins_through_the_live_transcoder() {
     let mut engine = v212_engine();
     let configured = configure(&mut engine, Some(1793));
     assert!(configured.ok, "{:?}", configured.error);
+    // The synthetic catalog's owners reach the StateActor members.
+    assert!(engine.v212.unwrap().config().indices != Default::default());
     let logged = records(&engine, "match_configured");
     assert_eq!(logged[0]["protocol"], 1793);
     assert_eq!(logged[0]["v212_squad_entries"], 1);

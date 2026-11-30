@@ -601,11 +601,11 @@ fn stat_ids_follow_the_212_table() {
 
 #[test]
 fn state_actor_extra_members_are_configurable() {
-    assert_eq!(LiveConfig::default().indices.state_extra(), [0, 0]);
+    assert_eq!(LiveConfig::default().indices.state_extra(), None);
     let config = LiveConfig::default()
         .with_state_actor_extra(Some("defender, 7"))
         .unwrap();
-    assert_eq!(config.indices.state_extra(), [1, 7]);
+    assert_eq!(config.indices.state_extra(), Some([1, 7]));
     for bad in ["1", "x,1", "1,300"] {
         assert!(
             LiveConfig::default()
