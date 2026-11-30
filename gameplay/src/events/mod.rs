@@ -281,6 +281,8 @@ struct EventAudit {
     grenade_blast_checks: Vec<blast_visibility::GrenadeBlastCheck>,
     ground_grenade_checks: Vec<Value>,
     native_grenade_character_checks: Vec<Value>,
+    /// Characters inside a frag's outer radius that took no dose (log only).
+    native_grenade_character_misses: Vec<Value>,
     helo_grenade_checks: Vec<Value>,
     hospital_grenade_checks: Vec<Value>,
     applied_damage: Option<Value>,

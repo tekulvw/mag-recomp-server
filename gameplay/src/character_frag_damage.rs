@@ -29,6 +29,9 @@ enum Scene<'a> {
 pub(crate) struct FragDamagePlan {
     pub(crate) doses: Vec<PendingDamage>,
     pub(crate) audit: Vec<Value>,
+    /// Characters inside a blast's outer radius that took no dose, and why.
+    /// Log only.
+    pub(crate) misses: Vec<Value>,
 }
 
 impl<W: Write> Engine<W> {
@@ -80,6 +83,7 @@ impl<W: Write> Engine<W> {
             let frag = catalog
                 .grenade_for_damage(terminal.item_id)
                 .map_err(|_| "frag_character_blast_item_unavailable")?;
+            let mut misses = Vec::new();
             let observations = match &scene {
                 Scene::Represented(collision, snapshot) => {
                     let shape = CharacterBlastShape {
@@ -91,7 +95,14 @@ impl<W: Write> Engine<W> {
                             .ok_or("frag_character_blast_material_required")?
                             as f32,
                     };
-                    self.collect_character_blast(world, shape, *collision, snapshot, frame.pose)?
+                    self.collect_character_blast_audited(
+                        world,
+                        shape,
+                        *collision,
+                        snapshot,
+                        frame.pose,
+                        &mut misses,
+                    )?
                 }
                 Scene::Static(scene) => self.collect_static_frag_blast(
                     scene,
@@ -100,8 +111,16 @@ impl<W: Write> Engine<W> {
                     frag.half_radius as f32,
                     frag.full_radius as f32,
                     frame.pose,
+                    &mut misses,
                 )?,
             };
+            for mut miss in misses {
+                miss["slot"] = json!(terminal.slot);
+                miss["generation"] = json!(terminal.generation);
+                miss["origin"] = json!(origin);
+                miss["damaged"] = json!(false);
+                plan.misses.push(miss);
+            }
             if observations.len() > MAX_BLAST_TARGETS {
                 return Err("invalid_blast_roster");
             }
@@ -169,6 +188,12 @@ impl<W: Write> Engine<W> {
                 let kind = damage::DamageKind::Explosive;
                 let amount_hp = armor.adjust_for_kind(raw, kind)?;
                 if amount_hp == 0. {
+                    plan.misses.push(json!({
+                        "slot": terminal.slot, "generation": terminal.generation,
+                        "character_id": target.character_id, "origin": origin,
+                        "distance": sample.distance, "scale": sample.scale,
+                        "visibility": "visible_no_damage_after_armor", "damaged": false,
+                    }));
                     continue;
                 }
                 let user_data =

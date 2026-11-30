@@ -150,6 +150,10 @@ pub(super) fn object_update<W: Write>(
     if !plan.audit.hospital_grenade_checks.is_empty() {
         audit["hospital_grenade_checks"] = json!(plan.audit.hospital_grenade_checks);
     }
+    if !plan.audit.native_grenade_character_misses.is_empty() {
+        audit["native_grenade_character_misses"] =
+            json!(plan.audit.native_grenade_character_misses);
+    }
     if !plan.audit.native_grenade_character_checks.is_empty() {
         audit["native_grenade_character_checks"] =
             json!(plan.audit.native_grenade_character_checks);
@@ -788,6 +792,7 @@ fn plan_grenade_blasts<W: Write>(
         ) {
             Ok(effect) => {
                 plan.audit.native_grenade_character_checks = effect.audit;
+                plan.audit.native_grenade_character_misses = effect.misses;
                 if grenade_queue.len() + effect.doses.len() <= queue_limit {
                     grenade_queue.extend(effect.doses);
                 } else {
