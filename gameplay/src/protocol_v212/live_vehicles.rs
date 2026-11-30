@@ -31,14 +31,14 @@
 //!
 //! | 2.12 | from v1.0 (block 0 / block 1) | meaning |
 //! |---|---|---|
-//! | 0 | 0, on creation | active |
+//! | 0 | 0 (creation: 1; without a type token: the value, a wreck 0) | active |
 //! | 1 | 0x105, on creation | owner: the server |
 //! | 2 | 6 / 7 | `turret_owner`: the gunner's client index (0xffff: none) |
 //! | 3 | 8 / 13 | yaw (11 bits in both builds) |
 //! | 4 | 9 / 14 | pitch (10 bits in both builds) |
 //! | 5 | 10 / 15 | inventory, re-encoded to the client's slot count |
 //! | 6, 7 | 11, 12 / 16, 17 | primary and secondary items |
-//! | 8 | none | u8, never sent |
+//! | 8 | 21 (block 0) | u8, sent with the parent's overheat byte |
 //!
 //! The real 2.12 server allocates turret slots from a free list; the client only
 //! follows the parent's `turret_N`. Slots here are fixed instead, so the
@@ -265,6 +265,8 @@ pub fn turret_parent(slot: u16) -> Option<(Parent, u16, u16)> {
 /// v1.0 emplacement fields of each turret block: owner, yaw, pitch,
 /// inventory, primary, secondary.
 const BLOCK_FIELDS: [[usize; 6]; 2] = [[6, 8, 9, 10, 11, 12], [7, 13, 14, 15, 16, 17]];
+/// The v1.0 vehicle overheat byte; in 2.12 also the first Turret's u8 (f8).
+const V1_OVERHEAT: usize = 21;
 
 type Fields<const N: usize> = [Option<BitOut>; N];
 fn no_fields<const N: usize>() -> Fields<N> {
@@ -549,15 +551,32 @@ fn vehicle(
             None
         });
     }
-    let creation = v1[0].is_some();
     let turrets = cx.map.vehicles().turrets;
+    // A v1.0 active field without the vehicle type token is no creation: on a
+    // parent with Turrets it carries its first Turret's active flag (a 2.12
+    // turret wreck sends 0, its rebuild 1).
+    let turret_active = if turrets && kind.parent.is_some() && v1[0].is_some() && v1[3].is_none() {
+        v1[0]
+            .take()
+            .map(|active| active.reader().read(1))
+            .transpose()?
+    } else {
+        None
+    };
+    let creation = v1[0].is_some();
+    // The overheat byte also goes to the first Turret's u8 (f8).
+    let overheat = (turrets && kind.parent.is_some())
+        .then(|| v1[V1_OVERHEAT].as_ref().map(|byte| byte.reader().read(8)))
+        .flatten()
+        .transpose()?;
     let mut turret_refs = [None; 4];
     for (block, fields) in BLOCK_FIELDS.iter().enumerate() {
         let owner = v1[fields[0]]
             .as_ref()
             .map(|owner| owner.reader().read(16))
             .transpose()?;
-        let turret_fields = fields[1..].iter().any(|f| v1[*f].is_some());
+        let turret_fields = fields[1..].iter().any(|f| v1[*f].is_some())
+            || (block == 0 && (turret_active.is_some() || overheat.is_some()));
         let owned = owner.is_some_and(|owner| owner != NO_OWNER);
         let created_with_parent = creation && block == 0 && kind.parent.is_some();
         // Block 0 of a parent always exists: a gunner leaving it (owner back to
@@ -601,6 +620,12 @@ fn vehicle(
             .flatten();
         turret[6] = v1[fields[4]].take();
         turret[7] = v1[fields[5]].take();
+        if block == 0 {
+            if let Some(active) = turret_active {
+                turret[0] = Some(value(active, 1)?);
+            }
+            turret[8] = overheat.map(|byte| value(byte, 8)).transpose()?;
+        }
         pending.turrets.insert(slot, turret);
     }
     let mut fields: Vec<Option<BitOut>> = Vec::new();

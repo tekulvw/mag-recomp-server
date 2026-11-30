@@ -343,7 +343,9 @@ fn turret_aim_and_inventory_go_to_the_turret_object() {
     assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 2, "inventory version");
     assert_eq!(b.read(13).unwrap(), 1 << 12 | 1107);
     assert_eq!(b.read(13).unwrap(), 1 << 12 | 1108);
-    assert_eq!(b.read(3).unwrap(), 0);
+    assert_eq!(b.read(2).unwrap(), 0, "f6, f7");
+    // The overheat byte also goes to the Turret's u8.
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 7, "f8");
     assert_eq!(b.read(1).unwrap(), 0);
     assert!(b.remaining() < 8);
 
@@ -968,4 +970,52 @@ fn objective_fields_can_be_overridden_for_one_objective() {
         .with_objective_field_overrides("3:f9=-1")
         .unwrap();
     assert_eq!(negative.describe_objective_field_overrides(), ["3:f9=-1"]);
+}
+
+/// A 2.12 turret wreck can be carried by the Turret object: the engine's
+/// emplacement active field without a type token goes to the first Turret's
+/// f0 (not to the emplacement), and its overheat byte also to the Turret's f8.
+#[test]
+fn an_emplacement_update_can_carry_the_turret_active_flag_and_u8() {
+    let mut bits = crate::replication::BitWriter::with_profile(retail());
+    crate::replication::UpdateHeader {
+        sequence: 1,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 13,
+        timestamp_ms: 5,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    bits.write(1, 1).unwrap();
+    bits.write(4, 16).unwrap();
+    for field in 0..25 {
+        match field {
+            0 => {
+                bits.write(1, 1).unwrap();
+                bits.write(0, 1).unwrap();
+            }
+            21 => {
+                bits.write(1, 1).unwrap();
+                bits.write(3, 8).unwrap();
+            }
+            _ => bits.write(0, 1).unwrap(),
+        }
+    }
+    bits.write(0, 1).unwrap();
+    let v1 = bits.finish();
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement,turret", None));
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 14 | 1 << 21);
+    // Emplacement 11: no active field, only the overheat byte (f13).
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11);
+    assert_eq!(b.read(13).unwrap(), 0, "no f0..f12");
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 3, "f13 overheat");
+    assert_eq!(b.read(2 + 1).unwrap(), 0);
+    // Turret 8: active 0 and u8 3, nothing else (no binding resent).
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
+    assert_eq!(b.read(2).unwrap(), 0b10, "f0 active = 0");
+    assert_eq!(b.read(7).unwrap(), 0, "f1..f7");
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 3, "f8");
+    assert_eq!(b.read(1).unwrap(), 0);
 }

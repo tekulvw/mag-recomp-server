@@ -465,6 +465,8 @@ fn v212_repair_restores_a_wrecked_turret() {
         kills_occupants: false,
         kills_gunner: false,
         turret_inventory: Some(world.hospital_turrets[&0].definition(false)),
+        turret_active: None,
+        overheat: None,
         destroys_turret: false,
         restores_turret: false,
     }
