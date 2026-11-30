@@ -209,12 +209,15 @@ fn turret_aim_and_inventory_go_to_the_turret_object() {
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 14 | 1 << 21);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11);
-    // Only the overheat byte (13) stays on the emplacement.
-    assert_eq!(b.read(13).unwrap(), 0);
+    // The emplacement keeps turret_0 (slot 8) and its overheat byte (13).
+    assert_eq!(b.read(6).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8, "turret_0");
+    assert_eq!(b.read(6).unwrap(), 0);
     assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 7);
     assert_eq!(b.read(2 + 1).unwrap(), 0);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
-    assert_eq!(b.read(3).unwrap(), 0, "active, owner, turret_owner");
+    assert_eq!(b.read(2).unwrap(), 0, "active, owner");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11, "turret_owner");
     assert_eq!(b.read(1 + 11).unwrap(), 1 << 11 | 0x401, "yaw");
     assert_eq!(b.read(1 + 10).unwrap(), 1 << 10 | 0x21, "pitch");
     assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 2, "inventory version");
@@ -374,12 +377,14 @@ fn switched_on_ground_vehicles_carry_the_driver_and_gunner() {
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3);
     assert_eq!(b.read(1).unwrap(), 0);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 7, "driver");
-    assert_eq!(b.read(19).unwrap(), 0);
+    assert_eq!(b.read(4).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 35, "turret_0");
+    assert_eq!(b.read(14).unwrap(), 0);
     assert_eq!(b.read(1).unwrap(), 0, "end of ground vehicles");
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 35);
     assert_eq!(b.read(1).unwrap(), 0);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 9, "gunner");
-    assert_eq!(b.read(1).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3, "turret_owner");
     assert_eq!(b.read(1 + 11).unwrap(), 1 << 11 | 5, "yaw");
     assert_eq!(b.read(5 + 1).unwrap(), 0);
     assert!(b.remaining() < 8);
@@ -689,4 +694,80 @@ fn objective_interaction_handles_are_unchanged() {
         }
         assert_eq!(cx.object_id(u32::MAX), Ok(u32::MAX));
     }
+}
+
+/// The gunner's client owns the Turret (its f1) from the mount until the exit,
+/// so its own aim is not overwritten.
+#[test]
+fn a_gunner_owns_the_turret_until_it_leaves() {
+    let map = vehicles("emplacement,turret", None);
+    let seat = |action| {
+        replication::AlphaSeatTransition {
+            sequence: 40,
+            timestamp_ms: 5,
+            action,
+        }
+        .encode_for_bunker_with_profile(4, 7, None, retail())
+        .unwrap()
+    };
+    let turret_owner = |v1: &[u8]| {
+        let done = to_v212(v1, 1, u32::MAX, &map);
+        let (mut reader, _, mask) = header_212(&done.bytes);
+        assert_eq!(mask & (1 << 21), 1 << 21, "{:?}", done.notes);
+        let mut found = None;
+        // Character list.
+        assert_eq!(reader.read(1).unwrap(), 1);
+        reader.read(16).unwrap();
+        for field in 0..23 {
+            if reader.read(1).unwrap() == 1 {
+                match field {
+                    4 => skip(&mut reader, 32),
+                    5 => skip(&mut reader, 49),
+                    7 => skip(&mut reader, 10),
+                    other => panic!("unexpected Character field {other}"),
+                }
+            }
+        }
+        assert_eq!(reader.read(1).unwrap(), 0);
+        // Emplacement list (2.12 index 11): owner (1) and turret_0 (6).
+        assert_eq!(reader.read(1 + 16).unwrap(), 1 << 16 | 11);
+        for field in 0..16 {
+            if reader.read(1).unwrap() == 1 {
+                assert!(field == 1 || field == 6, "{field}");
+                reader.read(16).unwrap();
+            }
+        }
+        assert_eq!(reader.read(1).unwrap(), 0);
+        // Turret list: slot 8, owner (1) and turret_owner (2).
+        assert_eq!(reader.read(1 + 16).unwrap(), 1 << 16 | 8);
+        for field in 0..9 {
+            if reader.read(1).unwrap() == 1 {
+                let value = reader.read(16).unwrap();
+                match field {
+                    1 => found = Some(value),
+                    2 => assert_eq!(value, 11, "turret_owner"),
+                    other => panic!("unexpected Turret field {other}"),
+                }
+            }
+        }
+        found
+    };
+    assert_eq!(
+        turret_owner(&seat(replication::AlphaSeatAction::Mount {
+            seat: 0,
+            client_index: 7
+        })),
+        Some(7)
+    );
+    assert_eq!(
+        turret_owner(&seat(replication::AlphaSeatAction::Exit {
+            yaw: 3,
+            position: replication::CharacterPosition {
+                x: 10.,
+                y: 2.,
+                z: 10.
+            },
+        })),
+        Some(0xffff)
+    );
 }

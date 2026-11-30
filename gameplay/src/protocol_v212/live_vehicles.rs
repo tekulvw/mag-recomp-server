@@ -502,7 +502,11 @@ fn vehicle(
         let turret_fields = fields[1..].iter().any(|f| v1[*f].is_some());
         let owned = owner.is_some_and(|owner| owner != NO_OWNER);
         let created_with_parent = creation && block == 0 && kind.parent.is_some();
-        if !(turret_fields || owned || (turrets && created_with_parent)) {
+        // Block 0 of a parent always exists: a gunner leaving it (owner back to
+        // 0xffff) must clear the Turret's owner, or the client keeps treating
+        // the old gunner as its authority.
+        let released = turrets && kind.parent.is_some() && block == 0 && owner.is_some();
+        if !(turret_fields || owned || released || (turrets && created_with_parent)) {
             // An unoccupied block: nothing to send.
             v1[fields[0]] = None;
             continue;
@@ -520,9 +524,12 @@ fn vehicle(
         let mut turret = no_fields::<TURRET_FIELDS>();
         if creation {
             turret[0] = Some(value(1, 1)?);
-            turret[2] = Some(value(out_index.into(), 16)?);
-            turret_refs[block] = Some(slot);
         }
+        // The client binds a Turret to its parent's seat through the parent's
+        // turret_N and the Turret's turret_owner; both go with every Turret
+        // update so a mount re-binds the kit even after a missed creation.
+        turret[2] = Some(value(out_index.into(), 16)?);
+        turret_refs[block] = Some(slot);
         turret[1] = v1[fields[0]].take();
         turret[3] = v1[fields[1]].take();
         turret[4] = v1[fields[2]].take();

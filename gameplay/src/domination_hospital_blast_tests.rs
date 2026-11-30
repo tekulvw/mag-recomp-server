@@ -506,3 +506,57 @@ fn ordinary_frag_hospital_defers_lethal_state_until_vehicle_update() {
     assert!(rebuild.restores_turret());
     assert_eq!(damage(&engine).health_quarter_points, 800);
 }
+
+/// A hospital's own bunker (a structure whose footprint encloses it) is part
+/// of the target; a structure beside it is still cover.
+#[test]
+fn ordinary_frag_hospital_ignores_its_own_bunker_but_not_other_cover() {
+    let wall = |enclosing: bool| {
+        let mut vertices = vec![[0.75, -2., -3.], [0.75, 4., -3.], [0.75, 1., 3.]];
+        let mut triangles = vec![[0, 1, 2]];
+        if enclosing {
+            // The bunker's floor reaches under the hospital.
+            vertices.extend([[-1.5, -0.5, -2.], [1., -0.5, -2.], [-1.5, -0.5, 2.]]);
+            triangles.push([3, 4, 5]);
+        }
+        collision::CollisionWorld::from_bytes(
+            &serde_json::to_vec(&json!({
+                "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+                "metadata":{"map_name":"synthetic","build":"synthetic","coverage":"provisional",
+                    "provenance":["synthetic"],"unknowns":[]},
+                "instances":[{"id":"bunker","material_index":255,
+                    "vertices_xyz":vertices,"triangles":triangles}]
+            }))
+            .unwrap(),
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let pose = crate::dynamic_collision::Pose {
+        translation: [2., 2.5, 1.],
+        rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+    };
+    for (enclosing, damaged) in [(true, true), (false, false)] {
+        let mut engine = frag_fixture(true);
+        engine
+            .domination_gameplay
+            .as_mut()
+            .unwrap()
+            .state
+            .collisions
+            .synthetic_structure_mesh(9, pose, wall(enclosing), Some(9));
+        let wire = frag_terminal(&engine, 200);
+        crate::spawn_progression::dispatch(&mut engine, &wire, 1100).unwrap();
+        assert_eq!(
+            damage(&engine).health_quarter_points < 800,
+            damaged,
+            "enclosing {enclosing}"
+        );
+        if !damaged {
+            assert_eq!(
+                event(&engine)["decoded"]["hospital_grenade_checks"][0]["no_dose"],
+                "blast_path_blocked"
+            );
+        }
+    }
+}
