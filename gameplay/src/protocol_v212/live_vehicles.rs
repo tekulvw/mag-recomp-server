@@ -93,6 +93,20 @@ pub const GROUND_ONLY_ENV: &str = "MAG_GAMEPLAY_V212_GROUND_ONLY";
 /// both directions (`v212_ground_throttle_stripped`), in case its width is
 /// not [`GROUND_THROTTLE_BITS`]. Unset or `1` relays it.
 pub const GROUND_THROTTLE_ENV: &str = "MAG_GAMEPLAY_V212_GROUND_THROTTLE";
+/// Test aid: `f<n>=<value>,...` fills 2.12 GroundVehicle fields the engine
+/// leaves out of a creation (f2, f6-f9 and f11-f15 only, decimal or `0x`
+/// hex, each within its width), for example
+/// `f2=100,f7=0xffff,f13=0,f14=0,f15=0`. A field the engine sends keeps its
+/// value. Unset fills nothing.
+pub const GROUND_CREATE_FIELDS_ENV: &str = "MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS";
+/// Test aid: `0` leaves the rotation (2.12 f17) out of every server-sent
+/// GroundVehicle, in case its 2.12 width differs from v1.0's 44 bits
+/// (`v212_ground_rotation_stripped`). Unset or `1` sends it.
+pub const GROUND_ROTATION_ENV: &str = "MAG_GAMEPLAY_V212_GROUND_ROTATION";
+/// The 2.12 GroundVehicle rotation field and its v1.0 counterpart.
+const GROUND_ROTATION_V1: usize = 26;
+/// The 2.12 GroundVehicle fields a creation may fill.
+const GROUND_FILLABLE: [usize; 10] = [2, 6, 7, 8, 9, 11, 12, 13, 14, 15];
 
 const GROUND: u8 = 1;
 /// The 2.12 GroundVehicle throttle width (f19): ThrottleFloatMarkup, a sign,
@@ -129,6 +143,8 @@ pub struct Vehicles {
     turret_create_first: bool,
     ground_only: Option<u16>,
     strip_ground_throttle: bool,
+    ground_create_fields: [Option<u64>; GROUND_212_FIELDS],
+    strip_ground_rotation: bool,
 }
 impl Vehicles {
     pub const NONE: Self = Self {
@@ -141,6 +157,8 @@ impl Vehicles {
         turret_create_first: false,
         ground_only: None,
         strip_ground_throttle: false,
+        ground_create_fields: [None; GROUND_212_FIELDS],
+        strip_ground_rotation: false,
     };
     /// The 2.12 client decodes an update's lists in ascending type order, so
     /// a parent (emplacement 14, ground vehicle 1) created in the same update
@@ -221,6 +239,58 @@ impl Vehicles {
     }
     pub fn ground_throttle(self) -> bool {
         !self.strip_ground_throttle
+    }
+    /// `MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS`: `f<n>=<value>` pairs.
+    pub fn with_ground_create_fields(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        let mut fields = [None; GROUND_212_FIELDS];
+        for pair in value
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            let bad = "invalid_v212_ground_create_fields";
+            let (field, number) = pair.split_once('=').ok_or(bad)?;
+            let field: usize = field
+                .trim()
+                .strip_prefix('f')
+                .ok_or(bad)?
+                .parse()
+                .map_err(|_| bad)?;
+            let number = number.trim();
+            let number = match number.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16),
+                None => number.parse(),
+            }
+            .map_err(|_| bad)?;
+            if !GROUND_FILLABLE.contains(&field)
+                || number >> GROUND_212_WIDTHS[field] != 0
+                || fields[field].replace(number).is_some()
+            {
+                return Err(bad);
+            }
+        }
+        self.ground_create_fields = fields;
+        Ok(self)
+    }
+    /// The configured fills, as `(field, value)` for records.
+    pub fn ground_create_fields(self) -> Vec<(usize, u64)> {
+        (0..GROUND_212_FIELDS)
+            .filter_map(|f| self.ground_create_fields[f].map(|v| (f, v)))
+            .collect()
+    }
+    /// `MAG_GAMEPLAY_V212_GROUND_ROTATION`: unset or `1` sends the rotation,
+    /// `0` leaves it out of server-sent ground vehicles.
+    pub fn with_ground_rotation(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.strip_ground_rotation = match value.unwrap_or("").trim() {
+            "" | "1" => false,
+            "0" => true,
+            _ => return Err("invalid_v212_ground_rotation"),
+        };
+        Ok(self)
+    }
+    pub fn ground_rotation(self) -> bool {
+        !self.strip_ground_rotation
     }
     pub fn parse(list: Option<&str>, inventory_slots: Option<&str>) -> Result<Self, &'static str> {
         let mut vehicles = Self::NONE;
@@ -637,6 +707,12 @@ fn vehicle(
     {
         notes.push("v212_ground_throttle_stripped");
     }
+    if kind.v1_type == GROUND
+        && cx.map.vehicles().strip_ground_rotation
+        && v1[GROUND_ROTATION_V1].take().is_some()
+    {
+        notes.push("v212_ground_rotation_stripped");
+    }
     let turrets = cx.map.vehicles().turrets;
     // A v1.0 active field without the vehicle type token is no creation: on a
     // parent with Turrets it carries its first Turret's active flag (a 2.12
@@ -724,6 +800,14 @@ fn vehicle(
             10..=15 => v1[position + 8].take(),
             _ => v1[kind.tail[position - BASE_FIELDS]].take(),
         });
+    }
+    if kind.v1_type == GROUND && creation {
+        let fills = cx.map.vehicles().ground_create_fields;
+        for field in GROUND_FILLABLE {
+            if let (Some(fill), None) = (fills[field], &fields[field]) {
+                fields[field] = Some(value(fill, GROUND_212_WIDTHS[field])?);
+            }
+        }
     }
     if v1.iter().any(Option::is_some) {
         notes.push("v212_field_without_212_slot");
@@ -832,7 +916,8 @@ fn client_turret(
 /// 2.12 GroundVehicle field widths (21 fields): the 16 shared ones, then
 /// position (49: x u16, y s17, z u16), rotation (4 x s11), a bool, the
 /// throttle and a bool (client-confirmed, 2026-11-30).
-const GROUND_212_WIDTHS: [usize; 21] = [
+const GROUND_212_FIELDS: usize = 21;
+const GROUND_212_WIDTHS: [usize; GROUND_212_FIELDS] = [
     1,
     16,
     16,

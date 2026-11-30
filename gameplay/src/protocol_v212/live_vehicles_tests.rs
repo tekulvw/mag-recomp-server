@@ -1139,3 +1139,155 @@ fn the_ground_throttle_can_be_stripped_both_ways() {
     assert!(rows[0].dynamics.position.is_some());
     assert_eq!(rows[0].dynamics.throttle, None);
 }
+
+fn ground_creation() -> Vec<u8> {
+    let vehicle = crate::ground_vehicles::Creation {
+        index: 4,
+        spawn_point_index: 9,
+        spawn_point_token: 1000,
+        vehicle_type_token: 0x1234_5678,
+        faction: 0,
+        team: 1,
+        modifier: 0,
+        position: replication::CharacterPosition {
+            x: 100.25,
+            y: 2.5,
+            z: 300.75,
+        },
+        rotation: [0., 0., 0., 1.],
+        health_quarter_points: 600,
+        initial_state: 2,
+        passenger_exit_candidates: Vec::new(),
+        passenger_seats: Vec::new(),
+        maximum_occupancy: None,
+        maximum_mount_distance_m: None,
+        maximum_mount_position_age_ms: None,
+    };
+    crate::ground_vehicles::encode(9, 123, &[vehicle]).unwrap()
+}
+/// The 2.12 GroundVehicle fields of the first object in `bytes`.
+fn ground_fields(bytes: &[u8]) -> (u16, Vec<Option<u64>>) {
+    const WIDTHS: [usize; 21] = [
+        1, 16, 16, 32, 8, 8, 16, 16, 16, 16, 120, 8, 16, 8, 8, 1, 49, 44, 1, 10, 1,
+    ];
+    let (mut b, _, mask) = header_212(bytes);
+    assert_eq!(mask, 1 << 1);
+    assert_eq!(b.read(1).unwrap(), 1);
+    let index = b.read(16).unwrap() as u16;
+    let fields = WIDTHS
+        .into_iter()
+        .map(|width| {
+            (b.read(1).unwrap() == 1).then(|| {
+                if width > 64 {
+                    skip(&mut b, width);
+                    u64::MAX
+                } else {
+                    b.read(width).unwrap()
+                }
+            })
+        })
+        .collect();
+    (index, fields)
+}
+fn ground_map(fills: Option<&str>, rotation: Option<&str>) -> IndexMap {
+    IndexMap::default().with_vehicles(
+        super::super::live_vehicles::Vehicles::parse(Some("ground"), None)
+            .unwrap()
+            .with_ground_create_fields(fills)
+            .unwrap()
+            .with_ground_rotation(rotation)
+            .unwrap(),
+    )
+}
+
+#[test]
+fn a_ground_creation_carries_the_engine_base_fields() {
+    let done = to_v212(&ground_creation(), 1, u32::MAX, &ground_map(None, None));
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (index, f) = ground_fields(&done.bytes);
+    assert_eq!(index, 4);
+    let present: Vec<usize> = (0..21).filter(|i| f[*i].is_some()).collect();
+    assert_eq!(present, [0, 1, 3, 4, 5, 10, 11, 12, 16, 17]);
+    assert_eq!(
+        (f[1], f[3], f[5], f[11], f[12]),
+        (Some(0x105), Some(0x1234_5678), Some(2), Some(1), Some(9))
+    );
+}
+
+#[test]
+fn ground_create_fields_fill_what_the_engine_leaves_out() {
+    let map = ground_map(Some("f2=100, f7=0xffff,f13=0,f14=0,f15=0,f12=77"), None);
+    let done = to_v212(&ground_creation(), 1, u32::MAX, &map);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (_, f) = ground_fields(&done.bytes);
+    assert_eq!(f[2], Some(100));
+    assert_eq!(f[7], Some(0xffff));
+    assert_eq!((f[13], f[14], f[15]), (Some(0), Some(0), Some(0)));
+    assert_eq!(f[12], Some(9), "a field the engine sends keeps its value");
+    assert_eq!(f[10], Some(u64::MAX), "the damage model is untouched");
+
+    // An update that is no creation gets no fill.
+    let relay = crate::ground_vehicles::OwnerDynamics {
+        index: 4,
+        position: None,
+        rotation_xyzw: None,
+        brake: Some(true),
+        throttle: None,
+        smoke_screen: None,
+    }
+    .encode_relay(retail(), 5)
+    .unwrap();
+    let done = to_v212(&relay, 1, u32::MAX, &map);
+    let (_, f) = ground_fields(&done.bytes);
+    assert_eq!((f[2], f[7], f[13]), (None, None, None));
+}
+
+#[test]
+fn ground_create_fields_are_checked() {
+    let parse = |v| {
+        super::super::live_vehicles::Vehicles::parse(Some("ground"), None)
+            .unwrap()
+            .with_ground_create_fields(Some(v))
+    };
+    assert_eq!(parse("").unwrap().ground_create_fields(), []);
+    assert_eq!(
+        parse("f15=1,f2=0x10").unwrap().ground_create_fields(),
+        [(2, 16), (15, 1)]
+    );
+    for bad in [
+        "f10=0",
+        "f16=1",
+        "f3=1",
+        "f15=2",
+        "f13=256",
+        "f2",
+        "2=1",
+        "f2=x",
+        "f2=1,f2=2",
+    ] {
+        assert_eq!(
+            parse(bad).unwrap_err(),
+            "invalid_v212_ground_create_fields",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_ground_rotation_can_be_left_out() {
+    let done = to_v212(
+        &ground_creation(),
+        1,
+        u32::MAX,
+        &ground_map(None, Some("0")),
+    );
+    assert_eq!(done.notes, ["v212_ground_rotation_stripped"]);
+    let (_, f) = ground_fields(&done.bytes);
+    assert!(f[16].is_some() && f[17].is_none());
+    let vehicles = super::super::live_vehicles::Vehicles::parse(Some("ground"), None).unwrap();
+    assert!(vehicles.ground_rotation());
+    assert_eq!(
+        vehicles.with_ground_rotation(Some("2")).unwrap_err(),
+        "invalid_v212_ground_rotation"
+    );
+}
