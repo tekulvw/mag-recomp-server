@@ -60,6 +60,7 @@ pub(super) fn interaction<W: Write>(
             if ctx.engine.acquisition_gameplay.is_some() {
                 timings.activate_ms = ctx.engine.v212_dev().acq_capture_ms;
             }
+            world.set_capture_reach(ctx.engine.v212_capture_reach_m());
             let outcome = world.interact_with_action_timing(request, actor, ctx.now, timings);
             if let Some(delta) = outcome.changed
                 && let Some((player, generation, trigger)) = previous_owner
