@@ -690,3 +690,75 @@ fn objective_interaction_handles_are_unchanged() {
         assert_eq!(cx.object_id(u32::MAX), Ok(u32::MAX));
     }
 }
+
+/// The gunner's client owns the Turret (its f1) from the mount until the exit,
+/// so its own aim is not overwritten.
+#[test]
+fn a_gunner_owns_the_turret_until_it_leaves() {
+    let map = vehicles("emplacement,turret", None);
+    let seat = |action| {
+        replication::AlphaSeatTransition {
+            sequence: 40,
+            timestamp_ms: 5,
+            action,
+        }
+        .encode_for_bunker_with_profile(4, 7, None, retail())
+        .unwrap()
+    };
+    let turret_owner = |v1: &[u8]| {
+        let done = to_v212(v1, 1, u32::MAX, &map);
+        let (mut reader, _, mask) = header_212(&done.bytes);
+        assert_eq!(mask & (1 << 21), 1 << 21, "{:?}", done.notes);
+        let mut found = None;
+        // Character list.
+        assert_eq!(reader.read(1).unwrap(), 1);
+        reader.read(16).unwrap();
+        for field in 0..23 {
+            if reader.read(1).unwrap() == 1 {
+                match field {
+                    4 => skip(&mut reader, 32),
+                    5 => skip(&mut reader, 49),
+                    7 => skip(&mut reader, 10),
+                    other => panic!("unexpected Character field {other}"),
+                }
+            }
+        }
+        assert_eq!(reader.read(1).unwrap(), 0);
+        // Emplacement list (2.12 index 11): owner (1) only.
+        assert_eq!(reader.read(1 + 16).unwrap(), 1 << 16 | 11);
+        for field in 0..16 {
+            if reader.read(1).unwrap() == 1 {
+                assert_eq!(field, 1);
+                reader.read(16).unwrap();
+            }
+        }
+        assert_eq!(reader.read(1).unwrap(), 0);
+        // Turret list: slot 8, owner (1).
+        assert_eq!(reader.read(1 + 16).unwrap(), 1 << 16 | 8);
+        for field in 0..9 {
+            if reader.read(1).unwrap() == 1 {
+                assert_eq!(field, 1);
+                found = Some(reader.read(16).unwrap());
+            }
+        }
+        found
+    };
+    assert_eq!(
+        turret_owner(&seat(replication::AlphaSeatAction::Mount {
+            seat: 0,
+            client_index: 7
+        })),
+        Some(7)
+    );
+    assert_eq!(
+        turret_owner(&seat(replication::AlphaSeatAction::Exit {
+            yaw: 3,
+            position: replication::CharacterPosition {
+                x: 10.,
+                y: 2.,
+                z: 10.
+            },
+        })),
+        Some(0xffff)
+    );
+}

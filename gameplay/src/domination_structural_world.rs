@@ -206,6 +206,10 @@ pub struct BlastCollision<'a> {
     pub terrain_materials: Option<&'a TerrainMaterialGrid>,
 }
 
+/// Slack around a structure's footprint when deciding whether it encloses a
+/// hospital (and so is that hospital's own bunker).
+const HOSPITAL_STRUCTURE_TOLERANCE_M: f64 = 0.25;
+
 #[derive(Clone, Copy)]
 struct BlastRay {
     start: [f64; 3],
@@ -2131,6 +2135,17 @@ impl SequenceSurface {
         }
     }
 
+    /// Whether a world point lies within this surface's footprint (its mesh
+    /// bounds in the horizontal plane, in the surface's own frame).
+    fn encloses_horizontally(&self, point: [f64; 3]) -> bool {
+        let local = self.local(point);
+        self.mesh.stats().bounds.is_some_and(|bounds| {
+            [0, 2].into_iter().all(|axis| {
+                bounds.min[axis] - HOSPITAL_STRUCTURE_TOLERANCE_M <= local[axis]
+                    && local[axis] <= bounds.max[axis] + HOSPITAL_STRUCTURE_TOLERANCE_M
+            })
+        })
+    }
     fn local(&self, point: [f64; 3]) -> [f64; 3] {
         let delta = geometry::sub(point, self.pose.translation);
         std::array::from_fn(|axis| {
@@ -2592,7 +2607,22 @@ impl SequenceCollisionState {
                 && !excludes.contains(&Some(u64::from(0x0d80_0000 | u32::from(index)))))
             .then_some(surface)
         });
-        for surface in self.active.values().flatten().chain(helos).chain(hospitals) {
+        // An excluded hospital's own structure (the bunker objective placed at
+        // the hospital's position) is part of the target, not cover for it.
+        let own_structures: Vec<[f64; 3]> = self
+            .hospitals
+            .iter()
+            .filter(|(index, _)| {
+                excludes.contains(&Some(u64::from(0x0d80_0000 | u32::from(**index))))
+            })
+            .map(|(_, surface)| surface.pose.translation)
+            .collect();
+        let structures = self.active.values().flatten().filter(|surface| {
+            !own_structures
+                .iter()
+                .any(|at| surface.encloses_horizontally(*at))
+        });
+        for surface in structures.chain(helos).chain(hospitals) {
             hits.extend(
                 surface
                     .mesh

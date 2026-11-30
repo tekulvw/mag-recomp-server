@@ -502,7 +502,11 @@ fn vehicle(
         let turret_fields = fields[1..].iter().any(|f| v1[*f].is_some());
         let owned = owner.is_some_and(|owner| owner != NO_OWNER);
         let created_with_parent = creation && block == 0 && kind.parent.is_some();
-        if !(turret_fields || owned || (turrets && created_with_parent)) {
+        // Block 0 of a parent always exists: a gunner leaving it (owner back to
+        // 0xffff) must clear the Turret's owner, or the client keeps treating
+        // the old gunner as its authority.
+        let released = turrets && kind.parent.is_some() && block == 0 && owner.is_some();
+        if !(turret_fields || owned || released || (turrets && created_with_parent)) {
             // An unoccupied block: nothing to send.
             v1[fields[0]] = None;
             continue;
