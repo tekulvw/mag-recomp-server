@@ -451,6 +451,12 @@ to one of them:
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client probably binds an emplacement to its hospital by spawn point (field 12) rather than by index; sending the same emplacement at two indices tells. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
+A seated character (Character state 14) names its vehicle in the state's
+three user-data bytes: object type, index and seat. The type is renumbered in
+both directions (an emplacement is 13 in v1.0 and 14 in 2.12) and an
+emplacement's index follows the emplacement index map, whether or not the
+emplacement family is switched on.
+
 With `emplacement`, a v1.0 emplacement (type 13, 25 fields) goes out as a 2.12
 emplacement (type 14, 16 fields): fields 0-5 as in v1.0 (active, owner, update
 rate, type token, faction and modifier, state), `turret_0..3` (6-9, Turret slot

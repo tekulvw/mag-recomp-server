@@ -40,6 +40,8 @@ const HANDLE_FLAG: u32 = 0x0080_0000;
 const ITEM_BITS: usize = 12;
 const INVENTORY_SLOTS: usize = 22;
 const INVENTORIES: usize = 5;
+/// The Character state of a seated character (in a vehicle or emplacement).
+const SEATED: u64 = 14;
 /// Item slots the engine writes in a v1.0 NetTurretInventory.
 const TURRET_INVENTORY_SLOTS: usize = 3;
 
@@ -528,6 +530,11 @@ pub(super) enum Codec {
     /// NetFieldStateActor: state u8 (renumbered by configuration), change
     /// time u32, actor u16; 2.12 appends two u8 members (sent as 0).
     StateActor,
+    /// NetCharacterStateData: stance (2 bits) and state (6 bits), then three
+    /// user-data bytes. A seated character (state 14) names its vehicle in
+    /// them: object type, index, seat. The type is renumbered and an
+    /// emplacement's index remapped.
+    CharacterState,
     /// NetTurretInventory: version u8, then per slot a presence bit and, when
     /// present, a 12-bit item. The slot count is not sent; the engine writes
     /// three.
@@ -551,6 +558,33 @@ pub(super) fn transcode_payload(
             dst.write(convert_handle(handle, cx)?.into(), 32)
         }
         Codec::ObjectiveIndex => cx.remap16(IndexKind::Objective, src, dst),
+        Codec::CharacterState => {
+            let state = src.read(8)?;
+            let [kind, index, seat] = [src.read(8)?, src.read(8)?, src.read(8)?];
+            dst.write(state, 8)?;
+            if state & 0x3f != SEATED {
+                for byte in [kind, index, seat] {
+                    dst.write(byte, 8)?;
+                }
+                return Ok(());
+            }
+            let (to, v1_kind) = match direction {
+                Direction::ToV212 => (type_to_v212(kind as u8), kind as u8),
+                Direction::ToV1 => {
+                    let v1 = type_to_v1(kind as u8);
+                    (v1, v1.unwrap_or(kind as u8))
+                }
+            };
+            let to = to.ok_or("v212_seat_object_type_without_counterpart")?;
+            let index = match IndexKind::of_v1_type(v1_kind) {
+                Some(remap) => u8::try_from(cx.index(remap, index as u16))
+                    .map_err(|_| "v212_seat_object_index_out_of_range")?,
+                None => index as u8,
+            };
+            dst.write(to.into(), 8)?;
+            dst.write(index.into(), 8)?;
+            dst.write(seat, 8)
+        }
         Codec::StateActor => {
             let state = src.read(8)? as u8;
             dst.write(cx.map.state(direction, state).into(), 8)?;
@@ -674,7 +708,7 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
                 Bits(16),
                 Unknown,
                 CharacterInfo,
-                Bits(32), // state
+                Codec::CharacterState,
                 Bits(49), // position
                 Bits(8),  // pitch
                 Bits(10), // yaw
