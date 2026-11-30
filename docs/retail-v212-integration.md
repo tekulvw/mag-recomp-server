@@ -521,6 +521,31 @@ no turret slot (`v212_turret_without_slot` if the engine ever writes one), and
 client helo updates stay refused. GroundDrone (22) shares the ground field
 list, but the client has no pool for it, so none is ever sent.
 
+#### Test-only hospital starting health
+
+`--development-hospital-health QUARTER_POINTS`, or `INDEX:QUARTER_POINTS` for
+one hospital (repeatable; the index is the engine's emplacement index), starts
+operational hospitals at that health instead of their maximum.
+- **When it applies:** when the worker starts, when a match profile loads, and
+  on every match reset. Each reset records `development_hospital_health` with
+  the hospitals it set. The worker also logs
+  `development_hospital_health_enabled` at startup.
+- **What it leaves alone:** each hospital's maximum and its damage thresholds,
+  so repair still restores full health. Destroyed hospitals are not touched.
+- It is off by default and meant for test worlds only.
+
+The damage stages are condition bits below 70 %, 40 % and 15 % of maximum
+health. A critical hospital bleeds 3 % of its maximum per second until it is
+destroyed. For a 2.12 hospital (175 HP, 700 quarter points) that means:
+- light below 490 quarter points;
+- heavy below 280;
+- critical below 105, bleeding 21 quarter points a second.
+
+The repair tool works only on a damaged hospital above critical. A critical
+hospital must be destroyed first (`critical_bunker_repair_requires_destruction`),
+and a destroyed one returns through its objective cycle
+(`retail_hospital_not_operational` otherwise).
+
 #### Test-only spawn position correction
 
 `--development-spawn-correction FACTION:x,y,z` (faction `0`/`valor`,

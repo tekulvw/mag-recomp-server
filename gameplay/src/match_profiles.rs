@@ -2007,6 +2007,11 @@ impl<W: Write> Engine<W> {
         };
         self.spawn_catalog = Some(loaded.spawns);
         self.bunker_world = loaded.bunkers;
+        if let (Some(world), Some(config)) =
+            (&mut self.bunker_world, &self.development_hospital_health)
+        {
+            world.apply_development_health(config);
+        }
         self.objective_catalog = loaded.objectives;
         self.objective_world = world;
         self.collision_world = loaded.collision;

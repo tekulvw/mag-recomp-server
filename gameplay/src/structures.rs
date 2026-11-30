@@ -1048,6 +1048,33 @@ impl BunkerWorld {
     pub fn unresolved_count(&self) -> usize {
         self.pending_placements
     }
+    /// `--development-hospital-health`: sets each operational hospital's
+    /// current health (not its maximum) to the configured quarter points and
+    /// returns `(index, quarter points, condition flags)` for each one set.
+    pub(crate) fn apply_development_health(
+        &mut self,
+        config: &crate::development_hospital_health::Config,
+    ) -> Vec<(u16, u16, u8)> {
+        let mut applied = Vec::new();
+        for (&index, bunker) in &mut self.bunkers {
+            let Some(points) = config.for_index(index) else {
+                continue;
+            };
+            if bunker.hospital.is_none() || bunker.vehicle_state != VehicleState::Operational {
+                continue;
+            }
+            bunker.health.set(f32::from(points) / 4.0);
+            bunker.health.destroyed = bunker.health.hp == 0.0;
+            bunker.damage.health_quarter_points = bunker.health.wire_health();
+            bunker.damage.conditions = bunker.health.conditions();
+            applied.push((
+                index,
+                bunker.damage.health_quarter_points,
+                bunker.damage.conditions,
+            ));
+        }
+        applied
+    }
     pub fn reset(&mut self) {
         self.hospital_turrets
             .values_mut()

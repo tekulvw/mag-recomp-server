@@ -281,6 +281,49 @@ fn a_created_turret_can_go_out_ahead_of_its_emplacement() {
     );
 }
 
+/// A destroyed emplacement goes out with 2.12 state (f5) 4 and the whole
+/// five-member DamageModel (f10, 120 bits): u8 location/type, u16 health and
+/// condition bits, u32 attacker, u32 source object (a renumbered handle), u32
+/// user data.
+#[test]
+fn a_destroyed_emplacement_carries_state_and_the_whole_damage_model() {
+    let mut row = emplacement(4, 9);
+    row.state = replication::VehicleState::Destroyed;
+    row.damage = replication::VehicleDamage {
+        last_location_and_type: 0x5a,
+        health_quarter_points: 0,
+        conditions: 0b1111,
+        last_attacker: 0x0380_0001,
+        last_source_object: 0x0d80_0004,
+        last_user_data: 0x0102_0304,
+    };
+    let v1 = replication::DefensiveEmplacementCreation::encode_list_with_profile(
+        20,
+        5,
+        &[row],
+        retail(),
+    )
+    .unwrap();
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement", None));
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 14);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11);
+    // active, owner, (no update rate), token, faction/modifier.
+    skip(&mut b, 1 + 1 + 1 + 16 + 1 + 1 + 32 + 1 + 8);
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 4, "state: destroyed");
+    assert_eq!(b.read(4).unwrap(), 0, "no turret_N");
+    assert_eq!(b.read(1).unwrap(), 1, "damage model");
+    assert_eq!(b.read(8).unwrap(), 0x5a);
+    assert_eq!(b.read(16).unwrap(), 0b1111 << 12, "health 0, conditions");
+    assert_eq!(b.read(32).unwrap(), 0x0380_0001);
+    assert_eq!(
+        b.read(32).unwrap(),
+        0x0e80_000b,
+        "source object: the 2.12 emplacement handle (type 14, mapped index 11)"
+    );
+    assert_eq!(b.read(32).unwrap(), 0x0102_0304);
+}
+
 #[test]
 fn turret_aim_and_inventory_go_to_the_turret_object() {
     let v1 = hospital_aim(4);
