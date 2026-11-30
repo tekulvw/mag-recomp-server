@@ -477,9 +477,13 @@ impl Dialect {
         if bytes.get(..2) != Some(&[0x02, 0x04]) {
             return self.outbound(bytes);
         }
-        match stats_to_v212(bytes, true) {
-            Ok((stats, dropped)) => Outbound {
-                messages: vec![stats],
+        // The scoreboard row (bit clear) first, so the squad and MVP views
+        // show the final XP too, then the full sheet (bit set).
+        match stats_to_v212(bytes, false).and_then(|(row, _)| {
+            stats_to_v212(bytes, true).map(|(sheet, dropped)| (row, sheet, dropped))
+        }) {
+            Ok((row, stats, dropped)) => Outbound {
+                messages: vec![row, stats],
                 notes: if dropped {
                     vec!["v212_stat_without_212_id"]
                 } else {
@@ -742,8 +746,8 @@ pub fn stat_to_v212(v1: u8) -> Option<u8> {
 
 /// v1.0 StatUpdate (`0204`: u16 index, u8 count, count × (u8 ID, var-u32))
 /// → 2.12 CharacterStats (`0215`): IDs renumbered, entries without a 2.12 ID
-/// dropped (returned as `true`), then the trailing bit (`final_sheet`). A
-/// final sheet also gets BattleExperienceRaw (3) = BattleExperience.
+/// dropped (returned as `true`), then the trailing bit (`final_sheet`).
+/// BattleExperienceRaw (3) is added equal to BattleExperience.
 fn stats_to_v212(bytes: &[u8], final_sheet: bool) -> Result<(Vec<u8>, bool), &'static str> {
     let count = usize::from(*bytes.get(4).ok_or("invalid_v1_stats")?);
     let mut entries = Vec::new();
@@ -774,10 +778,10 @@ fn stats_to_v212(bytes: &[u8], final_sheet: bool) -> Result<(Vec<u8>, bool), &'s
         .iter()
         .filter_map(|(id, value)| stat_to_v212(*id).map(|id| (id, *value)))
         .collect();
-    // The full sheet also names BattleExperienceRaw (3, new in 2.12): the
-    // engine keeps no pre-bonus XP, so it is the match XP (BattleExperience).
-    if final_sheet
-        && !kept.iter().any(|(id, _)| *id == 3)
+    let dropped = kept.len() != entries.len();
+    // BattleExperienceRaw (3, new in 2.12) goes with BattleExperience in the
+    // scoreboard row and the full sheet: the engine keeps no pre-bonus XP.
+    if !kept.iter().any(|(id, _)| *id == 3)
         && let Some(&(_, battle)) = kept.iter().find(|(id, _)| *id == 2)
     {
         kept.push((3, battle));
@@ -788,7 +792,7 @@ fn stats_to_v212(bytes: &[u8], final_sheet: bool) -> Result<(Vec<u8>, bool), &'s
         out.extend_from_slice(value);
     }
     out.push(u8::from(final_sheet) << 7);
-    Ok((out, kept.len() != entries.len()))
+    Ok((out, dropped))
 }
 
 /// Byte offsets of packed handles in client bodies that keep their layout.

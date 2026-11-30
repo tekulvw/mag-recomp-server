@@ -449,11 +449,18 @@ fn the_own_stats_before_stats_complete_carry_the_final_sheet_bit() {
         .iter()
         .map(|m| protocol::decode_hex(&m.payload_hex))
         .collect();
-    assert_eq!(bits.len(), 4);
+    // The own final row is sent as the scoreboard row and the full sheet.
+    assert_eq!(bits.len(), 5);
     assert_eq!(*bits[0].last().unwrap(), 0x00);
     assert_eq!(*bits[1].last().unwrap(), 0x00);
-    assert_eq!(*bits[2].last().unwrap(), 0x80);
-    assert_eq!(bits[3], [0x02, 0x16]);
+    assert_eq!(*bits[2].last().unwrap(), 0x00);
+    assert_eq!(*bits[3].last().unwrap(), 0x80);
+    assert_eq!(bits[4], [0x02, 0x16]);
+    // A peer's row carries the match XP for the squad and MVP views.
+    assert_eq!(
+        bits[0],
+        [0x02, 0x15, 0x00, 0x01, 2, 0x02, 0x1e, 0x03, 0x1e, 0x00]
+    );
 }
 
 #[test]
@@ -496,7 +503,9 @@ fn a_level_70_final_sheet_carries_the_career_total_and_the_match_xp() {
     }
     let dialect = engine.v212.unwrap();
     engine.v212_outbound(dialect, &mut response, Duration::ZERO, 1);
-    let sheet = protocol::decode_hex(&response.messages[0].payload_hex);
+    let row = protocol::decode_hex(&response.messages[0].payload_hex);
+    assert_eq!(*row.last().unwrap(), 0x00);
+    let sheet = protocol::decode_hex(&response.messages[1].payload_hex);
     // 0215, index 0, four entries: TotalExperience 111769 (LEB128 99 E9 06),
     // BattleExperience 30, Deaths 1 (0x10), BattleExperienceRaw 30; bit set.
     assert_eq!(

@@ -212,7 +212,12 @@ fn server_bodies_widen_their_team_and_stats() {
     .unwrap();
     let wire = one(d.outbound(&stats));
     assert_eq!(&wire[..2], &[0x02, 0x15]);
-    assert_eq!(&wire[2..wire.len() - 1], &stats[2..]);
+    // Same body, plus BattleExperienceRaw (3) = BattleExperience, then bit 0.
+    let mut expected = stats[2..4].to_vec();
+    expected.push(2);
+    expected.extend_from_slice(&stats[5..]);
+    expected.extend([0x03, 0xac, 0x02]);
+    assert_eq!(&wire[2..wire.len() - 1], &expected[..]);
     assert_eq!(wire[wire.len() - 1], 0);
     first_match::CharacterStats::decode(d.opt_in, &wire).unwrap();
 
@@ -588,15 +593,18 @@ fn stat_ids_follow_the_212_table() {
     .unwrap();
     let out = d.outbound(&stats);
     assert_eq!(out.notes, ["v212_stat_without_212_id"]);
-    // 0215, index 2, two entries (BattleExperience 300, Deaths 1), bit 0.
+    // 0215, index 2: BattleExperience 300, Deaths 1, BattleExperienceRaw 300, bit 0.
     assert_eq!(
         out.messages[0],
         [
-            0x02, 0x15, 0x00, 0x02, 2, 0x02, 0xac, 0x02, 0x10, 0x01, 0x00
+            0x02, 0x15, 0x00, 0x02, 3, 0x02, 0xac, 0x02, 0x10, 0x01, 0x03, 0xac, 0x02, 0x00
         ]
     );
+    // The final sheet goes out as the scoreboard row, then the full sheet.
     let sheet = d.final_stats(&stats);
-    assert_eq!(*sheet.messages[0].last().unwrap(), 0x80);
+    assert_eq!(sheet.messages.len(), 2);
+    assert_eq!(sheet.messages[0], out.messages[0]);
+    assert_eq!(*sheet.messages[1].last().unwrap(), 0x80);
 }
 
 #[test]
@@ -656,7 +664,7 @@ fn a_multi_byte_total_experience_is_leb128_in_the_final_sheet() {
     .unwrap();
     // 111829 = 0x1B4D5: low seven bits first, 0x80 marks more.
     assert_eq!(
-        d.final_stats(&row).messages[0],
+        d.final_stats(&row).messages[1],
         [0x02, 0x15, 0x00, 0x00, 1, 0x01, 0xd5, 0xe9, 0x06, 0x80]
     );
     let first_match::CharacterStats { stats, .. } =
