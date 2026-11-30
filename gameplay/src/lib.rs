@@ -2131,7 +2131,14 @@ impl<W: Write> Engine<W> {
                 dialect.outbound(&bytes)
             };
             if dialect.config().hexdump {
-                for payload in out.messages.iter().filter(|m| m.starts_with(&[0x00, 0x08])) {
+                // ObjectUpdates, CharacterStats(+Complete) and ClockEndGameTime.
+                let dumped = |m: &&Vec<u8>| {
+                    matches!(
+                        m.get(..2),
+                        Some([0x00, 0x08]) | Some([0x02, 0x15 | 0x16 | 0x0e])
+                    )
+                };
+                for payload in out.messages.iter().filter(dumped) {
                     let _ = self.record(
                         json!({"op":"v212_update_hex","reservation_id":message.reservation_id,
                             "player_id":message.player_id,"hex":protocol::encode_hex(payload)}),

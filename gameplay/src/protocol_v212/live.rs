@@ -742,7 +742,8 @@ pub fn stat_to_v212(v1: u8) -> Option<u8> {
 
 /// v1.0 StatUpdate (`0204`: u16 index, u8 count, count × (u8 ID, var-u32))
 /// → 2.12 CharacterStats (`0215`): IDs renumbered, entries without a 2.12 ID
-/// dropped (returned as `true`), then the trailing bit (`final_sheet`).
+/// dropped (returned as `true`), then the trailing bit (`final_sheet`). A
+/// final sheet also gets BattleExperienceRaw (3) = BattleExperience.
 fn stats_to_v212(bytes: &[u8], final_sheet: bool) -> Result<(Vec<u8>, bool), &'static str> {
     let count = usize::from(*bytes.get(4).ok_or("invalid_v1_stats")?);
     let mut entries = Vec::new();
@@ -769,10 +770,18 @@ fn stats_to_v212(bytes: &[u8], final_sheet: bool) -> Result<(Vec<u8>, bool), &'s
         .to_be_bytes()
         .to_vec();
     out.extend_from_slice(&bytes[2..4]);
-    let kept: Vec<_> = entries
+    let mut kept: Vec<_> = entries
         .iter()
         .filter_map(|(id, value)| stat_to_v212(*id).map(|id| (id, *value)))
         .collect();
+    // The full sheet also names BattleExperienceRaw (3, new in 2.12): the
+    // engine keeps no pre-bonus XP, so it is the match XP (BattleExperience).
+    if final_sheet
+        && !kept.iter().any(|(id, _)| *id == 3)
+        && let Some(&(_, battle)) = kept.iter().find(|(id, _)| *id == 2)
+    {
+        kept.push((3, battle));
+    }
     out.push(kept.len() as u8);
     for (id, value) in &kept {
         out.push(*id);

@@ -348,7 +348,11 @@ scoreboard row (TotalExperience, BattleExperience, kills, assists, deaths,
 streak); set stores every ID into the local player's full stat sheet, which
 the results screens read. A recipient's own StatUpdate that comes last before
 CharacterStatsComplete (`0216`) in a reply is its end-of-game sheet and goes
-out with the bit set; every other one keeps it clear.
+out with the bit set; every other one keeps it clear. The sheet also carries
+BattleExperienceRaw (3), new in 2.12, equal to BattleExperience: the engine
+keeps no pre-bonus XP. TotalExperience (1) is the character's post-award career
+total from its reservation snapshot, and only that; it is omitted when the
+reservation has no progression.
 
 **Holding gameplay messages.** The 2.12 client builds its replication pools
 lazily after GameInfo, and an ObjectUpdate that arrives before they exist hangs
@@ -382,7 +386,7 @@ Two diagnostic switches help bisect a native join:
 | Variable | Default | Meaning |
 |---|---|---|
 | `MAG_GAMEPLAY_V212_SNAPSHOT_TYPES` | all | The object types ObjectUpdates may carry, as names (`character`, `mine`, `dmgvolume`, `dsp`, `gamestate`, `squad`, `objective`, `projectile`) or 2.12 numbers, separated by `,` or `+`. Other lists are parsed past, dropped and noted as `v212_type_filtered`; an update left empty keeps its sequence. |
-| `MAG_GAMEPLAY_V212_HEXDUMP` | `0` | `1` records each transcoded outbound ObjectUpdate as `op: v212_update_hex` (the bytes sent). Client messages and the claim are never dumped. |
+| `MAG_GAMEPLAY_V212_HEXDUMP` | `0` | `1` records each transcoded outbound ObjectUpdate, CharacterStats, CharacterStatsComplete and ClockEndGameTime as `op: v212_update_hex` (the bytes sent). Client messages and the claim are never dumped. |
 
 Both are recorded in `match_configured` and `protocol_1793_enabled`. Two
 finer switches go with them:
