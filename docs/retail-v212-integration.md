@@ -446,7 +446,7 @@ to one of them:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`, `ground`, `helo`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. |
+| `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`, `ground`, `helo`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. A life selected at a hospital (with `emplacement` off) or at a vehicle passenger point (with `ground` off) starts on foot at the squad's alternate insertion instead (`spawn_fallback` reason `v212_hospital_not_sent` / `v212_ground_vehicle_not_sent`): the client never received that mount and would get a life it cannot show. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements. The 2.12 client binds an emplacement to its level entity's authored index; list indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client probably binds an emplacement to its hospital by spawn point (field 12) rather than by index; sending the same emplacement at two indices tells. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |

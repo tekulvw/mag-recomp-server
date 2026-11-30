@@ -699,7 +699,11 @@ pub(super) fn plan_respawn<W: Write>(
         plan.gameplay_denial = Some("ground_vehicle_creation_required");
         return Ok(());
     }
-    let ground_seat = if ground_passenger {
+    // A 1793 client gets only the vehicle families its world sends. A seat in
+    // a vehicle or hospital it never received leaves it with no life on
+    // screen, so such a point starts the life on foot instead.
+    let ground_hidden = ground_passenger && ctx.engine.v212_mount_hidden(false);
+    let ground_seat = if ground_passenger && !ground_hidden {
         match ground_spawn_seat(ctx, point.index) {
             Ok(seat) => Some(seat),
             Err(reason) => {
@@ -710,12 +714,19 @@ pub(super) fn plan_respawn<W: Write>(
     } else {
         None
     };
+    if ground_hidden {
+        mount_failure = Some("v212_ground_vehicle_not_sent");
+    }
     let bunker = matches!(point.kind, spawn_catalog::SpawnKind::BunkerPassenger);
+    let bunker_hidden = bunker && ctx.engine.v212_mount_hidden(true);
+    if bunker_hidden && mount_failure.is_none() {
+        mount_failure = Some("v212_hospital_not_sent");
+    }
     if matches!(point.kind, spawn_catalog::SpawnKind::Parachute) && loadout.is_none() {
         plan.gameplay_denial = Some("parachute_spawn_requires_inventory");
         return Ok(());
     }
-    let indexed = bunker && ctx.engine.indexed_hospital_seats();
+    let indexed = bunker && !bunker_hidden && ctx.engine.indexed_hospital_seats();
     let mut hospital_seat = None;
     if indexed {
         match hospital_spawn_seat(ctx, point.index) {

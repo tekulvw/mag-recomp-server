@@ -2317,6 +2317,18 @@ impl<W: Write> Engine<W> {
             wall_secs,
         )
     }
+    /// Whether a 1793 world's clients never receive this mount: hospitals
+    /// (emplacements) or ground vehicles, when their family is not sent.
+    pub(crate) fn v212_mount_hidden(&self, hospital: bool) -> bool {
+        self.v212.is_some_and(|dialect| {
+            let families = dialect.config().indices.vehicles();
+            if hospital {
+                !families.emplacements()
+            } else {
+                !families.ground()
+            }
+        })
+    }
     /// How often the 1793 transcoder dropped or changed something, by
     /// (from the client, message number, reason).
     pub fn v212_notes(&self) -> &std::collections::BTreeMap<(bool, u16, &'static str), u64> {
