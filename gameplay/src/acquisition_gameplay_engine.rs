@@ -773,6 +773,7 @@ impl<W: Write> Engine<W> {
             .objective_world
             .clone()
             .ok_or("objective_world_unavailable")?;
+        world.set_capture_reach(self.v212_capture_reach_m());
         let mut round = self
             .acquisition_round
             .clone()

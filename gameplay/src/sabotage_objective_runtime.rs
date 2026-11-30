@@ -264,7 +264,7 @@ impl Capture {
 fn contact(actor: ObjectiveActor, rule: &ObjectiveInteractionRule, trigger: u8) -> bool {
     trigger < rule.trigger_count
         && if rule.range().volumes.is_empty() {
-            in_range(actor, rule)
+            in_range(actor, rule, 0.0)
         } else {
             at_native_trigger(actor.position, rule.range(), trigger)
         }

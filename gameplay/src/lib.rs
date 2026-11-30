@@ -1926,6 +1926,17 @@ impl<W: Write> Engine<W> {
         self.v212
             .is_some_and(|dialect| dialect.config().hospital_turret_wreck)
     }
+    /// How much further than the server body radius (0.35 m) a 2.12
+    /// Acquisition character reaches a capture trigger: the 2.12 client
+    /// prompts from its standing capsule (radius 0.43 m plus 0.07 m keep
+    /// distance, `character.zpr`), so 0.15 m. 0 for v1.0 and other modes.
+    pub(crate) fn v212_capture_reach_m(&self) -> f64 {
+        if self.v212.is_some() && self.acquisition_gameplay.is_some() {
+            0.5 - crate::bot_physics::Body::default().radius
+        } else {
+            0.0
+        }
+    }
     /// The 2.12 test levers (`MAG_GAMEPLAY_V212_DEV_*`); all off for v1.0.
     pub(crate) fn v212_dev(&self) -> protocol_v212::live::DevLevers {
         self.v212

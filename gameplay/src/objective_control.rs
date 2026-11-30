@@ -220,6 +220,9 @@ pub struct ObjectiveWorld {
     acquisition_precision: BTreeMap<u16, Option<crate::structure_damage::Source>>,
     native_tick_time: Option<Duration>,
     native_elapsed_ms: u32,
+    /// Extra reach (m) of a character beyond the body radius when it starts
+    /// or holds a capture; 0 by default (see [`Self::set_capture_reach`]).
+    capture_reach_m: f64,
 }
 impl ObjectiveWorld {
     pub fn new(catalog: &ObjectiveCatalog) -> Self {
@@ -315,6 +318,7 @@ impl ObjectiveWorld {
             acquisition_precision: BTreeMap::new(),
             native_tick_time: None,
             native_elapsed_ms: 0,
+            capture_reach_m: 0.0,
         }
     }
 
@@ -1115,6 +1119,13 @@ impl ObjectiveWorld {
         )
     }
 
+    /// A capture's trigger accepts characters this much further out than the
+    /// body radius. The 2.12 client offers a capture from its character
+    /// capsule (radius 0.43 m, keep distance 0.07 m), wider than the server's
+    /// 0.35 m body, so a player it prompted could be refused by a few cm.
+    pub(crate) fn set_capture_reach(&mut self, reach_m: f64) {
+        self.capture_reach_m = reach_m.max(0.0);
+    }
     pub fn interact_with_action_timing(
         &mut self,
         request: ObjectiveInteraction,
@@ -1178,7 +1189,9 @@ impl ObjectiveWorld {
         if actor.team == rule.owner_team {
             return InteractionOutcome::denied("objective_defender_interaction_unsupported");
         }
-        if request.kind != ObjectiveInteractionKind::Release && !in_range(actor, rule) {
+        if request.kind != ObjectiveInteractionKind::Release
+            && !in_range(actor, rule, self.capture_reach_m)
+        {
             return InteractionOutcome::denied("objective_out_of_range");
         }
         match request.kind {
@@ -1387,6 +1400,7 @@ impl ObjectiveWorld {
         mut capture_completed: impl FnMut(u16, &Operation),
     ) -> Vec<ObjectiveControlDelta> {
         let mut changed = BTreeMap::new();
+        let reach = self.capture_reach_m;
         for object in self.objects.values_mut() {
             if object.native.is_some() {
                 continue;
@@ -1419,7 +1433,7 @@ impl ObjectiveWorld {
                     actor.player == operation.player
                         && actor.generation == operation.generation
                         && actor.team != rule.owner_team
-                        && in_range(*actor, rule)
+                        && in_range(*actor, rule, reach)
                 });
                 if !actor_valid {
                     cancel(object, now);
@@ -2484,8 +2498,8 @@ fn tick_demolition(
 fn wire_time(time: Duration) -> u32 {
     time.as_millis() as u32
 }
-fn in_range(actor: ObjectiveActor, rule: &ObjectiveInteractionRule) -> bool {
-    rule.range().contains(actor.position)
+fn in_range(actor: ObjectiveActor, rule: &ObjectiveInteractionRule, reach_m: f64) -> bool {
+    rule.range().contains_with_reach(actor.position, reach_m)
 }
 fn cancel(object: &mut Objective, now: Duration) {
     object.state.state_actor = ObjectiveStateActor {
@@ -3563,6 +3577,33 @@ pub(crate) mod trigger_box_tests {
         assert_eq!(outcome.reason, "objective_out_of_range");
         let mut near = world();
         assert!(activate(&mut near, 101.2).accepted);
+    }
+
+    /// SYNTHETIC: the box edge is at z 101 and the body radius 0.35 m; a
+    /// capture reach of 0.15 m accepts a player 0.1 m past that, as the 2.12
+    /// client's wider capsule prompts it. Sabotage captures keep their rule.
+    #[test]
+    fn a_capture_reach_widens_the_authored_box() {
+        let volumes = [crate::objective_range::TriggerBox {
+            centre: [100., 3., 100.],
+            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            half_extents: [2.5, 1., 1.],
+        }];
+        let range = crate::objective_range::ObjectiveRange {
+            position: [100., 3., 100.],
+            maximum_distance_m: 5.,
+            volumes: &volumes,
+        };
+        let at = |z| CharacterPosition { x: 100., y: 2.5, z };
+        assert!(!range.contains_with_reach(at(101.45), 0.));
+        assert!(range.contains_with_reach(at(101.45), 0.15));
+        assert!(!range.contains_with_reach(at(101.55), 0.15));
+        let mut sabotage = world();
+        sabotage.set_capture_reach(0.15);
+        assert_eq!(
+            activate(&mut sabotage, 101.45).reason,
+            "objective_out_of_range"
+        );
     }
 
     #[test]
