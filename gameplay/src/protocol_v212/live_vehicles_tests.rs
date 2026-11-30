@@ -209,12 +209,15 @@ fn turret_aim_and_inventory_go_to_the_turret_object() {
     let (mut b, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 14 | 1 << 21);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11);
-    // Only the overheat byte (13) stays on the emplacement.
-    assert_eq!(b.read(13).unwrap(), 0);
+    // The emplacement keeps turret_0 (slot 8) and its overheat byte (13).
+    assert_eq!(b.read(6).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8, "turret_0");
+    assert_eq!(b.read(6).unwrap(), 0);
     assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 7);
     assert_eq!(b.read(2 + 1).unwrap(), 0);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
-    assert_eq!(b.read(3).unwrap(), 0, "active, owner, turret_owner");
+    assert_eq!(b.read(2).unwrap(), 0, "active, owner");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11, "turret_owner");
     assert_eq!(b.read(1 + 11).unwrap(), 1 << 11 | 0x401, "yaw");
     assert_eq!(b.read(1 + 10).unwrap(), 1 << 10 | 0x21, "pitch");
     assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 2, "inventory version");
@@ -374,12 +377,14 @@ fn switched_on_ground_vehicles_carry_the_driver_and_gunner() {
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3);
     assert_eq!(b.read(1).unwrap(), 0);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 7, "driver");
-    assert_eq!(b.read(19).unwrap(), 0);
+    assert_eq!(b.read(4).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 35, "turret_0");
+    assert_eq!(b.read(14).unwrap(), 0);
     assert_eq!(b.read(1).unwrap(), 0, "end of ground vehicles");
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 35);
     assert_eq!(b.read(1).unwrap(), 0);
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 9, "gunner");
-    assert_eq!(b.read(1).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3, "turret_owner");
     assert_eq!(b.read(1 + 11).unwrap(), 1 << 11 | 5, "yaw");
     assert_eq!(b.read(5 + 1).unwrap(), 0);
     assert!(b.remaining() < 8);
@@ -724,21 +729,25 @@ fn a_gunner_owns_the_turret_until_it_leaves() {
             }
         }
         assert_eq!(reader.read(1).unwrap(), 0);
-        // Emplacement list (2.12 index 11): owner (1) only.
+        // Emplacement list (2.12 index 11): owner (1) and turret_0 (6).
         assert_eq!(reader.read(1 + 16).unwrap(), 1 << 16 | 11);
         for field in 0..16 {
             if reader.read(1).unwrap() == 1 {
-                assert_eq!(field, 1);
+                assert!(field == 1 || field == 6, "{field}");
                 reader.read(16).unwrap();
             }
         }
         assert_eq!(reader.read(1).unwrap(), 0);
-        // Turret list: slot 8, owner (1).
+        // Turret list: slot 8, owner (1) and turret_owner (2).
         assert_eq!(reader.read(1 + 16).unwrap(), 1 << 16 | 8);
         for field in 0..9 {
             if reader.read(1).unwrap() == 1 {
-                assert_eq!(field, 1);
-                found = Some(reader.read(16).unwrap());
+                let value = reader.read(16).unwrap();
+                match field {
+                    1 => found = Some(value),
+                    2 => assert_eq!(value, 11, "turret_owner"),
+                    other => panic!("unexpected Turret field {other}"),
+                }
             }
         }
         found
