@@ -318,8 +318,10 @@ ProtocolInfo check then expects 1793, and a 1740 client is refused.
 - **ObjectUpdate bodies** (`protocol_v212/live_objects.rs`) are transcoded
   from a table of the field codecs the engine writes: Character 22 → 23
   fields with the 2-bit team, GameState 10 → 12, Squad 26 → 28 plus the
-  configured entries, and Objective, Projectile, Mine, DynamicSupplyPoint and
-  DmgVolume under their new numbers. Handles inside fields (the squad tag,
+  configured entries, Objective under its new number with the 2.12
+  StateActor (field 2: state u8, change time u32, actor u16, then two u8
+  members new in 2.12, sent as 0; 64 bits instead of 48), and Projectile, Mine
+  and DmgVolume under their new numbers. Handles inside fields (the squad tag,
   damage attacker and source, ability targets, projectile shooter) are
   renumbered. Vehicles, emplacements, platoons, companies, AiSquad, Observer
   and the new 2.12 types are dropped from the update; when a dropped list sits
@@ -368,7 +370,15 @@ Two diagnostic switches help bisect a native join:
 | `MAG_GAMEPLAY_V212_SNAPSHOT_TYPES` | all | The object types ObjectUpdates may carry, as names (`character`, `mine`, `dmgvolume`, `dsp`, `gamestate`, `squad`, `objective`, `projectile`) or 2.12 numbers, separated by `,` or `+`. Other lists are parsed past, dropped and noted as `v212_type_filtered`; an update left empty keeps its sequence. |
 | `MAG_GAMEPLAY_V212_HEXDUMP` | `0` | `1` records each transcoded outbound ObjectUpdate as `op: v212_update_hex` (the bytes sent). Client messages and the claim are never dumped. |
 
-Both are recorded in `match_configured` and `protocol_1793_enabled`.
+Both are recorded in `match_configured` and `protocol_1793_enabled`. Two
+finer switches go with them:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_GAMEPLAY_V212_FIELDS` | all | `type:field,...;type:...` with type names or 2.12 numbers and 2.12 field indices. A changed field not listed for its type goes out unchanged (noted `v212_field_filtered`); unlisted types keep every field. |
+| `MAG_GAMEPLAY_V212_OBJECTIVE_STATES` | identity | `v1=v212` pairs (u8) renumbering the objective StateActor state, in case 2.12 renumbered its states. |
+| `MAG_GAMEPLAY_V212_DEFER_TYPES` | none | Object types (names or 2.12 numbers) whose updates wait until the client sends EnterGame, whatever the snapshot hold does. A mixed update is split: the rest goes as usual, the deferred part (same sequence) after EnterGame. Recorded as `v212_snapshot_stage` `deferred_released`. |
+| `MAG_GAMEPLAY_V212_DROP_MESSAGES` | none | Up to 8 hex 2.12 message IDs (for example `0215`) that are never sent (noted `v212_message_dropped_by_config`). |
 
 `MAG_GAMEPLAY_V212_SQUAD_INDEX_MAP` and `MAG_GAMEPLAY_V212_OBJECTIVE_INDEX_MAP`
 take `v1=v212` index pairs (for example `0=12,1=13`) for a 2.12 level that
