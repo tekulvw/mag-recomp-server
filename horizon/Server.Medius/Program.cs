@@ -49,7 +49,7 @@ namespace Server.Medius
         /// <summary>Portal ticket sign-in (MAG_PORTAL_TICKETS=required); null keeps the development identity policy.</summary>
         public static MagPortalTicketPolicy PortalTickets { get; private set; }
         public static LocalDmeHost LocalDme;
-        /// <summary>The local DME's worlds when an extra world serves another mode (2.12 Domination), else null.</summary>
+        /// <summary>The local DME's worlds when extra worlds serve other modes (2.12 Domination, Acquisition), else null.</summary>
         public static MagLocalGameplayWorlds LocalWorlds;
         public static MagWorldRegistry WorldRegistry;
         /// <summary>DME humans across every world (MAG_DME_UDP_PORT_END, MAG_DME_HUMAN_CAPACITY).</summary>
@@ -484,17 +484,19 @@ namespace Server.Medius
                 } else {
                     LocalDme = new LocalDmeHost(new GameplayBridge(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_HOST") ?? "mag-gameplay",
                         int.Parse(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_PORT") ?? "31000")), CreateCharacterStore(), DmePortBudget);
-                    var extra = ExtraWorldSettings.FromEnvironment(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
-                    if (extra == null) await LocalDme.StartAsync();
+                    var extras = ExtraWorldSettings.FromEnvironment(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
+                    if (extras.Count == 0) await LocalDme.StartAsync();
                     else
                     {
-                        // 2.12 test world: a second worker serves Domination on the same local DME.
+                        // 2.12 test worlds: one more worker per configured mode (Domination, Acquisition) on the same local DME.
                         var network = MagNetworkSettings.FromEnvironment();
-                        LocalWorlds = new MagLocalGameplayWorlds(LocalDme, ExtraWorldSettings.GameType,
-                            () => new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
-                                extra.Options(network.Address, network.GameTcpPort), portBudget: DmePortBudget),
+                        LocalWorlds = new MagLocalGameplayWorlds(LocalDme, extras.Select(extra => new MagExtraWorldSpec(extra.GameType, extra.Mode.Name,
+                                () => new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
+                                    extra.Options(network.Address, network.GameTcpPort), portBudget: DmePortBudget))).ToArray(),
                             Settings.MagApplicationId, network.Address, 1793u, DmePortBudget);
-                        Logger.Info($"Local gameplay worlds: main game_type={Settings.MagGameType}, domination worker={extra.Host}:{extra.Port} humans={extra.MinimumPlayers}..{extra.MaximumPlayers} world_capacity={extra.WorldCapacity}");
+                        Logger.Info($"Local gameplay worlds: main game_type={Settings.MagGameType}, " + string.Join(", ", extras.Select(extra =>
+                            $"{extra.Mode.Name} worker={extra.Host}:{extra.Port} humans={extra.MinimumPlayers}..{extra.MaximumPlayers} " +
+                            $"per_team={string.Join("/", extra.Mode.MinimumPlayersPerTeam)} world_capacity={extra.WorldCapacity}")));
                         await LocalWorlds.StartAsync();
                     }
                 }

@@ -12,56 +12,88 @@ using DmeProgram = Server.Dme.Program;
 
 namespace Server.Medius
 {
+    /// <summary>One optional extra local world: the v1.0 lobby game type it serves, its admin name and
+    /// how to create its host (a fresh one for each start attempt).</summary>
+    public sealed record MagExtraWorldSpec(int GameType, string Name, Func<LocalDmeHost> Create);
+
     /// <summary>
-    /// Two local gameplay worlds on one integrated DME, chosen by game type: the main world (the one
-    /// <c>MAG_LOCAL_DME</c> always served) and one more world for another mode, each with its own
+    /// Local gameplay worlds on one integrated DME, chosen by game type: the main world (the one
+    /// <c>MAG_LOCAL_DME</c> always served) and at most one more world per other mode, each with its own
     /// gameplay worker. A queue join goes to the world serving its requested mode; the main world keeps
     /// its own admission (a direct join, or its faction matchmaking). DME clients reach the world whose
     /// DME world they joined. Built only when an extra world is configured (see
     /// <see cref="ExtraWorldSettings"/>); without one Medius runs the single <see cref="LocalDmeHost"/>
     /// exactly as before.
     /// </summary>
-    /// <remarks>The extra world is optional at runtime: when its worker cannot be reached the main world
-    /// still starts, joins for the extra mode are refused with the ordinary no-world result (2) and
-    /// logged, and the extra world is started again every <see cref="RetryInterval"/>.</remarks>
+    /// <remarks>Each extra world is optional at runtime: when its worker cannot be reached the main world
+    /// and the other extra worlds still start, joins for that mode are refused with the ordinary no-world
+    /// result (2) and logged, and that world is started again every <see cref="RetryInterval"/>.</remarks>
     public sealed class MagLocalGameplayWorlds : IMagGameplayLobby, Server.Dme.ILocalGameplaySink, IAsyncDisposable
     {
         static readonly IInternalLogger Logger = InternalLoggerFactory.GetInstance<MagLocalGameplayWorlds>();
         public static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(10);
         readonly object _gate = new();
-        readonly Func<LocalDmeHost> _createExtra;
+        readonly ExtraWorld[] _extras;
         readonly IPAddress _address;
         readonly uint? _protocol;
         readonly MagDmePortBudget _portBudget;
         readonly int _applicationId;
         Server.Dme.MediusManager _manager;
-        LocalDmeHost _extra;
-        Task _extraStart = Task.CompletedTask;
-        DateTime _nextExtraAttempt = DateTime.MinValue;
         bool _started, _disposed, _transportStarted;
 
-        /// <summary>The world every mode except <see cref="ExtraGameType"/> uses.</summary>
-        public LocalDmeHost Main { get; }
-        /// <summary>The v1.0 lobby game type the extra world serves.</summary>
-        public int ExtraGameType { get; }
-        /// <summary>The extra world while it is started, else null.</summary>
-        public LocalDmeHost Extra { get { lock (_gate) return _extra; } }
+        // One extra world's start state; every field is guarded by _gate.
+        sealed class ExtraWorld
+        {
+            public MagExtraWorldSpec Spec;
+            public LocalDmeHost Host;
+            public Task Start = Task.CompletedTask;
+            public DateTime NextAttempt = DateTime.MinValue;
+        }
 
+        /// <summary>The world every mode without an extra world uses.</summary>
+        public LocalDmeHost Main { get; }
+        /// <summary>The v1.0 lobby game types the extra worlds serve, in configuration order.</summary>
+        public IReadOnlyList<int> ExtraGameTypes { get; }
+
+        /// <summary>One extra world for <paramref name="extraGameType"/> (the original two-world form).</summary>
         public MagLocalGameplayWorlds(LocalDmeHost main, int extraGameType, Func<LocalDmeHost> createExtra,
+            int applicationId, IPAddress advertisedAddress, uint? gameplayProtocol, MagDmePortBudget portBudget) :
+            this(main, new[] { new MagExtraWorldSpec(extraGameType, ExtraWorldMode.NameOf(extraGameType),
+                createExtra ?? throw new ArgumentNullException(nameof(createExtra))) },
+                applicationId, advertisedAddress, gameplayProtocol, portBudget) { }
+
+        public MagLocalGameplayWorlds(LocalDmeHost main, IReadOnlyList<MagExtraWorldSpec> extras,
             int applicationId, IPAddress advertisedAddress, uint? gameplayProtocol, MagDmePortBudget portBudget)
         {
             Main = main ?? throw new ArgumentNullException(nameof(main));
-            _createExtra = createExtra ?? throw new ArgumentNullException(nameof(createExtra));
-            if (extraGameType < 0 || extraGameType > 3) throw new ArgumentOutOfRangeException(nameof(extraGameType));
-            ExtraGameType = extraGameType;
+            if (extras == null || extras.Count == 0) throw new ArgumentException("At least one extra world is required.", nameof(extras));
+            if (extras.Any(extra => extra == null || extra.Create == null || string.IsNullOrEmpty(extra.Name)))
+                throw new ArgumentException("Every extra world needs a name and a factory.", nameof(extras));
+            if (extras.Any(extra => extra.GameType < 0 || extra.GameType > 3)) throw new ArgumentOutOfRangeException(nameof(extras));
+            if (extras.Select(extra => extra.GameType).Distinct().Count() != extras.Count)
+                throw new ArgumentException("Each mode may have one extra world.", nameof(extras));
+            _extras = extras.Select(spec => new ExtraWorld { Spec = spec }).ToArray();
+            ExtraGameTypes = Array.AsReadOnly(extras.Select(extra => extra.GameType).ToArray());
             _applicationId = applicationId;
             _address = advertisedAddress ?? throw new ArgumentNullException(nameof(advertisedAddress));
             _protocol = gameplayProtocol;
             _portBudget = portBudget ?? MagDmePortBudget.Unbounded();
         }
 
+        /// <summary>The extra world serving <paramref name="gameType"/> while it is started, else null.</summary>
+        public LocalDmeHost ExtraFor(int gameType)
+        {
+            lock (_gate) return _extras.FirstOrDefault(extra => extra.Spec.GameType == gameType)?.Host;
+        }
+
+        // Started extra worlds with their names, in configuration order.
+        (MagExtraWorldSpec Spec, LocalDmeHost Host)[] StartedExtras()
+        {
+            lock (_gate) return _extras.Where(extra => extra.Host != null).Select(extra => (extra.Spec, extra.Host)).ToArray();
+        }
+
         /// <summary>Owns the integrated DME (as <see cref="LocalDmeHost.StartAsync"/> does for one world),
-        /// starts the main world, which must succeed, then the extra world, which may fail and is retried.</summary>
+        /// starts the main world, which must succeed, then each extra world, which may fail and is retried.</summary>
         public async Task StartAsync()
         {
             lock (_gate) { if (_started || _disposed) throw new InvalidOperationException("Local worlds are started or disposed."); _started = true; }
@@ -79,7 +111,7 @@ namespace Server.Medius
                 _manager = new Server.Dme.MediusManager(_applicationId) { LocalOnly = true };
                 DmeProgram.Managers.Add(_applicationId, _manager);
                 await Main.StartSharedAsync(_manager);
-                await StartExtraAsync();
+                foreach (var extra in _extras) await StartExtraAsync(extra);
                 DmeProgram.LocalGameplay = this;
                 await DmeProgram.TcpServer.StartAsync();
                 lock (_gate) _transportStarted = true;
@@ -87,39 +119,44 @@ namespace Server.Medius
             catch { await DisposeAsync(); throw; }
         }
 
-        async Task StartExtraAsync()
+        async Task StartExtraAsync(ExtraWorld extra)
         {
+            var spec = extra.Spec;
             LocalDmeHost host;
-            try { host = _createExtra(); }
+            try { host = spec.Create(); }
             catch (Exception error) when (error is ArgumentException || error is InvalidDataException)
             {
-                Logger.Error($"Extra local world misconfigured: game_type={ExtraGameType} error={error.GetType().Name} reason=\"{error.Message}\"");
-                lock (_gate) _nextExtraAttempt = DateTime.MaxValue;
+                Logger.Error($"Extra local world misconfigured: world={spec.Name} game_type={spec.GameType} error={error.GetType().Name} reason=\"{error.Message}\"");
+                lock (_gate) extra.NextAttempt = DateTime.MaxValue;
                 return;
             }
             try
             {
                 await host.StartSharedAsync(_manager);
                 bool keep;
-                lock (_gate) { keep = !_disposed; if (keep) _extra = host; }
-                if (keep) Logger.Info($"Extra local world started: game_type={ExtraGameType} world={host.World?.WorldId}");
+                lock (_gate) { keep = !_disposed; if (keep) extra.Host = host; }
+                if (keep) Logger.Info($"Extra local world started: world={spec.Name} game_type={spec.GameType} world_id={host.World?.WorldId}");
                 else await host.DisposeAsync();
             }
             catch (Exception error) when (error is IOException || error is ArgumentException || error is InvalidOperationException || error is TimeoutException)
             {
                 // StartSharedAsync disposed the host; a fresh one is created on the next attempt.
-                lock (_gate) _nextExtraAttempt = DateTime.UtcNow + RetryInterval;
-                Logger.Warn($"Extra local world unavailable: game_type={ExtraGameType} error={error.GetType().Name} reason=\"{error.Message}\"; joins for it are refused, retrying in {RetryInterval.TotalSeconds:0} s");
+                lock (_gate) extra.NextAttempt = DateTime.UtcNow + RetryInterval;
+                Logger.Warn($"Extra local world unavailable: world={spec.Name} game_type={spec.GameType} error={error.GetType().Name} reason=\"{error.Message}\"; joins for it are refused, retrying in {RetryInterval.TotalSeconds:0} s");
             }
         }
 
-        void RetryExtra()
+        void RetryExtras()
         {
             lock (_gate)
             {
-                if (_disposed || _extra != null || !_extraStart.IsCompleted || DateTime.UtcNow < _nextExtraAttempt) return;
-                _nextExtraAttempt = DateTime.MaxValue;
-                _extraStart = StartExtraAsync();
+                if (_disposed) return;
+                foreach (var extra in _extras)
+                {
+                    if (extra.Host != null || !extra.Start.IsCompleted || DateTime.UtcNow < extra.NextAttempt) continue;
+                    extra.NextAttempt = DateTime.MaxValue;
+                    extra.Start = StartExtraAsync(extra);
+                }
             }
         }
 
@@ -128,35 +165,33 @@ namespace Server.Medius
         {
             bool transport;
             lock (_gate) { if (_disposed || !_started) return; transport = _transportStarted; }
-            RetryExtra();
-            var extra = Extra;
+            RetryExtras();
+            var extras = StartedExtras();
             if (transport) await DmeProgram.TcpServer.HandleIncomingMessages();
             await Main.TickWorldAsync(flushOutput: false);
-            if (extra != null) await extra.TickWorldAsync(flushOutput: false);
+            foreach (var (_, extra) in extras) await extra.TickWorldAsync(flushOutput: false);
             if (transport) await DmeProgram.TcpServer.HandleOutgoingMessages();
             Main.FlushWorldOutput();
-            extra?.FlushWorldOutput();
+            foreach (var (_, extra) in extras) extra.FlushWorldOutput();
         }
 
-        /// <summary>Whether a v1.0 lobby game type goes to the extra world.</summary>
-        public bool ServesExtra(uint gameType) => gameType == (uint)ExtraGameType;
+        /// <summary>Whether a v1.0 lobby game type goes to an extra world.</summary>
+        public bool ServesExtra(uint gameType) => _extras.Any(extra => (uint)extra.Spec.GameType == gameType);
 
         // ---- Lobby ----
         public bool UsesFactionMatchmaking => true;
-        public bool SupportsLoadoutLayoutChanges
-        {
-            get { var extra = Extra; return Main.SupportsLoadoutLayoutChanges && (extra == null || !extra.IsReady || extra.SupportsLoadoutLayoutChanges); }
-        }
+        public bool SupportsLoadoutLayoutChanges =>
+            Main.SupportsLoadoutLayoutChanges && StartedExtras().All(extra => !extra.Host.IsReady || extra.Host.SupportsLoadoutLayoutChanges);
 
         public void QueueJoin(MagMlsSession session, MagJoinGameRequest request, Action<MagPluginClientMessage> send,
             Func<bool> connected, Action<MagCharacterRecord> notify = null)
         {
             if (ServesExtra(request.Value))
             {
-                var extra = Extra;
+                var extra = ExtraFor((int)request.Value);
                 if (extra == null)
                 {
-                    Logger.Warn($"Gameplay join rejected: reason=extra_world_unavailable game_type={request.Value} preference={request.Preference}");
+                    Logger.Warn($"Gameplay join rejected: reason=extra_world_unavailable world={ExtraWorldMode.NameOf((int)request.Value)} game_type={request.Value} preference={request.Preference}");
                     send(Refusal(request.TransactionId));
                     return;
                 }
@@ -191,24 +226,29 @@ namespace Server.Medius
         public Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify = null)
         {
             if (!ServesExtra(request.Value)) return Main.JoinAsync(session, request, notify);
-            var extra = Extra;
+            var extra = ExtraFor((int)request.Value);
             return extra != null ? extra.JoinAsync(session, request, notify) : Task.FromResult(Refusal(request.TransactionId));
         }
 
         public void CancelQueuedJoin(MagMlsSession session)
         {
             Main.CancelQueuedJoin(session);
-            Extra?.CancelQueuedJoin(session);
+            foreach (var (_, extra) in StartedExtras()) extra.CancelQueuedJoin(session);
         }
 
         public void ArmoryLoadoutCommitted(string account, uint character)
         {
             Main.ArmoryLoadoutCommitted(account, character);
-            Extra?.ArmoryLoadoutCommitted(account, character);
+            foreach (var (_, extra) in StartedExtras()) extra.ArmoryLoadoutCommitted(account, character);
         }
 
-        /// <summary>The main world's status with the extra world's rows for its mode added.</summary>
-        public MagServerStatusResponse Status(int transactionId) => Merge(Main.Status(transactionId), Extra?.Status(transactionId), ExtraGameType);
+        /// <summary>The main world's status with each started extra world's rows for its mode added.</summary>
+        public MagServerStatusResponse Status(int transactionId)
+        {
+            var status = Main.Status(transactionId);
+            foreach (var (spec, extra) in StartedExtras()) status = Merge(status, extra.Status(transactionId), spec.GameType);
+            return status;
+        }
 
         public static MagServerStatusResponse Merge(MagServerStatusResponse main, MagServerStatusResponse extra, int extraGameType)
         {
@@ -230,8 +270,9 @@ namespace Server.Medius
             var world = client?.DmeWorld;
             if (world == null) return null;
             if (Main.World is { Destroyed: false } main && main.WorldId == world.WorldId) return Main;
-            var extra = Extra;
-            return extra?.World is { Destroyed: false } other && other.WorldId == world.WorldId ? extra : null;
+            foreach (var (_, extra) in StartedExtras())
+                if (extra.World is { Destroyed: false } other && other.WorldId == world.WorldId) return extra;
+            return null;
         }
         public bool TryBind(DmeClient client, RT_MSG_CLIENT_CONNECT_TCP_AUX_UDP connect) => Owner(client)?.TryBind(client, connect) == true;
         public bool CanUse(DmeClient client) => Owner(client)?.CanUse(client) == true;
@@ -241,27 +282,31 @@ namespace Server.Medius
         public void Voice(DmeClient client, string transport, byte rtType, byte[] body) =>
             Owner(client)?.Voice(client, transport, rtType, body);
 
-        /// <summary>Both worlds for the operator kill (docs/admin-cli.md).</summary>
+        /// <summary>Every started world for the operator kill and status (docs/admin-cli.md): the main
+        /// world as <c>gameplay</c>, each extra world by its mode name.</summary>
         public IReadOnlyList<MagAdminGameplayHost> AdminGameplayHosts()
         {
             var hosts = new List<MagAdminGameplayHost> { new("gameplay", Main) };
-            if (Extra is { } extra) hosts.Add(new MagAdminGameplayHost(ExtraWorldSettings.WorldName(ExtraGameType), extra));
+            foreach (var (spec, extra) in StartedExtras()) hosts.Add(new MagAdminGameplayHost(spec.Name, extra));
             return hosts;
         }
 
         public async ValueTask DisposeAsync()
         {
-            Task pending;
-            LocalDmeHost extra;
+            Task[] pending;
+            LocalDmeHost[] extras;
             bool transport;
             lock (_gate)
             {
                 if (_disposed) return;
-                _disposed = true; pending = _extraStart; extra = _extra; _extra = null; transport = _transportStarted;
+                _disposed = true; transport = _transportStarted;
+                pending = _extras.Select(extra => extra.Start).ToArray();
+                extras = _extras.Where(extra => extra.Host != null).Select(extra => extra.Host).ToArray();
+                foreach (var extra in _extras) extra.Host = null;
             }
-            try { await pending.WaitAsync(TimeSpan.FromSeconds(10)); }
+            try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (TimeoutException) { Logger.Error("Extra local world start did not finish before disposal."); }
-            if (extra != null) await extra.DisposeAsync();
+            foreach (var extra in extras) await extra.DisposeAsync();
             await Main.DisposeAsync();
             if (_manager != null) DmeProgram.Managers.Remove(_applicationId);
             if (transport) await DmeProgram.TcpServer.Stop();
@@ -270,37 +315,82 @@ namespace Server.Medius
     }
 
     /// <summary>
-    /// The optional extra local world, from the environment. Only the opt-in 2.12 local gameplay
-    /// (<c>MAG_V212_LOCAL_GAMEPLAY=1</c>, application 20231, protocol 1793) may name one, and only for
-    /// Domination: <c>MAG_V212_DOMINATION_GAMEPLAY_HOST</c> (required to enable it),
+    /// A mode that may have its own extra 2.12 local world, and the environment that configures it:
+    /// <c>{Prefix}_GAMEPLAY_HOST</c> (required to enable it), <c>{Prefix}_GAMEPLAY_PORT</c>,
+    /// <c>{Prefix}_MINIMUM_PLAYERS</c>, <c>{Prefix}_MAXIMUM_PLAYERS</c> (humans) and
+    /// <c>{Prefix}_WORLD_CAPACITY</c> (Characters).
+    /// </summary>
+    /// <param name="GameType">The v1.0 lobby game type the world serves.</param>
+    /// <param name="DefaultMinimumPlayers">Humans a match needs when <c>_MINIMUM_PLAYERS</c> is unset;
+    /// also the lowest value it accepts and the lowest <c>_MAXIMUM_PLAYERS</c>.</param>
+    /// <param name="MinimumPlayersPerTeam">Humans each side needs to form a match.</param>
+    public sealed record ExtraWorldMode(string Name, string Prefix, int GameType, int DefaultMinimumPlayers, int[] MinimumPlayersPerTeam)
+    {
+        /// <summary>Domination (2.12 mask <c>0x10</c>, v1.0 type 2): two humans by default, one per side.</summary>
+        public static readonly ExtraWorldMode Domination = new("domination", "MAG_V212_DOMINATION", 2, 2, new[] { 1, 1 });
+        /// <summary>Acquisition (2.12 mask <c>0x04</c>, v1.0 type 1): one human may start a match alone;
+        /// the worker's bot-filled profiles fill both sides.</summary>
+        public static readonly ExtraWorldMode Acquisition = new("acquisition", "MAG_V212_ACQUISITION", 1, 1, new[] { 0, 0 });
+        /// <summary>Every mode that may have an extra world, in startup order.</summary>
+        public static readonly IReadOnlyList<ExtraWorldMode> All = Array.AsReadOnly(new[] { Domination, Acquisition });
+
+        public string HostVariable => Prefix + "_GAMEPLAY_HOST";
+        public string PortVariable => Prefix + "_GAMEPLAY_PORT";
+        public string MinimumPlayersVariable => Prefix + "_MINIMUM_PLAYERS";
+        public string MaximumPlayersVariable => Prefix + "_MAXIMUM_PLAYERS";
+        public string WorldCapacityVariable => Prefix + "_WORLD_CAPACITY";
+
+        /// <summary>The admin name of the extra world serving a v1.0 game type.</summary>
+        public static string NameOf(int gameType) => All.FirstOrDefault(mode => mode.GameType == gameType)?.Name ?? "extra";
+    }
+
+    /// <summary>
+    /// An optional extra local world, from the environment. Only the opt-in 2.12 local gameplay
+    /// (<c>MAG_V212_LOCAL_GAMEPLAY=1</c>, application 20231, protocol 1793) may name one, and only for a
+    /// mode in <see cref="ExtraWorldMode.All"/>, each with its own variables:
+    /// <list type="bullet">
+    /// <item>Domination: <c>MAG_V212_DOMINATION_GAMEPLAY_HOST</c> (required to enable it),
     /// <c>MAG_V212_DOMINATION_GAMEPLAY_PORT</c> (default 31000), <c>MAG_V212_DOMINATION_MINIMUM_PLAYERS</c>
     /// (default 2), <c>MAG_V212_DOMINATION_MAXIMUM_PLAYERS</c> (humans, default 32) and
-    /// <c>MAG_V212_DOMINATION_WORLD_CAPACITY</c> (Characters, default 256). Each side needs one human.
+    /// <c>MAG_V212_DOMINATION_WORLD_CAPACITY</c> (Characters, default 256). Each side needs one human.</item>
+    /// <item>Acquisition: <c>MAG_V212_ACQUISITION_GAMEPLAY_HOST</c> (required to enable it),
+    /// <c>MAG_V212_ACQUISITION_GAMEPLAY_PORT</c> (default 31000), <c>MAG_V212_ACQUISITION_MINIMUM_PLAYERS</c>
+    /// (default 1), <c>MAG_V212_ACQUISITION_MAXIMUM_PLAYERS</c> (humans, default 32) and
+    /// <c>MAG_V212_ACQUISITION_WORLD_CAPACITY</c> (Characters, default 256). No side needs a human.</item>
+    /// </list>
     /// The worker advertises its match profiles; it may serve only some faction pairs.
     /// </summary>
-    public sealed record ExtraWorldSettings(string Host, int Port, int MinimumPlayers, int MaximumPlayers, int WorldCapacity)
+    public sealed record ExtraWorldSettings(ExtraWorldMode Mode, string Host, int Port, int MinimumPlayers, int MaximumPlayers, int WorldCapacity)
     {
-        public const string HostVariable = "MAG_V212_DOMINATION_GAMEPLAY_HOST";
-        public const int GameType = 2;
-        public static string WorldName(int gameType) => gameType == GameType ? "domination" : "extra";
+        /// <summary>The Domination world's host variable (the original extra world).</summary>
+        public static string HostVariable => ExtraWorldMode.Domination.HostVariable;
 
-        /// <summary>Null when no extra world is configured. Invalid or unqualified settings throw.</summary>
-        public static ExtraWorldSettings FromEnvironment(Func<string, string> read, int applicationId, uint protocol)
+        public int GameType => Mode.GameType;
+
+        /// <summary>Every configured extra world, in <see cref="ExtraWorldMode.All"/> order; empty when none
+        /// is. Invalid or unqualified settings throw.</summary>
+        public static IReadOnlyList<ExtraWorldSettings> FromEnvironment(Func<string, string> read, int applicationId, uint protocol) =>
+            ExtraWorldMode.All.Select(mode => FromEnvironment(mode, read, applicationId, protocol)).Where(settings => settings != null).ToArray();
+
+        /// <summary>Null when no extra world is configured for <paramref name="mode"/>. Invalid or
+        /// unqualified settings throw.</summary>
+        public static ExtraWorldSettings FromEnvironment(ExtraWorldMode mode, Func<string, string> read, int applicationId, uint protocol)
         {
-            string host = read(HostVariable);
+            ArgumentNullException.ThrowIfNull(mode);
+            string hostVariable = mode.HostVariable;
+            string host = read(hostVariable);
             if (string.IsNullOrEmpty(host))
             {
-                foreach (var name in new[] { "MAG_V212_DOMINATION_GAMEPLAY_PORT", "MAG_V212_DOMINATION_MINIMUM_PLAYERS",
-                    "MAG_V212_DOMINATION_MAXIMUM_PLAYERS", "MAG_V212_DOMINATION_WORLD_CAPACITY" })
-                    if (!string.IsNullOrEmpty(read(name))) throw new InvalidDataException(name + " requires " + HostVariable + ".");
+                foreach (var name in new[] { mode.PortVariable, mode.MinimumPlayersVariable, mode.MaximumPlayersVariable, mode.WorldCapacityVariable })
+                    if (!string.IsNullOrEmpty(read(name))) throw new InvalidDataException(name + " requires " + hostVariable + ".");
                 return null;
             }
             if (applicationId != 20231 || protocol != 1793 || read(MagRetail212CharacterProfile.LocalGameplayVariable) != "1" ||
                 read("MAG_LOCAL_DME") != "1" || !string.IsNullOrEmpty(read("MAG_WORLD_REGISTRY")))
-                throw new InvalidDataException(HostVariable + " requires application 20231, protocol 1793, MAG_LOCAL_DME=1, " +
+                throw new InvalidDataException(hostVariable + " requires application 20231, protocol 1793, MAG_LOCAL_DME=1, " +
                     MagRetail212CharacterProfile.LocalGameplayVariable + "=1 and no MAG_WORLD_REGISTRY.");
             if (host.Length > 253 || host.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '.' || c == '-')))
-                throw new InvalidDataException(HostVariable + " must be a host name.");
+                throw new InvalidDataException(hostVariable + " must be a host name.");
             int Number(string name, int fallback, int min, int max)
             {
                 string value = read(name);
@@ -310,15 +400,16 @@ namespace Server.Medius
                     throw new InvalidDataException($"{name} must be {min}..{max}.");
                 return number;
             }
-            int port = Number("MAG_V212_DOMINATION_GAMEPLAY_PORT", 31000, 1, 65535);
-            int maximum = Number("MAG_V212_DOMINATION_MAXIMUM_PLAYERS", 32, 2, MagWorldCapacity.LegacyWorldCharacters);
-            int minimum = Number("MAG_V212_DOMINATION_MINIMUM_PLAYERS", 2, 2, maximum);
-            int capacity = Number("MAG_V212_DOMINATION_WORLD_CAPACITY", MagWorldCapacity.MaximumWorldCharacters, maximum, MagWorldCapacity.MaximumWorldCharacters);
-            return new ExtraWorldSettings(host, port, minimum, maximum, capacity);
+            int floor = mode.DefaultMinimumPlayers;
+            int port = Number(mode.PortVariable, 31000, 1, 65535);
+            int maximum = Number(mode.MaximumPlayersVariable, 32, floor, MagWorldCapacity.LegacyWorldCharacters);
+            int minimum = Number(mode.MinimumPlayersVariable, floor, floor, maximum);
+            int capacity = Number(mode.WorldCapacityVariable, MagWorldCapacity.MaximumWorldCharacters, maximum, MagWorldCapacity.MaximumWorldCharacters);
+            return new ExtraWorldSettings(mode, host, port, minimum, maximum, capacity);
         }
 
         public LocalDmeHostOptions Options(IPAddress address, ushort gameTcpPort) =>
-            new(20231, GameType, MinimumPlayers, MaximumPlayers, new[] { 1, 1 }, new[] { 0, 1, 2 }, address, gameTcpPort,
+            new(20231, Mode.GameType, MinimumPlayers, MaximumPlayers, (int[])Mode.MinimumPlayersPerTeam.Clone(), new[] { 0, 1, 2 }, address, gameTcpPort,
                 worldCapacity: WorldCapacity)
             { GameplayProtocol = 1793, PartialFactionPairs = true };
     }
