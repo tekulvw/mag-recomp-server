@@ -522,14 +522,14 @@ fn vehicle(
             continue;
         };
         let mut turret = no_fields::<TURRET_FIELDS>();
+        // The binding (the parent's turret_N and the Turret's turret_owner) is
+        // sent with the creation only: re-sending it on a mount resets the
+        // client's turret kit, which then neither equips nor fires.
         if creation {
             turret[0] = Some(value(1, 1)?);
+            turret[2] = Some(value(out_index.into(), 16)?);
+            turret_refs[block] = Some(slot);
         }
-        // The client binds a Turret to its parent's seat through the parent's
-        // turret_N and the Turret's turret_owner; both go with every Turret
-        // update so a mount re-binds the kit even after a missed creation.
-        turret[2] = Some(value(out_index.into(), 16)?);
-        turret_refs[block] = Some(slot);
         turret[1] = v1[fields[0]].take();
         turret[3] = v1[fields[1]].take();
         turret[4] = v1[fields[2]].take();
