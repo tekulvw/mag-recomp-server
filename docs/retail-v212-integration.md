@@ -347,10 +347,11 @@ The trailing bit selects how the client applies the values: clear updates the
 scoreboard row (TotalExperience, BattleExperience, kills, assists, deaths,
 streak); set stores every ID into the local player's full stat sheet, which
 the results screens read. A recipient's own StatUpdate that comes last before
-CharacterStatsComplete (`0216`) in a reply is its end-of-game sheet and goes
-out with the bit set; every other one keeps it clear. The sheet also carries
-BattleExperienceRaw (3), new in 2.12, equal to BattleExperience: the engine
-keeps no pre-bonus XP. TotalExperience (1) is the character's post-award career
+CharacterStatsComplete (`0216`) in a reply is its end-of-game sheet: it goes
+out twice, first with the bit clear (its scoreboard row, read by the squad
+stats and MVP views) and then with the bit set; every other one keeps the bit
+clear. Every row and sheet also carries BattleExperienceRaw (3), new in 2.12,
+equal to BattleExperience: the engine keeps no pre-bonus XP. TotalExperience (1) is the character's post-award career
 total from its reservation snapshot, and only that; it is omitted when the
 reservation has no progression.
 
