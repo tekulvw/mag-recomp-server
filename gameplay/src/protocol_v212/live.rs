@@ -70,6 +70,10 @@ pub const STATEACTOR_EXTRA_ENV: &str = "MAG_GAMEPLAY_V212_STATEACTOR_EXTRA";
 pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
 pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
+/// Test aid: `1` follows every outbound ObjectUpdate that seats a character
+/// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
+/// engine never sends MountSeat; this tests whether the 2.12 client needs it.
+pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
@@ -215,6 +219,8 @@ pub struct LiveConfig {
     pub defer_types: u32,
     /// Seconds from the match start to its end for ClockEndGameTime (0: none).
     pub round_seconds: u32,
+    /// Follow a seating update with a MountSeat (`0228`), a test aid.
+    pub seat_mount_messages: bool,
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -230,6 +236,7 @@ impl Default for LiveConfig {
             drop_messages: [0; 8],
             defer_types: 0,
             round_seconds: 1200,
+            seat_mount_messages: false,
         }
     }
 }
@@ -266,7 +273,16 @@ impl LiveConfig {
             var(super::live_vehicles::EMPLACEMENT_INDEX_MAP_ENV).as_deref(),
         )?
         .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
+        .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+    }
+    pub fn with_seat_mount_messages(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.seat_mount_messages = match value.unwrap_or("").trim() {
+            "" | "0" => false,
+            "1" => true,
+            _ => return Err("invalid_v212_seat_mount_messages"),
+        };
+        Ok(self)
     }
     /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
     pub fn with_emplacement_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
@@ -534,6 +550,7 @@ impl Dialect {
             map: &self.config.indices,
             fields: &live_objects::ALL_FIELDS,
             object: None,
+            seats: None,
         }
     }
 
@@ -660,6 +677,16 @@ impl Dialect {
                 });
                 if done.messages.len() != before {
                     done.notes.push("v212_message_dropped_by_config");
+                }
+                if self.config.seat_mount_messages && bytes.get(..2) == Some(&[0x00, 0x08]) {
+                    let seats = live_objects::seated_v212(
+                        bytes,
+                        self.config.squad_entries,
+                        &self.config.indices,
+                    );
+                    for seat in seats {
+                        done.messages.push(mount_seat(seat));
+                    }
                 }
                 done
             }
@@ -897,6 +924,19 @@ impl Dialect {
         items.iter().for_each(|item| out.extend(item));
         Ok(out)
     }
+}
+
+/// 2.12 MountSeat (`0228`, three u32): the vehicle's packed handle, the
+/// seat, the character's packed handle.
+fn mount_seat(seat: live_objects::Seat) -> Vec<u8> {
+    const HANDLE_FLAG: u32 = 0x0080_0000;
+    let vehicle = u32::from(seat.object_type) << 24 | HANDLE_FLAG | u32::from(seat.object_index);
+    let character = 3 << 24 | HANDLE_FLAG | u32::from(seat.character);
+    let mut out = 0x0228u16.to_be_bytes().to_vec();
+    out.extend(vehicle.to_be_bytes());
+    out.extend(u32::from(seat.seat).to_be_bytes());
+    out.extend(character.to_be_bytes());
+    out
 }
 
 /// A v1.0 stat ID's 2.12 number. 2.12 inserted BattleExperienceRaw (3),

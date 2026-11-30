@@ -476,6 +476,17 @@ pub(crate) struct Cx<'a> {
     pub fields: &'a FieldFilter,
     /// The v1.0 index of the object being transcoded, when known.
     pub object: Option<u16>,
+    /// Collects the seated characters an outbound update names.
+    pub seats: Option<&'a std::cell::RefCell<Vec<Seat>>>,
+}
+
+/// A character seated in a vehicle, in 2.12 numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seat {
+    pub character: u16,
+    pub object_type: u8,
+    pub object_index: u8,
+    pub seat: u8,
 }
 impl Cx<'_> {
     pub(super) fn index(&self, kind: IndexKind, index: u16) -> u16 {
@@ -581,6 +592,16 @@ pub(super) fn transcode_payload(
                     .map_err(|_| "v212_seat_object_index_out_of_range")?,
                 None => index as u8,
             };
+            if direction == Direction::ToV212
+                && let (Some(sink), Some(character)) = (cx.seats, cx.object)
+            {
+                sink.borrow_mut().push(Seat {
+                    character,
+                    object_type: to,
+                    object_index: index,
+                    seat: seat as u8,
+                });
+            }
             dst.write(to.into(), 8)?;
             dst.write(index.into(), 8)?;
             dst.write(seat, 8)
@@ -930,6 +951,7 @@ pub(crate) fn to_v212_with(
         map,
         fields,
         object: None,
+        seats: None,
     };
     match transcode(v1, cx, squad_entries, allowed) {
         Ok(done) => done,
@@ -938,6 +960,21 @@ pub(crate) fn to_v212_with(
             notes: vec![reason],
         },
     }
+}
+/// The characters a v1.0 server update seats, in 2.12 numbering (for the
+/// optional MountSeat messages). Empty when nothing is seated or the update
+/// cannot be parsed.
+pub(crate) fn seated_v212(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Vec<Seat> {
+    let sink = std::cell::RefCell::new(Vec::new());
+    let cx = Cx {
+        direction: Direction::ToV212,
+        map,
+        fields: &ALL_FIELDS,
+        object: None,
+        seats: Some(&sink),
+    };
+    let _ = transcode(v1, cx, squad_entries, 1 << 3);
+    sink.into_inner()
 }
 /// Splits a v1.0 server update in two at an object boundary, for a 2.12
 /// encoding that outgrows the unfragmented message limit (2.12 objects are
@@ -950,6 +987,7 @@ pub(crate) fn split_v1(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Option<[
         map,
         fields: &ALL_FIELDS,
         object: None,
+        seats: None,
     };
     let mut src = BitIn::new(v1);
     if src.read(16).ok()? != MESSAGE {
@@ -1048,6 +1086,7 @@ pub(crate) fn to_v1(
         map,
         fields: &ALL_FIELDS,
         object: None,
+        seats: None,
     };
     transcode(v212, cx, squad_entries, u32::MAX)
 }

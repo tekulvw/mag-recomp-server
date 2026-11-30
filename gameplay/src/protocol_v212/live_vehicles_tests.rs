@@ -572,3 +572,39 @@ fn a_seated_character_names_the_212_emplacement() {
     b.read(1 + 16 + 4 + 1).unwrap();
     assert_eq!(b.read(32).unwrap(), 0x0100_0000);
 }
+
+/// Test aid: a seating update can be followed by a 2.12 MountSeat.
+#[test]
+fn a_seating_update_can_be_followed_by_a_mount_seat() {
+    use super::super::live::{Dialect, LiveConfig};
+    let v1 = replication::AlphaSeatTransition {
+        sequence: 40,
+        timestamp_ms: 5,
+        action: replication::AlphaSeatAction::Mount {
+            seat: 12,
+            client_index: 7,
+        },
+    }
+    .encode_for_bunker_with_profile(4, 7, None, retail())
+    .unwrap();
+    let opt_in = super::super::OptIn::from_value(Some("1")).unwrap();
+    let mut config = LiveConfig::default()
+        .with_vehicles(None, None, Some("4=11"))
+        .unwrap();
+    let off = Dialect::new(opt_in, config).outbound(&v1);
+    assert!(off.messages.iter().all(|m| m[..2] == [0x00, 0x08]));
+    config = config.with_seat_mount_messages(Some("1")).unwrap();
+    let on = Dialect::new(opt_in, config).outbound(&v1);
+    let mount = on.messages.last().unwrap();
+    assert_eq!(
+        mount,
+        &[
+            0x02, 0x28, 0x0e, 0x80, 0x00, 0x0b, 0, 0, 0, 12, 0x03, 0x80, 0x00, 0x07
+        ]
+    );
+    assert!(
+        LiveConfig::default()
+            .with_seat_mount_messages(Some("2"))
+            .is_err()
+    );
+}
