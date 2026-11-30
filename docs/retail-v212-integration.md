@@ -431,6 +431,41 @@ update (`v212_unknown_field_codec`, header only). GroundDrone (22) has no 2.12
 client pool, so a drone is never sent. The Sabotage maps author no vehicle,
 emplacement or turret spawn points in either build.
 
+Each vehicle family is switched on separately, so a client hang can be bisected
+to one of them:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. |
+| `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements. The 2.12 client binds an emplacement to its level entity's authored index; list indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. |
+| `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
+
+With `emplacement`, a v1.0 emplacement (type 13, 25 fields) goes out as a 2.12
+emplacement (type 14, 16 fields): fields 0-5 as in v1.0 (active, owner, update
+rate, type token, faction and modifier, state), `turret_0..3` (6-9, Turret slot
+indices), then damage, team, spawn point, overheat, scramble info and rocket
+lock from v1.0 fields 18-23. Client updates naming an emplacement are still
+refused: every emplacement field is server-owned.
+
+Without `turret`, the v1.0 turret owners and turret blocks are dropped
+(`v212_field_without_212_slot`) and `turret_N` keeps its constructor value.
+With `turret`, each turret block becomes a Turret (21) object at a fixed slot,
+`2 × v1.0 emplacement index + block` (0-31 of the client's 72), because the
+transcoder keeps no state; the real server takes the first free slot, and the
+client only follows the parent's `turret_N`. Block 0 is created with its
+emplacement (active, `turret_owner` = the emplacement's 2.12 index, and the
+parent's `turret_0`); block 1 only when the engine gives it a gunner or turret
+fields. Turret fields: owner (the gunner) from v1.0 6/7, yaw and pitch (the
+same 11 and 10 bits in both builds), inventory (re-encoded to the configured
+slot count; an item past it is dropped, `v212_turret_item_dropped`) and the
+primary and secondary items. The Turret's last u8 is never sent. A gunner's
+2.12 Turret reports (yaw, pitch, items) go back to the engine as its v1.0
+emplacement turret fields, inserted before any projectile list; their
+server-owned fields (active, owner, `turret_owner`, inventory, u8) are stripped
+(`v212_turret_server_field_stripped`). A slot outside 0-31 is refused. The
+settings are recorded in `match_configured` (`v212_vehicles`,
+`v212_turret_inventory_slots`, `v212_emplacement_index_map`).
+
 #### Test-only spawn position correction
 
 `--development-spawn-correction FACTION:x,y,z` (faction `0`/`valor`,

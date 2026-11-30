@@ -1,0 +1,315 @@
+//! Synthetic 2.12 vehicle-family transcoding tests (emplacements, turrets,
+//! ground vehicles and helos): invented indices and values only.
+use super::*;
+use crate::replication;
+use crate::wire_profile::{WireProfile, WireProfileCatalog};
+
+fn retail() -> WireProfile {
+    WireProfileCatalog::embedded().profile(20231).unwrap()
+}
+/// Reads a 2.12 header and returns the reader positioned at the first list.
+fn header_212(bytes: &[u8]) -> (BitIn<'_>, u32, u32) {
+    let mut bits = BitIn::new(bytes);
+    assert_eq!(bits.read(16).unwrap(), 0x0008);
+    let sequence = bits.read(32).unwrap() as u32;
+    bits.read(32).unwrap();
+    bits.read(16).unwrap();
+    let mask = bits.read(V212_TYPE_BITS).unwrap() as u32;
+    bits.read(32).unwrap();
+    (bits, sequence, mask)
+}
+fn vehicle_damage() -> replication::VehicleDamage {
+    replication::VehicleDamage {
+        last_location_and_type: 3,
+        health_quarter_points: 4000,
+        conditions: 4,
+        last_attacker: 0x0380_0002,
+        last_source_object: 0x0d80_0001,
+        last_user_data: 9,
+    }
+}
+fn emplacement(index: u16, spawn_point_index: u16) -> replication::DefensiveEmplacementCreation {
+    replication::DefensiveEmplacementCreation {
+        sequence: 20,
+        timestamp_ms: 5,
+        object_index: index,
+        owner_index: 0x105,
+        vehicle_type_token: 0x1234_5678,
+        faction: 2,
+        modifier: 1,
+        state: replication::VehicleState::Operational,
+        turret_owners: [u16::MAX, u16::MAX],
+        damage: vehicle_damage(),
+        team: 1,
+        spawn_point_index,
+    }
+}
+
+#[test]
+fn switched_on_emplacements_go_out_with_sixteen_fields() {
+    let profile = retail();
+    let v1 = replication::DefensiveEmplacementCreation::encode_list_with_profile(
+        20,
+        5,
+        &[emplacement(4, 9)],
+        profile,
+    )
+    .unwrap();
+    let map = IndexMap::default()
+        .with_vehicles(
+            super::super::live_vehicles::Vehicles::parse(Some("emplacement"), None).unwrap(),
+        )
+        .with(IndexKind::Emplacement, "4=11, 1=12")
+        .unwrap();
+    let done = to_v212(&v1, 1, u32::MAX, &map);
+    // The two v1.0 turret owners have no emplacement field in 2.12.
+    assert_eq!(done.notes, ["v212_field_without_212_slot"]);
+    let (mut b, sequence, mask) = header_212(&done.bytes);
+    assert_eq!((sequence, mask), (20, 1 << 14));
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 11, "the level's authored index");
+    assert_eq!(b.read(1 + 1).unwrap(), 0b11, "active");
+    assert_eq!(b.read(1).unwrap(), 1);
+    assert_eq!(b.read(16).unwrap(), 0x105, "owner");
+    let mut b2 = b;
+    assert_eq!(b2.read(1).unwrap(), 0, "update rate");
+    assert_eq!(b2.read(1).unwrap(), 1);
+    assert_eq!(b2.read(32).unwrap(), 0x1234_5678);
+    assert_eq!(b2.read(1).unwrap(), 1);
+    assert_eq!(b2.read(8).unwrap(), 1 << 2 | 2);
+    assert_eq!(b2.read(1).unwrap(), 1);
+    assert_eq!(b2.read(8).unwrap(), 2);
+    for turret in 0..4 {
+        assert_eq!(b2.read(1).unwrap(), 0, "turret_{turret}");
+    }
+    assert_eq!(b2.read(1).unwrap(), 1);
+    assert_eq!(b2.read(8).unwrap(), 3);
+    assert_eq!(b2.read(16).unwrap(), 4000 | 4 << 12);
+    assert_eq!(b2.read(32).unwrap(), 0x0380_0002);
+    // The damage source is an emplacement: its type and index both move.
+    assert_eq!(b2.read(32).unwrap(), 0x0e80_000c);
+    assert_eq!(b2.read(32).unwrap(), 9);
+    assert_eq!(b2.read(1).unwrap(), 1);
+    assert_eq!(b2.read(8).unwrap(), 1, "team");
+    assert_eq!(b2.read(1).unwrap(), 1);
+    assert_eq!(b2.read(16).unwrap(), 9, "spawn point");
+    for _ in 13..16 {
+        assert_eq!(b2.read(1).unwrap(), 0);
+    }
+    assert_eq!(b2.read(1).unwrap(), 0);
+    assert!(b2.remaining() < 8);
+
+    // Off by default: the same list is dropped.
+    let done = to_v212(&v1, 1, u32::MAX, &IndexMap::default());
+    assert_eq!(done.notes, ["v212_vehicle_dropped"]);
+    // A client update naming an emplacement is refused even when switched on.
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(1, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << 14, V212_TYPE_BITS).unwrap();
+    b.write(0, 32).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(11, 16).unwrap();
+    b.write(0, 16).unwrap();
+    assert_eq!(
+        to_v1(&b.finish(), 1, &map).unwrap_err(),
+        "v212_vehicle_schema_changed"
+    );
+}
+
+fn skip(bits: &mut BitIn<'_>, mut width: usize) {
+    while width > 0 {
+        let n = width.min(32);
+        bits.read(n).unwrap();
+        width -= n;
+    }
+}
+fn vehicles(list: &str, slots: Option<&str>) -> IndexMap {
+    IndexMap::default()
+        .with_vehicles(super::super::live_vehicles::Vehicles::parse(Some(list), slots).unwrap())
+        .with(IndexKind::Emplacement, "4=11")
+        .unwrap()
+}
+fn hospital_aim(index: u16) -> Vec<u8> {
+    crate::hospital_turret_wire::encode_updates(
+        21,
+        5,
+        &[crate::hospital_turret_wire::ServerUpdate {
+            index,
+            definition: Some(crate::hospital_turret_wire::InventoryDefinition {
+                version: 2,
+                items: [Some(1107), Some(1108), None],
+            }),
+            fields: crate::hospital_turret_wire::Fields {
+                yaw: Some(crate::hospital_turret_wire::Yaw::new(0x401).unwrap()),
+                pitch: Some(crate::hospital_turret_wire::Pitch::new(0x21).unwrap()),
+                primary: None,
+                secondary: None,
+                overheat_info: Some(7),
+            },
+        }],
+        retail(),
+    )
+    .unwrap()
+    .remove(0)
+}
+
+#[test]
+fn a_created_emplacement_creates_its_first_turret() {
+    let v1 = replication::DefensiveEmplacementCreation::encode_list_with_profile(
+        20,
+        5,
+        &[emplacement(4, 9)],
+        retail(),
+    )
+    .unwrap();
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement,turret", None));
+    // The unused second block's empty owner is consumed with it.
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 14 | 1 << 21);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11);
+    // active, owner, (no update rate), token, faction/modifier, state.
+    skip(&mut b, 1 + 1 + 1 + 16 + 1 + 1 + 32 + 1 + 8 + 1 + 8);
+    assert_eq!(b.read(1).unwrap(), 1, "turret_0");
+    assert_eq!(b.read(16).unwrap(), 8, "emplacement 4, block 0");
+    assert_eq!(b.read(3).unwrap(), 0, "turret_1..3");
+    skip(&mut b, 1 + 120 + 1 + 8 + 1 + 16 + 3);
+    assert_eq!(b.read(1).unwrap(), 0, "end of emplacements");
+    // Turret slot 8: active, no gunner, its parent's 2.12 index.
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
+    assert_eq!(b.read(2).unwrap(), 0b11, "active");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 0xffff, "owner");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11, "turret_owner");
+    assert_eq!(b.read(6).unwrap(), 0);
+    assert_eq!(b.read(1).unwrap(), 0, "end of turrets");
+    assert!(b.remaining() < 8);
+
+    // Emplacements alone leave the turret blocks out.
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement", None));
+    assert_eq!(done.notes, ["v212_field_without_212_slot"]);
+    let (_, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 14);
+}
+
+#[test]
+fn turret_aim_and_inventory_go_to_the_turret_object() {
+    let v1 = hospital_aim(4);
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement,turret", Some("2")));
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 14 | 1 << 21);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11);
+    // Only the overheat byte (13) stays on the emplacement.
+    assert_eq!(b.read(13).unwrap(), 0);
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 7);
+    assert_eq!(b.read(2 + 1).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
+    assert_eq!(b.read(3).unwrap(), 0, "active, owner, turret_owner");
+    assert_eq!(b.read(1 + 11).unwrap(), 1 << 11 | 0x401, "yaw");
+    assert_eq!(b.read(1 + 10).unwrap(), 1 << 10 | 0x21, "pitch");
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 2, "inventory version");
+    assert_eq!(b.read(13).unwrap(), 1 << 12 | 1107);
+    assert_eq!(b.read(13).unwrap(), 1 << 12 | 1108);
+    assert_eq!(b.read(3).unwrap(), 0);
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert!(b.remaining() < 8);
+
+    // One client slot: the second item has nowhere to go.
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement,turret", Some("1")));
+    assert_eq!(done.notes, ["v212_turret_item_dropped"]);
+    // No slot count: no inventory field.
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement,turret", None));
+    assert_eq!(done.notes, ["v212_turret_inventory_dropped"]);
+    // The turret field filter applies to the Turret list.
+    let fields = FieldFilter::parse("21:3", |name| match name {
+        "21" => Ok(1 << 21),
+        _ => Err("bad"),
+    })
+    .unwrap();
+    let done = to_v212_with(
+        &v1,
+        1,
+        u32::MAX,
+        &vehicles("emplacement,turret", Some("2")),
+        &fields,
+    );
+    assert_eq!(done.notes, ["v212_field_filtered"]);
+}
+
+#[test]
+fn a_gunner_report_reaches_the_engine_before_its_projectiles() {
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(77, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << 3 | 1 << 17 | 1 << 21, V212_TYPE_BITS).unwrap();
+    b.write(500, 32).unwrap();
+    // Character #5: nothing changed.
+    b.write(1, 1).unwrap();
+    b.write(5, 16).unwrap();
+    b.write(0, 23).unwrap();
+    b.write(0, 1).unwrap();
+    // Projectile #2: the u8 (3).
+    b.write(1, 1).unwrap();
+    b.write(2, 16).unwrap();
+    b.write(0b0001, 4).unwrap();
+    b.write(9, 8).unwrap();
+    b.write(0, 4).unwrap();
+    b.write(0, 1).unwrap();
+    // Turret slot 8 (emplacement 4, block 0): owner (stripped), yaw, pitch.
+    b.write(1, 1).unwrap();
+    b.write(8, 16).unwrap();
+    b.write(0, 1).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(5, 16).unwrap();
+    b.write(0, 1).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(0x402, 11).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(0x22, 10).unwrap();
+    b.write(0, 4).unwrap();
+    b.write(0, 1).unwrap();
+    let v212 = b.finish();
+    let map = vehicles("emplacement,turret", None);
+    let done = to_v1(&v212, 1, &map).unwrap();
+    assert_eq!(done.notes, ["v212_turret_server_field_stripped"]);
+    let update = replication::ObjectUpdate::decode_with_profile(&done.bytes, retail()).unwrap();
+    assert_eq!(update.header.object_type_mask, 1 << 3 | 1 << 13 | 1 << 16);
+    let mut bits = replication::BitReader::with_profile(update.wire, retail());
+    bits.position = retail().header_bits();
+    // Character list.
+    assert_eq!(bits.read(1 + 16).unwrap(), 1 << 16 | 5);
+    assert_eq!(bits.read(22).unwrap(), 0);
+    assert_eq!(bits.read(1).unwrap(), 0);
+    // The emplacement list, as the engine's hospital owner decoder reads it.
+    let rows = crate::hospital_turret_wire::decode_objects(&mut bits).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].index, 4);
+    assert_eq!(rows[0].fields.yaw.map(|y| y.packed()), Some(0x402));
+    assert_eq!(rows[0].fields.pitch.map(|p| p.packed()), Some(0x22));
+    // Then the projectile list.
+    assert_eq!(bits.read(1 + 16).unwrap(), 1 << 16 | 2);
+    assert_eq!(bits.read(4).unwrap(), 1);
+    assert_eq!(bits.read(8).unwrap(), 9);
+
+    // Off: a client Turret list is refused, as before.
+    assert_eq!(
+        to_v1(&v212, 1, &vehicles("emplacement", None)).unwrap_err(),
+        "v212_object_type_new"
+    );
+    // A slot outside the fixed emplacement range has no v1.0 turret.
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(78, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << 21, V212_TYPE_BITS).unwrap();
+    b.write(500, 32).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(40, 16).unwrap();
+    assert_eq!(
+        to_v1(&b.finish(), 1, &map).unwrap_err(),
+        "v212_turret_slot_without_v1"
+    );
+}
