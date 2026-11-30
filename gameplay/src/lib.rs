@@ -1915,6 +1915,12 @@ impl<W: Write> Engine<W> {
         self.per_recipient_reply_budget = true;
         self
     }
+    /// 2.12 hospitals lose only their turret to damage
+    /// (`MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK`, on by default for 2.12).
+    pub(crate) fn hospital_turret_wreck(&self) -> bool {
+        self.v212
+            .is_some_and(|dialect| dialect.config().hospital_turret_wreck)
+    }
     /// Starts hospitals at the configured health (`--development-hospital-health`).
     pub fn with_development_hospital_health(
         mut self,
@@ -2895,6 +2901,7 @@ impl<W: Write> Engine<W> {
                         json!(config.indices.vehicles().turret_create_first());
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
+                    configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
                     configured["v212_seat_mount_messages"] =
                         json!(config.seat_mount_messages.describe());
                     if !config.indices.is_empty() {

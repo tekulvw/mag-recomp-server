@@ -521,6 +521,31 @@ no turret slot (`v212_turret_without_slot` if the engine ever writes one), and
 client helo updates stay refused. GroundDrone (22) shares the ground field
 list, but the client has no pool for it, so none is ever sent.
 
+#### Hospital turrets and hospital destruction
+
+`MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK` is on unless set to `0`. With it on,
+damage (bullets, frags, rockets, C4) can destroy only a 2.12 hospital's turret.
+When damage, or the critical bleed, empties the hospital's health:
+- the emplacement goes out as Destroyed (f5 4) with health 0, and the client
+  shows the roof turret as a wreck;
+- the turret is released (Turret f2 0xffff), and only its gunner (seat 0) is
+  killed;
+- the passengers stay seated and alive;
+- the hospital keeps its spawn points, its passenger seats and its server
+  collision. Its gunner seat is closed (`bunker_turret_destroyed`).
+
+The engineer repair tool fixes a damaged, critical or wrecked turret per the
+hospital's data. 2.12 hospitals take 40 s to repair and rebuild at 100 %. The
+use that reaches full health puts the hospital back to Operational (f5 2) and
+opens the gunner seat. turret_owner stays 0xffff until someone mounts.
+
+The hospital itself is destroyed only by completing its objective (the v1.0
+objective cycle). That kills every occupant, withdraws its spawn points and
+swaps in the hulk. The objective's restore brings it back, wrecked turret
+included. `0` restores v1.0 behaviour: damage destroys the hospital as the
+objective does. `match_configured` records the setting as
+`v212_hospital_turret_wreck`.
+
 #### Test-only hospital starting health
 
 `--development-hospital-health QUARTER_POINTS`, or `INDEX:QUARTER_POINTS` for
@@ -541,10 +566,11 @@ destroyed. For a 2.12 hospital (175 HP, 700 quarter points) that means:
 - heavy below 280;
 - critical below 105, bleeding 21 quarter points a second.
 
-The repair tool works only on a damaged hospital above critical. A critical
-hospital must be destroyed first (`critical_bunker_repair_requires_destruction`),
-and a destroyed one returns through its objective cycle
-(`retail_hospital_not_operational` otherwise).
+In 1793 worlds (with the default `MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK`),
+damage that empties a hospital wrecks only its turret. The repair tool fixes a
+damaged, critical or wrecked turret. In v1.0 worlds, a critical hospital must be
+destroyed first (`critical_bunker_repair_requires_destruction`), and a destroyed
+one comes back only through its objective cycle.
 
 #### Test-only spawn position correction
 

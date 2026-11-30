@@ -31,6 +31,8 @@ pub(super) fn mount<W: Write>(
         Some("bunker_mount_requires_ready_living_actor")
     } else if !bunker.as_ref().unwrap().operational {
         Some("bunker_not_operational")
+    } else if seat == 0 && !bunker.as_ref().unwrap().turret_operational {
+        Some("bunker_turret_destroyed")
     } else if bunker.as_ref().unwrap().team != active.team()
         || bunker.as_ref().unwrap().faction != active.reservation.character.faction
     {
