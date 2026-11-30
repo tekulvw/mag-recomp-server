@@ -4240,6 +4240,29 @@ mod runtime_profile_tests {
     }
 
     #[test]
+    fn a_profile_can_opt_out_of_leadership_abilities_but_not_name_them_too() {
+        let files = SyntheticCatalogs::new();
+        let manifest = synthetic_match_profile(&files);
+        let mut profiles = files.read("profiles.json");
+        profiles["profiles"][0]["active_abilities_disabled"] = serde_json::json!(true);
+        files.write("profiles.json", &profiles);
+        let registry = mag_gameplay::match_profiles::Registry::load(&manifest).unwrap();
+        assert!(!registry.has_active_abilities());
+        // Opting out while naming a manifest is contradictory and refused.
+        profiles["profiles"][0]["active_abilities"] =
+            serde_json::json!(files.0.join("synthetic_home--active-abilities.json"));
+        files.write("profiles.json", &profiles);
+        let error = mag_gameplay::match_profiles::Registry::load(&manifest)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("active_abilities_disabled_conflicts_with_manifest"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn invalid_registry_fails_before_creating_log_or_listener() {
         let files = SyntheticCatalogs::new();
         let manifest = synthetic_match_profile(&files);

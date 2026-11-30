@@ -911,3 +911,55 @@ fn capture_points_name_the_holder_and_the_capturing_team() {
     b.read(8 + 32 + 16).unwrap();
     assert_eq!(b.read(16).unwrap(), 0x0202);
 }
+
+#[test]
+fn sabotage_state_actor_bytes_are_unchanged_by_capture_teams() {
+    // The Sabotage rule as shipped before Domination capture teams: owner is
+    // the catalog owner; attackers control states 3, 4, 7 and 10. Without
+    // capture teams every state's bytes follow it exactly.
+    let profile = retail();
+    let map = IndexMap::default().with_objective_owners([(3, 1)]);
+    assert!(!map.capture_teams());
+    for raw in 0..=12u8 {
+        let state = [
+            ObjectiveState::Inactive,
+            ObjectiveState::Deactivated,
+            ObjectiveState::Activating,
+            ObjectiveState::Activated,
+            ObjectiveState::Deactivating,
+            ObjectiveState::Repairing,
+            ObjectiveState::Repaired,
+            ObjectiveState::Completed,
+            ObjectiveState::Failed,
+            ObjectiveState::Locked,
+            ObjectiveState::Retaking,
+            ObjectiveState::Retaken,
+            ObjectiveState::CancelRetaken,
+        ][usize::from(raw)];
+        let v1 = ObjectiveStateSnapshot {
+            sequence: 4,
+            timestamp_ms: 40,
+            objectives: vec![ObjectiveStateDelta {
+                object_index: 3,
+                state_actor: ObjectiveStateActor {
+                    state,
+                    change_time_ms: 9,
+                    actor_index: 0xffff,
+                },
+            }],
+        }
+        .encode_with_profile(profile)
+        .unwrap();
+        let done = to_v212(&v1, 1, u32::MAX, &map);
+        let (mut b, _, _) = header_212(&done.bytes);
+        b.read(1 + 16 + 3).unwrap();
+        assert_eq!(b.read(8).unwrap(), u64::from(raw));
+        b.read(32 + 16).unwrap();
+        let controller = if matches!(raw, 3 | 4 | 7 | 10) { 0 } else { 1 };
+        assert_eq!(
+            [b.read(8).unwrap() as u8, b.read(8).unwrap() as u8],
+            [1, controller],
+            "{state:?}"
+        );
+    }
+}
