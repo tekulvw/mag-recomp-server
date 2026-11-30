@@ -493,6 +493,46 @@ impl TeamSpawnDeadline {
     }
 }
 
+/// One team's next vehicle wave as the GameState vehicle spawn deadline
+/// (field 6 + 2 * team; the infantry deadline is the field before it).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TeamVehicleSpawnDeadline {
+    pub timestamp_ms: u32,
+    pub object_index: u16,
+    pub team: u8,
+    pub deadline_ms: u32,
+}
+impl TeamVehicleSpawnDeadline {
+    pub fn encode_with_profile(
+        &self,
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<Vec<u8>, &'static str> {
+        if self.team > 1 || self.object_index == u16::MAX {
+            return Err("invalid_team_vehicle_spawn_deadline");
+        }
+        let mut bits = BitWriter::with_profile(profile);
+        UpdateHeader {
+            sequence: 1,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 1 << 7,
+            timestamp_ms: self.timestamp_ms,
+        }
+        .encode(&mut bits)?;
+        bits.write(1, 1)?;
+        bits.write(self.object_index.into(), 16)?;
+        for field in 0..10 {
+            let present = field == 6 + 2 * self.team;
+            bits.write(u32::from(present), 1)?;
+            if present {
+                bits.write(self.deadline_ms, 32)?;
+            }
+        }
+        bits.write(0, 1)?;
+        Ok(bits.finish())
+    }
+}
+
 impl PlayerAndSquad {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.encode_with_profile(crate::wire_profile::WireProfile::prototype())

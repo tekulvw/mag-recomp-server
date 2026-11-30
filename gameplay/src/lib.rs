@@ -2921,6 +2921,8 @@ impl<W: Write> Engine<W> {
                     configured["v212_ground_only"] = json!(config.indices.vehicles().ground_only());
                     configured["v212_ground_throttle"] =
                         json!(config.indices.vehicles().ground_throttle());
+                    configured["v212_vehicle_wave_deadlines"] =
+                        json!(config.vehicle_wave_deadlines);
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
                     configured["v212_ground_rotation"] =

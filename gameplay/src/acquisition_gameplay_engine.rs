@@ -293,6 +293,9 @@ pub(crate) struct Runtime {
     started: bool,
     pub(crate) last_ground_update: Option<Duration>,
     pub(crate) vehicle_waves: Option<acquisition_vehicle_waves::VehicleWaves>,
+    /// The vehicle-wave deadline each 2.12 player last received, by
+    /// reservation, so a deadline goes out once per change.
+    pub(crate) published_vehicle_deadlines: BTreeMap<String, u32>,
     structural: Option<crate::acquisition_structural::Runtime>,
     /// Admitted client Arrival contacts by Arrival token, consumed by delivery.
     pub(crate) arrival_requests: BTreeMap<u32, crate::acquisition_delivery::ArrivalRequest>,
@@ -309,6 +312,7 @@ impl Runtime {
             started: false,
             last_ground_update: None,
             vehicle_waves: None,
+            published_vehicle_deadlines: BTreeMap::new(),
             arrival_requests: BTreeMap::new(),
         }
     }

@@ -1291,3 +1291,38 @@ fn the_ground_rotation_can_be_left_out() {
         "invalid_v212_ground_rotation"
     );
 }
+
+#[test]
+fn vehicle_wave_deadlines_reach_the_212_game_state() {
+    for (team, field) in [(0u8, 6usize), (1, 8)] {
+        let v1 = replication::TeamVehicleSpawnDeadline {
+            timestamp_ms: 5,
+            object_index: 0,
+            team,
+            deadline_ms: 277_950,
+        }
+        .encode_with_profile(retail())
+        .unwrap();
+        let done = to_v212(&v1, 1, u32::MAX, &IndexMap::default());
+        assert!(done.notes.is_empty(), "{:?}", done.notes);
+        let (mut b, _, mask) = header_212(&done.bytes);
+        assert_eq!(mask, 1 << 8, "GameState is 2.12 type 8");
+        assert_eq!(b.read(1 + 16).unwrap(), 1 << 16);
+        let widths = [1, 16, 8, 128, 16, 32, 32, 32, 32, 32, 32, 8];
+        for (i, width) in widths.into_iter().enumerate() {
+            let present = b.read(1).unwrap() == 1;
+            assert_eq!(present, i == field, "field {i}");
+            if present {
+                assert_eq!(b.read(width).unwrap(), 277_950);
+            }
+        }
+        assert_eq!(b.read(1).unwrap(), 0);
+    }
+    let bad = replication::TeamVehicleSpawnDeadline {
+        timestamp_ms: 5,
+        object_index: 0,
+        team: 2,
+        deadline_ms: 1,
+    };
+    assert!(bad.encode_with_profile(retail()).is_err());
+}

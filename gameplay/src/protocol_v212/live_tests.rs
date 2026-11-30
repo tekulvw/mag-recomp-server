@@ -954,3 +954,22 @@ fn dev_levers_parse() {
         assert!(DevLevers::parse(capture, deliver, point).is_err());
     }
 }
+
+#[test]
+fn vehicle_wave_deadlines_are_on_unless_switched_off() {
+    assert!(LiveConfig::default().vehicle_wave_deadlines);
+    let on = LiveConfig::default()
+        .with_vehicle_wave_deadlines(Some("1"))
+        .unwrap();
+    assert!(on.vehicle_wave_deadlines);
+    let off = LiveConfig::default()
+        .with_vehicle_wave_deadlines(Some("0"))
+        .unwrap();
+    assert!(!off.vehicle_wave_deadlines);
+    assert_eq!(
+        LiveConfig::default()
+            .with_vehicle_wave_deadlines(Some("2"))
+            .err(),
+        Some("invalid_v212_vehicle_wave_deadlines")
+    );
+}
