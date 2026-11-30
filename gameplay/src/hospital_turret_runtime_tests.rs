@@ -839,6 +839,97 @@ fn a_seated_occupant_changes_seats_within_the_same_hospital() {
     assert_eq!(seat_of(&engine), (Some(5), Some(1)));
 }
 
+/// With `MAG_GAMEPLAY_V212_SEAT_REENTRY_MS`, a seat change steps on foot in
+/// place first, so the 2.12 client enters its mounted state again; the seated
+/// state and then the emplacement and Turret ownership follow once the delay
+/// has passed, in that order and in separate updates.
+#[test]
+fn a_reentered_seat_change_steps_on_foot_then_enters_the_new_seat() {
+    use crate::protocol_v212::{OptIn, live};
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    let config = live::LiveConfig::default()
+        .with_vehicles(Some("emplacement,turret"), None, None)
+        .unwrap()
+        .with_seat_reentry(Some("250"))
+        .unwrap();
+    engine.v212 = Some(live::Dialect::new(
+        OptIn::from_value(Some("1")).unwrap(),
+        config,
+    ));
+    assert!(!mount_seat(&mut engine, 5, 1, 1000).unwrap().is_empty());
+    assert!(
+        engine.pending_seat_entries.is_empty(),
+        "a fresh mount enters its seat directly"
+    );
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    let profile = engine.wire_profile;
+    let standing = engine.bunker_ownership_after(5, player, None);
+
+    assert!(!mount_seat(&mut engine, 5, 0, 1010).unwrap().is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(0)));
+    assert!(turret(&engine, 5).has_grant());
+    let actor = engine.active.as_ref().unwrap();
+    let step = &actor.seat_transitions[actor.seat_transitions.len() - 2];
+    let (sequence, _) = live::update_sequences(step).unwrap();
+    assert_eq!(
+        *step,
+        replication::encode_bunker_standing(sequence, 1010, 5, player, standing, profile).unwrap(),
+        "the reply is the on-foot step"
+    );
+    let entry = engine.pending_seat_entries[0].clone();
+    assert_eq!((entry.bunker, entry.seat), (5, 0));
+    assert!(entry.definition.is_some(), "the gunner seat's inventory");
+    let queued = actor.pending_shared.len();
+    let shared = |engine: &Engine<Vec<u8>>| {
+        engine
+            .active
+            .as_ref()
+            .unwrap()
+            .pending_shared
+            .iter()
+            .skip(queued)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    engine
+        .release_pending_seat_entries(Duration::from_millis(1100), 0)
+        .unwrap();
+    assert!(shared(&engine).is_empty(), "not due yet");
+    engine
+        .release_pending_seat_entries(Duration::from_millis(1260), 0)
+        .unwrap();
+    let seated = replication::CharacterState {
+        state: 14,
+        stance: 0,
+        user_data: [13, 5, 0],
+    };
+    assert_eq!(
+        shared(&engine),
+        [
+            replication::encode_character_seat_state(player, seated, 1260, profile).unwrap(),
+            engine
+                .bunker_ownership_after(5, player, Some(0))
+                .encode_bunker_update_with_definition(5, entry.definition, 1, 1260, profile)
+                .unwrap(),
+        ]
+    );
+    assert!(engine.pending_seat_entries.is_empty());
+
+    // An occupant that left before the delay passed is not seated again.
+    assert!(!mount_seat(&mut engine, 5, 1, 1300).unwrap().is_empty());
+    engine.active.as_mut().unwrap().mounted_seat = None;
+    let queued = engine.active.as_ref().unwrap().pending_shared.len();
+    engine
+        .release_pending_seat_entries(Duration::from_millis(1600), 0)
+        .unwrap();
+    assert_eq!(engine.active.as_ref().unwrap().pending_shared.len(), queued);
+    let record = String::from_utf8_lossy(&engine.writer).to_string();
+    assert!(record.contains(r#""phase":"stale""#), "{record}");
+    assert!(record.contains(r#""seat_reentry":true"#), "{record}");
+}
+
 #[test]
 fn a_seat_change_to_an_occupied_seat_is_refused() {
     let mut engine = fixture();

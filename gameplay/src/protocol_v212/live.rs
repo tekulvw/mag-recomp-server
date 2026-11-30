@@ -74,6 +74,9 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
+/// Milliseconds a hospital seat change spends on foot before the new seat is
+/// entered (unset or 0: off). See [`LiveConfig::seat_reentry_ms`].
+pub const SEAT_REENTRY_MS_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_REENTRY_MS";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
@@ -221,6 +224,11 @@ pub struct LiveConfig {
     pub round_seconds: u32,
     /// Follow a seating update with a MountSeat (`0228`), a test aid.
     pub seat_mount_messages: bool,
+    /// A hospital seat change goes out as an on-foot Character state, then
+    /// after this many milliseconds the seated state (so the client enters
+    /// its mounted state afresh) and the emplacement and Turret ownership;
+    /// 0 sends the seat change as one seated update.
+    pub seat_reentry_ms: u32,
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -237,6 +245,7 @@ impl Default for LiveConfig {
             defer_types: 0,
             round_seconds: 1200,
             seat_mount_messages: false,
+            seat_reentry_ms: 0,
         }
     }
 }
@@ -274,6 +283,7 @@ impl LiveConfig {
         )?
         .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
+        .with_seat_reentry(var(SEAT_REENTRY_MS_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
     }
     pub fn with_seat_mount_messages(mut self, value: Option<&str>) -> Result<Self, &'static str> {
@@ -281,6 +291,17 @@ impl LiveConfig {
             "" | "0" => false,
             "1" => true,
             _ => return Err("invalid_v212_seat_mount_messages"),
+        };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_SEAT_REENTRY_MS`: 1-5000 milliseconds, or unset/0.
+    pub fn with_seat_reentry(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.seat_reentry_ms = match value.unwrap_or("").trim() {
+            "" => 0,
+            text => match text.parse::<u32>() {
+                Ok(ms @ 0..=5000) => ms,
+                _ => return Err("invalid_v212_seat_reentry_ms"),
+            },
         };
         Ok(self)
     }

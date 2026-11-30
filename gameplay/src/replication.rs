@@ -1928,6 +1928,77 @@ impl AlphaSeatTransition {
     }
 }
 
+/// A hospital occupant on foot in place (state 1, no position or yaw) with
+/// the emplacement ownership that leaves its seat free: the first step of a
+/// re-entered seat change.
+pub(crate) fn encode_bunker_standing(
+    sequence: u32,
+    timestamp_ms: u32,
+    bunker_index: u16,
+    player: u16,
+    ownership: AlphaVehicleOwnership,
+    profile: crate::wire_profile::WireProfile,
+) -> Result<Vec<u8>, &'static str> {
+    if bunker_index >= 16 {
+        return Err("invalid_bunker_index");
+    }
+    let mut bits = BitWriter::with_profile(profile);
+    UpdateHeader {
+        sequence,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: (1 << 3) | (1 << 13),
+        timestamp_ms,
+    }
+    .encode(&mut bits)?;
+    write_character_state(&mut bits, player, STANDING)?;
+    ownership.encode_at(bunker_index, None, &mut bits)?;
+    Ok(bits.finish())
+}
+
+const STANDING: CharacterState = CharacterState {
+    state: 1,
+    stance: 0,
+    user_data: [0; 3],
+};
+
+fn write_character_state(
+    bits: &mut BitWriter,
+    player: u16,
+    state: CharacterState,
+) -> Result<(), &'static str> {
+    bits.write(1, 1)?;
+    bits.write(player.into(), 16)?;
+    for field in 0..22 {
+        bits.write(u32::from(field == 4), 1)?;
+        if field == 4 {
+            state.encode(bits)?;
+        }
+    }
+    bits.write(0, 1) // End Character list.
+}
+
+/// One Character's seat state alone (no position, yaw or emplacement fields),
+/// used to step a hospital seat change through a fresh seated state.
+pub(crate) fn encode_character_seat_state(
+    player: u16,
+    state: CharacterState,
+    timestamp_ms: u32,
+    profile: crate::wire_profile::WireProfile,
+) -> Result<Vec<u8>, &'static str> {
+    let mut bits = BitWriter::with_profile(profile);
+    UpdateHeader {
+        sequence: 1,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 3,
+        timestamp_ms,
+    }
+    .encode(&mut bits)?;
+    write_character_state(&mut bits, player, state)?;
+    Ok(bits.finish())
+}
+
 /// Shared stationary-emplacement authority; passengers use Character seat state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlphaVehicleOwnership {
@@ -1971,6 +2042,31 @@ impl AlphaVehicleOwnership {
         }
         .encode(&mut bits)?;
         self.encode_at(bunker_index, None, &mut bits)?;
+        Ok(bits.finish())
+    }
+    /// A bunker ownership update that also carries the turret inventory
+    /// definition (a re-entered seat).
+    pub(crate) fn encode_bunker_update_with_definition(
+        &self,
+        bunker_index: u16,
+        definition: Option<crate::hospital_turret_wire::InventoryDefinition>,
+        sequence: u32,
+        timestamp_ms: u32,
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<Vec<u8>, &'static str> {
+        if bunker_index >= 16 {
+            return Err("invalid_bunker_index");
+        }
+        let mut bits = BitWriter::with_profile(profile);
+        UpdateHeader {
+            sequence,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 1 << 13,
+            timestamp_ms,
+        }
+        .encode(&mut bits)?;
+        self.encode_at(bunker_index, definition, &mut bits)?;
         Ok(bits.finish())
     }
     fn encode_at(
