@@ -939,6 +939,10 @@ pub(crate) fn field_to_v1(v212_type: u8, v212_field: u8, squad_entries: u8) -> O
 pub(crate) struct Transcoded {
     pub bytes: Vec<u8>,
     pub notes: Vec<&'static str>,
+    /// An update to send before `bytes`: the Turrets this update creates,
+    /// with `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` (same sequence header;
+    /// the caller numbers each part).
+    pub ahead: Option<Vec<u8>>,
 }
 
 /// v1.0 server update → 2.12. An update that cannot be transcoded still yields
@@ -968,6 +972,7 @@ pub(crate) fn to_v212_with(
         Err(reason) => Transcoded {
             bytes: header_only(v1).unwrap_or_default(),
             notes: vec![reason],
+            ahead: None,
         },
     }
 }
@@ -1380,6 +1385,20 @@ fn transcode(
             return Err("v212_trailing_update_bits");
         }
     }
+    let ahead = match vehicles.take_created_turrets(cx, &mut notes)? {
+        Some(list) => {
+            let mut again = BitIn::new(bytes);
+            again.read(16)?;
+            let mut ahead = BitOut::new();
+            ahead.write(MESSAGE, 16)?;
+            ahead.copy(&mut again, 32 + 32 + 16)?;
+            ahead.write(1 << super::live_vehicles::TURRET, dst_bits)?;
+            ahead.write(timestamp, 32)?;
+            ahead.append(&list)?;
+            Some(ahead.finish())
+        }
+        None => None,
+    };
     let body = vehicles.finish(body, cx, &mut out_mask, &mut notes)?;
     head.write(out_mask.into(), dst_bits)?;
     head.write(timestamp, 32)?;
@@ -1389,6 +1408,7 @@ fn transcode(
     Ok(Transcoded {
         bytes: head.finish(),
         notes,
+        ahead,
     })
 }
 

@@ -74,9 +74,6 @@ pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 /// with a MountSeat (`0228`: vehicle handle, seat, character handle). The
 /// engine never sends MountSeat; this tests whether the 2.12 client needs it.
 pub const SEAT_MOUNT_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES";
-/// Milliseconds a hospital seat change spends on foot before the new seat is
-/// entered (unset or 0: off). See [`LiveConfig::seat_reentry_ms`].
-pub const SEAT_REENTRY_MS_ENV: &str = "MAG_GAMEPLAY_V212_SEAT_REENTRY_MS";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
@@ -223,12 +220,29 @@ pub struct LiveConfig {
     /// Seconds from the match start to its end for ClockEndGameTime (0: none).
     pub round_seconds: u32,
     /// Follow a seating update with a MountSeat (`0228`), a test aid.
-    pub seat_mount_messages: bool,
-    /// A hospital seat change goes out as an on-foot Character state, then
-    /// after this many milliseconds the seated state (so the client enters
-    /// its mounted state afresh) and the emplacement and Turret ownership;
-    /// 0 sends the seat change as one seated update.
-    pub seat_reentry_ms: u32,
+    pub seat_mount_messages: SeatMountEcho,
+}
+
+/// `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES`: whether, and in which form, a
+/// seating update is followed by a MountSeat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeatMountEcho {
+    #[default]
+    Off,
+    /// `1`: the vehicle as a packed handle (`type << 24 | 0x800000 | index`).
+    Handle,
+    /// `flagless`: the vehicle as `type << 24 | index`, the form the 2.12
+    /// client's own MountSeat uses.
+    Flagless,
+}
+impl SeatMountEcho {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Handle => "handle",
+            Self::Flagless => "flagless",
+        }
+    }
 }
 impl Default for LiveConfig {
     fn default() -> Self {
@@ -244,8 +258,7 @@ impl Default for LiveConfig {
             drop_messages: [0; 8],
             defer_types: 0,
             round_seconds: 1200,
-            seat_mount_messages: false,
-            seat_reentry_ms: 0,
+            seat_mount_messages: SeatMountEcho::Off,
         }
     }
 }
@@ -282,30 +295,27 @@ impl LiveConfig {
             var(super::live_vehicles::EMPLACEMENT_INDEX_MAP_ENV).as_deref(),
         )?
         .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
+        .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
-        .with_seat_reentry(var(SEAT_REENTRY_MS_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
     }
     pub fn with_seat_mount_messages(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.seat_mount_messages = match value.unwrap_or("").trim() {
-            "" | "0" => false,
-            "1" => true,
+            "" | "0" => SeatMountEcho::Off,
+            "1" => SeatMountEcho::Handle,
+            "flagless" => SeatMountEcho::Flagless,
             _ => return Err("invalid_v212_seat_mount_messages"),
         };
         Ok(self)
     }
-    /// `MAG_GAMEPLAY_V212_SEAT_REENTRY_MS`: 1-5000 milliseconds, or unset/0.
-    pub fn with_seat_reentry(mut self, value: Option<&str>) -> Result<Self, &'static str> {
-        self.seat_reentry_ms = match value.unwrap_or("").trim() {
-            "" => 0,
-            text => match text.parse::<u32>() {
-                Ok(ms @ 0..=5000) => ms,
-                _ => return Err("invalid_v212_seat_reentry_ms"),
-            },
-        };
+    /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
+    /// Sends created Turrets ahead of their parents (`1`), a test aid.
+    pub fn with_turret_create_first(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.indices = self
+            .indices
+            .with_vehicles(self.indices.vehicles().with_turret_create_first(value)?);
         Ok(self)
     }
-    /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
     pub fn with_emplacement_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.indices = self
             .indices
@@ -701,14 +711,15 @@ impl Dialect {
                 if done.messages.len() != before {
                     done.notes.push("v212_message_dropped_by_config");
                 }
-                if self.config.seat_mount_messages && bytes.get(..2) == Some(&[0x00, 0x08]) {
+                let echo = self.config.seat_mount_messages;
+                if echo != SeatMountEcho::Off && bytes.get(..2) == Some(&[0x00, 0x08]) {
                     let seats = live_objects::seated_v212(
                         bytes,
                         self.config.squad_entries,
                         &self.config.indices,
                     );
                     for seat in seats {
-                        done.messages.push(mount_seat(seat));
+                        done.messages.push(mount_seat(seat, echo));
                     }
                 }
                 done
@@ -747,11 +758,10 @@ impl Dialect {
             notes.dedup();
             return (messages, notes);
         }
-        let messages = if done.bytes.is_empty() {
-            Vec::new()
-        } else {
-            vec![done.bytes]
-        };
+        let mut messages: Vec<Vec<u8>> = done.ahead.into_iter().collect();
+        if !done.bytes.is_empty() {
+            messages.push(done.bytes);
+        }
         (messages, done.notes)
     }
 
@@ -805,10 +815,10 @@ impl Dialect {
                         messages: if carried & !deferred == 0 {
                             Vec::new()
                         } else {
-                            vec![now.bytes]
+                            now.ahead.into_iter().chain([now.bytes]).collect()
                         },
                         notes,
-                        deferred: vec![later.bytes],
+                        deferred: later.ahead.into_iter().chain([later.bytes]).collect(),
                     });
                 }
                 let (messages, notes) = self.bounded_update(bytes);
@@ -949,11 +959,16 @@ impl Dialect {
     }
 }
 
-/// 2.12 MountSeat (`0228`, three u32): the vehicle's packed handle, the
-/// seat, the character's packed handle.
-fn mount_seat(seat: live_objects::Seat) -> Vec<u8> {
+/// 2.12 MountSeat (`0228`, three u32): the vehicle (a packed handle, or
+/// flagless as the client sends it), the seat, the character's packed handle.
+fn mount_seat(seat: live_objects::Seat, echo: SeatMountEcho) -> Vec<u8> {
     const HANDLE_FLAG: u32 = 0x0080_0000;
-    let vehicle = u32::from(seat.object_type) << 24 | HANDLE_FLAG | u32::from(seat.object_index);
+    let flag = if echo == SeatMountEcho::Flagless {
+        0
+    } else {
+        HANDLE_FLAG
+    };
+    let vehicle = u32::from(seat.object_type) << 24 | flag | u32::from(seat.object_index);
     let character = 3 << 24 | HANDLE_FLAG | u32::from(seat.character);
     let mut out = 0x0228u16.to_be_bytes().to_vec();
     out.extend(vehicle.to_be_bytes());
