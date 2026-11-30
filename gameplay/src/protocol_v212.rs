@@ -16,6 +16,7 @@
 //! serializers; only the numbers and the body status are recorded here.
 
 pub mod first_match;
+pub mod hold;
 pub mod live;
 pub mod live_objects;
 pub mod objects;

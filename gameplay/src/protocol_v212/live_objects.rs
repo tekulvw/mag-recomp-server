@@ -554,15 +554,8 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
             Unknown,
         ]),
         5 => Layout::same(vec![Bits(1), Bits(16), Unknown]),
-        6 => Layout::same(vec![
-            Bits(1),
-            Bits(16),
-            Unknown,
-            Unknown,
-            Unknown,
-            Unknown,
-            Unknown,
-        ]),
+        // 2.12 builds no client pool for DynamicSupplyPoint (or 0, 7, 15, 16, 22).
+        6 => return Err("v212_no_client_pool"),
         0 | 9 => return Err("v212_object_schema_unverified"),
         1 | 2 | 13 => return Err("v212_vehicle_schema_changed"),
         10 | 11 => return Err("v212_platoon_company_layout_unresolved"),
@@ -572,12 +565,12 @@ fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
 
 /// The types whose fields are identical in both builds.
 fn same_layout(v1_type: u8) -> bool {
-    matches!(v1_type, 4..=6 | 12 | 16..=19)
+    matches!(v1_type, 4 | 5 | 12 | 16..=19)
 }
 /// Same-layout types whose field widths the engine does not record. Their
 /// lists are copied as raw bits when nothing after them needs a change.
 fn copies_verbatim(v1_type: u8) -> bool {
-    matches!(v1_type, 4..=6)
+    matches!(v1_type, 4 | 5)
 }
 
 /// The 2.12 field index of a v1.0 field, for CorrectionAck items.
@@ -627,6 +620,22 @@ pub(crate) fn to_v1(
         map,
     };
     transcode(v212, cx, squad_entries, u32::MAX)
+}
+
+/// Whether a 2.12 update carries exactly GameState #0 with its active field set.
+pub(crate) fn creates_game_state(v212: &[u8]) -> bool {
+    let mut src = BitIn::new(v212);
+    let header = (|| {
+        src.read(16 + 32)?;
+        src.read(32 + 16)?;
+        let mask = src.read(V212_TYPE_BITS)?;
+        src.read(32)?;
+        Ok::<_, &'static str>(mask)
+    })();
+    matches!(header, Ok(mask) if mask == 1 << 8)
+        && src.read(1) == Ok(1)
+        && src.read(16) == Ok(0)
+        && src.read(2) == Ok(0b11)
 }
 
 fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {

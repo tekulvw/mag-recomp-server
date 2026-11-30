@@ -10,7 +10,7 @@ impl<W: Write> Engine<W> {
     pub fn tick_world(&mut self, now: Duration, wall: u64, request_id: String) -> Response {
         let mut response = self.tick_world_v1(now, wall, request_id);
         if let Some(dialect) = self.v212 {
-            self.v212_outbound(dialect, &mut response, wall);
+            self.v212_outbound(dialect, &mut response, now, wall);
         }
         response
     }
