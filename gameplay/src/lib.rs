@@ -2828,7 +2828,7 @@ impl<W: Write> Engine<W> {
                             .as_ref()
                             .map(|catalog| catalog.owner_teams().collect())
                             .unwrap_or_default();
-                        let acquisition: Vec<(u16, u8)> = self
+                        let acquisition: Vec<(u16, u8, bool)> = self
                             .acquisition_gameplay
                             .as_ref()
                             .map(|runtime| runtime.state.owner_teams().collect())

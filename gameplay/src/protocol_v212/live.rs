@@ -804,7 +804,7 @@ impl Dialect {
     /// team); see [`live_objects::IndexMap::with_acquisition_objectives`].
     pub fn with_acquisition_objectives(
         mut self,
-        objectives: impl IntoIterator<Item = (u16, u8)>,
+        objectives: impl IntoIterator<Item = (u16, u8, bool)>,
     ) -> Self {
         self.config.indices = self.config.indices.with_acquisition_objectives(objectives);
         self
