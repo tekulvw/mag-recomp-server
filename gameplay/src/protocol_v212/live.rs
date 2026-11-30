@@ -578,7 +578,9 @@ impl Dialect {
         let mut out = bytes.to_vec();
         out[..2].copy_from_slice(&v1.to_be_bytes());
         let inbound = self.cx(live_objects::Direction::ToV1);
-        let back = |handle| inbound.handle(handle);
+        // Handles in message bodies; seat messages name their vehicle without
+        // the handle flag, so flagless object IDs are renumbered too.
+        let back = |handle| inbound.object_id(handle);
         match message {
             Message::ClaimReservation => {
                 return claim_to_v1(self.opt_in, bytes).map(Inbound::Forward);
@@ -821,7 +823,7 @@ impl Dialect {
                 }
             }
             Message::ObjectiveInteraction | Message::KillSelf => handles_at(&mut out, &[2], |h| {
-                self.cx(live_objects::Direction::ToV212).handle(h)
+                self.cx(live_objects::Direction::ToV212).object_id(h)
             })?,
             _ => {}
         }

@@ -455,7 +455,11 @@ A seated character (Character state 14) names its vehicle in the state's
 three user-data bytes: object type, index and seat. The type is renumbered in
 both directions (an emplacement is 13 in v1.0 and 14 in 2.12) and an
 emplacement's index follows the emplacement index map, whether or not the
-emplacement family is switched on. `MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES=1`
+emplacement family is switched on. The seat messages (MountSeat `0228`,
+DisMountSeat `0229`) name their vehicle as `type << 24 | index` without the
+handle flag; such flagless object IDs in message bodies are renumbered and
+remapped like handles (an emplacement is 14 from the client, 13 for the engine).
+`MAG_GAMEPLAY_V212_SEAT_MOUNT_MESSAGES=1`
 (a test aid, off by default) follows every outbound ObjectUpdate that seats a
 character with a 2.12 MountSeat (`0228`: the vehicle's packed handle, the
 seat, the character's packed handle), in case the 2.12 client needs the mount
