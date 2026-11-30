@@ -3733,6 +3733,9 @@ mod runtime_profile_tests {
                 "valor:10,120.5,20",
                 "--development-spawn-correction",
                 "2:30,121,40",
+                // A second Valor point: Valor lives cycle through both.
+                "--development-spawn-correction",
+                "valor:11,120.5,21",
                 "--development-spawn-correction-delay-ms",
                 "2500",
             ]
@@ -3744,8 +3747,11 @@ mod runtime_profile_tests {
             (vec!["3:1,2,3"], "invalid_development_spawn_correction"),
             (vec!["0:1,2"], "invalid_development_spawn_correction"),
             (
-                vec!["0:1,2,3", "--development-spawn-correction", "valor:4,5,6"],
-                "duplicate_development_spawn_correction_faction",
+                std::iter::repeat_n(["0:1,2,3", "--development-spawn-correction"], 8)
+                    .flatten()
+                    .chain(["valor:4,5,6"])
+                    .collect(),
+                "too_many_development_spawn_correction_points",
             ),
             (
                 vec![

@@ -417,13 +417,27 @@ emplacement and turret worlds are not supported under 1793.
 
 #### Test-only spawn position correction
 
-`--development-spawn-correction FACTION:x,y,z` (repeatable, one per faction:
-`0`/`valor`, `1`/`raven`, `2`/`sver`) and
-`--development-spawn-correction-delay-ms MS` (default 3000, at most 120000)
-move a player of that faction to a fixed point a delay after each life
-starts, so test clients can meet each other or an objective quickly. It is
-off by default; without the flag the logs and messages are unchanged. It is
-for test worlds only: the point applies to every map the worker serves.
+`--development-spawn-correction FACTION:x,y,z` (faction `0`/`valor`,
+`1`/`raven` or `2`/`sver`) and `--development-spawn-correction-delay-ms MS`
+(default 3000, at most 120000) move a player of that faction to a fixed point
+a delay after each life starts, so test clients can meet each other or an
+objective quickly. It is off by default; without the flag the logs and
+messages are unchanged. It is for test worlds only: the points apply to every
+map the worker serves.
+
+Repeat the flag for one faction to give it an ordered list of up to 8 points.
+Each player's lives in a round take them in order (first life, first point;
+second life, second point; ...) and wrap after the last. The count is per
+player and starts again with each new round. For example:
+
+```
+--development-spawn-correction valor:B_POINT
+--development-spawn-correction valor:A_POINT
+--development-spawn-correction valor:C_POINT
+```
+
+A faction with one point behaves exactly as before. Records for a list of
+more than one point also carry `life_index`, `point_index` and `point_count`.
 
 The push is one ordinary reliable Character update with only field 5
 (position) set, sent to every recipient in the world, the owner included, with
