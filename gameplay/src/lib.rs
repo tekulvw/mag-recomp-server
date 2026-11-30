@@ -2106,12 +2106,30 @@ impl<W: Write> Engine<W> {
         wall_secs: u64,
     ) {
         let messages = std::mem::take(&mut response.messages);
-        for message in messages {
+        // A recipient's last own StatUpdate before CharacterStatsComplete is
+        // its end-of-game sheet, which 2.12 takes with the trailing bit set.
+        let mut final_sheets = std::collections::BTreeSet::new();
+        for (index, message) in messages.iter().enumerate() {
+            if !message.payload_hex.starts_with("0205") {
+                continue;
+            }
+            let own = format!("0204{:04x}", message.player_id);
+            if let Some(sheet) = messages[..index].iter().rposition(|m| {
+                m.reservation_id == message.reservation_id && m.payload_hex.starts_with(&own)
+            }) {
+                final_sheets.insert(sheet);
+            }
+        }
+        for (index, message) in messages.into_iter().enumerate() {
             let bytes = protocol::decode_hex(&message.payload_hex);
             let wire = bytes
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            let out = dialect.outbound(&bytes);
+            let out = if final_sheets.contains(&index) {
+                dialect.final_stats(&bytes)
+            } else {
+                dialect.outbound(&bytes)
+            };
             if dialect.config().hexdump {
                 for payload in out.messages.iter().filter(|m| m.starts_with(&[0x00, 0x08])) {
                     let _ = self.record(
@@ -2672,7 +2690,15 @@ impl<W: Write> Engine<W> {
                     (Some(wire_profile::RETAIL_V212_PROTOCOL), Some((opt_in, config)))
                         if application_id == 20231 =>
                     {
-                        Some(protocol_v212::live::Dialect::new(opt_in, config))
+                        let owners: Vec<(u16, u8)> = self
+                            .objective_catalog
+                            .as_ref()
+                            .map(|catalog| catalog.owner_teams().collect())
+                            .unwrap_or_default();
+                        Some(
+                            protocol_v212::live::Dialect::new(opt_in, config)
+                                .with_objective_owners(owners),
+                        )
                     }
                     _ => None,
                 };
@@ -2750,6 +2776,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_drop_messages"] = json!(config.dropped_messages());
                     configured["v212_defer_types"] = json!(config.defer_type_numbers());
                     configured["v212_round_seconds"] = json!(config.round_seconds);
+                    configured["v212_stateactor_extra"] = json!(config.indices.state_extra());
                     configured["v212_objective_states"] = json!(config.indices.describe_states());
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;

@@ -14,9 +14,9 @@
 //!   times sit before the flags byte.
 //! - **Squad (8 → 9):** a bool and a u32 are appended to the base (16, 17); 8
 //!   ability slots instead of 6 (18..25); the two masks (26, 27); then
-//!   `squad_entries` iterated (signed char, u16) entries. v1.0's single entry
-//!   (fields 24, 25) is entry 0. The entry count is runtime data in the 2.12
-//!   client, so it is configuration (see [`super::live::LiveConfig`]).
+//!   the (signed char, u16) "spawnMembers" pair, exactly one in 2.12 (v1.0
+//!   fields 24, 25), for 30 fields. [`super::live::LiveConfig`] can override
+//!   the pair count.
 //! - **Objective, Projectile, Mine, DynamicSupplyPoint, DmgVolume:** the same
 //!   fields under the new type number.
 //! - **Everything else** (vehicles, emplacements, platoons, companies, AiSquad,
@@ -205,7 +205,12 @@ pub struct IndexMap {
     objectives: usize,
     /// v1.0 objective state → 2.12 state (identity by default).
     states: [u8; 256],
+    /// The two u8 members 2.12 appends to the StateActor, when overridden.
+    state_extra: Option<[u8; 2]>,
+    /// Each objective's owning (defending) team by v1.0 index; 0xff unknown.
+    owners: [u8; MAX_OBJECTIVES],
 }
+const MAX_OBJECTIVES: usize = 128;
 const MAX_REMAPS: usize = 64;
 impl Default for IndexMap {
     fn default() -> Self {
@@ -215,6 +220,8 @@ impl Default for IndexMap {
             objective: [(0, 0); MAX_REMAPS],
             objectives: 0,
             states: std::array::from_fn(|i| i as u8),
+            state_extra: None,
+            owners: [0xff; MAX_OBJECTIVES],
         }
     }
 }
@@ -237,6 +244,44 @@ impl IndexMap {
             self.states[usize::from(from)] = to;
         }
         Ok(self)
+    }
+    /// Sets the two u8 members 2.12 appends to an objective's StateActor.
+    pub fn with_state_extra(mut self, extra: [u8; 2]) -> Self {
+        self.state_extra = Some(extra);
+        self
+    }
+    /// The override, if any.
+    pub fn state_extra(&self) -> Option<[u8; 2]> {
+        self.state_extra
+    }
+    /// Sets each objective's owning team (v1.0 index, team).
+    pub fn with_objective_owners(mut self, owners: impl IntoIterator<Item = (u16, u8)>) -> Self {
+        for (index, team) in owners {
+            if let Some(slot) = self.owners.get_mut(usize::from(index)) {
+                *slot = team;
+            }
+        }
+        self
+    }
+    /// The StateActor's 2.12 members for one objective in a v1.0 state:
+    /// the owning team, then the controlling team. Attackers control an
+    /// objective they activated, are holding, completed or are retaking from;
+    /// otherwise its owner does. Unknown owners count as team 0.
+    fn owner_and_controller(&self, object: Option<u16>, state: u8) -> [u8; 2] {
+        if let Some(extra) = self.state_extra {
+            return extra;
+        }
+        let owner = object
+            .and_then(|index| self.owners.get(usize::from(index)).copied())
+            .filter(|team| *team <= 2)
+            .unwrap_or(0);
+        let attacker_holds = matches!(state, 3 | 4 | 7 | 10);
+        let controller = if attacker_holds && owner <= 1 {
+            1 - owner
+        } else {
+            owner
+        };
+        [owner, controller]
     }
     fn state(&self, direction: Direction, state: u8) -> u8 {
         match direction {
@@ -308,7 +353,10 @@ impl IndexMap {
             .map_or(index, |(from, _)| *from)
     }
     pub fn is_empty(&self) -> bool {
-        self.squads == 0 && self.objectives == 0 && self.describe_states().is_empty()
+        self.squads == 0
+            && self.objectives == 0
+            && self.describe_states().is_empty()
+            && self.state_extra.is_none()
     }
     /// `v1=v212` pairs per kind, for records.
     pub fn describe(&self, kind: IndexKind) -> String {
@@ -383,6 +431,8 @@ pub(crate) struct Cx<'a> {
     pub direction: Direction,
     pub map: &'a IndexMap,
     pub fields: &'a FieldFilter,
+    /// The v1.0 index of the object being transcoded, when known.
+    pub object: Option<u16>,
 }
 impl Cx<'_> {
     fn index(&self, kind: IndexKind, index: u16) -> u16 {
@@ -462,7 +512,11 @@ fn transcode_payload(
             dst.copy(src, 32 + 16)?;
             // 2.12 appends two u8 members (64 bits in all); v1.0 has neither.
             match direction {
-                Direction::ToV212 => dst.write(0, 16),
+                Direction::ToV212 => {
+                    let [owner, controller] = cx.map.owner_and_controller(cx.object, state);
+                    dst.write(u64::from(owner), 8)?;
+                    dst.write(u64::from(controller), 8)
+                }
                 Direction::ToV1 => src.read(16).map(|_| ()),
             }
         }
@@ -719,6 +773,7 @@ pub(crate) fn to_v212_with(
         direction: Direction::ToV212,
         map,
         fields,
+        object: None,
     };
     match transcode(v1, cx, squad_entries, allowed) {
         Ok(done) => done,
@@ -739,6 +794,7 @@ pub(crate) fn to_v1(
         direction: Direction::ToV1,
         map,
         fields: &ALL_FIELDS,
+        object: None,
     };
     transcode(v212, cx, squad_entries, u32::MAX)
 }
@@ -968,12 +1024,24 @@ fn transcode(
             if present == 0 {
                 break;
             }
-            match v1_type.and_then(IndexKind::of_v1_type) {
-                Some(kind) => cx.remap16(kind, &mut src, &mut body)?,
-                None => body.copy(&mut src, 16)?,
-            }
+            let index = src.read(16)? as u16;
+            let (out_index, v1_index) = match v1_type.and_then(IndexKind::of_v1_type) {
+                Some(kind) => {
+                    let other = cx.index(kind, index);
+                    match direction {
+                        Direction::ToV212 => (other, index),
+                        Direction::ToV1 => (other, other),
+                    }
+                }
+                None => (index, index),
+            };
+            body.write(out_index.into(), 16)?;
             let fields = cx.fields.allowed(dst_type);
-            transcode_object(&layout, &mut src, &mut body, cx, fields, &mut notes)?;
+            let object_cx = Cx {
+                object: Some(v1_index),
+                ..cx
+            };
+            transcode_object(&layout, &mut src, &mut body, object_cx, fields, &mut notes)?;
         }
     }
     if exact_end {

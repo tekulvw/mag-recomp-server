@@ -580,6 +580,19 @@ impl ObjectiveCatalog {
     pub fn object_count(&self) -> usize {
         self.objects.len()
     }
+    /// Each objective's authored owning team, by object index.
+    pub(crate) fn owner_teams(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
+        self.objects.iter().filter_map(|object| {
+            object
+                .scoring
+                .as_ref()
+                .map(|s| s.owner_team)
+                .or_else(|| object.interaction.as_ref().map(|i| i.owner_team))
+                .or_else(|| object.demolition.as_ref().map(|d| d.owner_team))
+                .or_else(|| object.repair.map(|r| r.owner_team))
+                .map(|team| (object.object_index, team))
+        })
+    }
     pub(crate) fn bound_objects(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
         self.objects
             .iter()

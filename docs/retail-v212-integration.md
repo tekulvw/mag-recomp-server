@@ -333,8 +333,22 @@ confirm:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAG_GAMEPLAY_V212_SQUAD_ENTRIES` | `1` | Iterated (signed char, u16) entries at the end of a 2.12 Squad (0-16). The 2.12 client registers them while iterating a runtime container until a sentinel, so no code constant gives the count. v1.0 has one such entry (fields 24 and 25), carried as entry 0; with 0 it is dropped. |
+| `MAG_GAMEPLAY_V212_SQUAD_ENTRIES` | `1` | The (signed char, u16) "spawnMembers" pairs at the end of a 2.12 Squad. 2.12 always has exactly one (30 fields, v1.0 fields 24 and 25), confirmed by a native join where 0 hung the client; this only overrides it (0-16). |
 | `MAG_GAMEPLAY_V212_ROLE_TEAM` | `0` | GameInfo's attacker/defender role team (-1 to 2). The 2.12 server's fallback is the first team holding a role, team 0 in attack/defence modes. |
+
+**CharacterStats (`0215`).** 2.12 renumbered the stat IDs: only None,
+TotalExperience and BattleExperience keep their v1.0 numbers. It inserted
+BattleExperienceRaw (3), AutoMatchBonus (8), HappyHourBonus (12),
+TotalAwardedCash (13), EnemyVehicleAssists (23) and EnemyTurretAssists (26) and
+appended IDs from 127, so v1.0 IDs 3-6 move up by 1, 7-9 by 2, 0x0A-0x12 by 4,
+0x13-0x14 by 5 and 0x15-0x78 by 6 (Deaths 0x0C becomes 0x10). v1.0 IDs above
+0x78 have no 2.12 number and are dropped (noted `v212_stat_without_212_id`).
+The trailing bit selects how the client applies the values: clear updates the
+scoreboard row (TotalExperience, BattleExperience, kills, assists, deaths,
+streak); set stores every ID into the local player's full stat sheet, which
+the results screens read. A recipient's own StatUpdate that comes last before
+CharacterStatsComplete (`0216`) in a reply is its end-of-game sheet and goes
+out with the bit set; every other one keeps it clear.
 
 **Holding gameplay messages.** The 2.12 client builds its replication pools
 lazily after GameInfo, and an ObjectUpdate that arrives before they exist hangs
@@ -378,6 +392,7 @@ finer switches go with them:
 | `MAG_GAMEPLAY_V212_FIELDS` | all | `type:field,...;type:...` with type names or 2.12 numbers and 2.12 field indices. A changed field not listed for its type goes out unchanged (noted `v212_field_filtered`); unlisted types keep every field. |
 | `MAG_GAMEPLAY_V212_OBJECTIVE_STATES` | identity | `v1=v212` pairs (u8) renumbering the objective StateActor state, in case 2.12 renumbered its states. |
 | `MAG_GAMEPLAY_V212_ROUND_SECONDS` | `1200` | After GameInfo, 1793 clients get ClockEndGameTime (`020E`: one u32, the round's end in server-clock ms) at the match start plus this many seconds, for the HUD's countdown (0-86400; 0 sends none). It is a gameplay message, so the snapshot hold holds it. EndOfGame (`020D`) stays the real round end only. |
+| `MAG_GAMEPLAY_V212_STATEACTOR_EXTRA` | unset | Overrides, as `<owner>,<controller>`, the two team indices 2.12 appends to every objective's StateActor (numbers, or `attacker` = team 0 / `defender` = team 1). By default the owner is the objective catalog's owning team and the controller is the owner, or the attacking team while the objective is Activated, Deactivating, Completed or Retaking. |
 | `MAG_GAMEPLAY_V212_DEFER_TYPES` | none | Object types (names or 2.12 numbers) whose updates wait until the client sends EnterGame, whatever the snapshot hold does. A mixed update is split: the rest goes as usual, the deferred part (same sequence) after EnterGame. Recorded as `v212_snapshot_stage` `deferred_released`. |
 | `MAG_GAMEPLAY_V212_DROP_MESSAGES` | none | Up to 8 hex 2.12 message IDs (for example `0215`) that are never sent (noted `v212_message_dropped_by_config`). |
 
@@ -391,7 +406,8 @@ sides of a list must be unique. The Sabotage Cosmodrome level authors no
 objective IDs, and its objective and squad order matches v1.0, so no remap is
 needed there.
 
-Platoon and Company layouts stay unresolved and are dropped; vehicle,
+Platoon and Company stay dropped until a live send confirms their layouts
+(each is expected to end with exactly one signed char); vehicle,
 emplacement and turret worlds are not supported under 1793.
 
 ### Offline 2.12 gameplay wire

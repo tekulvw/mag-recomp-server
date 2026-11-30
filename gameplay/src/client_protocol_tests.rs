@@ -206,6 +206,8 @@ fn a_212_world_joins_through_the_live_transcoder() {
     let mut engine = v212_engine();
     let configured = configure(&mut engine, Some(1793));
     assert!(configured.ok, "{:?}", configured.error);
+    // The synthetic catalog's owners reach the StateActor members.
+    assert!(engine.v212.unwrap().config().indices != Default::default());
     let logged = records(&engine, "match_configured");
     assert_eq!(logged[0]["protocol"], 1793);
     assert_eq!(logged[0]["v212_squad_entries"], 1);
@@ -405,4 +407,51 @@ fn the_hexdump_records_only_outbound_object_updates() {
     let dumped = records(&engine, "v212_update_hex");
     assert_eq!(dumped.len(), 1);
     assert_eq!(dumped[0]["hex"], response.messages[0].payload_hex);
+}
+
+#[test]
+fn the_own_stats_before_stats_complete_carry_the_final_sheet_bit() {
+    use crate::protocol_v212::live::LiveConfig;
+    let mut engine = engine();
+    let config = LiveConfig::default().with_hold(Some("off"), None).unwrap();
+    engine.enable_protocol_1793(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    );
+    assert!(configure(&mut engine, Some(1793)).ok);
+    let retail = engine.wire_profile;
+    let stats = |index| {
+        protocol::encode_hex(
+            &protocol::StatUpdate {
+                character_index: index,
+                stats: vec![protocol::StatValue { stat: 2, value: 30 }],
+            }
+            .encode_with_profile(retail)
+            .unwrap(),
+        )
+    };
+    let message = |payload_hex: String| OutboundMessage {
+        reservation_id: "synthetic-reservation-0000".into(),
+        world_id: 1,
+        player_id: 0,
+        plugin_id: 1,
+        payload_hex,
+    };
+    let mut response = Response::success("synthetic".into());
+    // A peer's row, then the recipient's own row twice, then Complete.
+    for payload in [stats(1), stats(0), stats(0), "0205".into()] {
+        response.messages.push(message(payload));
+    }
+    let dialect = engine.v212.unwrap();
+    engine.v212_outbound(dialect, &mut response, Duration::ZERO, 1);
+    let bits: Vec<_> = response
+        .messages
+        .iter()
+        .map(|m| protocol::decode_hex(&m.payload_hex))
+        .collect();
+    assert_eq!(bits.len(), 4);
+    assert_eq!(*bits[0].last().unwrap(), 0x00);
+    assert_eq!(*bits[1].last().unwrap(), 0x00);
+    assert_eq!(*bits[2].last().unwrap(), 0x80);
+    assert_eq!(bits[3], [0x02, 0x16]);
 }

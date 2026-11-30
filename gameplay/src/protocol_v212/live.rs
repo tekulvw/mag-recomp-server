@@ -61,6 +61,11 @@ pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
 pub const ROUND_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_ROUND_SECONDS";
 /// 2.12 ClockEndGameTime: one u32, the round's end on the server clock (ms).
 pub const CLOCK_END_GAME_TIME: u16 = 0x020e;
+/// `<owner>,<controller>`: overrides the two team indices 2.12 appends to
+/// every objective's StateActor (by default the catalog's owning team and
+/// the team controlling it now). Each is a number or `attacker` (team 0) /
+/// `defender` (team 1).
+pub const STATEACTOR_EXTRA_ENV: &str = "MAG_GAMEPLAY_V212_STATEACTOR_EXTRA";
 /// Bisecting aid: 2.12 message IDs (hex, `,`-separated) never sent.
 pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
@@ -70,9 +75,9 @@ const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 /// Explicit assumptions a first native join confirms or corrects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveConfig {
-    /// Iterated Squad entries the 2.12 client registers. Its loop runs over a
-    /// runtime container until a sentinel, so no code constant gives the count.
-    /// v1.0 has one such entry (fields 24, 25), so 1 is the default.
+    /// The (signed char, u16) "spawnMembers" pairs at the end of a 2.12
+    /// Squad. 2.12 always registers exactly one (30 fields), the pair v1.0
+    /// sends as fields 24 and 25; this is an override, not a guess.
     pub squad_entries: u8,
     /// GameInfo's attacker/defender role team. The 2.12 server's fallback is the
     /// first team holding a role; in attack/defence modes that is team 0.
@@ -139,7 +144,23 @@ impl LiveConfig {
         )?
         .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
         .with_defer_types(var(DEFER_TYPES_ENV).as_deref())?
-        .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())
+        .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())?
+        .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+    }
+    pub fn with_state_actor_extra(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(self);
+        };
+        let parse = |v: &str| match v.trim() {
+            "attacker" => Ok(0),
+            "defender" => Ok(1),
+            n => n.parse::<u8>().map_err(|_| "invalid_v212_stateactor_extra"),
+        };
+        let (a, b) = value
+            .split_once(',')
+            .ok_or("invalid_v212_stateactor_extra")?;
+        self.indices = self.indices.with_state_extra([parse(a)?, parse(b)?]);
+        Ok(self)
     }
     pub fn with_round_seconds(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
@@ -349,11 +370,18 @@ impl Dialect {
     pub fn config(&self) -> LiveConfig {
         self.config
     }
+    /// Records each objective's owning team (v1.0 index, team) for the
+    /// StateActor's owner and controller members.
+    pub fn with_objective_owners(mut self, owners: impl IntoIterator<Item = (u16, u8)>) -> Self {
+        self.config.indices = self.config.indices.with_objective_owners(owners);
+        self
+    }
     fn cx(&self, direction: live_objects::Direction) -> live_objects::Cx<'_> {
         live_objects::Cx {
             direction,
             map: &self.config.indices,
             fields: &live_objects::ALL_FIELDS,
+            object: None,
         }
     }
 
@@ -442,6 +470,30 @@ impl Dialect {
     }
 
     /// One engine (v1.0) message → its 2.12 messages.
+    /// The local player's end-of-game stat sheet: CharacterStats with the
+    /// trailing bit set, which 2.12 stores into the full per-ID sheet the
+    /// results screens read (clear, it only updates the scoreboard row).
+    pub fn final_stats(&self, bytes: &[u8]) -> Outbound {
+        if bytes.get(..2) != Some(&[0x02, 0x04]) {
+            return self.outbound(bytes);
+        }
+        match stats_to_v212(bytes, true) {
+            Ok((stats, dropped)) => Outbound {
+                messages: vec![stats],
+                notes: if dropped {
+                    vec!["v212_stat_without_212_id"]
+                } else {
+                    Vec::new()
+                },
+                deferred: Vec::new(),
+            },
+            Err(reason) => Outbound {
+                messages: Vec::new(),
+                notes: vec![reason],
+                deferred: Vec::new(),
+            },
+        }
+    }
     pub fn outbound(&self, bytes: &[u8]) -> Outbound {
         match self.try_outbound(bytes) {
             Ok(mut done) => {
@@ -550,8 +602,17 @@ impl Dialect {
         match message {
             Message::ScoreChange => out = widen_team(&out, &[16, 3])?,
             Message::EndOfGame => out = widen_team(&out, &[1, 32])?,
-            // One trailing bool bit of unproven meaning: 0.
-            Message::CharacterStats => out.push(0),
+            Message::CharacterStats => {
+                let (stats, dropped) = stats_to_v212(&out, false)?;
+                out = stats;
+                if dropped {
+                    return Ok(Outbound {
+                        messages: vec![out],
+                        notes: vec!["v212_stat_without_212_id"],
+                        deferred: Vec::new(),
+                    });
+                }
+            }
             Message::ObjectiveInteraction | Message::KillSelf => handles_at(&mut out, &[2], |h| {
                 self.cx(live_objects::Direction::ToV212).handle(h)
             })?,
@@ -660,6 +721,65 @@ impl Dialect {
         items.iter().for_each(|item| out.extend(item));
         Ok(out)
     }
+}
+
+/// A v1.0 stat ID's 2.12 number. 2.12 inserted BattleExperienceRaw (3),
+/// AutoMatchBonus (8), HappyHourBonus (12), TotalAwardedCash (13),
+/// EnemyVehicleAssists (23) and EnemyTurretAssists (26), and appended IDs
+/// from 127; only None, TotalExperience and BattleExperience keep theirs.
+/// v1.0 IDs past 0x78 have no 2.12 number.
+pub fn stat_to_v212(v1: u8) -> Option<u8> {
+    Some(match v1 {
+        0..=2 => v1,
+        3..=6 => v1 + 1,
+        7..=9 => v1 + 2,
+        0x0a..=0x12 => v1 + 4,
+        0x13..=0x14 => v1 + 5,
+        0x15..=0x78 => v1 + 6,
+        _ => return None,
+    })
+}
+
+/// v1.0 StatUpdate (`0204`: u16 index, u8 count, count × (u8 ID, var-u32))
+/// → 2.12 CharacterStats (`0215`): IDs renumbered, entries without a 2.12 ID
+/// dropped (returned as `true`), then the trailing bit (`final_sheet`).
+fn stats_to_v212(bytes: &[u8], final_sheet: bool) -> Result<(Vec<u8>, bool), &'static str> {
+    let count = usize::from(*bytes.get(4).ok_or("invalid_v1_stats")?);
+    let mut entries = Vec::new();
+    let mut at = 5;
+    for _ in 0..count {
+        let id = *bytes.get(at).ok_or("invalid_v1_stats")?;
+        let start = at + 1;
+        let mut end = start;
+        loop {
+            let byte = *bytes.get(end).ok_or("invalid_v1_stats")?;
+            end += 1;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        entries.push((id, &bytes[start..end]));
+        at = end;
+    }
+    if at != bytes.len() {
+        return Err("invalid_v1_stats");
+    }
+    let mut out = Message::CharacterStats
+        .v212_id(OptIn(()))
+        .to_be_bytes()
+        .to_vec();
+    out.extend_from_slice(&bytes[2..4]);
+    let kept: Vec<_> = entries
+        .iter()
+        .filter_map(|(id, value)| stat_to_v212(*id).map(|id| (id, *value)))
+        .collect();
+    out.push(kept.len() as u8);
+    for (id, value) in &kept {
+        out.push(*id);
+        out.extend_from_slice(value);
+    }
+    out.push(u8::from(final_sheet) << 7);
+    Ok((out, kept.len() != entries.len()))
 }
 
 /// Byte offsets of packed handles in client bodies that keep their layout.
