@@ -308,14 +308,15 @@ impl LiveConfig {
         };
         Ok(self)
     }
-    /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
-    /// Sends created Turrets ahead of their parents (`1`), a test aid.
+    /// Whether created Turrets go ahead of their parents (default with
+    /// `turret`; `0` restores the single update).
     pub fn with_turret_create_first(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.indices = self
             .indices
             .with_vehicles(self.indices.vehicles().with_turret_create_first(value)?);
         Ok(self)
     }
+    /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
     pub fn with_emplacement_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.indices = self
             .indices

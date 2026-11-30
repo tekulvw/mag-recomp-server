@@ -81,8 +81,9 @@ pub const TURRET_INVENTORY_SLOTS_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_INVENTORY
 /// Test aid: `<v1 index>:<2.12 index>` sends that one emplacement, at that
 /// 2.12 index, and drops every other (`v212_emplacement_filtered`).
 pub const EMPLACEMENT_ONLY_ENV: &str = "MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY";
-/// `1`: a newly created Turret goes out in its own update ahead of its
-/// parent's (see [`Vehicles::with_turret_create_first`]).
+/// `0`: a newly created Turret goes out in the same update as its parent
+/// instead of in its own update ahead of it (the default with `turret`; see
+/// [`Vehicles::with_turret_create_first`]).
 pub const TURRET_CREATE_FIRST_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST";
 
 const GROUND: u8 = 1;
@@ -125,12 +126,16 @@ impl Vehicles {
     /// The 2.12 client decodes an update's lists in ascending type order, so
     /// a parent (emplacement 14, ground vehicle 1) created in the same update
     /// as its Turrets (21) names Turrets that do not exist yet, and the client
-    /// attaches no turret kit to the seat. With this on, the Turrets a parent
-    /// creates go out first in their own update (active, turret_owner, owner,
-    /// inventory), followed by the parent's update with its `turret_N`.
+    /// attaches no turret kit to the seat. On by default with `turret`: the
+    /// Turrets a parent creates go out first in their own update (active,
+    /// owner, turret_owner, inventory), followed by the parent's update with
+    /// its `turret_N`. Live (2026-11-30), only this order gave the gunner its
+    /// tracers and hits and other clients the turret's rotation and fire.
+    /// `0` restores the single update; unset keeps the default.
     pub fn with_turret_create_first(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.turret_create_first = match value.unwrap_or("").trim() {
-            "" | "0" => false,
+            "" => self.turret_create_first,
+            "0" => false,
             "1" => true,
             _ => return Err("invalid_v212_turret_create_first"),
         };
@@ -187,6 +192,7 @@ impl Vehicles {
                     .ok_or("invalid_v212_turret_inventory_slots")?,
             );
         }
+        vehicles.turret_create_first = vehicles.turrets;
         Ok(vehicles)
     }
     pub fn emplacements(self) -> bool {
