@@ -259,6 +259,7 @@ impl<W: Write> Engine<W> {
             v212_enabled: None,
             v212: None,
             v212_holds: None,
+            v212_game_state: Default::default(),
             v212_noted: Default::default(),
             last_wall_secs: 0,
             last_gameplay_denial: None,
