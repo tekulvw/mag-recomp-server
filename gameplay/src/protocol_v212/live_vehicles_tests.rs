@@ -177,11 +177,19 @@ fn a_created_emplacement_creates_its_first_turret() {
     assert_eq!(b.read(3).unwrap(), 0, "turret_1..3");
     skip(&mut b, 1 + 120 + 1 + 8 + 1 + 16 + 3);
     assert_eq!(b.read(1).unwrap(), 0, "end of emplacements");
-    // Turret slot 8: active, no gunner, its parent's 2.12 index.
+    // Turret slot 8: active, owned by the server, no gunner.
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
     assert_eq!(b.read(2).unwrap(), 0b11, "active");
-    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 0xffff, "owner");
-    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11, "turret_owner");
+    assert_eq!(
+        b.read(1 + 16).unwrap(),
+        1 << 16 | 0x105,
+        "owner: the server"
+    );
+    assert_eq!(
+        b.read(1 + 16).unwrap(),
+        1 << 16 | 0xffff,
+        "turret_owner: no gunner"
+    );
     assert_eq!(b.read(6).unwrap(), 0);
     assert_eq!(b.read(1).unwrap(), 0, "end of turrets");
     assert!(b.remaining() < 8);
@@ -224,8 +232,16 @@ fn a_created_turret_can_go_out_ahead_of_its_emplacement() {
     assert_eq!((sequence, mask), (20, 1 << 21));
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 8);
     assert_eq!(b.read(2).unwrap(), 0b11, "active");
-    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 0xffff, "owner");
-    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 11, "turret_owner");
+    assert_eq!(
+        b.read(1 + 16).unwrap(),
+        1 << 16 | 0x105,
+        "owner: the server"
+    );
+    assert_eq!(
+        b.read(1 + 16).unwrap(),
+        1 << 16 | 0xffff,
+        "turret_owner: no gunner"
+    );
     assert_eq!(b.read(6).unwrap(), 0);
     assert_eq!(b.read(1).unwrap(), 0, "end of turrets");
     assert!(b.remaining() < 8);
@@ -433,9 +449,8 @@ fn switched_on_ground_vehicles_carry_the_driver_and_gunner() {
     assert_eq!(b.read(19).unwrap(), 0);
     assert_eq!(b.read(1).unwrap(), 0, "end of ground vehicles");
     assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 35);
-    assert_eq!(b.read(1).unwrap(), 0);
-    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 9, "gunner");
-    assert_eq!(b.read(1).unwrap(), 0);
+    assert_eq!(b.read(2).unwrap(), 0, "active, owner");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 9, "gunner: turret_owner");
     assert_eq!(b.read(1 + 11).unwrap(), 1 << 11 | 5, "yaw");
     assert_eq!(b.read(5 + 1).unwrap(), 0);
     assert!(b.remaining() < 8);
@@ -756,10 +771,10 @@ fn objective_interaction_handles_are_unchanged() {
     }
 }
 
-/// The gunner's client owns the Turret (its f1) from the mount until the exit,
-/// so its own aim is not overwritten. A mount sends the owner and inventory
-/// only: re-sending the binding (turret_owner, turret_N) resets the client's
-/// turret kit.
+/// The gunner is the Turret's turret_owner (f2) from the mount until the exit:
+/// the 2.12 client gives the Turret's aim and items to that client index. A
+/// mount sends turret_owner and the inventory; the parent's turret_N goes with
+/// the creation only (re-sending it resets the client's turret kit).
 #[test]
 fn a_gunner_owns_the_turret_until_it_leaves() {
     let map = vehicles("emplacement,turret", Some("3"));
@@ -806,13 +821,13 @@ fn a_gunner_owns_the_turret_until_it_leaves() {
             }
         }
         assert_eq!(reader.read(1).unwrap(), 0);
-        // Turret list: slot 8, owner (1) and, on a mount, the inventory (5);
-        // never turret_owner (2), which goes with the creation only.
+        // Turret list: slot 8, the gunner as turret_owner (2) and, on a
+        // mount, the inventory (5); the owner (1) stays the server's.
         assert_eq!(reader.read(1 + 16).unwrap(), 1 << 16 | 8);
         for field in 0..9 {
             if reader.read(1).unwrap() == 1 {
                 match field {
-                    1 => found = Some(reader.read(16).unwrap()),
+                    2 => found = Some(reader.read(16).unwrap()),
                     5 => {
                         assert_eq!(reader.read(8).unwrap(), 2, "inventory version");
                         for _ in 0..3 {

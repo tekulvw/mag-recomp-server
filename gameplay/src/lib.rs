@@ -2180,11 +2180,6 @@ impl<W: Write> Engine<W> {
                     protocol_v212::live::set_update_sequence(part, first);
                 }
             }
-            if dialect.config().update_client_index {
-                for part in out.messages.iter_mut().chain(out.deferred.iter_mut()) {
-                    protocol_v212::live::set_update_client(part, message.player_id);
-                }
-            }
             if dialect.config().hexdump {
                 // ObjectUpdates, CharacterStats(+Complete) and ClockEndGameTime.
                 let dumped = |m: &&Vec<u8>| {
@@ -2865,7 +2860,6 @@ impl<W: Write> Engine<W> {
                         json!(config.indices.vehicles().turret_create_first());
                     configured["v212_emplacement_only"] =
                         json!(config.indices.vehicles().emplacement_only());
-                    configured["v212_update_client_index"] = json!(config.update_client_index);
                     configured["v212_seat_mount_messages"] =
                         json!(config.seat_mount_messages.describe());
                     if !config.indices.is_empty() {
