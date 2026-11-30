@@ -104,10 +104,14 @@ def render(assets, items_path, native_rules_path, *, game_archive=None, retail_b
     skills = resources['character_skills.zpr']['MagCharacterSkillTable']['Skills']
     repair_skills = {key: row for key, row in skills.items()
                      if row['MagCharacterSkill'].get('Default', {}).get('Modifier') == 'kCharModRepairAmount'}
-    profiles = []
+    profiles, skipped = [], []
     for key, wrapper in resources['vehicles.zpr']['VehicleTable']['Vehicle_Types'].items():
         row = wrapper['VehicleTypeData']
         if row['Type'] not in ('DefensiveEmplacement', 'DefensiveEmplacementNoTurret'):
+            # Another emplacement family (2.12 adds IFV_DefensiveEmplacement) is
+            # not projected; name it instead of dropping it silently.
+            if 'Emplacement' in row['Type']:
+                skipped.append({'vehicle_type': row['Type'], 'vehicle_row': key})
             continue
         for faction, faction_key in enumerate(('Faction_Green', 'Faction_Black', 'Faction_Red')):
             for vehicle in row[faction_key]['Vehicle_Data'].values():
@@ -140,6 +144,11 @@ def render(assets, items_path, native_rules_path, *, game_archive=None, retail_b
                         'Demolition objectives and vehicle emplacement bodies have separate runtime objects.',
                         'Hit-location enum meaning, team gates, collision and wire behavior require native/runtime evidence.'],
     }
+    if skipped:
+        # Maps whose spawn points name these types have no structure profile.
+        catalog['skipped_emplacement_types'] = skipped
+        print('warning: emplacement types not projected: '
+              + ', '.join(row['vehicle_type'] for row in skipped), file=sys.stderr)
     if archive_digest is not None:
         catalog['source_archive_sha256'] = archive_digest
         catalog['retail_item_binding_sha256'] = sha(binding_raw)

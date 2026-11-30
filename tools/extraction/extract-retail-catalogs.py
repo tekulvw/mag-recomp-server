@@ -75,10 +75,14 @@ def render(archive_path, items_path, skills_output, structures_output, native_ru
     skill_rows = resources['scripts/character_skills.zpr']['MagCharacterSkillTable']['Skills']
     repair_skills = {key: row for key, row in skill_rows.items()
                      if row['MagCharacterSkill'].get('Default', {}).get('Modifier') == 'kCharModRepairAmount'}
-    profiles = []
+    profiles, skipped = [], []
     for key, wrapper in resources['scripts/vehicles.zpr']['VehicleTable']['Vehicle_Types'].items():
         row = wrapper['VehicleTypeData']
         if row['Type'] not in ('DefensiveEmplacement', 'DefensiveEmplacementNoTurret'):
+            # Another emplacement family (2.12 adds IFV_DefensiveEmplacement) is
+            # not projected; name it instead of dropping it silently.
+            if 'Emplacement' in row['Type']:
+                skipped.append({'vehicle_type': row['Type'], 'vehicle_row': key})
             continue
         for faction, faction_key in enumerate(('Faction_Green', 'Faction_Black', 'Faction_Red')):
             for vehicle in row[faction_key]['Vehicle_Data'].values():
@@ -112,6 +116,11 @@ def render(archive_path, items_path, skills_output, structures_output, native_ru
                         'Retail bunker/emplacement placement lives in level data and is not part of this catalog.',
                         'Native rule constants are prototype-derived and unverified for retail.'],
     }
+    if skipped:
+        # Maps whose spawn points name these types have no structure profile.
+        structures['skipped_emplacement_types'] = skipped
+        print('warning: emplacement types not projected: '
+              + ', '.join(row['vehicle_type'] for row in skipped), file=sys.stderr)
     return {skills_output: encode(skills), structures_output: encode(structures)}
 
 
