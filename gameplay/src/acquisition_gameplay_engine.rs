@@ -297,6 +297,9 @@ pub(crate) struct Runtime {
     /// reservation, so a deadline goes out once per change.
     pub(crate) published_vehicle_deadlines: BTreeMap<String, u32>,
     structural: Option<crate::acquisition_structural::Runtime>,
+    /// Arrivals the 2.12 auto-deliver test lever completed without a driver,
+    /// by token: their delivery still costs the defenders its score.
+    pub(crate) driverless_deliveries: std::collections::BTreeSet<u32>,
     /// Admitted client Arrival contacts by Arrival token, consumed by delivery.
     pub(crate) arrival_requests: BTreeMap<u32, crate::acquisition_delivery::ArrivalRequest>,
 }
@@ -313,6 +316,7 @@ impl Runtime {
             last_ground_update: None,
             vehicle_waves: None,
             published_vehicle_deadlines: BTreeMap::new(),
+            driverless_deliveries: std::collections::BTreeSet::new(),
             arrival_requests: BTreeMap::new(),
         }
     }
@@ -1020,6 +1024,18 @@ impl<W: Write> Engine<W> {
                         Ok(())
                     })?;
                     *round.rates_mut() = rates;
+                    // A delivery needs an actor to score; the auto-deliver
+                    // test lever's driverless one scores as a delivery would.
+                    if state == ObjectiveState::Completed
+                        && actor_index == u16::MAX
+                        && runtime.driverless_deliveries.remove(&token)
+                        && let Some(objective) = runtime.state.objective(token)
+                        && objective.activation_score_value != 0
+                    {
+                        let (team, amount) = (objective.owner_team, objective.activation_score_value as i16);
+                        round.apply_score(ScoreIntent { team, delta: amount.wrapping_neg() })?;
+                        audit.push(json!({"op":"acquisition_driverless_delivery_score","objective":token,"team":team,"amount":amount}));
+                    }
                     for event in &publication.lifecycle {
                         let mask = match event.effect { acquisition_ground_runtime::Effect::ForcePosition(_) => 1 << 25, acquisition_ground_runtime::Effect::ForceRotation(_) => 1 << 26, acquisition_ground_runtime::Effect::DamageReset => 1 << 18, acquisition_ground_runtime::Effect::StateChanged(_) => 1 << 5, _ => 0 };
                         if mask != 0 { *ground_changes.entry(event.vehicle.index).or_default() |= mask; }
