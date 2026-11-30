@@ -436,8 +436,9 @@ to one of them:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. |
+| `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`, `ground`, `helo`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. |
 | `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements. The 2.12 client binds an emplacement to its level entity's authored index; list indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. |
+| `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client probably binds an emplacement to its hospital by spawn point (field 12) rather than by index; sending the same emplacement at two indices tells. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 With `emplacement`, a v1.0 emplacement (type 13, 25 fields) goes out as a 2.12
@@ -464,7 +465,23 @@ emplacement turret fields, inserted before any projectile list; their
 server-owned fields (active, owner, `turret_owner`, inventory, u8) are stripped
 (`v212_turret_server_field_stripped`). A slot outside 0-31 is refused. The
 settings are recorded in `match_configured` (`v212_vehicles`,
-`v212_turret_inventory_slots`, `v212_emplacement_index_map`).
+`v212_turret_inventory_slots`, `v212_emplacement_only`,
+`v212_emplacement_index_map`).
+
+With `ground`, a v1.0 ground vehicle (30 fields) goes out as a 2.12
+GroundVehicle (21 fields): the 16 shared fields as for emplacements, then
+position, rotation, brake, throttle and smoke screen from v1.0 25-29 (the same
+49, 44, 1, 10 and 1 bits in both builds). Its index is unchanged. With
+`turret` too, ground block 0 becomes Turret slot `32 + index` (indices 0-31)
+and block 1 slot `64 + index` (indices 0-7). A driver's 2.12 report goes back
+to the engine as v1.0 fields 25-29, merged with the same vehicle's gunner
+report into one row ahead of the Character list; the shared fields are
+server-owned and stripped (`v212_vehicle_server_field_stripped`). With `helo`,
+a v1.0 helo (27 fields) goes out as a 2.12 HeloVehicle (18 fields): the 16
+shared fields, then path time and flight state from v1.0 25 and 26. Helos have
+no turret slot (`v212_turret_without_slot` if the engine ever writes one), and
+client helo updates stay refused. GroundDrone (22) shares the ground field
+list, but the client has no pool for it, so none is ever sent.
 
 #### Test-only spawn position correction
 

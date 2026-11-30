@@ -52,31 +52,44 @@
 //! when `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` names the client's count;
 //! otherwise it is dropped (`v212_turret_inventory_dropped`).
 //!
+//! **Ground vehicle (1) and helo (2).** The same 16 shared fields, then the
+//! type's own: ground position, rotation, brake, throttle and smoke screen
+//! (v1.0 25-29, the same widths in both builds); helo path time and flight
+//! state (v1.0 25, 26). Ground turret blocks use slots `32 + g` (block 0) and
+//! `64 + g` (block 1, first eight vehicles); helos have none. A driver's 2.12
+//! report goes back as v1.0 fields 25-29; its shared fields are server-owned
+//! and stripped (`v212_vehicle_server_field_stripped`). Client helo updates
+//! stay refused. GroundDrone (22) has no client pool and is never sent.
+//!
 //! A gunner's 2.12 Turret reports (yaw, pitch, items) go back to the engine as
 //! v1.0 emplacement turret fields. Their server-owned fields (active, owner,
 //! `turret_owner`, inventory, u8) are stripped (`v212_turret_server_field_stripped`).
 use std::collections::BTreeMap;
 
 use super::live_objects::{
-    BitIn, BitOut, Codec, Cx, Direction, IndexKind, skip_vehicle_list, transcode_payload,
-    type_to_v1, v1_vehicle_codecs,
+    BitIn, BitOut, Cx, Direction, IndexKind, skip_vehicle_list, transcode_payload, type_to_v1,
+    v1_vehicle_codecs,
 };
 
 /// The vehicle-family objects sent to 1793 clients: `,`-separated names
-/// (`emplacement`, `turret`). Unset or empty sends none.
+/// (`emplacement`, `turret`, `ground`, `helo`). Unset or empty sends none.
 pub const VEHICLES_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLES";
 /// `v1=v212` index pairs for defensive emplacements.
 pub const EMPLACEMENT_INDEX_MAP_ENV: &str = "MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP";
 /// The client's NetTurretInventory slot count (0-8). Unset drops the field.
 pub const TURRET_INVENTORY_SLOTS_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS";
+/// Test aid: `<v1 index>:<2.12 index>` sends that one emplacement, at that
+/// 2.12 index, and drops every other (`v212_emplacement_filtered`).
+pub const EMPLACEMENT_ONLY_ENV: &str = "MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY";
 
+const GROUND: u8 = 1;
+const HELO: u8 = 2;
 const EMPLACEMENT_V1: u8 = 13;
 const EMPLACEMENT_V212: u8 = 14;
 const TURRET: u8 = 21;
-const EMPLACEMENT_FIELDS: usize = 16;
+/// The 2.12 fields every vehicle shares.
+const BASE_FIELDS: usize = 16;
 const TURRET_FIELDS: usize = 9;
-/// v1.0 emplacements the fixed turret slots cover (the client pool holds 16).
-const EMPLACEMENTS: u16 = 16;
 const NO_OWNER: u64 = 0xffff;
 const ITEM_BITS: usize = 12;
 /// Item slots the engine writes in a v1.0 NetTurretInventory.
@@ -88,14 +101,43 @@ const MAX_INVENTORY_SLOTS: u8 = 8;
 pub struct Vehicles {
     emplacements: bool,
     turrets: bool,
+    ground: bool,
+    helos: bool,
     turret_inventory_slots: Option<u8>,
+    emplacement_only: Option<(u16, u16)>,
 }
 impl Vehicles {
     pub const NONE: Self = Self {
         emplacements: false,
         turrets: false,
+        ground: false,
+        helos: false,
         turret_inventory_slots: None,
+        emplacement_only: None,
     };
+    /// Sends one emplacement only, `<v1 index>:<2.12 index>` (both below 16).
+    pub fn with_emplacement_only(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.emplacement_only = match value.map(str::trim).filter(|v| !v.is_empty()) {
+            None => None,
+            Some(value) => {
+                let parse = |v: &str| {
+                    v.trim()
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|n| *n < 16)
+                        .ok_or("invalid_v212_emplacement_only")
+                };
+                let (v1, v212) = value
+                    .split_once(':')
+                    .ok_or("invalid_v212_emplacement_only")?;
+                Some((parse(v1)?, parse(v212)?))
+            }
+        };
+        Ok(self)
+    }
+    pub fn emplacement_only(self) -> Option<(u16, u16)> {
+        self.emplacement_only
+    }
     pub fn parse(list: Option<&str>, inventory_slots: Option<&str>) -> Result<Self, &'static str> {
         let mut vehicles = Self::NONE;
         for name in list
@@ -107,6 +149,8 @@ impl Vehicles {
             match name.to_ascii_lowercase().as_str() {
                 "emplacement" | "emplacements" => vehicles.emplacements = true,
                 "turret" | "turrets" => vehicles.turrets = true,
+                "ground" | "groundvehicle" | "groundvehicles" => vehicles.ground = true,
+                "helo" | "helos" => vehicles.helos = true,
                 _ => return Err("invalid_v212_vehicles"),
             }
         }
@@ -127,25 +171,65 @@ impl Vehicles {
     pub fn turrets(self) -> bool {
         self.turrets
     }
+    pub fn ground(self) -> bool {
+        self.ground
+    }
+    pub fn helos(self) -> bool {
+        self.helos
+    }
     pub fn turret_inventory_slots(self) -> Option<u8> {
         self.turret_inventory_slots
     }
     /// The families switched on, for records.
     pub fn describe(self) -> Vec<&'static str> {
-        [("emplacement", self.emplacements), ("turret", self.turrets)]
-            .into_iter()
-            .filter_map(|(name, on)| on.then_some(name))
-            .collect()
+        [
+            ("emplacement", self.emplacements),
+            ("turret", self.turrets),
+            ("ground", self.ground),
+            ("helo", self.helos),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect()
     }
 }
 
-/// The fixed Turret slot of a v1.0 emplacement's turret block.
-pub fn turret_slot(emplacement: u16, block: u16) -> Option<u16> {
-    (emplacement < EMPLACEMENTS && block < 2).then_some(emplacement * 2 + block)
+/// A vehicle whose turret blocks become Turret objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parent {
+    /// v1.0 type 13; the client pool holds 16.
+    Emplacement,
+    /// v1.0 type 1; the client pool holds 32.
+    Ground,
 }
-/// The v1.0 emplacement and turret block of a Turret slot.
-pub fn turret_parent(slot: u16) -> Option<(u16, u16)> {
-    (slot < EMPLACEMENTS * 2).then_some((slot / 2, slot % 2))
+impl Parent {
+    fn v1_type(self) -> u8 {
+        match self {
+            Self::Emplacement => EMPLACEMENT_V1,
+            Self::Ground => GROUND,
+        }
+    }
+}
+
+/// The fixed Turret slot of a v1.0 vehicle's turret block, within the
+/// client's 72: emplacements `2e + b` (0-31), ground block 0 `32 + g` (32-63),
+/// ground block 1 `64 + g` for the first eight (64-71).
+pub fn turret_slot(parent: Parent, index: u16, block: u16) -> Option<u16> {
+    match (parent, block) {
+        (Parent::Emplacement, 0 | 1) if index < 16 => Some(index * 2 + block),
+        (Parent::Ground, 0) if index < 32 => Some(32 + index),
+        (Parent::Ground, 1) if index < 8 => Some(64 + index),
+        _ => None,
+    }
+}
+/// The v1.0 vehicle and turret block of a Turret slot.
+pub fn turret_parent(slot: u16) -> Option<(Parent, u16, u16)> {
+    match slot {
+        0..=31 => Some((Parent::Emplacement, slot / 2, slot % 2)),
+        32..=63 => Some((Parent::Ground, slot - 32, 0)),
+        64..=71 => Some((Parent::Ground, slot - 64, 1)),
+        _ => None,
+    }
 }
 
 /// v1.0 emplacement fields of each turret block: owner, yaw, pitch,
@@ -200,28 +284,32 @@ fn write_object(
 pub(super) struct Pending {
     /// To 2.12: Turret objects by slot.
     turrets: BTreeMap<u16, Fields<TURRET_FIELDS>>,
-    /// To v1.0: emplacement turret fields from client Turret reports, by
-    /// v1.0 emplacement index.
-    emplacements: BTreeMap<u16, Fields<25>>,
-    /// To v1.0: where the first list after type 13 starts in the body.
-    insert_at: Option<usize>,
+    /// To v1.0: vehicle fields from client reports, by v1.0 type and index.
+    v1_objects: BTreeMap<(u8, u16), Vec<Option<BitOut>>>,
+    /// To v1.0: where each written list starts in the body, by v1.0 type.
+    starts: Vec<(u8, usize)>,
 }
 impl Pending {
     /// Notes where a source list starts in the body.
     pub(super) fn list_starts(&mut self, src_type: u8, direction: Direction, bits: usize) {
         if direction == Direction::ToV1
-            && self.insert_at.is_none()
-            && type_to_v1(src_type).is_some_and(|t| t > EMPLACEMENT_V1)
+            && let Some(v1_type) = type_to_v1(src_type)
         {
-            self.insert_at = Some(bits);
+            self.starts.push((v1_type, bits));
         }
     }
     pub(super) fn is_empty(&self) -> bool {
-        self.turrets.is_empty() && self.emplacements.is_empty()
+        self.turrets.is_empty() && self.v1_objects.is_empty()
+    }
+    fn v1_object(&mut self, v1_type: u8, index: u16) -> &mut Vec<Option<BitOut>> {
+        let fields = v1_vehicle_codecs(v1_type).map_or(0, |codecs| codecs.len());
+        self.v1_objects
+            .entry((v1_type, index))
+            .or_insert_with(|| (0..fields).map(|_| None).collect())
     }
     /// Adds the pending lists to a finished body: the Turret list goes last
-    /// (21 is the highest 2.12 type), the v1.0 emplacement list before any
-    /// v1.0 projectile list.
+    /// (21 is the highest 2.12 type); each v1.0 list goes in front of the
+    /// first list of a higher v1.0 type.
     pub(super) fn finish(
         mut self,
         body: BitOut,
@@ -232,35 +320,91 @@ impl Pending {
         if self.is_empty() {
             return Ok(body);
         }
-        let mut list = BitOut::new();
+        let mut inserts: Vec<(usize, BitOut)> = Vec::new();
         match cx.direction {
             Direction::ToV212 => {
                 *out_mask |= 1 << TURRET;
                 let allowed = cx.fields.allowed(TURRET);
+                let mut list = BitOut::new();
                 for (slot, fields) in &mut self.turrets {
                     write_object(&mut list, *slot, fields, allowed, notes)?;
                 }
+                list.write(0, 1)?;
+                inserts.push((body.bits(), list));
             }
             Direction::ToV1 => {
-                *out_mask |= 1 << EMPLACEMENT_V1;
-                for (index, fields) in &mut self.emplacements {
-                    write_object(&mut list, *index, fields, u64::MAX, notes)?;
+                let types: Vec<u8> = self.v1_objects.keys().map(|(t, _)| *t).collect();
+                let mut types = types;
+                types.dedup();
+                for v1_type in types {
+                    *out_mask |= 1 << v1_type;
+                    let mut list = BitOut::new();
+                    for ((_, index), fields) in self
+                        .v1_objects
+                        .iter_mut()
+                        .filter(|((t, _), _)| *t == v1_type)
+                    {
+                        write_object(&mut list, *index, fields, u64::MAX, notes)?;
+                    }
+                    list.write(0, 1)?;
+                    let at = self
+                        .starts
+                        .iter()
+                        .find(|(t, _)| *t > v1_type)
+                        .map_or(body.bits(), |(_, at)| *at);
+                    inserts.push((at, list));
                 }
             }
         }
-        list.write(0, 1)?;
-        let split = match cx.direction {
-            Direction::ToV212 => body.bits(),
-            Direction::ToV1 => self.insert_at.unwrap_or(body.bits()),
-        };
         let mut out = BitOut::new();
         let mut src = body.reader();
-        out.copy(&mut src, split)?;
-        out.append(&list)?;
-        out.copy(&mut src, body.bits() - split)?;
+        let mut copied = 0;
+        for (at, list) in inserts {
+            out.copy(&mut src, at - copied)?;
+            out.append(&list)?;
+            copied = at;
+        }
+        out.copy(&mut src, body.bits() - copied)?;
         Ok(out)
     }
 }
+
+/// A v1.0 vehicle type's 2.12 form.
+#[derive(Clone, Copy)]
+struct Kind {
+    v1_type: u8,
+    v212_type: u8,
+    /// Whose turret blocks become Turret objects.
+    parent: Option<Parent>,
+    /// The remap applied to its index.
+    index: Option<IndexKind>,
+    /// The v1.0 fields of the type's own 2.12 fields after the shared 16.
+    tail: &'static [usize],
+}
+const EMPLACEMENT: Kind = Kind {
+    v1_type: EMPLACEMENT_V1,
+    v212_type: EMPLACEMENT_V212,
+    parent: Some(Parent::Emplacement),
+    index: Some(IndexKind::Emplacement),
+    tail: &[],
+};
+/// Position, rotation, brake, throttle and smoke screen: the same widths in
+/// both builds (49, 44, 1, 10 and 1 bits).
+const GROUND_VEHICLE: Kind = Kind {
+    v1_type: GROUND,
+    v212_type: GROUND,
+    parent: Some(Parent::Ground),
+    index: None,
+    tail: &[25, 26, 27, 28, 29],
+};
+/// Path time and flight state (u8 each).
+const HELO_VEHICLE: Kind = Kind {
+    v1_type: HELO,
+    v212_type: HELO,
+    parent: None,
+    index: None,
+    tail: &[25, 26],
+};
 
 /// Transcodes one list of a switched-on vehicle family. Returns `false` when
 /// the type is left to the general table.
@@ -276,33 +420,41 @@ pub(super) fn transcode_list(
     notes: &mut Vec<&'static str>,
 ) -> Result<bool, &'static str> {
     let vehicles = cx.map.vehicles();
-    match (cx.direction, src_type) {
-        (Direction::ToV212, EMPLACEMENT_V1) if vehicles.emplacements => {
-            if !sent {
-                let codecs = v1_vehicle_codecs(EMPLACEMENT_V1).expect("emplacement fields");
-                skip_vehicle_list(&codecs, src, cx)?;
-                notes.push("v212_type_filtered");
-                return Ok(true);
-            }
-            *out_mask |= 1 << EMPLACEMENT_V212;
-            while src.read(1)? == 1 {
-                emplacement(src, body, cx, pending, notes)?;
-            }
-            body.write(0, 1)?;
-            Ok(true)
-        }
+    let kind = match (cx.direction, src_type) {
+        (Direction::ToV212, EMPLACEMENT_V1) if vehicles.emplacements => EMPLACEMENT,
+        (Direction::ToV212, GROUND) if vehicles.ground => GROUND_VEHICLE,
+        (Direction::ToV212, HELO) if vehicles.helos => HELO_VEHICLE,
         (Direction::ToV1, TURRET) if vehicles.turrets => {
             while src.read(1)? == 1 {
                 client_turret(src, cx, pending, notes)?;
             }
-            Ok(true)
+            return Ok(true);
         }
-        _ => Ok(false),
+        (Direction::ToV1, GROUND) if vehicles.ground => {
+            while src.read(1)? == 1 {
+                client_ground(src, cx, pending, notes)?;
+            }
+            return Ok(true);
+        }
+        _ => return Ok(false),
+    };
+    if !sent {
+        let codecs = v1_vehicle_codecs(kind.v1_type).expect("vehicle fields");
+        skip_vehicle_list(&codecs, src, cx)?;
+        notes.push("v212_type_filtered");
+        return Ok(true);
     }
+    *out_mask |= 1 << kind.v212_type;
+    while src.read(1)? == 1 {
+        vehicle(kind, src, body, cx, pending, notes)?;
+    }
+    body.write(0, 1)?;
+    Ok(true)
 }
 
-/// One v1.0 emplacement (after its present bit) → 2.12, plus its turrets.
-fn emplacement(
+/// One v1.0 vehicle (after its present bit) → 2.12, plus its turrets.
+fn vehicle(
+    kind: Kind,
     src: &mut BitIn<'_>,
     body: &mut BitOut,
     cx: Cx<'_>,
@@ -310,13 +462,27 @@ fn emplacement(
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
     let index = src.read(16)? as u16;
-    let out_index = cx.index(IndexKind::Emplacement, index);
+    let mut out_index = kind.index.map_or(index, |remap| cx.index(remap, index));
     let cx = Cx {
         object: Some(index),
         ..cx
     };
+    if kind.v1_type == EMPLACEMENT_V1
+        && let Some((only, at)) = cx.map.vehicles().emplacement_only
+    {
+        if index != only {
+            for codec in v1_vehicle_codecs(kind.v1_type).expect("vehicle fields") {
+                if src.read(1)? == 1 {
+                    transcode_payload(codec, src, &mut BitOut::new(), cx)?;
+                }
+            }
+            notes.push("v212_emplacement_filtered");
+            return Ok(());
+        }
+        out_index = at;
+    }
     let mut v1: Vec<Option<BitOut>> = Vec::new();
-    for codec in v1_vehicle_codecs(EMPLACEMENT_V1).expect("emplacement fields") {
+    for codec in v1_vehicle_codecs(kind.v1_type).expect("vehicle fields") {
         v1.push(if src.read(1)? == 1 {
             let mut payload = BitOut::new();
             transcode_payload(codec, src, &mut payload, cx)?;
@@ -326,64 +492,66 @@ fn emplacement(
         });
     }
     let creation = v1[0].is_some();
+    let turrets = cx.map.vehicles().turrets;
     let mut turret_refs = [None; 4];
-    if cx.map.vehicles().turrets {
-        for (block, fields) in BLOCK_FIELDS.iter().enumerate() {
-            let owner = v1[fields[0]]
-                .as_ref()
-                .map(|owner| owner.reader().read(16))
-                .transpose()?;
-            let turret_fields = fields[1..].iter().any(|f| v1[*f].is_some());
-            let owned = owner.is_some_and(|owner| owner != NO_OWNER);
-            if !(turret_fields || owned || (creation && block == 0)) {
-                // An unoccupied block the engine never uses.
-                v1[fields[0]] = None;
-                continue;
-            }
-            let Some(slot) = turret_slot(index, block as u16) else {
-                notes.push("v212_turret_without_slot");
-                continue;
-            };
-            let mut turret = no_fields::<TURRET_FIELDS>();
-            if creation {
-                turret[0] = Some(value(1, 1)?);
-                turret[2] = Some(value(out_index.into(), 16)?);
-                turret_refs[block] = Some(slot);
-            }
-            turret[1] = v1[fields[0]].take();
-            turret[3] = v1[fields[1]].take();
-            turret[4] = v1[fields[2]].take();
-            turret[5] = v1[fields[3]]
-                .take()
-                .map(|inventory| reencode_inventory(&inventory, cx, notes))
-                .transpose()?
-                .flatten();
-            turret[6] = v1[fields[4]].take();
-            turret[7] = v1[fields[5]].take();
-            pending.turrets.insert(slot, turret);
+    for (block, fields) in BLOCK_FIELDS.iter().enumerate() {
+        let owner = v1[fields[0]]
+            .as_ref()
+            .map(|owner| owner.reader().read(16))
+            .transpose()?;
+        let turret_fields = fields[1..].iter().any(|f| v1[*f].is_some());
+        let owned = owner.is_some_and(|owner| owner != NO_OWNER);
+        let created_with_parent = creation && block == 0 && kind.parent.is_some();
+        if !(turret_fields || owned || (turrets && created_with_parent)) {
+            // An unoccupied block: nothing to send.
+            v1[fields[0]] = None;
+            continue;
         }
+        if !turrets {
+            continue;
+        }
+        let Some(slot) = kind
+            .parent
+            .and_then(|parent| turret_slot(parent, index, block as u16))
+        else {
+            notes.push("v212_turret_without_slot");
+            continue;
+        };
+        let mut turret = no_fields::<TURRET_FIELDS>();
+        if creation {
+            turret[0] = Some(value(1, 1)?);
+            turret[2] = Some(value(out_index.into(), 16)?);
+            turret_refs[block] = Some(slot);
+        }
+        turret[1] = v1[fields[0]].take();
+        turret[3] = v1[fields[1]].take();
+        turret[4] = v1[fields[2]].take();
+        turret[5] = v1[fields[3]]
+            .take()
+            .map(|inventory| reencode_inventory(&inventory, cx, notes))
+            .transpose()?
+            .flatten();
+        turret[6] = v1[fields[4]].take();
+        turret[7] = v1[fields[5]].take();
+        pending.turrets.insert(slot, turret);
     }
-    let mut fields = no_fields::<EMPLACEMENT_FIELDS>();
-    for (position, field) in fields.iter_mut().enumerate() {
-        *field = match position {
+    let mut fields: Vec<Option<BitOut>> = Vec::new();
+    for position in 0..BASE_FIELDS + kind.tail.len() {
+        fields.push(match position {
             0..=5 => v1[position].take(),
             6..=9 => turret_refs[position - 6]
                 .map(|slot| value(slot.into(), 16))
                 .transpose()?,
-            _ => v1[position + 8].take(),
-        };
+            10..=15 => v1[position + 8].take(),
+            _ => v1[kind.tail[position - BASE_FIELDS]].take(),
+        });
     }
     if v1.iter().any(Option::is_some) {
         notes.push("v212_field_without_212_slot");
     }
     body.write(1, 1)?;
     body.write(out_index.into(), 16)?;
-    write_fields(
-        body,
-        &mut fields,
-        cx.fields.allowed(EMPLACEMENT_V212),
-        notes,
-    )
+    write_fields(body, &mut fields, cx.fields.allowed(kind.v212_type), notes)
 }
 
 /// The engine's three-slot inventory in the client's slot count, or `None`
@@ -425,7 +593,7 @@ fn reencode_inventory(
 }
 
 /// One 2.12 client Turret report (after its present bit) → the v1.0 turret
-/// fields of its emplacement.
+/// fields of its vehicle.
 fn client_turret(
     src: &mut BitIn<'_>,
     cx: Cx<'_>,
@@ -433,18 +601,18 @@ fn client_turret(
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
     let slot = src.read(16)? as u16;
-    let (emplacement, block) = turret_parent(slot).ok_or("v212_turret_slot_without_v1")?;
+    let (parent, index, block) = turret_parent(slot).ok_or("v212_turret_slot_without_v1")?;
     let inventory_slots = cx.map.vehicles().turret_inventory_slots;
     let mut mapped = Vec::new();
     for field in 0..TURRET_FIELDS {
         if src.read(1)? == 0 {
             continue;
         }
-        let codec = match field {
-            0 => Codec::Bits(1),
-            1 | 2 => Codec::Bits(16),
-            3 => Codec::Bits(11),
-            4 => Codec::Bits(10),
+        let width = match field {
+            0 => 1,
+            1 | 2 => 16,
+            3 => 11,
+            4 => 10,
             5 => {
                 let slots = inventory_slots.ok_or("v212_turret_inventory_unknown")?;
                 src.read(8)?;
@@ -456,11 +624,11 @@ fn client_turret(
                 notes.push("v212_turret_server_field_stripped");
                 continue;
             }
-            6 | 7 => Codec::Bits(24),
-            _ => Codec::Bits(8),
+            6 | 7 => 24,
+            _ => 8,
         };
         let mut payload = BitOut::new();
-        transcode_payload(codec, src, &mut payload, cx)?;
+        payload.copy(src, width)?;
         let v1_field = match field {
             3 => 1,
             4 => 2,
@@ -473,15 +641,46 @@ fn client_turret(
         };
         mapped.push((BLOCK_FIELDS[usize::from(block)][v1_field], payload));
     }
-    if mapped.is_empty() {
-        return Ok(());
+    if !mapped.is_empty() {
+        let fields = pending.v1_object(parent.v1_type(), index);
+        for (field, payload) in mapped {
+            fields[field] = Some(payload);
+        }
     }
-    let fields = pending
-        .emplacements
-        .entry(emplacement)
-        .or_insert_with(no_fields);
-    for (field, payload) in mapped {
-        fields[field] = Some(payload);
+    Ok(())
+}
+
+/// 2.12 GroundVehicle field widths (21 fields).
+const GROUND_212_WIDTHS: [usize; 21] = [
+    1, 16, 16, 32, 8, 8, 16, 16, 16, 16, 120, 8, 16, 8, 8, 1, 49, 44, 1, 10, 1,
+];
+
+/// One 2.12 driver report (after its present bit) → v1.0 ground vehicle
+/// fields 25-29. The shared fields are server-owned and stripped.
+fn client_ground(
+    src: &mut BitIn<'_>,
+    _cx: Cx<'_>,
+    pending: &mut Pending,
+    notes: &mut Vec<&'static str>,
+) -> Result<(), &'static str> {
+    let index = src.read(16)? as u16;
+    let mut mapped = Vec::new();
+    for (field, width) in GROUND_212_WIDTHS.into_iter().enumerate() {
+        if src.read(1)? == 0 {
+            continue;
+        }
+        let mut payload = BitOut::new();
+        payload.copy(src, width)?;
+        match GROUND_VEHICLE.tail.get(field.wrapping_sub(BASE_FIELDS)) {
+            Some(v1_field) if field >= BASE_FIELDS => mapped.push((*v1_field, payload)),
+            _ => notes.push("v212_vehicle_server_field_stripped"),
+        }
+    }
+    if !mapped.is_empty() {
+        let fields = pending.v1_object(GROUND, index);
+        for (field, payload) in mapped {
+            fields[field] = Some(payload);
+        }
     }
     Ok(())
 }
@@ -509,15 +708,20 @@ mod tests {
     }
 
     #[test]
-    fn turret_slots_are_fixed_per_emplacement_block() {
-        assert_eq!(turret_slot(0, 0), Some(0));
-        assert_eq!(turret_slot(4, 1), Some(9));
-        assert_eq!(turret_slot(15, 1), Some(31));
-        assert_eq!(turret_slot(16, 0), None);
-        for slot in 0..32 {
-            let (e, b) = turret_parent(slot).unwrap();
-            assert_eq!(turret_slot(e, b), Some(slot));
+    fn turret_slots_are_fixed_per_vehicle_block() {
+        use Parent::*;
+        assert_eq!(turret_slot(Emplacement, 0, 0), Some(0));
+        assert_eq!(turret_slot(Emplacement, 4, 1), Some(9));
+        assert_eq!(turret_slot(Emplacement, 15, 1), Some(31));
+        assert_eq!(turret_slot(Emplacement, 16, 0), None);
+        assert_eq!(turret_slot(Ground, 0, 0), Some(32));
+        assert_eq!(turret_slot(Ground, 31, 0), Some(63));
+        assert_eq!(turret_slot(Ground, 7, 1), Some(71));
+        assert_eq!(turret_slot(Ground, 8, 1), None);
+        for slot in 0..72 {
+            let (parent, index, block) = turret_parent(slot).unwrap();
+            assert_eq!(turret_slot(parent, index, block), Some(slot));
         }
-        assert_eq!(turret_parent(32), None);
+        assert_eq!(turret_parent(72), None);
     }
 }

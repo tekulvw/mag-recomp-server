@@ -62,8 +62,8 @@ fn switched_on_emplacements_go_out_with_sixteen_fields() {
         .with(IndexKind::Emplacement, "4=11, 1=12")
         .unwrap();
     let done = to_v212(&v1, 1, u32::MAX, &map);
-    // The two v1.0 turret owners have no emplacement field in 2.12.
-    assert_eq!(done.notes, ["v212_field_without_212_slot"]);
+    // The two empty v1.0 turret owners need no 2.12 field.
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
     let (mut b, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (20, 1 << 14));
     assert_eq!(b.read(1).unwrap(), 1);
@@ -186,11 +186,19 @@ fn a_created_emplacement_creates_its_first_turret() {
     assert_eq!(b.read(1).unwrap(), 0, "end of turrets");
     assert!(b.remaining() < 8);
 
-    // Emplacements alone leave the turret blocks out.
+    // Emplacements alone leave the turret blocks out: an aiming turret's
+    // fields have nowhere to go.
     let done = to_v212(&v1, 1, u32::MAX, &vehicles("emplacement", None));
-    assert_eq!(done.notes, ["v212_field_without_212_slot"]);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
     let (_, _, mask) = header_212(&done.bytes);
     assert_eq!(mask, 1 << 14);
+    let done = to_v212(
+        &hospital_aim(4),
+        1,
+        u32::MAX,
+        &vehicles("emplacement", None),
+    );
+    assert_eq!(done.notes, ["v212_field_without_212_slot"]);
 }
 
 #[test]
@@ -307,9 +315,192 @@ fn a_gunner_report_reaches_the_engine_before_its_projectiles() {
     b.write(1 << 21, V212_TYPE_BITS).unwrap();
     b.write(500, 32).unwrap();
     b.write(1, 1).unwrap();
-    b.write(40, 16).unwrap();
+    b.write(72, 16).unwrap();
     assert_eq!(
         to_v1(&b.finish(), 1, &map).unwrap_err(),
         "v212_turret_slot_without_v1"
+    );
+}
+
+#[test]
+fn switched_on_ground_vehicles_carry_the_driver_and_gunner() {
+    let relay = crate::ground_vehicles::OwnerDynamics {
+        index: 3,
+        position: Some(replication::CharacterPosition {
+            x: 100.,
+            y: -3.,
+            z: 50.,
+        }),
+        rotation_xyzw: None,
+        brake: Some(true),
+        throttle: Some(-0.75),
+        smoke_screen: None,
+    }
+    .encode_relay(retail(), 5)
+    .unwrap();
+    let done = to_v212(&relay, 1, u32::MAX, &vehicles("ground", None));
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 1);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3);
+    assert_eq!(b.read(16).unwrap(), 0, "shared fields");
+    assert_eq!(b.read(1).unwrap(), 1, "position");
+    skip(&mut b, 49);
+    assert_eq!(b.read(1).unwrap(), 0, "rotation");
+    assert_eq!(b.read(2).unwrap(), 0b11, "brake");
+    assert_eq!(b.read(1 + 10).unwrap(), 1 << 10 | 1 << 9 | 192, "throttle");
+    assert_eq!(b.read(2).unwrap(), 0, "smoke, end");
+    assert!(b.remaining() < 8);
+
+    // A gunner row: the driver stays on the vehicle, the gunner and aim go to
+    // the vehicle's Turret slot (32 + 3).
+    let row = crate::ground_vehicles::TurretUpdate {
+        index: 3,
+        driver_owner: Some(7),
+        turret_owner: Some(9),
+        definition: None,
+        fields: crate::hospital_turret_wire::Fields {
+            yaw: Some(crate::hospital_turret_wire::Yaw::new(5).unwrap()),
+            ..Default::default()
+        },
+    };
+    let v1 = crate::ground_vehicles::TurretUpdate::encode_rows(30, 5, &[row], retail())
+        .unwrap()
+        .remove(0);
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("ground,turret", None));
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 1 | 1 << 21);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 3);
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 7, "driver");
+    assert_eq!(b.read(19).unwrap(), 0);
+    assert_eq!(b.read(1).unwrap(), 0, "end of ground vehicles");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 35);
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 9, "gunner");
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert_eq!(b.read(1 + 11).unwrap(), 1 << 11 | 5, "yaw");
+    assert_eq!(b.read(5 + 1).unwrap(), 0);
+    assert!(b.remaining() < 8);
+    // Ground off: dropped as before.
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("turret", None));
+    assert_eq!(done.notes, ["v212_vehicle_dropped"]);
+}
+
+#[test]
+fn switched_on_helos_have_eighteen_fields() {
+    let v1 = crate::domination_helo::HeloCreation {
+        base: emplacement(1, 5),
+        flight_state: crate::domination_helo::FlightState::Inbound,
+        path_elapsed: 17,
+    }
+    .encode(retail())
+    .unwrap();
+    let done = to_v212(&v1, 1, u32::MAX, &vehicles("helo,turret", None));
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 2, "a helo has no turret slot");
+    assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 1);
+    skip(&mut b, 2 + 17 + 1 + 33 + 9 + 9 + 4 + 121 + 9 + 17 + 3);
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 17, "path time");
+    assert_eq!(b.read(1 + 8).unwrap(), 1 << 8 | 2, "flight state");
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert!(b.remaining() < 8);
+}
+
+#[test]
+fn driver_and_gunner_reports_reach_the_engine_as_one_ground_row() {
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(90, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << 1 | 1 << 3 | 1 << 21, V212_TYPE_BITS).unwrap();
+    b.write(500, 32).unwrap();
+    // Ground #3: a damage field (server-owned) and the throttle.
+    b.write(1, 1).unwrap();
+    b.write(3, 16).unwrap();
+    for field in 0..21 {
+        match field {
+            10 => {
+                b.write(1, 1).unwrap();
+                b.write(0, 32).unwrap();
+                b.write(0, 32).unwrap();
+                b.write(0, 32).unwrap();
+                b.write(0, 24).unwrap();
+            }
+            19 => {
+                b.write(1, 1).unwrap();
+                b.write(0x40, 10).unwrap();
+            }
+            _ => b.write(0, 1).unwrap(),
+        }
+    }
+    b.write(0, 1).unwrap();
+    // Character #5: nothing changed.
+    b.write(1, 1).unwrap();
+    b.write(5, 16).unwrap();
+    b.write(0, 23).unwrap();
+    b.write(0, 1).unwrap();
+    // Turret 35 (ground 3, block 0): pitch.
+    b.write(1, 1).unwrap();
+    b.write(35, 16).unwrap();
+    b.write(0, 4).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(0x11, 10).unwrap();
+    b.write(0, 4).unwrap();
+    b.write(0, 1).unwrap();
+    let done = to_v1(&b.finish(), 1, &vehicles("ground,turret", None)).unwrap();
+    assert_eq!(done.notes, ["v212_vehicle_server_field_stripped"]);
+    let update = replication::ObjectUpdate::decode_with_profile(&done.bytes, retail()).unwrap();
+    assert_eq!(update.header.object_type_mask, 1 << 1 | 1 << 3);
+    let mut bits = replication::BitReader::with_profile(update.wire, retail());
+    bits.position = retail().header_bits();
+    // The engine's own ground owner decoder reads the merged row.
+    let rows = crate::ground_vehicles::decode_owner_updates(&mut bits).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].dynamics.index, 3);
+    assert_eq!(rows[0].dynamics.throttle, Some(0.25));
+    assert_eq!(rows[0].turret.pitch.map(|p| p.packed()), Some(0x11));
+    assert_eq!(
+        bits.read(1 + 16).unwrap(),
+        1 << 16 | 5,
+        "then the Character"
+    );
+}
+
+#[test]
+fn one_emplacement_can_be_sent_alone_at_a_chosen_index() {
+    let v1 = replication::DefensiveEmplacementCreation::encode_list_with_profile(
+        20,
+        5,
+        &[emplacement(0, 3), emplacement(4, 9)],
+        retail(),
+    )
+    .unwrap();
+    let only = |value: &str| -> IndexMap {
+        IndexMap::default().with_vehicles(
+            super::super::live_vehicles::Vehicles::parse(Some("emplacement"), None)
+                .unwrap()
+                .with_emplacement_only(Some(value))
+                .unwrap(),
+        )
+    };
+    for k in [2u64, 7] {
+        let done = to_v212(&v1, 1, u32::MAX, &only(&format!("4:{k}")));
+        assert_eq!(done.notes, ["v212_emplacement_filtered"]);
+        let (mut b, _, mask) = header_212(&done.bytes);
+        assert_eq!(mask, 1 << 14);
+        assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | k);
+        // Its spawn point (12) goes with it.
+        skip(&mut b, 2 + 17 + 1 + 33 + 9 + 9 + 4 + 121 + 9);
+        assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | 9);
+        assert_eq!(b.read(3 + 1).unwrap(), 0);
+        assert!(b.remaining() < 8);
+    }
+    assert!(
+        super::super::live_vehicles::Vehicles::NONE
+            .with_emplacement_only(Some("4:16"))
+            .is_err()
     );
 }
