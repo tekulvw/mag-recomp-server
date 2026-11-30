@@ -61,6 +61,10 @@ pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
 pub const ROUND_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_ROUND_SECONDS";
 /// 2.12 ClockEndGameTime: one u32, the round's end on the server clock (ms).
 pub const CLOCK_END_GAME_TIME: u16 = 0x020e;
+/// `<a>,<b>`: the two u8 members 2.12 appends to an objective's StateActor
+/// (default `0,0`). Each is a number or `attacker` (team 0) / `defender`
+/// (team 1).
+pub const STATEACTOR_EXTRA_ENV: &str = "MAG_GAMEPLAY_V212_STATEACTOR_EXTRA";
 /// Bisecting aid: 2.12 message IDs (hex, `,`-separated) never sent.
 pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
 /// Diagnostic: `1` records every transcoded outbound ObjectUpdate's bytes.
@@ -139,7 +143,23 @@ impl LiveConfig {
         )?
         .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
         .with_defer_types(var(DEFER_TYPES_ENV).as_deref())?
-        .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())
+        .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())?
+        .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+    }
+    pub fn with_state_actor_extra(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(self);
+        };
+        let parse = |v: &str| match v.trim() {
+            "attacker" => Ok(0),
+            "defender" => Ok(1),
+            n => n.parse::<u8>().map_err(|_| "invalid_v212_stateactor_extra"),
+        };
+        let (a, b) = value
+            .split_once(',')
+            .ok_or("invalid_v212_stateactor_extra")?;
+        self.indices = self.indices.with_state_extra([parse(a)?, parse(b)?]);
+        Ok(self)
     }
     pub fn with_round_seconds(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {

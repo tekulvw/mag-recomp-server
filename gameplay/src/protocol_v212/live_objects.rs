@@ -205,6 +205,8 @@ pub struct IndexMap {
     objectives: usize,
     /// v1.0 objective state → 2.12 state (identity by default).
     states: [u8; 256],
+    /// The two u8 members 2.12 appends to the StateActor (0, 0 by default).
+    state_extra: [u8; 2],
 }
 const MAX_REMAPS: usize = 64;
 impl Default for IndexMap {
@@ -215,6 +217,7 @@ impl Default for IndexMap {
             objective: [(0, 0); MAX_REMAPS],
             objectives: 0,
             states: std::array::from_fn(|i| i as u8),
+            state_extra: [0, 0],
         }
     }
 }
@@ -237,6 +240,14 @@ impl IndexMap {
             self.states[usize::from(from)] = to;
         }
         Ok(self)
+    }
+    /// Sets the two u8 members 2.12 appends to an objective's StateActor.
+    pub fn with_state_extra(mut self, extra: [u8; 2]) -> Self {
+        self.state_extra = extra;
+        self
+    }
+    pub fn state_extra(&self) -> [u8; 2] {
+        self.state_extra
     }
     fn state(&self, direction: Direction, state: u8) -> u8 {
         match direction {
@@ -308,7 +319,10 @@ impl IndexMap {
             .map_or(index, |(from, _)| *from)
     }
     pub fn is_empty(&self) -> bool {
-        self.squads == 0 && self.objectives == 0 && self.describe_states().is_empty()
+        self.squads == 0
+            && self.objectives == 0
+            && self.describe_states().is_empty()
+            && self.state_extra == [0, 0]
     }
     /// `v1=v212` pairs per kind, for records.
     pub fn describe(&self, kind: IndexKind) -> String {
@@ -462,7 +476,11 @@ fn transcode_payload(
             dst.copy(src, 32 + 16)?;
             // 2.12 appends two u8 members (64 bits in all); v1.0 has neither.
             match direction {
-                Direction::ToV212 => dst.write(0, 16),
+                Direction::ToV212 => {
+                    let [a, b] = cx.map.state_extra;
+                    dst.write(u64::from(a), 8)?;
+                    dst.write(u64::from(b), 8)
+                }
                 Direction::ToV1 => src.read(16).map(|_| ()),
             }
         }

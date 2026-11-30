@@ -598,3 +598,45 @@ fn stat_ids_follow_the_212_table() {
     let sheet = d.final_stats(&stats);
     assert_eq!(*sheet.messages[0].last().unwrap(), 0x80);
 }
+
+#[test]
+fn state_actor_extra_members_are_configurable() {
+    assert_eq!(LiveConfig::default().indices.state_extra(), [0, 0]);
+    let config = LiveConfig::default()
+        .with_state_actor_extra(Some("defender, 7"))
+        .unwrap();
+    assert_eq!(config.indices.state_extra(), [1, 7]);
+    for bad in ["1", "x,1", "1,300"] {
+        assert!(
+            LiveConfig::default()
+                .with_state_actor_extra(Some(bad))
+                .is_err()
+        );
+    }
+    let d = Dialect::new(OptIn::from_value(Some("1")).unwrap(), config);
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    let objectives = crate::replication::ObjectiveStateSnapshot {
+        sequence: 3,
+        timestamp_ms: 3,
+        objectives: vec![crate::replication::ObjectiveStateDelta {
+            object_index: 0,
+            state_actor: crate::replication::ObjectiveStateActor {
+                state: crate::replication::ObjectiveState::Deactivated,
+                change_time_ms: 1,
+                actor_index: 0xffff,
+            },
+        }],
+    }
+    .encode_with_profile(retail)
+    .unwrap();
+    let out = d.outbound(&objectives);
+    let mut b = BitIn::new(&out.messages[0]);
+    // Header, present, index, fields 0 and 1 unchanged, field 2 changed.
+    b.read(16 + 32).unwrap();
+    b.read(32 + 16).unwrap();
+    b.read(23 + 32).unwrap();
+    b.read(1 + 16 + 3).unwrap();
+    b.read(8 + 32 + 16).unwrap();
+    assert_eq!(b.read(8).unwrap(), 1);
+    assert_eq!(b.read(8).unwrap(), 7);
+}
