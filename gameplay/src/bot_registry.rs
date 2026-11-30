@@ -5081,3 +5081,7 @@ fn squad_routes(
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "bot_v212_tests.rs"]
+mod v212_tests;
