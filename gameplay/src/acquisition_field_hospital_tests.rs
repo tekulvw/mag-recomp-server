@@ -534,6 +534,64 @@ mod bound_emplacements {
         assert_eq!(attacker(false, Some(3)), 0x0c80_0007);
     }
 
+    /// SYNTHETIC: a hospital's occupant kills belong to whoever armed its
+    /// demolition. A fuse completion has no wire actor, so the armer comes
+    /// from the native reward actor (a human) or the bot plant (a bot whose
+    /// allocation is unchanged); a stale bot plant falls back to the wire.
+    #[test]
+    fn demolition_kills_belong_to_the_armer() {
+        use crate::objective_control::{BotPlantSource, NativeClass, NativeEntry};
+        use crate::replication::{ObjectiveControlDelta, ObjectiveState, ObjectiveStateActor};
+        let (engine, _) = occupant_fixture();
+        let entry = |reward_actor: Option<u16>, bot: Option<u16>, wire: u16| NativeEntry {
+            class: NativeClass::Structural,
+            previous: ObjectiveState::Activated,
+            delta: ObjectiveControlDelta {
+                object_index: 7,
+                state_actor: ObjectiveStateActor {
+                    state: ObjectiveState::Completed,
+                    change_time_ms: 1,
+                    actor_index: wire,
+                },
+                expiration_time_ms: 0,
+                deactivation_time_ms: 0,
+                health_percent: 0,
+            },
+            actor_generation: None,
+            reward_actor,
+            active_trigger_index: Some(0),
+            bot_plant: bot.map(|player| BotPlantSource {
+                player,
+                allocation: 9,
+                life: 1,
+                team: 0,
+                world: 1,
+                round: 1,
+            }),
+        };
+        assert_eq!(
+            super::demolition_character(&entry(Some(3), None, u16::MAX), &engine),
+            Some(3)
+        );
+        assert_eq!(
+            super::demolition_character(&entry(None, None, 4), &engine),
+            Some(4)
+        );
+        assert_eq!(
+            super::demolition_character(&entry(None, None, u16::MAX), &engine),
+            None
+        );
+        // No such bot (left, or re-allocated): the wire actor, else nothing.
+        assert_eq!(
+            super::demolition_character(&entry(None, Some(200), u16::MAX), &engine),
+            None
+        );
+        assert_eq!(
+            super::demolition_character(&entry(None, Some(200), 5), &engine),
+            Some(5)
+        );
+    }
+
     #[test]
     fn forward_spawns_without_a_bound_emplacement_have_no_vehicle_work() {
         let (mut engine, native) = occupant_fixture();
