@@ -355,6 +355,14 @@ fn a_212_world_ignores_unmapped_client_messages_once() {
             .get(&(true, 0x0257, "v212_unmapped_client_message")),
         Some(&3)
     );
+    // Another client's identical note is recorded too: once per player.
+    reserve(&mut engine, 1);
+    for _ in 0..2 {
+        assert!(event(&mut engine, 1, &[0x02, 0x57, 0x01]).ok);
+    }
+    let notes = records(&engine, "v212_transcode_note");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[1]["player_id"], 1);
     // An invalid 2.12 body is refused.
     let refused = event(&mut engine, 0, &[0x02, 0x17, 0x07, 0x80, 0x00, 0x02]);
     assert_eq!(

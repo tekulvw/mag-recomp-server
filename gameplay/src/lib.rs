@@ -1484,8 +1484,11 @@ pub struct Engine<W: Write> {
     /// an update is split).
     v212_sequences: std::collections::BTreeMap<String, protocol_v212::live::SequenceMap>,
     /// How often each (direction, message, reason) was dropped by the 1793
-    /// transcoder; only the first of each is recorded.
+    /// transcoder.
     v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
+    /// The (direction, message, reason, player) already recorded: each client's
+    /// first of each is recorded, so one client's note never hides another's.
+    v212_noted_players: std::collections::BTreeSet<(bool, u16, &'static str, u16)>,
     /// Wall time of the request being handled, for records made outside a plan.
     last_wall_secs: u64,
     /// The last planned event's gameplay denial, read back by `admin_kill`.
@@ -2301,7 +2304,10 @@ impl<W: Write> Engine<W> {
             .entry((from_client, wire, reason))
             .or_default();
         *count += 1;
-        if *count > 1 {
+        if !self
+            .v212_noted_players
+            .insert((from_client, wire, reason, player_id))
+        {
             return Ok(());
         }
         self.record(
