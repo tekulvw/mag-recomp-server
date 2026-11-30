@@ -95,6 +95,7 @@ pub mod correction_ack;
 pub mod damage;
 mod death_notifications;
 mod development_bot_movement;
+pub mod development_spawn_correction;
 pub mod domination_callbacks;
 pub mod domination_control;
 pub mod domination_fsp;
@@ -1353,6 +1354,8 @@ struct Active {
     primary_equipped: bool,
     dummy_created: bool,
     development_target: Option<development_target::Target>,
+    /// This life's `--development-spawn-correction` progress.
+    spawn_correction: Option<development_spawn_correction::LifeCorrection>,
     target_commands: std::collections::BTreeMap<
         String,
         (u32, replication::CharacterPosition, Option<BotScript>),
@@ -1531,6 +1534,8 @@ pub struct Engine<W: Write> {
     development_grenade_radius: bool,
     development_dummy: bool,
     development_dummy_position: Option<replication::CharacterPosition>,
+    /// `--development-spawn-correction`; `None` leaves every output unchanged.
+    development_spawn_correction: Option<development_spawn_correction::Config>,
     collision_world: Option<collision::CollisionWorld>,
     navmesh_world: Option<std::sync::Arc<navmesh::NavMesh>>,
     spawn_catalog: Option<spawn_catalog::SpawnCatalog>,

@@ -185,6 +185,9 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
     let mut development_dummy_position = None;
     let mut development_control = false;
     let mut development_grenade_radius = false;
+    let mut development_spawn_correction =
+        mag_gameplay::development_spawn_correction::Config::default();
+    let mut development_spawn_correction_delay = None;
     let mut coalesce_character_replication = false;
     let mut owner_skills_record = false;
     let mut per_recipient_reply_budget = false;
@@ -614,6 +617,26 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 };
                 development_dummy_position = Some(position);
             }
+            "--development-spawn-correction" => {
+                let value = args.next().ok_or_else(|| {
+                    io::Error::other("--development-spawn-correction requires FACTION:x,y,z")
+                })?;
+                let (faction, position) =
+                    mag_gameplay::development_spawn_correction::Config::parse_point(&value)
+                        .map_err(io::Error::other)?;
+                development_spawn_correction = development_spawn_correction
+                    .with_point(faction, position)
+                    .map_err(io::Error::other)?;
+            }
+            "--development-spawn-correction-delay-ms" => {
+                let value = args.next().ok_or_else(|| {
+                    io::Error::other("--development-spawn-correction-delay-ms requires MS")
+                })?;
+                let ms = value.parse::<u64>().map_err(|_| {
+                    io::Error::other("--development-spawn-correction-delay-ms requires MS")
+                })?;
+                development_spawn_correction_delay = Some(Duration::from_millis(ms));
+            }
             "--development-dummy" => development_dummy = true,
             "--development-control" => development_control = true,
             "--development-grenade-radius" => development_grenade_radius = true,
@@ -685,7 +708,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             }
             _ => {
                 return Err(io::Error::other(
-                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
+                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--development-spawn-correction FACTION:x,y,z ... [--development-spawn-correction-delay-ms MS]] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
                 ));
             }
         }
@@ -823,6 +846,16 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         return Err(io::Error::other(
             "--validate-catalogs cannot be combined with --collision-query",
         ));
+    }
+    if let Some(delay) = development_spawn_correction_delay {
+        if development_spawn_correction.is_empty() {
+            return Err(io::Error::other(
+                "--development-spawn-correction-delay-ms requires --development-spawn-correction",
+            ));
+        }
+        development_spawn_correction = development_spawn_correction
+            .with_delay(delay)
+            .map_err(io::Error::other)?;
     }
     if development_dummy_position.is_some() && !development_dummy {
         return Err(io::Error::other(
@@ -2250,6 +2283,14 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         }
         if development_dummy {
             engine = engine.with_development_dummy();
+        }
+        if !development_spawn_correction.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"development_spawn_correction_enabled",
+                    "config":development_spawn_correction.describe()})
+            );
+            engine = engine.with_development_spawn_correction(development_spawn_correction);
         }
         if let Some(position) = development_dummy_position {
             engine = engine
@@ -3680,6 +3721,62 @@ mod runtime_profile_tests {
                 .to_string()
                 .contains("--smoke-grenade-rules requires --objective-catalog")
         );
+    }
+
+    #[test]
+    fn development_spawn_correction_flags_are_checked_before_logs() {
+        let files = SyntheticCatalogs::new();
+        let mut valid = files.args();
+        valid.extend(
+            [
+                "--development-spawn-correction",
+                "valor:10,120.5,20",
+                "--development-spawn-correction",
+                "2:30,121,40",
+                "--development-spawn-correction-delay-ms",
+                "2500",
+            ]
+            .map(str::to_owned),
+        );
+        assert!(run(valid).is_ok());
+        let log = files.0.join("spawn-correction.jsonl");
+        for (flags, reason) in [
+            (vec!["3:1,2,3"], "invalid_development_spawn_correction"),
+            (vec!["0:1,2"], "invalid_development_spawn_correction"),
+            (
+                vec!["0:1,2,3", "--development-spawn-correction", "valor:4,5,6"],
+                "duplicate_development_spawn_correction_faction",
+            ),
+            (
+                vec![
+                    "0:1,2,3",
+                    "--development-spawn-correction-delay-ms",
+                    "120001",
+                ],
+                "invalid_development_spawn_correction_delay",
+            ),
+        ] {
+            let mut args = files.runtime_args();
+            args.extend(["--log".into(), log.display().to_string()]);
+            args.push("--development-spawn-correction".into());
+            args.extend(flags.into_iter().map(str::to_owned));
+            let error = run(args).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(!log.exists());
+        }
+        let mut args = files.runtime_args();
+        args.extend(["--log".into(), log.display().to_string()]);
+        args.extend([
+            "--development-spawn-correction-delay-ms".into(),
+            "100".into(),
+        ]);
+        assert!(
+            run(args)
+                .unwrap_err()
+                .to_string()
+                .contains("requires --development-spawn-correction")
+        );
+        assert!(!log.exists());
     }
 
     #[test]

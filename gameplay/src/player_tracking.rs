@@ -272,6 +272,21 @@ impl PlayerTracking {
         }
         true
     }
+    /// Drops a pending correction its owner never acknowledged. The newest
+    /// queued owner report, if any is newer than the acceptance floor,
+    /// becomes the tracked position and is returned.
+    pub(crate) fn abandon_correction(&mut self) -> Option<PositionSample> {
+        let pending = self.pending_correction.take()?;
+        let sample = pending.queued?;
+        let sequence = sample.client_sequence?;
+        if sequence <= self.accepted_position_sequence {
+            return None;
+        }
+        self.accepted_position_sequence = sequence;
+        self.previous_client_sample = None;
+        self.sample = Some(sample);
+        Some(sample)
+    }
     pub fn accept_client(
         &mut self,
         position: CharacterPosition,

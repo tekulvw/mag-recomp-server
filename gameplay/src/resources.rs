@@ -296,6 +296,7 @@ impl<W: Write> Engine<W> {
             development_grenade_radius: false,
             development_dummy: false,
             development_dummy_position: resources.spawn_catalog.alternate_position(),
+            development_spawn_correction: None,
             collision_world: None,
             navmesh_world: None,
             spawn_catalog: Some(resources.spawn_catalog),
