@@ -455,3 +455,55 @@ fn the_own_stats_before_stats_complete_carry_the_final_sheet_bit() {
     assert_eq!(*bits[2].last().unwrap(), 0x80);
     assert_eq!(bits[3], [0x02, 0x16]);
 }
+
+#[test]
+fn a_level_70_final_sheet_carries_the_career_total_and_the_match_xp() {
+    use crate::protocol_v212::live::LiveConfig;
+    let mut engine = engine();
+    let config = LiveConfig::default().with_hold(Some("off"), None).unwrap();
+    engine.enable_protocol_1793(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    );
+    assert!(configure(&mut engine, Some(1793)).ok);
+    // The engine's end-of-round row for a level-70 character: the post-award
+    // career total 111739 + 30, then the match XP.
+    let row = protocol::StatUpdate {
+        character_index: 0,
+        stats: vec![
+            protocol::StatValue {
+                stat: 1,
+                value: 111_769,
+            },
+            protocol::StatValue { stat: 2, value: 30 },
+            protocol::StatValue {
+                stat: 0x0c,
+                value: 1,
+            },
+        ],
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap();
+    let mut response = Response::success("synthetic".into());
+    for payload in [protocol::encode_hex(&row), "0205".into()] {
+        response.messages.push(OutboundMessage {
+            reservation_id: "synthetic-reservation-0000".into(),
+            world_id: 1,
+            player_id: 0,
+            plugin_id: 1,
+            payload_hex: payload,
+        });
+    }
+    let dialect = engine.v212.unwrap();
+    engine.v212_outbound(dialect, &mut response, Duration::ZERO, 1);
+    let sheet = protocol::decode_hex(&response.messages[0].payload_hex);
+    // 0215, index 0, four entries: TotalExperience 111769 (LEB128 99 E9 06),
+    // BattleExperience 30, Deaths 1 (0x10), BattleExperienceRaw 30; bit set.
+    assert_eq!(
+        sheet,
+        [
+            0x02, 0x15, 0x00, 0x00, 4, 0x01, 0x99, 0xe9, 0x06, 0x02, 0x1e, 0x10, 0x01, 0x03, 0x1e,
+            0x80
+        ]
+    );
+}

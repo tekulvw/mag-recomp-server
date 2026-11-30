@@ -640,3 +640,26 @@ fn state_actor_extra_members_are_configurable() {
     assert_eq!(b.read(8).unwrap(), 1);
     assert_eq!(b.read(8).unwrap(), 7);
 }
+
+#[test]
+fn a_multi_byte_total_experience_is_leb128_in_the_final_sheet() {
+    let d = dialect();
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    let row = protocol::StatUpdate {
+        character_index: 0,
+        stats: vec![protocol::StatValue {
+            stat: 1,
+            value: 111_829,
+        }],
+    }
+    .encode_with_profile(retail)
+    .unwrap();
+    // 111829 = 0x1B4D5: low seven bits first, 0x80 marks more.
+    assert_eq!(
+        d.final_stats(&row).messages[0],
+        [0x02, 0x15, 0x00, 0x00, 1, 0x01, 0xd5, 0xe9, 0x06, 0x80]
+    );
+    let first_match::CharacterStats { stats, .. } =
+        first_match::CharacterStats::decode(d.opt_in, &d.outbound(&row).messages[0]).unwrap();
+    assert_eq!(stats[0].value, 111_829);
+}
