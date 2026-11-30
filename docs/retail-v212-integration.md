@@ -564,6 +564,15 @@ wrecked turret included. `0` restores v1.0 behaviour: damage destroys the hospit
 objective does. `match_configured` records the setting as
 `v212_hospital_turret_wreck`.
 
+#### Acquisition field-hospital occupant kills
+
+On 2.12, when an Acquisition field hospital's objective completes and its
+forward spawn destroys the hospital, its occupants are killed by the player
+who completed the objective (`0x0380_0000 | actor`), as in Domination. An
+actorless completion, or a v1.0 world, keeps the objective as their attacker.
+Acquisition binds no destroy blast for hospitals. The `hospital_occupant_damage`
+record carries `last_attacker`.
+
 #### Objective field override (test aid)
 
 `MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE=<index>:f<field>=<value>,...`

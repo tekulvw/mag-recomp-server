@@ -302,6 +302,21 @@ mod bound_emplacements {
         Vec<Vec<u8>>,
         Vec<Value>,
     ) {
+        stage_by(engine, native, hospitals, requests, None)
+    }
+
+    /// [`stage`] for an objective entry completed by `completer`.
+    fn stage_by(
+        engine: &mut Engine<Vec<u8>>,
+        native: &BTreeMap<u32, NativeState>,
+        hospitals: &mut Option<crate::structures::BunkerWorld>,
+        requests: &[fsp::VehicleRequest],
+        completer: Option<u16>,
+    ) -> (
+        crate::acquisition_character_effects::Candidate,
+        Vec<Vec<u8>>,
+        Vec<Value>,
+    ) {
         let mut packets = Vec::new();
         let mut rows = Vec::new();
         let mut ground = ground::Runtime::default();
@@ -332,7 +347,7 @@ mod bound_emplacements {
                         now: Duration::from_secs(1),
                     };
                     for &request in requests {
-                        frame.stage_hospital(request, 7)?;
+                        frame.stage_hospital(request, 7, completer)?;
                     }
                     rows = audit.clone();
                     Ok((audit, messages))
@@ -448,6 +463,40 @@ mod bound_emplacements {
         let restored = hospitals.as_ref().unwrap().hospital(5).unwrap();
         assert!(restored.operational && restored.turret_qualified);
         assert!(restored.seat_position(0).is_some());
+    }
+
+    /// SYNTHETIC: on 2.12 the occupants of a hospital its objective destroys
+    /// are killed by the player who completed the objective; without an
+    /// actor, or on v1.0, by the objective as before.
+    #[test]
+    fn a_v212_retired_field_hospital_credits_its_occupant_kills_to_the_completer() {
+        let attacker = |v212: bool, completer: Option<u16>| {
+            let (mut engine, native) = occupant_fixture();
+            if v212 {
+                engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+                    crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+                    crate::protocol_v212::live::LiveConfig::default(),
+                ));
+            }
+            let (candidate, _, _) = stage_by(
+                &mut engine,
+                &native,
+                &mut None,
+                &[request(101, 1, VehicleHook::OnFspDeactivate)],
+                completer,
+            );
+            let rows: Vec<_> = candidate
+                .audit()
+                .iter()
+                .filter(|row| row["op"] == "hospital_occupant_damage")
+                .map(|row| row["last_attacker"].as_u64().unwrap())
+                .collect();
+            assert_eq!(rows.len(), 1);
+            rows[0]
+        };
+        assert_eq!(attacker(true, Some(3)), 0x0380_0003);
+        assert_eq!(attacker(true, None), 0x0c80_0007);
+        assert_eq!(attacker(false, Some(3)), 0x0c80_0007);
     }
 
     #[test]
