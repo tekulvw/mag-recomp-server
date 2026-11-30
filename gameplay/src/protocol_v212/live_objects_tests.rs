@@ -902,3 +902,55 @@ fn the_state_actor_rule_is_the_client_verified_sabotage_one() {
         );
     }
 }
+
+#[test]
+fn acquisition_arrivals_and_locked_captures_stay_with_the_attackers() {
+    // SYNTHETIC: objective 3 is an Arrival the catalog names no owner for,
+    // objective 4 a capture; both owned by team 1 in the Acquisition setup.
+    let profile = retail();
+    let update = |index: u16, state| {
+        ObjectiveStateSnapshot {
+            sequence: 4,
+            timestamp_ms: 40,
+            objectives: vec![ObjectiveStateDelta {
+                object_index: index,
+                state_actor: ObjectiveStateActor {
+                    state,
+                    change_time_ms: 9,
+                    actor_index: 0xffff,
+                },
+            }],
+        }
+        .encode_with_profile(profile)
+        .unwrap()
+    };
+    let sides = |map: &IndexMap, index, state| {
+        let done = to_v212(&update(index, state), 1, u32::MAX, map);
+        let (mut b, _, _) = header_212(&done.bytes);
+        b.read(1 + 16 + 3).unwrap();
+        b.read(8 + 32 + 16).unwrap();
+        [b.read(8).unwrap() as u8, b.read(8).unwrap() as u8]
+    };
+    let before = IndexMap::default().with_objective_owners([(4, 1)]);
+    assert_eq!(
+        sides(&before, 3, ObjectiveState::Completed),
+        [0, 1],
+        "the old, wrong sides"
+    );
+    let map = before.with_acquisition_objectives([(3, 1), (4, 1)]);
+    assert_eq!(sides(&map, 3, ObjectiveState::Deactivated), [1, 1]);
+    assert_eq!(
+        sides(&map, 3, ObjectiveState::Completed),
+        [1, 0],
+        "delivered by team 0"
+    );
+    assert_eq!(sides(&map, 3, ObjectiveState::Locked), [1, 0]);
+    assert_eq!(
+        sides(&map, 4, ObjectiveState::Locked),
+        [1, 0],
+        "captured, then locked"
+    );
+    // Other objectives keep the Sabotage rule for Locked.
+    let other = IndexMap::default().with_objective_owners([(5, 1)]);
+    assert_eq!(sides(&other, 5, ObjectiveState::Locked), [1, 1]);
+}
