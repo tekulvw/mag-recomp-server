@@ -2707,9 +2707,13 @@ impl<W: Write> Engine<W> {
                             .as_ref()
                             .map(|catalog| catalog.owner_teams().collect())
                             .unwrap_or_default();
+                        // Domination's capture points name their holder and
+                        // the capturing team; other modes keep the Sabotage rule.
+                        let capture_teams = self.match_profile().game_type == 2;
                         Some(
                             protocol_v212::live::Dialect::new(opt_in, config)
-                                .with_objective_owners(owners),
+                                .with_objective_owners(owners)
+                                .with_capture_teams(capture_teams),
                         )
                     }
                     _ => None,
@@ -2789,6 +2793,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_defer_types"] = json!(config.defer_type_numbers());
                     configured["v212_round_seconds"] = json!(config.round_seconds);
                     configured["v212_stateactor_extra"] = json!(config.indices.state_extra());
+                    configured["v212_capture_teams"] = json!(config.indices.capture_teams());
                     configured["v212_objective_states"] = json!(config.indices.describe_states());
                     if !config.indices.is_empty() {
                         use protocol_v212::live_objects::IndexKind;

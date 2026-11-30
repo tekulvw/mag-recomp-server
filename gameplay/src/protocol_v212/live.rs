@@ -72,6 +72,21 @@ pub const DROP_MESSAGES_ENV: &str = "MAG_GAMEPLAY_V212_DROP_MESSAGES";
 pub const HEXDUMP_ENV: &str = "MAG_GAMEPLAY_V212_HEXDUMP";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
+/// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
+/// GameType_96_Sabotage, GameType128, GameTypeInterdiction, GameType256,
+/// GameTypeFactionExercise, GameTypeTraining): Sabotage stays 0, Acquisition
+/// moves from 1 to 2, Domination from 2 to 4 and Suppression from 3 to 5.
+/// Any other value has no v1.0 mode and is sent as it is.
+pub fn game_type_to_v212(v1: i8) -> i8 {
+    match v1 {
+        0 => 0,
+        1 => 2,
+        2 => 4,
+        3 => 5,
+        other => other,
+    }
+}
+
 /// Explicit assumptions a first native join confirms or corrects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveConfig {
@@ -376,6 +391,11 @@ impl Dialect {
         self.config.indices = self.config.indices.with_objective_owners(owners);
         self
     }
+    /// Selects the capture-point StateActor teams for a Domination match.
+    pub fn with_capture_teams(mut self, enabled: bool) -> Self {
+        self.config.indices = self.config.indices.with_capture_teams(enabled);
+        self
+    }
     fn cx(&self, direction: live_objects::Direction) -> live_objects::Cx<'_> {
         live_objects::Cx {
             direction,
@@ -653,7 +673,7 @@ impl Dialect {
             self.config.role_team,
             [points[0], points[1]],
             [points[2], points[3]],
-            game_type,
+            game_type_to_v212(game_type),
         );
         let mut messages: Vec<Vec<u8>> =
             first_match::claim_reply(self.opt_in, &info, client_index)?.into();

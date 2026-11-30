@@ -310,7 +310,10 @@ ProtocolInfo check then expects 1793, and a 1740 client is refused.
   only (`v212_transcode_note`); an invalid one is refused with its reason.
 - **Engine to client.** GameInfo `0005` becomes GameInfo `020C` (team 0 the
   attacking faction, team 1 the defending one, team 2 absent) followed by
-  ClientReservationResponse `0005` with the claimant's client index.
+  ClientReservationResponse `0005` with the claimant's client index. Its game
+  type is renumbered to the 2.12 enum: Sabotage stays 0, Acquisition 1 → 2
+  (GameType128), Domination 2 → 4 (GameType256), Suppression 3 → 5
+  (GameTypeFactionExercise).
   ScoreChange and EndOfGame widen the team to 2 bits, CharacterStats gets its
   trailing bit as 0, `03EA` handles are renumbered, CorrectionAck object types
   and field indices are renumbered (an item for a field the other build lacks
@@ -320,7 +323,8 @@ ProtocolInfo check then expects 1793, and a 1740 client is refused.
   fields with the 2-bit team, GameState 10 → 12, Squad 26 → 28 plus the
   configured entries, Objective under its new number with the 2.12
   StateActor (field 2: state u8, change time u32, actor u16, then two u8
-  members new in 2.12, sent as 0; 64 bits instead of 48), and Projectile, Mine
+  members new in 2.12, the owner and controller teams; 64 bits instead of
+  48), and Projectile, Mine
   and DmgVolume under their new numbers. Handles inside fields (the squad tag,
   damage attacker and source, ability targets, projectile shooter) are
   renumbered. Vehicles, emplacements, platoons, companies, AiSquad, Observer
@@ -397,7 +401,7 @@ finer switches go with them:
 | `MAG_GAMEPLAY_V212_FIELDS` | all | `type:field,...;type:...` with type names or 2.12 numbers and 2.12 field indices. A changed field not listed for its type goes out unchanged (noted `v212_field_filtered`); unlisted types keep every field. |
 | `MAG_GAMEPLAY_V212_OBJECTIVE_STATES` | identity | `v1=v212` pairs (u8) renumbering the objective StateActor state, in case 2.12 renumbered its states. |
 | `MAG_GAMEPLAY_V212_ROUND_SECONDS` | `1200` | After GameInfo, 1793 clients get ClockEndGameTime (`020E`: one u32, the round's end in server-clock ms) at the match start plus this many seconds, for the HUD's countdown (0-86400; 0 sends none). It is a gameplay message, so the snapshot hold holds it. EndOfGame (`020D`) stays the real round end only. |
-| `MAG_GAMEPLAY_V212_STATEACTOR_EXTRA` | unset | Overrides, as `<owner>,<controller>`, the two team indices 2.12 appends to every objective's StateActor (numbers, or `attacker` = team 0 / `defender` = team 1). By default the owner is the objective catalog's owning team and the controller is the owner, or the attacking team while the objective is Activated, Deactivating, Completed or Retaking. |
+| `MAG_GAMEPLAY_V212_STATEACTOR_EXTRA` | unset | Overrides, as `<owner>,<controller>`, the two team indices 2.12 appends to every objective's StateActor (numbers, or `attacker` = team 0 / `defender` = team 1). By default the owner is the objective catalog's owning team and the controller is the owner, or the attacking team while the objective is Activated, Deactivating, Completed or Retaking. In a Domination match (the selected spawn catalog's game type 2) the members follow the capture instead: the first is the team holding the point now (the attackers while it is Activated, Deactivating, Repairing, Completed or Retaking, else the defenders, the catalog owner) and the second the team acting on it (the attackers while it is Activating or CancelRetaken, the defenders while it is Deactivating, Repairing or Retaking, else the holder), so the client's capture bar shows the capturing side. `match_configured` records `v212_capture_teams`. |
 | `MAG_GAMEPLAY_V212_DEFER_TYPES` | none | Object types (names or 2.12 numbers) whose updates wait until the client sends EnterGame, whatever the snapshot hold does. A mixed update is split: the rest goes as usual, the deferred part (same sequence) after EnterGame. Recorded as `v212_snapshot_stage` `deferred_released`. |
 | `MAG_GAMEPLAY_V212_DROP_MESSAGES` | none | Up to 8 hex 2.12 message IDs (for example `0215`) that are never sent (noted `v212_message_dropped_by_config`). |
 

@@ -852,3 +852,62 @@ fn the_state_actor_names_the_owner_and_the_controlling_team() {
     b.read(8 + 32 + 16).unwrap();
     assert_eq!(b.read(16).unwrap(), 0x0202);
 }
+
+#[test]
+fn capture_points_name_the_holder_and_the_capturing_team() {
+    let profile = retail();
+    let update = |state| {
+        ObjectiveStateSnapshot {
+            sequence: 4,
+            timestamp_ms: 40,
+            objectives: vec![ObjectiveStateDelta {
+                object_index: 3,
+                state_actor: ObjectiveStateActor {
+                    state,
+                    change_time_ms: 9,
+                    actor_index: 0xffff,
+                },
+            }],
+        }
+        .encode_with_profile(profile)
+        .unwrap()
+    };
+    // Objective 3 is the defenders' (team 1); attackers are team 0.
+    let map = IndexMap::default()
+        .with_objective_owners([(3, 1)])
+        .with_capture_teams(true);
+    assert!(map.capture_teams());
+    for (state, expected) in [
+        (ObjectiveState::Inactive, [1, 1]),
+        (ObjectiveState::Deactivated, [1, 1]),
+        (ObjectiveState::Activating, [1, 0]),
+        (ObjectiveState::Activated, [0, 0]),
+        (ObjectiveState::Deactivating, [0, 1]),
+        (ObjectiveState::Completed, [0, 0]),
+        (ObjectiveState::Retaking, [0, 1]),
+        (ObjectiveState::Retaken, [1, 1]),
+        (ObjectiveState::CancelRetaken, [1, 0]),
+        (ObjectiveState::Locked, [1, 1]),
+    ] {
+        let v1 = update(state);
+        let done = to_v212(&v1, 1, u32::MAX, &map);
+        let (mut b, _, _) = header_212(&done.bytes);
+        b.read(1 + 16 + 3).unwrap();
+        b.read(8 + 32 + 16).unwrap();
+        assert_eq!(
+            [b.read(8).unwrap() as u8, b.read(8).unwrap() as u8],
+            expected,
+            "{state:?}"
+        );
+        assert_eq!(to_v1(&done.bytes, 1, &map).unwrap().bytes, v1);
+    }
+    // Off by default: the Sabotage rule is unchanged.
+    assert!(!IndexMap::default().capture_teams());
+    // The override still wins.
+    let forced = map.with_state_extra([2, 2]);
+    let done = to_v212(&update(ObjectiveState::Activating), 1, u32::MAX, &forced);
+    let (mut b, _, _) = header_212(&done.bytes);
+    b.read(1 + 16 + 3).unwrap();
+    b.read(8 + 32 + 16).unwrap();
+    assert_eq!(b.read(16).unwrap(), 0x0202);
+}
