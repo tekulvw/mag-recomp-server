@@ -77,6 +77,12 @@ struct Source {
     spawn_catalog: PathBuf,
     objective_catalog: Option<PathBuf>,
     active_abilities: Option<PathBuf>,
+    /// Serve this profile without leadership abilities, even where its
+    /// gameplay configuration has an ability sidecar beside it. For worlds
+    /// whose ability inputs are not qualified for their build (2.12 Domination
+    /// carried from v1.0). The selection records it; false keeps the sidecar.
+    #[serde(default)]
+    active_abilities_disabled: bool,
     collision_world: Option<PathBuf>,
     collision_coverage: Option<PathBuf>,
     /// Retail collision filter rows; static rays then skip layers their
@@ -791,14 +797,24 @@ impl Registry {
                     acquisition_underbarrel_source,
                 )
             };
-            let ability_manifest = active_ability_config::manifest_path(
-                source.active_abilities,
-                source
-                    .acquisition_gameplay
-                    .as_deref()
-                    .or(source.domination_gameplay.as_deref()),
-                spawns.map_name(),
-            )?;
+            if source.active_abilities_disabled && source.active_abilities.is_some() {
+                return Err(profile_error(
+                    &source.profile_id,
+                    &"active_abilities_disabled_conflicts_with_manifest",
+                ));
+            }
+            let ability_manifest = if source.active_abilities_disabled {
+                None
+            } else {
+                active_ability_config::manifest_path(
+                    source.active_abilities,
+                    source
+                        .acquisition_gameplay
+                        .as_deref()
+                        .or(source.domination_gameplay.as_deref()),
+                    spawns.map_name(),
+                )?
+            };
             let active_abilities = ability_manifest
                 .as_ref()
                 .map(|path| {

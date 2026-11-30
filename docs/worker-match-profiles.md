@@ -192,6 +192,14 @@ election without development bindings and validates the manifest against the
 profile's collision world and objective catalog. Sabotage grants no active
 squad commands.
 
+A profile whose ability inputs are not qualified for its build (2.12
+Domination, for example, whose world is carried from v1.0 data) can set
+`"active_abilities_disabled": true` instead. The worker then serves it
+without leadership abilities and does not look for the sidecar. Setting it
+together with `active_abilities` is refused
+(`active_abilities_disabled_conflicts_with_manifest`). It defaults to false,
+so existing profiles are unchanged.
+
 The setup manifest accepts absolute paths and paths relative to its own directory.
 
 ```json
