@@ -205,16 +205,18 @@ impl Board {
     /// index and centre (the world's objective catalog); a point it cannot
     /// place is refused.
     ///
-    /// A point is captured by the team acting on it while Activating or
-    /// Activated (its controller), unless that team already owns it (a
-    /// capture that owns on activation). While its owner stops a capture
-    /// (Deactivating) the owner is the one acting, so no capture is shown.
+    /// While a capture runs (Activating, Activated, and Deactivating while
+    /// it is being stopped) the board shows the point owned by the team it is
+    /// being taken from and captured by the capturing team, even on a point
+    /// that changes owner on activation: that owner may still stop the
+    /// capture, so its bots must see their point under attack, and the
+    /// capturers keep working it until it completes.
     pub(crate) fn from_escalation(
         game: &crate::escalation_rules::Escalation,
         config: &crate::escalation_config::Config,
         place: impl Fn(crate::escalation_config::Token) -> Option<(u16, [f32; 3])>,
     ) -> Result<Self, &'static str> {
-        use crate::escalation_objectives::{NO_TEAM, PointState};
+        use crate::escalation_objectives::PointState;
         let o = &config.objectives;
         let mut points = Vec::with_capacity(4);
         for capture in [&o.a, &o.b, &o.c, &o.d] {
@@ -224,13 +226,17 @@ impl Board {
             let (objective, center) =
                 place(capture.token).ok_or("bot_escalation_point_unplaced")?;
             let published = point.published();
-            let owner = point.owner();
-            let capturing = matches!(
-                published.state,
-                PointState::Activating | PointState::Activated
-            )
-            .then_some(published.controller)
-            .filter(|&team| team != NO_TEAM && Some(team) != owner);
+            let (owner, capturing) = match point.running_capture() {
+                Some((from, by))
+                    if matches!(
+                        published.state,
+                        PointState::Activating | PointState::Activated | PointState::Deactivating
+                    ) =>
+                {
+                    (from, Some(by).filter(|&team| Some(team) != from))
+                }
+                _ => (point.owner(), None),
+            };
             points.push(Point {
                 objective,
                 center,
@@ -277,6 +283,9 @@ impl<W: Write> Engine<W> {
     }
 }
 
+#[cfg(test)]
+#[path = "bot_escalation_capture_tests.rs"]
+mod capture_tests;
 #[cfg(test)]
 #[path = "bot_escalation_objectives_tests.rs"]
 mod tests;

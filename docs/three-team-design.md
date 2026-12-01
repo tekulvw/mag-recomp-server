@@ -223,6 +223,16 @@ minima the operator sets, including `[0, 0, 0]`.
   - in the primary phase: the holder defends D; the other two teams attack D.
   Squad assignment spreads a team's four squads over its goals as the
   existing squad-order code does.
+- **Acting on a point.** Escalation worlds have no objective catalog, so the
+  points, their triggers and who may act come from the rules and the map's
+  `escalation_config`. For each of A-D one bot of a team the rules let act
+  (capture, or stop a capture of its team's point) is drafted as the point's
+  operator and walks into an authored trigger box; any living, grounded bot
+  in a trigger then sends the same request a client does, through the same
+  rules, and lets go of its hold when it leaves the trigger. While a capture
+  runs the bots see the point as still owned by the team it is being taken
+  from, even on points that change owner on activation, so that team's bots
+  come back and stop it.
 - Bot names, kits and faction appearance already key on faction.
 
 ## Medius routing

@@ -190,6 +190,12 @@ impl Point {
             _ => (0, 0),
         }
     }
+    /// While a capture runs (Activating, Activated, or Deactivating while
+    /// the team it is taken from stops it): the team that owned the point
+    /// before it began, and the capturing team.
+    pub fn running_capture(&self) -> Option<(Option<u8>, u8)> {
+        self.capture.map(|c| (c.before.owner, c.by.team))
+    }
     /// The character holding the point right now (capturing or stopping).
     pub fn holder(&self) -> Option<Actor> {
         match self.state {
