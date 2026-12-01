@@ -966,6 +966,81 @@ fn boxes_intersect(a: crate::actor_collision::Bounds, b: crate::actor_collision:
     (0..3).all(|i| a.min[i] <= b.max[i] && a.max[i] >= b.min[i])
 }
 impl<W: Write> Engine<W> {
+    /// Escalation's operators: for each capture point (A-D) at most one bot
+    /// of a team the rules let act on it (capture it, or stop a capture of its
+    /// team's point), nearest the trigger first and keeping the bot already
+    /// working it. The points and their triggers come from the rules and the
+    /// map's `escalation_config`; Escalation worlds have no objective catalog.
+    /// A human holding a point keeps it. An operator that finds no standing
+    /// place in the trigger rests like a catalog operator does.
+    fn escalation_operators(
+        &mut self,
+        policy: &ObjectivePolicy,
+        now: Duration,
+        objective_of: impl Fn(u16, &crate::bot_registry::WorldBot) -> Option<u16>,
+    ) -> BTreeMap<u16, u16> {
+        let mut operators = BTreeMap::new();
+        let (Some(board), Some(config), Some(game)) = (
+            self.bot_registry.director.escalation.as_ref(),
+            self.escalation_config.as_deref(),
+            self.escalation.as_ref(),
+        ) else {
+            return operators;
+        };
+        let mut failed = Vec::new();
+        for point in config.captures() {
+            let index = point.object_index;
+            let holder = game.game().point(point.token).and_then(|p| p.holder());
+            if holder.is_some_and(|h| !self.bot_registry.bots.contains_key(&h.character)) {
+                continue;
+            }
+            let anchor = position(point.range().anchor());
+            let mut choices = Vec::new();
+            for (&id, bot) in &self.bot_registry.bots {
+                let Some(r) = bot.target.runtime else {
+                    continue;
+                };
+                if objective_of(id, bot) != Some(index)
+                    || !operator_safe(bot)
+                    || board.interaction(index, bot.target.squad.team()).is_none()
+                {
+                    continue;
+                }
+                let key = (index, id, r.generation);
+                if bot.task.operator && bot.task.goal.is_none() && bot.task.candidate_attempts >= 24
+                {
+                    failed.push(key);
+                    continue;
+                }
+                if self
+                    .bot_registry
+                    .director
+                    .failed_operators
+                    .contains_key(&key)
+                {
+                    continue;
+                }
+                let stable = holder
+                    .is_some_and(|h| h.character == id && h.generation == u64::from(r.generation))
+                    || (bot.task.operator
+                        && bot.task.objective == Some(index)
+                        && bot.task.generation == r.generation);
+                choices.push((!stable, distance(r.position, anchor), id));
+            }
+            choices.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+            if let Some((_, _, id)) = choices.first() {
+                operators.insert(index, *id);
+            }
+        }
+        let until = now + Duration::from_millis(policy.drop_failure_cooldown_ms);
+        for key in failed {
+            self.bot_registry
+                .director
+                .failed_operators
+                .insert(key, until);
+        }
+        operators
+    }
     /// The objective a squad's bots work on now (its lane), if any.
     /// Domination squads follow the mode runtime's own current assignment,
     /// the one their human members see. While their lane's defences stand,
@@ -2935,6 +3010,23 @@ impl<W: Write> Engine<W> {
         if policy.interactions_enabled
             && self.match_started
             && self.match_terminal.is_none()
+            && self.bot_escalation_board().is_some()
+        {
+            self.bot_registry
+                .director
+                .failed_operators
+                .retain(|_, until| *until > now);
+            // The bot's objective, while it may be drafted to act on it.
+            let objective_of = |id: u16, bot: &crate::bot_registry::WorldBot| {
+                let squad = bot.target.squad.squad_index();
+                (!rallies(id, squad) && (bot.medic_approach.is_none() || duties.contains_key(&id)))
+                    .then(|| target_of(id, squad))
+                    .flatten()
+            };
+            operators = self.escalation_operators(&policy, now, objective_of);
+        } else if policy.interactions_enabled
+            && self.match_started
+            && self.match_terminal.is_none()
             && let Some((catalog, world)) = self
                 .objective_catalog
                 .as_ref()
@@ -3284,6 +3376,8 @@ impl<W: Write> Engine<W> {
         let mut queries = 0;
         let mut cache_hits = 0;
         let mut selected_ids = std::collections::BTreeSet::new();
+        // Escalation operators stand in the trigger the map's config names.
+        let escalation_config = self.escalation_config.clone();
         while candidates < policy.candidate_checks_per_tick
             && queries < policy.route_queries_per_tick
             && started.elapsed().as_micros() < u128::from(policy.planning_slice_us)
@@ -3507,8 +3601,23 @@ impl<W: Write> Engine<W> {
             let operator = bot.task.operator;
             // An engineer sent to repair operates the objective through its
             // repair range rather than an interaction.
+            let escalation_point = escalation_config
+                .as_deref()
+                .filter(|_| self.bot_registry.director.escalation.is_some())
+                .and_then(|config| config.capture_at(objective));
             let operator_rule = operator
                 .then(|| {
+                    // An Escalation point's trigger, while the rules let the
+                    // bot's team act on it (escalation_operators).
+                    if let Some(point) = escalation_point {
+                        return self
+                            .bot_registry
+                            .director
+                            .escalation
+                            .as_ref()?
+                            .interaction(objective, bot.target.squad.team())
+                            .map(|_| point.range());
+                    }
                     let object = self
                         .objective_catalog
                         .as_ref()

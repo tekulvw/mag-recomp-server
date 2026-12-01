@@ -231,6 +231,34 @@ impl<W: Write> Engine<W> {
             return step;
         }
         let reach = self.v212_capture_reach_m();
+        // A bot holding a point lets go when it leaves the trigger, as a
+        // client releases its hold (a lost life ends it in the rules' tick).
+        for point in config.captures() {
+            let Some(holder) = game.game().point(point.token).and_then(|p| p.holder()) else {
+                continue;
+            };
+            let Some(runtime) = self
+                .bot_registry
+                .bots
+                .get(&holder.character)
+                .and_then(|bot| bot.target.runtime.as_ref())
+            else {
+                continue;
+            };
+            if point.range().contains_with_reach(runtime.position, reach) {
+                continue;
+            }
+            if let Ok(mut released) =
+                game.request(point.token, Action::Release, holder, true, now_ms)
+            {
+                released.records.push(json!({"op":"bot_objective_action",
+                    "object_index":holder.character,"generation":runtime.generation,
+                    "objective":point.object_index,"action":"release","accepted":true,
+                    "reason":"escalation_left_trigger","team":holder.team,
+                    "position":runtime.position,"timestamp_ms":now_ms}));
+                merge(&mut step, released);
+            }
+        }
         for (&id, bot) in &self.bot_registry.bots {
             let Some(runtime) = bot.target.runtime.as_ref() else {
                 continue;
