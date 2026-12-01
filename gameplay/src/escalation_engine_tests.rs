@@ -801,7 +801,7 @@ fn renumbered(message: crate::protocol_v212::Message, body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn three_2_12_clients_spawn_move_and_capture_a_in_an_escalation_world() {
+fn three_2_12_clients_spawn_capture_shoot_die_and_respawn_in_escalation() {
     use crate::protocol_v212::Message;
     let world = World::new();
     let mut engine = configured_world(&world);
@@ -878,4 +878,124 @@ fn three_2_12_clients_spawn_move_and_capture_a_in_an_escalation_world() {
     let a = crate::escalation_config::Token(0xa1);
     let point = engine.escalation.as_ref().unwrap().game().point(a).unwrap();
     assert_eq!(point.held_by(), Some(0));
+
+    // Player 0 shoots player 1 (team 1) at a metre until it dies.
+    engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
+    for player in 0..3 {
+        arm(&mut engine, player);
+    }
+    stand(&mut engine, 1, 101.);
+    let mut now = 45_000;
+    while actor(&engine, 1).life.is_alive() {
+        assert!(now < 47_000, "{:?}", engine.last_gameplay_denial);
+        report(&mut engine, 0, now, 100.);
+        report(&mut engine, 1, now, 101.);
+        let shot = renumbered(Message::Hit, &hit_body(0x0380_0001, now as u32));
+        client(&mut engine, 0, &shot, at(now));
+        engine.tick_match_clock(at(now), 1).unwrap();
+        now += 100;
+    }
+    assert_eq!(engine.last_gameplay_denial, None);
+    assert!(
+        actor(&engine, 0)
+            .reward_statistics
+            .values()
+            .any(|&count| count > 0),
+        "{:?}",
+        actor(&engine, 0).reward_statistics
+    );
+    // Player 2 kills itself.
+    client(
+        &mut engine,
+        2,
+        &renumbered(Message::KillSelf, &0x0380_0002u32.to_be_bytes()),
+        at(now),
+    );
+    assert!(!actor(&engine, 2).life.is_alive());
+    // Both come back on the next waves and play on.
+    for player in 1..3 {
+        client(
+            &mut engine,
+            player,
+            &renumbered(Message::CharacterSpawnSelection, &0u16.to_be_bytes()),
+            at(now + 100),
+        );
+        client(
+            &mut engine,
+            player,
+            &renumbered(Message::ConfirmRespawn, &[]),
+            at(now + 100),
+        );
+    }
+    for t in (now + 200..now + 45_000).step_by(100) {
+        for player in 0..3 {
+            report(&mut engine, player, t, 2.);
+        }
+        engine.tick_match_clock(at(t), 1).unwrap();
+    }
+    for player in 0..3 {
+        assert!(actor(&engine, player).life.is_alive(), "player {player}");
+    }
+}
+
+fn actor(engine: &Engine<Vec<u8>>, player: u16) -> &crate::Active {
+    engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|a| a.reservation.player == player)
+        .unwrap()
+}
+
+/// A NetMessageHit body: a primary-gear torso hit on `defender` from a
+/// metre away.
+fn hit_body(defender: u32, client_data: u32) -> Vec<u8> {
+    let mut bytes = vec![0, 0, 3];
+    bytes.extend(client_data.to_be_bytes());
+    bytes.extend(defender.to_be_bytes());
+    for number in [100.0_f32, 1.5, 0.0, 101.0, 1.5, 0.0] {
+        bytes.extend(number.to_be_bytes());
+    }
+    bytes.extend(1000u16.to_be_bytes());
+    bytes
+}
+
+/// Give `player` the synthetic rifle, loaded and equipped, as the combat
+/// fixtures do.
+fn arm(engine: &mut Engine<Vec<u8>>, player: u16) {
+    let catalog = engine.item_catalog.clone();
+    let actor = engine
+        .active
+        .iter_mut()
+        .chain(engine.peers.values_mut())
+        .find(|a| a.reservation.player == player)
+        .unwrap();
+    let mut saved = crate::loadouts::SavedLoadouts {
+        layout_revision: 0,
+        selected_index: 0,
+        update_ids: [1; 5],
+        inventories: [[None; 22]; 5],
+    };
+    saved.inventories[0][0] = Some(2);
+    saved.inventories[0][12] = Some(3);
+    actor.reservation.character.loadouts = Some(Box::new(saved));
+    actor.current_inventory_handle = Some(crate::replication::InventoryHandle {
+        update_id: 1,
+        inventory_index: 0,
+    });
+    actor.spawned_loadout = Some(
+        actor
+            .reservation
+            .character
+            .replication_loadout(&catalog, 0, actor.wire_profile)
+            .unwrap(),
+    );
+    actor.observed_primary = Some(crate::replication::InventoryItem {
+        inventory_update_id: 1,
+        gear_slot: 0,
+        ammo_pool: 0,
+        ammo_count: 9,
+        reloading: false,
+    });
+    actor.primary_equipped = true;
 }
