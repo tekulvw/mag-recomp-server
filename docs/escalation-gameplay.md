@@ -1,0 +1,375 @@
+# Escalation (2.12, three factions): behaviour specification
+
+Escalation is the 2.12 mode the client calls `GameType_96_Sabotage`. Valor,
+Raven and S.V.E.R. fight in one 96-player world over the same objectives. This
+document says, in our own words, how an Escalation match behaves. It is the
+reference for the server implementation. The engineering plan for teaching the
+server a third team is [three-team-design.md](three-team-design.md).
+
+No gameplay code exists yet. The 2.12 integration rules in
+[retail-v212-integration.md](retail-v212-integration.md) apply: Escalation is
+opt-in, 1793-only, and changes nothing for v1.0 worlds or the other modes.
+
+Clean-room note: the behaviour below was written from data values and from
+observing what the 2.12 data asks for. It is not a port of the original
+scripts. Where the data fixes a number (a timing, a point value, a threshold)
+the number is used as is. Every point the data does not settle is marked
+**(inferred)** and listed again at the end with its open client question.
+
+## Sources (identities only)
+
+Nothing below is copied from these files. They are named so a reviewer can
+check the values against the same inputs.
+
+| Input | Identity |
+|---|---|
+| 2.12 `tpps` archive (base game data) | 3,155,363 bytes, sha256 `b8899bd154e8aae9…` |
+| `settings/gameproperties.zpr`, creation entry `GameCreationType1` | 51,298 bytes, sha256 `b229233ab0353780…` |
+| `scripts/objective_control/gametype_96_escalation.lua` | 23,410 bytes, sha256 `0bda01a6c62ee691…` |
+| `scripts/character_awards.zpr` | 33,908 bytes, sha256 `6300445245fe1c25…` |
+| `scripts/character_stats.zpr` | 42,019 bytes, sha256 `8950038ec97a3ddc…` |
+| `scripts/abilities/global_ability_properties.zpr` | 11,565 bytes, sha256 `64638eec9041bb69…` |
+| `scripts/game_objective_descriptions/gametype_96_sabotage_descriptions.zpr` | 2,750 bytes, sha256 `eaca85c81bf5f1f9…` |
+| DLC `MAGPOWERPACK0002` level `mag_3fsabotage_valor_final.psarc` | 151,473,361 bytes, sha256 `f7bb8ebfd1e31e3a…` |
+| DLC level `mag_3fsabotage_raven_final.psarc` | 107,809,699 bytes, sha256 `37cc7bb20b834fe7…` |
+| DLC level `mag_3f_sabotage_sver_final.psarc` | 136,659,124 bytes, sha256 `9cf1d717dadb8f81…` |
+
+The three level archives exist only in the Escalation DLC; neither the 2.12
+patch nor the base game carries them. Their objective, spawn, boundary,
+collision and navigation data has not been projected yet (see
+[three-team-design.md](three-team-design.md#level-data)). This document
+therefore describes objectives by role (A, B, C, D), not by authored ID.
+
+## Factions, teams and maps
+
+- Three teams. **Team i is faction i**: team 0 Valor, team 1 Raven, team 2
+  S.V.E.R. This is the server's existing faction numbering. The 2.12 client
+  counts the GameInfo faction bytes that are 0–2 to learn how many teams there
+  are, and keeps each team's faction separately, so any mapping would load;
+  fixing team = faction keeps the server, the client and the logs in one
+  numbering.
+- There are no attackers or defenders. Every team plays the same goal.
+- Each map has an **owner faction**, which the client shows as the home side:
+
+  | Map (level name) | Display name | Owner faction |
+  |---|---|---|
+  | `mag_3fsabotage_valor_final` | Silverback Ridge | Valor (0) |
+  | `mag_3fsabotage_raven_final` | Isla de Magma | Raven (1) |
+  | `mag_3f_sabotage_sver_final` | Radiant Barrens | S.V.E.R. (2) |
+
+  The owner faction does not change the rules. It only selects the map's
+  home faction for presentation (the GameInfo role byte, below).
+- The data selects a map at random among the three. A server may offer any
+  subset of maps it has data for.
+
+## Match rules
+
+All three maps carry the same rule values.
+
+| Rule | Value |
+|---|---|
+| Players | at most 96 (32 per team). The retail lobby waited for 78; our minimum is an operator setting. |
+| Platoons | one platoon of four squads per team (staging text exists for platoon 0 only). Squads hold 8. |
+| Starting points | 800 per team |
+| Points lost per death | 0 for every team |
+| Clock | 20:00 (1,200,000 ms) |
+| Spawn waves | every 20 s for every team; the first wave 15 s after the match starts |
+| End-game delay | 2,000 ms after a team's points reach 0 |
+| Friendly fire | ×0.5 damage from teammates (self-inflicted damage is unaffected) |
+| Reinforcements | light/medium/heavy at 10 / 25 / 50 %, each costing 0 points |
+| Major victory threshold | 50 % |
+| Directive bonus | 100 |
+| Leadership abilities | none: the mode grants no squad, platoon or strategic command abilities to any team |
+
+Points are a countdown of progress: **a team wins by bringing its own points
+to 0.** Holding objectives drains the holder's points. Deaths and
+reinforcements never change points.
+
+## Objectives
+
+### Roles
+
+Each map has (inferred from the rules the data applies; the level data will
+name the actual objectives):
+
+- **Three sub-objectives, A, B and C.** Each is a capture point that starts
+  neutral.
+- **One primary, D.** It starts locked and opens for one team at a time.
+- **One hidden "primary phase" marker.** It has no players' interaction; it
+  only records whether the match is in the sub phase or the primary phase.
+  **(inferred)** whether the level authors it as a real objective the client
+  knows about (see Q6).
+- **Helicopter forward spawns:** spawn objectives that start unavailable and
+  are made available by a level event (see [Spawns](#spawns-and-waves)).
+
+### Point states (our model)
+
+We describe every capture point with these states. The 2.12 wire state numbers
+are in [the wire mapping](#212-wire-mapping).
+
+- **Neutral**: no owner. Any team may start a capture.
+- **Being captured by T**: a member of team T is holding the point. If the
+  hold completes, T becomes the owner.
+- **Owned by O**: O holds the point. Any other team may start a capture. O may
+  stop an enemy capture in progress, which returns the point to *Owned by O*.
+- **Locked**: nobody can interact. The owner, if any, is kept.
+
+A sub-objective **counts as held by O** when it is *Owned by O*, including the
+moment a capture by O has been decided but its state change has not yet been
+published. The point counts for its owner whether O captured it just now or
+has since defended it.
+
+Capture, defence and release follow the same hold rules as our existing
+secure-and-hold points (trigger contact, on foot, the actor's current life,
+release on lost contact or death; see
+[sabotage-defender-control.md](sabotage-defender-control.md)). The hold
+timings come from each objective's level data.
+
+**(inferred)** A team may capture a point another team owns directly; it does
+not first have to neutralise it (see Q3).
+
+### The escalation rule (sub phase)
+
+After **every** committed state change of A, B or C, the server re-evaluates:
+
+1. Count, for each team, how many of A, B and C it holds.
+2. **If one team holds two or more**, that team *escalates*:
+   - A, B and C become *Locked*. Their owners stay as they were.
+   - D opens for that team: D becomes *Owned by* the escalating team (the
+     team now defending it), and the match enters the primary phase.
+   - Bleed (below) is replaced by the primary-phase bleed.
+   Only one team can hold two of three points, so there is never a tie.
+3. **Otherwise**, every team that holds **exactly one** sub-objective bleeds
+   **15 points every 15 s**. A team holding none does not bleed. Two teams
+   may bleed at the same time.
+
+### The primary phase
+
+- The team that escalated (the **holder**, H) owns D. H bleeds **30 points
+  every 15 s**; the other two teams do not bleed.
+- The other two teams may capture D. H may stop a capture in progress.
+- **When another team T completes the capture of D:**
+  1. T's points drop by **30 at once** (a one-time bonus of progress for the
+     team that broke the hold). **(inferred: the recipient is the capturing
+     team; see Q4.)**
+  2. A, B and C return to *Neutral* with no owner.
+  3. D returns to *Locked*. **(inferred)** D's owner byte keeps the last
+     owner while locked, which the client does not show (see Q6).
+  4. Every team's bleed stops (rate 0).
+  5. The match returns to the sub phase, and the escalation rule runs again
+     from the neutral points.
+- If nobody captures D, H keeps bleeding 30 per 15 s until its points reach 0.
+  From 800 that takes 400 s (6:40).
+- Captures of D by H itself are not possible; H can only defend.
+
+### Bleed timing
+
+- A team's bleed is a rate (points per interval) and an interval of 15 s.
+- When a team's rate goes from 0 to a positive value, its first tick is one
+  full interval later.
+- When a team's rate becomes 0, its pending tick is cancelled.
+- **(inferred)** When a re-evaluation leaves a team's rate unchanged (for
+  example, another team captured a point), its running interval is kept, so
+  unrelated captures do not delay a team's tick (see Q5).
+- When the rate changes from one positive value to another (15 → 30 when a
+  team escalates), the new rate applies from a fresh full interval.
+  **(inferred)**
+- Points never go below 0.
+
+## Round end
+
+- **Points reach 0.** The first team whose points reach 0 wins. That covers a
+  bleed tick and the one-time capture bonus. Bleed stops for every team, the
+  scores freeze, and the round ends after the 2,000 ms end-game delay. If
+  several teams reach 0 on the same server tick, the team with the lowest team
+  index wins. **(inferred)** The tick order cannot normally produce a tie,
+  because only one team bleeds in the primary phase and each tick is one team's.
+- **The clock runs out (20:00).** **(inferred)** The team with the **lowest
+  remaining points** (the most progress) wins. Ties between the lowest teams go
+  to the lowest team index. The client's EndOfGame names only one winner and
+  has no draw (Q8), so a winner must be chosen.
+- **Major victory.** **(inferred)** The win is major when **every losing team
+  still has at least 50 % of its starting points** (400 or more of 800). The
+  existing two-team modes count the winner's own remaining points; Escalation
+  counts down instead of up, so the decisive measure is how far the other teams
+  still are from 0.
+- **Quick victory.** A win within **720 s** (12:00) of the match start is a
+  quick victory for the winning team (see [Rewards](#rewards-and-statistics)).
+- The usual post-round flow follows: results, rewards, and the next cohort.
+
+## Spawns and waves
+
+- Every team has its own spawn groups, boundary and wave clock. The third
+  team's boundary is a separate level property (`ThirdTeamBoundary`).
+- All three teams use 20 s waves, with the first wave 15 s after the match
+  starts. The GameState object carries a player deadline and a vehicle
+  deadline per team (three pairs in 2.12).
+- **Helicopter forward spawns.** Each map authors spawn objectives that start
+  unavailable. A level event makes a pair of them available at once (the data
+  describes them as forward spawns for a team's platoon). **(inferred)** Each
+  team has its own pair, and the event is a timed or start-of-match trigger in
+  the level data (see Q7). Until the level data is projected, a server may
+  enable them at the first wave behind an explicit setting; the default is off.
+- Ground vehicles and reinforcements follow the map's data; reinforcements
+  cost no points. A first server version may run infantry-only and must say
+  so (no silent skip).
+
+## Abilities, damage and deaths
+
+- No leadership command abilities exist in this mode. A profile must run with
+  abilities disabled.
+- Friendly fire multiplies teammate damage by 0.5. Damage from either of the
+  other two teams is ordinary enemy damage. "Enemy" always means **any other
+  team**.
+- Deaths cost no points.
+
+## Rewards and statistics
+
+2.12 adds six Escalation character statistics. The IDs are the 2.12 values
+(new in 2.12; v1.0 has no counterpart):
+
+| ID | Statistic | Credited (all **inferred** unless noted) |
+|---|---|---|
+| `0x84` | EscalationPrimaryObjectiveSecured | +1 to the character whose capture made their team escalate (the second held sub-objective). |
+| `0x85` | EscalationPrimaryObjectiveDesecured | +1 to the character who completed a capture of D from the holder. |
+| `0x86` | EscalationEnemyFactionKiller | earned in a match where the character killed at least **10 members of each** of the two enemy factions (the threshold is data). Published value: see Q9. |
+| `0x87` | EscalationQuickVictory | +1 to each member of the winning team when the win came within **720 s** (data). |
+| `0x88` | EscalationMVP | +1 to the match's Escalation MVP. Who that is: see Q9. |
+| `0x89` | EscalationEFKRibbons | +1 each time a character earns the enemy-faction-killer ribbon (a career count). |
+
+The data also defines a seventh, `EscalationMinKillsBothTeams`, with no 2.12
+statistic ID in the client table. **(inferred)** It is a per-match helper (the
+smaller of the two enemy-faction kill counts) and is never sent.
+
+The data's ribbon and medal thresholds (for reference; awarding them is a
+separate question, Q9):
+
+| Award | Statistic | Threshold | Cash |
+|---|---|---|---|
+| Ribbon `RIBBONS_Power_Surge` | PrimaryObjectiveSecured | 3 | 125 |
+| Ribbon `RIBBONS_Indiscriminate_Fire` | EnemyFactionKiller | 10 | 200 |
+| Ribbon `RIBBONS_Pop_Quiz_Hotshot` | QuickVictory | 1 | 125 |
+| Ribbon `RIBBONS_Going_Green` | MVP | 1 | 275 |
+| Medal `MEDALS_Power_Monger` | PrimaryObjectiveSecured | 10 | 0 |
+| Medal `MEDALS_Against_All_Enemies` | EFKRibbons | 10 | 0 |
+| Medal `MEDALS_La_Vitesse` | QuickVictory | 3 | 0 |
+| Medal `MEDALS_Energy_Czar` | MVP | 5 | 0 |
+
+Kills, objective captures, healing and the other ordinary rewards work as in
+the other modes, with "enemy" meaning any other team.
+
+## Presentation
+
+- Each sub-objective's console shows the owning faction's variant, or a
+  neutral variant when it has no owner or is locked. D shows its holder's
+  variant. **(inferred)** The client derives this from the objective's owner
+  team and state (it has per-team model and audio slots for every state), so
+  the server sends nothing extra (Q6).
+- The maps also animate the objective structures on state changes. Those
+  sequences are cosmetic. **(inferred)** They need no server message.
+
+## 2.12 wire mapping
+
+Escalation uses no message or object type of its own. It uses the 1793
+messages the server already writes, with a third team in them.
+
+- **Queue.** The 2.12 join names Escalation with mode mask `0x02` (2.12 game
+  type 1, confirmed by a live join). Status `0264` slots 3–5 (type × 3 +
+  faction) are Escalation's per-faction players and queue counts; its queue
+  control row (per-faction enable) and minimum/maximum players are index 1 of
+  their arrays.
+- **GameInfo `020C`.**
+  - level name: the map's level name;
+  - faction bytes: `0, 1, 2` (all three valid; this is what makes the client
+    build three teams, three score bars and three faction asset sets);
+  - role byte: the map's owner faction (0, 1 or 2) **(inferred, medium
+    confidence)**;
+  - maximum points: `800, 800, 800`;
+  - current points: each team's points now;
+  - game type: `1`.
+- **CharacterInfo** (in Character): team in 2 bits, 0–2; faction = team.
+- **Squads.** Squad index = team × 16 + platoon × 4 + squad, so team 2's
+  squads are 32–35 (one platoon) and its platoon is 8. The client pools already
+  hold three teams.
+- **GameState.** Fields 5/7/9 are the player wave deadlines and 6/8/10 the
+  vehicle wave deadlines of teams 0/1/2; field 11 is the flags byte.
+- **ScoreChange `0219`** (team 2 bits, points i16, reason 3 bits) **sets** a
+  team's current points; it does not subtract. Send one per change: reason
+  TimedBleed (4) for a bleed tick and PrimaryObjective (3) for the capture
+  bonus. The client builds one score bar per team.
+- **EndOfGame `020D`.** Winning team in 2 bits, the major-victory bit, the
+  end time. There is no second or third place on this message.
+- **Objective StateActor.** State u8, change time u32, actor u16, owner team
+  u8, controller team u8.
+  - **Owner**: the owning team 0–2, or `0xFF` for no owner (Neutral points,
+    and D before it first opens).
+  - **Controller**: the team acting on the point. For a capture in progress,
+    the capturing team; otherwise the owner. **(inferred)** `0xFF` when there
+    is no owner and no capture (Q2).
+  - **Actor**: during every capture or defence, the actor must be the
+    interacting character. The client's own fallback when the actor is empty
+    assumes two teams and would name the wrong team for team 2.
+- **States (inferred, see Q1):**
+
+  | Our state | 2.12 state |
+  |---|---|
+  | Neutral | Neutral (13) |
+  | Being captured from Neutral | Activating (2), then Activated (3) while the hold runs |
+  | Owned (just captured) | Completed (7) |
+  | Owned (after defending a capture) | Deactivated (1) |
+  | Being captured from another owner | Activating (2) / Activated (3), owner unchanged until completion |
+  | Owner stopping a capture | Deactivating (4), then Deactivated (1) |
+  | Locked | Locked (9) |
+  | D opened for its holder | Deactivated (1), owner = holder |
+
+- **Statistics** `0x84`–`0x89` go out in the existing 2.12 statistics message.
+
+## Inferred points
+
+| # | Point | Basis |
+|---|---|---|
+| I1 | Team i = faction i | client counts faction bytes and keeps factions per slot; chosen for one numbering |
+| I2 | A team captures an enemy-owned point directly | the data counts a point for its owner in both owned states |
+| I3 | The one-time −30 goes to the team that captured D | the reset runs on D's capture and names D's owner at that moment, which a capture sets to the capturer |
+| I4 | D keeps its last owner while locked | the reset clears the sub-objectives' owners, not D's |
+| I5 | An unchanged bleed rate keeps its interval | the data re-states every rate on every evaluation; restarting would starve slow teams |
+| I6 | A rate change 15 → 30 starts a fresh interval | consistent with I5 and the existing score clock |
+| I7 | Clock end: lowest points wins, ties to the lowest index | the client can only show one winner |
+| I8 | Major victory: every loser keeps ≥ 50 % | countdown mode; see above |
+| I9 | Helicopter forward spawns: one pair per team, level-triggered | data names a pair per call and "platoon" |
+| I10 | Statistic crediting (table above) and `MinKillsBothTeams` is never sent | statistic names and thresholds |
+| I11 | Console variants and structure animations need no message | per-team model slots in the client |
+| I12 | Role byte = owner faction | client fallback logic and the data's per-map owner |
+| I13 | Wire state numbers per phase (table above) | the client's new Neutral state and the existing secure-and-hold states |
+| I14 | A–C are secure-and-hold points starting Neutral; D starts Locked | the rule set and the client's new state names |
+| I15 | The primary-phase marker may be a real level objective | the rules drive one; level data not read |
+
+## Open client questions
+
+Each needs the level data, a static read of the 2.12 client, or a live test.
+
+- **Q1.** Which 2.12 state numbers does the client expect for each phase of a
+  three-team capture (from Neutral, from another owner, defended)? Does a
+  retake of an enemy-owned point use the Retaking (10) / Retaken (11) path?
+- **Q2.** Controller byte with no owner and no capture: `0xFF`, or must it be
+  0–2? Does the HUD use the controller or the owner for colours?
+- **Q3.** Must a team neutralise an enemy-owned point before capturing it?
+- **Q4.** Who receives the one-time −30 (I3)? A live test reads it off the
+  score bars.
+- **Q5.** Does the client show a bleed countdown that would reveal whether
+  intervals restart (I5)?
+- **Q6.** Is the primary-phase marker a replicated objective the client
+  creates from the level? How does the HUD show D locked for two teams and
+  open for one; does it need anything beyond the owner/controller bytes?
+- **Q7.** What triggers the helicopter forward spawns, and are they per team?
+- **Q8.** Do GameResults `0266` or the character results carry second and
+  third place? How does the client show a three-team result?
+- **Q9.** Does the client derive ribbons and medals from the statistics, or
+  must the server award them? What value does it expect for
+  EnemyFactionKiller (count or flag) and who is the Escalation MVP?
+- **Q10.** What does the client do when an Escalation level archive is not
+  installed? It mounts `levels/<name>.psarc` and ignores the result.
+- **Q11.** Join kind 2 (join by location) exists in 2.12. Does the client ever
+  send it for an Escalation map, and what are its level IDs?
+- **Q12.** Is Company replication needed for the third team's squads to show?
+- **Q13.** The remaining unknown flags of status `0264` for Escalation's row.
