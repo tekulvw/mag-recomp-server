@@ -89,11 +89,36 @@ fn objective_rows(
 
 impl<W: Write> Engine<W> {
     /// A new match for the selected world: an Escalation profile with three
-    /// teams and an `escalation_config`; `None` for every other world.
+    /// teams and an `escalation_config`; `None` for every other world. The
+    /// 2.12 test lever `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` names A, B or C by
+    /// objective index; any other index refuses the world.
     pub(crate) fn fresh_escalation(&self) -> Result<Option<EscalationMatch>, &'static str> {
+        self.fresh_escalation_with(self.v212_dev())
+    }
+    /// [`Self::fresh_escalation`] with these test levers (a world being
+    /// configured has not installed its dialect yet).
+    pub(crate) fn fresh_escalation_with(
+        &self,
+        dev: crate::protocol_v212::live::DevLevers,
+    ) -> Result<Option<EscalationMatch>, &'static str> {
         match &self.escalation_config {
             Some(config) if self.team_count() == TeamCount::THREE => {
-                EscalationMatch::new(config, self.map_name(), &self.match_profile()).map(Some)
+                let mut game =
+                    EscalationMatch::new(config, self.map_name(), &self.match_profile())?;
+                let o = &config.objectives;
+                let holds = dev
+                    .escalation_prehold
+                    .holds()
+                    .map(|(team, index)| {
+                        [&o.a, &o.b, &o.c]
+                            .into_iter()
+                            .find(|p| p.object_index == index)
+                            .map(|p| (team, p.token))
+                            .ok_or("escalation_prehold_not_a_sub_objective")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                game.set_prehold(holds)?;
+                Ok(Some(game))
             }
             _ => Ok(None),
         }

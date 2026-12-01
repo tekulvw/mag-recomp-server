@@ -966,6 +966,44 @@ fn dev_levers_parse() {
     }
 }
 
+/// `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` is off unless set and takes up to
+/// three `team:objective` pairs.
+#[test]
+fn the_escalation_prehold_lever_parses() {
+    assert!(LiveConfig::default().dev.escalation_prehold.is_empty());
+    assert_eq!(
+        LiveConfig::default().dev.escalation_prehold.describe(),
+        None
+    );
+    let config = LiveConfig::default()
+        .with_dev_escalation_prehold(Some(" 2:1, 0:2 "))
+        .unwrap()
+        .with_dev_levers(Some("1"), None, None)
+        .unwrap();
+    let prehold = config.dev.escalation_prehold;
+    assert_eq!(prehold.holds().collect::<Vec<_>>(), [(2, 1), (0, 2)]);
+    assert_eq!(prehold.describe().as_deref(), Some("2:1,0:2"));
+    assert_eq!(config.dev.acq_capture_ms, Some(1000));
+    assert!(DevPrehold::parse(Some("")).unwrap().is_empty());
+    for bad in [
+        "2",
+        "3:1",
+        "2:x",
+        "2:128",
+        "0:1,1:1",
+        "0:0,0:1,0:2,0:3",
+        "2:1,",
+    ] {
+        assert_eq!(
+            LiveConfig::default()
+                .with_dev_escalation_prehold(Some(bad))
+                .err(),
+            Some("invalid_v212_dev_esc_prehold"),
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn vehicle_wave_deadlines_are_on_unless_switched_off() {
     assert!(LiveConfig::default().vehicle_wave_deadlines);

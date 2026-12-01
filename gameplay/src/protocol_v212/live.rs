@@ -113,6 +113,12 @@ pub const DEV_ACQ_AUTO_DELIVER_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIV
 /// human life that would start on foot starts at that point's authored
 /// position plus the offset instead.
 pub const DEV_SPAWN_POINT_ENV: &str = "MAG_GAMEPLAY_V212_DEV_SPAWN_POINT";
+/// Test aid: `<team>:<objective index>[,...]` (team slot 0-2, the capture
+/// point's objective pool index): in an Escalation world those of A, B and C
+/// start each round, and come back after each D reset, held by that team
+/// (Completed, owned and controlled by it), and the rules re-check the holds
+/// so its bleed (or escalation) applies.
+pub const DEV_ESC_PREHOLD_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of an internal one. 2.12 renumbered its modes
@@ -296,6 +302,60 @@ pub struct DevLevers {
     pub acq_auto_deliver_ms: Option<u32>,
     /// Spawn point token and offset in centimetres.
     pub spawn_point: Option<DevSpawnPoint>,
+    /// Escalation capture points held from the round's start.
+    pub escalation_prehold: DevPrehold,
+}
+/// `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD`: up to three `(team, objective index)`
+/// pairs, each objective once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DevPrehold([Option<(u8, u16)>; 3]);
+impl DevPrehold {
+    /// Parses the lever (unset or empty: none).
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        const ERROR: &str = "invalid_v212_dev_esc_prehold";
+        let mut holds = [None; 3];
+        let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(Self(holds));
+        };
+        let parts: Vec<&str> = value.split(',').collect();
+        if parts.len() > holds.len() {
+            return Err(ERROR);
+        }
+        for (slot, part) in holds.iter_mut().zip(parts) {
+            let (team, objective) = part.split_once(':').ok_or(ERROR)?;
+            let team = team.trim().parse::<u8>().ok().filter(|t| *t <= 2);
+            let objective = objective.trim().parse::<u16>().ok().filter(|i| *i < 128);
+            let (Some(team), Some(objective)) = (team, objective) else {
+                return Err(ERROR);
+            };
+            *slot = Some((team, objective));
+        }
+        let pairs: Vec<_> = holds.iter().flatten().collect();
+        if pairs
+            .iter()
+            .enumerate()
+            .any(|(i, (_, o))| pairs[..i].iter().any(|(_, other)| other == o))
+        {
+            return Err(ERROR);
+        }
+        Ok(Self(holds))
+    }
+    /// The `(team, objective index)` pairs, in the order given.
+    pub fn holds(self) -> impl Iterator<Item = (u8, u16)> {
+        self.0.into_iter().flatten()
+    }
+    pub fn is_empty(self) -> bool {
+        self.holds().next().is_none()
+    }
+    /// `team:objective,...`; `None` while off.
+    pub fn describe(self) -> Option<String> {
+        (!self.is_empty()).then(|| {
+            self.holds()
+                .map(|(team, objective)| format!("{team}:{objective}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    }
 }
 /// `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,6 +437,7 @@ impl DevLevers {
             acq_capture_ms,
             acq_auto_deliver_ms,
             spawn_point,
+            escalation_prehold: DevPrehold::default(),
         })
     }
 }
@@ -470,6 +531,7 @@ impl LiveConfig {
             var(DEV_ACQ_AUTO_DELIVER_ENV).as_deref(),
             var(DEV_SPAWN_POINT_ENV).as_deref(),
         )?
+        .with_dev_escalation_prehold(var(DEV_ESC_PREHOLD_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
         .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
@@ -577,7 +639,18 @@ impl LiveConfig {
         auto_deliver: Option<&str>,
         spawn_point: Option<&str>,
     ) -> Result<Self, &'static str> {
-        self.dev = DevLevers::parse(capture_seconds, auto_deliver, spawn_point)?;
+        self.dev = DevLevers {
+            escalation_prehold: self.dev.escalation_prehold,
+            ..DevLevers::parse(capture_seconds, auto_deliver, spawn_point)?
+        };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` ([`DEV_ESC_PREHOLD_ENV`]).
+    pub fn with_dev_escalation_prehold(
+        mut self,
+        value: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.dev.escalation_prehold = DevPrehold::parse(value)?;
         Ok(self)
     }
     /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.

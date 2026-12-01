@@ -598,13 +598,15 @@ Three levers help test Acquisition on 2.12 without a full match. Each is off
 unless set, applies only to a 1793 world, and is recorded in
 `match_configured` (`v212_dev_acq_capture_ms`, `v212_dev_acq_auto_deliver_ms`,
 `v212_dev_spawn_point`). `MAG_GAMEPLAY_V212_ROUND_SECONDS` covers the round
-clock.
+clock. A fourth, `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD`, does the same for
+Escalation (`v212_dev_escalation_prehold`).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS` | unset | A human's Acquisition capture (or retake) takes this many seconds (0 excluded, up to 3600, fractions allowed) instead of the objective's authored time. The capture time modifier still applies on top. Structural objectives, defusing and bot captures are unchanged. |
 | `MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIVER` | unset | This many seconds (0-3600) after a capture completes, while its Arrival is open and its Escort is operational, the server delivers the Escort wherever it is, with or without a driver. The delivery is the ordinary one (occupant exits, Arrival Completed, the award, the next objective and the round end), recorded as `acquisition_delivery` with rule `v212_dev_auto_deliver`. A driver gets the delivery credit; without one the Arrival has no actor and no delivery reward. |
 | `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT` | unset | `<token>` or `<token>@<dx>,<dy>,<dz>` (decimal or `0x` token, offset in metres, each at most 100). A human life that would start on foot starts at that spawn point's authored position plus the offset instead, whatever point it chose. Seated and parachute lives are unchanged. The token is any point of the map's pool, for example a capture's FSP from `objectives[].fsp.spawn_point_token` in the Acquisition configuration. That point is the Escort's own source, so give an offset that clears the vehicle. The owner update record carries `v212_dev_spawn_point` (the point index and position, or why it was not used: `v212_dev_spawn_point_unknown`, `v212_dev_spawn_point_out_of_range`). |
+| `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` | unset | `<team>:<objective index>`, comma-separated, at most three (team slot 0-2; the objective's pool index, the config's `object_index`: on Silverback Ridge A is 0, B 1, C 2). In an Escalation world each named A, B or C starts every round held by that team (Completed, owner and controller set) and is held again after each D reset; the rules then re-check the holds, so the team's bleed (or, with two, its escalation) applies. Lets one human reach D: with `2:1`, a team-2 capture of A escalates and D opens 5 s later. An index that is not A, B or C refuses the world's configuration. `match_configured` carries `v212_dev_escalation_prehold`. |
 
 The 2.12 client is expected to send the Arrival Activate (`03EA`, target the
 2.12 objective handle `0x0D80_0000 | ID`) from the Escort's driver, as v1.0

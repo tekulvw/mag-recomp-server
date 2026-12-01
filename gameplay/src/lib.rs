@@ -2972,7 +2972,8 @@ impl<W: Write> Engine<W> {
                 }
                 self.validate_objective_configuration(profile)?;
                 // Escalation's match starts with each configured world.
-                let escalation = self.fresh_escalation()?;
+                let escalation = self
+                    .fresh_escalation_with(dialect.map(|d| d.config().dev).unwrap_or_default())?;
                 if maximum_players > 1 && self.development_dummy && profile.catalog_item_ids_valid()
                 {
                     return Err("dummy_slot_conflicts_with_multiplayer");
@@ -3017,6 +3018,8 @@ impl<W: Write> Engine<W> {
                         json!(config.dev.acq_auto_deliver_ms);
                     configured["v212_dev_spawn_point"] =
                         json!(config.dev.spawn_point.map(|point| point.describe()));
+                    configured["v212_dev_escalation_prehold"] =
+                        json!(config.dev.escalation_prehold.describe());
                     configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
                     configured["v212_turret_wreck_wire"] =
                         json!(config.turret_wreck_wire.describe());

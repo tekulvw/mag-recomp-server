@@ -118,8 +118,12 @@ fn reservation(player: u16) -> String {
 /// A configured 1793 Escalation world with one ready human per team:
 /// player `t` plays team `t`.
 fn started_world(world: &World) -> Engine<Vec<u8>> {
+    started_world_with(world, LiveConfig::default())
+}
+/// [`started_world`] with these 2.12 settings.
+fn started_world_with(world: &World, live: LiveConfig) -> Engine<Vec<u8>> {
     let mut engine = world.engine();
-    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), live);
     ok(engine.handle(
         Request::SelectMatchProfile {
             v: BRIDGE_VERSION,
@@ -492,6 +496,77 @@ fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
     assert_eq!(request(&mut engine, 1, A, Activate, at(173_000)), Nak);
     engine.tick_match_clock(at(174_000), 1).unwrap();
     assert!(engine.round.outcome.as_ref().unwrap().finalized);
+}
+
+/// SYNTHETIC: with `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` naming B (objective
+/// 2 here) for team 2, B starts held by team 2 and its bleed runs; one human
+/// of team 2 capturing A then makes two holds and D's opening is scheduled
+/// 5 s later. An index that is not A, B or C refuses the world.
+#[test]
+fn a_dev_prehold_lets_one_human_escalate() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let live = LiveConfig::default()
+        .with_dev_escalation_prehold(Some("2:2"))
+        .unwrap();
+    let mut engine = started_world_with(&world, live);
+    let configured = records(&engine, "match_configured");
+    assert_eq!(
+        configured.last().unwrap()["v212_dev_escalation_prehold"],
+        "2:2"
+    );
+    engine.tick_match_clock(at(0), 1).unwrap();
+    let b = records(&engine, "escalation_objectives")
+        .into_iter()
+        .flat_map(|r| r["objectives"].as_array().unwrap().clone())
+        .rfind(|o| o["object_index"] == 2)
+        .unwrap();
+    assert_eq!(
+        (
+            b["state"].clone(),
+            b["owner"].clone(),
+            b["controller"].clone()
+        ),
+        (json!(ObjectiveState::Completed as u8), json!(2), json!(2))
+    );
+    assert_eq!(
+        engine.bot_escalation_board().unwrap().points[1].owner,
+        Some(2)
+    );
+    notices(&mut engine, 2);
+    engine.tick_match_clock(at(15_000), 1).unwrap();
+    assert!(notices(&mut engine, 2).contains(&score(
+        &engine,
+        2,
+        30,
+        ScoreChangeReason::TimedBleed
+    )));
+
+    stand(&mut engine, 2, 100.);
+    assert_eq!(request(&mut engine, 2, A, Activate, at(16_000)), Ack);
+    engine.tick_match_clock(at(19_000), 1).unwrap();
+    engine.tick_match_clock(at(39_000), 1).unwrap();
+    assert!(matches!(
+        engine.escalation.as_ref().unwrap().game().phase(),
+        crate::escalation_rules::Phase::Opening {
+            team: 2,
+            at_ms: 44_000
+        }
+    ));
+    engine.tick_match_clock(at(44_000), 1).unwrap();
+    assert_eq!(
+        engine.escalation.as_ref().unwrap().game().phase(),
+        crate::escalation_rules::Phase::Primary { holder: 2 }
+    );
+
+    // D (objective 4) cannot be preheld.
+    let live = LiveConfig::default()
+        .with_dev_escalation_prehold(Some("2:4"))
+        .unwrap();
+    assert_eq!(
+        engine.fresh_escalation_with(live.dev).err(),
+        Some("escalation_prehold_not_a_sub_objective")
+    );
 }
 
 #[test]
