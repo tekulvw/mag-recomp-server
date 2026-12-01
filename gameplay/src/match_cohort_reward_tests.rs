@@ -65,7 +65,7 @@ fn archive(engine: &mut Engine<Vec<u8>>) -> String {
     }
     let match_id = engine.reward_match_id.take().unwrap();
     let mut round = std::mem::take(&mut engine.round);
-    round.scores = Some([0, 1_000]);
+    round.scores = Some([0, 1_000].into());
     for actor in actors.values_mut() {
         actor.round_scores = round.scores;
     }
@@ -569,7 +569,7 @@ fn fixed_terminal_release_preserves_pending_desired_kit_during_successor_reserve
     original.pending_loadout_selection = Some(receipt.clone());
     reserve(&mut engine, OLD_PEER, 1, account + 1, peer);
     let mut terminal = engine.round.clone();
-    terminal.scores = Some([0, 1_000]);
+    terminal.scores = Some([0, 1_000].into());
     terminal.outcome = Some(match_flow::Outcome {
         winner: 1,
         major: true,

@@ -75,7 +75,7 @@ struct EventPlan {
     helo_runtime: Option<domination_helo::FleetRuntime>,
     hospital_blast: Option<domination_structural_world::HospitalBlastCandidate>,
     active_ability_runtime: Option<crate::active_ability_engine::Runtime>,
-    strategic_waves: Option<[Option<TeamWaveClock>; 2]>,
+    strategic_waves: Option<crate::teams::PerTeam<Option<TeamWaveClock>>>,
     squad_order_candidate: Option<crate::squad_order_engine::Candidate>,
     helo_damage_relay: Vec<Vec<u8>>,
     helo_damage_requires_creation: bool,

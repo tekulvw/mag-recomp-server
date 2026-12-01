@@ -1114,6 +1114,12 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         None => catalog,
     };
     let effective_initial_spawn_delay_ms = catalog.match_profile().initial_spawn_delay_ms;
+    // A third team exists only in a selected Escalation match profile.
+    if catalog.match_profile().team_count != 2 && match_profiles_path.is_none() {
+        return Err(io::Error::other(
+            "three_team_spawn_catalog_requires_match_profiles",
+        ));
+    }
     if ground_vehicles_path
         .as_ref()
         .is_some_and(|path| !path.is_absolute())

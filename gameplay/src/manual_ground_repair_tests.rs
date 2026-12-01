@@ -505,7 +505,7 @@ fn acquisition_profile_tool_and_outer_bridge_deliver_the_recorded_health_update(
     );
     e.bunker_world = None; // Production Acquisition loads its tool with Structural inputs.
     e.maximum_players = 1;
-    e.minimum_players_per_team = [0; 2];
+    e.minimum_players_per_team = [0; 2].into();
     e.enable_world_ticks();
     let actor = e.active.as_ref().unwrap();
     let request = Request::Event {

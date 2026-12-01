@@ -295,7 +295,7 @@ fn queued_hospital_respawn_uses_its_own_body_and_authored_passenger_capacity() {
     actor.pending_spawn_deadline = Some(Duration::from_millis(100));
     actor.mounted_seat = None;
     actor.mounted_bunker = None;
-    actor.round_scores = Some([111, 222]);
+    actor.round_scores = Some([111, 222].into());
     for tick in 100..108 {
         let header = replication::UpdateHeader {
             sequence: engine.active.as_ref().unwrap().latest_owner_sequence + 1,
@@ -338,7 +338,7 @@ fn a_full_hospital_without_an_alternate_starts_the_life_on_foot_at_its_point() {
     active.squad_spawn = 2;
     active.life = CharacterLife::AwaitingRespawn { generation: 1 };
     active.pending_spawn_deadline = Some(Duration::from_millis(100));
-    active.round_scores = Some([111, 222]);
+    active.round_scores = Some([111, 222].into());
     let original = replication::CharacterPosition {
         x: 21.,
         y: 4.,
@@ -534,7 +534,7 @@ fn await_squad_respawn_at(engine: &mut Engine<Vec<u8>>, squad: u16, selected: u1
     actor.pending_spawn_deadline = Some(Duration::from_millis(100));
     actor.mounted_seat = None;
     actor.mounted_bunker = None;
-    actor.round_scores = Some([111, 222]);
+    actor.round_scores = Some([111, 222].into());
     engine.spawn_catalog = Some(spawns);
 }
 

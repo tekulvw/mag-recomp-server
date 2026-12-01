@@ -256,8 +256,8 @@ fn smoke_runtime_join_between_terminal_and_tick_gets_one_current_activation() {
             start_time_ms: 0,
             attacking_faction: match_profile.attacking_faction,
             defending_faction: match_profile.defending_faction,
-            maximum_points: match_profile.maximum_points,
-            current_points: match_profile.maximum_points,
+            maximum_points: match_profile.maximum_points.two_teams().unwrap(),
+            current_points: match_profile.maximum_points.two_teams().unwrap(),
             game_type: match_profile.game_type,
         },
     };

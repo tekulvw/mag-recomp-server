@@ -1,6 +1,7 @@
 //! World size versus human capacity.
 //!
-//! A world's character capacity (humans plus bots, `team_capacity * 2`) and
+//! A world's character capacity (humans plus bots, `team_capacity` times the
+//! team count) and
 //! the number of humans it admits are separate limits. Worlds at or below
 //! [`LEGACY_WORLD_CHARACTERS`] keep the original rule: every seat may be human.
 //! Larger worlds admit at most [`MAX_HUMANS`] humans, [`MAX_HUMANS_PER_TEAM`] per
@@ -11,6 +12,8 @@
 /// [`LEGACY_WORLD_CHARACTERS`]; such rows also carry `human_capacity` and
 /// `human_team_capacity`.
 pub const CAPABILITY: &str = "world_capacity_v1";
+
+use crate::teams::TeamCount;
 
 /// The client's Character pool: every Character index is below this.
 pub const MAX_WORLD_CHARACTERS: usize = 256;
@@ -26,26 +29,42 @@ pub const MAX_HUMANS_PER_TEAM: usize = 16;
 /// The legacy per-recipient reliable queue bound; see [`shared_queue_limit`].
 pub const LEGACY_SHARED_QUEUE: usize = 512;
 
-/// Whether a world of `team_capacity` per side needs [`CAPABILITY`].
+/// Whether a two-team world of `team_capacity` per side needs [`CAPABILITY`].
 pub const fn is_large(team_capacity: usize) -> bool {
-    team_capacity * 2 > LEGACY_WORLD_CHARACTERS
+    is_large_for(team_capacity, TeamCount::TWO)
 }
 
-/// Humans one side admits.
+/// Whether a world of `teams` teams of `team_capacity` needs [`CAPABILITY`].
+pub const fn is_large_for(team_capacity: usize, teams: TeamCount) -> bool {
+    team_capacity * teams.len() > LEGACY_WORLD_CHARACTERS
+}
+
+/// Humans one side of a two-team world admits.
 pub fn human_team_capacity(team_capacity: usize) -> usize {
-    if is_large(team_capacity) {
+    human_team_capacity_for(team_capacity, TeamCount::TWO)
+}
+
+/// Humans one team admits.
+pub fn human_team_capacity_for(team_capacity: usize, teams: TeamCount) -> usize {
+    if is_large_for(team_capacity, teams) {
         team_capacity.min(MAX_HUMANS_PER_TEAM)
     } else {
         team_capacity
     }
 }
 
-/// Humans the whole world admits.
+/// Humans a whole two-team world admits.
 pub fn human_capacity(team_capacity: usize) -> usize {
-    if is_large(team_capacity) {
-        (team_capacity * 2).min(MAX_HUMANS)
+    human_capacity_for(team_capacity, TeamCount::TWO)
+}
+
+/// Humans the whole world admits.
+pub fn human_capacity_for(team_capacity: usize, teams: TeamCount) -> usize {
+    let world = team_capacity * teams.len();
+    if is_large_for(team_capacity, teams) {
+        world.min(MAX_HUMANS)
     } else {
-        team_capacity * 2
+        world
     }
 }
 
@@ -68,8 +87,20 @@ pub fn bot_index_order(
     team_capacity: usize,
     admission_capacity: usize,
 ) -> impl Iterator<Item = u16> {
-    let (reserved, end) = if is_large(team_capacity) {
-        (human_capacity(team_capacity), MAX_WORLD_CHARACTERS)
+    bot_index_order_for(team_capacity, TeamCount::TWO, admission_capacity)
+}
+
+/// [`bot_index_order`] for a world of `teams` teams.
+pub fn bot_index_order_for(
+    team_capacity: usize,
+    teams: TeamCount,
+    admission_capacity: usize,
+) -> impl Iterator<Item = u16> {
+    let (reserved, end) = if is_large_for(team_capacity, teams) {
+        (
+            human_capacity_for(team_capacity, teams),
+            MAX_WORLD_CHARACTERS,
+        )
     } else {
         (0, admission_capacity.min(MAX_WORLD_CHARACTERS))
     };
@@ -103,6 +134,36 @@ mod tests {
         }
         assert_eq!(shared_queue_limit(128), 512);
         assert_eq!(shared_queue_limit(256), 768);
+    }
+
+    #[test]
+    fn three_team_worlds_count_every_team() {
+        let three = TeamCount::THREE;
+        // 3 x 21 = 63 characters: still a legacy world, every seat human.
+        assert!(!is_large_for(21, three));
+        assert_eq!(human_capacity_for(21, three), 63);
+        assert_eq!(human_team_capacity_for(21, three), 21);
+        // 3 x 22 = 66 is large although 2 x 22 is not.
+        assert!(is_large_for(22, three) && !is_large(22));
+        // Escalation: 96 characters, 32 humans, 16 per team.
+        assert!(is_large_for(32, three));
+        assert_eq!(human_capacity_for(32, three), MAX_HUMANS);
+        assert_eq!(human_team_capacity_for(32, three), MAX_HUMANS_PER_TEAM);
+        let order: Vec<_> = bot_index_order_for(32, three, 96).collect();
+        assert_eq!(order.len(), MAX_WORLD_CHARACTERS);
+        assert_eq!(order[224..], (0..32).rev().collect::<Vec<u16>>());
+        // The two-team forms are the team-count forms with two teams.
+        for team in [1, 4, 32, 33, 64, 128] {
+            assert_eq!(is_large(team), is_large_for(team, TeamCount::TWO));
+            assert_eq!(
+                human_capacity(team),
+                human_capacity_for(team, TeamCount::TWO)
+            );
+            assert_eq!(
+                human_team_capacity(team),
+                human_team_capacity_for(team, TeamCount::TWO)
+            );
+        }
     }
 
     #[test]

@@ -225,8 +225,13 @@ impl Active {
             object_index: self.reservation.player,
             owner_index: self.reservation.player,
             info: replication::CharacterInfo {
-                team: replication::SquadAddress::from_index(self.squad_catalog.squad_index())?
-                    .team(),
+                // The catalog bounded the squad by its team count; the
+                // CharacterInfo encoder bounds the team by the wire's width.
+                team: replication::SquadAddress::from_index_for_teams(
+                    crate::teams::TeamCount::THREE,
+                    self.squad_catalog.squad_index(),
+                )?
+                .team(),
                 faction: c.faction,
                 character_class: 21,
                 name: c.name.clone(),
@@ -322,17 +327,22 @@ impl<W: Write> Engine<W> {
         Ok(self)
     }
     pub(super) fn starts_without_quorum(&self) -> bool {
-        self.minimum_players == 1 && self.minimum_players_per_team == [0; 2]
+        self.minimum_players == 1 && self.minimum_players_per_team.iter().all(|n| *n == 0)
     }
+    /// Per-team minima: one per team of the selected world, each within that
+    /// team's human seats and together within the world's maximum.
     pub(super) fn validate_team_quorum(
         &self,
-        minimum: [usize; 2],
+        minimum: crate::teams::PerTeam<usize>,
         maximum: usize,
     ) -> Result<(), &'static str> {
-        if minimum == [0; 2] {
+        let policy = self.match_profile();
+        if minimum.team_count() != policy.team_count {
+            return Err("invalid_team_quorum");
+        }
+        if minimum.iter().all(|n| *n == 0) {
             return Ok(());
         }
-        let policy = self.match_profile();
         let team_capacity = |team: usize| {
             self.spawn_catalog.as_ref().map_or(0, |catalog| {
                 (catalog
@@ -345,7 +355,10 @@ impl<W: Write> Engine<W> {
                     .min(self.human_team_capacity())
             })
         };
-        if minimum[0].saturating_add(minimum[1]) > maximum
+        if minimum
+            .iter()
+            .fold(0_usize, |sum, n| sum.saturating_add(*n))
+            > maximum
             || minimum
                 .iter()
                 .enumerate()
@@ -364,8 +377,8 @@ impl<W: Write> Engine<W> {
         &self,
         now: Duration,
         pending: Option<&Active>,
-    ) -> [usize; 2] {
-        let mut counts = [0; 2];
+    ) -> crate::teams::PerTeam<usize> {
+        let mut counts = crate::teams::PerTeam::filled(self.team_count(), 0);
         let mut accounts = std::collections::BTreeSet::new();
         let mut owners = std::collections::BTreeSet::new();
         for actor in self.peers.values().chain(self.active.iter()).chain(pending) {
@@ -386,7 +399,9 @@ impl<W: Write> Engine<W> {
             {
                 continue;
             }
-            counts[usize::from(actor.team())] += 1;
+            if let Some(count) = counts.get_mut(actor.team()) {
+                *count += 1;
+            }
         }
         counts
     }
@@ -395,8 +410,8 @@ impl<W: Write> Engine<W> {
         counts.iter().sum::<usize>() >= self.minimum_players
             && counts
                 .iter()
-                .zip(self.minimum_players_per_team)
-                .all(|(count, minimum)| *count >= minimum)
+                .zip(self.minimum_players_per_team.iter())
+                .all(|(count, minimum)| count >= minimum)
     }
     pub(super) fn squad_members(&self, squad: u16, include: Option<u16>) -> [u16; 8] {
         let mut ids: Vec<u16> = self
@@ -541,7 +556,7 @@ impl<W: Write> Engine<W> {
             return self.apply(request, decoded, now, wall);
         }
         let development_demolition = matches!(&request, Request::DevelopmentArmDemolition { .. });
-        if self.maximum_players == 1 && self.minimum_players_per_team == [0; 2] {
+        if self.maximum_players == 1 && self.minimum_players_per_team.iter().all(|n| *n == 0) {
             let was_created = self
                 .active
                 .as_ref()
@@ -618,10 +633,12 @@ impl<W: Write> Engine<W> {
                 return Err("invalid_player_slot");
             }
             let policy = self.match_profile();
-            if !(character.faction == policy.defending_faction
-                || (policy.auto_assign_teams && character.faction == policy.attacking_faction))
-                || character.universe_id != 26
-            {
+            let faction_allowed = if policy.auto_assign_teams {
+                policy.factions.contains(&character.faction)
+            } else {
+                character.faction == policy.defending_faction
+            };
+            if !faction_allowed || character.universe_id != 26 {
                 return Err("unsupported_match_character");
             }
             if self.peers.values().any(|p| {
@@ -994,16 +1011,12 @@ impl<W: Write> Engine<W> {
         if !self.match_started && self.quorum_satisfied(now, None) {
             self.record(json!({"op":"match_started","ready_players":self.ready_humans_by_team(now, None).iter().sum::<usize>(),"ready_players_per_team":self.ready_humans_by_team(now, None),"minimum_players":self.minimum_players,"minimum_players_per_team":self.minimum_players_per_team}),wall)?;
             self.match_started = true;
-            let next_waves = [
-                self.team_waves[0]
-                    .map(|clock| clock.next_after(now))
-                    .transpose()?,
-                self.team_waves[1]
-                    .map(|clock| clock.next_after(now))
-                    .transpose()?,
-            ];
-            let mut deadline_packets = [None, None];
-            for team in [0_u8, 1] {
+            let mut next_waves = crate::teams::PerTeam::filled(self.team_waves.team_count(), None);
+            for (next, clock) in next_waves.iter_mut().zip(self.team_waves.iter()) {
+                *next = clock.map(|clock| clock.next_after(now)).transpose()?;
+            }
+            let mut deadline_packets = next_waves.map(|_| None);
+            for team in next_waves.team_count().teams() {
                 deadline_packets[usize::from(team)] = next_waves[usize::from(team)]
                     .map(|deadline| {
                         replication::TeamSpawnDeadline {
@@ -1175,7 +1188,7 @@ impl<W: Write> Engine<W> {
         if any_expired && self.peers.is_empty() && self.active.is_none() {
             self.clear_bot_world();
             self.reset_empty_gameplay_world();
-            self.team_waves = [None; 2];
+            self.team_waves = self.empty_team_waves();
             self.last_published_rosters.clear();
             self.shared_drain_cursor = 0;
             self.world_epoch = None;
@@ -1843,7 +1856,11 @@ impl<W: Write> Engine<W> {
         let c = &actor.reservation.character;
         let claimed = actor.claimed.as_ref().ok_or("unclaimed_actor")?;
         let info = replication::CharacterInfo {
-            team: replication::SquadAddress::from_index(actor.squad_catalog.squad_index())?.team(),
+            team: replication::SquadAddress::from_index_for_teams(
+                crate::teams::TeamCount::THREE,
+                actor.squad_catalog.squad_index(),
+            )?
+            .team(),
             faction: c.faction,
             character_class: 21,
             name: c.name.clone(),

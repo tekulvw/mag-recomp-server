@@ -66,7 +66,7 @@ impl<W: Write> Engine<W> {
             return Ok(());
         }
         let mut clocks = self.team_waves;
-        let mut started = [false; 2];
+        let mut started = clocks.map(|_| false);
         let mut queued = Vec::new();
         for actor in self.peers.values().chain(self.active.iter()) {
             if !actor.ready_for_updates

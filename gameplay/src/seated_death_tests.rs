@@ -264,7 +264,7 @@ mod hospital {
             spawn_point_index: 1,
         });
         actor.pending_spawn_deadline = Some(Duration::from_millis(1150));
-        actor.round_scores = Some([111, 222]);
+        actor.round_scores = Some([111, 222].into());
         for tick in 1200..1210 {
             owner_tick(&mut engine, tick);
             if engine.active.as_ref().unwrap().life.is_alive() {

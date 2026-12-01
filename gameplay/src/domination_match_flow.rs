@@ -376,7 +376,7 @@ mod tests {
         assert!(engine.round.scores.is_none());
         let next_update = next_epoch + Duration::from_secs(1);
         engine.tick_match_clock(next_update, 4).unwrap();
-        assert_eq!(engine.round.scores, Some(START));
+        assert_eq!(engine.round.scores, Some(START.into()));
         engine
             .domination_round
             .as_mut()
@@ -488,7 +488,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(engine.domination_round, prior);
-        assert_eq!(engine.round.scores, Some(START));
+        assert_eq!(engine.round.scores, Some(START.into()));
         assert!(engine.round.outcome.is_none() && engine.match_terminal.is_none());
     }
 }

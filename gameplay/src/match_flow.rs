@@ -1,5 +1,6 @@
 //! Shared retail round scores and native result publication. Values come from disk.
 use super::*;
+use crate::teams::PerTeam;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -24,9 +25,70 @@ pub(crate) struct Outcome {
     pub deadline: Duration,
     pub finalized: bool,
 }
+/// How a mode decides a round's winner from its teams' points. Points count
+/// down in every mode; the modes differ in who a team at 0 makes the winner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutcomeRule {
+    /// The two-team modes (Sabotage, Acquisition, Domination, Suppression):
+    /// once a team is at 0 the round is decided, team 1 winning when team 0
+    /// is at 0 and team 0 otherwise. Major when the winner keeps at least the
+    /// major-victory share of its own maximum.
+    TwoTeam,
+    /// Escalation: points are a team's remaining progress, so the first team
+    /// to reach 0 wins (the lowest team index when several reach it on the
+    /// same tick). Major when every losing team keeps at least the
+    /// major-victory share of its maximum.
+    FirstToZero,
+}
+impl OutcomeRule {
+    pub(crate) fn for_game_type(game_type: i8) -> Self {
+        if game_type == crate::teams::ESCALATION_GAME_TYPE {
+            Self::FirstToZero
+        } else {
+            Self::TwoTeam
+        }
+    }
+    /// The winner and whether the win is major, once a team is at 0.
+    pub(crate) fn decide(
+        self,
+        scores: &PerTeam<i16>,
+        maximum: &PerTeam<i16>,
+        major_victory_percent: u8,
+    ) -> Option<(u8, bool)> {
+        let keeps_share = |team: usize| {
+            i32::from(scores[team]) * 100
+                >= i32::from(maximum[team]) * i32::from(major_victory_percent)
+        };
+        match self {
+            Self::TwoTeam => {
+                if !scores.contains(&0) {
+                    return None;
+                }
+                let winner = u8::from(scores[0] == 0);
+                Some((winner, keeps_share(usize::from(winner))))
+            }
+            Self::FirstToZero => {
+                let winner = scores.iter().position(|points| *points == 0)? as u8;
+                let major = scores
+                    .teams()
+                    .filter(|(team, _)| *team != winner)
+                    .all(|(team, _)| keeps_share(usize::from(team)));
+                Some((winner, major))
+            }
+        }
+    }
+    /// `MatchTerminal::reason` for `winner`.
+    pub(crate) fn terminal_reason(self, winner: u8) -> String {
+        match (self, winner) {
+            (Self::TwoTeam, 0) => "attacker_victory".to_owned(),
+            (Self::TwoTeam, _) => "defender_victory".to_owned(),
+            (Self::FirstToZero, team) => format!("team_{team}_victory"),
+        }
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Round {
-    pub scores: Option<[i16; 2]>,
+    pub scores: Option<PerTeam<i16>>,
     scored: BTreeSet<u16>,
     last_bleed: Option<i16>,
     pub outcome: Option<Outcome>,
@@ -170,11 +232,11 @@ impl<W: Write> Engine<W> {
                     scores[usize::from(bleed.team)].saturating_sub(lost).max(0);
                 next.last_bleed = Some(base);
             }
-            if scores.contains(&0) {
-                let winner = u8::from(scores[0] == 0);
-                let major = i32::from(scores[usize::from(winner)]) * 100
-                    >= i32::from(profile.maximum_points[usize::from(winner)])
-                        * i32::from(rules.major_victory_percent);
+            if let Some((winner, major)) = OutcomeRule::for_game_type(profile.game_type).decide(
+                &scores,
+                &profile.maximum_points,
+                rules.major_victory_percent,
+            ) {
                 next.outcome = Some(Outcome {
                     winner,
                     major,
@@ -266,12 +328,8 @@ impl<W: Write> Engine<W> {
             Some(MatchTerminal {
                 world_id: world,
                 match_id: format!("world-{world}-round-{:016x}", self.round_number),
-                reason: if outcome.winner == 0 {
-                    "attacker_victory"
-                } else {
-                    "defender_victory"
-                }
-                .to_owned(),
+                reason: OutcomeRule::for_game_type(self.match_profile().game_type)
+                    .terminal_reason(outcome.winner),
                 reservation_ids: self
                     .peers
                     .values()
@@ -449,6 +507,10 @@ pub(crate) fn queue_round_publications(
     publication: ScorePublication,
 ) -> Result<(), &'static str> {
     let scores = round.scores.ok_or("round_scores_unavailable")?;
+    let before = match publication {
+        ScorePublication::NativeScoreRate { before_bleed } => Some(PerTeam::from(before_bleed)),
+        ScorePublication::Sabotage { .. } => None,
+    };
     let needs_stats = round.outcome.is_some()
         && rewards_settled
         && actors
@@ -493,7 +555,7 @@ pub(crate) fn queue_round_publications(
     {
         use protocol::ScoreChangeReason::{Initial, PrimaryObjective, TimedBleed};
         let score_changed = recipient.round_scores != Some(scores)
-            || matches!(publication,ScorePublication::NativeScoreRate {before_bleed} if recipient.round_scores!=Some(before_bleed));
+            || before.is_some_and(|before_bleed| recipient.round_scores != Some(before_bleed));
         if score_changed && recipient.pending_notifications.len() + 4 > MAX_PENDING_NOTIFICATIONS {
             continue;
         }

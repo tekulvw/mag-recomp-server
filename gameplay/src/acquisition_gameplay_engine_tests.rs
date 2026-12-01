@@ -386,7 +386,7 @@ fn acquisition_setup_fixture(
     } else {
         Vec::new()
     };
-    let vehicle_reinforcement_intervals_ms = e.match_profile().spawn_wave_ms;
+    let vehicle_reinforcement_intervals_ms = e.match_profile().spawn_wave_ms.two_teams().unwrap();
     (
         e.with_objective_catalog(objective_catalog).unwrap(),
         Setup {

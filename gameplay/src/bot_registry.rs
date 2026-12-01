@@ -2032,7 +2032,8 @@ impl<W: Write> Engine<W> {
             .unwrap()
             .regional_collision
             .clone();
-        let respawn_delays = self.match_profile().spawn_wave_ms;
+        // Two-team bots only until the three-team bot work widens them.
+        let respawn_delays = self.match_profile().spawn_wave_ms.two_teams()?;
         let mut perception_holds = self.bot_perception.held_ids();
         // A bot the cover layer is moving keeps walking.
         perception_holds.retain(|id| !self.bot_cover.controls(*id));
