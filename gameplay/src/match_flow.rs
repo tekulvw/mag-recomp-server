@@ -103,7 +103,10 @@ pub(crate) enum ScorePublication {
     },
     /// Escalation: each changed team's points, with reason 3 for a team whose
     /// points D's capture changed in this update and reason 4 (bleed) for
-    /// the others. Unchanged teams send nothing.
+    /// the others. Unchanged teams send nothing. A recipient without scores
+    /// yet (the round start, a late joiner) gets every team's points with
+    /// reason 5 (Initial), and a client entering the game gets them again
+    /// ([`Active::queue_entry_scores`]).
     Escalation {
         primary: [bool; 3],
     },
@@ -129,6 +132,24 @@ impl Active {
             }
             .encode_with_profile(profile)?,
         ));
+        Ok(())
+    }
+
+    /// Every team's current points with reason 5 (Initial), for a client
+    /// entering an Escalation game. The 2.12 client takes each team's points
+    /// from GameInfo at its claim and from ScoreChange after it, so a client
+    /// entering after the scores moved (mid-round, or past the round-start
+    /// notices) starts with the current ones.
+    pub(crate) fn queue_entry_scores(
+        &mut self,
+        scores: PerTeam<i16>,
+        profile: wire_profile::WireProfile,
+    ) -> Result<(), &'static str> {
+        for (team, points) in scores.into_iter().enumerate() {
+            self.queue_round_score(team, points, protocol::ScoreChangeReason::Initial, profile)?;
+        }
+        self.round_scores = Some(scores);
+        self.last_clock_points = scores[0];
         Ok(())
     }
 

@@ -723,7 +723,8 @@ fn configured_world(world: &World) -> Engine<Vec<u8>> {
 
 /// Reserve `player` with `faction` and walk the 2.12 join: ProtocolInfo, a
 /// time request, the claim, ClientReady, the GameState delay and EnterGame.
-fn join(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, start: u64) {
+/// The claim's and EnterGame's responses.
+fn join(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, start: u64) -> [Response; 2] {
     use crate::protocol_v212::first_match;
     ok(engine.handle(
         Request::Reserve {
@@ -762,10 +763,11 @@ fn join(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, start: u64) {
     }
     .encode(opt_in)
     .unwrap();
-    client(engine, player, &claim, at(start));
+    let claimed = client(engine, player, &claim, at(start));
     client(engine, player, &[0x00, 0x06, 0x80], at(start + 10));
     client(engine, player, &[0x00, 0x0b, 0, 0, 0, 2], at(start + 1_500));
-    client(engine, player, &[0x00, 0x07], at(start + 1_600));
+    let entered = client(engine, player, &[0x00, 0x07], at(start + 1_600));
+    [claimed, entered]
 }
 
 #[test]
@@ -998,4 +1000,162 @@ fn arm(engine: &mut Engine<Vec<u8>>, player: u16) {
         reloading: false,
     });
     actor.primary_equipped = true;
+}
+
+/// The 2.12 ScoreChanges (team, points, reason) among `response`'s messages
+/// for `player`.
+fn sent_scores(response: &Response, player: u16) -> Vec<(u8, i16, u8)> {
+    let opt_in = OptIn::from_value(Some("1")).unwrap();
+    let id = crate::protocol_v212::Message::ScoreChange
+        .v212_id(opt_in)
+        .to_be_bytes();
+    response
+        .messages
+        .iter()
+        .filter(|m| m.player_id == player)
+        .map(|m| protocol::decode_hex(&m.payload_hex))
+        .filter(|bytes| bytes.len() == 5 && bytes[..2] == id)
+        .map(|bytes| {
+            let mut bits = BitIn::new(&bytes);
+            bits.read(16).unwrap();
+            let team = bits.read(2).unwrap() as u8;
+            let points = bits.read(16).unwrap() as u16 as i16;
+            (team, points, bits.read(3).unwrap() as u8)
+        })
+        .collect()
+}
+
+/// Every team's points as Initial ScoreChanges, in team order.
+fn initial_scores(points: [i16; 3]) -> Vec<(u8, i16, u8)> {
+    (0..3)
+        .map(|team| {
+            (
+                team,
+                points[usize::from(team)],
+                ScoreChangeReason::Initial as u8,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn escalation_game_info_and_round_start_give_2_12_clients_every_teams_points() {
+    use crate::protocol_v212::{Message, first_match};
+    let world = World::new();
+    let mut engine = configured_world(&world);
+    let opt_in = OptIn::from_value(Some("1")).unwrap();
+    for (player, faction) in FACTIONS.into_iter().enumerate() {
+        let [claimed, entered] = join(&mut engine, player as u16, faction, 0);
+        // GameInfo carries the three maximum and current points in team order
+        // (the client's GameInfo members +0x40 and +0x46), as big-endian i16s
+        // after the level name, the two u32s and the four team bytes.
+        let wire = protocol::decode_hex(&claimed.messages[0].payload_hex);
+        let info = first_match::GameInfo::decode(opt_in, &wire).unwrap();
+        assert_eq!((info.maximum_points, info.current_points), (POINTS, POINTS));
+        let block = 2 + 2 + info.level_name.len() + 4 + 4 + 4;
+        let expected: Vec<u8> = POINTS
+            .into_iter()
+            .chain(POINTS)
+            .flat_map(i16::to_be_bytes)
+            .collect();
+        assert_eq!(wire[block..block + 12], expected[..]);
+        // Before the round starts there are no scores to send.
+        assert!(sent_scores(&entered, player as u16).is_empty());
+    }
+    // The round starts with the first life; each client then gets every
+    // team's points with reason Initial.
+    let mut sequence = [0u32; 3];
+    let mut sent: [Vec<_>; 3] = Default::default();
+    for now in (1_700..20_000).step_by(100) {
+        for player in 0..3_u16 {
+            if now == 2_000 {
+                client(
+                    &mut engine,
+                    player,
+                    &renumbered(Message::CharacterSpawnSelection, &0u16.to_be_bytes()),
+                    at(now),
+                );
+                client(
+                    &mut engine,
+                    player,
+                    &renumbered(Message::ConfirmRespawn, &[]),
+                    at(now),
+                );
+            }
+            sequence[usize::from(player)] += 1;
+            let update = character_update(
+                &engine,
+                player,
+                sequence[usize::from(player)],
+                at(now),
+                CharacterPosition {
+                    x: 2.,
+                    y: 0.,
+                    z: 0.,
+                },
+            );
+            let response = client(&mut engine, player, &update, at(now));
+            for (recipient, sent) in (0..3).zip(&mut sent) {
+                sent.extend(sent_scores(&response, recipient));
+            }
+        }
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+    assert!(
+        engine
+            .escalation
+            .as_ref()
+            .unwrap()
+            .game()
+            .started_ms()
+            .is_some()
+    );
+    for scores in sent {
+        assert_eq!(scores, initial_scores(POINTS));
+    }
+}
+
+#[test]
+fn a_client_entering_a_running_escalation_round_gets_the_current_scores() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    // A joining client's snapshot names the others: give them claims.
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.claimed = Some(crate::Claimed {
+            wire: Vec::new(),
+            np_identity: [0; 36],
+            game_info: protocol::GameInfo {
+                client_index: actor.reservation.player,
+                level_name: "synthetic_escalation".into(),
+                start_time_ms: 0,
+                attacking_faction: FACTIONS[0],
+                defending_faction: FACTIONS[1],
+                maximum_points: [POINTS[0], POINTS[1]],
+                current_points: [POINTS[0], POINTS[1]],
+                game_type: 4,
+            },
+        });
+    }
+    engine.tick_match_clock(at(0), 1).unwrap();
+    // Team 0 holds A and bleeds 15.
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1_000)), Ack);
+    for now in [4_000, 24_000, 39_000] {
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+    let current = [785, POINTS[1], POINTS[2]];
+    assert_eq!(engine.round.scores, Some(current.into()));
+    // A fourth client joins team 0 mid-round: entering the game sends it
+    // every team's current points.
+    let [_, entered] = join(&mut engine, 3, FACTIONS[0], 40_000);
+    assert_eq!(sent_scores(&entered, 3), initial_scores(current));
+    // The next round update has nothing new for it.
+    engine.tick_match_clock(at(41_700), 1).unwrap();
+    let score_change = 0x0207u16.to_be_bytes();
+    assert!(
+        notices(&mut engine, 3)
+            .iter()
+            .all(|n| n[..2] != score_change)
+    );
 }
