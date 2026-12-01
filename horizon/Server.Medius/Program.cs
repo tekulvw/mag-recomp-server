@@ -453,6 +453,10 @@ namespace Server.Medius
         static async Task StartServerAsync()
         {
             int waitMs = sleepMS;
+            string registryPath = Environment.GetEnvironmentVariable("MAG_WORLD_REGISTRY");
+            bool localDme = Environment.GetEnvironmentVariable("MAG_LOCAL_DME") == "1";
+            if (Environment.GetEnvironmentVariable(ExtraWorldSettings.DominationSoloVariable) != null && (!localDme || registryPath != null))
+                throw new InvalidDataException(ExtraWorldSettings.DominationSoloVariable + " requires MAG_LOCAL_DME=1 and no MAG_WORLD_REGISTRY.");
             LoadCharacterCatalog();
             ConfigureCharacterBackend(CharacterSchemaPolicy.Migrate);
             if (CharacterDatabase != null)
@@ -471,10 +475,9 @@ namespace Server.Medius
             StartVoiceSanctions();
             StartAdminApi();
 
-            string registryPath=Environment.GetEnvironmentVariable("MAG_WORLD_REGISTRY");
-            if (registryPath!=null && Environment.GetEnvironmentVariable("MAG_LOCAL_DME")!="1")
+            if (registryPath!=null && !localDme)
                 throw new InvalidDataException("MAG_WORLD_REGISTRY requires MAG_LOCAL_DME=1.");
-            if (Environment.GetEnvironmentVariable("MAG_LOCAL_DME") == "1")
+            if (localDme)
             {
                 if(registryPath!=null) {
                     var registryConfig=MagWorldRegistryConfig.Load(registryPath);

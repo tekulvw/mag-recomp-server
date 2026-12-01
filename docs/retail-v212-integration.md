@@ -1033,7 +1033,7 @@ world exactly as before.
 
 | Mode | 2.12 mask | v1.0 type | Admin name | Default minimum | Per-side minimum |
 |---|---|---|---|---|---|
-| Domination | `0x10` | 2 | `domination` | 2 (lowest 2) | 1 and 1 |
+| Domination | `0x10` | 2 | `domination` | 2 | 1 and 1 |
 | Acquisition | `0x04` | 1 | `acquisition` | 1 (lowest 1) | 0 and 0 |
 
 Domination:
@@ -1042,7 +1042,8 @@ Domination:
 |---|---|---|
 | `MAG_V212_DOMINATION_GAMEPLAY_HOST` | unset (off) | Bridge host of the Domination worker. |
 | `MAG_V212_DOMINATION_GAMEPLAY_PORT` | `31000` | Its bridge port. |
-| `MAG_V212_DOMINATION_MINIMUM_PLAYERS` | `2` | Humans a match needs (at least one per side). |
+| `MAG_V212_DOMINATION_MINIMUM_PLAYERS` | `2` | Minimum humans to form a match. Solo bot-fill validation lowers the default to 1. |
+| `MAG_V212_DOMINATION_DEVELOPMENT_SOLO_BOT_FILL` | unset (off) | Set to `1` to allow one human on a Domination profile with bot fill. Set to `0` to keep ordinary startup. |
 | `MAG_V212_DOMINATION_MAXIMUM_PLAYERS` | `32` | Humans the world admits (2-64). |
 | `MAG_V212_DOMINATION_WORLD_CAPACITY` | `256` | Characters the world may hold; profiles larger than this are not offered. |
 
@@ -1061,6 +1062,13 @@ Acquisition:
   attacking SVER). A join from a faction that no advertised pair includes is
   refused at once with result 2 and logged as `faction_not_served`. It does not
   wait in a queue that could never form a match.
+- Solo Domination validation requires application 20231, protocol 1793,
+  `MAG_LOCAL_DME=1`, `MAG_V212_LOCAL_GAMEPLAY=1`, a Domination worker host
+  and an unset `MAG_WORLD_REGISTRY`. With the flag enabled, a profile that
+  advertises `bot_fill_total` and the `bot_fill_v1` capability can form with one
+  human and per-side minima of 0 and 0. An explicit larger
+  `MAG_V212_DOMINATION_MINIMUM_PLAYERS` still applies. Human-only Domination
+  profiles always require at least one human on each side.
 - Acquisition's per-side minimum of 0 lets one human start a match alone, but
   only on a profile the worker fills with bots (`bot_fill_total`, capability
   `bot_fill_v1`). A profile without bots still needs a human on each side.

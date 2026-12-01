@@ -67,6 +67,85 @@ internal static partial class LeadershipProgressionChecks
         Check(MagLocalGameplayWorlds.Merge(main, null, 2) == main, "A missing extra world changed the main status");
     }
 
+    public static void DominationSoloBotFill() => WithDirectory(directory =>
+    {
+        const string flag = "MAG_V212_DOMINATION_DEVELOPMENT_SOLO_BOT_FILL";
+        var mode = ExtraWorldMode.Domination;
+        var env = V212Base();
+        env[flag] = "1";
+        var options = ExtraWorldSettings.FromEnvironment(mode, Env(env), 20231, 1793).Options(IPAddress.Loopback, 10073);
+        Check(options.StartupPolicy.MinimumPlayers == 1 && options.MinimumPlayersPerTeam.SequenceEqual(new[] { 0, 0 }),
+            "Solo Domination did not use a one-human startup policy");
+
+        var solo = new[] { new MagQueuedHuman("solo", 2, 0, 1) };
+        var profile = new MagMatchProfile("synthetic-domination", 2, 0, 2, 2, 1, BotFillTotal: 2);
+        var humans = profile with { ProfileId = "synthetic-humans", BotFillTotal = null };
+        MagFactionSelection Select(params MagMatchProfile[] profiles) => MagFactionMatchmaking.Select(solo, profiles,
+            options.StartupPolicy.MinimumPlayers, options.StartupPolicy.MaximumPlayers, options.MinimumPlayersPerTeam.ToArray(), _ => 0);
+        Check(Select(humans) == null && Select(humans, profile)?.Profile == profile,
+            "A single human may form only the bot-filled Domination row");
+        var store = new LocalCharacterStore(Path.Combine(directory, "characters.json"), new IntentFixtureCommitter());
+        var host = new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store, options);
+        try
+        {
+            MagJoinGameResponse noProfiles = null;
+            host.QueueJoin(null, Join(2, 1), message => noProfiles = message as MagJoinGameResponse, () => true);
+            Check(noProfiles?.Result == 2, "A worker without match profiles accepted a solo Domination queue entry");
+            var row = new { profile_id = profile.ProfileId, game_type = 2, attacking_faction = 0, defending_faction = 2,
+                maximum_players = 2, team_capacity = 1, bot_fill_total = 2 };
+            void Initialize(params string[] capabilities)
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new { v = 2, request_id = "synthetic", ok = true,
+                    error = (string)null, messages = Array.Empty<object>(), capabilities, match_profiles = new[] { row } });
+                Check(GameplayBridgeResponseCodec.TryParse(bytes, "synthetic", true, out var hello), "Synthetic Domination hello was invalid");
+                typeof(LocalDmeHost).GetMethod("InitializeFactionMatchmaking", HostInternals)!.Invoke(host, new object[] { hello });
+            }
+            try { Initialize("match_profiles_v1"); throw new Exception("A bot-filled Domination row without bot_fill_v1 was accepted"); }
+            catch (TargetInvocationException e) when (e.InnerException is IOException) { }
+            Initialize("match_profiles_v1", "bot_fill_v1");
+            MagMatchStartupPolicy Startup(MagMatchProfile p) => (MagMatchStartupPolicy)typeof(LocalDmeHost)
+                .GetMethod("StartupFor", HostInternals)!.Invoke(host, new object[] { p })!;
+            Check(Startup(profile).MinimumPlayers == 1 && Startup(profile).MinimumPerTeam.SequenceEqual(new[] { 0, 0 }) &&
+                Startup(humans).MinimumPlayers == 2 && Startup(humans).MinimumPerTeam.SequenceEqual(new[] { 1, 1 }),
+                "Selected Domination profiles lost their per-profile configure_match minima");
+        }
+        finally { host.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+    });
+
+    public static void DominationSoloSettings()
+    {
+        const string flag = "MAG_V212_DOMINATION_DEVELOPMENT_SOLO_BOT_FILL";
+        var mode = ExtraWorldMode.Domination;
+        void Refused(Dictionary<string, string> env, int application = 20231, uint protocol = 1793)
+        {
+            try { ExtraWorldSettings.FromEnvironment(Env(env), application, protocol); throw new Exception("Invalid solo Domination settings were accepted"); }
+            catch (InvalidDataException) { }
+        }
+        foreach (var value in new[] { "", "true", "2", " 1" })
+        {
+            var bad = V212Base(); bad[flag] = value;
+            Refused(bad);
+        }
+        Refused(new() { [flag] = "1" });
+        var disabled = V212Base(); disabled[flag] = "0";
+        var ordinary = ExtraWorldSettings.FromEnvironment(mode, Env(disabled), 20231, 1793);
+        Check(ordinary.MinimumPlayers == 2 && ordinary.MinimumPlayersPerTeam.SequenceEqual(new[] { 1, 1 }),
+            "Explicitly disabled solo Domination changed ordinary startup");
+        var enabled = V212Base(); enabled[flag] = "1";
+        Refused(enabled, protocol: 1740);
+        Refused(enabled, application: 20230);
+        foreach (var (name, value) in new[] { ("MAG_LOCAL_DME", "0"), ("MAG_V212_LOCAL_GAMEPLAY", "0"), ("MAG_WORLD_REGISTRY", "registry.json") })
+            Refused(new Dictionary<string, string>(enabled) { [name] = value });
+        enabled[mode.MinimumPlayersVariable] = "3";
+        Check(ExtraWorldSettings.FromEnvironment(mode, Env(enabled), 20231, 1793).MinimumPlayers == 3,
+            "Solo Domination ignored the configured human minimum");
+        enabled[mode.MinimumPlayersVariable] = "1";
+        Check(ExtraWorldSettings.FromEnvironment(mode, Env(enabled), 20231, 1793).MinimumPlayers == 1,
+            "The opt-in rejected an explicit minimum of one");
+        enabled[mode.MaximumPlayersVariable] = "1";
+        Refused(enabled);
+    }
+
     static MagRetailJoinGameRequest Join(uint gameType, int transaction) =>
         new() { Preference = 1, Value = gameType, TransactionId = transaction };
 

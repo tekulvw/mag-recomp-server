@@ -128,6 +128,8 @@ Test("local-world intent fences a queued admission's late acknowledgement", Lead
 Test("local-world intent replaces another mode across sessions", LeadershipProgressionChecks.LocalWorldIntentReplacesOtherModes);
 Test("local-world intent fences cancellation and replacement during direct allocation", LeadershipProgressionChecks.LocalWorldDirectAllocationIsFenced);
 Test("local-world intent rejects allocations missing shared manager registration", LeadershipProgressionChecks.LocalWorldRejectsUnregisteredAllocation);
+Test("Domination development solo bot-filled formation", LeadershipProgressionChecks.DominationSoloBotFill);
+Test("Domination development solo settings", LeadershipProgressionChecks.DominationSoloSettings);
 Test("2.12 extra local world settings and status merge", LeadershipProgressionChecks.LocalWorldSettings);
 Test("2.12 local worlds route joins by mode and refuse unserved factions at once", LeadershipProgressionChecks.LocalWorldRouting);
 Test("2.12 Escalation world variables, per-faction minima and status rows", LeadershipProgressionChecks.EscalationWorldSettings);
