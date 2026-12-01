@@ -22,6 +22,8 @@ namespace Server.Medius
     /// type 4 (<see cref="MagMatchProfile.EscalationGameType"/>). Only an Escalation world writes it into its
     /// arrays, which then have a fifth row (15 slots, slots 12..14; <see cref="LobbySlots"/>). The v1.0 arrays
     /// keep 12 slots, so a v1.0 session never sees it, and this translation puts that row in 2.12 slots 3..5.</para>
+    /// <para>Interdiction (2.12 type 3, mask <c>0x08</c>) uses internal type 5. Its opt-in world adds
+    /// a sixth internal row, translated to native slots 9..11. Legacy Suppression keeps internal type 3.</para>
     /// <para>A join of kind 2 (by location) carries a location, not a mask; its value passes through untranslated
     /// so the lobby's refusal (any kind but 1: <c>preference_unsupported</c>, result 2) logs it as sent.</para>
     /// <para>Join 0x0012, response 0x0013 and cancel 0x0015 keep the v1.0 layouts. Status 0x0264 is filled from
@@ -47,7 +49,7 @@ namespace Server.Medius
             (0, "GameType64", "Sabotage", 0, true),
             (1, "GameType_96_Sabotage", "Escalation", MagMatchProfile.EscalationGameType, true),
             (2, "GameType128", "Acquisition", 1, false),
-            (3, "GameTypeInterdiction", "Interdiction", -1, false),
+            (3, "GameTypeInterdiction", "Interdiction", MagMatchProfile.InterdictionGameType, false),
             (4, "GameType256", "Domination", 2, false),
             (5, "GameTypeFactionExercise", "Suppression", 3, true),
             (6, "GameTypeTraining", "Training", -1, false)
@@ -58,7 +60,7 @@ namespace Server.Medius
         public const int LegacyGameTypes = 4;
 
         /// <summary>Slots in a lobby array (game type * 3 + faction) for a world serving <paramref name="gameType"/>:
-        /// the v1.0 12, or 15 for an Escalation world, whose row follows the v1.0 rows.</summary>
+        /// the v1.0 12, 15 for Escalation, or 18 for Interdiction.</summary>
         public static int LobbySlots(int gameType) => 3 * Math.Max(LegacyGameTypes, gameType + 1);
 
         /// <summary>The lobby game type a 2.12 join mask names, or <see cref="UnmappedMode"/>.</summary>

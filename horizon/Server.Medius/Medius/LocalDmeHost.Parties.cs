@@ -213,7 +213,7 @@ namespace Server.Medius
                 foreach (var party in parties)
                 {
                     // The same attempt limit and per-exchange deadline as a solo reserve.
-                    var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts);
+                    var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts, canRequeue: true);
                     byte team = party.Ticket.Human.Faction == profile.AttackingFaction ? (byte)0 : (byte)1;
                     while (!_matchmakingCancellation.IsCancellationRequested)
                     {

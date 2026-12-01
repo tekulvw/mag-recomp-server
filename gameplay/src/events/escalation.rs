@@ -46,6 +46,7 @@ fn wire_state(state: PointState) -> ObjectiveState {
 /// Append `from` to `into`, in order.
 fn merge(into: &mut Step, from: Step) {
     into.objectives.extend(from.objectives);
+    into.objective_entries.extend(from.objective_entries);
     into.scores.extend(from.scores);
     into.stats.extend(from.stats);
     into.outcome = into.outcome.or(from.outcome);
@@ -152,22 +153,29 @@ impl<W: Write> Engine<W> {
         Ok(Some((packets, count)))
     }
 
-    /// Characters that may keep holding a point: (generation, team) by index.
-    fn escalation_actors(&self) -> BTreeMap<u16, (u64, u8)> {
-        let mut actors: BTreeMap<u16, (u64, u8)> = self
+    /// Living on-foot holders and their latest position, keyed by character index.
+    fn escalation_actors(&self) -> BTreeMap<u16, (u64, u8, replication::CharacterPosition)> {
+        let mut actors: BTreeMap<u16, (u64, u8, replication::CharacterPosition)> = self
             .peers
             .values()
             .chain(self.active.iter())
             .filter_map(objectives::actor)
-            .map(|actor| (actor.player, (u64::from(actor.generation), actor.team)))
+            .map(|actor| {
+                (
+                    actor.player,
+                    (u64::from(actor.generation), actor.team, actor.position),
+                )
+            })
             .collect();
         for (&id, bot) in &self.bot_registry.bots {
             if bot.health > 0
                 && let Some(runtime) = bot.target.runtime.as_ref()
             {
-                actors
-                    .entry(id)
-                    .or_insert((u64::from(runtime.generation), bot.target.squad.team()));
+                actors.entry(id).or_insert((
+                    u64::from(runtime.generation),
+                    bot.target.squad.team(),
+                    runtime.position,
+                ));
             }
         }
         actors
@@ -197,13 +205,25 @@ impl<W: Write> Engine<W> {
         }
         merge(&mut step, self.escalation_bot_requests(&mut game, now_ms));
         let actors = self.escalation_actors();
+        let config = self
+            .escalation_config
+            .as_ref()
+            .ok_or("escalation_config_required")?;
+        let reach = self.v212_capture_reach_m();
         merge(
             &mut step,
-            game.tick(now_ms, |holder: Actor| {
+            game.tick_with_contact(now_ms, |token, holder: Actor| {
                 actors
                     .get(&holder.character)
-                    .is_some_and(|&(generation, team)| {
-                        generation == holder.generation && team == holder.team
+                    .is_some_and(|&(generation, team, position)| {
+                        generation == holder.generation
+                            && team == holder.team
+                            && config
+                                .captures()
+                                .find(|p| p.token == token)
+                                .is_some_and(|point| {
+                                    point.range().contains_with_reach(position, reach)
+                                })
                     })
             }),
         );
@@ -459,6 +479,63 @@ impl<W: Write> Engine<W> {
         self.credit_escalation_stats(&step.stats);
     }
 
+    /// Use the shared reward outbox for attributed secure-and-hold callbacks.
+    /// Like native objective callbacks, completion resolves the currently allocated
+    /// character slot; it need not still be alive or standing at the point.
+    fn escalation_objective_rewards(
+        &self,
+        step: &Step,
+        config: &Config,
+    ) -> Vec<progression::RewardEvent> {
+        use progression::RewardKind as Kind;
+        let mut rewards = Vec::new();
+        for (token, entry) in &step.objective_entries {
+            let kind = match (entry.previous, entry.published.state) {
+                (PointState::Activating, PointState::Activated)
+                | (PointState::Deactivating, PointState::Deactivated) => {
+                    Kind::PrimaryObjectiveActivated
+                }
+                (PointState::Activated, PointState::Completed) => Kind::PrimaryObjectiveSecured,
+                _ => continue,
+            };
+            let Some(by) = entry.by else { continue };
+            let Some(actor) = self.active.iter().chain(self.peers.values()).find(|a| {
+                a.reservation.player == by.character
+                    && a.team() == by.team
+                    && a.entered_game
+                    && a.claimed.is_some()
+                    && a.reservation
+                        .character
+                        .extended_objective_rewards_enabled
+                        .unwrap_or(false)
+            }) else {
+                continue;
+            };
+            let Some(recipient) = progression::RewardRecipient::from_active(actor) else {
+                continue;
+            };
+            let Some(index) = config.object_index(*token) else {
+                continue;
+            };
+            rewards.push(recipient.event(
+                format!(
+                    "esc-objective-{:016x}-{}-{}-{}-{}-{}-{}-{}",
+                    self.round_number,
+                    index,
+                    entry.published.change_time_ms,
+                    entry.previous as u8,
+                    entry.published.state as u8,
+                    by.generation,
+                    kind.statistic().expect("objective statistic"),
+                    recipient.reservation_id,
+                ),
+                kind,
+                1,
+            ));
+        }
+        rewards
+    }
+
     /// Commit one step of the match: its records, the changed objectives
     /// (with their owners and controllers), its statistic credits, the round
     /// scores with their ScoreChange reasons, and the outcome.
@@ -502,6 +579,8 @@ impl<W: Write> Engine<W> {
                 json!({"team":score.team,"points":score.points,"reason":score.reason as u8})
             })
             .collect();
+        let objective_rewards = self.escalation_objective_rewards(&step, &config);
+        self.check_reward_capacity(&objective_rewards)?;
         let mut rewards = Vec::new();
         let mut results = Vec::new();
         if let Some(outcome) = step.outcome.filter(|_| next.outcome.is_none()) {
@@ -515,7 +594,6 @@ impl<W: Write> Engine<W> {
                 .collect();
             // End-of-round credits reach the final statistics and rewards.
             results = game.results(humans);
-            self.credit_escalation_stats(&results);
             for actor in self
                 .peers
                 .values()
@@ -536,7 +614,7 @@ impl<W: Write> Engine<W> {
         for record in step.records {
             self.record(record, wall)?;
         }
-        if let Some(packet) = &packet {
+        if packet.is_some() {
             self.record(
                 json!({"op":"escalation_objectives","timestamp_ms":now_ms,
                     "objectives":rows.iter().zip(&teams).map(|(row, (_, teams))| json!({
@@ -547,11 +625,6 @@ impl<W: Write> Engine<W> {
                         "owner":teams.owner,"controller":teams.controller})).collect::<Vec<_>>()}),
                 wall,
             )?;
-            for recipient in self.peers.values_mut().chain(self.active.iter_mut()) {
-                if recipient.receives_objective_state() {
-                    recipient.queue_state_shared(packet.clone());
-                }
-            }
         }
         if !step.stats.is_empty() || !results.is_empty() {
             self.record(
@@ -562,8 +635,20 @@ impl<W: Write> Engine<W> {
                 wall,
             )?;
         }
-        self.credit_escalation_stats(&step.stats);
+        for reward in &objective_rewards {
+            self.record(json!({"op":"objective_reward","reward":reward}), wall)?;
+        }
         self.commit_round_update(next, rewards, effects, now, wall)?;
+        self.commit_rewards(objective_rewards);
+        self.credit_escalation_stats(&step.stats);
+        self.credit_escalation_stats(&results);
+        if let Some(packet) = packet {
+            for recipient in self.peers.values_mut().chain(self.active.iter_mut()) {
+                if recipient.receives_objective_state() {
+                    recipient.queue_state_shared(packet.clone());
+                }
+            }
+        }
         self.publish_bot_escalation_board(&game, &config)?;
         self.escalation = Some(game);
         self.publish_round_update(now, ScorePublication::Escalation { primary })

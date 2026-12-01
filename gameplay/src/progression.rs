@@ -445,6 +445,13 @@ impl<W: Write> Engine<W> {
     /// Retire a departed reservation id so a later Horizon release replays as
     /// acknowledged. Without match profiles the set is bounded to 512 ids.
     pub(crate) fn retire_reservation_id(&mut self, reservation_id: &str) {
+        // All retirement paths (expiry, party cancellation, control-plane
+        // rebind and explicit Release) discard this recipient's wire lifecycle.
+        self.v212_sequences.remove(reservation_id);
+        self.v212_game_state.remove(reservation_id);
+        if let Some(holds) = self.v212_holds.as_mut() {
+            holds.forget(reservation_id);
+        }
         if self.released_reservations.insert(reservation_id.to_owned()) {
             self.release_order.push_back(reservation_id.to_owned());
         }

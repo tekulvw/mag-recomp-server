@@ -1,6 +1,6 @@
 //! Neutral authored spawn data loaded from disk; no native resources or compiled coordinates.
 use crate::replication::CharacterPosition;
-use crate::teams::{ESCALATION_GAME_TYPE, PerTeam, TeamCount};
+use crate::teams::{ESCALATION_GAME_TYPE, INTERDICTION_GAME_TYPE, PerTeam, TeamCount};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -454,7 +454,9 @@ impl SpawnCatalog {
         }
         if let Some(profile) = &self.match_profile
             && (profile.attacking_faction.is_some_and(|f| f > 2)
-                || profile.game_type.is_some_and(|t| !(0..=4).contains(&t))
+                || profile
+                    .game_type
+                    .is_some_and(|t| !(0..=INTERDICTION_GAME_TYPE).contains(&t))
                 || profile
                     .maximum_points
                     .is_some_and(|p| p.iter().any(|v| *v < 0)))

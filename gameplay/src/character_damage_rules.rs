@@ -37,7 +37,7 @@ impl Rules {
             .and_then(Value::as_str);
         if self.schema_version != 1
             || self.application_id != 20231
-            || !(0..=3).contains(&self.game_type)
+            || !(0..=crate::teams::INTERDICTION_GAME_TYPE).contains(&self.game_type)
             || self.map_name.is_empty()
             || self.map_name.len() > 64
             || !self.friendly_fire_multiplier.is_finite()
@@ -131,9 +131,18 @@ impl<W: Write> Engine<W> {
     /// Ordinary typed damage only. Heal/Resuscitate do not enter armor damage
     /// calculation, and self falling retains its existing separate base-one path.
     pub(crate) fn character_incoming_base(&self, attacker: u32, victim: u32, world: u32) -> f32 {
-        let Some(rules) = &self.character_damage_rules else {
-            return 1.0;
-        };
+        // Escalation's authored default is half teammate damage. Explicit
+        // source-bound rules can override it; legacy worlds retain base one.
+        let friendly_fire = self.character_damage_rules.as_ref().map_or_else(
+            || {
+                if self.escalation_config.is_some() || self.interdiction_config.is_some() {
+                    0.5
+                } else {
+                    1.0
+                }
+            },
+            Rules::friendly_fire_multiplier,
+        );
         if attacker == victim {
             return 1.0;
         }
@@ -141,7 +150,7 @@ impl<W: Write> Engine<W> {
             self.character_team_in_world(attacker, world),
             self.character_team_in_world(victim, world),
         ) {
-            (Some(a), Some(v)) if a == v => rules.friendly_fire_multiplier(),
+            (Some(a), Some(v)) if a == v => friendly_fire,
             _ => 1.0,
         }
     }
@@ -200,7 +209,7 @@ mod tests {
             ("schema_version", json!(2)),
             ("application_id", json!(20230)),
             ("game_type", json!(-1)),
-            ("game_type", json!(4)),
+            ("game_type", json!(6)),
             ("friendly_fire_multiplier", json!(-0.01)),
             ("friendly_fire_multiplier", json!(101.0)),
             ("friendly_fire_multiplier", json!("NaN")),

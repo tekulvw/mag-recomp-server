@@ -905,6 +905,81 @@ fn the_state_actor_rule_is_the_client_verified_sabotage_one() {
 }
 
 #[test]
+fn interdiction_state_actor_keeps_static_owner_and_tracks_each_capture_state() {
+    let map = IndexMap::default()
+        .with_objective_owners([(3, 1), (4, 0)])
+        .with_interdiction_objectives([0, 1, 2]);
+    let update = |index, state| {
+        ObjectiveStateSnapshot {
+            sequence: 4,
+            timestamp_ms: 40,
+            objectives: vec![ObjectiveStateDelta {
+                object_index: index,
+                state_actor: ObjectiveStateActor {
+                    state,
+                    change_time_ms: 9,
+                    actor_index: 0xffff,
+                },
+            }],
+        }
+        .encode_with_profile(retail())
+        .unwrap()
+    };
+    let teams = |bytes: &[u8]| {
+        let (mut bits, _, _) = header_212(bytes);
+        bits.read(1 + 16 + 3).unwrap();
+        bits.read(8 + 32 + 16).unwrap();
+        [bits.read(8).unwrap() as u8, bits.read(8).unwrap() as u8]
+    };
+    // Unused Interdiction states keep the static owner; every capture state
+    // has an explicit controller, including neutral and cancelled retakes.
+    let states = [
+        (ObjectiveState::Inactive, 1),
+        (ObjectiveState::Deactivated, 1),
+        (ObjectiveState::Activating, 0),
+        (ObjectiveState::Activated, 0),
+        (ObjectiveState::Deactivating, 1),
+        (ObjectiveState::Repairing, 1),
+        (ObjectiveState::Repaired, 1),
+        (ObjectiveState::Completed, 0),
+        (ObjectiveState::Failed, 1),
+        (ObjectiveState::Locked, 1),
+        (ObjectiveState::Retaking, 1),
+        (ObjectiveState::Retaken, 1),
+        (ObjectiveState::CancelRetaken, 0),
+        (ObjectiveState::Neutral, 0xff),
+    ];
+    for index in [0, 1, 2] {
+        for (state, controller) in states {
+            let v1 = update(index, state);
+            let out = to_v212(&v1, 1, u32::MAX, &map);
+            assert_eq!(
+                teams(&out.bytes),
+                [1, controller],
+                "post {index}: {state:?}"
+            );
+            assert_eq!(to_v1(&out.bytes, 1, &map).unwrap().bytes, v1);
+        }
+    }
+    // Unlisted objectives retain the legacy Sabotage rule and their own owner.
+    for (index, state, expected) in [
+        (3, ObjectiveState::Activating, [1, 1]),
+        (3, ObjectiveState::Retaking, [1, 0]),
+        (4, ObjectiveState::Neutral, [0, 0]),
+    ] {
+        assert_eq!(
+            teams(&to_v212(&update(index, state), 1, u32::MAX, &map).bytes),
+            expected
+        );
+    }
+    let forced = map.with_state_extra([2, 2]);
+    assert_eq!(
+        teams(&to_v212(&update(0, ObjectiveState::Neutral), 1, u32::MAX, &forced).bytes),
+        [2, 2]
+    );
+}
+
+#[test]
 fn acquisition_arrivals_and_locked_captures_stay_with_the_attackers() {
     // SYNTHETIC: objective 3 is an Arrival the catalog names no owner for,
     // objective 4 a capture; both owned by team 1 in the Acquisition setup.

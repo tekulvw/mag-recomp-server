@@ -212,11 +212,21 @@ fn request(
     kind: protocol::ObjectiveInteractionKind,
     now: Duration,
 ) -> protocol::ObjectiveInteractionKind {
+    request_trigger(engine, player, target, kind, 0, now)
+}
+fn request_trigger(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    target: u32,
+    kind: protocol::ObjectiveInteractionKind,
+    trigger: u8,
+    now: Duration,
+) -> protocol::ObjectiveInteractionKind {
     let payload = protocol::ObjectiveInteraction {
         target_object_id: target,
         kind,
         actor_index: player,
-        trigger_index: 0,
+        trigger_index: trigger,
     }
     .encode();
     let response = ok(engine.handle(
@@ -304,10 +314,13 @@ fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
 /// (index, state, actor, owner, controller) of every row of the engine's
 /// three-team objective control pages.
 fn control_rows(engine: &Engine<Vec<u8>>, pages: &[Vec<u8>]) -> Vec<(u16, u8, u16, u8, u8)> {
+    control_rows_at(pages, engine.wire_profile.header_bits())
+}
+fn control_rows_at(pages: &[Vec<u8>], header_bits: usize) -> Vec<(u16, u8, u16, u8, u8)> {
     let mut rows = Vec::new();
     for page in pages {
         let mut bits = BitIn::new(page);
-        let mut header = engine.wire_profile.header_bits();
+        let mut header = header_bits;
         while header > 0 {
             let width = header.min(32);
             bits.read(width).unwrap();
@@ -1233,4 +1246,534 @@ fn a_client_entering_a_running_escalation_round_gets_the_current_scores() {
             .iter()
             .all(|n| n[..2] != score_change)
     );
+}
+
+#[test]
+fn human_leave_trigger_cancels_activation_hold() {
+    use crate::escalation_config::Token;
+    use crate::escalation_objectives::PointState;
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1_000)), Ack);
+    // Leave A's 5m sphere during its 3s activation hold, without Release.
+    stand(&mut engine, 0, 150.);
+    engine.tick_match_clock(at(2_000), 1).unwrap();
+    engine.tick_match_clock(at(4_000), 1).unwrap();
+    engine.tick_match_clock(at(24_000), 1).unwrap();
+    let state = engine
+        .escalation
+        .as_ref()
+        .unwrap()
+        .game()
+        .point(Token(0xa1))
+        .unwrap()
+        .published();
+    assert_eq!(
+        state.state,
+        PointState::Neutral,
+        "leaving trigger should cancel pending activation: {state:?}"
+    );
+}
+#[test]
+fn escalation_accepts_matching_character_damage_rules() {
+    let world = World::new();
+    let engine = started_world(&world);
+    let spawns = engine.spawn_catalog.as_ref().unwrap();
+    let v = json!({"schema_version":1,"application_id":20231,
+        "map_name":spawns.map_name(),"game_type":spawns.match_profile().game_type,
+        "friendly_fire_multiplier":0.5,
+        "provenance":{"source":"synthetic","spawn_catalog_sha256":spawns.source_sha256().unwrap()}});
+    let loaded = crate::character_damage_rules::Rules::from_json(&v.to_string());
+    let rules = loaded.expect("matching mode-4 rules must load");
+    rules.validate_match(20231, spawns).unwrap();
+    let mut explicit = v;
+    explicit["friendly_fire_multiplier"] = json!(0.25);
+    let mut engine = engine
+        .with_character_damage_rules(
+            crate::character_damage_rules::Rules::from_json(&explicit.to_string()).unwrap(),
+        )
+        .unwrap();
+    let squad = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|a| a.reservation.player == 0)
+        .unwrap()
+        .squad_catalog
+        .clone();
+    engine
+        .active
+        .iter_mut()
+        .chain(engine.peers.values_mut())
+        .find(|a| a.reservation.player == 1)
+        .unwrap()
+        .squad_catalog = squad;
+    assert_eq!(
+        engine.character_incoming_base(0x03800000, 0x03800001, 1),
+        0.25
+    );
+}
+
+#[test]
+fn escalation_default_damage_distinguishes_teammates_and_enemies() {
+    let world = World::new();
+    let mut engine = started_world(&world);
+    let squad = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|a| a.reservation.player == 0)
+        .unwrap()
+        .squad_catalog
+        .clone();
+    engine
+        .active
+        .iter_mut()
+        .chain(engine.peers.values_mut())
+        .find(|a| a.reservation.player == 1)
+        .unwrap()
+        .squad_catalog = squad;
+    assert_eq!(
+        engine.character_incoming_base(0x03800000, 0x03800001, 1),
+        0.5
+    );
+    assert_eq!(
+        engine.character_incoming_base(0x03800000, 0x03800002, 1),
+        1.0
+    );
+    assert_eq!(
+        engine.character_incoming_base(0x03800000, 0x03800000, 1),
+        1.0
+    );
+}
+#[test]
+fn escalation_capture_issues_ordinary_objective_rewards() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor
+            .reservation
+            .character
+            .extended_objective_rewards_enabled = Some(true);
+        actor.reservation.character.character_id = Some(u32::from(actor.reservation.player) + 1);
+        actor.reservation.character.account_id =
+            Some(format!("synthetic-account-{}", actor.reservation.player));
+        actor.claimed = Some(crate::Claimed {
+            wire: Vec::new(),
+            np_identity: [0; 36],
+            game_info: protocol::GameInfo {
+                client_index: actor.reservation.player,
+                level_name: "synthetic_escalation".into(),
+                start_time_ms: 0,
+                attacking_faction: FACTIONS[0],
+                defending_faction: FACTIONS[1],
+                maximum_points: [POINTS[0], POINTS[1]],
+                current_points: [POINTS[0], POINTS[1]],
+                game_type: 4,
+            },
+        });
+    }
+    let human = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|a| a.reservation.player == 0)
+        .unwrap();
+    assert!(crate::progression::RewardRecipient::from_active(human).is_some());
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1_000)), Ack);
+    engine.tick_match_clock(at(4_000), 1).unwrap();
+    engine.tick_match_clock(at(24_000), 1).unwrap();
+    let rewards = engine.pending_reward_batch();
+    assert_eq!(rewards.len(), 2);
+    assert_eq!(
+        rewards[0].kind,
+        crate::progression::RewardKind::PrimaryObjectiveActivated
+    );
+    assert_eq!(
+        rewards[1].kind,
+        crate::progression::RewardKind::PrimaryObjectiveSecured
+    );
+    assert!(rewards.iter().all(|r| r.player_id == 0 && r.units == 1));
+    assert_ne!(rewards[0].reward_id, rewards[1].reward_id);
+    engine.tick_match_clock(at(24_001), 1).unwrap();
+    assert_eq!(
+        engine.pending_reward_batch(),
+        rewards,
+        "a repeated poll cannot duplicate capture credit"
+    );
+}
+
+#[test]
+fn activated_escalation_capture_continues_after_leaving_the_trigger() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1_000)), Ack);
+    engine.tick_match_clock(at(4_000), 1).unwrap();
+    stand(&mut engine, 0, 150.);
+    engine.tick_match_clock(at(24_000), 1).unwrap();
+    let point = engine
+        .escalation
+        .as_ref()
+        .unwrap()
+        .game()
+        .point(crate::escalation_config::Token(0xa1))
+        .unwrap();
+    assert_eq!(
+        point.published().state,
+        crate::escalation_objectives::PointState::Completed
+    );
+}
+
+/// Invented Interdiction resources; none of the runtime inputs are bundled game data.
+fn interdiction_world(world: &World) -> Engine<Vec<u8>> {
+    interdiction_world_with_points(world, [1000, 1000])
+}
+fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec<u8>> {
+    let mut engine = world.engine();
+    // Reuse only the base resource fixture, then install this mode's registry.
+    engine.match_profiles = None;
+    let mut spawns: Value =
+        serde_json::from_slice(&std::fs::read(world.dir.join("escalation-spawns.json")).unwrap())
+            .unwrap();
+    spawns["active"]["map_name"] = json!("synthetic_interdiction");
+    spawns["maps"][0]["name"] = json!("synthetic_interdiction");
+    let squads = spawns["maps"][0]["squads"].as_array_mut().unwrap();
+    squads.retain(|row| row["team"].as_u64().unwrap() < 2);
+    for squad in squads {
+        squad["faction"] = if squad["team"] == 0 {
+            Value::Null
+        } else {
+            json!(1)
+        };
+    }
+    spawns["match_profile"] = json!({"game_type":5,"auto_assign_teams":true,"team_capacity":32,
+        "squad_capacity":8,"attacking_faction":0,"spawn_wave_ms":[20000,20000],
+        "initial_spawn_delay_ms":[20000,20000],"maximum_points":points,
+        "has_bunkers":false,"has_objectives":false});
+    let spawns = world.write("interdiction-spawns.json", spawns);
+    let source = crate::escalation_config::tests::synthetic();
+    let posts: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .map(|key| {
+            let mut post = source["objectives"][key].clone();
+            post["own_on_activation"] = json!(false);
+            post
+        })
+        .collect();
+    let config = world.write(
+        "interdiction-config.json",
+        json!({
+        "format":"mag_interdiction_config","schema_version":1,"map_name":"synthetic_interdiction",
+        "source":{"synthetic":"a".repeat(64)},"objectives":posts,
+        "rules":{"starting_points":points,"clock_ms":1200000,"end_game_delay_ms":2000,
+            "major_victory_percent":50,"bleed_interval_ms":15000,"bleed_by_hold_count":[0,14,19,24],
+            "restart_bleed_on_recheck":true,"clock_tie_winner":1}}),
+    );
+    let collision=world.write("interdiction-floor.json",json!({
+        "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+        "metadata":{"map_name":"synthetic_interdiction","build":"synthetic","coverage":"provisional",
+            "provenance":["Invented test floor"],"unknowns":[]},
+        "instances":[{"id":"floor","vertices_xyz":[[-1000.,0.,-1000.],[-1000.,0.,1000.],[1000.,0.,1000.],[1000.,0.,-1000.]],"triangles":[[0,1,2],[0,2,3]]}]}));
+    let registry = crate::match_profiles::Registry::load(world.write(
+        "interdiction-profiles.json",
+        json!({
+        "format":"mag_match_profiles_v1","profiles":[{"profile_id":"interdiction-synthetic",
+        "spawn_catalog":spawns,"interdiction_config":config,"collision_world":collision}]}),
+    ))
+    .unwrap();
+    let mut engine = engine.with_match_profiles(registry).unwrap();
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    ok(engine.handle(
+        Request::SelectMatchProfile {
+            v: BRIDGE_VERSION,
+            request_id: "select-int".into(),
+            formation_id: "formation-interdiction".into(),
+            profile_id: "interdiction-synthetic".into(),
+        },
+        at(0),
+        1,
+    ));
+    ok(engine.handle(
+        Request::ConfigureMatch {
+            v: BRIDGE_VERSION,
+            request_id: "configure-int".into(),
+            minimum_players: 2,
+            minimum_players_per_team: [1, 1].into(),
+            maximum_players: 32,
+            application_id: 20231,
+            protocol: Some(1793),
+        },
+        at(0),
+        1,
+    ));
+    engine.v212_holds = None;
+    for player in 0..2u16 {
+        ok(engine.handle(
+            Request::Reserve {
+                v: BRIDGE_VERSION,
+                request_id: format!("reserve-int-{player}"),
+                reservation_id: reservation(player),
+                world_id: 1,
+                player_id: player,
+                account_id: u32::from(player) + 1,
+                session_key: format!("{player:016x}"),
+                access_key: format!("{:016x}", player + 16),
+                character: serde_json::from_value(
+                    json!({"name":format!("Synthetic {player}"),"faction":player,
+                "head":0,"voice":0,"universe_id":26}),
+                )
+                .unwrap(),
+            },
+            at(0),
+            1,
+        ));
+    }
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.ready_for_updates = true;
+        actor.entered_game = true;
+        actor.initial_objects = Some(Vec::new());
+        actor.objective_delta = Some(Vec::new());
+        actor.life = CharacterLife::Alive {
+            generation: 1,
+            health_quarter_points: 400,
+        };
+    }
+    engine.match_started = true;
+    engine.match_epoch = Some(at(0));
+    engine
+}
+
+#[test]
+fn interdiction_connected_capture_bleeds_the_opposing_team() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = interdiction_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1000)), Ack);
+    engine.tick_match_clock(at(4000), 1).unwrap();
+    engine.tick_match_clock(at(24000), 1).unwrap();
+    engine.tick_match_clock(at(39000), 1).unwrap();
+    assert_eq!(engine.round.scores.unwrap().as_slice(), &[1000, 986]);
+    // Team 1 can secure another initially neutral post and drain team 0 as well.
+    stand(&mut engine, 1, 200.);
+    assert_eq!(request(&mut engine, 1, B, Activate, at(40000)), Ack);
+    engine.tick_match_clock(at(43000), 1).unwrap();
+    engine.tick_match_clock(at(63000), 1).unwrap();
+    engine.tick_match_clock(at(78000), 1).unwrap();
+    assert_eq!(engine.round.scores.unwrap()[0], 986);
+    assert!(engine.round.scores.unwrap()[1] < 986);
+}
+
+#[test]
+fn interdiction_bootstrap_uses_configured_native_post_teams() {
+    let world = World::new();
+    let engine = interdiction_world(&world);
+    let pages = engine.interdiction_bootstrap(1, 0).unwrap().unwrap();
+    let dialect = engine.v212.unwrap();
+    let native: Vec<_> = pages
+        .iter()
+        .flat_map(|p| dialect.outbound(p).messages)
+        .collect();
+    // Native ObjectUpdate header: id16, sequence32, NAK32, client16, types23, time32.
+    assert_eq!(
+        control_rows_at(&native, 151),
+        vec![
+            (1, 13, u16::MAX, 1, 255),
+            (2, 13, u16::MAX, 1, 255),
+            (3, 13, u16::MAX, 1, 255)
+        ]
+    );
+}
+
+#[test]
+fn interdiction_ticket_depletion_ends_the_connected_round() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = interdiction_world_with_points(&world, [30, 30]);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1000)), Ack);
+    for time in [4000, 24000, 39000, 54000, 69000] {
+        engine.tick_match_clock(at(time), 1).unwrap();
+    }
+    assert_eq!(engine.round.scores.unwrap().as_slice(), &[30, 0]);
+    let end = engine.round.outcome.as_ref().unwrap();
+    assert_eq!(end.winner, 0);
+    assert!(end.major);
+    assert_eq!(end.deadline, at(71000));
+    assert!(!end.finalized);
+    assert!(engine.match_terminal.is_some());
+    engine.tick_match_clock(at(71000), 1).unwrap();
+    assert!(engine.round.outcome.as_ref().unwrap().finalized);
+}
+
+#[test]
+fn interdiction_bootstrap_orders_pool_indices_independently_of_tokens() {
+    let world = World::new();
+    let mut engine = interdiction_world(&world);
+    let mut config = engine
+        .interdiction_config
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .clone();
+    for (post, index) in config.objectives.iter_mut().zip([3, 1, 2]) {
+        post.object_index = index;
+    }
+    engine.interdiction = Some(crate::interdiction_rules::Interdiction::new(&config));
+    engine.interdiction_config = Some(std::sync::Arc::new(config));
+    let pages = engine.interdiction_bootstrap(1, 0).unwrap().unwrap();
+    let native: Vec<_> = pages
+        .iter()
+        .flat_map(|p| engine.v212.unwrap().outbound(p).messages)
+        .collect();
+    assert_eq!(
+        control_rows_at(&native, 151)
+            .iter()
+            .map(|r| r.0)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+}
+
+#[test]
+fn interdiction_round_reset_discards_old_posts_and_starts_fresh() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = interdiction_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1000)), Ack);
+    engine.tick_match_clock(at(4000), 1).unwrap();
+    engine.tick_match_clock(at(24000), 1).unwrap();
+    engine.reset_objective_world();
+    assert!(
+        engine
+            .interdiction
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .iter()
+            .all(|(_, p)| p.state == ObjectiveState::Neutral)
+    );
+    engine.match_epoch = Some(at(30000));
+    engine.tick_match_clock(at(30000), 1).unwrap();
+    assert_eq!(engine.round.scores.unwrap().as_slice(), &[1000, 1000]);
+}
+
+#[test]
+fn interdiction_regular_profile_requires_collision() {
+    let world = World::new();
+    let _ = interdiction_world(&world);
+    let path = world.dir.join("interdiction-profiles.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["profiles"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("collision_world");
+    world.write("interdiction-profiles.json", manifest);
+    assert!(crate::match_profiles::Registry::load(path).is_err());
+}
+#[test]
+fn interdiction_non_neutral_actions_keep_native_direction() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate, Deactivate, Nak};
+    let world = World::new();
+    let mut engine = interdiction_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1000)), Ack);
+    engine.tick_match_clock(at(4000), 1).unwrap();
+    engine.tick_match_clock(at(24000), 1).unwrap();
+    stand(&mut engine, 1, 100.);
+    assert_eq!(request(&mut engine, 1, A, Activate, at(25000)), Nak);
+    assert_eq!(request(&mut engine, 1, A, Deactivate, at(25001)), Ack);
+    engine.tick_match_clock(at(28001), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Deactivate, at(28002)), Nak);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(28003)), Ack);
+}
+#[test]
+fn interdiction_authored_interaction_checks_the_named_trigger() {
+    use protocol::ObjectiveInteractionKind::{Activate, Nak};
+    let world = World::new();
+    let mut engine = interdiction_world(&world);
+    let mut cfg = engine
+        .interdiction_config
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .clone();
+    cfg.objectives[0].distance_policy = "authored_trigger_box".into();
+    cfg.objectives[0].trigger_volumes=serde_json::from_value(json!([{
+        "centre":[100.,0.,0.],"axes":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],"half_extents":[3.5,1.,2.]}])).unwrap();
+    engine.interdiction = Some(crate::interdiction_rules::Interdiction::new(&cfg));
+    engine.interdiction_config = Some(std::sync::Arc::new(cfg));
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 0, 100.);
+    assert_eq!(
+        request_trigger(&mut engine, 0, A, Activate, 1, at(1000)),
+        Nak
+    );
+}
+
+#[test]
+fn interdiction_team_one_capture_uses_ordinary_deduplicated_rewards() {
+    use protocol::ObjectiveInteractionKind::{Ack, Deactivate};
+    let world = World::new();
+    let mut engine = interdiction_world(&world);
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.reservation.character.character_id = Some(u32::from(actor.reservation.player) + 1);
+        actor.reservation.character.account_id =
+            Some(format!("synthetic-account-{}", actor.reservation.player));
+        actor
+            .reservation
+            .character
+            .extended_objective_rewards_enabled = Some(true);
+        actor.claimed = Some(crate::Claimed {
+            wire: Vec::new(),
+            np_identity: [0; 36],
+            game_info: protocol::GameInfo {
+                client_index: actor.reservation.player,
+                level_name: "synthetic_interdiction".into(),
+                start_time_ms: 0,
+                attacking_faction: 0,
+                defending_faction: 1,
+                maximum_points: [1000, 1000],
+                current_points: [1000, 1000],
+                game_type: 5,
+            },
+        });
+    }
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 1, 100.);
+    assert_eq!(request(&mut engine, 1, A, Deactivate, at(1000)), Ack);
+    engine.tick_match_clock(at(4000), 1).unwrap();
+    engine.tick_match_clock(at(24000), 1).unwrap();
+    let rewards = engine.pending_reward_batch();
+    assert_eq!(rewards.len(), 2);
+    assert_eq!(
+        rewards[0].kind,
+        crate::progression::RewardKind::PrimaryObjectiveActivated
+    );
+    assert_eq!(
+        rewards[1].kind,
+        crate::progression::RewardKind::PrimaryObjectiveSecured
+    );
+    assert!(
+        rewards
+            .iter()
+            .all(|r| r.player_id == 1 && r.character_id == 2 && r.units == 1)
+    );
+    engine.tick_match_clock(at(24001), 1).unwrap();
+    assert_eq!(engine.pending_reward_batch(), rewards);
 }

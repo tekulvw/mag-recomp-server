@@ -524,3 +524,420 @@ fn a_level_70_final_sheet_carries_the_career_total_and_the_match_xp() {
         ]
     );
 }
+
+// A real 1793 join paused after ReadyForReplication, before the GameState preview.
+fn loading_v212_engine() -> Engine<Vec<u8>> {
+    use crate::protocol_v212::{OptIn, first_match};
+    let mut engine = v212_engine();
+    assert!(configure(&mut engine, Some(1793)).ok);
+    reserve(&mut engine, 0);
+    assert!(event(&mut engine, 0, &protocol_info(1793)).ok);
+    let identity = [0x42; 36];
+    let claim = first_match::ClaimReservation {
+        np_identity: &identity,
+        clan: b"",
+        public_key: b"pk",
+        private_key: b"vk",
+        symmetric_key: b"sk",
+        voice_port_available: false,
+        console_open_psid: first_match::ConsoleOpenPsid::from_bytes([0xa5; 16]),
+    }
+    .encode(OptIn::from_value(Some("1")).unwrap())
+    .unwrap();
+    assert!(event(&mut engine, 0, &claim).ok);
+    assert!(payloads(&event(&mut engine, 0, &[0, 6, 0x80])).is_empty());
+    engine
+}
+
+fn v212_reserve_request(engine: &Engine<Vec<u8>>, player: u16) -> Request {
+    let original = &engine
+        .reservation_actor("synthetic-reservation-0000")
+        .unwrap()
+        .reservation;
+    Request::Reserve {
+        v: BRIDGE_VERSION,
+        request_id: format!("synthetic-replay-reserve-{player}"),
+        reservation_id: format!("synthetic-reservation-{player:04}"),
+        world_id: original.world,
+        player_id: player,
+        account_id: u32::from(player) + 1,
+        session_key: original.session_key.clone(),
+        access_key: original.access_key.clone(),
+        character: original.character.clone(),
+    }
+}
+
+fn assert_loading_preview_survives(engine: &mut Engine<Vec<u8>>) {
+    let after = payloads(&event_at(
+        engine,
+        0,
+        &[0, 0x0b, 0, 0, 0, 1],
+        Duration::from_millis(1600),
+    ));
+    assert!(
+        after.iter().any(|m| m.starts_with(&[0, 8])),
+        "loading GameState must remain available for a valid event reply"
+    );
+}
+
+#[test]
+fn v212_reserve_control_reply_retains_another_clients_due_preview() {
+    let mut engine = loading_v212_engine();
+    let request = v212_reserve_request(&engine, 1);
+    let reply = engine.handle(request, Duration::from_millis(1500), 1);
+    assert!(reply.ok, "{:?}", reply.error);
+    assert!(
+        reply.messages.is_empty(),
+        "Reserve control replies cannot carry gameplay"
+    );
+    assert_loading_preview_survives(&mut engine);
+}
+
+#[test]
+fn v212_failed_event_reply_retains_due_preview() {
+    let mut engine = loading_v212_engine();
+    let reply = event_at(
+        &mut engine,
+        1,
+        &[0, 0x0b, 0, 0, 0, 1],
+        Duration::from_millis(1500),
+    );
+    assert!(!reply.ok);
+    assert!(
+        reply.messages.is_empty(),
+        "error replies cannot carry gameplay"
+    );
+    assert_loading_preview_survives(&mut engine);
+}
+
+#[test]
+fn v212_noop_and_rejected_reservations_preserve_loading_preview() {
+    for rejected in [false, true] {
+        let mut engine = loading_v212_engine();
+        let mut request = v212_reserve_request(&engine, 0);
+        if rejected && let Request::Reserve { access_key, .. } = &mut request {
+            *access_key = "cccccccccccccccc".into();
+        }
+        let reply = engine.handle(request, Duration::from_millis(100), 1);
+        assert_eq!(reply.ok, !rejected, "{:?}", reply.error);
+        assert_loading_preview_survives(&mut engine);
+    }
+}
+
+#[test]
+fn v212_rejected_release_preserves_loading_preview() {
+    let mut engine = loading_v212_engine();
+    let reply = engine.handle(
+        Request::Release {
+            v: 0,
+            request_id: "synthetic-invalid-release".into(),
+            reservation_id: "synthetic-reservation-0000".into(),
+        },
+        Duration::from_millis(100),
+        1,
+    );
+    assert!(!reply.ok);
+    assert_loading_preview_survives(&mut engine);
+}
+
+#[test]
+fn v212_post_entry_noop_and_rejected_lifecycle_preserve_sequence_and_delivery() {
+    for operation in 0..3 {
+        let mut engine = loading_v212_engine();
+        assert!(event_at(&mut engine, 0, &[0, 7], Duration::from_millis(100)).ok);
+        // Model one split update already delivered to this entered client.
+        engine
+            .v212_sequences
+            .entry("synthetic-reservation-0000".into())
+            .or_default()
+            .outbound(100, 2);
+        let mut request = v212_reserve_request(&engine, 0);
+        if operation == 1
+            && let Request::Reserve { access_key, .. } = &mut request
+        {
+            *access_key = "cccccccccccccccc".into();
+        } else if operation == 2 {
+            request = Request::Release {
+                v: 0,
+                request_id: "synthetic-invalid-release".into(),
+                reservation_id: "synthetic-reservation-0000".into(),
+            };
+        }
+        let reply = engine.handle(request, Duration::from_millis(200), 1);
+        assert_eq!(reply.ok, operation == 0, "{:?}", reply.error);
+        let map = engine
+            .v212_sequences
+            .get("synthetic-reservation-0000")
+            .expect("live sequence mapping");
+        assert_eq!(
+            map.inbound(101),
+            100,
+            "split NAK must still name its engine update"
+        );
+        assert!(
+            engine
+                .v212_game_state
+                .contains_key("synthetic-reservation-0000")
+        );
+        // A later gameplay publication must pass immediately, without a second EnterGame.
+        let mut response = Response::success("synthetic-stats-publication".into());
+        response.messages.push(OutboundMessage {
+            reservation_id: "synthetic-reservation-0000".into(),
+            world_id: 1,
+            player_id: 0,
+            plugin_id: 1,
+            payload_hex: protocol::encode_hex(
+                &protocol::StatUpdate {
+                    character_index: 0,
+                    stats: vec![protocol::StatValue { stat: 2, value: 30 }],
+                }
+                .encode_with_profile(engine.wire_profile)
+                .unwrap(),
+            ),
+        });
+        engine.v212_outbound(
+            engine.v212.unwrap(),
+            &mut response,
+            Duration::from_millis(201),
+            1,
+        );
+        assert!(
+            payloads(&response)
+                .iter()
+                .any(|m| m.starts_with(&[2, 0x15])),
+            "entered client must receive gameplay immediately"
+        );
+    }
+}
+
+#[test]
+fn v212_successful_release_forgets_the_retired_transcoder_lifecycle() {
+    let mut engine = loading_v212_engine();
+    let reply = engine.handle(
+        Request::Release {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-release".into(),
+            reservation_id: "synthetic-reservation-0000".into(),
+        },
+        Duration::from_millis(100),
+        1,
+    );
+    assert!(reply.ok, "{:?}", reply.error);
+    assert!(
+        !engine
+            .v212_sequences
+            .contains_key("synthetic-reservation-0000")
+    );
+    assert!(
+        !engine
+            .v212_game_state
+            .contains_key("synthetic-reservation-0000")
+    );
+    let after = engine.handle(
+        Request::Hello {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-after-release".into(),
+        },
+        Duration::from_millis(1500),
+        1,
+    );
+    assert!(after.ok);
+    assert!(
+        after.messages.is_empty(),
+        "retired client's preview must never be delivered"
+    );
+}
+
+#[test]
+fn v212_world_stream_can_deliver_a_due_loading_preview() {
+    let mut engine = loading_v212_engine();
+    engine.enable_world_ticks();
+    let reply = engine.tick_world(Duration::from_millis(1500), 1, "synthetic-frame".into());
+    assert!(payloads(&reply).iter().any(|m| m.starts_with(&[0, 8])));
+}
+
+#[test]
+fn interdiction_configuration_requires_opted_in_1793_and_never_legacy_protocol() {
+    let mut spawn = spawn_json();
+    spawn["match_profile"]["game_type"] = json!(5);
+    spawn["match_profile"]["has_objectives"] = json!(false);
+    spawn["maps"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("forward_spawns");
+    let catalog = SpawnCatalog::from_json(&spawn.to_string()).unwrap();
+    for protocol in [None, Some(1740)] {
+        let mut engine = v212_engine().with_spawn_catalog(catalog.clone());
+        engine.objective_catalog = None;
+        engine.objective_world = None;
+        let reply = configure(&mut engine, protocol);
+        assert_eq!(
+            reply.error.as_deref(),
+            Some("interdiction_requires_protocol_1793")
+        );
+        assert!(!engine.match_configured);
+        assert!(engine.v212.is_none());
+    }
+    let mut plain = engine().with_spawn_catalog(catalog);
+    assert_eq!(
+        configure(&mut plain, Some(1793)).error.as_deref(),
+        Some("gameplay_protocol_1793_unsupported")
+    );
+    assert!(!plain.match_configured);
+}
+
+fn rejected_or_ignored_enter_keeps_v212_snapshot_held(route: u8) {
+    let mut engine = loading_v212_engine();
+    engine.enable_world_ticks();
+    let reply = engine.handle(
+        Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: format!("synthetic-rejected-enter-{route}"),
+            reservation_id: "synthetic-reservation-0000".into(),
+            world_id: 1,
+            player_id: if route == 0 { 1 } else { 0 },
+            transport: Transport::Tcp,
+            direction: Direction::ClientToServer,
+            rt_type: if route == 1 { 0x40 } else { 0x3d },
+            plugin_id: Some(if route == 2 { 2 } else { 1 }),
+            payload_hex: "0007".into(),
+        },
+        Duration::from_millis(100),
+        1,
+    );
+    if route == 0 {
+        assert_eq!(reply.error.as_deref(), Some("identity_mismatch"));
+    } else {
+        assert!(reply.ok, "ignored route: {:?}", reply.error);
+    }
+    assert!(
+        !engine
+            .reservation_actor("synthetic-reservation-0000")
+            .unwrap()
+            .entered_game
+    );
+    assert!(
+        reply.messages.is_empty(),
+        "an ignored entry must not release gameplay"
+    );
+    let frame = engine.tick_world(
+        Duration::from_millis(1500),
+        1,
+        "synthetic-after-rejected-enter".into(),
+    );
+    let updates = payloads(&frame);
+    assert_eq!(
+        updates.len(),
+        1,
+        "only the loading preview may be released: {updates:02x?}"
+    );
+    let mask = |update: &[u8]| {
+        let mut bits = crate::protocol_v212::live_objects::BitIn::new(update);
+        bits.read(16 + 32).unwrap();
+        bits.read(32 + 16).unwrap();
+        bits.read(crate::protocol_v212::first_match::OBJECT_TYPE_BITS)
+            .unwrap()
+    };
+    assert_eq!(
+        mask(&updates[0]),
+        1 << 8,
+        "world tick must retain the full initial snapshot"
+    );
+    let accepted = payloads(&event_at(
+        &mut engine,
+        0,
+        &[0, 7],
+        Duration::from_millis(1600),
+    ));
+    assert!(
+        accepted
+            .iter()
+            .any(|message| message.starts_with(&[0, 8]) && mask(message) & (1 << 3) != 0),
+        "genuine entry must release the character snapshot"
+    );
+    assert!(
+        engine
+            .reservation_actor("synthetic-reservation-0000")
+            .unwrap()
+            .entered_game
+    );
+}
+
+#[test]
+fn v212_wrong_player_enter_does_not_release_snapshot_on_a_later_world_tick() {
+    rejected_or_ignored_enter_keeps_v212_snapshot_held(0);
+}
+
+#[test]
+fn v212_ignored_rt_type_enter_does_not_release_snapshot_on_a_later_world_tick() {
+    rejected_or_ignored_enter_keeps_v212_snapshot_held(1);
+}
+
+#[test]
+fn v212_ignored_plugin_enter_does_not_release_snapshot_on_a_later_world_tick() {
+    rejected_or_ignored_enter_keeps_v212_snapshot_held(2);
+}
+
+#[test]
+fn v212_world_tick_retirement_drops_held_packets_without_affecting_a_live_peer() {
+    let mut engine = loading_v212_engine();
+    // A later control admission keeps one peer live without delivering the
+    // loading client's due preview before its idle deadline.
+    let request = v212_reserve_request(&engine, 1);
+    let reply = engine.handle(request, Duration::from_secs(119), 1);
+    assert!(reply.ok, "{:?}", reply.error);
+    assert!(reply.messages.is_empty());
+    engine.enable_world_ticks();
+    let first = engine.tick_world(Duration::from_secs(120), 1, "synthetic-retire-frame".into());
+    assert!(first.ok, "{:?}", first.error);
+    assert!(
+        engine
+            .reservation_actor("synthetic-reservation-0000")
+            .is_none()
+    );
+    assert!(
+        engine
+            .reservation_actor("synthetic-reservation-0001")
+            .is_some()
+    );
+    assert!(
+        first
+            .messages
+            .iter()
+            .all(|message| message.reservation_id != "synthetic-reservation-0000"),
+        "expiry must discard the retired client's queued preview"
+    );
+    assert!(
+        !engine
+            .v212_sequences
+            .contains_key("synthetic-reservation-0000")
+    );
+    assert!(
+        !engine
+            .v212_game_state
+            .contains_key("synthetic-reservation-0000")
+    );
+    let later = engine.tick_world(
+        Duration::from_millis(120050),
+        1,
+        "synthetic-after-retirement".into(),
+    );
+    assert!(later.ok, "{:?}", later.error);
+    assert!(
+        later
+            .messages
+            .iter()
+            .all(|message| message.reservation_id != "synthetic-reservation-0000")
+    );
+    let live = event_at(
+        &mut engine,
+        1,
+        &[0, 0x0b, 0, 0, 0, 1],
+        Duration::from_millis(120100),
+    );
+    assert!(
+        payloads(&live)
+            .iter()
+            .any(|message| message.starts_with(&[0, 0x0c]))
+    );
+}

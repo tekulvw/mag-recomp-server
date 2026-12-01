@@ -167,6 +167,7 @@ impl<W: Write> Engine<W> {
         self.objective_world = self.objective_catalog.as_ref().map(ObjectiveWorld::new);
         // A new round starts a new Escalation match (none outside Escalation).
         self.escalation = self.fresh_escalation().ok().flatten();
+        self.interdiction = self.fresh_interdiction().ok().flatten();
         self.bot_registry.director = Default::default();
         for bot in self.bot_registry.bots.values_mut() {
             bot.task = Default::default();
@@ -613,6 +614,9 @@ impl<W: Write> Engine<W> {
         use crate::acquisition_match_flow::OwnedRound;
         if self.escalation.is_some() {
             return self.tick_escalation(now, wall);
+        }
+        if self.interdiction.is_some() {
+            return self.tick_interdiction(now, wall);
         }
         if self.acquisition_round.is_some() {
             return self.tick_owned_round(OwnedRound::Acquisition, now, wall);

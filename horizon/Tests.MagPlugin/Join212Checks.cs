@@ -22,16 +22,16 @@ internal static class Join212Checks
             lobby.RsaWords.SequenceEqual(join.RsaWords), "Sabotage join not translated");
         // 2.12 game type i is mask bit i; only modes with a v1.0 counterpart map, one at a time.
         foreach (var (mask, gameType) in new[] { (0x01u, 0u), (0x02u, 4u), (0x04u, 1u), (0x10u, 2u), (0x20u, 3u),
-            (0x08u, Mag212LobbyTranslation.UnmappedMode), (0x40u, Mag212LobbyTranslation.UnmappedMode), (0x03u, Mag212LobbyTranslation.UnmappedMode),
+            (0x08u, 5u), (0x40u, Mag212LobbyTranslation.UnmappedMode), (0x03u, Mag212LobbyTranslation.UnmappedMode),
             (0x00u, Mag212LobbyTranslation.UnmappedMode), (0x21u, Mag212LobbyTranslation.UnmappedMode), (0x7fu, Mag212LobbyTranslation.UnmappedMode),
             (0x80000000u, Mag212LobbyTranslation.UnmappedMode) })
             Check(Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { Kind = 1, Value0 = mask }).Value == gameType, $"Mask 0x{mask:x} gave the wrong game type");
         Check(Mag212LobbyTranslation.GameTypes.Count == 7 && Mag212LobbyTranslation.GameTypes.Where(t => t.Confirmed).Select(t => t.Value212).SequenceEqual(new[] { 0, 1, 5 }),
             "Only Sabotage, Escalation and Suppression are confirmed");
         Check(Mag212LobbyTranslation.GameTypes[1] == (1, "GameType_96_Sabotage", "Escalation", 4, true), "2.12 type 1 is not Escalation");
-        for (int legacy = 0; legacy <= 4; legacy++)
+        for (int legacy = 0; legacy <= 5; legacy++)
             Check(Mag212LobbyTranslation.GameTypeFromMask(1u << Mag212LobbyTranslation.GameType212Of(legacy)) == (uint)legacy, "Table not one to one");
-        Check(Mag212LobbyTranslation.GameType212Of(4) == 1 && Mag212LobbyTranslation.GameType212Of(5) == -1 &&
+        Check(Mag212LobbyTranslation.GameType212Of(4) == 1 && Mag212LobbyTranslation.GameType212Of(5) == 3 &&
             Mag212LobbyTranslation.LobbySlots(0) == 12 && Mag212LobbyTranslation.LobbySlots(3) == 12 && Mag212LobbyTranslation.LobbySlots(4) == 15,
             "Escalation is not lobby type 4 with its own row");
 

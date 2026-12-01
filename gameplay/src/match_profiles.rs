@@ -193,6 +193,8 @@ struct Source {
     /// format `mag_escalation_config`); three-faction profiles only.
     #[serde(default)]
     escalation_config: Option<PathBuf>,
+    /// Explicit two-team Interdiction posts and ticket rules (1793 only).
+    interdiction_config: Option<PathBuf>,
     bunker_placement: Option<PathBuf>,
     bunker_structure: Option<PathBuf>,
     bunker_allocation: Option<PathBuf>,
@@ -318,6 +320,7 @@ struct Loaded {
     domination_round: Option<acquisition_round::Round>,
     domination: Option<domination_gameplay_provider::World>,
     escalation: Option<Arc<escalation_config::Config>>,
+    interdiction: Option<Arc<interdiction_config::Config>>,
     bunkers: Option<structures::BunkerWorld>,
     hospital_turret_source: Option<Arc<[u8]>>,
     hospital_rocket_source: Option<Arc<[u8]>>,
@@ -452,6 +455,7 @@ impl Registry {
                 source.domination_round.as_mut(),
                 source.domination_gameplay.as_mut(),
                 source.escalation_config.as_mut(),
+                source.interdiction_config.as_mut(),
                 source.bunker_placement.as_mut(),
                 source.bunker_structure.as_mut(),
                 source.bunker_allocation.as_mut(),
@@ -478,7 +482,10 @@ impl Registry {
             // Escalation (internal game type 4) is the one three-team mode, and
             // it always has three teams; the existing modes keep two.
             let three_faction = policy.game_type == ESCALATION_GAME_TYPE;
-            if !(matches!(policy.game_type, 0..=2) && teams == TeamCount::TWO
+            if !(matches!(
+                policy.game_type,
+                0..=2 | crate::teams::INTERDICTION_GAME_TYPE
+            ) && teams == TeamCount::TWO
                 || three_faction && teams == TeamCount::THREE)
                 || !policy.auto_assign_teams
                 || (policy.has_bunkers && !matches!(policy.game_type, 1 | 2))
@@ -488,6 +495,36 @@ impl Registry {
             {
                 return Err(io::Error::other("unsupported_match_profile_policy"));
             }
+            let is_interdiction = policy.game_type == crate::teams::INTERDICTION_GAME_TYPE;
+            if is_interdiction != source.interdiction_config.is_some() {
+                return Err(io::Error::other(
+                    "interdiction_configuration_required_for_mode",
+                ));
+            }
+            if is_interdiction
+                && (source.objective_catalog.is_some()
+                    || source.escalation_config.is_some()
+                    || source.acquisition_gameplay.is_some()
+                    || source.domination_gameplay.is_some()
+                    || source.domination_round.is_some()
+                    || source.ground_vehicles.is_some()
+                    || source.sabotage_structures.is_some()
+                    || source.human_static_resupply.is_some()
+                    || (source.active_abilities.is_some() && !source.active_abilities_disabled))
+            {
+                return Err(io::Error::other("interdiction_profile_unsupported_input"));
+            }
+            let interdiction = source
+                .interdiction_config
+                .as_ref()
+                .map(|path| {
+                    let config = interdiction_config::Config::load(path)?;
+                    config
+                        .validate_match(spawns.map_name(), &policy)
+                        .map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(Arc::new(config))
+                })
+                .transpose()?;
             if three_faction
                 && (source.objective_catalog.is_some()
                     || source.acquisition_gameplay.is_some()
@@ -646,6 +683,13 @@ impl Registry {
                     Ok::<_, io::Error>(world)
                 })
                 .transpose()?;
+            if is_interdiction
+                && collision
+                    .as_ref()
+                    .is_none_or(|world| world.stats().triangles == 0)
+            {
+                return Err(io::Error::other("interdiction_requires_collision_world"));
+            }
             // A world another profile loaded was checked against its own mesh.
             if let (Some(world), Some(expected)) = (&collision, &expected_world)
                 && world.source_sha256() != expected
@@ -1039,6 +1083,7 @@ impl Registry {
                     domination_round,
                     domination,
                     escalation,
+                    interdiction,
                     bunkers,
                     hospital_turret_source,
                     hospital_rocket_source,
@@ -2173,6 +2218,8 @@ impl<W: Write> Engine<W> {
         self.acquisition_round = acquisition_round;
         self.domination_round = loaded.domination_round;
         self.install_escalation_config(loaded.escalation);
+        self.interdiction_config = loaded.interdiction;
+        self.interdiction = None;
         self.projectile_contacts = match (&self.acquisition_gameplay, &loaded.domination) {
             (Some(runtime), None) => runtime.setup.projectile_contacts.clone(),
             (None, Some(world)) => world.state.projectile_contacts.clone(),
@@ -3355,6 +3402,7 @@ mod tests {
                 domination_round: None,
                 domination: None,
                 escalation: None,
+                interdiction: None,
                 bunkers: None,
                 hospital_turret_source: None,
                 hospital_rocket_source: None,
