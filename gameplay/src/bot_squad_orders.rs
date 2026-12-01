@@ -171,6 +171,9 @@ pub(crate) struct Book {
     pub(crate) ordered: BTreeSet<u16>,
     /// The last tag the mode refused per squad, not asked for again.
     refused: BTreeMap<u16, u32>,
+    /// Per squad, the closed objective tag it still shows and when the
+    /// server first saw it closed (the 2.12 order hold).
+    closed_since: BTreeMap<u16, (u32, Duration)>,
 }
 impl Book {
     /// Whether the squad's current tag belongs to a human leader.
@@ -194,6 +197,34 @@ impl Book {
     }
     pub(crate) fn refused(&self, squad: u16, tag: u32) -> bool {
         self.refused.get(&squad) == Some(&tag)
+    }
+    /// Whether a squad's automatic tag change waits: its current tag names an
+    /// objective that closed (completed, destroyed) less than `hold` ago, so
+    /// the client still shows that objective's completion before the next
+    /// order replaces it. A zero hold never waits.
+    pub(crate) fn hold_after_close(
+        &mut self,
+        squad: u16,
+        current: u32,
+        closed: bool,
+        hold: Duration,
+        now: Duration,
+    ) -> bool {
+        if hold.is_zero() || !closed {
+            self.closed_since.remove(&squad);
+            return false;
+        }
+        let since = self.closed_since.entry(squad).or_insert((current, now));
+        if since.0 != current {
+            *since = (current, now);
+        }
+        now.saturating_sub(since.1) < hold
+    }
+    /// Whether [`Self::hold_after_close`] still holds the squad's `current` tag.
+    pub(crate) fn holding(&self, squad: u16, current: u32, hold: Duration, now: Duration) -> bool {
+        self.closed_since
+            .get(&squad)
+            .is_some_and(|&(tag, since)| tag == current && now.saturating_sub(since) < hold)
     }
     /// Whether the squad's manual tag is one this server set and still keeps.
     pub(crate) fn server_tag(&self, squad: u16, manual: u32) -> bool {
@@ -317,7 +348,29 @@ impl<W: Write> Engine<W> {
         for (squad, point) in self.assault_reinforcements(&inputs, &chosen) {
             chosen.insert(squad, Some((point, Source::Stage)));
         }
-        // Squads without a human order keep their tag on what their bots do.
+        // Squads without a human order keep their tag on what their bots do;
+        // with the 2.12 order hold, not before a just-closed objective's
+        // completion has shown.
+        let hold = self.v212_order_hold();
+        let closed: BTreeMap<u16, bool> = inputs
+            .iter()
+            .map(|s| {
+                let current = manual.get(&s.squad).map_or(u32::MAX, |(m, _)| *m);
+                let closed = tagged_objective(current)
+                    .is_some_and(|objective| !self.objective_open_for(objective, s.team));
+                (s.squad, closed)
+            })
+            .collect();
+        for s in &inputs {
+            let current = manual.get(&s.squad).map_or(u32::MAX, |(m, _)| *m);
+            self.bot_registry.director.squad_orders.hold_after_close(
+                s.squad,
+                current,
+                closed[&s.squad],
+                hold,
+                now,
+            );
+        }
         let tags: Vec<(u16, u32, u32, Choice)> =
             if policy.automatic_orders && playing && self.squad_orders.is_some() {
                 inputs
@@ -333,6 +386,13 @@ impl<W: Write> Engine<W> {
                                     .director
                                     .squad_orders
                                     .refused(s.squad, tag)
+                            })
+                            .filter(|_| {
+                                !self
+                                    .bot_registry
+                                    .director
+                                    .squad_orders
+                                    .holding(s.squad, current, hold, now)
                             })
                             .map(|tag| (s.squad, current, tag, choice))
                     })

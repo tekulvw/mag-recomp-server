@@ -92,6 +92,11 @@ pub const HOSPITAL_TURRET_WRECK_ENV: &str = "MAG_GAMEPLAY_V212_HOSPITAL_TURRET_W
 /// `0`: no GameState vehicle-wave deadlines (see
 /// [`LiveConfig::vehicle_wave_deadlines`]). Unset or `1` publishes them.
 pub const VEHICLE_WAVE_DEADLINES_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES";
+/// `<ms>` (0-60000; unset 0, off): a bot-led squad's next automatic order
+/// waits this long after the objective its order names closes (completed or
+/// destroyed). The 2.12 client drops an objective's completion banner, XP
+/// toast and marker change when the squad's order changes in the same update.
+pub const ORDER_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_ORDER_HOLD_MS";
 /// Test aid: Acquisition timed captures take this many seconds (the base
 /// before the capture modifier) instead of the objective's authored time.
 pub const DEV_ACQ_CAPTURE_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS";
@@ -263,6 +268,9 @@ pub struct LiveConfig {
     /// spawn system, which waits for that deadline; v1.0 never needed it.
     /// On by default for 2.12; `0` turns it off.
     pub vehicle_wave_deadlines: bool,
+    /// How long a squad's next automatic order waits after its ordered
+    /// objective closes ([`ORDER_HOLD_ENV`]); zero is off.
+    pub order_hold: std::time::Duration,
     /// How a wrecked turret's hospital goes on the wire.
     pub turret_wreck_wire: crate::structures::WreckWire,
     /// Test levers, all off by default.
@@ -403,6 +411,7 @@ impl Default for LiveConfig {
             seat_mount_messages: SeatMountEcho::Off,
             hospital_turret_wreck: true,
             vehicle_wave_deadlines: true,
+            order_hold: std::time::Duration::ZERO,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             dev: DevLevers::default(),
         }
@@ -455,6 +464,7 @@ impl LiveConfig {
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
         .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
+        .with_order_hold(var(ORDER_HOLD_ENV).as_deref())?
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
@@ -478,6 +488,18 @@ impl LiveConfig {
             "" | "1" => true,
             "0" => false,
             _ => return Err("invalid_v212_hospital_turret_wreck"),
+        };
+        Ok(self)
+    }
+    pub fn with_order_hold(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.order_hold = match value.map(str::trim).filter(|v| !v.is_empty()) {
+            None => std::time::Duration::ZERO,
+            Some(ms) => ms
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| *ms <= 60_000)
+                .map(std::time::Duration::from_millis)
+                .ok_or("invalid_v212_order_hold")?,
         };
         Ok(self)
     }

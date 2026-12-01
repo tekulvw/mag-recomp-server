@@ -174,3 +174,28 @@ fn a_refused_automatic_tag_is_not_asked_for_again_until_one_applies() {
     book.set(3, 0x0c80_0006);
     assert!(!book.refused(3, 0x0c80_0005));
 }
+
+#[test]
+fn a_closed_objective_holds_the_next_automatic_order() {
+    let ms = std::time::Duration::from_millis;
+    let hold = ms(4000);
+    let tag = objective_tag(Some(16));
+    let mut book = Book::default();
+    // Open: no hold.
+    assert!(!book.hold_after_close(0, tag, false, hold, ms(1000)));
+    assert!(!book.holding(0, tag, hold, ms(1000)));
+    // Closed at 2000: held until 6000, by the time first seen closed.
+    assert!(book.hold_after_close(0, tag, true, hold, ms(2000)));
+    assert!(book.hold_after_close(0, tag, true, hold, ms(5999)));
+    assert!(book.holding(0, tag, hold, ms(5999)));
+    assert!(!book.hold_after_close(0, tag, true, hold, ms(6000)));
+    assert!(!book.holding(0, tag, hold, ms(6000)));
+    // A new closed tag starts its own hold; another squad is independent.
+    let next = objective_tag(Some(17));
+    assert!(book.hold_after_close(0, next, true, hold, ms(7000)));
+    assert!(!book.holding(1, next, hold, ms(7000)));
+    // Off: never holds.
+    let mut off = Book::default();
+    assert!(!off.hold_after_close(0, tag, true, std::time::Duration::ZERO, ms(2000)));
+    assert!(!off.holding(0, tag, std::time::Duration::ZERO, ms(2000)));
+}

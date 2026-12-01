@@ -987,3 +987,19 @@ fn the_defer_delay_is_bounded() {
         Some("invalid_v212_defer_delay")
     );
 }
+
+#[test]
+fn the_order_hold_is_off_by_default_and_bounded() {
+    assert!(LiveConfig::default().order_hold.is_zero());
+    assert_eq!(
+        LiveConfig::default()
+            .with_order_hold(Some("4000"))
+            .unwrap()
+            .order_hold,
+        std::time::Duration::from_millis(4000)
+    );
+    assert_eq!(
+        LiveConfig::default().with_order_hold(Some("60001")).err(),
+        Some("invalid_v212_order_hold")
+    );
+}
