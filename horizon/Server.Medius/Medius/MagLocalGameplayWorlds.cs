@@ -472,7 +472,8 @@ namespace Server.Medius
     /// <item>Domination: <c>MAG_V212_DOMINATION_GAMEPLAY_HOST</c> (required to enable it),
     /// <c>MAG_V212_DOMINATION_GAMEPLAY_PORT</c> (default 31000), <c>MAG_V212_DOMINATION_MINIMUM_PLAYERS</c>
     /// (default 2), <c>MAG_V212_DOMINATION_MAXIMUM_PLAYERS</c> (humans, default 32) and
-    /// <c>MAG_V212_DOMINATION_WORLD_CAPACITY</c> (Characters, default 256). Each side needs one human.</item>
+    /// <c>MAG_V212_DOMINATION_WORLD_CAPACITY</c> (Characters, default 256). Each side needs one human by default. With
+    /// <c>MAG_V212_DOMINATION_DEVELOPMENT_SOLO_BOT_FILL=1</c>, bot-filled profiles can start with one human total.</item>
     /// <item>Acquisition: <c>MAG_V212_ACQUISITION_GAMEPLAY_HOST</c> (required to enable it),
     /// <c>MAG_V212_ACQUISITION_GAMEPLAY_PORT</c> (default 31000), <c>MAG_V212_ACQUISITION_MINIMUM_PLAYERS</c>
     /// (default 1), <c>MAG_V212_ACQUISITION_MAXIMUM_PLAYERS</c> (humans, default 32) and
@@ -494,6 +495,8 @@ namespace Server.Medius
     public sealed record ExtraWorldSettings(ExtraWorldMode Mode, string Host, int Port, int MinimumPlayers, int MaximumPlayers, int WorldCapacity,
         IReadOnlyList<int> MinimumPerFaction = null)
     {
+        public const string DominationSoloVariable = "MAG_V212_DOMINATION_DEVELOPMENT_SOLO_BOT_FILL";
+        bool DevelopmentSoloBotFill { get; init; }
         /// <summary>The Domination world's host variable (the original extra world).</summary>
         public static string HostVariable => ExtraWorldMode.Domination.HostVariable;
 
@@ -511,6 +514,9 @@ namespace Server.Medius
             ArgumentNullException.ThrowIfNull(mode);
             string hostVariable = mode.HostVariable;
             string host = read(hostVariable);
+            string solo = mode == ExtraWorldMode.Domination ? read(DominationSoloVariable) : null;
+            if (solo is not (null or "0" or "1"))
+                throw new InvalidDataException(DominationSoloVariable + " must be 0 or 1.");
             if (string.IsNullOrEmpty(host))
             {
                 foreach (var name in Variables(mode))
@@ -532,9 +538,9 @@ namespace Server.Medius
                     throw new InvalidDataException($"{name} must be {min}..{max}.");
                 return number;
             }
-            int floor = mode.DefaultMinimumPlayers;
+            int floor = solo == "1" ? 1 : mode.DefaultMinimumPlayers;
             int port = Number(mode.PortVariable, 31000, 1, 65535);
-            int maximum = Number(mode.MaximumPlayersVariable, 32, floor, MagWorldCapacity.LegacyWorldCharacters);
+            int maximum = Number(mode.MaximumPlayersVariable, 32, mode.DefaultMinimumPlayers, MagWorldCapacity.LegacyWorldCharacters);
             int minimum = Number(mode.MinimumPlayersVariable, floor, floor, maximum);
             int worldMaximum = mode.GameType == MagMatchProfile.InterdictionGameType ? 128 : MagWorldCapacity.MaximumWorldCharacters;
             int capacity = Number(mode.WorldCapacityVariable, worldMaximum, maximum, worldMaximum);
@@ -551,7 +557,7 @@ namespace Server.Medius
                     throw new InvalidDataException($"{mode.MinimumPerFactionVariable} must be three counts (Valor,Raven,S.V.E.R.) totalling at most {maximum}.");
                 perFaction = counts.AsReadOnly();
             }
-            return new ExtraWorldSettings(mode, host, port, minimum, maximum, capacity, perFaction);
+            return new ExtraWorldSettings(mode, host, port, minimum, maximum, capacity, perFaction) { DevelopmentSoloBotFill = solo == "1" };
         }
 
         // Every variable of a mode besides its host.
@@ -560,10 +566,12 @@ namespace Server.Medius
             yield return mode.PortVariable; yield return mode.MinimumPlayersVariable;
             yield return mode.MaximumPlayersVariable; yield return mode.WorldCapacityVariable;
             if (mode.ThreeFactions) yield return mode.MinimumPerFactionVariable;
+            if (mode == ExtraWorldMode.Domination) yield return DominationSoloVariable;
         }
 
         /// <summary>The minima the world's host takes: per faction for Escalation, else per side.</summary>
-        public int[] MinimumPlayersPerTeam => MinimumPerFaction?.ToArray() ?? (int[])Mode.MinimumPlayersPerTeam.Clone();
+        public int[] MinimumPlayersPerTeam => DevelopmentSoloBotFill ? new[] { 0, 0 } :
+            MinimumPerFaction?.ToArray() ?? (int[])Mode.MinimumPlayersPerTeam.Clone();
 
         public LocalDmeHostOptions Options(IPAddress address, ushort gameTcpPort) =>
             new(20231, Mode.GameType, MinimumPlayers, MaximumPlayers, MinimumPlayersPerTeam, new[] { 0, 1, 2 }, address, gameTcpPort,
