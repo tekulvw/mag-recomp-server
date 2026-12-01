@@ -247,6 +247,8 @@ pub struct IndexMap {
     /// in transit, when the client shows them on the same badge as the
     /// captured point, so the attackers control them then too.
     arrivals: [bool; MAX_OBJECTIVES],
+    /// Two-team Interdiction posts use a static owner and mode-specific controllers.
+    interdiction: [bool; MAX_OBJECTIVES],
     /// Test aid: fixed values for objective fields, as (v1.0 objective
     /// index, field, value) (`MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE`).
     objective_fields: [(u16, u8, u32); MAX_FIELD_OVERRIDES],
@@ -273,6 +275,7 @@ impl Default for IndexMap {
             owners: [0xff; MAX_OBJECTIVES],
             attacker_locked: [false; MAX_OBJECTIVES],
             arrivals: [false; MAX_OBJECTIVES],
+            interdiction: [false; MAX_OBJECTIVES],
             objective_fields: [(0, 0, 0); MAX_FIELD_OVERRIDES],
             objective_field_count: 0,
             teams: crate::teams::TeamCount::TWO,
@@ -387,6 +390,15 @@ impl IndexMap {
         }
         self
     }
+    /// Marks the two-team Interdiction posts by their engine object indices.
+    pub fn with_interdiction_objectives(mut self, indices: impl IntoIterator<Item = u16>) -> Self {
+        for index in indices {
+            if let Some(post) = self.interdiction.get_mut(usize::from(index)) {
+                *post = true;
+            }
+        }
+        self
+    }
     /// Acquisition captures and Arrivals (v1.0 index, owning team, Arrival):
     /// their owners, which the objective catalog does not name for Arrivals,
     /// their post-completion Locked state, which stays the attackers', and an
@@ -416,6 +428,21 @@ impl IndexMap {
     fn owner_and_controller(&self, object: Option<u16>, state: u8) -> [u8; 2] {
         if let Some(extra) = self.state_extra {
             return extra;
+        }
+        if object.is_some_and(|index| {
+            self.interdiction
+                .get(usize::from(index))
+                .copied()
+                .unwrap_or(false)
+        }) {
+            // Interdiction keeps owner team 1 even while neutral or held by
+            // team 0. Its states describe both directions of capture.
+            let controller = match state {
+                13 => 0xff,          // Neutral.
+                2 | 3 | 7 | 12 => 0, // Team 0 capture or cancelled retake.
+                _ => 1,              // Team 1 capture and unused states.
+            };
+            return [1, controller];
         }
         let owner = object
             .and_then(|index| self.owners.get(usize::from(index)).copied())

@@ -62,6 +62,8 @@ pub struct ScoreUpdate {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
     pub objectives: Vec<(Token, Published)>,
+    /// Attributed entry callbacks, including intermediate transitions in one tick.
+    pub objective_entries: Vec<(Token, crate::escalation_objectives::Entry)>,
     pub scores: Vec<ScoreUpdate>,
     pub stats: Vec<StatCredit>,
     pub outcome: Option<Outcome>,
@@ -154,6 +156,16 @@ impl EscalationMatch {
 
     pub fn tick(&mut self, now_ms: u32, is_current: impl Fn(Actor) -> bool) -> Step {
         let events = self.game.tick(now_ms, is_current);
+        self.step(events, now_ms)
+    }
+
+    /// Advance with a contact check for the particular held point.
+    pub fn tick_with_contact(
+        &mut self,
+        now_ms: u32,
+        is_current: impl Fn(Token, Actor) -> bool,
+    ) -> Step {
+        let events = self.game.tick_with_contact(now_ms, is_current);
         self.step(events, now_ms)
     }
 
@@ -274,6 +286,7 @@ impl EscalationMatch {
             match event {
                 Event::Objective { token, entry } => {
                     step.objectives.push((token, entry.published));
+                    step.objective_entries.push((token, entry));
                     continue;
                 }
                 Event::Score {

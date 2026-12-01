@@ -181,7 +181,8 @@ fn game_info_renumbers_the_mode() {
         (3, Some(5)),
         (4, Some(1)),
         (-1, None),
-        (5, None),
+        (5, Some(3)),
+        (6, None),
         (7, None),
     ] {
         assert_eq!(game_type_to_v212(v1), v212, "{v1}");
@@ -231,6 +232,31 @@ fn game_info_renumbers_the_mode() {
     .encode(d.opt_in)
     .unwrap();
     assert_eq!(out.messages[0], direct);
+}
+
+#[test]
+fn interdiction_game_info_uses_native_mode_three_and_two_team_fields() {
+    let d = dialect();
+    let engine_info = protocol::GameInfo {
+        client_index: 3,
+        level_name: "synthetic_interdiction".into(),
+        start_time_ms: 120,
+        attacking_faction: 0,
+        defending_faction: 2,
+        maximum_points: [1000, 1000],
+        current_points: [750, 900],
+        game_type: 5,
+    }
+    .encode_with_profile(WireProfileCatalog::embedded().profile(20231).unwrap())
+    .unwrap();
+    let out = d.outbound(&engine_info);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let info = first_match::GameInfo::decode(d.opt_in, &out.messages[0]).unwrap();
+    assert_eq!(info.game_type, 3);
+    assert_eq!(info.team_factions, [0, 2, first_match::NO_FACTION]);
+    assert_eq!(info.maximum_points, [1000, 1000, 0]);
+    assert_eq!(info.current_points, [750, 900, 0]);
+    assert_eq!(out.messages[1], [0, 5, 0, 3]);
 }
 
 #[test]

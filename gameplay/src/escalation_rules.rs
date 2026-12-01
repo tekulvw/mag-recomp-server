@@ -333,6 +333,15 @@ impl Escalation {
     /// in time order, then the clock. `is_current` says whether a holding
     /// character is still alive, in the world and on the same life.
     pub fn tick(&mut self, now_ms: u32, is_current: impl Fn(Actor) -> bool) -> Vec<Event> {
+        self.tick_with_contact(now_ms, |_, actor| is_current(actor))
+    }
+
+    /// Validate a holder against the specific point, including trigger contact.
+    pub fn tick_with_contact(
+        &mut self,
+        now_ms: u32,
+        is_current: impl Fn(Token, Actor) -> bool,
+    ) -> Vec<Event> {
         let mut events = Vec::new();
         let Some(started) = self.started_ms else {
             return events;
@@ -357,7 +366,7 @@ impl Escalation {
                 let Some(entry) = self
                     .points
                     .get_mut(&token)
-                    .and_then(|p| p.poll(now_ms, &is_current))
+                    .and_then(|p| p.poll(now_ms, |actor| is_current(token, actor)))
                 else {
                     break;
                 };

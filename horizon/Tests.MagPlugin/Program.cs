@@ -116,6 +116,18 @@ if (OperatingSystem.IsLinux())
 
 Test("active Armory loadout refresh", ActiveLoadoutRefreshChecks.Run);
 Test("typed worker match profile bridge", MatchProfileBridgeChecks.Run);
+Test("Interdiction native queue mask and status serialization", LeadershipProgressionChecks.InterdictionWireBoundary);
+Test("Interdiction opt-in settings, two-faction profile and bot readiness", LeadershipProgressionChecks.InterdictionSettingsAndProfile);
+Test("Interdiction one human reaches the configured bot-filled local world", LeadershipProgressionChecks.InterdictionOneHumanAdmission);
+Test("local-world intent claim wins against a blocked replacement", LeadershipProgressionChecks.LocalWorldClaimWinsAgainstBlockedReplacement);
+Test("local-world intent prunes disconnected and refused sessions", LeadershipProgressionChecks.LocalWorldPrunesDisconnectedAndRejectedIntents);
+Test("local-world intent stale insertion preserves the replacement ticket", LeadershipProgressionChecks.LocalWorldStaleInsertionCannotReplaceCurrentTicket);
+Test("local-world intent exhausted direct fallback fails without claiming a requeue", LeadershipProgressionChecks.LocalWorldUnansweredDirectJoinFailsWithoutRequeue);
+Test("local-world intent preserves claimed humans across mode changes", LeadershipProgressionChecks.LocalWorldPreservesClaimedHuman);
+Test("local-world intent fences a queued admission's late acknowledgement", LeadershipProgressionChecks.LocalWorldSwitchFencesQueuedAcknowledgement);
+Test("local-world intent replaces another mode across sessions", LeadershipProgressionChecks.LocalWorldIntentReplacesOtherModes);
+Test("local-world intent fences cancellation and replacement during direct allocation", LeadershipProgressionChecks.LocalWorldDirectAllocationIsFenced);
+Test("local-world intent rejects allocations missing shared manager registration", LeadershipProgressionChecks.LocalWorldRejectsUnregisteredAllocation);
 Test("2.12 extra local world settings and status merge", LeadershipProgressionChecks.LocalWorldSettings);
 Test("2.12 local worlds route joins by mode and refuse unserved factions at once", LeadershipProgressionChecks.LocalWorldRouting);
 Test("2.12 Escalation world variables, per-faction minima and status rows", LeadershipProgressionChecks.EscalationWorldSettings);
@@ -277,7 +289,7 @@ Test("bounded retail mode capacities", () =>
     Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 0));
     Check(LocalDmeHost.SupportedMaximumPlayers(20231, 4) == 64, "Retail Escalation bound");
     Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 4));
-    Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20231, 5));
+    Check(LocalDmeHost.SupportedMaximumPlayers(20231, 5) == 64, "Retail Interdiction human bound");
 });
 
 Test("startup team minima share bridge policy and advertised total", () =>

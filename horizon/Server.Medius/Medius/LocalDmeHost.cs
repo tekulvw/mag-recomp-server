@@ -153,9 +153,9 @@ namespace Server.Medius
         public static int SupportedMaximumPlayers(int applicationId, int gameType, bool hasDominationProfiles = false)
         {
             bool retail = applicationId == 20231;
-            if (gameType != 2 && gameType != 3 && !(retail && (gameType == 0 || gameType == 1 || gameType == MagMatchProfile.EscalationGameType)))
-                throw new ArgumentException("Local gameplay serves types2/3, plus retail Sabotage0, bounded Acquisition1 and Escalation4.");
-            return retail && (gameType == 0 || gameType == 1 || gameType == 3 || gameType == MagMatchProfile.EscalationGameType ||
+            if (gameType != 2 && gameType != 3 && !(retail && (gameType == 0 || gameType == 1 || gameType == MagMatchProfile.EscalationGameType || gameType == MagMatchProfile.InterdictionGameType)))
+                throw new ArgumentException("Local gameplay serves types2/3, plus retail Sabotage0, bounded Acquisition1, Escalation4 and Interdiction5.");
+            return retail && (gameType == 0 || gameType == 1 || gameType == 3 || gameType == MagMatchProfile.EscalationGameType || gameType == MagMatchProfile.InterdictionGameType ||
                 (gameType == 2 && hasDominationProfiles)) ? 64 : 8;
         }
         public LocalDmeHost(GameplayBridge bridge, LocalCharacterStore store, MagDmePortBudget portBudget = null) :
@@ -172,9 +172,9 @@ namespace Server.Medius
             _startupPolicy = options.StartupPolicy;
             _minimumPlayers = _startupPolicy.MinimumPlayers;
             _gameType = options.GameType;
-            // Escalation has no v1.0 game type: its lobby rows exist only for 2.12 sessions.
-            if (_gameType == MagMatchProfile.EscalationGameType && options.GameplayProtocol != 1793)
-                throw new ArgumentException("An Escalation world (game type 4) serves only 2.12 clients (protocol 1793).", nameof(options));
+            // Escalation and Interdiction use internal rows that exist only for 2.12 sessions.
+            if ((_gameType == MagMatchProfile.EscalationGameType || _gameType == MagMatchProfile.InterdictionGameType) && options.GameplayProtocol != 1793)
+                throw new ArgumentException("Escalation and Interdiction worlds (game types 4/5) serve only 2.12 clients (protocol 1793).", nameof(options));
             _maximumPlayers = _startupPolicy.MaximumPlayers;
             _allowedFactions = options.AllowedFactions.Select(faction => (byte)faction).ToHashSet();
             _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
@@ -359,15 +359,16 @@ namespace Server.Medius
             }
         }
         public Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify = null) =>
-            JoinAsync(session, request, notify, null);
+            JoinAsync(session, request, notify, null, requeueOnFailure: false);
 
         /// <summary>Admission attempts left for one join. A reserve the worker never answered
         /// may be retried while any remain.</summary>
         sealed class AdmissionAttempts
         {
             public readonly int Total;
+            public readonly bool CanRequeue;
             public int Used = 1;
-            public AdmissionAttempts(int total) => Total = total;
+            public AdmissionAttempts(int total, bool canRequeue) { Total = total; CanRequeue = canRequeue; }
             public bool TryTake() { if (Used >= Total) return false; Used++; return true; }
         }
         /// <summary>A join's reply, or the released reservation to retry after.</summary>
@@ -378,12 +379,18 @@ namespace Server.Medius
 
         // ownerCurrent is checked under _gate. An old callback cannot allocate
         // or reserve after its exact forwarded queue entry was replaced.
-        async Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request,
-            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent)
+        internal Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request,
+            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent) =>
+            JoinAsync(session, request, notify, ownerCurrent, requeueOnFailure: true);
+
+        // A direct multi-world join also needs an ownership fence, but has no
+        // queue pump. Its unanswered reserve must still end with failure 2.
+        internal async Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request,
+            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent, bool requeueOnFailure)
         {
             // A reserve the worker never answered is retried here, up to the
             // policy's attempts: an idle bridge's first exchange can be lost.
-            var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts);
+            var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts, requeueOnFailure);
             while (true)
             {
                 var outcome = await JoinOnceAsync(session, request, notify, ownerCurrent, attempts);
@@ -392,8 +399,8 @@ namespace Server.Medius
                 // before the same account can reserve again.
                 if (!await SettleAdmissionReleaseAsync(outcome.Retry))
                 {
-                    Logger.Warn($"Gameplay admission retry abandoned: reason=release_unacknowledged attempts={attempts.Used}/{attempts.Total} queued={ownerCurrent != null}");
-                    return UnansweredAdmissionResponse(request.TransactionId, ownerCurrent);
+                    Logger.Warn($"Gameplay admission retry abandoned: reason=release_unacknowledged attempts={attempts.Used}/{attempts.Total} queued={attempts.CanRequeue}");
+                    return UnansweredAdmissionResponse(request.TransactionId, attempts.CanRequeue);
                 }
             }
         }
@@ -404,8 +411,8 @@ namespace Server.Medius
         /// and is offered to a world again. The direct legacy join has no queue to return to and
         /// keeps the ordinary failure result 2. No reply that returns the retail client from its
         /// queue screen to the lobby has been recovered.</remarks>
-        MagJoinGameResponse UnansweredAdmissionResponse(int transactionId, Func<bool> ownerCurrent) =>
-            JoinResponse(transactionId, ownerCurrent != null ? (byte)6 : (byte)2);
+        MagJoinGameResponse UnansweredAdmissionResponse(int transactionId, bool canRequeue) =>
+            JoinResponse(transactionId, canRequeue ? (byte)6 : (byte)2);
 
         /// <summary>Wait, within the admission deadline, for the worker to acknowledge the
         /// release of an unanswered reservation. True once no release for it is pending.</summary>
@@ -515,9 +522,9 @@ namespace Server.Medius
                     lock (_gate)
                     {
                         bool owned = ownerCurrent == null || ownerCurrent();
-                        bool registered = !InRegistry || (ReadyForAdmission &&
+                        bool registered = (!InRegistry || ReadyForAdmission) &&
                             admissionWorld.Manager.GetClientByAccessToken(client.Token) == client &&
-                            admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) == client);
+                            admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) == client;
                         if (owned && registered)
                         {
                             _reservations.Add(reservation.Id, reservation);
@@ -579,8 +586,8 @@ namespace Server.Medius
                     }
                     if (unanswered)
                     {
-                        var unansweredReply = UnansweredAdmissionResponse(request.TransactionId, ownerCurrent);
-                        Logger.Warn($"Gameplay admission unanswered after {attempts.Used} attempt(s): player={client.DmeId} result={unansweredReply.Result} queued={ownerCurrent != null}");
+                        var unansweredReply = UnansweredAdmissionResponse(request.TransactionId, attempts.CanRequeue);
+                        Logger.Warn($"Gameplay admission unanswered after {attempts.Used} attempt(s): player={client.DmeId} result={unansweredReply.Result} queued={attempts.CanRequeue}");
                         return unansweredReply;
                     }
                     return terminalRefusal || (InRegistry && !ready) ? JoinResponse(request.TransactionId, 6) : failure;
@@ -697,6 +704,10 @@ namespace Server.Medius
             response.TransactionId = transactionId; response.Result = result; return response;
         }
         static byte[] FixedAscii(string value, int length) { var b = new byte[length]; Encoding.ASCII.GetBytes(value).CopyTo(b, 0); return b; }
+        internal bool HasClaimedAdmission(string account)
+        {
+            lock (_gate) return _reservations.Values.Any(r => IsLiveCohort(r) && r.Account == account && r.Claimed && !r.Invalidated);
+        }
         Reservation Find(DmeClient client) => _reservations.Values.FirstOrDefault(r => r.Client == client);
         bool Current(Reservation r) => r != null && _reservations.TryGetValue(r.Id, out var current) && current == r;
         public bool TryBind(DmeClient client, RT_MSG_CLIENT_CONNECT_TCP_AUX_UDP connect)

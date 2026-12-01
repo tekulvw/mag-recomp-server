@@ -131,6 +131,8 @@ pub mod incapacitation;
 mod incapacitation_runtime;
 #[cfg(test)]
 mod incapacitation_tests;
+mod interdiction_config;
+mod interdiction_rules;
 pub mod leadership_passives;
 pub mod leadership_progression;
 pub mod leadership_runtime;
@@ -1572,6 +1574,8 @@ pub struct Engine<W: Write> {
     escalation_config: Option<std::sync::Arc<escalation_config::Config>>,
     /// The running Escalation match (three-team worlds with a config only).
     escalation: Option<escalation_match_flow::EscalationMatch>,
+    interdiction_config: Option<std::sync::Arc<interdiction_config::Config>>,
+    interdiction: Option<interdiction_rules::Interdiction>,
     /// Collision the Sabotage objectives place in their current states.
     sabotage_structures: Option<sabotage_structures::Runtime>,
     /// Sabotage static supply points from the selected match profile.
@@ -1958,7 +1962,10 @@ impl<W: Write> Engine<W> {
     /// prompts from its standing capsule (radius 0.43 m plus 0.07 m keep
     /// distance, `character.zpr`), so 0.15 m. 0 for v1.0 and other modes.
     pub(crate) fn v212_capture_reach_m(&self) -> f64 {
-        if self.v212.is_some() && (self.acquisition_gameplay.is_some() || self.escalation.is_some())
+        if self.v212.is_some()
+            && (self.acquisition_gameplay.is_some()
+                || self.escalation.is_some()
+                || self.interdiction.is_some())
         {
             0.5 - crate::bot_physics::Body::default().radius
         } else {
@@ -2107,25 +2114,66 @@ impl<W: Write> Engine<W> {
         let Some(dialect) = self.v212 else {
             return self.handle_v1(request, now, wall_secs);
         };
-        if let Request::Reserve { reservation_id, .. } | Request::Release { reservation_id, .. } =
-            &request
-        {
-            self.v212_sequences.remove(reservation_id);
-        }
-        if let (
-            Request::Reserve { reservation_id, .. } | Request::Release { reservation_id, .. },
-            Some(holds),
-        ) = (&request, self.v212_holds.as_mut())
-        {
-            holds.forget(reservation_id);
-            self.v212_game_state.remove(reservation_id);
-        }
+        // Horizon accepts gameplay only on these replies. Control operations
+        // must leave due holds queued for the next event or world-stream frame.
+        let carries_messages = matches!(
+            &request,
+            Request::Event { .. }
+                | Request::Release { .. }
+                | Request::ProgressionCommitted { .. }
+                | Request::RefreshProgression { .. }
+                | Request::LoadoutSelectionSettled { .. }
+                | Request::Hello { .. }
+                | Request::AdminKill { .. }
+        );
+        // A Reserve replay keeps the same live transcoder. Reset only after a
+        // new admission succeeds; retirement cleans up at retire_reservation_id.
+        let reset_reservation = match &request {
+            Request::Reserve { reservation_id, .. }
+                if self.reservation_actor(reservation_id).is_none()
+                    && self.results_owner(reservation_id).is_none() =>
+            {
+                Some(reservation_id.clone())
+            }
+            _ => None,
+        };
         let request = match self.v212_inbound(dialect, request, wall_secs) {
             Ok(request) => request,
             Err(response) => return *response,
         };
+        let entering_reservation = match &request {
+            Request::Event {
+                reservation_id,
+                payload_hex,
+                rt_type: 0x3d,
+                plugin_id: Some(1),
+                ..
+            } if payload_hex == "0007" => Some(reservation_id.clone()),
+            _ => None,
+        };
         let mut response = self.handle_v1(request, now, wall_secs);
-        self.v212_outbound(dialect, &mut response, now, wall_secs);
+        if response.ok {
+            // The shared engine validates identity, route and entry readiness.
+            // Raw EnterGame bytes alone must never open a recipient's holds.
+            if let Some(reservation_id) = entering_reservation
+                && self
+                    .reservation_actor(&reservation_id)
+                    .is_some_and(|actor| actor.entered_game)
+                && let Some(holds) = self.v212_holds.as_mut()
+            {
+                holds.entered(&reservation_id);
+            }
+            if let Some(reservation_id) = reset_reservation {
+                self.v212_sequences.remove(&reservation_id);
+                self.v212_game_state.remove(&reservation_id);
+                if let Some(holds) = self.v212_holds.as_mut() {
+                    holds.forget(&reservation_id);
+                }
+            }
+            if carries_messages {
+                self.v212_outbound(dialect, &mut response, now, wall_secs);
+            }
+        }
         response
     }
     /// Enables protocol 1793 worlds behind the live transcoder. Call only with
@@ -2179,12 +2227,6 @@ impl<W: Write> Engine<W> {
                         map.inbound(s)
                     });
                 }
-                // EnterGame ends the hold on this client's gameplay messages.
-                if v1 == [0x00, 0x07]
-                    && let Some(holds) = self.v212_holds.as_mut()
-                {
-                    holds.entered(reservation_id);
-                }
                 *payload_hex = protocol::encode_hex(&v1);
                 Ok(request)
             }
@@ -2231,6 +2273,10 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall_secs: u64,
     ) {
+        // World ticks also use this boundary; an error cannot deliver or consume holds.
+        if !response.ok {
+            return;
+        }
         let messages = std::mem::take(&mut response.messages);
         // A recipient's last own StatUpdate before CharacterStatsComplete is
         // its end-of-game sheet, which 2.12 takes with the trailing bit set.
@@ -2883,8 +2929,17 @@ impl<W: Write> Engine<W> {
                             .as_ref()
                             .map(|runtime| runtime.state.owner_teams().collect())
                             .unwrap_or_default();
+                        let interdiction_posts: Vec<u16> = self
+                            .interdiction_config
+                            .as_ref()
+                            .filter(|_| {
+                                self.match_profile().game_type == teams::INTERDICTION_GAME_TYPE
+                            })
+                            .map(|config| config.captures().map(|post| post.object_index).collect())
+                            .unwrap_or_default();
                         Some(
                             protocol_v212::live::Dialect::new(opt_in, config)
+                                .with_interdiction_objectives(interdiction_posts)
                                 .with_objective_owners(owners)
                                 .with_acquisition_objectives(acquisition)
                                 .with_team_count(self.team_count()),
@@ -2901,6 +2956,11 @@ impl<W: Write> Engine<W> {
                         wall_secs,
                     )?;
                     return Err(refusal.code());
+                }
+                if self.match_profile().game_type == teams::INTERDICTION_GAME_TYPE
+                    && dialect.is_none()
+                {
+                    return Err("interdiction_requires_protocol_1793");
                 }
                 // Three teams exist only for a selected Escalation profile on a
                 // 1793 world; anything else is refused here, never at runtime.
@@ -2974,6 +3034,7 @@ impl<W: Write> Engine<W> {
                 // Escalation's match starts with each configured world.
                 let escalation = self
                     .fresh_escalation_with(dialect.map(|d| d.config().dev).unwrap_or_default())?;
+                let interdiction = self.fresh_interdiction()?;
                 if maximum_players > 1 && self.development_dummy && profile.catalog_item_ids_valid()
                 {
                     return Err("dummy_slot_conflicts_with_multiplayer");
@@ -3042,6 +3103,7 @@ impl<W: Write> Engine<W> {
                 }
                 self.record(configured, wall_secs)?;
                 self.escalation = escalation;
+                self.interdiction = interdiction;
                 self.v212 = dialect;
                 self.v212_holds = dialect.map(|d| {
                     protocol_v212::hold::Holds::new(d.config().hold)

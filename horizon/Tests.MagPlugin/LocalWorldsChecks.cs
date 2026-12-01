@@ -329,7 +329,7 @@ internal static partial class LeadershipProgressionChecks
             escalation.MaximumPlayersVariable == "MAG_V212_ESCALATION_MAXIMUM_PLAYERS" && escalation.WorldCapacityVariable == "MAG_V212_ESCALATION_WORLD_CAPACITY",
             "Escalation variables are misnamed");
         Check(!ExtraWorldMode.Domination.ThreeFactions && !ExtraWorldMode.Acquisition.ThreeFactions &&
-            ExtraWorldMode.All.SequenceEqual(new[] { ExtraWorldMode.Domination, ExtraWorldMode.Acquisition, escalation }), "Mode order changed");
+            ExtraWorldMode.All.SequenceEqual(new[] { ExtraWorldMode.Domination, ExtraWorldMode.Acquisition, escalation, ExtraWorldMode.Interdiction }), "Mode order changed");
         // Unset: no Escalation world; the other worlds are as before.
         Check(ExtraWorldSettings.FromEnvironment(escalation, Env(V212Base()), 20231, 1793) == null &&
             ExtraWorldSettings.FromEnvironment(Env(V212Base()), 20231, 1793).Single().Mode == ExtraWorldMode.Domination, "An unset Escalation world was enabled");

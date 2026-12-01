@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using DotNetty.Common.Internal.Logging;
 using RT.Models;
@@ -13,7 +14,7 @@ using DmeProgram = Server.Dme.Program;
 namespace Server.Medius
 {
     /// <summary>One optional extra local world: the lobby game type it serves (v1.0 0..3, or the internal
-    /// Escalation type 4), its admin name and how to create its host (a fresh one for each start attempt).</summary>
+    /// Escalation type 4 or Interdiction type 5), its admin name and how to create its host (a fresh one for each start attempt).</summary>
     public sealed record MagExtraWorldSpec(int GameType, string Name, Func<LocalDmeHost> Create);
 
     /// <summary>
@@ -34,6 +35,21 @@ namespace Server.Medius
         public static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(10);
         readonly object _gate = new();
         readonly ExtraWorld[] _extras;
+        readonly Dictionary<string, JoinIntent> _joinIntents = new(StringComparer.Ordinal);
+
+        // The fence is read under individual host gates. Never take the worlds gate
+        // there: replacing an intent also cancels work owned by those hosts.
+        sealed class JoinIntent
+        {
+            public MagMlsSession Session;
+            public MagJoinGameRequest Request;
+            public string Account;
+            public uint Character;
+            public Func<bool> Connected;
+            public int Current = 1, Completed;
+            public bool Alive => Connected() && Session.State == MagMlsSession.SessionState.Ready &&
+                !Session.IsExpired(DateTime.UtcNow) && Session.AuthenticatedAccount == Account && Session.CharacterId == Character;
+        }
         readonly IPAddress _address;
         readonly uint? _protocol;
         readonly MagDmePortBudget _portBudget;
@@ -69,7 +85,7 @@ namespace Server.Medius
             if (extras == null || extras.Count == 0) throw new ArgumentException("At least one extra world is required.", nameof(extras));
             if (extras.Any(extra => extra == null || extra.Create == null || string.IsNullOrEmpty(extra.Name)))
                 throw new ArgumentException("Every extra world needs a name and a factory.", nameof(extras));
-            if (extras.Any(extra => extra.GameType < 0 || extra.GameType > MagMatchProfile.EscalationGameType)) throw new ArgumentOutOfRangeException(nameof(extras));
+            if (extras.Any(extra => extra.GameType < 0 || extra.GameType > MagMatchProfile.InterdictionGameType)) throw new ArgumentOutOfRangeException(nameof(extras));
             if (extras.Select(extra => extra.GameType).Distinct().Count() != extras.Count)
                 throw new ArgumentException("Each mode may have one extra world.", nameof(extras));
             _extras = extras.Select(spec => new ExtraWorld { Spec = spec }).ToArray();
@@ -163,6 +179,7 @@ namespace Server.Medius
         /// <summary>The registry's tick shape: transport input, each world, transport output, world output.</summary>
         public async Task TickAsync()
         {
+            PruneJoinIntents();
             bool transport;
             lock (_gate) { if (_disposed || !_started) return; transport = _transportStarted; }
             RetryExtras();
@@ -189,20 +206,48 @@ namespace Server.Medius
         public void QueueJoin(MagMlsSession session, MagJoinGameRequest request, Action<MagPluginClientMessage> send,
             Func<bool> connected, Action<MagCharacterRecord> notify = null)
         {
+            if (LocalDmeHost.JoinSessionRejection(session) != null)
+            { send(Refusal(request.TransactionId)); return; }
+            var intent = new JoinIntent { Session = session, Request = request, Account = session.AuthenticatedAccount,
+                Character = session.CharacterId, Connected = connected };
+            lock (_gate)
+            {
+                if (_disposed) { send(Refusal(request.TransactionId)); return; }
+                // TryBind uses this same gate. A claim and a replacement have
+                // one winner; the claimed check cannot precede an intervening bind.
+                if (Main.HasClaimedAdmission(intent.Account) ||
+                    StartedExtras().Any(extra => extra.Host.HasClaimedAdmission(intent.Account)))
+                { var busy = Refusal(request.TransactionId); busy.Result = 6; send(busy); return; }
+                if (_joinIntents.TryGetValue(intent.Account, out var previous))
+                {
+                    Interlocked.Exchange(ref previous.Current, 0);
+                    CancelIntent(previous);
+                }
+                _joinIntents[intent.Account] = intent;
+            }
+            bool Current() => Volatile.Read(ref intent.Current) != 0 && intent.Alive;
+            void Send(MagPluginClientMessage message)
+            {
+                if (!Current()) return;
+                // Host callbacks may hold their own gate. Mark completion
+                // without taking the wrapper gate; its tick removes the entry.
+                if (message is MagJoinGameResponse { Result: not 0 }) Interlocked.Exchange(ref intent.Completed, 1);
+                send(message);
+            }
             if (ForExtra(request))
             {
                 var extra = ExtraFor((int)request.Value);
                 if (extra == null)
                 {
                     Logger.Warn($"Gameplay join rejected: reason=extra_world_unavailable world={ExtraWorldMode.NameOf((int)request.Value)} game_type={request.Value} preference={request.Preference}");
-                    send(Refusal(request.TransactionId));
+                    Send(Refusal(request.TransactionId));
                     return;
                 }
-                extra.QueueJoin(session, request, send, connected, notify);
+                extra.QueueJoin(session, request, Send, Current, notify);
                 return;
             }
-            if (Main.UsesFactionMatchmaking) { Main.QueueJoin(session, request, send, connected, notify); return; }
-            _ = DirectJoinAsync(session, request, send, connected, notify);
+            if (Main.UsesFactionMatchmaking) { Main.QueueJoin(session, request, Send, Current, notify); return; }
+            _ = DirectJoinAsync(session, request, Send, Current, notify);
         }
 
         // The main world's direct join, answered through the queue's send as MLS answers it.
@@ -210,13 +255,14 @@ namespace Server.Medius
             Func<bool> connected, Action<MagCharacterRecord> notify)
         {
             MagJoinGameResponse reply;
-            try { reply = await Main.JoinAsync(session, request, notify); }
+            try { reply = await Main.JoinAsync(session, request, notify, connected, requeueOnFailure: false); }
             catch (Exception error) when (error is IOException || error is InvalidOperationException || error is ObjectDisposedException)
             {
                 Logger.Warn($"Gameplay join failed: world=main error={error.GetType().Name}");
                 reply = Refusal(request.TransactionId);
             }
             if (connected()) send(reply);
+            else Main.CancelQueuedJoin(session, request);
         }
 
         MagJoinGameResponse Refusal(int transactionId)
@@ -233,10 +279,43 @@ namespace Server.Medius
             return extra != null ? extra.JoinAsync(session, request, notify) : Task.FromResult(Refusal(request.TransactionId));
         }
 
+        void PruneJoinIntents()
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                foreach (var intent in _joinIntents.Values.Where(intent =>
+                    Volatile.Read(ref intent.Completed) != 0 || !intent.Alive).ToArray())
+                {
+                    Interlocked.Exchange(ref intent.Current, 0);
+                    _joinIntents.Remove(intent.Account);
+                    CancelIntent(intent);
+                }
+            }
+        }
+
+        void CancelIntent(JoinIntent intent)
+        {
+            Main.CancelQueuedJoin(intent.Session, intent.Request);
+            foreach (var (_, extra) in StartedExtras()) extra.CancelQueuedJoin(intent.Session, intent.Request);
+        }
+
         public void CancelQueuedJoin(MagMlsSession session)
         {
-            Main.CancelQueuedJoin(session);
-            foreach (var (_, extra) in StartedExtras()) extra.CancelQueuedJoin(session);
+            if (session == null) return;
+            JoinIntent intent = null;
+            lock (_gate)
+            {
+                if (session.AuthenticatedAccount != null &&
+                    _joinIntents.TryGetValue(session.AuthenticatedAccount, out var current) &&
+                    ReferenceEquals(current.Session, session))
+                {
+                    intent = current;
+                    Interlocked.Exchange(ref intent.Current, 0);
+                    _joinIntents.Remove(session.AuthenticatedAccount);
+                }
+            }
+            if (intent != null) CancelIntent(intent);
         }
 
         public void ArmoryLoadoutCommitted(string account, uint character)
@@ -287,7 +366,21 @@ namespace Server.Medius
                 if (extra.World is { Destroyed: false } other && other.WorldId == world.WorldId) return extra;
             return null;
         }
-        public bool TryBind(DmeClient client, RT_MSG_CLIENT_CONNECT_TCP_AUX_UDP connect) => Owner(client)?.TryBind(client, connect) == true;
+        public bool TryBind(DmeClient client, RT_MSG_CLIENT_CONNECT_TCP_AUX_UDP connect)
+        {
+            lock (_gate)
+            {
+                if (_disposed || client == null) return false;
+                var intent = _joinIntents.Values.FirstOrDefault(intent =>
+                    Volatile.Read(ref intent.Current) != 0 && intent.Alive && intent.Session.SessionKey == client.SessionKey);
+                if (intent == null || Owner(client)?.TryBind(client, connect) != true) return false;
+                // Claimed ownership now lives in the host reservation; no MLS
+                // session/request reference is needed in the intent dictionary.
+                Interlocked.Exchange(ref intent.Current, 0);
+                _joinIntents.Remove(intent.Account);
+                return true;
+            }
+        }
         public bool CanUse(DmeClient client) => Owner(client)?.CanUse(client) == true;
         public void Connected(DmeClient client) => Owner(client)?.Connected(client);
         public void Event(DmeClient client, string transport, byte rtType, byte? pluginId, byte[] payload) =>
@@ -313,6 +406,8 @@ namespace Server.Medius
             {
                 if (_disposed) return;
                 _disposed = true; transport = _transportStarted;
+                foreach (var intent in _joinIntents.Values) Interlocked.Exchange(ref intent.Current, 0);
+                _joinIntents.Clear();
                 pending = _extras.Select(extra => extra.Start).ToArray();
                 extras = _extras.Where(extra => extra.Host != null).Select(extra => extra.Host).ToArray();
                 foreach (var extra in _extras) extra.Host = null;
@@ -349,8 +444,10 @@ namespace Server.Medius
         /// <summary>Escalation (2.12 mask <c>0x02</c>, internal type 4; no v1.0 type): three factions, one human
         /// may start a match by default and no faction needs one; the worker's bot-filled profiles fill all three.</summary>
         public static readonly ExtraWorldMode Escalation = new("escalation", "MAG_V212_ESCALATION", MagMatchProfile.EscalationGameType, 1, new[] { 0, 0, 0 });
+        /// <summary>Interdiction (2.12 mask 0x08, internal type 5): two factions with a 128-Character world.</summary>
+        public static readonly ExtraWorldMode Interdiction = new("interdiction", "MAG_V212_INTERDICTION", MagMatchProfile.InterdictionGameType, 1, new[] { 0, 0 });
         /// <summary>Every mode that may have an extra world, in startup order.</summary>
-        public static readonly IReadOnlyList<ExtraWorldMode> All = Array.AsReadOnly(new[] { Domination, Acquisition, Escalation });
+        public static readonly IReadOnlyList<ExtraWorldMode> All = Array.AsReadOnly(new[] { Domination, Acquisition, Escalation, Interdiction });
 
         /// <summary>A three-faction mode (Escalation): its minima are per faction.</summary>
         public bool ThreeFactions => MinimumPlayersPerTeam.Length == 3;
@@ -386,6 +483,9 @@ namespace Server.Medius
     /// default 0,0,0), <c>MAG_V212_ESCALATION_MAXIMUM_PLAYERS</c> (humans, default 32) and
     /// <c>MAG_V212_ESCALATION_WORLD_CAPACITY</c> (Characters, default 256). Its worker serves only three-faction
     /// profiles. Unset, an Escalation join (mask 0x02) goes to the main world, which refuses it (mode_not_current).</item>
+    /// <item>Interdiction: <c>MAG_V212_INTERDICTION_GAMEPLAY_HOST</c> enables a two-faction world;
+    /// the same _GAMEPLAY_PORT (31000), _MINIMUM_PLAYERS (1), _MAXIMUM_PLAYERS (32) and
+    /// _WORLD_CAPACITY (128, at most 128) suffixes apply. No side needs a human when bot fill is supported.</item>
     /// </list>
     /// The worker advertises its match profiles; it may serve only some faction pairs.
     /// </summary>
@@ -436,7 +536,8 @@ namespace Server.Medius
             int port = Number(mode.PortVariable, 31000, 1, 65535);
             int maximum = Number(mode.MaximumPlayersVariable, 32, floor, MagWorldCapacity.LegacyWorldCharacters);
             int minimum = Number(mode.MinimumPlayersVariable, floor, floor, maximum);
-            int capacity = Number(mode.WorldCapacityVariable, MagWorldCapacity.MaximumWorldCharacters, maximum, MagWorldCapacity.MaximumWorldCharacters);
+            int worldMaximum = mode.GameType == MagMatchProfile.InterdictionGameType ? 128 : MagWorldCapacity.MaximumWorldCharacters;
+            int capacity = Number(mode.WorldCapacityVariable, worldMaximum, maximum, worldMaximum);
             IReadOnlyList<int> perFaction = null;
             string factions = mode.ThreeFactions ? read(mode.MinimumPerFactionVariable) : null;
             if (!string.IsNullOrEmpty(factions))

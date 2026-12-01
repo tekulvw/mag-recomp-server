@@ -230,22 +230,25 @@ impl<T> Holds<T> {
             if due && recipient.released.is_none() {
                 match self.mode {
                     Hold::DelayAll(_) => recipient.released = Some("delay"),
-                    Hold::GameStateThenEnter(_) if !recipient.preview_sent => {
-                        if let Some((preview, size)) = recipient.preview.take()
+                    Hold::GameStateThenEnter(_)
+                        if !recipient.preview_sent
                             && messages > 0
-                            && size <= bytes
-                        {
-                            messages -= 1;
-                            bytes -= size;
-                            out.push(preview);
-                            recipient.preview_sent = true;
-                            stages.push(Stage {
-                                reservation_id: reservation_id.clone(),
-                                stage: "gamestate_sent",
-                                trigger: "delay",
-                                queued: recipient.queue.len(),
-                            });
-                        }
+                            && recipient
+                                .preview
+                                .as_ref()
+                                .is_some_and(|(_, size)| *size <= bytes) =>
+                    {
+                        let (preview, size) = recipient.preview.take().expect("preview fits");
+                        messages -= 1;
+                        bytes -= size;
+                        out.push(preview);
+                        recipient.preview_sent = true;
+                        stages.push(Stage {
+                            reservation_id: reservation_id.clone(),
+                            stage: "gamestate_sent",
+                            trigger: "delay",
+                            queued: recipient.queue.len(),
+                        });
                     }
                     _ => {}
                 }
@@ -404,6 +407,32 @@ mod tests {
         assert_eq!(holds.offer("r", (5, 10), true, None, ms(9005)), Some(5));
         holds.forget("r");
         assert_eq!(holds.offer("r", (6, 10), true, None, ms(9006)), None);
+    }
+
+    #[test]
+    fn exhausted_reply_budgets_retain_the_preview_for_retry() {
+        // Neither zero message slots nor insufficient payload bytes may consume it.
+        for (slots, bytes) in [(0, 100), (1, 19)] {
+            let mut holds = Holds::new(Hold::GameStateThenEnter(ms(0)));
+            assert_eq!(holds.offer("r", (1, 100), true, Some((9, 20)), ms(0)), None);
+            let (out, stages) = holds.drain(ms(0), slots, bytes);
+            assert!(out.is_empty());
+            assert!(stages.is_empty());
+            let (retry, stages) = holds.drain(ms(1), 1, 20);
+            assert_eq!(retry, [9], "a later reply must send the retained preview");
+            assert_eq!(stages.len(), 1);
+            assert_eq!(stages[0].stage, "gamestate_sent");
+            assert!(
+                holds.drain(ms(2), 1, 20).0.is_empty(),
+                "preview sends only once"
+            );
+            holds.entered("r");
+            assert_eq!(
+                holds.drain(ms(3), 1, 100).0,
+                [1],
+                "full snapshot remains queued until entry"
+            );
+        }
     }
 
     #[test]

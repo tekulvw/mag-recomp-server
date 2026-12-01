@@ -1239,7 +1239,9 @@ fn plan_update_reply<W: Write>(
         && active.objective_delta.is_none()
         && (ctx.engine.wire_profile.application_id() == 20231
             || active.emplacement_creation.is_some())
-        && (ctx.engine.match_profile().has_objectives || ctx.engine.escalation.is_some())
+        && (ctx.engine.match_profile().has_objectives
+            || ctx.engine.escalation.is_some()
+            || ctx.engine.interdiction.is_some())
     {
         let timestamp = now.as_millis() as u32;
         // Escalation sends every point with its owner and controller, so a
@@ -1248,6 +1250,11 @@ fn plan_update_reply<W: Write>(
             ctx.engine.escalation_bootstrap(next_sequence, timestamp)?
         {
             (packets, Vec::new(), count)
+        } else if let Some(packets) = ctx
+            .engine
+            .interdiction_bootstrap(next_sequence, timestamp)?
+        {
+            (packets, Vec::new(), 3)
         } else {
             let catalog = ctx
                 .engine
@@ -1308,6 +1315,7 @@ fn plan_update_reply<W: Write>(
         // Escalation has no squad assignments: its points come from its own
         // config, not the retail objective catalog the assignment reads.
         && ctx.engine.escalation_config.is_none()
+        && ctx.engine.interdiction_config.is_none()
     {
         // Source-list first objective for this actor's current squad.
         let objective_index = ctx

@@ -311,6 +311,8 @@ impl<W: Write> Engine<W> {
             domination_gameplay: None,
             escalation_config: None,
             escalation: None,
+            interdiction_config: None,
+            interdiction: None,
             sabotage_structures: None,
             sabotage_static_resupply: None,
             hospital_rockets: None,

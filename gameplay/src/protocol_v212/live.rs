@@ -126,8 +126,9 @@ const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 /// GameType256, GameTypeFactionExercise, GameTypeTraining): Sabotage stays 0,
 /// Acquisition moves from 1 to 2, Domination from 2 to 4 and Suppression from
 /// 3 to 5. Escalation (internal 4, [`crate::teams::ESCALATION_GAME_TYPE`]; v1.0
-/// has no such mode) is 2.12 GameType_96_Sabotage, 1. Any other value has no
-/// 2.12 mode and is refused: passing it through would name another mode
+/// has no such mode) is 2.12 GameType_96_Sabotage, 1. Interdiction (internal
+/// 5) maps to native GameTypeInterdiction, 3. Any other value has no 2.12
+/// mode and is refused: passing it through would name another mode
 /// (internal 4 sent as it is would be 2.12 Domination).
 pub fn game_type_to_v212(internal: i8) -> Option<i8> {
     match internal {
@@ -136,6 +137,7 @@ pub fn game_type_to_v212(internal: i8) -> Option<i8> {
         2 => Some(4),
         3 => Some(5),
         crate::teams::ESCALATION_GAME_TYPE => Some(1),
+        crate::teams::INTERDICTION_GAME_TYPE => Some(3),
         _ => None,
     }
 }
@@ -935,6 +937,11 @@ impl Dialect {
     /// StateActor's owner and controller members.
     pub fn with_objective_owners(mut self, owners: impl IntoIterator<Item = (u16, u8)>) -> Self {
         self.config.indices = self.config.indices.with_objective_owners(owners);
+        self
+    }
+    /// Records the configured Interdiction posts for two-team StateActor translation.
+    pub fn with_interdiction_objectives(mut self, indices: impl IntoIterator<Item = u16>) -> Self {
+        self.config.indices = self.config.indices.with_interdiction_objectives(indices);
         self
     }
     /// Records the Acquisition captures and Arrivals (v1.0 index, owning

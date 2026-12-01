@@ -45,7 +45,7 @@ namespace Server.Medius
         static bool Pair(JsonElement row,out int mode,out byte attacker,out byte defender)
         {
             mode=-1;attacker=defender=255;
-            return row.GetProperty("game_type").TryGetInt32(out mode)&&(mode is >= 0 and <= 2)&&
+            return row.GetProperty("game_type").TryGetInt32(out mode)&&(mode is >= 0 and <= 2 || mode == MagMatchProfile.InterdictionGameType)&&
                 row.GetProperty("attacking_faction").TryGetByte(out attacker)&&attacker<3&&
                 row.GetProperty("defending_faction").TryGetByte(out defender)&&defender<3&&attacker!=defender;
         }
@@ -104,6 +104,7 @@ namespace Server.Medius
                     !row.GetProperty("team_capacity").TryGetInt32(out var team)||team<1||maximum<teams||maximum>team*teams)return false;
                 // Without world_capacity_v1 a row keeps the original 64/32 bounds. A larger world
                 // must say how many of its seats humans may take.
+                if(mode==MagMatchProfile.InterdictionGameType && (maximum>128 || team>64))return false;
                 bool large = MagWorldCapacity.IsLarge(maximum, team);
                 if(large&&(!worldCapacity||!hasHumans||maximum>MagWorldCapacity.MaximumWorldCharacters||
                     team>MagWorldCapacity.MaximumTeamCharacters))return false;

@@ -51,6 +51,12 @@ namespace Server.Medius
             bool enabled=hello.Capabilities.Contains("match_profiles_v1",StringComparer.Ordinal);
             // An Escalation world forms only through its worker's three-faction profiles.
             bool escalation=_gameType==MagMatchProfile.EscalationGameType;
+            bool interdiction=_gameType==MagMatchProfile.InterdictionGameType;
+            if(interdiction && (!enabled || hello.MatchProfiles.Count==0 || InRegistry ||
+                hello.MatchProfiles.Any(p=>p.GameType!=MagMatchProfile.InterdictionGameType)))
+                throw new IOException("An Interdiction world requires two-faction Interdiction profiles on a local 2.12 world.");
+            if(!interdiction && hello.MatchProfiles.Any(p=>p.GameType==MagMatchProfile.InterdictionGameType))
+                throw new IOException("Interdiction profiles require the opt-in Interdiction world (MAG_V212_INTERDICTION_GAMEPLAY_HOST).");
             if(!enabled && hello.MatchProfiles.Count==0&&!escalation)return;
             if(!enabled || _applicationId!=20231 || hello.MatchProfiles.Count==0)
                 throw new IOException("Incomplete retail match-profile capability.");
@@ -154,6 +160,10 @@ namespace Server.Medius
                 byte result = 0;
                 lock(_gate)
                 {
+                    // Validation and the store read can race a replacement on
+                    // another MLS session. Never let its stale Put replace the
+                    // newer account ticket after cancellation already ran.
+                    if (!queued.Alive) return;
                     if(!ReadyForAdmission || _reservations.Values.Any(r=>IsLiveCohort(r)&&r.Account==queued.Account&&r.TerminalMatchId==null))
                         result = 6;
                     else if (InRegistry && (_formedProfile == null ||

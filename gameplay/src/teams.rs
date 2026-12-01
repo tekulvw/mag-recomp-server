@@ -21,6 +21,8 @@ pub const MAX_TEAMS: usize = 3;
 /// v1.0 has no such mode; 4 is the next unused v1.0 game type, mapped to the
 /// 2.12 value at the 2.12 boundaries.
 pub const ESCALATION_GAME_TYPE: i8 = 4;
+/// Internal Interdiction mode; mapped to native 2.12 game type 3 at the boundary.
+pub const INTERDICTION_GAME_TYPE: i8 = 5;
 /// Advertised by a worker whose registry has a three-faction profile row.
 pub const THREE_FACTION_PROFILES_CAPABILITY: &str = "three_faction_profiles_v1";
 
@@ -504,6 +506,32 @@ mod tests {
             "has_bunkers":false,"has_objectives":false})
     }
     const THREE_SQUADS: [(u8, Option<u8>); 3] = [(0, Some(2)), (1, None), (2, Some(0))];
+
+    #[test]
+    fn interdiction_catalog_requires_two_teams_and_unknown_modes_stay_refused() {
+        let profile = json!({"game_type":5,"auto_assign_teams":true,"team_capacity":1,
+            "squad_capacity":1,"attacking_faction":0,"has_bunkers":false,"has_objectives":false});
+        let two = load(&catalog(profile.clone(), &[(0, None), (1, Some(1))]))
+            .unwrap()
+            .match_profile();
+        assert_eq!(two.game_type, 5);
+        assert_eq!(two.team_count, TeamCount::TWO);
+        assert_eq!(two.factions.len(), 2);
+        let mut unknown = profile;
+        unknown["game_type"] = json!(6);
+        assert_eq!(
+            load(&catalog(unknown, &[(0, None), (1, Some(1))]))
+                .err()
+                .as_deref(),
+            Some("invalid_match_profile")
+        );
+        let mut three = escalation_profile();
+        three["game_type"] = json!(5);
+        assert_eq!(
+            load(&catalog(three, &THREE_SQUADS)).err().as_deref(),
+            Some("invalid_three_faction_profile")
+        );
+    }
 
     #[test]
     fn three_faction_catalogs_map_team_slots_to_their_listed_factions() {

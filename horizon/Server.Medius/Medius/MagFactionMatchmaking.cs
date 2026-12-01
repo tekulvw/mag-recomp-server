@@ -26,6 +26,8 @@ namespace Server.Medius
         /// <summary>Internal game type of Escalation, the one three-faction mode (2.12 game type 1, mask
         /// <c>0x02</c>; see docs/three-team-design.md). v1.0 has no such game type.</summary>
         public const int EscalationGameType = 4;
+        /// <summary>2.12 native type 3; separate from legacy Suppression (3).</summary>
+        public const int InterdictionGameType = 5;
         /// <summary>The attacking and defending faction of a three-faction row, which has neither.</summary>
         public const byte NoFaction = 255;
 
@@ -295,20 +297,20 @@ namespace Server.Medius
             foreach (var player in waiting)
                 if (player == null || string.IsNullOrWhiteSpace(player.TicketId) || !MatchmadeMode(player.GameType) ||
                     player.Faction > 2 || player.Size < 1 || player.Size > 32 || !ids.Add(player.TicketId))
-                    throw new ArgumentException("Human tickets require unique identities, mode 0..2 or 4 and saved faction 0..2.", nameof(waiting));
+                    throw new ArgumentException("Human tickets require unique identities, mode 0..2, 4 or 5 and saved faction 0..2.", nameof(waiting));
             return waiting.OrderBy(player => player.Order).ThenBy(player => player.TicketId, StringComparer.Ordinal).ToArray();
         }
 
-        /// <summary>Game types faction matchmaking forms: the two-faction modes 0..2 and three-faction Escalation.</summary>
-        static bool MatchmadeMode(int gameType) => gameType is >= 0 and <= 2 || gameType == MagMatchProfile.EscalationGameType;
+        /// <summary>Game types faction matchmaking forms: the two-faction modes 0..2/5 and three-faction Escalation.</summary>
+        static bool MatchmadeMode(int gameType) => gameType is >= 0 and <= 2 || gameType == MagMatchProfile.EscalationGameType || gameType == MagMatchProfile.InterdictionGameType;
 
-        // A pair row: two different factions, modes 0..2. A three-faction row: Escalation only, three
+        // A pair row: two different factions, modes 0..2/5. A three-faction row: Escalation only, three
         // distinct factions in any order, an owner faction and no pair.
         static bool ValidSides(MagMatchProfile profile) => profile.ThreeFaction
             ? profile.GameType == MagMatchProfile.EscalationGameType && MagMatchProfile.ValidFactions(profile.Factions) &&
                 profile.OwnerFaction is < 3 && profile.AttackingFaction == MagMatchProfile.NoFaction &&
                 profile.DefendingFaction == MagMatchProfile.NoFaction
-            : profile.GameType is >= 0 and <= 2 && profile.OwnerFaction == null && profile.AttackingFaction <= 2 &&
+            : (profile.GameType is >= 0 and <= 2 || profile.GameType == MagMatchProfile.InterdictionGameType) && profile.OwnerFaction == null && profile.AttackingFaction <= 2 &&
                 profile.DefendingFaction <= 2 && profile.AttackingFaction != profile.DefendingFaction;
 
         static void ValidateProfile(MagMatchProfile profile)
@@ -317,6 +319,7 @@ namespace Server.Medius
             if (string.IsNullOrWhiteSpace(profile.ProfileId) || !ValidSides(profile) || profile.MaximumPlayers < 1 ||
                 profile.MaximumPlayers > MagWorldCapacity.MaximumWorldCharacters || profile.TeamCapacity < 1 ||
                 profile.TeamCapacity > MagWorldCapacity.MaximumTeamCharacters ||
+                (profile.GameType == MagMatchProfile.InterdictionGameType && (profile.MaximumPlayers > 128 || profile.TeamCapacity > 64)) ||
                 profile.AdvertisedHumanCapacity.HasValue != profile.AdvertisedHumanTeamCapacity.HasValue ||
                 (profile.LargeWorld && !profile.AdvertisedHumanCapacity.HasValue) ||
                 (profile.AdvertisedHumanCapacity.HasValue && !MagWorldCapacity.ValidHumanCaps(profile.MaximumPlayers,
@@ -324,7 +327,7 @@ namespace Server.Medius
                 (profile.SquadCapacity.HasValue && (profile.SquadCapacity < 1 || profile.SquadCapacity > profile.TeamCapacity)) ||
                 (profile.SquadCounts != null && (profile.SquadCounts.Count != profile.TeamCount || profile.SquadCounts.Any(n => n < 1 || n > 32))) ||
                 (profile.BotFillTotal.HasValue && (profile.BotFillTotal < 2 || profile.BotFillTotal > profile.MaximumPlayers)))
-                throw new ArgumentException("Profiles require an identity, mode 0..2 with opposing factions (or Escalation with three), and bounded capacities.", nameof(profile));
+                throw new ArgumentException("Profiles require an identity, mode 0..2/5 with opposing factions (or Escalation with three), and bounded capacities.", nameof(profile));
         }
 
         static void ValidateOptions(int minimumPlayers, int maximumPlayers, int[] minimumPerTeam)

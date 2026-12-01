@@ -15,11 +15,12 @@ impl<W: Write> Engine<W> {
     /// Characters (humans plus bots) the world holds.
     pub(super) fn admission_capacity_for(&self, application_id: u32) -> usize {
         let policy = self.match_profile();
-        // Escalation (4) is sized like the retail modes; anything else keeps
+        // Escalation and Interdiction are sized like the retail modes; anything else keeps
         // the legacy eight-character world.
         if application_id == 20231
             && (matches!(policy.game_type, 0..=3)
-                || policy.game_type == crate::teams::ESCALATION_GAME_TYPE)
+                || policy.game_type == crate::teams::ESCALATION_GAME_TYPE
+                || policy.game_type == crate::teams::INTERDICTION_GAME_TYPE)
             && policy.auto_assign_teams
         {
             policy.team_capacity * policy.team_count.len()
