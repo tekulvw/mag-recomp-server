@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "scope": "All 74 catalog filenames known to this source import; presence in this inventory does not mean every file is required by every runtime mode.",
+  "scope": "All 79 catalog filenames known to this source; presence in this inventory does not mean every file is required by every runtime mode.",
   "status_definitions": {
     "direct": "Included parser/projector reads explicit original data or an included earlier catalog; no unpublished evidence input.",
     "direct-with-policy": "Included projector also requires explicit local operator policy.",
@@ -747,6 +747,36 @@
         "Python 3.11+ standard library"
       ],
       "limitations": "Projects neutral runtime fields and native wave/material settings. Body/hulk geometry and lifecycle qualification are external; private instruction witnesses are omitted."
+    },
+    {
+      "output": "interdiction-authored.json",
+      "status": "direct",
+      "command": "project-retail-interdiction.py extract --map-name MAP --level-archive LEVEL --settings SETTINGS --control-script SCRIPT --output OUTPUT",
+      "inputs": "Exact pinned 2.12 settings, Interdiction control script and selected Raven/SVER/Valor DLC level archive",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Authored inventory only; no native indices or runtime acceptance."
+    },
+    {
+      "output": "interdiction-config.json",
+      "status": "external-proof",
+      "command": "project-retail-interdiction.py configure --metadata METADATA --bindings BINDINGS --policy POLICY --native-elf ELF --output OUTPUT",
+      "inputs": "Matching authored inventory, exact source-approved native initial-binding receipt, explicit tie/recheck policy and original 2.12 ELF",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Private native class/factory/traversal reconstruction is not supplied. Only pinned complete receipts qualify. Three capture posts; two mortars remain unsupported. Initial identities do not prove live state."
+    },
+    {
+      "output": "interdiction-infantry-spawns.json",
+      "status": "external-proof",
+      "command": "project-retail-interdiction-spawns.py --metadata METADATA --bindings BINDINGS --native-elf ELF --infantry-policy authored-basic-alternates --attacking-faction FACTION --output OUTPUT",
+      "inputs": "Matching authored inventory, exact source-approved native spawn-binding receipt and original 2.12 ELF",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Explicit Basic alternate policy with 32 identities and sixteen sparse squads. APCs unsupported; final snapped heights, collision/navigation and live acceptance require separate qualification."
     }
   ]
 }
