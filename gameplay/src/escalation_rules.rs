@@ -159,6 +159,9 @@ pub struct Escalation {
     phase: Phase,
     started_ms: Option<u32>,
     outcome: Option<Outcome>,
+    /// Sub-objectives a team holds from the start of the round and again
+    /// after each reset (the 2.12 test lever `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD`).
+    prehold: Vec<(u8, Token)>,
 }
 
 impl Escalation {
@@ -202,7 +205,40 @@ impl Escalation {
             phase: Phase::Sub,
             started_ms: None,
             outcome: None,
+            prehold: Vec::new(),
         }
+    }
+
+    /// Hold each of `holds` (team, A, B or C) for that team at the start of
+    /// the round and after each reset of the sub-objectives. A token other
+    /// than A, B or C, a team above 2 or a second hold of one point is refused.
+    pub fn set_prehold(&mut self, holds: Vec<(u8, Token)>) -> Result<(), &'static str> {
+        for (i, (team, token)) in holds.iter().enumerate() {
+            if *team > 2 || !self.subs.contains(token) || holds[..i].iter().any(|h| h.1 == *token) {
+                return Err("escalation_prehold_invalid");
+            }
+        }
+        self.prehold = holds;
+        Ok(())
+    }
+
+    /// The held sub-objectives the prehold names, then a re-check of the
+    /// holds (a bleed, or an escalation for a team holding enough).
+    fn apply_prehold(&mut self, now_ms: u32, events: &mut Vec<Event>) {
+        if self.prehold.is_empty() || !self.running() || self.phase != Phase::Sub {
+            return;
+        }
+        for (team, token) in self.prehold.clone() {
+            self.force(
+                token,
+                PointState::Completed,
+                Some(Some(team)),
+                Some(team),
+                now_ms,
+                events,
+            );
+        }
+        self.recheck(None, now_ms, events);
     }
 
     pub fn rules(&self) -> &Rules {
@@ -236,13 +272,16 @@ impl Escalation {
         self.started_ms.is_some() && self.outcome.is_none()
     }
 
-    /// Start the match clock. Objectives keep their initial states.
-    pub fn start(&mut self, now_ms: u32) -> Result<(), &'static str> {
+    /// Start the match clock. Objectives keep their initial states, except
+    /// the prehold's ([`Self::set_prehold`]), which the returned events hold.
+    pub fn start(&mut self, now_ms: u32) -> Result<Vec<Event>, &'static str> {
         if self.started_ms.is_some() {
             return Err("escalation_round_already_started");
         }
         self.started_ms = Some(now_ms);
-        Ok(())
+        let mut events = Vec::new();
+        self.apply_prehold(now_ms, &mut events);
+        Ok(events)
     }
 
     /// A player's request on a capture point (A, B, C or D).
@@ -545,6 +584,7 @@ impl Escalation {
             now_ms,
             events,
         );
+        self.apply_prehold(now_ms, events);
     }
 
     /// `team` loses `points` (never below 0); a team at 0 decides the round.
@@ -851,6 +891,62 @@ pub(crate) mod tests {
             game.request(D, Action::Capture, actor(6, 1), true, 74_000),
             Err("escalation_point_already_owned")
         );
+    }
+
+    /// SYNTHETIC: the prehold test lever holds B for team 2 from the start
+    /// (its bleed runs), a team-2 capture of A then escalates, and after D's
+    /// reset B is held again.
+    #[test]
+    fn a_prehold_holds_its_points_at_the_start_and_after_each_reset() {
+        let mut game = Escalation::new(&config());
+        assert_eq!(
+            game.set_prehold(vec![(2, D)]),
+            Err("escalation_prehold_invalid")
+        );
+        assert_eq!(
+            game.set_prehold(vec![(3, B)]),
+            Err("escalation_prehold_invalid")
+        );
+        assert_eq!(
+            game.set_prehold(vec![(2, B), (1, B)]),
+            Err("escalation_prehold_invalid")
+        );
+        game.set_prehold(vec![(2, B)]).unwrap();
+        let events = game.start(0).unwrap();
+        assert!(events.contains(&Event::Bleed {
+            team: 2,
+            points: 15,
+            interval_ms: 15_000
+        }));
+        assert_eq!(state(&game, B), (Completed, 2, 2));
+        assert_eq!(
+            scores(&game.tick(15_000, always)),
+            [(2, 785, ScoreChangeReason::TimedBleed)]
+        );
+        // A second hold escalates; D opens 5 s later.
+        let events = capture(&mut game, A, actor(9, 2), 16_000);
+        assert!(events.contains(&Event::Escalated {
+            team: 2,
+            by: Some(actor(9, 2))
+        }));
+        assert_eq!(
+            game.phase(),
+            Phase::Opening {
+                team: 2,
+                at_ms: 44_000
+            }
+        );
+        game.tick(44_000, always);
+        assert_eq!(game.phase(), Phase::Primary { holder: 2 });
+        // Team 0 takes D: the reset frees A and C, and B is held again.
+        capture(&mut game, D, actor(5, 0), 45_000);
+        assert_eq!(game.phase(), Phase::Sub);
+        assert_eq!(state(&game, A).0, Neutral);
+        assert_eq!(state(&game, B), (Completed, 2, 2));
+        assert_eq!(game.bleeds()[2].points, 15);
+        // Without a prehold nothing is held at the start.
+        let mut plain = Escalation::new(&config());
+        assert!(plain.start(0).unwrap().is_empty());
     }
 
     fn escalated_for_team_1() -> Escalation {

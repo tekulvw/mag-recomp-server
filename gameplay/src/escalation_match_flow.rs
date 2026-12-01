@@ -121,13 +121,22 @@ impl EscalationMatch {
         self.game.published().collect()
     }
 
+    /// Hold A, B or C for a team from the round's start and after each reset
+    /// (the 2.12 test lever); see [`Escalation::set_prehold`].
+    pub fn set_prehold(&mut self, holds: Vec<(u8, Token)>) -> Result<(), &'static str> {
+        self.game.set_prehold(holds)
+    }
+
     pub fn start(&mut self, now_ms: u32) -> Result<Step, &'static str> {
-        self.game.start(now_ms)?;
-        Ok(Step {
-            records: vec![json!({"op":"escalation_started","timestamp_ms":now_ms,
-                "scores":self.game.scores(),"clock_ms":self.game.rules().clock_ms})],
-            ..Step::default()
-        })
+        let events = self.game.start(now_ms)?;
+        // The prehold's holds (a test lever) follow the start.
+        let mut step = self.step(events, now_ms);
+        step.records.insert(
+            0,
+            json!({"op":"escalation_started","timestamp_ms":now_ms,
+                "scores":self.game.scores(),"clock_ms":self.game.rules().clock_ms}),
+        );
+        Ok(step)
     }
 
     /// A player's capture, stop or release of A, B, C or D.
