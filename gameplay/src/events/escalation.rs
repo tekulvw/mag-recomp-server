@@ -79,8 +79,21 @@ fn objective_rows(
             deactivation_time_ms,
             health_percent: 100,
         };
+        // During Activated the native client uses owner to distinguish the
+        // team defending the capture from its capturer. Logical ownership may
+        // already have changed on activation; retain the previous wire owner
+        // until completion. Other states keep their existing publication.
+        let wire_owner = if published.state == PointState::Activated {
+            point
+                .running_capture()
+                .map_or(published.owner, |(before, _)| {
+                    before.unwrap_or(replication::NO_TEAM)
+                })
+        } else {
+            published.owner
+        };
         let teams = ObjectiveTeams {
-            owner: published.owner,
+            owner: wire_owner,
             controller: published.controller,
         };
         rows.insert(index, (row, (index, teams)));

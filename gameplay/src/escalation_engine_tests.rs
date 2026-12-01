@@ -356,6 +356,117 @@ fn control_rows_at(pages: &[Vec<u8>], header_bits: usize) -> Vec<(u16, u8, u16, 
     rows
 }
 
+/// A late joiner's actual 2.12 StateActor for synthetic point A.
+fn native_a(engine: &Engine<Vec<u8>>, now_ms: u32) -> (u16, u8, u16, u8, u8) {
+    let (pages, _) = engine.escalation_bootstrap(1, now_ms).unwrap().unwrap();
+    let native: Vec<_> = pages
+        .iter()
+        .flat_map(|page| engine.v212.unwrap().outbound(page).messages)
+        .collect();
+    control_rows_at(&native, 151)
+        .into_iter()
+        .find(|row| row.0 == 1)
+        .unwrap()
+}
+
+#[test]
+fn neutral_activation_keeps_wire_owner_unowned_without_changing_logical_owner() {
+    use crate::escalation_config::Token;
+    use protocol::ObjectiveInteractionKind::{Ack, Activate, Deactivate, Nak};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 2, 100.);
+    assert_eq!(request(&mut engine, 2, A, Activate, at(1_000)), Ack);
+    assert_eq!(native_a(&engine, 1_000), (1, 2, 2, NO_TEAM, 2));
+    engine.tick_match_clock(at(4_000), 1).unwrap();
+    let point = engine
+        .escalation
+        .as_ref()
+        .unwrap()
+        .game()
+        .point(Token(0xa1))
+        .unwrap();
+    assert_eq!(point.owner(), Some(2));
+    assert_eq!(
+        point.held_by(),
+        None,
+        "an unfinished capture is not a settled hold"
+    );
+    assert_eq!(native_a(&engine, 4_000), (1, 3, 2, NO_TEAM, 2));
+    // The capturer must not gain defensive authority from its logical ownership.
+    assert_eq!(request(&mut engine, 2, A, Deactivate, at(4_100)), Nak);
+    assert_eq!(
+        engine.last_gameplay_denial,
+        Some("escalation_point_not_defender")
+    );
+    engine.tick_match_clock(at(24_000), 1).unwrap();
+    assert_eq!(native_a(&engine, 24_000), (1, 7, 2, 2, 2));
+    assert_eq!(
+        engine
+            .escalation
+            .as_ref()
+            .unwrap()
+            .game()
+            .point(Token(0xa1))
+            .unwrap()
+            .held_by(),
+        Some(2)
+    );
+}
+
+#[test]
+fn enemy_recapture_projects_previous_owner_only_while_activated() {
+    use crate::escalation_config::Token;
+    use protocol::ObjectiveInteractionKind::{Ack, Activate, Deactivate, Nak, Release};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    engine
+        .escalation
+        .as_mut()
+        .unwrap()
+        .set_prehold(vec![(0, Token(0xa1))])
+        .unwrap();
+    engine.tick_match_clock(at(0), 1).unwrap();
+    stand(&mut engine, 2, 100.);
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 2, A, Activate, at(1_000)), Ack);
+    assert_eq!(request(&mut engine, 2, A, Release, at(2_000)), Ack);
+    assert_eq!(native_a(&engine, 2_000), (1, 7, 2, 0, 0));
+    assert_eq!(request(&mut engine, 2, A, Activate, at(3_000)), Ack);
+    engine.tick_match_clock(at(6_000), 1).unwrap();
+    assert_eq!(
+        engine
+            .escalation
+            .as_ref()
+            .unwrap()
+            .game()
+            .point(Token(0xa1))
+            .unwrap()
+            .owner(),
+        Some(2)
+    );
+    assert_eq!(native_a(&engine, 6_000), (1, 3, 2, 0, 2));
+    assert_eq!(request(&mut engine, 2, A, Deactivate, at(6_100)), Nak);
+    assert_eq!(
+        engine.last_gameplay_denial,
+        Some("escalation_point_not_defender")
+    );
+    // Deactivating retains the existing publication; only Activated is qualified.
+    assert_eq!(request(&mut engine, 0, A, Deactivate, at(7_000)), Ack);
+    assert_eq!(native_a(&engine, 7_000), (1, 4, 0, 2, 0));
+    assert_eq!(request(&mut engine, 0, A, Release, at(8_000)), Ack);
+    assert_eq!(native_a(&engine, 8_000), (1, 3, 0, 0, 2));
+    assert_eq!(request(&mut engine, 0, A, Deactivate, at(9_000)), Ack);
+    engine.tick_match_clock(at(12_000), 1).unwrap();
+    assert_eq!(native_a(&engine, 12_000), (1, 1, 0, 0, 0));
+    assert_eq!(request(&mut engine, 2, A, Activate, at(13_000)), Ack);
+    engine.tick_match_clock(at(16_000), 1).unwrap();
+    assert_eq!(native_a(&engine, 16_000), (1, 3, 2, 0, 2));
+    engine.tick_match_clock(at(36_000), 1).unwrap();
+    assert_eq!(native_a(&engine, 36_000), (1, 7, 2, 2, 2));
+}
+
 #[test]
 fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
     use protocol::ObjectiveInteractionKind::{Ack, Activate, Nak};
