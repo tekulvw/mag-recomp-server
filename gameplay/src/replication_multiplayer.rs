@@ -81,7 +81,8 @@ impl CharacterSquadAssignment<'_> {
         if self.sequence == 0
             || self.player == u16::MAX
             || self.info.client_index != self.player
-            || SquadAddress::from_index(self.info.squad_index)?.team() != self.info.team
+            || SquadAddress::from_index_for_profile(profile, self.info.squad_index)?.team()
+                != self.info.team
         {
             return Err("inconsistent_character_squad_assignment");
         }
@@ -195,7 +196,7 @@ impl SquadRoster {
         profile: crate::wire_profile::WireProfile,
         orders: Option<(u32, bool)>,
     ) -> Result<Vec<u8>, &'static str> {
-        SquadAddress::from_index(self.squad)?;
+        SquadAddress::from_index_for_profile(profile, self.squad)?;
         if self.leader != u16::MAX && !self.members.contains(&self.leader) {
             return Err("inconsistent_squad_leader");
         }
@@ -296,7 +297,7 @@ impl MatchPhaseUpdate {
         .encode(&mut b)?;
         b.write(1, 1)?;
         b.write(0, 16)?;
-        for field in 0..10 {
+        for field in 0..profile.game_state_fields() {
             b.write(u32::from(field == 4), 1)?;
             if field == 4 {
                 b.write(self.phase as u32, 16)?;

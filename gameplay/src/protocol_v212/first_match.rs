@@ -289,6 +289,37 @@ impl GameInfo {
             unknown_flag: 0,
         }
     }
+    /// A three-team match (Escalation): every team has a faction, which is
+    /// what makes the 2.12 client build three teams, three score bars and
+    /// three faction asset sets. `team_factions` maps team slots to factions
+    /// in any order; each must be a distinct faction 0..=2. `role_team` is
+    /// the team slot of the map's owner (home) faction, or [`NO_ROLE_TEAM`].
+    pub fn three_teams(
+        level_name: String,
+        match_start_time_ms: u32,
+        team_factions: [u8; 3],
+        role_team: i8,
+        maximum_points: [i16; 3],
+        current_points: [i16; 3],
+        game_type: i8,
+    ) -> Result<Self, &'static str> {
+        let mut sorted = team_factions;
+        sorted.sort_unstable();
+        if sorted != [0, 1, 2] || !(NO_ROLE_TEAM..=2).contains(&role_team) {
+            return Err("invalid_three_team_game_info");
+        }
+        Ok(Self {
+            level_name,
+            match_start_time_ms,
+            unknown_global: 0,
+            team_factions,
+            role_team,
+            maximum_points,
+            current_points,
+            game_type,
+            unknown_flag: 0,
+        })
+    }
     pub fn encode(&self, opt_in: OptIn) -> Result<Vec<u8>, &'static str> {
         if self.level_name.len() > MAX_MESSAGE_BYTES - Self::FIXED_BYTES {
             return Err("game_info_too_long");
@@ -441,6 +472,34 @@ pub const OBJECT_BODIES_UNIMPLEMENTED: &str = "v212_object_bodies_unimplemented"
 /// One stat entry; v1.0 and 2.12 share this encoding.
 pub use crate::protocol::StatValue;
 
+/// The 2.12 Escalation character statistics (`docs/escalation-gameplay.md`,
+/// "Rewards and statistics"). v1.0 has no such IDs, so the engine names them
+/// by these 2.12 numbers and the transcoder passes them unchanged.
+pub const ESCALATION_PRIMARY_OBJECTIVE_SECURED: u8 = 0x84;
+pub const ESCALATION_PRIMARY_OBJECTIVE_DESECURED: u8 = 0x85;
+pub const ESCALATION_ENEMY_FACTION_KILLER: u8 = 0x86;
+pub const ESCALATION_QUICK_VICTORY: u8 = 0x87;
+pub const ESCALATION_MVP: u8 = 0x88;
+pub const ESCALATION_EFK_RIBBONS: u8 = 0x89;
+/// Every Escalation statistic, (ID, 2.12 name), in ID order.
+pub const ESCALATION_STATS: [(u8, &str); 6] = [
+    (
+        ESCALATION_PRIMARY_OBJECTIVE_SECURED,
+        "EscalationPrimaryObjectiveSecured",
+    ),
+    (
+        ESCALATION_PRIMARY_OBJECTIVE_DESECURED,
+        "EscalationPrimaryObjectiveDesecured",
+    ),
+    (
+        ESCALATION_ENEMY_FACTION_KILLER,
+        "EscalationEnemyFactionKiller",
+    ),
+    (ESCALATION_QUICK_VICTORY, "EscalationQuickVictory"),
+    (ESCALATION_MVP, "EscalationMVP"),
+    (ESCALATION_EFK_RIBBONS, "EscalationEFKRibbons"),
+];
+
 /// 2.12 CharacterStats (`0x0215`, server): the v1.0 StatUpdate body with a
 /// variable-length u32 per value, followed by one bool bit whose meaning is
 /// not established.
@@ -524,7 +583,7 @@ impl CharacterStats {
 /// of one. Points (16 bits) and reason (3 bits) are unchanged.
 #[derive(Clone, Copy, Debug)]
 pub struct ScoreChange {
-    /// Two bits on the wire. Which teams values 2 and 3 name is not verified.
+    /// Two bits on the wire: team 0, 1 or 2 (the third team in Escalation).
     pub team: u8,
     pub points: i16,
     pub reason: crate::protocol::ScoreChangeReason,
@@ -544,7 +603,7 @@ impl ScoreChange {
 /// of one. The major-victory bit and the u32 end time are unchanged.
 #[derive(Clone, Copy, Debug)]
 pub struct EndOfGame {
-    /// Two bits on the wire. Which teams values 2 and 3 name is not verified.
+    /// Two bits on the wire: team 0, 1 or 2 (the third team in Escalation).
     pub winning_team: u8,
     pub major_victory: bool,
     pub end_time_ms: u32,

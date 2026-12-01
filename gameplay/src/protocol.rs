@@ -66,6 +66,22 @@ pub struct GameInfo {
     pub current_points: [i16; 2],
     pub game_type: i8,
 }
+/// A three-team world's third team and role, sent after the v1.0 GameInfo
+/// layout as an internal trailer: faction u8, role team i8, maximum and
+/// current points (i16 each). Only the 2.12 transcoder reads it; it builds
+/// the 2.12 GameInfo's three teams from it (`docs/three-team-design.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameInfoThirdTeam {
+    /// Team 2's faction.
+    pub faction: u8,
+    /// The 2.12 role byte: the team slot of the map's owner faction.
+    pub role_team: i8,
+    pub maximum_points: i16,
+    pub current_points: i16,
+}
+impl GameInfoThirdTeam {
+    pub const WIRE_BYTES: usize = 6;
+}
 impl GameInfo {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.encode_with_profile(crate::wire_profile::WireProfile::prototype())
@@ -74,11 +90,28 @@ impl GameInfo {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
+        self.encode_with_third_team(profile, None)
+    }
+    /// A three-team world's GameInfo needs its third team; a two-team world's
+    /// never carries one, so its bytes are exactly the v1.0 GameInfo.
+    pub fn encode_with_third_team(
+        &self,
+        profile: crate::wire_profile::WireProfile,
+        third: Option<GameInfoThirdTeam>,
+    ) -> Result<Vec<u8>, &'static str> {
+        if profile.three_teams() != third.is_some() {
+            return Err("game_info_team_count_mismatch");
+        }
+        let trailer = if third.is_some() {
+            GameInfoThirdTeam::WIRE_BYTES
+        } else {
+            0
+        };
         // Stay below the native SDK's unfragmented plugin boundary.
-        if self.level_name.len() > 1397 - 21 {
+        if self.level_name.len() > 1397 - 21 - trailer {
             return Err("game_info_too_long");
         }
-        let mut bytes = Vec::with_capacity(21 + self.level_name.len());
+        let mut bytes = Vec::with_capacity(21 + trailer + self.level_name.len());
         bytes.extend_from_slice(&profile.wire_message_type(0x0004).to_be_bytes());
         bytes.extend_from_slice(&self.client_index.to_be_bytes());
         bytes.extend_from_slice(&(self.level_name.len() as u16).to_be_bytes());
@@ -89,6 +122,11 @@ impl GameInfo {
             bytes.extend_from_slice(&score.to_be_bytes());
         }
         bytes.push(self.game_type as u8);
+        if let Some(third) = third {
+            bytes.extend_from_slice(&[third.faction, third.role_team as u8]);
+            bytes.extend_from_slice(&third.maximum_points.to_be_bytes());
+            bytes.extend_from_slice(&third.current_points.to_be_bytes());
+        }
         Ok(bytes)
     }
 }
@@ -199,9 +237,14 @@ impl ScoreChange {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
+        // A three-team world writes the 2.12 width (2 bits); see
+        // `WireProfile::with_team_count`.
+        if profile.three_teams() && !profile.team_count().contains(self.team) {
+            return Err("invalid_score_team");
+        }
         let mut bits = crate::replication::BitWriter::with_profile(profile);
         bits.write(0x0207, 16)?;
-        bits.write(self.team.into(), 1)?;
+        bits.write(self.team.into(), profile.team_bits())?;
         bits.write(self.points as u16 as u32, 16)?;
         bits.write(self.reason as u32, 3)?;
         Ok(bits.finish())
@@ -909,7 +952,8 @@ mod objective_interaction_tests {
 }
 
 /// Original retail NetMessageEndOfGame01FE: 1-bit team, 1-bit major flag,
-/// absolute u32 deadline, padded to a whole byte.
+/// absolute u32 deadline, padded to a whole byte. A three-team world writes
+/// the team in 2 bits (the 2.12 width).
 #[derive(Clone, Copy, Debug)]
 pub struct EndOfGame {
     pub winning_team: u8,
@@ -921,12 +965,12 @@ impl EndOfGame {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
-        if self.winning_team > 1 {
+        if !profile.team_count().contains(self.winning_team) {
             return Err("invalid_winning_team");
         }
         let mut b = crate::replication::BitWriter::with_profile(profile);
         b.write(0x01fe, 16)?;
-        b.write(self.winning_team.into(), 1)?;
+        b.write(self.winning_team.into(), profile.team_bits())?;
         b.write(u32::from(self.major_victory), 1)?;
         b.write(self.end_time_ms, 32)?;
         Ok(b.finish())
@@ -1101,3 +1145,7 @@ mod human_static_resupply_wire_tests {
         assert!(GameMessage::decode_with_profile(&trailing, profile).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "team_wire_tests.rs"]
+mod team_wire_tests;

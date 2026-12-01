@@ -172,7 +172,18 @@ fn game_info_becomes_020c_then_the_reservation_response() {
 
 #[test]
 fn game_info_renumbers_the_mode() {
-    for (v1, v212) in [(0, 0), (1, 2), (2, 4), (3, 5), (-1, -1), (7, 7)] {
+    // Internal Escalation (4) is 2.12 GameType_96_Sabotage (1); values with
+    // no 2.12 mode are refused instead of passed through.
+    for (v1, v212) in [
+        (0, Some(0)),
+        (1, Some(2)),
+        (2, Some(4)),
+        (3, Some(5)),
+        (4, Some(1)),
+        (-1, None),
+        (5, None),
+        (7, None),
+    ] {
         assert_eq!(game_type_to_v212(v1), v212, "{v1}");
     }
     let d = dialect();

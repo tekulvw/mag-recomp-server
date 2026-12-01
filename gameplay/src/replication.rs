@@ -214,6 +214,15 @@ impl SquadAddress {
             (index % 4) as u8,
         )
     }
+    /// [`Self::from_index`] for the world `profile` serves: a three-team
+    /// world's squads run to 48 (team 2's are 32..48). Two-team worlds keep
+    /// [`Self::from_index`] exactly.
+    pub(crate) fn from_index_for_profile(
+        profile: crate::wire_profile::WireProfile,
+        index: u16,
+    ) -> Result<Self, &'static str> {
+        Self::from_index_for_teams(profile.team_count(), index)
+    }
     pub fn squad_index(self) -> u16 {
         u16::from(self.team) * 16 + u16::from(self.platoon) * 4 + u16::from(self.squad)
     }
@@ -226,7 +235,8 @@ impl SquadAddress {
 }
 
 /// NetDataCharacterInfo is one field in the 22-field MAG character object.
-/// Team is a single side bit; faction is a separate byte.
+/// Team is a single side bit (two bits in a three-team world, the 2.12
+/// width); faction is a separate byte.
 #[derive(Clone, Debug)]
 pub struct CharacterInfo {
     pub team: u8,
@@ -240,7 +250,11 @@ pub struct CharacterInfo {
 }
 impl CharacterInfo {
     fn encode(&self, bits: &mut BitWriter) -> Result<(), &'static str> {
-        bits.write(self.team.into(), 1)?;
+        let profile = bits.profile;
+        if profile.three_teams() && !profile.team_count().contains(self.team) {
+            return Err("invalid_character_team");
+        }
+        bits.write(self.team.into(), profile.team_bits())?;
         bits.write(self.faction.into(), 8)?;
         bits.write(self.character_class.into(), 8)?;
         let name_length = u16::try_from(self.name.len()).map_err(|_| "character_name_too_long")?;
@@ -461,9 +475,10 @@ impl MatchStateCreation {
         }
         bits.write(1, 1)?;
         bits.write(self.object_index.into(), 16)?;
-        // Native GameState registers exactly ten fields. Omitted spawn data
-        // and global flags retain constructor zero; no spawn points invented.
-        for field in 0..10 {
+        // Native GameState registers exactly ten fields (twelve in a
+        // three-team world). Omitted spawn data and global flags retain
+        // constructor zero; no spawn points invented.
+        for field in 0..bits.profile.game_state_fields() {
             match field {
                 0 => {
                     bits.write(1, 1)?;
@@ -484,7 +499,8 @@ impl MatchStateCreation {
     }
 }
 /// Native GameState player spawn deadline, in synchronized game milliseconds.
-/// Fields5/7 address teams0/1; vehicle deadlines are distinct fields6/8.
+/// Fields5/7 address teams0/1; vehicle deadlines are distinct fields6/8. A
+/// three-team world's team 2 uses field 9 (its vehicle deadline 10).
 #[derive(Clone, Copy, Debug)]
 pub struct TeamSpawnDeadline {
     pub sequence: u32,
@@ -501,7 +517,7 @@ impl TeamSpawnDeadline {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
-        if self.team > 1 || self.object_index == u16::MAX {
+        if !profile.team_count().contains(self.team) || self.object_index == u16::MAX {
             return Err("invalid_team_spawn_deadline");
         }
         let mut bits = BitWriter::with_profile(profile);
@@ -515,8 +531,8 @@ impl TeamSpawnDeadline {
         .encode(&mut bits)?;
         bits.write(1, 1)?;
         bits.write(self.object_index.into(), 16)?;
-        for field in 0..10 {
-            let present = field == 5 + 2 * self.team;
+        for field in 0..profile.game_state_fields() {
+            let present = field == 5 + 2 * usize::from(self.team);
             bits.write(u32::from(present), 1)?;
             if present {
                 bits.write(self.deadline_ms, 32)?;
@@ -541,7 +557,7 @@ impl TeamVehicleSpawnDeadline {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
-        if self.team > 1 || self.object_index == u16::MAX {
+        if !profile.team_count().contains(self.team) || self.object_index == u16::MAX {
             return Err("invalid_team_vehicle_spawn_deadline");
         }
         let mut bits = BitWriter::with_profile(profile);
@@ -555,8 +571,8 @@ impl TeamVehicleSpawnDeadline {
         .encode(&mut bits)?;
         bits.write(1, 1)?;
         bits.write(self.object_index.into(), 16)?;
-        for field in 0..10 {
-            let present = field == 6 + 2 * self.team;
+        for field in 0..profile.game_state_fields() {
+            let present = field == 6 + 2 * usize::from(self.team);
             bits.write(u32::from(present), 1)?;
             if present {
                 bits.write(self.deadline_ms, 32)?;
@@ -647,14 +663,14 @@ impl PlayerAndSquad {
         if let Some(inventory) = inventory {
             inventory.validate()?;
         }
-        if squads.is_empty() || squads.len() > 32 {
+        if squads.is_empty() || squads.len() > 16 * profile.team_count().len() {
             return Err("invalid_bootstrap_squads");
         }
         let mut indices = std::collections::BTreeSet::new();
         let mut members = std::collections::BTreeSet::new();
         let mut assigned = false;
         for squad in squads {
-            SquadAddress::from_index(squad.object_index)?;
+            SquadAddress::from_index_for_profile(profile, squad.object_index)?;
             if !indices.insert(squad.object_index) {
                 return Err("duplicate_bootstrap_squad");
             }
@@ -701,7 +717,7 @@ impl PlayerAndSquad {
         squads: &[SquadCreation],
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
-        let squad_address = SquadAddress::from_index(self.squad.object_index)?;
+        let squad_address = SquadAddress::from_index_for_profile(profile, self.squad.object_index)?;
         if squad_address.team() != self.player.info.team
             || self.player.info.squad_index != self.squad.object_index
             || self.player.owner_index != self.player.info.client_index
@@ -1281,8 +1297,13 @@ pub enum ObjectiveState {
     Retaking = 10,
     Retaken = 11,
     CancelRetaken = 12,
+    /// 2.12 only: a point no team owns (Escalation's capture points before
+    /// their first capture). Only a three-team world sends it.
+    Neutral = 13,
 }
 /// NetFieldStateActor markup: u8 state, u32 change time, u16 actor; no padding.
+/// A three-team world appends the 2.12 owner and controller teams (u8 each,
+/// 64 bits in all), which the transcoder copies; see [`ObjectiveTeams`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObjectiveStateActor {
     pub state: ObjectiveState,
@@ -1290,10 +1311,79 @@ pub struct ObjectiveStateActor {
     pub actor_index: u16,
 }
 impl ObjectiveStateActor {
-    fn encode(self, bits: &mut BitWriter) -> Result<(), &'static str> {
+    /// The v1.0 StateActor; a three-team world appends `teams`.
+    fn encode_with_teams(
+        self,
+        bits: &mut BitWriter,
+        teams: ObjectiveTeams,
+    ) -> Result<(), &'static str> {
         bits.write(self.state as u32, 8)?;
         bits.write(self.change_time_ms, 32)?;
-        bits.write(self.actor_index.into(), 16)
+        bits.write(self.actor_index.into(), 16)?;
+        if bits.profile.three_teams() {
+            teams.validate(bits.profile.team_count())?;
+            bits.write(teams.owner.into(), 8)?;
+            bits.write(teams.controller.into(), 8)?;
+        }
+        Ok(())
+    }
+}
+/// A StateActor team member naming no team.
+pub const NO_TEAM: u8 = 0xff;
+/// The owner and controller a three-team world's objective StateActor
+/// carries (the 2.12 StateActor's two u8 members). The Escalation rules
+/// compute them: the owner is the owning team or [`NO_TEAM`] (Neutral, and
+/// the primary objective before it opens); the controller is the team acting
+/// on the point (the capturing team during a capture), otherwise the owner.
+/// During a capture or defence the StateActor's actor is the interacting
+/// character: the 2.12 client's fallback for an empty actor assumes two
+/// teams (`docs/escalation-gameplay.md`, "2.12 wire mapping").
+///
+/// Two-team worlds never send these; the transcoder derives them there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectiveTeams {
+    pub owner: u8,
+    pub controller: u8,
+}
+impl ObjectiveTeams {
+    /// No owner and no controller: the default for a three-team objective
+    /// the caller names no teams for.
+    pub const NONE: Self = Self {
+        owner: NO_TEAM,
+        controller: NO_TEAM,
+    };
+    fn validate(self, teams: crate::teams::TeamCount) -> Result<(), &'static str> {
+        if [self.owner, self.controller]
+            .into_iter()
+            .all(|team| team == NO_TEAM || teams.contains(team))
+        {
+            Ok(())
+        } else {
+            Err("invalid_objective_teams")
+        }
+    }
+    /// The teams `teams` names for `object_index`, or [`Self::NONE`].
+    fn of(teams: &[(u16, Self)], object_index: u16) -> Self {
+        teams
+            .iter()
+            .find(|(index, _)| *index == object_index)
+            .map_or(Self::NONE, |(_, value)| *value)
+    }
+    /// Per-objective teams go only to a three-team world, once per
+    /// objective, in ascending objective order.
+    fn validate_list(
+        teams: &[(u16, Self)],
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<(), &'static str> {
+        if !teams.is_empty() && !profile.three_teams() {
+            return Err("objective_teams_need_three_teams");
+        }
+        if teams.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err("invalid_objective_teams");
+        }
+        teams
+            .iter()
+            .try_for_each(|(_, value)| value.validate(profile.team_count()))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1331,6 +1421,17 @@ impl ObjectiveControlSnapshot {
         sequences: &[ObjectiveSequenceDelta],
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
+        self.encode_with_teams_with_profile(sequences, &[], profile)
+    }
+    /// [`Self::encode_with_sequences_with_profile`] with each objective's
+    /// owner and controller, (objective index, teams) in ascending order, for
+    /// a three-team world. Objectives without an entry name no team.
+    pub fn encode_with_teams_with_profile(
+        &self,
+        sequences: &[ObjectiveSequenceDelta],
+        teams: &[(u16, ObjectiveTeams)],
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<Vec<u8>, &'static str> {
         if sequences
             .windows(2)
             .any(|pair| pair[0].object_index >= pair[1].object_index)
@@ -1345,7 +1446,8 @@ impl ObjectiveControlSnapshot {
             return Err("invalid_objective_sequence_links");
         }
         self.validate_control_rows()?;
-        self.encode_control_rows(&self.objectives, sequences, self.sequence, profile)
+        ObjectiveTeams::validate_list(teams, profile)?;
+        self.encode_control_rows(&self.objectives, sequences, self.sequence, teams, profile)
     }
 
     /// Bootstrap omits sequence links, so each control row has a fixed wire width.
@@ -1354,9 +1456,20 @@ impl ObjectiveControlSnapshot {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
+        self.encode_bootstrap_batches_with_teams(&[], profile)
+    }
+    /// [`Self::encode_bootstrap_batches`] with each objective's owner and
+    /// controller (see [`Self::encode_with_teams_with_profile`]).
+    pub fn encode_bootstrap_batches_with_teams(
+        &self,
+        teams: &[(u16, ObjectiveTeams)],
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
         self.validate_control_rows()?;
-        const CONTROL_ROW_BITS: usize = 1 + 16 + 11 + (8 + 32 + 16) + 32 + 32 + 8;
-        let rows_per_batch = (MAX_UPDATE_BITS - profile.header_bits() - 1) / CONTROL_ROW_BITS;
+        ObjectiveTeams::validate_list(teams, profile)?;
+        let team_bits = if profile.three_teams() { 16 } else { 0 };
+        let control_row_bits = 1 + 16 + 11 + (8 + 32 + 16 + team_bits) + 32 + 32 + 8;
+        let rows_per_batch = (MAX_UPDATE_BITS - profile.header_bits() - 1) / control_row_bits;
         self.objectives
             .chunks(rows_per_batch)
             .enumerate()
@@ -1365,7 +1478,7 @@ impl ObjectiveControlSnapshot {
                     .sequence
                     .checked_add(offset as u32)
                     .ok_or("replication_sequence_exhausted")?;
-                self.encode_control_rows(rows, &[], sequence, profile)
+                self.encode_control_rows(rows, &[], sequence, teams, profile)
             })
             .collect()
     }
@@ -1392,6 +1505,7 @@ impl ObjectiveControlSnapshot {
         rows: &[ObjectiveControlDelta],
         sequences: &[ObjectiveSequenceDelta],
         sequence: u32,
+        teams: &[(u16, ObjectiveTeams)],
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
         let mut bits = BitWriter::with_profile(profile);
@@ -1416,7 +1530,10 @@ impl ObjectiveControlSnapshot {
                     1,
                 )?;
                 match (field, linked) {
-                    (2, _) => objective.state_actor.encode(&mut bits)?,
+                    (2, _) => objective.state_actor.encode_with_teams(
+                        &mut bits,
+                        ObjectiveTeams::of(teams, objective.object_index),
+                    )?,
                     (3, _) => bits.write(objective.expiration_time_ms, 32)?,
                     (4, _) => bits.write(objective.deactivation_time_ms, 32)?,
                     (6, _) => bits.write(objective.health_percent.into(), 8)?,
@@ -1447,7 +1564,7 @@ impl SquadObjectiveAssignment {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
-        SquadAddress::from_index(self.squad_index)?;
+        SquadAddress::from_index_for_profile(profile, self.squad_index)?;
         if self.sequence <= 1 {
             return Err("invalid_squad_assignment_delta");
         }
@@ -1488,7 +1605,7 @@ impl SquadOrders {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
-        SquadAddress::from_index(self.squad_index)?;
+        SquadAddress::from_index_for_profile(profile, self.squad_index)?;
         if self.sequence <= 1
             || (self.tagged_object.is_none()
                 && self.waypoint_position.is_none()
@@ -1626,6 +1743,17 @@ impl ObjectiveStateSnapshot {
         sequences: &[ObjectiveSequenceDelta],
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
+        self.encode_with_teams_with_profile(sequences, &[], profile)
+    }
+    /// [`Self::encode_with_sequences_with_profile`] with each objective's
+    /// owner and controller, (objective index, teams) in ascending order, for
+    /// a three-team world. Objectives without an entry name no team.
+    pub fn encode_with_teams_with_profile(
+        &self,
+        sequences: &[ObjectiveSequenceDelta],
+        teams: &[(u16, ObjectiveTeams)],
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<Vec<u8>, &'static str> {
         if sequences
             .windows(2)
             .any(|pair| pair[0].object_index >= pair[1].object_index)
@@ -1639,6 +1767,7 @@ impl ObjectiveStateSnapshot {
         {
             return Err("invalid_objective_sequence_links");
         }
+        ObjectiveTeams::validate_list(teams, profile)?;
         if self.objectives.is_empty() {
             return Err("empty_objective_snapshot");
         }
@@ -1672,7 +1801,10 @@ impl ObjectiveStateSnapshot {
                     1,
                 )?;
                 if field == 2 {
-                    objective.state_actor.encode(&mut bits)?;
+                    objective.state_actor.encode_with_teams(
+                        &mut bits,
+                        ObjectiveTeams::of(teams, objective.object_index),
+                    )?;
                 } else if let Some(sequence) = sequence {
                     if field == 9 {
                         bits.write(sequence.sequence_index as u32, 32)?;
@@ -2127,7 +2259,7 @@ impl SpawnAvailability {
     ) -> Result<(), &'static str> {
         bits.write(1, 1)?;
         bits.write(0, 16)?;
-        for field in 0..10 {
+        for field in 0..bits.profile.game_state_fields() {
             bits.write(u32::from((include_count && field == 2) || field == 3), 1)?;
             if include_count && field == 2 {
                 bits.write(catalog.spawn_count().into(), 8)?;
@@ -2164,7 +2296,7 @@ impl SquadSpawnAssignment {
         bits: &mut BitWriter,
         squad: u16,
     ) -> Result<(), &'static str> {
-        SquadAddress::from_index(squad)?;
+        SquadAddress::from_index_for_profile(bits.profile, squad)?;
         if self.spawn_point_index >= 128 {
             return Err("invalid_alpha_spawn");
         }

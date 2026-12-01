@@ -607,7 +607,7 @@ impl Catalog {
 }
 
 /// Authored objective definitions name one sequence slot per entered state.
-/// `Failed` has no authored slot.
+/// `Failed` (and the 2.12-only `Neutral`) has no authored slot.
 pub(crate) fn authored_state_name(state: ObjectiveState) -> Option<&'static str> {
     use ObjectiveState::*;
     Some(match state {
@@ -623,7 +623,7 @@ pub(crate) fn authored_state_name(state: ObjectiveState) -> Option<&'static str>
         Retaking => "Retaking",
         Retaken => "Retaken",
         CancelRetaken => "CancelRetaken",
-        Failed => return None,
+        Failed | Neutral => return None,
     })
 }
 

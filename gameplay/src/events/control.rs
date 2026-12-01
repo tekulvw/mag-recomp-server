@@ -35,21 +35,22 @@ pub(super) fn claim_reservation<W: Write>(
         // Local single-player loading policy, based on the installed
         // Domination/Unalaska definition. Objects follow on readiness.
         let profile = ctx.engine.match_profile();
+        let scores = ctx.engine.round.scores.unwrap_or(profile.maximum_points);
+        // The v1.0 GameInfo carries teams 0 and 1; a three-team world sends
+        // team 2 in the trailer the 2.12 transcoder reads (see below).
+        let (maximum_points, current_points) = if ctx.engine.wire_profile.three_teams() {
+            (first_two(&profile.maximum_points)?, first_two(&scores)?)
+        } else {
+            (profile.maximum_points.two_teams()?, scores.two_teams()?)
+        };
         let info = protocol::GameInfo {
             client_index: active.reservation.player,
             level_name: ctx.engine.map_name().to_owned(),
             start_time_ms: ctx.engine.world_epoch.unwrap_or(now).as_millis() as u32,
             attacking_faction: profile.attacking_faction,
             defending_faction: profile.defending_faction,
-            // The v1.0 GameInfo carries two teams; a three-team world's
-            // GameInfo is the 2.12 wire work's, and is refused until then.
-            maximum_points: profile.maximum_points.two_teams()?,
-            current_points: ctx
-                .engine
-                .round
-                .scores
-                .unwrap_or(profile.maximum_points)
-                .two_teams()?,
+            maximum_points,
+            current_points,
             game_type: profile.game_type,
         };
         plan.session.new_claim = Some(Claimed {
@@ -63,13 +64,56 @@ pub(super) fn claim_reservation<W: Write>(
         info
     };
     if plan.rejection.is_none() {
-        plan.outgoing = Some(info.encode_with_profile(ctx.engine.wire_profile)?);
+        plan.outgoing =
+            Some(info.encode_with_third_team(
+                ctx.engine.wire_profile,
+                game_info_third_team(ctx.engine)?,
+            )?);
     }
     Ok(json!({"type":"claim_reservation",
         "np_bytes":c.np_identity.len(),"clan_bytes":c.clan.len(),"local_ip":c.local_ip,
         "public_key_bytes":c.public_key.len(),"private_key_bytes":c.private_key.len(),
         "symmetric_key_bytes":c.symmetric_key.len(),
         "map_announced":plan.rejection.is_none(),"start_time_ms":info.start_time_ms}))
+}
+
+/// Teams 0 and 1 of a three-team value, for the v1.0 part of its GameInfo.
+fn first_two(values: &teams::PerTeam<i16>) -> Result<[i16; 2], &'static str> {
+    match values.as_slice() {
+        [first, second, ..] => Ok([*first, *second]),
+        _ => Err("game_info_team_count_mismatch"),
+    }
+}
+
+/// A three-team world's GameInfo trailer: team 2's faction and points, and
+/// the 2.12 role byte, the team slot of the map's owner faction (the client
+/// keeps it as the home side; `docs/escalation-gameplay.md`). `None` for a
+/// two-team world, whose GameInfo is the v1.0 one.
+fn game_info_third_team<W: Write>(
+    engine: &Engine<W>,
+) -> Result<Option<protocol::GameInfoThirdTeam>, &'static str> {
+    if !engine.wire_profile.three_teams() {
+        return Ok(None);
+    }
+    let profile = engine.match_profile();
+    let scores = engine.round.scores.unwrap_or(profile.maximum_points);
+    let third = |values: &teams::PerTeam<i16>| {
+        values
+            .get(2)
+            .copied()
+            .ok_or("game_info_team_count_mismatch")
+    };
+    Ok(Some(protocol::GameInfoThirdTeam {
+        faction: profile
+            .faction_of(2)
+            .ok_or("game_info_team_count_mismatch")?,
+        role_team: profile
+            .teams_of(profile.owner_faction)
+            .next()
+            .map_or(protocol_v212::first_match::NO_ROLE_TEAM, |team| team as i8),
+        maximum_points: third(&profile.maximum_points)?,
+        current_points: third(&scores)?,
+    }))
 }
 
 pub(super) fn client_ready<W: Write>(
@@ -89,8 +133,10 @@ pub(super) fn client_ready<W: Write>(
             }
             // Membership comes from the participant's authored squad binding.
             // Native squad indices include the match-side offset.
-            let squad_address =
-                replication::SquadAddress::from_index(active.squad_catalog.squad_index())?;
+            let squad_address = replication::SquadAddress::from_index_for_teams(
+                ctx.engine.wire_profile.team_count(),
+                active.squad_catalog.squad_index(),
+            )?;
             if squad_address.team() != team {
                 return Err("squad_side_mismatch");
             }

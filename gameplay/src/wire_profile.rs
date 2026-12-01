@@ -57,6 +57,9 @@ pub struct WireProfile {
     inventory_item_bits: usize,
     stat_encoding: StatEncoding,
     mag_info_extension: Option<MagInfoExtensionDefaults>,
+    /// The world's team count. Two for every catalog profile; three only in
+    /// an Escalation world behind the 2.12 transcoder (see [`Self::with_team_count`]).
+    teams: crate::teams::TeamCount,
 }
 impl WireProfile {
     /// Legacy/test compatibility loads the same embedded JSON parameters.
@@ -87,6 +90,41 @@ impl WireProfile {
     }
     pub fn mag_info_extension(self) -> Option<MagInfoExtensionDefaults> {
         self.mag_info_extension
+    }
+    /// This profile for a world with `teams` teams.
+    ///
+    /// A three-team world (Escalation, protocol 1793 only) writes the
+    /// team-bearing fields in an internal three-team format the 2.12
+    /// transcoder copies instead of widening (`docs/three-team-design.md`):
+    /// 2-bit CharacterInfo, ScoreChange and EndOfGame teams, a 12-field
+    /// GameState, a 64-bit objective StateActor and a GameInfo trailer. That
+    /// format only exists between the engine and the transcoder, so three
+    /// teams are refused for any profile but the retail one the transcoder
+    /// fronts. Two teams leave the profile as it is.
+    pub fn with_team_count(mut self, teams: crate::teams::TeamCount) -> Result<Self, &'static str> {
+        if teams == crate::teams::TeamCount::THREE && self.application_id != 20231 {
+            return Err("three_teams_require_retail_wire");
+        }
+        self.teams = teams;
+        Ok(self)
+    }
+    pub fn team_count(self) -> crate::teams::TeamCount {
+        self.teams
+    }
+    /// Whether this is a three-team world's internal format.
+    pub fn three_teams(self) -> bool {
+        self.teams == crate::teams::TeamCount::THREE
+    }
+    /// Width of the CharacterInfo, ScoreChange and EndOfGame team fields: 1
+    /// (v1.0), or 2 in a three-team world.
+    pub fn team_bits(self) -> usize {
+        if self.three_teams() { 2 } else { 1 }
+    }
+    /// Fields of the GameState object: v1.0's 10, or 2.12's 12 (team 2's
+    /// player and vehicle deadlines at 9 and 10, flags at 11) in a three-team
+    /// world. Team `t`'s deadlines are fields `5 + 2t` and `6 + 2t` in both.
+    pub fn game_state_fields(self) -> usize {
+        if self.three_teams() { 12 } else { 10 }
     }
     /// Retail inserted NetMessageKeepAlive at 0x0003, moving every DME game
     /// message from prototype 0x0003..=0x0010 up by one (original retail mage_g.elf;
@@ -196,6 +234,7 @@ impl WireProfileCatalog {
                 inventory_item_bits: e.inventory_item_bits,
                 stat_encoding: e.stat_encoding,
                 mag_info_extension: e.mag_info_extension,
+                teams: crate::teams::TeamCount::TWO,
             };
             if profiles.insert(e.application_id, value).is_some() {
                 return Err(invalid());
@@ -282,6 +321,42 @@ mod tests {
                 "{application}/{protocol}"
             );
         }
+    }
+
+    #[test]
+    fn three_teams_are_only_the_retail_profile_and_change_nothing_else() {
+        use crate::teams::TeamCount;
+        let catalog = WireProfileCatalog::embedded();
+        let retail = catalog.profile(20231).unwrap();
+        assert_eq!(retail.team_count(), TeamCount::TWO);
+        assert_eq!((retail.team_bits(), retail.game_state_fields()), (1, 10));
+        // Two teams are the catalog profile itself.
+        assert_eq!(retail.with_team_count(TeamCount::TWO), Ok(retail));
+        let three = retail.with_team_count(TeamCount::THREE).unwrap();
+        assert!(three.three_teams());
+        assert_eq!((three.team_bits(), three.game_state_fields()), (2, 12));
+        assert_eq!(
+            (
+                three.application_id(),
+                three.header_bits(),
+                three.inventory_item_bits(),
+                three.protocol()
+            ),
+            (
+                retail.application_id(),
+                retail.header_bits(),
+                retail.inventory_item_bits(),
+                retail.protocol()
+            )
+        );
+        assert_eq!(three.with_team_count(TeamCount::TWO), Ok(retail));
+        assert_eq!(
+            catalog
+                .profile(20230)
+                .unwrap()
+                .with_team_count(TeamCount::THREE),
+            Err("three_teams_require_retail_wire")
+        );
     }
 
     #[test]

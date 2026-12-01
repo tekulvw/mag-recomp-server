@@ -2878,7 +2878,8 @@ impl<W: Write> Engine<W> {
                         Some(
                             protocol_v212::live::Dialect::new(opt_in, config)
                                 .with_objective_owners(owners)
-                                .with_acquisition_objectives(acquisition),
+                                .with_acquisition_objectives(acquisition)
+                                .with_team_count(self.team_count()),
                         )
                     }
                     _ => None,
@@ -2953,7 +2954,10 @@ impl<W: Write> Engine<W> {
                     }
                     return Err("match_configuration_locked");
                 }
-                let profile = self.wire_profiles.profile(application_id)?;
+                let profile = self
+                    .wire_profiles
+                    .profile(application_id)?
+                    .with_team_count(teams)?;
                 if application_id == 20231 {
                     self.item_catalog
                         .validate_bootstrap_faction(self.match_profile().defending_faction)?;
