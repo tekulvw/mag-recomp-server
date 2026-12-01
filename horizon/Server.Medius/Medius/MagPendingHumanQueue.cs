@@ -23,8 +23,8 @@ namespace Server.Medius
         public Entry Put(string owner, int gameType, byte faction, T value, int size = 1)
         {
             ValidateOwner(owner);
-            if (gameType < 0 || gameType > 2 || faction > 2 || size < 1 || size > 32)
-                throw new ArgumentException("Pending humans require mode 0..2 and saved faction 0..2.");
+            if (!(gameType is >= 0 and <= 2 || gameType == MagMatchProfile.EscalationGameType) || faction > 2 || size < 1 || size > 32)
+                throw new ArgumentException("Pending humans require mode 0..2 or Escalation (4) and saved faction 0..2.");
             if (value == null) throw new ArgumentNullException(nameof(value));
             _entries.TryGetValue(owner, out var previous);
             if (previous != null && previous.Human.GameType == gameType && previous.Human.Faction == faction && previous.Human.Size == size)

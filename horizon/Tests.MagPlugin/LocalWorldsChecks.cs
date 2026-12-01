@@ -311,6 +311,244 @@ internal static partial class LeadershipProgressionChecks
         finally { settings.MagApplicationId = previousApp; }
     });
 
+    const string EscalationHost = "MAG_V212_ESCALATION_GAMEPLAY_HOST";
+    static Dictionary<string, string> V212Escalation()
+    {
+        var values = V212Base(); values.Remove(ExtraWorldSettings.HostVariable); values[EscalationHost] = "synthetic-escalation";
+        return values;
+    }
+
+    /// <summary>The Escalation world's own variables, off when its host is unset: one human by default, per-faction
+    /// minima (Valor, Raven, S.V.E.R.), and its status rows reaching the 2.12 slots 3..5.</summary>
+    public static void EscalationWorldSettings()
+    {
+        var escalation = ExtraWorldMode.Escalation;
+        Check(escalation.GameType == 4 && escalation.Name == "escalation" && escalation.ThreeFactions && escalation.HostVariable == EscalationHost &&
+            escalation.PortVariable == "MAG_V212_ESCALATION_GAMEPLAY_PORT" && escalation.MinimumPlayersVariable == "MAG_V212_ESCALATION_MINIMUM_PLAYERS" &&
+            escalation.MinimumPerFactionVariable == "MAG_V212_ESCALATION_MINIMUM_PER_FACTION" &&
+            escalation.MaximumPlayersVariable == "MAG_V212_ESCALATION_MAXIMUM_PLAYERS" && escalation.WorldCapacityVariable == "MAG_V212_ESCALATION_WORLD_CAPACITY",
+            "Escalation variables are misnamed");
+        Check(!ExtraWorldMode.Domination.ThreeFactions && !ExtraWorldMode.Acquisition.ThreeFactions &&
+            ExtraWorldMode.All.SequenceEqual(new[] { ExtraWorldMode.Domination, ExtraWorldMode.Acquisition, escalation }), "Mode order changed");
+        // Unset: no Escalation world; the other worlds are as before.
+        Check(ExtraWorldSettings.FromEnvironment(escalation, Env(V212Base()), 20231, 1793) == null &&
+            ExtraWorldSettings.FromEnvironment(Env(V212Base()), 20231, 1793).Single().Mode == ExtraWorldMode.Domination, "An unset Escalation world was enabled");
+        foreach (var name in new[] { escalation.PortVariable, escalation.MinimumPlayersVariable, escalation.MinimumPerFactionVariable,
+            escalation.MaximumPlayersVariable, escalation.WorldCapacityVariable })
+        {
+            var orphan = V212Base(); orphan[name] = "1";
+            try { ExtraWorldSettings.FromEnvironment(Env(orphan), 20231, 1793); throw new Exception(name + " without its host was accepted"); }
+            catch (InvalidDataException) { }
+        }
+        // Only Escalation reads a per-faction variable.
+        var domination = V212Base(); domination["MAG_V212_DOMINATION_MINIMUM_PER_FACTION"] = "bad";
+        Check(ExtraWorldSettings.FromEnvironment(ExtraWorldMode.Domination, Env(domination), 20231, 1793).MinimumPerFaction == null,
+            "Domination read a per-faction variable");
+
+        var defaults = ExtraWorldSettings.FromEnvironment(escalation, Env(V212Escalation()), 20231, 1793);
+        Check(defaults == new ExtraWorldSettings(escalation, "synthetic-escalation", 31000, 1, 32, 256) && defaults.MinimumPerFaction == null &&
+            defaults.MinimumPlayersPerTeam.SequenceEqual(new[] { 0, 0, 0 }), $"Unexpected Escalation defaults: {defaults}");
+        var options = defaults.Options(IPAddress.Parse("192.0.2.10"), 10073);
+        Check(options.GameType == 4 && options.GameplayProtocol == 1793 && options.PartialFactionPairs && options.WorldCapacity == 256 &&
+            options.MinimumPlayersPerTeam.SequenceEqual(new[] { 0, 0, 0 }) && options.StartupPolicy.MinimumPlayers == 1 &&
+            options.StartupPolicy.MaximumPlayers == 32 && options.StartupPolicy.TeamCount == 3 && options.WorkerId == null,
+            "Escalation world options lost their mode or minima");
+        // The live lab: Valor and S.V.E.R. one human each, Raven bots only.
+        var lab = V212Escalation();
+        lab[escalation.PortVariable] = "31003"; lab[escalation.MinimumPerFactionVariable] = "1,0,1";
+        lab[escalation.MaximumPlayersVariable] = "16"; lab[escalation.WorldCapacityVariable] = "96";
+        var tuned = ExtraWorldSettings.FromEnvironment(escalation, Env(lab), 20231, 1793);
+        Check(tuned.Port == 31003 && tuned.MinimumPlayers == 1 && tuned.MaximumPlayers == 16 && tuned.WorldCapacity == 96 &&
+            tuned.MinimumPerFaction.SequenceEqual(new[] { 1, 0, 1 }), "Configured Escalation values were not applied");
+        var labOptions = tuned.Options(IPAddress.Loopback, 10073);
+        Check(labOptions.MinimumPlayersPerTeam.SequenceEqual(new[] { 1, 0, 1 }) && labOptions.StartupPolicy.MinimumPlayers == 2,
+            "Per-faction minima did not reach the world");
+        foreach (var (name, value) in new[] { (escalation.MinimumPerFactionVariable, "1,0"), (escalation.MinimumPerFactionVariable, "1,0,1,0"),
+            (escalation.MinimumPerFactionVariable, "1, 0,1"), (escalation.MinimumPerFactionVariable, "-1,0,1"), (escalation.MinimumPerFactionVariable, "a,0,1"),
+            (escalation.MinimumPerFactionVariable, "33,0,0"), (escalation.MinimumPerFactionVariable, "11,11,11"), (escalation.MinimumPerFactionVariable, ","),
+            (escalation.MinimumPlayersVariable, "0"), (escalation.MaximumPlayersVariable, "65"), (escalation.WorldCapacityVariable, "257"),
+            (EscalationHost, "bad host"), ("MAG_WORLD_REGISTRY", "/synthetic/registry.json") })
+        {
+            var bad = V212Escalation(); bad[name] = value;
+            if (name == escalation.MinimumPerFactionVariable && value == "11,11,11") bad[escalation.MaximumPlayersVariable] = "32";
+            try { ExtraWorldSettings.FromEnvironment(escalation, Env(bad), 20231, 1793); throw new Exception($"{name}={value} was accepted"); }
+            catch (InvalidDataException) { }
+        }
+        try { ExtraWorldSettings.FromEnvironment(escalation, Env(V212Escalation()), 20231, 1740); throw new Exception("A 1740 server named an Escalation world"); }
+        catch (InvalidDataException) { }
+        // All three worlds, in startup order.
+        var all = V212Escalation(); all[ExtraWorldSettings.HostVariable] = "synthetic-domination"; all[AcquisitionHost] = "synthetic-acquisition";
+        Check(ExtraWorldSettings.FromEnvironment(Env(all), 20231, 1793).Select(world => world.GameType).SequenceEqual(new[] { 2, 1, 4 }),
+            "Three extra worlds not configured in order");
+
+        // Status: the main world's 12 slots grow to hold the Escalation row, which 2.12 shows in slots 3..5.
+        var main = new MagServerStatusResponse { MinimumPlayers = new uint[] { 2, 2, 2, 2 } };
+        main.PlayersInGame[0] = 3; main.QueueEnabled[0] = true;
+        int slots = Mag212LobbyTranslation.LobbySlots(4);
+        var extra = new MagServerStatusResponse { MinimumPlayers = new uint[] { 9, 9, 9, 9, 1 }, PlayersInGame = new uint[slots],
+            QueueSizes = new uint[slots], QueueEnabled = new bool[slots] };
+        extra.PlayersInGame[12] = 2; extra.QueueSizes[14] = 1;
+        for (int f = 0; f < 3; f++) extra.QueueEnabled[12 + f] = true;
+        var merged = MagLocalGameplayWorlds.Merge(main, extra, 4);
+        Check(merged.PlayersInGame.Length == 15 && merged.QueueSizes.Length == 15 && merged.QueueEnabled.Length == 15 &&
+            merged.PlayersInGame[0] == 3 && merged.PlayersInGame[12] == 2 && merged.QueueSizes[14] == 1 &&
+            merged.QueueEnabled[0] && merged.QueueEnabled[12] && merged.QueueEnabled[14] &&
+            merged.MinimumPlayers.SequenceEqual(new uint[] { 2, 2, 2, 2, 1 }), "Escalation status rows were not merged");
+        var wire = Mag212LobbyTranslation.ToWire(merged, 32);
+        Check(wire.Counters0[0] == 3 && wire.Counters0[3] == 2 && wire.Counters2[5] == 1 &&
+            wire.QueueControls[1].Flags.SequenceEqual(new[] { false, true, true, true }) && wire.QueueControls[0].Flags[1] &&
+            wire.Values174[1] == 1 && wire.Values18c[1] == 32, "Escalation rows not in 2.12 slots 3..5");
+        // Without an Escalation world the main world's status is untouched.
+        var plain = new MagServerStatusResponse { MinimumPlayers = new uint[] { 1, 1, 1, 1 } };
+        var twelve = MagLocalGameplayWorlds.Merge(plain, new MagServerStatusResponse { MinimumPlayers = new uint[] { 2, 2, 2, 2 } }, 2);
+        Check(twelve.PlayersInGame.Length == 12 && twelve.MinimumPlayers.Length == 4, "A two-faction world widened the status");
+
+        // Server status: a three-faction match names every team's faction and humans; pair fields are teams 0 and 1.
+        var map = MagMatchProfile.ThreeFactions("synthetic-escalation", new byte[] { 1, 0, 2 }, 0, 96, 32, botFillTotal: 96,
+            advertisedHumanCapacity: 32, advertisedHumanTeamCapacity: 16);
+        var placement = new LocalDmeWorkerPlacement(true, false, true, new[] { map }, new MagMatchStartupPolicy(1, 32, new[] { 0, 0, 0 }),
+            new[] { 0, 0, 0 }, map, new[] { 2, 1, 3 }, 6, new[] { 0, 0, 0 }, 0);
+        var status = MagServerStatus.Describe("escalation", false, placement);
+        Check(status.GameTypes.SequenceEqual(new[] { 4 }) && status.Match.Factions.SequenceEqual(new[] { 1, 0, 2 }) && status.Match.OwnerFaction == 0 &&
+            status.Match.FactionHumans.SequenceEqual(new[] { 1, 2, 3 }) && status.Match.AttackingFaction == 1 && status.Match.DefendingFaction == 0 &&
+            status.Match.AttackingHumans == 1 && status.Match.DefendingHumans == 2 && status.Match.Humans == 6 && status.Match.Bots == 90,
+            "Three-faction match status lost a faction");
+        string json = JsonSerializer.Serialize(MagServerStatus.Report("local-worlds", new[] { status }, new int[3], null, MagDmePortBudget.Unbounded(),
+            null, null, DateTime.UnixEpoch, DateTime.UnixEpoch));
+        Check(json.Contains("\"attacking_faction\":1,\"defending_faction\":0,") &&
+            json.Contains("\"world_capacity\":96,\"factions\":[1,0,2],\"owner_faction\":0,\"faction_humans\":[1,2,3]}"), "Three-faction status JSON: " + json);
+        var pair = new MagMatchProfile("synthetic-dom-1-2", 2, 1, 2, 64, 32);
+        string pairJson = JsonSerializer.Serialize(MagServerStatus.Report("local-worlds", new[] { MagServerStatus.Describe("domination", false,
+            new LocalDmeWorkerPlacement(true, false, true, new[] { pair }, new MagMatchStartupPolicy(1, 32, new[] { 0, 0 }), new[] { 0, 0 }, pair,
+                new[] { 0, 1, 1 }, 2, new[] { 0, 0, 0 }, 0)) }, new int[3], null, MagDmePortBudget.Unbounded(), null, null, DateTime.UnixEpoch, DateTime.UnixEpoch));
+        Check(pairJson.Contains("\"match\":{\"profile_id\":\"synthetic-dom-1-2\",\"game_type\":2,\"attacking_faction\":1,\"defending_faction\":2,\"humans\":2," +
+            "\"attacking_humans\":1,\"defending_humans\":1,\"human_capacity\":32,\"human_limit\":32,\"bots\":0,\"bot_fill\":null,\"world_capacity\":64}}") &&
+            !pairJson.Contains("factions"), "Two-faction status JSON changed: " + pairJson);
+    }
+
+    static byte[] EscalationHello(bool botFill, params string[] capabilities) => System.Text.Encoding.UTF8.GetBytes(
+        "{\"v\":2,\"request_id\":\"synthetic\",\"ok\":true,\"error\":null,\"messages\":[],\"capabilities\":" + JsonSerializer.Serialize(capabilities) +
+        ",\"match_profiles\":[{\"profile_id\":\"synthetic-escalation\",\"game_type\":4,\"factions\":[1,0,2],\"owner_faction\":0," +
+        "\"maximum_players\":96,\"team_capacity\":32," + (botFill ? "\"bot_fill_total\":96," : "") + "\"human_capacity\":32,\"human_team_capacity\":16}]}");
+
+    /// <summary>The live 2.12 Escalation join (kind 1, mask 0x2, value1 0, clientType 0, partyId 0) reaches the
+    /// Escalation world when one is configured and queues there in its faction's row; it is refused at once while
+    /// that world is down and refused by the main world (mode_not_current) when none is configured. A join by
+    /// location (kind 2) is refused. Only the Escalation world serves three-faction profiles.</summary>
+    public static void EscalationWorldRouting() => WithDirectory(directory =>
+    {
+        var settings = Server.Medius.Program.Settings;
+        int previousApp = settings.MagApplicationId;
+        settings.MagApplicationId = 20231;
+        try
+        {
+            var join = Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { TransactionId = 71, Kind = 1, Value0 = 0x2, Value1 = 0, ClientType = 0, PartyId = 0 });
+            Check(join is { Value: 4, Preference: 1, Value1: 0, ClientType: 0, PartyId: 0, TransactionId: 71 }, "Mask 0x2 is not Escalation (4)");
+            var store = new LocalCharacterStore(Path.Combine(directory, "characters.json")) { ProgressionCatalog = Load(directory, LegacyCatalog()) };
+            uint valor = CreateFaction(store, "alpha", "Alpha", 0);
+            uint sver = CreateFaction(store, "charlie", "Charlie", 2);
+            var session = MakeSession(store, 20231, "alpha", valor);
+            var replies = new List<MagPluginClientMessage>();
+
+            // Not configured: the main world answers and refuses it, as the live check saw.
+            var unconfigured = new MagLocalGameplayWorlds(new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store),
+                ExtraWorldSettings.FromEnvironment(Env(V212Base()), 20231, 1793).Select(extra =>
+                    new MagExtraWorldSpec(extra.GameType, extra.Mode.Name, () => throw new InvalidDataException("synthetic"))).ToArray(),
+                20231, IPAddress.Loopback, 1793, null);
+            Check(!unconfigured.ServesExtra(4), "Escalation was routed without its variables");
+            unconfigured.QueueJoin(session, join, replies.Add, () => true);
+            for (int i = 0; i < 100 && replies.Count == 0; i++) Thread.Sleep(20);
+            Check(replies.Count == 1 && replies[0] is MagJoinGameResponse { Result: 2, TransactionId: 71 }, "The main world did not refuse Escalation");
+            unconfigured.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+            // Configured but down: refused at once.
+            var configured = ExtraWorldSettings.FromEnvironment(Env(V212Escalation()), 20231, 1793);
+            var worlds = new MagLocalGameplayWorlds(new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store), configured.Select(extra =>
+                    new MagExtraWorldSpec(extra.GameType, extra.Mode.Name, () => throw new InvalidDataException("synthetic"))).ToArray(),
+                20231, IPAddress.Loopback, 1793, null);
+            Check(worlds.ServesExtra(4) && worlds.ExtraGameTypes.SequenceEqual(new[] { 4 }), "Escalation world not configured alone");
+            replies.Clear();
+            worlds.QueueJoin(session, join, replies.Add, () => true);
+            Check(replies.Count == 1 && replies[0] is MagJoinGameResponse { Result: 2, TransactionId: 71 }, "An Escalation join for a down world was not refused at once");
+
+            // An Escalation world is a 2.12 world only.
+            try { _ = new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store, new LocalDmeHostOptions(20231, 4, 1, 32, new[] { 0, 0, 0 }, null,
+                IPAddress.Loopback, 10073)); throw new Exception("A v1.0 Escalation world was created"); }
+            catch (ArgumentException) { }
+            // Only the Escalation world serves three-faction rows, and it serves only them.
+            var initialize = typeof(LocalDmeHost).GetMethod("InitializeFactionMatchmaking", HostInternals)!;
+            Check(!GameplayBridgeResponseCodec.TryParse(EscalationHello(false, "match_profiles_v1", "world_capacity_v1"), "synthetic", true, out _),
+                "Three-faction rows accepted without three_faction_profiles_v1");
+            // Without bot fill no formation starts below one human per faction, so nothing here reaches a worker.
+            Check(GameplayBridgeResponseCodec.TryParse(EscalationHello(false, "match_profiles_v1", "world_capacity_v1",
+                GameplayMatchProfileCodec.ThreeFactionCapability), "synthetic", true, out var hello), "Escalation hello refused");
+            Check(GameplayBridgeResponseCodec.TryParse(EscalationHello(true, "match_profiles_v1", "world_capacity_v1", "bot_fill_v1",
+                GameplayMatchProfileCodec.ThreeFactionCapability), "synthetic", true, out var filledHello), "Bot-filled Escalation hello refused");
+            var dominationOptions = ExtraWorldSettings.FromEnvironment(ExtraWorldMode.Domination, Env(V212Base()), 20231, 1793).Options(IPAddress.Loopback, 10073);
+            var wrongWorld = new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store, dominationOptions);
+            try { initialize.Invoke(wrongWorld, new object[] { hello }); throw new Exception("A Domination world accepted three-faction rows"); }
+            catch (TargetInvocationException error) when (error.InnerException is IOException) { }
+            var pairHello = JsonSerializer.SerializeToUtf8Bytes(new { v = 2, request_id = "synthetic", ok = true, error = (string)null,
+                messages = Array.Empty<object>(), capabilities = new[] { "match_profiles_v1" }, match_profiles = new[] { new { profile_id = "synthetic-sab",
+                    game_type = 0, attacking_faction = 0, defending_faction = 2, maximum_players = 64, team_capacity = 32 } } });
+            Check(GameplayBridgeResponseCodec.TryParse(pairHello, "synthetic", true, out var pairs), "Pair hello refused");
+            var options = configured[0].Options(IPAddress.Loopback, 10073);
+            var pairWorld = new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store, options);
+            try { initialize.Invoke(pairWorld, new object[] { pairs }); throw new Exception("An Escalation world accepted pair rows"); }
+            catch (TargetInvocationException error) when (error.InnerException is IOException) { }
+
+            // Started: the join queues in the Escalation world, in Valor's row of lobby type 4.
+            var escalation = new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store, options);
+            initialize.Invoke(escalation, new object[] { hello });
+            Check(escalation.UsesFactionMatchmaking, "The Escalation profile was not kept");
+            // configure_match names the per-faction minima in the map's slot order (Raven, Valor, S.V.E.R.).
+            var startupFor = typeof(LocalDmeHost).GetMethod("StartupFor", HostInternals)!;
+            var labWorld = new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store, new LocalDmeHostOptions(20231, 4, 1, 32, new[] { 1, 0, 2 },
+                null, IPAddress.Loopback, 10073, worldCapacity: 256) { GameplayProtocol = 1793, PartialFactionPairs = true });
+            initialize.Invoke(labWorld, new object[] { filledHello });
+            var policy = (MagMatchStartupPolicy)startupFor.Invoke(labWorld, new object[] { filledHello.MatchProfiles[0] })!;
+            Check(JsonSerializer.Serialize(policy.WithProfileMaximum(32).ConfigureRequest("synthetic", 20231, 1793)).Contains("\"minimum_players\":3,\"maximum_players\":32,\"minimum_players_per_team\":[0,1,2],\"protocol\":1793"),
+                "configure_match minima not in the map's slot order");
+            var manager = new Server.Dme.MediusManager(20231) { LocalOnly = true };
+            typeof(LocalDmeHost).GetProperty(nameof(LocalDmeHost.World))!.SetValue(escalation, new Server.Dme.Models.World(manager, 20231, 64));
+            typeof(LocalDmeHost).GetField("_ready", HostInternals)!.SetValue(escalation, true);
+            typeof(LocalDmeHost).GetField("_worldStreamHealthy", HostInternals)!.SetValue(escalation, true);
+            SetExtraHost(worlds, 4, escalation);
+            Check(worlds.AdminGameplayHosts().Select(host => host.WorkerId).SequenceEqual(new[] { "gameplay", "escalation" }), "Escalation admin name is wrong");
+            replies.Clear();
+            worlds.QueueJoin(session, join, replies.Add, () => true);
+            Check(!replies.Any(reply => reply is MagJoinGameResponse), "The Escalation join was refused");
+            var queued = escalation.Status(1);
+            Check(queued.QueueSizes.Length == 15 && queued.QueueSizes[12] == 1 && queued.QueueSizes.Sum(size => (int)size) == 1 &&
+                Enumerable.Range(12, 3).All(slot => queued.QueueEnabled[slot]) && queued.QueueEnabled.Take(12).All(enabled => !enabled) &&
+                queued.MinimumPlayers.Length == 5, "The Escalation join did not queue in Valor's row of type 4");
+            var wire = Mag212LobbyTranslation.ToWire(queued, 32);
+            Check(wire.Counters2[3] == 1 && wire.Counters2.Sum(n => (int)n) == 1 && wire.QueueControls[1].Flags.SequenceEqual(new[] { false, true, true, true }),
+                "The Escalation queue is not in 2.12 slot 3");
+            // A second faction queues in its own row; the queue notice carries both in 2.12 slots 3..5.
+            var sverSession = MakeSession(store, 20231, "charlie", sver);
+            var sverReplies = new List<MagPluginClientMessage>();
+            worlds.QueueJoin(sverSession, Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { TransactionId = 72, Kind = 1, Value0 = 0x2 }),
+                sverReplies.Add, () => true);
+            Check(escalation.Status(1).QueueSizes[14] == 1, "S.V.E.R. did not queue in its own row");
+            for (int i = 0; i < 100 && !sverReplies.OfType<MagRetailJoinGameUpdate>().Any(); i++) Thread.Sleep(20);
+            var notice = sverReplies.OfType<MagRetailJoinGameUpdate>().LastOrDefault();
+            Check(notice != null && notice.QueueSizes.Length == 15 && Mag212LobbyTranslation.ToWire(notice).QueueSizes.Skip(3).Take(3).SequenceEqual(new uint[] { 1, 0, 1 }),
+                "The queue notice did not carry the Escalation rows");
+            // A join by location (kind 2) goes to the main world, which refuses it.
+            replies.Clear();
+            worlds.QueueJoin(session, Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { TransactionId = 73, Kind = 2, Value0 = 0x2 }), replies.Add, () => true);
+            for (int i = 0; i < 100 && replies.Count == 0; i++) Thread.Sleep(20);
+            Check(replies.Count == 1 && replies[0] is MagJoinGameResponse { Result: 2, TransactionId: 73 }, "A kind 2 join was not refused");
+            worlds.CancelQueuedJoin(session);
+            worlds.CancelQueuedJoin(sverSession);
+            Check(escalation.Status(1).QueueSizes.Sum(size => (int)size) == 0, "Cancel did not reach the Escalation world");
+            foreach (var host in new[] { wrongWorld, pairWorld, labWorld }) host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            worlds.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        finally { settings.MagApplicationId = previousApp; }
+    });
+
     static LocalDmeHostOptions Strict(LocalDmeHostOptions options) => new(options.ApplicationId, options.GameType,
         options.StartupPolicy.MinimumPlayers, options.StartupPolicy.MaximumPlayers, options.MinimumPlayersPerTeam.ToArray(),
         options.AllowedFactions.ToArray(), options.AdvertisedAddress, options.GameTcpPort, worldCapacity: options.WorldCapacity)

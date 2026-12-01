@@ -118,6 +118,8 @@ Test("active Armory loadout refresh", ActiveLoadoutRefreshChecks.Run);
 Test("typed worker match profile bridge", MatchProfileBridgeChecks.Run);
 Test("2.12 extra local world settings and status merge", LeadershipProgressionChecks.LocalWorldSettings);
 Test("2.12 local worlds route joins by mode and refuse unserved factions at once", LeadershipProgressionChecks.LocalWorldRouting);
+Test("2.12 Escalation world variables, per-faction minima and status rows", LeadershipProgressionChecks.EscalationWorldSettings);
+Test("2.12 Escalation joins (mask 0x2) reach their own world; kind 2 and other worlds refuse", LeadershipProgressionChecks.EscalationWorldRouting);
 Test("2.12 Acquisition world settings, defaults and status merge", LeadershipProgressionChecks.AcquisitionWorldSettings);
 Test("2.12 Acquisition needs one human and no per-side minimum; Domination keeps one per side", LeadershipProgressionChecks.AcquisitionPerTeamMinimum);
 Test("2.12 Acquisition joins (mask 0x4) route to the Acquisition world only when configured", LeadershipProgressionChecks.AcquisitionWorldRouting);
@@ -273,7 +275,9 @@ Test("bounded retail mode capacities", () =>
     Check(LocalDmeHost.SupportedMaximumPlayers(20230, 3) == 8, "Prototype bound");
     Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 1));
     Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 0));
-    Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20231, 4));
+    Check(LocalDmeHost.SupportedMaximumPlayers(20231, 4) == 64, "Retail Escalation bound");
+    Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 4));
+    Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20231, 5));
 });
 
 Test("startup team minima share bridge policy and advertised total", () =>

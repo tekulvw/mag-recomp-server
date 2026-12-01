@@ -49,24 +49,35 @@ namespace Server.Medius
         void InitializeFactionMatchmaking(GameplayBridgeResponse hello)
         {
             bool enabled=hello.Capabilities.Contains("match_profiles_v1",StringComparer.Ordinal);
-            if(!enabled && hello.MatchProfiles.Count==0)return;
+            // An Escalation world forms only through its worker's three-faction profiles.
+            bool escalation=_gameType==MagMatchProfile.EscalationGameType;
+            if(!enabled && hello.MatchProfiles.Count==0&&!escalation)return;
             if(!enabled || _applicationId!=20231 || hello.MatchProfiles.Count==0)
                 throw new IOException("Incomplete retail match-profile capability.");
             // Three-faction (Escalation) rows need a 2.12 world; registry worlds serve the v1.0 protocol.
             if(InRegistry&&hello.MatchProfiles.Any(p=>p.ThreeFaction))
                 throw new IOException("Three-faction match profiles are not served by a registry world.");
+            // The Escalation world serves only three-faction rows, and only it serves them: a type-4 join
+            // reaches no other world, so a row elsewhere could never form and one here would never fill.
+            if(hello.MatchProfiles.Any(p=>p.ThreeFaction!=escalation))
+                throw new IOException(escalation
+                    ? "An Escalation world's worker must advertise only three-faction match profiles."
+                    : "Three-faction match profiles need the Escalation world (MAG_V212_ESCALATION_GAMEPLAY_HOST).");
             // A partial-pair world (a standalone test world) serves only the pairs its worker advertises.
             if(!(_options.PartialFactionPairs&&!InRegistry))
-            foreach(var mode in hello.MatchProfiles.Select(p=>p.GameType).Distinct())
+            foreach(var mode in hello.MatchProfiles.Where(p=>!p.ThreeFaction).Select(p=>p.GameType).Distinct())
                 for(byte a=0;a<3;a++)for(byte d=0;d<3;d++)if(a!=d &&
                     !hello.MatchProfiles.Any(p=>p.GameType==mode&&p.AttackingFaction==a&&p.DefendingFaction==d))
                     throw new IOException("Faction matchmaking requires every ordered faction pair for each advertised mode.");
             if(hello.MatchProfiles.Any(p=>p.BotFill)&&!hello.SupportsBotFill)
                 throw new IOException("Bot-filled match profiles require the bot_fill_v1 capability.");
-            var configured=_options.MinimumPlayersPerTeam?.ToArray()??new[]{1,1};
-            if(configured.Length!=2||configured.Any(n=>n<0))throw new IOException("Matchmaking requires two nonnegative human team minima.");
+            // Two per-side minima, or an Escalation world's three per-faction minima (Valor, Raven,
+            // S.V.E.R.), which each map puts in its own team order (StartupFor, MinimaFor).
+            int teams=escalation?3:2;
+            var configured=_options.MinimumPlayersPerTeam?.ToArray()??Enumerable.Repeat(1,teams).ToArray();
+            if(configured.Length!=teams||configured.Any(n=>n<0))throw new IOException($"Matchmaking requires {teams} nonnegative human team minima.");
             _formationTeamMinima=MagFactionMatchmaking.FormationMinima(null,configured);
-            _formationStartup=new MagMatchStartupPolicy(Math.Max(2,_minimumPlayers),_maximumPlayers,_formationTeamMinima);
+            _formationStartup=new MagMatchStartupPolicy(Math.Max(teams,_minimumPlayers),_maximumPlayers,_formationTeamMinima);
             _botFillTeamMinima=configured.ToArray();
             _botFillStartup=new MagMatchStartupPolicy(Math.Max(1,_minimumPlayers),_maximumPlayers,_botFillTeamMinima);
             // A world above 64 Characters is offered only where the operator allows that size.
@@ -85,8 +96,17 @@ namespace Server.Medius
             _anyBotFill = profiles.Any(profile => profile.BotFill);
             _matchProfiles = _supportsPartyReservations ? profiles : Array.AsReadOnly(profiles.Select(profile => profile with { SquadCapacity = null, SquadCounts = null }).ToArray());
         }
-        MagMatchStartupPolicy StartupFor(MagMatchProfile profile) => profile?.BotFill == true ? _botFillStartup : _formationStartup;
-        int[] MinimaFor(MagMatchProfile profile) => profile?.BotFill == true ? _botFillTeamMinima : _formationTeamMinima;
+        // A three-faction profile takes the per-faction minima in its own team order, so configure_match
+        // names them by team (level slot), as the worker counts them.
+        MagMatchStartupPolicy StartupFor(MagMatchProfile profile)
+        {
+            var policy = profile?.BotFill == true ? _botFillStartup : _formationStartup;
+            return profile?.ThreeFaction == true && policy != null
+                ? new MagMatchStartupPolicy(policy.MinimumPlayers, policy.MaximumPlayers, MagFactionMatchmaking.TeamMinima(profile, policy.MinimumPerTeam))
+                : policy;
+        }
+        int[] MinimaFor(MagMatchProfile profile) =>
+            MagFactionMatchmaking.TeamMinima(profile, profile?.BotFill == true ? _botFillTeamMinima : _formationTeamMinima);
         // Placement planning applies the per-profile floor itself, so a worker
         // with bot-filled profiles reports the operator's unfloored minima.
         MagMatchStartupPolicy PlacementStartup => _anyBotFill ? _botFillStartup : _formationStartup;
@@ -123,8 +143,7 @@ namespace Server.Medius
                 if(character==null||character.Faction>2){send(JoinResponse(request.TransactionId,2));return;}
                 // A standalone world places a faction only in a pair it serves; with every pair
                 // advertised this never refuses. Waiting for a pair that never forms would hang.
-                if(!InRegistry&&!_matchProfiles.Any(p=>(uint)p.GameType==request.Value&&
-                    (p.AttackingFaction==character.Faction||p.DefendingFaction==character.Faction)))
+                if(!InRegistry&&!_matchProfiles.Any(p=>(uint)p.GameType==request.Value&&p.Serves(character.Faction)))
                 {
                     LogJoinRejection($"faction_not_served faction={character.Faction}",request);
                     send(JoinResponse(request.TransactionId,2));
@@ -200,17 +219,17 @@ namespace Server.Medius
         {
             if(!UsesFactionMatchmaking)return;
             PurgeHumanQueue();
-            status.MinimumPlayers=Enumerable.Repeat((uint)PlacementStartup.MinimumPlayers,4).ToArray();
+            status.MinimumPlayers=Enumerable.Repeat((uint)PlacementStartup.MinimumPlayers,status.MinimumPlayers.Length).ToArray();
             foreach(var ticket in _humanQueue.Snapshot())if(!_reservations.Values.Any(r=>IsLiveCohort(r)&&r.Accepted&&
                 r.Account==ticket.Value.Account&&r.CharacterId==ticket.Value.Character))
                 status.QueueSizes[ticket.Human.GameType*3+ticket.Human.Faction] += (uint)ticket.Human.Size;
             if(ReadyForAdmission)
                 foreach(var profile in _matchProfiles)
-                {status.QueueEnabled[profile.GameType*3+profile.AttackingFaction]=true;status.QueueEnabled[profile.GameType*3+profile.DefendingFaction]=true;}
+                    foreach(var faction in profile.TeamFactions)status.QueueEnabled[profile.GameType*3+faction]=true;
         }
         void SendQueueNotices(bool force=false)
         {
-            MagPendingHumanQueue<QueuedJoin>.Entry[] tickets;var counts=new uint[12];
+            MagPendingHumanQueue<QueuedJoin>.Entry[] tickets;var counts=new uint[Mag212LobbyTranslation.LobbySlots(_gameType)];
             lock(_gate)
             {
                 if(!UsesFactionMatchmaking||_disposed||(!force&&DateTime.UtcNow<_nextQueueNotice))return;
@@ -376,7 +395,7 @@ namespace Server.Medius
                         // Late admission preserves the chosen pair and observes
                         // existing per-side occupancy before considering a ticket.
                         cohort=_humanQueue.Snapshot().Where(e=>e.Human.Size==1&&e.Human.GameType==profile.GameType&&
-                            (e.Human.Faction==profile.AttackingFaction||e.Human.Faction==profile.DefendingFaction)&&
+                            profile.Serves(e.Human.Faction)&&
                             _reservations.Values.Count(r=>IsLiveCohort(r)&&r.Faction==e.Human.Faction)<profile.HumanTeamCapacity)
                             .Take(_reservations.Values.Count(IsLiveCohort)<Math.Min(_maximumPlayers,profile.HumanCapacity)&&
                                 (InRegistry||_portBudget.Available>0)?1:0).ToArray();

@@ -21,15 +21,34 @@ internal static class Join212Checks
             parsed is MagRetailJoinGameRequest { TransactionId: 0x18, Preference: 1, Value: 0, Value1: 0, ClientType: 0, PartyId: 0 } lobby &&
             lobby.RsaWords.SequenceEqual(join.RsaWords), "Sabotage join not translated");
         // 2.12 game type i is mask bit i; only modes with a v1.0 counterpart map, one at a time.
-        foreach (var (mask, gameType) in new[] { (0x01u, 0u), (0x04u, 1u), (0x10u, 2u), (0x20u, 3u),
-            (0x02u, Mag212LobbyTranslation.UnmappedMode), (0x08u, Mag212LobbyTranslation.UnmappedMode), (0x40u, Mag212LobbyTranslation.UnmappedMode),
+        foreach (var (mask, gameType) in new[] { (0x01u, 0u), (0x02u, 4u), (0x04u, 1u), (0x10u, 2u), (0x20u, 3u),
+            (0x08u, Mag212LobbyTranslation.UnmappedMode), (0x40u, Mag212LobbyTranslation.UnmappedMode), (0x03u, Mag212LobbyTranslation.UnmappedMode),
             (0x00u, Mag212LobbyTranslation.UnmappedMode), (0x21u, Mag212LobbyTranslation.UnmappedMode), (0x7fu, Mag212LobbyTranslation.UnmappedMode),
             (0x80000000u, Mag212LobbyTranslation.UnmappedMode) })
             Check(Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { Kind = 1, Value0 = mask }).Value == gameType, $"Mask 0x{mask:x} gave the wrong game type");
-        Check(Mag212LobbyTranslation.GameTypes.Count == 7 && Mag212LobbyTranslation.GameTypes.Where(t => t.Confirmed).Select(t => t.Value212).SequenceEqual(new[] { 0, 5 }),
-            "Only Sabotage and Suppression are confirmed");
-        for (int legacy = 0; legacy < 4; legacy++)
+        Check(Mag212LobbyTranslation.GameTypes.Count == 7 && Mag212LobbyTranslation.GameTypes.Where(t => t.Confirmed).Select(t => t.Value212).SequenceEqual(new[] { 0, 1, 5 }),
+            "Only Sabotage, Escalation and Suppression are confirmed");
+        Check(Mag212LobbyTranslation.GameTypes[1] == (1, "GameType_96_Sabotage", "Escalation", 4, true), "2.12 type 1 is not Escalation");
+        for (int legacy = 0; legacy <= 4; legacy++)
             Check(Mag212LobbyTranslation.GameTypeFromMask(1u << Mag212LobbyTranslation.GameType212Of(legacy)) == (uint)legacy, "Table not one to one");
+        Check(Mag212LobbyTranslation.GameType212Of(4) == 1 && Mag212LobbyTranslation.GameType212Of(5) == -1 &&
+            Mag212LobbyTranslation.LobbySlots(0) == 12 && Mag212LobbyTranslation.LobbySlots(3) == 12 && Mag212LobbyTranslation.LobbySlots(4) == 15,
+            "Escalation is not lobby type 4 with its own row");
+
+        // The live Escalation queue join: kind=1 mask=0x2 value1=0 clientType=0 partyId=0. It names lobby type 4,
+        // which a world without Escalation refuses as a mode it does not serve (as before this mapping).
+        var escalation = Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { TransactionId = 0x21, Kind = 1, Value0 = 0x2, Value1 = 0, ClientType = 0, PartyId = 0 });
+        Check(escalation is { Preference: 1, Value: 4, Value1: 0, ClientType: 0, PartyId: 0, TransactionId: 0x21 }, "Mask 0x2 is not Escalation (4)");
+        Check(LocalDmeHost.JoinRequestRejection(escalation, true, mode => mode == 0) == "mode_not_current", "A Sabotage world accepted Escalation");
+        Check(LocalDmeHost.JoinRequestRejection(escalation, true, mode => mode == 4) == null, "An Escalation world refused the live join");
+        // A join by location (kind 2) carries no mask: its value passes through untranslated and the lobby
+        // refuses the kind, logging that value.
+        foreach (uint location in new[] { 0x2u, 0x1234u })
+        {
+            var byLocation = Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { Kind = 2, Value0 = location });
+            Check(byLocation is { Preference: 2 } && byLocation.Value == location &&
+                LocalDmeHost.JoinRequestRejection(byLocation, true, mode => true) == "preference_unsupported", "A kind 2 join was not refused as such");
+        }
         // An unmapped mask is a mode the lobby does not serve: refused, never guessed.
         Check(LocalDmeHost.JoinRequestRejection(Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { Kind = 1, Value0 = 0x7f }), true, mode => mode == 0) == "mode_not_current",
             "Unmapped mask was admitted");
@@ -93,6 +112,30 @@ internal static class Join212Checks
         status.QueueEnabled[3 * 3 + 0] = true; // v1.0 Suppression, faction 0 -> 2.12 type 5
         var suppression = Mag212LobbyTranslation.ToWire(status, 8);
         Check(suppression.QueueControls[5].Flags.SequenceEqual(new[] { false, true, false, false }) && suppression.Values18c[5] == 8, "Suppression row not enabled");
+
+        // An Escalation world's lobby arrays carry lobby type 4 in slots 12..14; they go to 2.12 slots 3..5
+        // (type 1), its queue control row and minimum/maximum at index 1. Every other row is where it was.
+        var wide = Enumerable.Range(1, 15).Select(n => (uint)n).ToArray();
+        var wideExpected = (uint[])expected.Clone();
+        for (int f = 0; f < 3; f++) wideExpected[3 + f] = wide[12 + f];
+        var escalationUpdate = Mag212LobbyTranslation.ToWire(new MagRetailJoinGameUpdate { TransactionId = 7, Success = true, QueuedType = 4, QueueSizes = wide });
+        Check(escalationUpdate.QueueSizes.SequenceEqual(wideExpected) && escalationUpdate.QueuedType == 1, "Escalation queue counters not in 2.12 slots 3..5");
+        var escalationStatus = new MagServerStatusResponse { TransactionId = 8, ContractOwners = Enumerable.Repeat((byte)255, 9).ToArray(),
+            MinimumPlayers = new uint[] { 2, 2, 2, 2, 1 }, PlayersInGame = wide, ShadowWarScores = counts, QueueSizes = wide, QueueEnabled = new bool[15] };
+        for (int f = 0; f < 3; f++) escalationStatus.QueueEnabled[12 + f] = true;
+        var escalationWire = Mag212LobbyTranslation.ToWire(escalationStatus, 32);
+        Check(escalationWire.Counters0.SequenceEqual(wideExpected) && escalationWire.Counters2.SequenceEqual(wideExpected) &&
+            escalationWire.Counters1.SequenceEqual(expected) && escalationWire.QueueControls[1].Flags.SequenceEqual(new[] { false, true, true, true }) &&
+            escalationWire.QueueControls.Where((_, type) => type != 1).All(c => c.Flags.All(flag => !flag)) &&
+            escalationWire.Values174.SequenceEqual(new uint[] { 2, 1, 2, 0, 2, 2 }) && escalationWire.Values18c.SequenceEqual(new uint[] { 0, 32, 0, 0, 0, 0 }),
+            "Escalation status rows not in 2.12 slots 3..5 and row 1");
+        byte[] escalationBytes = Wire(escalationWire);
+        Check(MagMessageCodec.TryParseForProtocol(escalationBytes, 20231, 1793, out var parsedEscalation) &&
+            parsedEscalation is MagServerStatus212Response { TransactionId: 8 } p && p.Counters0.SequenceEqual(wideExpected) &&
+            p.QueueControls[1].Flags.SequenceEqual(new[] { false, true, true, true }) && p.Values18c[1] == 32, "Escalation status did not round trip");
+        // The v1.0 writer keeps its 12 slots: a wider array never reaches a v1.0 session.
+        try { MagMessageCodec.SerializeForApplication(escalationStatus, 20231); throw new Exception("A v1.0 status carried Escalation's row"); }
+        catch (ArgumentException) { }
 
         var record = new MagCharacterRecordNotification();
         Check(ReferenceEquals(Mag212LobbyTranslation.ToWire(record), record), "Record notification not passed through");

@@ -153,9 +153,10 @@ namespace Server.Medius
         public static int SupportedMaximumPlayers(int applicationId, int gameType, bool hasDominationProfiles = false)
         {
             bool retail = applicationId == 20231;
-            if (gameType != 2 && gameType != 3 && !(retail && (gameType == 0 || gameType == 1)))
-                throw new ArgumentException("Local gameplay serves types2/3, plus retail Sabotage0 and bounded Acquisition1.");
-            return retail && (gameType == 0 || gameType == 1 || gameType == 3 || (gameType == 2 && hasDominationProfiles)) ? 64 : 8;
+            if (gameType != 2 && gameType != 3 && !(retail && (gameType == 0 || gameType == 1 || gameType == MagMatchProfile.EscalationGameType)))
+                throw new ArgumentException("Local gameplay serves types2/3, plus retail Sabotage0, bounded Acquisition1 and Escalation4.");
+            return retail && (gameType == 0 || gameType == 1 || gameType == 3 || gameType == MagMatchProfile.EscalationGameType ||
+                (gameType == 2 && hasDominationProfiles)) ? 64 : 8;
         }
         public LocalDmeHost(GameplayBridge bridge, LocalCharacterStore store, MagDmePortBudget portBudget = null) :
             this(bridge, store, LocalDmeHostOptions.FromLegacySettings(), portBudget: portBudget) { }
@@ -171,6 +172,9 @@ namespace Server.Medius
             _startupPolicy = options.StartupPolicy;
             _minimumPlayers = _startupPolicy.MinimumPlayers;
             _gameType = options.GameType;
+            // Escalation has no v1.0 game type: its lobby rows exist only for 2.12 sessions.
+            if (_gameType == MagMatchProfile.EscalationGameType && options.GameplayProtocol != 1793)
+                throw new ArgumentException("An Escalation world (game type 4) serves only 2.12 clients (protocol 1793).", nameof(options));
             _maximumPlayers = _startupPolicy.MaximumPlayers;
             _allowedFactions = options.AllowedFactions.Select(faction => (byte)faction).ToHashSet();
             _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
@@ -326,10 +330,13 @@ namespace Server.Medius
         {
             lock (_gate)
             {
+                // An Escalation world's arrays carry its internal game type's row after the v1.0 rows.
+                int slots = Mag212LobbyTranslation.LobbySlots(_gameType);
                 var status = new MagServerStatusResponse
                 {
                     TransactionId = transactionId, ContractOwners = Enumerable.Repeat((byte)255, 9).ToArray(),
-                    MinimumPlayers = Enumerable.Repeat((uint)_minimumPlayers, 4).ToArray(), QueueEnabled = new bool[12]
+                    MinimumPlayers = Enumerable.Repeat((uint)_minimumPlayers, slots / 3).ToArray(), QueueEnabled = new bool[slots],
+                    PlayersInGame = new uint[slots], QueueSizes = new uint[slots]
                 };
                 if (!UsesFactionMatchmaking && ReadyForAdmission)
                     foreach (var faction in _allowedFactions) status.QueueEnabled[_gameType * 3 + faction] = true;
@@ -491,7 +498,7 @@ namespace Server.Medius
                     try { character = _store.ReadForAccount(session.AuthenticatedAccount).SingleOrDefault(c => c.Id == session.CharacterId); }
                     catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException) { return failure; }
                     if (character == null) return failure;
-                    if (UsesFactionMatchmaking ? character.Faction!=_formedProfile.AttackingFaction&&character.Faction!=_formedProfile.DefendingFaction : !_allowedFactions.Contains(character.Faction)) return JoinResponse(request.TransactionId, 4);
+                    if (UsesFactionMatchmaking ? !_formedProfile.Serves(character.Faction) : !_allowedFactions.Contains(character.Faction)) return JoinResponse(request.TransactionId, 4);
                     var record = character.ToRecord();
                     GameplayAdmissionLoadouts admissionLoadouts;
                     try { admissionLoadouts = GameplayLoadoutAdmission.Project(character, record, _store.LoadoutCatalog, _supportsLoadoutLayoutChanges); }
