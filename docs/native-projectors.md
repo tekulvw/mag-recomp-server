@@ -190,3 +190,48 @@ repin a fresh in-memory module instance to their synthetic inputs; production
 commands have no pin-override option. Source precursor fingerprints are recorded
 in [PROVENANCE.md](../tools/extraction/PROVENANCE.md). Retaining tool source and
 hash identifiers conveys no rights in externally supplied game material.
+
+## 2.12 Interdiction preparation
+
+```sh
+python3 tools/extraction/project-retail-interdiction.py extract \
+  --map-name mag_interdiction_raven_final --level-archive INPUT_LEVEL_PSARC \
+  --settings INPUT_GAMEPROPERTIES --control-script INPUT_INTERDICTION_SCRIPT \
+  --output OUTPUT_AUTHORED_METADATA
+
+python3 tools/extraction/project-retail-interdiction.py configure \
+  --metadata OUTPUT_AUTHORED_METADATA --bindings INPUT_OBJECTIVE_RECEIPT \
+  --policy INPUT_PROJECTION_POLICY --native-elf INPUT_ORIGINAL_212_ELF \
+  --output OUTPUT_INTERDICTION_CONFIG
+
+python3 tools/extraction/project-retail-interdiction-spawns.py \
+  --metadata OUTPUT_AUTHORED_METADATA --bindings INPUT_SPAWN_RECEIPT \
+  --native-elf INPUT_ORIGINAL_212_ELF \
+  --infantry-policy authored-basic-alternates --attacking-faction Valor \
+  --active 0/0/0 --output OUTPUT_INFANTRY_SPAWNS
+```
+
+Extraction supports the pinned Raven, SVER and Valor DLC maps and produces only
+an authored inventory. It assigns no native indices. Runtime projection requires
+an externally qualified initial-load receipt whose entire SHA256 is approved in
+`QUALIFIED_BINDINGS`; an absent map pin is a deliberate refusal. The private
+class/factory/traversal checker and its original-derived mappings are not bundled.
+Matching caller-selected ELF bytes cannot approve a new mapping. Source metadata,
+all five objective bindings (including two unimplemented mortars), property
+hashes and the original ELF must also match. Qualification is conditional on the
+receipt's fresh, successful normal-client initial-load scope; it does not prove
+live pool occupancy or post-load lifecycle behavior.
+
+`INPUT_PROJECTION_POLICY` must contain exactly `format` set to
+`mag_interdiction_projection_policy`, `schema_version` set to `1`, an explicit
+boolean `restart_bleed_on_recheck`, and `clock_tie_winner` set to `0` or `1`.
+These are replacement-server policies, separate from native behavior evidence.
+
+The infantry catalog retains all 32 spawn identities and sixteen sparse squad
+addresses, selects only authored Basic alternates, and leaves APC entries
+unsupported. The opposing faction is explicit. Authored positions and facing
+are retained; terrain snapping, collision/navigation, APC insertion, vehicles,
+seats and turrets require separate qualification. A verified initial index field
+never establishes native runtime acceptance. Validate generated resources with
+the server's existing `--validate-catalogs` path before considering a separately
+coordinated live test.
