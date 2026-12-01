@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0-v212](https://github.com/tekulvw/mag-recomp-server/compare/portal-212-v0.10.0...portal-212-v0.11.0-v212) (2026-12-01)
+
+
+### Features
+
+* **portal:** add optional stateless 2.12 news service ([#444](https://github.com/tekulvw/mag-recomp-server/issues/444)) ([99aa315](https://github.com/tekulvw/mag-recomp-server/commit/99aa315c4f691070408b67a2cf434b11d5653e13))
+
 ## [0.11.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.10.0...portal-v0.11.0) (2026-11-28)
 
 

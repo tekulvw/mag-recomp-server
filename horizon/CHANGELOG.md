@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.16.0-v212](https://github.com/tekulvw/mag-recomp-server/compare/medius-212-v0.15.1...medius-212-v0.16.0-v212) (2026-12-01)
+
+
+### Features
+
+* **horizon:** allow solo bot-filled Domination in development ([#553](https://github.com/tekulvw/mag-recomp-server/issues/553)) ([7ccb6d7](https://github.com/tekulvw/mag-recomp-server/commit/7ccb6d7d79b806fb773cdce7f7a498f3883b0234))
+* **medius:** 2.12 character profile with skill trees, respec and Training ([#467](https://github.com/tekulvw/mag-recomp-server/issues/467)) ([191eeca](https://github.com/tekulvw/mag-recomp-server/commit/191eeca799f40d4ae964fd2b3bb211fe1030c506))
+* **medius:** 2.12 Supply Depot replies and an everything-owned switch ([#472](https://github.com/tekulvw/mag-recomp-server/issues/472)) ([359d6a6](https://github.com/tekulvw/mag-recomp-server/commit/359d6a66c07bdec682a2d4830c50eb656546fcaf))
+* **medius:** accept three-faction match profiles ([#539](https://github.com/tekulvw/mag-recomp-server/issues/539)) ([04f2462](https://github.com/tekulvw/mag-recomp-server/commit/04f24629d943b0d98a33605e2228d6411b342015))
+* **medius:** grant every 2.12 UnlockTable product and keep 0x0257 identities out of logs ([#474](https://github.com/tekulvw/mag-recomp-server/issues/474)) ([b7f8ff1](https://github.com/tekulvw/mag-recomp-server/commit/b7f8ff1d7466bde81867d0b59c305e9fcfc9ca3f))
+* **medius:** hand 2.12 queue joins to one opt-in local gameplay world ([#471](https://github.com/tekulvw/mag-recomp-server/issues/471)) ([d240ffe](https://github.com/tekulvw/mag-recomp-server/commit/d240ffe7ce5d51e281e2b06858e10406c49271ba))
+* **medius:** route 2.12 Acquisition queues to their own world ([#523](https://github.com/tekulvw/mag-recomp-server/issues/523)) ([2773de6](https://github.com/tekulvw/mag-recomp-server/commit/2773de6451050a7c083318bba56c4ac035d4f781))
+* **medius:** route 2.12 Escalation joins to their own world ([#540](https://github.com/tekulvw/mag-recomp-server/issues/540)) ([5dbcc8c](https://github.com/tekulvw/mag-recomp-server/commit/5dbcc8cf4e72205b4b34eac9610bc56596d1e24a))
+* **medius:** serve 2.12 Domination from a second local world ([#499](https://github.com/tekulvw/mag-recomp-server/issues/499)) ([e94bd95](https://github.com/tekulvw/mag-recomp-server/commit/e94bd959b78a0f45a821a05bec4d6a3761b0c109))
+* **protocol:** add directional offline 2.12 clan wire ([#443](https://github.com/tekulvw/mag-recomp-server/issues/443)) ([d3c3930](https://github.com/tekulvw/mag-recomp-server/commit/d3c3930cb7e49ba4ddaa44d1b6aee8a93734607c))
+* **protocol:** add offline 2.12 purchase wire ([#441](https://github.com/tekulvw/mag-recomp-server/issues/441)) ([dfc2508](https://github.com/tekulvw/mag-recomp-server/commit/dfc25087e409f81b3cabc9de6c3060e91bd279ad))
+* **protocol:** add offline 2.12 queue and status wire ([#442](https://github.com/tekulvw/mag-recomp-server/issues/442)) ([c945181](https://github.com/tekulvw/mag-recomp-server/commit/c945181ed2e27da54becdffbc186bf52d6d36ee3))
+* **protocol:** map 2.12 Armory, player-card, nominations and respec IDs ([#455](https://github.com/tekulvw/mag-recomp-server/issues/455)) ([803b513](https://github.com/tekulvw/mag-recomp-server/commit/803b5139cbe5f19d35d4f9a94a7dc2b3e496c513))
+* **server:** add 2.12 patch codec and integration build foundation ([#437](https://github.com/tekulvw/mag-recomp-server/issues/437)) ([512f303](https://github.com/tekulvw/mag-recomp-server/commit/512f303cb83678b0a895eb95b32a42534323e6ab))
+* **server:** add opt-in 2.12 incoming payload capture ([#450](https://github.com/tekulvw/mag-recomp-server/issues/450)) ([de6c026](https://github.com/tekulvw/mag-recomp-server/commit/de6c0262c07daca415158362d0f878e0978a911a))
+* **server:** answer 2.12 skill purchases on MLS ([#453](https://github.com/tekulvw/mag-recomp-server/issues/453)) ([b9b949e](https://github.com/tekulvw/mag-recomp-server/commit/b9b949eb7a7c29afd42749853085ca66bd40f4f1))
+* **server:** answer 2.12 training completion with the unchanged record ([#456](https://github.com/tekulvw/mag-recomp-server/issues/456)) ([5c17996](https://github.com/tekulvw/mag-recomp-server/commit/5c17996c24712fc777a25ab3e9066afe22919bd3))
+* **server:** bind 2.12 bootstrap catalogs ([#440](https://github.com/tekulvw/mag-recomp-server/issues/440)) ([11f351a](https://github.com/tekulvw/mag-recomp-server/commit/11f351aec01bf3d31d7b87993b28ac3a5a04d5a9))
+* **server:** connect 2.12 login and character sessions ([#439](https://github.com/tekulvw/mag-recomp-server/issues/439)) ([0216f7f](https://github.com/tekulvw/mag-recomp-server/commit/0216f7f728f8ca78be5d705a6ad77d57a4be4f66))
+* **server:** harden 2.12 lifecycle and add Interdiction infantry mode ([#550](https://github.com/tekulvw/mag-recomp-server/issues/550)) ([eb9b009](https://github.com/tekulvw/mag-recomp-server/commit/eb9b00925ecc2b36137a7c8f590f93752fab3124))
+
+
+### Bug Fixes
+
+* **medius:** remove an expired lobby channel once instead of on every tick ([#477](https://github.com/tekulvw/mag-recomp-server/issues/477)) ([8a9109e](https://github.com/tekulvw/mag-recomp-server/commit/8a9109ed2f112c90a922e33f2943cae68ef67d31))
+* **medius:** send 2.12 character records in the session's protocol and at admission ([#486](https://github.com/tekulvw/mag-recomp-server/issues/486)) ([f4484cb](https://github.com/tekulvw/mag-recomp-server/commit/f4484cbf21a9c7f9f6d7bee9dad200947c4124ec))
+* **server:** answer the 2.12 MLS sign-in and clan queries ([#449](https://github.com/tekulvw/mag-recomp-server/issues/449)) ([ffcfed2](https://github.com/tekulvw/mag-recomp-server/commit/ffcfed2e22349f1dcb607667d41ba963eee1d86c))
+* **server:** answer the 2.12 wallet and server status on MLS ([#463](https://github.com/tekulvw/mag-recomp-server/issues/463)) ([17b61f6](https://github.com/tekulvw/mag-recomp-server/commit/17b61f6093fef473d8503b94f27657961c9d4b4a))
+* **server:** refuse 2.12 queue joins at once without a lobby ([#466](https://github.com/tekulvw/mag-recomp-server/issues/466)) ([d6af19d](https://github.com/tekulvw/mag-recomp-server/commit/d6af19d198c02d881e7aaa4715487c5fe4683656))
+
 ## [0.16.0](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.15.1...medius-v0.16.0) (2026-11-28)
 
 
