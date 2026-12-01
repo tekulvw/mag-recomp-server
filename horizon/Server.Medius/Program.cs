@@ -488,7 +488,7 @@ namespace Server.Medius
                     if (extras.Count == 0) await LocalDme.StartAsync();
                     else
                     {
-                        // 2.12 test worlds: one more worker per configured mode (Domination, Acquisition) on the same local DME.
+                        // 2.12 test worlds: one more worker per configured mode (Domination, Acquisition, Escalation) on the same local DME.
                         var network = MagNetworkSettings.FromEnvironment();
                         LocalWorlds = new MagLocalGameplayWorlds(LocalDme, extras.Select(extra => new MagExtraWorldSpec(extra.GameType, extra.Mode.Name,
                                 () => new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
@@ -496,7 +496,7 @@ namespace Server.Medius
                             Settings.MagApplicationId, network.Address, 1793u, DmePortBudget);
                         Logger.Info($"Local gameplay worlds: main game_type={Settings.MagGameType}, " + string.Join(", ", extras.Select(extra =>
                             $"{extra.Mode.Name} worker={extra.Host}:{extra.Port} humans={extra.MinimumPlayers}..{extra.MaximumPlayers} " +
-                            $"per_team={string.Join("/", extra.Mode.MinimumPlayersPerTeam)} world_capacity={extra.WorldCapacity}")));
+                            $"{(extra.Mode.ThreeFactions ? "per_faction" : "per_team")}={string.Join("/", extra.MinimumPlayersPerTeam)} world_capacity={extra.WorldCapacity}")));
                         await LocalWorlds.StartAsync();
                     }
                 }

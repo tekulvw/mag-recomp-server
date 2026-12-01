@@ -10,9 +10,15 @@ namespace Server.Medius
     /// <param name="Bots">The profile's bot fill less the humans in the match; zero without bot fill.</param>
     /// <param name="HumanLimit">Humans the match can actually hold: <paramref name="HumanCapacity"/> within the server-wide DME port cap.</param>
     /// <param name="BotFill">The population bots fill the match to, humans included; null without bot fill.</param>
+    /// <param name="Factions">A three-faction (Escalation) match's faction per team, in team order; null for a pair.
+    /// Its <paramref name="AttackingFaction"/> and <paramref name="DefendingFaction"/> (and their humans) are then
+    /// teams 0 and 1, kept for readers that know only a pair.</param>
+    /// <param name="OwnerFaction">A three-faction match's home faction; null for a pair.</param>
+    /// <param name="FactionHumans">A three-faction match's humans per team, in team order; null for a pair.</param>
     public sealed record MagWorldMatchStatus(string ProfileId, int GameType, int AttackingFaction, int DefendingFaction,
         int Humans, int AttackingHumans, int DefendingHumans, int HumanCapacity, int Bots, int WorldCapacity,
-        int HumanLimit = 0, int? BotFill = null);
+        int HumanLimit = 0, int? BotFill = null, IReadOnlyList<int> Factions = null, int? OwnerFaction = null,
+        IReadOnlyList<int> FactionHumans = null);
 
     /// <summary>One configured world for the server status (<c>GET /admin/v1/status</c>).</summary>
     /// <param name="State">See <see cref="MagServerStatus.WorldState"/>.</param>
@@ -69,10 +75,14 @@ namespace Server.Medius
                 int Side(byte faction) => placement.LiveTeamCounts != null && faction < placement.LiveTeamCounts.Count
                     ? placement.LiveTeamCounts[faction] : 0;
                 int humans = placement.LiveCount;
-                match = new MagWorldMatchStatus(current.ProfileId, current.GameType, current.AttackingFaction, current.DefendingFaction,
-                    humans, Side(current.AttackingFaction), Side(current.DefendingFaction), Humans(current),
+                var teams = current.TeamFactions;
+                match = new MagWorldMatchStatus(current.ProfileId, current.GameType, teams[0], teams[1],
+                    humans, Side(teams[0]), Side(teams[1]), Humans(current),
                     current.BotFillTotal is int fill ? Math.Max(0, fill - humans) : 0, current.MaximumPlayers,
                     Limit(Humans(current)), current.BotFillTotal);
+                if (current.ThreeFaction)
+                    match = match with { Factions = Array.AsReadOnly(teams.Select(f => (int)f).ToArray()), OwnerFaction = current.OwnerFaction,
+                        FactionHumans = Array.AsReadOnly(teams.Select(Side).ToArray()) };
             }
             int capacity = match?.HumanCapacity ?? (profiles.Count == 0 ? 0 : profiles.Max(Humans));
             int worldSize = match?.WorldCapacity ?? (profiles.Count == 0 ? 0 : profiles.Max(p => p.MaximumPlayers));
@@ -136,6 +146,27 @@ namespace Server.Medius
                 mediusVersion, gameplayVersion, ProcessStart.Value, now);
         }
 
+        // A three-faction match: the pair fields (teams 0 and 1, for readers that know only a pair) followed by
+        // every team's faction and humans in team order and the map's home faction. A pair match never has these.
+        static object ThreeFactionMatch(MagWorldMatchStatus match) => new
+        {
+            profile_id = match.ProfileId,
+            game_type = match.GameType,
+            attacking_faction = match.AttackingFaction,
+            defending_faction = match.DefendingFaction,
+            humans = match.Humans,
+            attacking_humans = match.AttackingHumans,
+            defending_humans = match.DefendingHumans,
+            human_capacity = match.HumanCapacity,
+            human_limit = match.HumanLimit,
+            bots = match.Bots,
+            bot_fill = match.BotFill,
+            world_capacity = match.WorldCapacity,
+            factions = match.Factions,
+            owner_faction = match.OwnerFaction,
+            faction_humans = match.FactionHumans,
+        };
+
         /// <summary>The <c>GET /admin/v1/status</c> body.</summary>
         public static object Report(string mode, IReadOnlyList<MagWorldStatus> worlds, IReadOnlyList<int> queuedByGameType, int? playersOnline,
             MagDmePortBudget ports, string mediusVersion, string gameplayVersion, DateTime startedAt, DateTime now)
@@ -167,7 +198,7 @@ namespace Server.Medius
                     world_size = world.WorldSize,
                     bot_fill = world.BotFill,
                     pending = world.Pending,
-                    match = world.Match == null ? null : (object)new
+                    match = world.Match == null ? null : world.Match.Factions != null ? ThreeFactionMatch(world.Match) : (object)new
                     {
                         profile_id = world.Match.ProfileId,
                         game_type = world.Match.GameType,

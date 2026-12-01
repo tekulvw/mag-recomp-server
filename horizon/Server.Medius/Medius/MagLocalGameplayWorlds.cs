@@ -12,8 +12,8 @@ using DmeProgram = Server.Dme.Program;
 
 namespace Server.Medius
 {
-    /// <summary>One optional extra local world: the v1.0 lobby game type it serves, its admin name and
-    /// how to create its host (a fresh one for each start attempt).</summary>
+    /// <summary>One optional extra local world: the lobby game type it serves (v1.0 0..3, or the internal
+    /// Escalation type 4), its admin name and how to create its host (a fresh one for each start attempt).</summary>
     public sealed record MagExtraWorldSpec(int GameType, string Name, Func<LocalDmeHost> Create);
 
     /// <summary>
@@ -69,7 +69,7 @@ namespace Server.Medius
             if (extras == null || extras.Count == 0) throw new ArgumentException("At least one extra world is required.", nameof(extras));
             if (extras.Any(extra => extra == null || extra.Create == null || string.IsNullOrEmpty(extra.Name)))
                 throw new ArgumentException("Every extra world needs a name and a factory.", nameof(extras));
-            if (extras.Any(extra => extra.GameType < 0 || extra.GameType > 3)) throw new ArgumentOutOfRangeException(nameof(extras));
+            if (extras.Any(extra => extra.GameType < 0 || extra.GameType > MagMatchProfile.EscalationGameType)) throw new ArgumentOutOfRangeException(nameof(extras));
             if (extras.Select(extra => extra.GameType).Distinct().Count() != extras.Count)
                 throw new ArgumentException("Each mode may have one extra world.", nameof(extras));
             _extras = extras.Select(spec => new ExtraWorld { Spec = spec }).ToArray();
@@ -175,8 +175,11 @@ namespace Server.Medius
             foreach (var (_, extra) in extras) extra.FlushWorldOutput();
         }
 
-        /// <summary>Whether a v1.0 lobby game type goes to an extra world.</summary>
+        /// <summary>Whether a lobby game type goes to an extra world.</summary>
         public bool ServesExtra(uint gameType) => _extras.Any(extra => (uint)extra.Spec.GameType == gameType);
+        // Only a mode join (kind 1) names a game type. Any other kind (a 2.12 join by location, kind 2)
+        // goes to the main world, which refuses it as preference_unsupported (result 2) and logs its value.
+        bool ForExtra(MagJoinGameRequest request) => request.Preference == 1 && ServesExtra(request.Value);
 
         // ---- Lobby ----
         public bool UsesFactionMatchmaking => true;
@@ -186,7 +189,7 @@ namespace Server.Medius
         public void QueueJoin(MagMlsSession session, MagJoinGameRequest request, Action<MagPluginClientMessage> send,
             Func<bool> connected, Action<MagCharacterRecord> notify = null)
         {
-            if (ServesExtra(request.Value))
+            if (ForExtra(request))
             {
                 var extra = ExtraFor((int)request.Value);
                 if (extra == null)
@@ -225,7 +228,7 @@ namespace Server.Medius
 
         public Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify = null)
         {
-            if (!ServesExtra(request.Value)) return Main.JoinAsync(session, request, notify);
+            if (!ForExtra(request)) return Main.JoinAsync(session, request, notify);
             var extra = ExtraFor((int)request.Value);
             return extra != null ? extra.JoinAsync(session, request, notify) : Task.FromResult(Refusal(request.TransactionId));
         }
@@ -250,9 +253,19 @@ namespace Server.Medius
             return status;
         }
 
+        /// <summary>Adds an extra world's rows for its mode to the main status. An Escalation world's arrays carry
+        /// a fifth (internal) game type row; the merged arrays grow to hold it. Only the 2.12 translation reads
+        /// that row (<see cref="Mag212LobbyTranslation"/>), and only a 2.12 server has an Escalation world.</summary>
         public static MagServerStatusResponse Merge(MagServerStatusResponse main, MagServerStatusResponse extra, int extraGameType)
         {
             if (extra == null) return main;
+            if (extra.PlayersInGame.Length > main.PlayersInGame.Length)
+            {
+                var players = main.PlayersInGame; var queues = main.QueueSizes; var enabled = main.QueueEnabled; var minimum = main.MinimumPlayers;
+                Array.Resize(ref players, extra.PlayersInGame.Length); Array.Resize(ref queues, extra.QueueSizes.Length);
+                Array.Resize(ref enabled, extra.QueueEnabled.Length); Array.Resize(ref minimum, Math.Max(minimum.Length, extra.MinimumPlayers.Length));
+                main.PlayersInGame = players; main.QueueSizes = queues; main.QueueEnabled = enabled; main.MinimumPlayers = minimum;
+            }
             for (int i = 0; i < main.PlayersInGame.Length && i < extra.PlayersInGame.Length; i++)
             {
                 main.PlayersInGame[i] += extra.PlayersInGame[i];
@@ -323,7 +336,9 @@ namespace Server.Medius
     /// <param name="GameType">The v1.0 lobby game type the world serves.</param>
     /// <param name="DefaultMinimumPlayers">Humans a match needs when <c>_MINIMUM_PLAYERS</c> is unset;
     /// also the lowest value it accepts and the lowest <c>_MAXIMUM_PLAYERS</c>.</param>
-    /// <param name="MinimumPlayersPerTeam">Humans each side needs to form a match.</param>
+    /// <param name="MinimumPlayersPerTeam">Humans each side needs to form a match: per role (attacking, defending)
+    /// for a two-faction mode, per faction (Valor, Raven, S.V.E.R.) for Escalation, whose
+    /// <c>{Prefix}_MINIMUM_PER_FACTION</c> may set them.</param>
     public sealed record ExtraWorldMode(string Name, string Prefix, int GameType, int DefaultMinimumPlayers, int[] MinimumPlayersPerTeam)
     {
         /// <summary>Domination (2.12 mask <c>0x10</c>, v1.0 type 2): two humans by default, one per side.</summary>
@@ -331,14 +346,22 @@ namespace Server.Medius
         /// <summary>Acquisition (2.12 mask <c>0x04</c>, v1.0 type 1): one human may start a match alone;
         /// the worker's bot-filled profiles fill both sides.</summary>
         public static readonly ExtraWorldMode Acquisition = new("acquisition", "MAG_V212_ACQUISITION", 1, 1, new[] { 0, 0 });
+        /// <summary>Escalation (2.12 mask <c>0x02</c>, internal type 4; no v1.0 type): three factions, one human
+        /// may start a match by default and no faction needs one; the worker's bot-filled profiles fill all three.</summary>
+        public static readonly ExtraWorldMode Escalation = new("escalation", "MAG_V212_ESCALATION", MagMatchProfile.EscalationGameType, 1, new[] { 0, 0, 0 });
         /// <summary>Every mode that may have an extra world, in startup order.</summary>
-        public static readonly IReadOnlyList<ExtraWorldMode> All = Array.AsReadOnly(new[] { Domination, Acquisition });
+        public static readonly IReadOnlyList<ExtraWorldMode> All = Array.AsReadOnly(new[] { Domination, Acquisition, Escalation });
+
+        /// <summary>A three-faction mode (Escalation): its minima are per faction.</summary>
+        public bool ThreeFactions => MinimumPlayersPerTeam.Length == 3;
 
         public string HostVariable => Prefix + "_GAMEPLAY_HOST";
         public string PortVariable => Prefix + "_GAMEPLAY_PORT";
         public string MinimumPlayersVariable => Prefix + "_MINIMUM_PLAYERS";
         public string MaximumPlayersVariable => Prefix + "_MAXIMUM_PLAYERS";
         public string WorldCapacityVariable => Prefix + "_WORLD_CAPACITY";
+        /// <summary>Humans each faction needs, "Valor,Raven,S.V.E.R." (three-faction modes only).</summary>
+        public string MinimumPerFactionVariable => Prefix + "_MINIMUM_PER_FACTION";
 
         /// <summary>The admin name of the extra world serving a v1.0 game type.</summary>
         public static string NameOf(int gameType) => All.FirstOrDefault(mode => mode.GameType == gameType)?.Name ?? "extra";
@@ -357,10 +380,19 @@ namespace Server.Medius
     /// <c>MAG_V212_ACQUISITION_GAMEPLAY_PORT</c> (default 31000), <c>MAG_V212_ACQUISITION_MINIMUM_PLAYERS</c>
     /// (default 1), <c>MAG_V212_ACQUISITION_MAXIMUM_PLAYERS</c> (humans, default 32) and
     /// <c>MAG_V212_ACQUISITION_WORLD_CAPACITY</c> (Characters, default 256). No side needs a human.</item>
+    /// <item>Escalation: <c>MAG_V212_ESCALATION_GAMEPLAY_HOST</c> (required to enable it),
+    /// <c>MAG_V212_ESCALATION_GAMEPLAY_PORT</c> (default 31000), <c>MAG_V212_ESCALATION_MINIMUM_PLAYERS</c>
+    /// (default 1), <c>MAG_V212_ESCALATION_MINIMUM_PER_FACTION</c> (humans per faction as "Valor,Raven,S.V.E.R.",
+    /// default 0,0,0), <c>MAG_V212_ESCALATION_MAXIMUM_PLAYERS</c> (humans, default 32) and
+    /// <c>MAG_V212_ESCALATION_WORLD_CAPACITY</c> (Characters, default 256). Its worker serves only three-faction
+    /// profiles. Unset, an Escalation join (mask 0x02) goes to the main world, which refuses it (mode_not_current).</item>
     /// </list>
     /// The worker advertises its match profiles; it may serve only some faction pairs.
     /// </summary>
-    public sealed record ExtraWorldSettings(ExtraWorldMode Mode, string Host, int Port, int MinimumPlayers, int MaximumPlayers, int WorldCapacity)
+    /// <param name="MinimumPerFaction">Escalation's humans per faction (Valor, Raven, S.V.E.R.); null keeps the
+    /// mode's default minima.</param>
+    public sealed record ExtraWorldSettings(ExtraWorldMode Mode, string Host, int Port, int MinimumPlayers, int MaximumPlayers, int WorldCapacity,
+        IReadOnlyList<int> MinimumPerFaction = null)
     {
         /// <summary>The Domination world's host variable (the original extra world).</summary>
         public static string HostVariable => ExtraWorldMode.Domination.HostVariable;
@@ -381,7 +413,7 @@ namespace Server.Medius
             string host = read(hostVariable);
             if (string.IsNullOrEmpty(host))
             {
-                foreach (var name in new[] { mode.PortVariable, mode.MinimumPlayersVariable, mode.MaximumPlayersVariable, mode.WorldCapacityVariable })
+                foreach (var name in Variables(mode))
                     if (!string.IsNullOrEmpty(read(name))) throw new InvalidDataException(name + " requires " + hostVariable + ".");
                 return null;
             }
@@ -405,11 +437,35 @@ namespace Server.Medius
             int maximum = Number(mode.MaximumPlayersVariable, 32, floor, MagWorldCapacity.LegacyWorldCharacters);
             int minimum = Number(mode.MinimumPlayersVariable, floor, floor, maximum);
             int capacity = Number(mode.WorldCapacityVariable, MagWorldCapacity.MaximumWorldCharacters, maximum, MagWorldCapacity.MaximumWorldCharacters);
-            return new ExtraWorldSettings(mode, host, port, minimum, maximum, capacity);
+            IReadOnlyList<int> perFaction = null;
+            string factions = mode.ThreeFactions ? read(mode.MinimumPerFactionVariable) : null;
+            if (!string.IsNullOrEmpty(factions))
+            {
+                // Three counts (Valor, Raven, S.V.E.R.), each 0..maximum, together at most the maximum.
+                var counts = new List<int>();
+                foreach (var part in factions.Split(','))
+                    counts.Add(int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int count) &&
+                        count <= maximum ? count : -1);
+                if (counts.Count != 3 || counts.Any(count => count < 0) || counts.Sum() > maximum)
+                    throw new InvalidDataException($"{mode.MinimumPerFactionVariable} must be three counts (Valor,Raven,S.V.E.R.) totalling at most {maximum}.");
+                perFaction = counts.AsReadOnly();
+            }
+            return new ExtraWorldSettings(mode, host, port, minimum, maximum, capacity, perFaction);
         }
 
+        // Every variable of a mode besides its host.
+        static IEnumerable<string> Variables(ExtraWorldMode mode)
+        {
+            yield return mode.PortVariable; yield return mode.MinimumPlayersVariable;
+            yield return mode.MaximumPlayersVariable; yield return mode.WorldCapacityVariable;
+            if (mode.ThreeFactions) yield return mode.MinimumPerFactionVariable;
+        }
+
+        /// <summary>The minima the world's host takes: per faction for Escalation, else per side.</summary>
+        public int[] MinimumPlayersPerTeam => MinimumPerFaction?.ToArray() ?? (int[])Mode.MinimumPlayersPerTeam.Clone();
+
         public LocalDmeHostOptions Options(IPAddress address, ushort gameTcpPort) =>
-            new(20231, Mode.GameType, MinimumPlayers, MaximumPlayers, (int[])Mode.MinimumPlayersPerTeam.Clone(), new[] { 0, 1, 2 }, address, gameTcpPort,
+            new(20231, Mode.GameType, MinimumPlayers, MaximumPlayers, MinimumPlayersPerTeam, new[] { 0, 1, 2 }, address, gameTcpPort,
                 worldCapacity: WorldCapacity)
             { GameplayProtocol = 1793, PartialFactionPairs = true };
     }
