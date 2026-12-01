@@ -57,6 +57,10 @@ pub struct BotPopulation {
     pub regional_collision: Option<RegionalCollision>,
     #[serde(default)]
     pub regional_team: Option<u8>,
+    /// Ladders bots climb between navmesh islands
+    /// (`bot_escalation_objectives::ladders`).
+    #[serde(default)]
+    pub ladder_links: Vec<crate::bot_escalation_objectives::ladders::LadderLink>,
 }
 impl BotPopulation {
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, &'static str> {
@@ -105,19 +109,24 @@ impl BotPopulation {
         self.blast.validate()?;
         self.breach.validate()?;
         self.assault.validate()?;
+        crate::bot_escalation_objectives::ladders::validate_links(&self.ladder_links)?;
         if let Some(policy) = &self.objective_policy {
             policy.validate()?;
         }
+        // Slots may name a third team; the world's team count is checked when
+        // the population is installed (`with_bot_population`).
+        let teams = crate::teams::TeamCount::THREE;
         for (i, slot) in self.slots.iter().enumerate() {
             if slot.squad.is_some() != slot.source_spawn.is_some() {
                 return Err("bot_spawn_binding_incomplete");
             }
             if let Some(squad) = slot.squad
-                && replication::SquadAddress::from_index(squad)?.team() != slot.team
+                && replication::SquadAddress::from_index_for_teams(teams, squad)?.team()
+                    != slot.team
             {
                 return Err("bot_spawn_binding_team_mismatch");
             }
-            if slot.team > 1 {
+            if !teams.contains(slot.team) {
                 return Err("invalid_bot_team");
             }
             slot.position.validate()?;
@@ -163,8 +172,9 @@ pub(crate) struct BotRegistry {
     pub(super) firearm_cursor: u16,
     pub(super) delay_book: crate::bot_traffic_costs::Book,
     /// Sides whose bots have taken their first lives this match; a side
-    /// waits for its first wave only before then.
-    pub(super) sides_started: [bool; 2],
+    /// waits for its first wave only before then. One entry per possible
+    /// team; a two-team world never uses the third.
+    pub(super) sides_started: [bool; crate::teams::MAX_TEAMS],
     /// The structure gates the spawn caches below were routed through.
     pub(super) spawn_route_gates: Option<(u64, u32)>,
     /// Placements per (spawn point, population source spawn).
@@ -261,6 +271,8 @@ pub(super) struct WorldBot {
     pub(super) life_spawn: Option<u16>,
     /// Set while this life comes down under its parachute.
     pub(crate) descent: Option<crate::bot_parachute::Descent>,
+    /// Set while this life is on a ladder (`bot_escalation_objectives::ladders`).
+    pub(crate) climb: Option<crate::bot_escalation_objectives::ladders::Climb>,
     pub(super) move_attempted: bool,
     due_respawn_wave: Option<(u32, Duration)>,
     respawn_wait: Option<Duration>,
@@ -665,13 +677,14 @@ impl BotRegistry {
         let stalled = now.saturating_sub(owner.progress_at).as_secs_f64();
         Some((service - elapsed).max(stalled).clamp(0., maximum))
     }
-    /// The first of the 32 squads whose [`Self::members`] include bot `index`
-    /// (its own squad), or `u16::MAX`, without scanning every squad.
+    /// The first of the squads (32, or 48 with a third team) whose
+    /// [`Self::members`] include bot `index` (its own squad), or `u16::MAX`,
+    /// without scanning every squad.
     pub(crate) fn squad_of(&self, index: u16) -> u16 {
         self.bots
             .get(&index)
             .map(|b| b.target.squad.squad_index())
-            .filter(|squad| *squad < 32)
+            .filter(|squad| *squad < 16 * crate::teams::MAX_TEAMS as u16)
             .unwrap_or(u16::MAX)
     }
     pub(crate) fn members(&self, squad: u16) -> impl Iterator<Item = u16> + '_ {
@@ -868,6 +881,7 @@ impl WorldBot {
     ) -> Result<Vec<u8>, &'static str> {
         let runtime = self.target.runtime.ok_or("bot_runtime_missing")?;
         let descent = self.descent.filter(|_| self.health > 0);
+        let climb = self.climb.filter(|_| self.health > 0);
         let physical = replication::CharacterRespawn {
             sequence: 1,
             timestamp_ms: now.as_millis() as u32,
@@ -880,6 +894,8 @@ impl WorldBot {
                 }
             } else if descent.is_some() {
                 crate::bot_parachute::parachute_state()
+            } else if let Some(climb) = climb {
+                climb.state()
             } else {
                 replication::CharacterState {
                     state: 1,
@@ -921,6 +937,20 @@ impl WorldBot {
                 voice: kit.voice,
             })
     }
+}
+/// The side a shrinking population retires a bot from: the fullest, ties to
+/// the higher team (two teams: team 0 only when it has more).
+fn fullest_side(counts: impl Iterator<Item = (u8, usize)>) -> u8 {
+    counts
+        .max_by_key(|&(team, count)| (count, team))
+        .map_or(0, |(team, _)| team)
+}
+/// The order a growing population tries its sides in: the emptiest first,
+/// ties to the lower team (two teams: team 0 unless it has more).
+fn fill_order(counts: impl Iterator<Item = (u8, usize)>) -> Vec<u8> {
+    let mut order: Vec<_> = counts.collect();
+    order.sort_by_key(|&(team, count)| (count, team));
+    order.into_iter().map(|(team, _)| team).collect()
 }
 fn regional_slot_source_active(catalog: &spawn_catalog::SpawnCatalog, slot: &BotSlot) -> bool {
     let (Some(squad), Some(source)) = (slot.squad, slot.source_spawn) else {
@@ -1214,11 +1244,21 @@ impl<W: Write> Engine<W> {
         if total > self.bot_names.len() {
             return Err("bot_names_insufficient_capacity");
         }
+        let teams = self.team_count();
         if !(2..=256).contains(&total)
             || total > self.admission_capacity_for(20231)
-            || total > self.match_profile().team_capacity * 2
+            || total > self.match_profile().team_capacity * teams.len()
         {
             return Err("bot_population_capacity");
+        }
+        // Every slot plays one of this world's teams.
+        for slot in &config.slots {
+            if !teams.contains(slot.team) {
+                return Err("invalid_bot_team");
+            }
+            if let Some(squad) = slot.squad {
+                replication::SquadAddress::from_index_for_teams(teams, squad)?;
+            }
         }
         if config.map_name != self.map_name() {
             return Err("bot_population_map_profile_mismatch");
@@ -1233,8 +1273,10 @@ impl<W: Write> Engine<W> {
             return Err("bot_population_full_match_spawn_binding_required");
         }
         if config.regional_team.is_none() {
-            for team in 0..2 {
-                if config.slots.iter().filter(|s| s.team == team).count() < total.div_ceil(2) {
+            for team in teams.teams() {
+                if config.slots.iter().filter(|s| s.team == team).count()
+                    < total.div_ceil(teams.len())
+                {
                     return Err("bot_population_insufficient_slots");
                 }
             }
@@ -1249,10 +1291,7 @@ impl<W: Write> Engine<W> {
         {
             return Err("bot_navmesh_drop_speed_profile");
         }
-        for faction in [
-            self.match_profile().attacking_faction,
-            self.match_profile().defending_faction,
-        ] {
+        for &faction in self.match_profile().factions.iter() {
             let index = self
                 .item_catalog
                 .bootstrap_default_inventory_index(faction)
@@ -1274,6 +1313,16 @@ impl<W: Write> Engine<W> {
                     .ok_or("bot_navmesh_geometry_unavailable")?,
             )
             .map_err(|e| e.0)?;
+        }
+        // Ladders join islands of the mesh bots walk; without one there is
+        // nothing to join and they are refused.
+        if !config.ladder_links.is_empty() {
+            crate::bot_escalation_objectives::ladders::validate_on_mesh(
+                self.navmesh_world
+                    .as_ref()
+                    .ok_or("ladder_links_require_navmesh")?,
+                &config.ladder_links,
+            )?;
         }
         if self
             .navmesh_world
@@ -1313,7 +1362,7 @@ impl<W: Write> Engine<W> {
         }
         if config.regional_team.is_none()
             && config.slots.iter().all(|s| s.squad.is_some())
-            && total == self.match_profile().team_capacity * 2
+            && total == self.match_profile().team_capacity * teams.len()
         {
             for squad in &self
                 .spawn_catalog
@@ -1849,8 +1898,9 @@ impl<W: Write> Engine<W> {
         &self,
         id: u16,
         now: Duration,
-        respawn_delays: [u32; 2],
+        respawn_delays: impl Into<crate::teams::PerTeam<u32>>,
     ) -> Result<Option<Duration>, &'static str> {
+        let respawn_delays = respawn_delays.into();
         let bot = &self.bot_registry.bots[&id];
         // A downed bot joins its wave only once it bleeds out or is finished.
         if bot.health != 0 || bot.downed.is_some() {
@@ -1910,7 +1960,10 @@ impl<W: Write> Engine<W> {
             && !self.peers.values().chain(self.active.iter()).any(|a| {
                 a.entered_game && a.ready_for_updates && a.life.is_alive() && !a.is_mounted()
             })
-            && !(0..2).any(|team| self.bot_team_first_wave(team).is_some_and(|due| due <= now))
+            && !self
+                .team_count()
+                .teams()
+                .any(|team| self.bot_team_first_wave(team).is_some_and(|due| due <= now))
         {
             return Ok(Vec::new());
         }
@@ -2032,8 +2085,7 @@ impl<W: Write> Engine<W> {
             .unwrap()
             .regional_collision
             .clone();
-        // Two-team bots only until the three-team bot work widens them.
-        let respawn_delays = self.match_profile().spawn_wave_ms.two_teams()?;
+        let respawn_delays = self.match_profile().spawn_wave_ms;
         let mut perception_holds = self.bot_perception.held_ids();
         // A bot the cover layer is moving keeps walking.
         perception_holds.retain(|id| !self.bot_cover.controls(*id));
@@ -2114,6 +2166,7 @@ impl<W: Write> Engine<W> {
                     Err(error) => return Err(error.code()),
                 }
                 bot.respawn_wait = None;
+                bot.climb = None;
                 // A drop zone life starts in the air above its landing spot
                 // (bot_parachute).
                 bot.descent = drop_zone.and_then(|(airborne_y, _)| {
@@ -2190,6 +2243,11 @@ impl<W: Write> Engine<W> {
             // Under its parachute a bot only comes down (bot_parachute).
             if bot.descent.is_some() {
                 self.tick_bot_descent(id, now, &mut packets, &mut receipts)?;
+                continue;
+            }
+            // On a ladder a bot only climbs (bot_escalation_objectives::ladders).
+            if bot.climb.is_some() {
+                self.tick_bot_climb(id, now, &mut packets, &mut receipts)?;
                 continue;
             }
             if !bot.has_supply_action()
@@ -3684,9 +3742,10 @@ impl<W: Write> Engine<W> {
     /// The first spawn wave a side's bots wait for before their first
     /// lives, or None when they need not wait. A side with a human confirmed
     /// waits for its own first wave, unless one of its humans is already
-    /// alive. A side without a human or clock counts as confirmed when the
-    /// other side's first human did, so each side keeps its authored initial
-    /// spawn delay: retail defenders come in before attackers.
+    /// alive. A side without a human or clock counts as confirmed when
+    /// another side's first human did (the earliest such side), so each side
+    /// keeps its authored initial spawn delay: retail defenders come in
+    /// before attackers.
     pub(crate) fn bot_team_first_wave(&self, team: u8) -> Option<Duration> {
         let humans = |side: usize| {
             self.peers
@@ -3701,12 +3760,19 @@ impl<W: Write> Engine<W> {
         if let Some(clock) = self.team_waves[team] {
             return humans(team).next().map(|_| clock.first_deadline);
         }
-        let other = 1 - team;
         let delays = self.match_profile().initial_spawn_delay_ms;
-        humans(other).next()?;
-        self.team_waves[other]?
-            .first_deadline
-            .checked_sub(Duration::from_millis(u64::from(delays[other])))?
+        // When each other side's first human confirmed, from its clock.
+        self.team_waves
+            .others(team as u8)
+            .filter_map(|(other, clock)| {
+                let other = usize::from(other);
+                humans(other).next()?;
+                clock
+                    .as_ref()?
+                    .first_deadline
+                    .checked_sub(Duration::from_millis(u64::from(delays[other])))
+            })
+            .min()?
             .checked_add(Duration::from_millis(u64::from(delays[team])))
     }
 
@@ -3762,7 +3828,7 @@ impl<W: Write> Engine<W> {
                         .filter(|b| b.target.squad.team() == team)
                         .count()
             };
-            let team = if counts(0) > counts(1) { 0 } else { 1 };
+            let team = fullest_side(self.team_count().teams().map(|team| (team, counts(team))));
             let id = self
                 .last_filled_bot(Some(team))
                 .or_else(|| self.last_filled_bot(None))
@@ -3771,8 +3837,9 @@ impl<W: Write> Engine<W> {
         }
         // A forced ID replacement may remove the other side's bot. Retire an
         // overfull-side bot, then refill the underfull side; never evict humans.
+        let teams = self.team_count();
         if config.regional_team.is_none() {
-            for team in 0..2 {
+            for team in teams.teams() {
                 loop {
                     let count = humans.iter().filter(|h| h.1 == team).count()
                         + self
@@ -3781,7 +3848,7 @@ impl<W: Write> Engine<W> {
                             .values()
                             .filter(|b| b.target.squad.team() == team)
                             .count();
-                    if count <= self.bot_registry.total.div_ceil(2) {
+                    if count <= self.bot_registry.total.div_ceil(teams.len()) {
                         break;
                     }
                     let Some(id) = self.last_filled_bot(Some(team)) else {
@@ -3819,7 +3886,10 @@ impl<W: Write> Engine<W> {
         // The first wave each side's bots wait for, as the humans set it;
         // bots allocated below do not move it. A side that has started
         // refills at any time.
-        let first_waves = [self.bot_team_first_wave(0), self.bot_team_first_wave(1)];
+        let first_waves: Vec<_> = teams
+            .teams()
+            .map(|team| self.bot_team_first_wave(team))
+            .collect();
         let sides_started = self.bot_registry.sides_started;
         let started = |team: u8| {
             sides_started[usize::from(team)]
@@ -3836,15 +3906,15 @@ impl<W: Write> Engine<W> {
                         .count()
             };
             // A side whose first wave is still ahead waits for it; the other
-            // side fills meanwhile, up to its half.
+            // sides fill meanwhile, up to their share. The emptiest side
+            // fills first (ties: the lower team).
             let team = match config.regional_team {
                 Some(team) => team,
                 None => {
-                    let preferred = if counts(0) <= counts(1) { 0 } else { 1 };
-                    let half = self.bot_registry.total.div_ceil(2);
-                    match [preferred, 1 - preferred]
+                    let share = self.bot_registry.total.div_ceil(teams.len());
+                    match fill_order(teams.teams().map(|team| (team, counts(team))))
                         .into_iter()
-                        .find(|&team| started(team) && counts(team) < half)
+                        .find(|&team| started(team) && counts(team) < share)
                     {
                         Some(team) => team,
                         None => break,
@@ -3899,14 +3969,15 @@ impl<W: Write> Engine<W> {
                 break;
             };
             // Bots leave the human range for last; see world_capacity.
-            let Some(index) = world_capacity::bot_index_order(
+            let Some(index) = world_capacity::bot_index_order_for(
                 self.match_profile().team_capacity,
+                teams,
                 self.admission_capacity(),
             )
             .find(|i| !human_ids.contains(i) && !self.bot_registry.bots.contains_key(i)) else {
                 return Err("bot_population_no_free_character_index");
             };
-            let squad = replication::SquadAddress::from_index(squad)?;
+            let squad = replication::SquadAddress::from_index_for_teams(teams, squad)?;
             let used_roles: BTreeSet<_> = self
                 .bot_registry
                 .bots
@@ -3917,11 +3988,10 @@ impl<W: Write> Engine<W> {
             let role_slot = (0..8)
                 .find(|role| !used_roles.contains(role))
                 .ok_or("bot_population_no_free_role")?;
-            let faction = if team == 0 {
-                self.match_profile().attacking_faction
-            } else {
-                self.match_profile().defending_faction
-            };
+            let faction = self
+                .match_profile()
+                .faction_of(team)
+                .ok_or("invalid_bot_team")?;
             let generation = self
                 .bot_registry
                 .generations
@@ -4113,6 +4183,7 @@ impl<W: Write> Engine<W> {
                     task_before_down: None,
                     life_spawn: spawn.spawn_point,
                     descent: None,
+                    climb: None,
                     move_attempted: false,
                     due_respawn_wave: None,
                     respawn_wait: None,
@@ -4150,10 +4221,13 @@ impl<W: Write> Engine<W> {
         self.bot_registry.spawn_route_gates = None;
         self.bot_registry.spawn_candidates = Default::default();
         self.bot_spawn_routes.forget();
-        self.bot_registry.sides_started = [false; 2];
+        self.bot_registry.sides_started = Default::default();
     }
 }
 
+#[cfg(test)]
+#[path = "bot_three_team_tests.rs"]
+pub(crate) mod three_team_tests;
 #[cfg(test)]
 pub(crate) mod identity_tests {
     use super::*;
