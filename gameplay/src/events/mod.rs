@@ -6,6 +6,7 @@ mod abilities;
 mod combat;
 mod control;
 mod corrections;
+mod escalation;
 mod falling;
 mod objectives;
 mod orders;
@@ -634,6 +635,29 @@ impl<W: Write> Engine<W> {
             && let Some(chain) = self.acquisition_arrival_chain(request.target_object_id)
         {
             return self.event_acquisition_arrival_request(&event, *request, chain, now, wall_secs);
+        }
+        // Escalation's capture points take their requests here; anything else
+        // (a release after a lost life, a server-only kind) keeps the
+        // generic objective path below.
+        if self.escalation.is_some()
+            && self.match_started
+            && self.match_terminal.is_none()
+            && event.rt_type == 0x3d
+            && event.plugin_id == Some(1)
+            && matches!(event.direction, Direction::ClientToServer)
+            && (self.world_tick_enabled
+                || self.maximum_players > 1
+                || active.replication_history.len() < MAX_REPLICATION_HISTORY)
+            && let Ok(protocol::GameMessage::ObjectiveInteraction(request)) = &decoded.message
+            && matches!(
+                request.kind,
+                protocol::ObjectiveInteractionKind::Activate
+                    | protocol::ObjectiveInteractionKind::Deactivate
+                    | protocol::ObjectiveInteractionKind::Release
+            )
+            && let Some(actor) = objectives::actor(active)
+        {
+            return self.event_escalation_interaction(&event, *request, actor, now, wall_secs);
         }
         if (self.domination_gameplay.is_some() || self.acquisition_gameplay.is_some())
             && self.match_started

@@ -209,9 +209,6 @@ impl Board {
     /// Activated (its controller), unless that team already owns it (a
     /// capture that owns on activation). While its owner stops a capture
     /// (Deactivating) the owner is the one acting, so no capture is shown.
-    // Called by the world once an Escalation match drives it; until then
-    // only tests do.
-    #[allow(dead_code)]
     pub(crate) fn from_escalation(
         game: &crate::escalation_rules::Escalation,
         config: &crate::escalation_config::Config,
@@ -220,7 +217,7 @@ impl Board {
         use crate::escalation_objectives::{NO_TEAM, PointState};
         let o = &config.objectives;
         let mut points = Vec::with_capacity(4);
-        for capture in [o.a, o.b, o.c, o.d] {
+        for capture in [&o.a, &o.b, &o.c, &o.d] {
             let point = game
                 .point(capture.token)
                 .ok_or("invalid_bot_escalation_board")?;
@@ -258,9 +255,6 @@ impl<W: Write> Engine<W> {
     /// or `None` to stop. A round reset clears the board with the rest of the
     /// bot world; the rules publish the next round's board when it starts. A
     /// board for another team count than the world's is refused.
-    // Called by the Escalation rules once they drive a match
-    // (escalation_match_flow.rs); until then only tests do.
-    #[allow(dead_code)]
     pub(crate) fn set_bot_escalation_board(
         &mut self,
         board: Option<Board>,

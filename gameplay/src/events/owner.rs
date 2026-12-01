@@ -1239,46 +1239,24 @@ fn plan_update_reply<W: Write>(
         && active.objective_delta.is_none()
         && (ctx.engine.wire_profile.application_id() == 20231
             || active.emplacement_creation.is_some())
-        && ctx.engine.match_profile().has_objectives
+        && (ctx.engine.match_profile().has_objectives || ctx.engine.escalation.is_some())
     {
         let timestamp = now.as_millis() as u32;
-        let catalog = ctx
-            .engine
-            .objective_catalog
-            .as_ref()
-            .ok_or("retail_objective_catalog_required")?;
-        let (packets, sequence_batches) = if let Some(world) = ctx
-            .engine
-            .objective_world
-            .as_ref()
-            .filter(|w| !w.is_pristine())
+        // Escalation sends every point with its owner and controller, so a
+        // late joiner sees owned points as owned.
+        let (packets, sequence_batches, objective_count) = if let Some((packets, count)) =
+            ctx.engine.escalation_bootstrap(next_sequence, timestamp)?
         {
-            let sequences = if let Some(gameplay) = &ctx.engine.domination_gameplay {
-                gameplay.current_sequences()
-            } else if let Some(gameplay) = &ctx.engine.acquisition_gameplay {
-                gameplay.current_structural_sequences()
-            } else {
-                Vec::new()
-            };
-            (
-                world
-                    .snapshot(next_sequence, timestamp)
-                    .encode_bootstrap_batches(ctx.engine.wire_profile)?,
-                replication::ObjectiveSequenceDelta::encode_batches(
-                    &sequences,
-                    timestamp,
-                    ctx.engine.wire_profile,
-                )?,
-            )
+            (packets, Vec::new(), count)
         } else {
-            (
-                vec![
-                    catalog
-                        .snapshot(next_sequence, timestamp)
-                        .encode_with_profile(ctx.engine.wire_profile)?,
-                ],
-                Vec::new(),
-            )
+            let catalog = ctx
+                .engine
+                .objective_catalog
+                .as_ref()
+                .ok_or("retail_objective_catalog_required")?;
+            let (packets, sequence_batches) =
+                retail_objective_bootstrap(ctx.engine, catalog, next_sequence, timestamp)?;
+            (packets, sequence_batches, catalog.object_count())
         };
         if (!ctx.engine.world_tick_enabled
             && ctx.engine.maximum_players == 1
@@ -1298,7 +1276,7 @@ fn plan_update_reply<W: Write>(
         plan.outgoing = Some(first.clone());
         plan.replication.objective_delta = Some(first);
         plan.replication.objective_control_tail = packets.collect();
-        plan.replication.objective_count = catalog.object_count();
+        plan.replication.objective_count = objective_count;
         plan.replication.domination_sequence_batches = sequence_batches;
     } else if active.ready_for_updates
         && h.nak_sequence == 0
@@ -1581,4 +1559,48 @@ fn plan_update_reply<W: Write>(
         }
     }
     Ok(())
+}
+
+/// Objective control pages and their sequence pages.
+type ObjectivePages = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+/// The objective bootstrap of a catalog world: the live objective world once
+/// it changed (with any Domination or Acquisition sequences), otherwise the
+/// catalog's authored states.
+fn retail_objective_bootstrap<W: Write>(
+    engine: &Engine<W>,
+    catalog: &objective_catalog::ObjectiveCatalog,
+    next_sequence: u32,
+    timestamp: u32,
+) -> Result<ObjectivePages, &'static str> {
+    Ok(
+        if let Some(world) = engine.objective_world.as_ref().filter(|w| !w.is_pristine()) {
+            let sequences = if let Some(gameplay) = &engine.domination_gameplay {
+                gameplay.current_sequences()
+            } else if let Some(gameplay) = &engine.acquisition_gameplay {
+                gameplay.current_structural_sequences()
+            } else {
+                Vec::new()
+            };
+            (
+                world
+                    .snapshot(next_sequence, timestamp)
+                    .encode_bootstrap_batches(engine.wire_profile)?,
+                replication::ObjectiveSequenceDelta::encode_batches(
+                    &sequences,
+                    timestamp,
+                    engine.wire_profile,
+                )?,
+            )
+        } else {
+            (
+                vec![
+                    catalog
+                        .snapshot(next_sequence, timestamp)
+                        .encode_with_profile(engine.wire_profile)?,
+                ],
+                Vec::new(),
+            )
+        },
+    )
 }

@@ -13,19 +13,26 @@
 //!   "map_name": "<level name>",
 //!   "source": {"<input name>": "<sha256 of that input>"},
 //!   "objectives": {
-//!     "a": {"token": "0x…", "initial_active_state": 4, "activate_ms": 3000,
-//!           "complete_ms": 20000, "deactivate_ms": 3000,
-//!           "own_on_activation": true, "can_deactivate": true},
+//!     "a": {"token": "0x…", "object_index": 1, "initial_active_state": 4,
+//!           "activate_ms": 3000, "complete_ms": 20000, "deactivate_ms": 3000,
+//!           "own_on_activation": true, "can_deactivate": true,
+//!           "position": [x, y, z], "maximum_distance_m": 5.0,
+//!           "distance_policy": "authored_trigger_box",
+//!           "trigger_volumes": [{"centre": [x, y, z],
+//!             "axes": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+//!             "half_extents": [hx, hy, hz]}]},
 //!     "b": {…}, "c": {…},
-//!     "d": {"token": "0x…", "initial_active_state": 3, "activate_ms": 3000,
-//!           "complete_ms": 30000, "deactivate_ms": 3000,
-//!           "own_on_activation": false, "can_deactivate": true},
-//!     "marker": {"token": "0x…", "initial_active_state": 0},
+//!     "d": {"token": "0x…", "object_index": 4, "initial_active_state": 3,
+//!           "activate_ms": 3000, "complete_ms": 30000, "deactivate_ms": 3000,
+//!           "own_on_activation": false, "can_deactivate": true, "position": …,
+//!           "maximum_distance_m": …, "distance_policy": …, "trigger_volumes": […]},
+//!     "marker": {"token": "0x…", "object_index": 5, "initial_active_state": 0},
 //!     "helicopter_spawns": {
-//!       "objectives": [{"token": "0x…", "initial_active_state": 0, "initial_owner": 2}, …],
+//!       "objectives": [{"token": "0x…", "object_index": 6, "initial_active_state": 0,
+//!                       "initial_owner": 2}, …],
 //!       "completes": ["0x…", "0x…"]
 //!     },
-//!     "inert": [{"token": "0x…", "initial_active_state": 0}]
+//!     "inert": [{"token": "0x…", "object_index": 9, "initial_active_state": 0}]
 //!   },
 //!   "rules": {
 //!     "starting_points": [800, 800, 800], "clock_ms": 1200000,
@@ -39,16 +46,25 @@
 //! }
 //! ```
 //!
+//! `object_index` is the objective's index in the level's objective pool (the
+//! low 16 bits of its network ID `0x0c80_0000 | index`, below 128): the
+//! StateActor publications and the client's objective requests use it. A
+//! capture point's range is the same shape as an objective catalog
+//! interaction's: `distance_policy` `authored_trigger_box` with one
+//! `trigger_volumes` box per trigger (the level's trigger volumes; `position`
+//! and `maximum_distance_m` are kept for bots and records), or
+//! `development_point_distance` (a sphere of `maximum_distance_m` around
+//! `position`, no boxes) for synthetic worlds.
+//!
 //! `initial_active_state` is the level's authored enum (0 Deactivated,
 //! 1 Completed, 2 Inactive, 3 Locked, 4 Neutral). `initial_owner` is a team
 //! slot (0–2), never a faction; it is optional and absent means no owner.
 //! A, B and C start Neutral and D starts Locked, which is what the rules
 //! assume. Every team slot plays one faction through the match profile's
 //! `factions`; nothing here names a faction.
-#![cfg_attr(not(test), allow(dead_code))] // Driven by escalation_match_flow; see its notes.
-
 use crate::{
     escalation_objectives::{PointState, Timings},
+    objective_range::{ObjectiveRange, TriggerBox},
     spawn_catalog::MatchProfile,
     teams::{ESCALATION_GAME_TYPE, PerTeam, TeamCount},
 };
@@ -65,6 +81,8 @@ const MAX_CONFIG_BYTES: usize = 64 * 1024;
 /// Longest hold or timer any objective may name (10 minutes).
 const MAX_HOLD_MS: u32 = 600_000;
 const MAX_LISTED_OBJECTIVES: usize = 32;
+/// The level's objective pool has 128 slots (`ObjectiveControlSnapshot`).
+const MAX_OBJECT_INDEX: u16 = 127;
 
 /// An objective's authored name token, written `"0x"` and eight hex digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -108,10 +126,11 @@ pub struct Objectives {
 }
 
 /// A capture point: A, B, C or D.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapturePoint {
     pub token: Token,
+    pub object_index: u16,
     pub initial_active_state: u8,
     #[serde(default)]
     pub initial_owner: Option<u8>,
@@ -120,8 +139,35 @@ pub struct CapturePoint {
     pub deactivate_ms: u32,
     pub own_on_activation: bool,
     pub can_deactivate: bool,
+    /// Where a player stands to act on the point (see the module notes).
+    pub position: [f32; 3],
+    pub maximum_distance_m: f32,
+    pub distance_policy: String,
+    #[serde(default)]
+    pub trigger_volumes: Vec<TriggerBox>,
 }
 impl CapturePoint {
+    /// The trigger a capture, stop or hold must be in.
+    pub(crate) fn range(&self) -> ObjectiveRange<'_> {
+        ObjectiveRange {
+            position: self.position,
+            maximum_distance_m: self.maximum_distance_m,
+            volumes: &self.trigger_volumes,
+        }
+    }
+    fn valid_range(&self) -> bool {
+        self.position.iter().all(|v| v.is_finite())
+            && (self.distance_policy != crate::objective_range::AUTHORED_TRIGGER_BOX
+                || !self.trigger_volumes.is_empty())
+            && u8::try_from(self.trigger_volumes.len()).is_ok_and(|count| {
+                ObjectiveRange::validate(
+                    &self.distance_policy,
+                    self.maximum_distance_m,
+                    count,
+                    &self.trigger_volumes,
+                )
+            })
+    }
     pub fn timings(&self) -> Timings {
         Timings {
             activate_ms: self.activate_ms,
@@ -142,6 +188,7 @@ impl CapturePoint {
 #[serde(deny_unknown_fields)]
 pub struct RulePoint {
     pub token: Token,
+    pub object_index: u16,
     pub initial_active_state: u8,
     #[serde(default)]
     pub initial_owner: Option<u8>,
@@ -211,17 +258,51 @@ impl Config {
     /// Every objective token with its initial state and owner, the capture
     /// points first (A, B, C, D), then the marker, the helicopter spawns and
     /// the inert objectives.
+    #[cfg(test)]
     pub fn listed(&self) -> impl Iterator<Item = (Token, u8, Option<u8>)> + '_ {
+        self.indexed()
+            .map(|(token, _, state, owner)| (token, state, owner))
+    }
+    /// [`Self::listed`] with each objective's index in the level's pool.
+    fn indexed(&self) -> impl Iterator<Item = (Token, u16, u8, Option<u8>)> + '_ {
         let o = &self.objectives;
-        [o.a, o.b, o.c, o.d]
-            .into_iter()
-            .map(|p| (p.token, p.initial_active_state, p.initial_owner))
+        self.captures()
+            .map(|p| {
+                (
+                    p.token,
+                    p.object_index,
+                    p.initial_active_state,
+                    p.initial_owner,
+                )
+            })
             .chain(
                 std::iter::once(&o.marker)
                     .chain(&o.helicopter_spawns.objectives)
                     .chain(&o.inert)
-                    .map(|p| (p.token, p.initial_active_state, p.initial_owner)),
+                    .map(|p| {
+                        (
+                            p.token,
+                            p.object_index,
+                            p.initial_active_state,
+                            p.initial_owner,
+                        )
+                    }),
             )
+    }
+    /// A, B, C and D.
+    pub fn captures(&self) -> impl Iterator<Item = &CapturePoint> + '_ {
+        let o = &self.objectives;
+        [&o.a, &o.b, &o.c, &o.d].into_iter()
+    }
+    /// The capture point (A, B, C or D) at `object_index`.
+    pub fn capture_at(&self, object_index: u16) -> Option<&CapturePoint> {
+        self.captures().find(|p| p.object_index == object_index)
+    }
+    /// The objective index of `token`, for its StateActor.
+    pub fn object_index(&self, token: Token) -> Option<u16> {
+        self.indexed()
+            .find(|(listed, ..)| *listed == token)
+            .map(|(_, index, ..)| index)
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -245,9 +326,12 @@ impl Config {
             return Err(INVALID);
         }
         let mut tokens = BTreeSet::new();
-        for (token, state, owner) in self.listed() {
+        let mut indices = BTreeSet::new();
+        for (token, index, state, owner) in self.indexed() {
             let state = PointState::from_initial_active_state(state).ok_or(INVALID)?;
             if !tokens.insert(token)
+                || index > MAX_OBJECT_INDEX
+                || !indices.insert(index)
                 || owner.is_some_and(|team| team > 2)
                 || (state == PointState::Neutral && owner.is_some())
             {
@@ -269,12 +353,12 @@ impl Config {
         {
             return Err(INVALID);
         }
-        let captures = [o.a, o.b, o.c, o.d];
-        if captures.iter().any(|p| {
+        if self.captures().any(|p| {
             [p.activate_ms, p.complete_ms, p.deactivate_ms]
                 .iter()
                 .any(|ms| !(1..=MAX_HOLD_MS).contains(ms))
-        }) || [o.a, o.b, o.c]
+                || !p.valid_range()
+        }) || [&o.a, &o.b, &o.c]
             .iter()
             .any(|p| p.initial_state() != PointState::Neutral)
             || o.d.initial_state() != PointState::Locked
@@ -329,28 +413,31 @@ pub(crate) mod tests {
 
     /// A synthetic map: the shape of a real file with made-up tokens.
     pub(crate) fn synthetic() -> Value {
-        let capture = |token: &str, state: u8, complete: u32, own: bool| {
-            json!({"token":token,"initial_active_state":state,"activate_ms":3000,
-                "complete_ms":complete,"deactivate_ms":3000,"own_on_activation":own,
-                "can_deactivate":true})
+        // Each capture point is a 5 m sphere around a point on the x axis.
+        let capture = |token: &str, index: u16, state: u8, complete: u32, own: bool| {
+            json!({"token":token,"object_index":index,"initial_active_state":state,
+                "activate_ms":3000,"complete_ms":complete,"deactivate_ms":3000,
+                "own_on_activation":own,"can_deactivate":true,
+                "position":[f32::from(index) * 100.0, 0.0, 0.0],"maximum_distance_m":5.0,
+                "distance_policy":"development_point_distance"})
         };
         json!({
             "format":"mag_escalation_config","schema_version":1,"map_name":"synthetic_escalation",
             "source":{"rules":"0".repeat(64)},
             "objectives":{
-                "a":capture("0x000000a1",4,20000,true),
-                "b":capture("0x000000b1",4,20000,true),
-                "c":capture("0x000000c1",4,20000,true),
-                "d":capture("0x000000d1",3,30000,false),
-                "marker":{"token":"0x000000e1","initial_active_state":0},
+                "a":capture("0x000000a1",1,4,20000,true),
+                "b":capture("0x000000b1",2,4,20000,true),
+                "c":capture("0x000000c1",3,4,20000,true),
+                "d":capture("0x000000d1",4,3,30000,false),
+                "marker":{"token":"0x000000e1","object_index":5,"initial_active_state":0},
                 "helicopter_spawns":{
                     "objectives":[
-                        {"token":"0x000000f1","initial_active_state":0,"initial_owner":2},
-                        {"token":"0x000000f2","initial_active_state":0,"initial_owner":2},
-                        {"token":"0x000000f3","initial_active_state":0,"initial_owner":2},
-                        {"token":"0x000000f4","initial_active_state":0,"initial_owner":2}],
+                        {"token":"0x000000f1","object_index":6,"initial_active_state":0,"initial_owner":2},
+                        {"token":"0x000000f2","object_index":7,"initial_active_state":0,"initial_owner":2},
+                        {"token":"0x000000f3","object_index":8,"initial_active_state":0,"initial_owner":2},
+                        {"token":"0x000000f4","object_index":9,"initial_active_state":0,"initial_owner":2}],
                     "completes":["0x000000f1","0x000000f3"]},
-                "inert":[{"token":"0x000000aa","initial_active_state":0}]
+                "inert":[{"token":"0x000000aa","object_index":10,"initial_active_state":0}]
             },
             "rules":{"starting_points":[800,800,800],"clock_ms":1200000,"end_game_delay_ms":2000,
                 "major_victory_percent":50,"bleed_interval_ms":15000,"single_hold_bleed_points":15,
@@ -385,6 +472,14 @@ pub(crate) mod tests {
             PointState::Deactivated
         );
         assert_eq!(config.listed().count(), 10);
+        assert_eq!(config.object_index(Token(0xd1)), Some(4));
+        assert_eq!(config.object_index(Token(0xaa)), Some(10));
+        assert_eq!(config.capture_at(2).map(|p| p.token), Some(Token(0xb1)));
+        assert!(config.capture_at(5).is_none());
+        let a = config.objectives.a.range();
+        let at = |x: f32| crate::replication::CharacterPosition { x, y: 0.0, z: 0.0 };
+        assert!(a.contains(at(104.0)));
+        assert!(!a.contains(at(106.0)));
         assert_eq!(config.rules.starting_points, [800, 800, 800]);
         assert_eq!(
             config.validate_match("synthetic_escalation", &escalation_profile()),
@@ -460,6 +555,17 @@ pub(crate) mod tests {
         refuse(&|v| v["objectives"]["d"]["initial_active_state"] = json!(4));
         refuse(&|v| v["objectives"]["marker"]["initial_active_state"] = json!(5));
         refuse(&|v| v["objectives"]["inert"][0]["initial_owner"] = json!(3));
+        refuse(&|v| v["objectives"]["b"]["object_index"] = json!(1));
+        refuse(&|v| v["objectives"]["inert"][0]["object_index"] = json!(128));
+        refuse(&|v| {
+            v["objectives"]["marker"]
+                .as_object_mut()
+                .unwrap()
+                .remove("object_index");
+        });
+        refuse(&|v| v["objectives"]["a"]["distance_policy"] = json!("authored_trigger_box"));
+        refuse(&|v| v["objectives"]["a"]["maximum_distance_m"] = json!(0.0));
+        refuse(&|v| v["objectives"]["a"]["distance_policy"] = json!("anywhere"));
         refuse(&|v| v["objectives"]["helicopter_spawns"]["completes"] = json!(["0x000000a1"]));
         refuse(&|v| v["objectives"]["helicopter_spawns"]["completes"] = json!([]));
         refuse(&|v| v["rules"]["starting_points"] = json!([800, 800]));
@@ -481,6 +587,13 @@ pub(crate) mod tests {
                 .to_string(),
             "escalation_config_too_large"
         );
+        // Authored trigger boxes, one per trigger, are the live form.
+        let mut value = synthetic();
+        value["objectives"]["a"]["distance_policy"] = json!("authored_trigger_box");
+        value["objectives"]["a"]["trigger_volumes"] = json!([{"centre":[100.0,0.0,0.0],
+            "axes":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],"half_extents":[4.0,2.0,4.0]}]);
+        let boxed = Config::from_json(&value.to_string()).unwrap();
+        assert_eq!(boxed.objectives.a.range().policy(), "authored_trigger_box");
         // A map without helicopter spawns is valid.
         let mut value = synthetic();
         value["objectives"]

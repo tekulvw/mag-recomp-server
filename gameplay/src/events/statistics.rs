@@ -15,6 +15,9 @@ const FRIENDLY_KILLS: u8 = 14;
 pub(super) struct StatisticsPlan {
     increments: BTreeMap<(String, u8), i32>,
     updates: BTreeMap<String, BTreeMap<u8, i32>>,
+    /// (killer reservation, killer index, killer team, victim team) of each
+    /// kill a human made, for Escalation's Enemy Faction Killer.
+    kills: Vec<(String, u16, u8, u8)>,
 }
 fn increment(plan: &mut EventPlan, actor: &Active, stat: u8) {
     let value = plan
@@ -55,6 +58,12 @@ pub(crate) fn plan_bot_firearm_assists<W: Write>(
 /// The represented opposing target has no authenticated victim account. Its
 /// accepted lethal hit still counts for the attacking character, as native does.
 pub(super) fn target_killed(plan: &mut EventPlan, killer: &Active, victim_team: u8) {
+    plan.statistics.kills.push((
+        killer.reservation.id.clone(),
+        killer.reservation.player,
+        killer.team(),
+        victim_team,
+    ));
     increment(
         plan,
         killer,
@@ -356,6 +365,17 @@ pub(super) fn commit<W: Write>(engine: &mut Engine<W>, plan: StatisticsPlan) {
     for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
         if let Some(stats) = plan.updates.get(&actor.reservation.id) {
             actor.reward_statistics.extend(stats);
+        }
+    }
+    // Only kills whose statistic was staged count (a rejected or legacy
+    // event stages none). Outside Escalation this does nothing.
+    for (reservation, killer, killer_team, victim_team) in plan.kills {
+        if plan
+            .updates
+            .get(&reservation)
+            .is_some_and(|stats| stats.contains_key(&KILLS))
+        {
+            engine.escalation_kill(killer, killer_team, victim_team);
         }
     }
 }

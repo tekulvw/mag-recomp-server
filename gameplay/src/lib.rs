@@ -119,6 +119,8 @@ pub mod dynamic_collision_runtime;
 // Escalation (2.12 three-faction mode); filled by the Escalation rules work,
 // declared here so that work never edits this file (docs/three-team-design.md).
 mod escalation_config;
+#[cfg(test)]
+mod escalation_engine_tests;
 mod escalation_match_flow;
 mod escalation_objectives;
 mod escalation_rules;
@@ -1565,6 +1567,11 @@ pub struct Engine<W: Write> {
     acquisition_round: Option<acquisition_round::Round>,
     domination_round: Option<acquisition_round::Round>,
     domination_gameplay: Option<domination_gameplay_provider::World>,
+    /// The selected Escalation profile's `escalation_config`; `None` for
+    /// every other world.
+    escalation_config: Option<std::sync::Arc<escalation_config::Config>>,
+    /// The running Escalation match (three-team worlds with a config only).
+    escalation: Option<escalation_match_flow::EscalationMatch>,
     /// Collision the Sabotage objectives place in their current states.
     sabotage_structures: Option<sabotage_structures::Runtime>,
     /// Sabotage static supply points from the selected match profile.
@@ -1947,11 +1954,12 @@ impl<W: Write> Engine<W> {
             .is_some_and(|dialect| dialect.config().hospital_turret_wreck)
     }
     /// How much further than the server body radius (0.35 m) a 2.12
-    /// Acquisition character reaches a capture trigger: the 2.12 client
+    /// Acquisition or Escalation character reaches a capture trigger: the 2.12 client
     /// prompts from its standing capsule (radius 0.43 m plus 0.07 m keep
     /// distance, `character.zpr`), so 0.15 m. 0 for v1.0 and other modes.
     pub(crate) fn v212_capture_reach_m(&self) -> f64 {
-        if self.v212.is_some() && self.acquisition_gameplay.is_some() {
+        if self.v212.is_some() && (self.acquisition_gameplay.is_some() || self.escalation.is_some())
+        {
             0.5 - crate::bot_physics::Body::default().radius
         } else {
             0.0
@@ -2963,6 +2971,8 @@ impl<W: Write> Engine<W> {
                         .validate_bootstrap_faction(self.match_profile().defending_faction)?;
                 }
                 self.validate_objective_configuration(profile)?;
+                // Escalation's match starts with each configured world.
+                let escalation = self.fresh_escalation()?;
                 if maximum_players > 1 && self.development_dummy && profile.catalog_item_ids_valid()
                 {
                     return Err("dummy_slot_conflicts_with_multiplayer");
@@ -3024,7 +3034,11 @@ impl<W: Write> Engine<W> {
                             json!(config.indices.describe(IndexKind::Emplacement));
                     }
                 }
+                if teams == teams::TeamCount::THREE {
+                    configured["escalation_rules"] = json!(escalation.is_some());
+                }
                 self.record(configured, wall_secs)?;
+                self.escalation = escalation;
                 self.v212 = dialect;
                 self.v212_holds = dialect.map(|d| {
                     protocol_v212::hold::Holds::new(d.config().hold)

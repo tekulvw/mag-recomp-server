@@ -95,8 +95,18 @@ pub(crate) struct Round {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum ScorePublication {
-    Sabotage { objective_effect: bool },
-    NativeScoreRate { before_bleed: [i16; 2] },
+    Sabotage {
+        objective_effect: bool,
+    },
+    NativeScoreRate {
+        before_bleed: [i16; 2],
+    },
+    /// Escalation: each changed team's points, with reason 3 for a team whose
+    /// points D's capture changed in this update and reason 4 (bleed) for
+    /// the others. Unchanged teams send nothing.
+    Escalation {
+        primary: [bool; 3],
+    },
 }
 
 pub(crate) enum Publication {
@@ -509,7 +519,7 @@ pub(crate) fn queue_round_publications(
     let scores = round.scores.ok_or("round_scores_unavailable")?;
     let before = match publication {
         ScorePublication::NativeScoreRate { before_bleed } => Some(PerTeam::from(before_bleed)),
-        ScorePublication::Sabotage { .. } => None,
+        ScorePublication::Sabotage { .. } | ScorePublication::Escalation { .. } => None,
     };
     let needs_stats = round.outcome.is_some()
         && rewards_settled
@@ -571,6 +581,18 @@ pub(crate) fn queue_round_publications(
                 for (team, points) in scores.into_iter().enumerate() {
                     if before_bleed[team] != points {
                         recipient.queue_round_score(team, points, TimedBleed, profile)?;
+                    }
+                }
+            }
+            (ScorePublication::Escalation { primary }, Some(previous)) => {
+                for (team, points) in scores.into_iter().enumerate() {
+                    if previous.get(team as u8) != Some(&points) {
+                        let reason = if primary.get(team).copied().unwrap_or(false) {
+                            PrimaryObjective
+                        } else {
+                            TimedBleed
+                        };
+                        recipient.queue_round_score(team, points, reason, profile)?;
                     }
                 }
             }

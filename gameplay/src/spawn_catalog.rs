@@ -529,6 +529,10 @@ impl SpawnCatalog {
             {
                 return Err("invalid_three_faction_profile");
             }
+        } else if profile.game_type == Some(ESCALATION_GAME_TYPE) {
+            // Escalation always has three teams: a two-team catalog of game
+            // type 4 would run the three-team rules and wire on two teams.
+            return Err("invalid_three_faction_profile");
         }
         if [
             profile.spawn_wave_ms.map(|v| v.team_count()),

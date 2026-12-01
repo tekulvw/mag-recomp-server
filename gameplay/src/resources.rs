@@ -309,6 +309,8 @@ impl<W: Write> Engine<W> {
             acquisition_round: None,
             domination_round: None,
             domination_gameplay: None,
+            escalation_config: None,
+            escalation: None,
             sabotage_structures: None,
             sabotage_static_resupply: None,
             hospital_rockets: None,

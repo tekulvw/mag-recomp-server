@@ -599,6 +599,16 @@ mod tests {
                 .as_deref(),
             Some("invalid_squad_address")
         );
+        // Game type 4 is Escalation, which always has three teams: a
+        // two-team catalog of that type is refused, not served on two.
+        let mut two_team_escalation = two.clone();
+        two_team_escalation["game_type"] = json!(4);
+        assert_eq!(
+            load(&catalog(two_team_escalation, &[(0, None), (1, Some(1))]))
+                .err()
+                .as_deref(),
+            Some("invalid_three_faction_profile")
+        );
         let mut three_points = two;
         three_points["maximum_points"] = json!([1, 1, 1]);
         assert_eq!(

@@ -235,6 +235,15 @@ impl Book {
 impl<W: Write> Engine<W> {
     /// Whether a team still has something to do at an objective.
     pub(crate) fn objective_open_for(&self, objective: u16, team: u8) -> bool {
+        // An Escalation point is open to a team while the rules' board gives
+        // that team something to do there (capture it, or stop a capture of
+        // its own); its authored owner team means nothing.
+        if let Some(board) = self
+            .bot_escalation_board()
+            .filter(|board| board.point(objective).is_some())
+        {
+            return board.interaction(objective, team).is_some();
+        }
         let Some((catalog, world)) = self
             .objective_catalog
             .as_ref()
