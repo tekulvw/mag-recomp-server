@@ -7,7 +7,8 @@ impl<W: Write> Engine<W> {
         team: u8,
         base_ms: u32,
     ) -> Result<u32, &'static str> {
-        if team > 1 || base_ms == 0 {
+        // A third team (Escalation) has no strategic abilities: its modifier is 0.
+        if !self.team_count().contains(team) || base_ms == 0 {
             return Err("invalid_strategic_spawn_interval");
         }
         let modifier = self

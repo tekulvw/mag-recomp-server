@@ -330,6 +330,9 @@ pub(super) struct Director {
     pub(super) waves: BTreeMap<u16, crate::bot_assault::Wave>,
     /// (medic, patient) pairs whose approach route failed, until when.
     pub(super) medic_failures: BTreeMap<(u16, crate::bot_medic_approach::Patient), Duration>,
+    /// Escalation's points as its rules last committed them
+    /// (bot_escalation_objectives).
+    pub(super) escalation: Option<crate::bot_escalation_objectives::Board>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct CandidateKey {
@@ -369,6 +372,9 @@ pub(super) struct Task {
     candidate_attempts: usize,
     /// Since when every route this task asked for was out of reach.
     unreachable_since: Option<Duration>,
+    /// The ladder this segment walks to and climbs: its goal is on another
+    /// navmesh island (bot_escalation_objectives::ladders).
+    pub(super) ladder: Option<crate::bot_escalation_objectives::ladders::Hop>,
 }
 impl Task {
     pub(crate) fn is_operator_for(&self, index: u16, generation: u32) -> bool {
@@ -423,6 +429,13 @@ impl Task {
         self.goal = None;
         self.retry_at = now;
     }
+    /// Off a ladder on the far island: plan the rest of the way from here.
+    pub(super) fn ladder_crossed(&mut self, now: Duration) {
+        self.finish_segment(now);
+        self.ladder = None;
+        self.progress_distance = None;
+        self.progress_at = now;
+    }
     /// The bot stood in place too long (`bot_progress`): plan the task again
     /// from where it stands, starting from the next destination candidate.
     pub(super) fn replan_from_here(&mut self, now: Duration) {
@@ -434,6 +447,7 @@ impl Task {
         self.candidate_attempts = self.candidate_attempts.saturating_add(1);
         self.progress_distance = None;
         self.progress_at = now;
+        self.ladder = None;
     }
 }
 pub(crate) fn eligible(state: replication::ObjectiveState) -> bool {
@@ -528,6 +542,27 @@ pub(crate) fn operator_action<'a>(
         } else {
             None
         }
+    }
+}
+/// [`operator_action`], except on an Escalation point: there the rules'
+/// board decides (any team other than the owner captures; the owner stops a
+/// capture), and the authored owner team means nothing.
+pub(crate) fn mode_operator_action<'a>(
+    board: Option<&crate::bot_escalation_objectives::Board>,
+    object: &'a objective_catalog::Objective,
+    state: replication::ObjectiveState,
+    team: u8,
+    world: &objective_control::ObjectiveWorld,
+) -> Option<(
+    protocol::ObjectiveInteractionKind,
+    crate::objective_range::ObjectiveRange<'a>,
+)> {
+    match board.filter(|b| b.point(object.object_index).is_some()) {
+        Some(board) => Some((
+            board.interaction(object.object_index, team)?,
+            object.interaction.as_ref()?.range(),
+        )),
+        None => operator_action(object, state, team, world),
     }
 }
 pub(crate) fn operator_safe(bot: &crate::bot_registry::WorldBot) -> bool {
@@ -936,6 +971,10 @@ impl<W: Write> Engine<W> {
     /// the one their human members see. While their lane's defences stand,
     /// squads break those first (bot_breach).
     pub(crate) fn bot_squad_lane(&self, squad: u16) -> Option<u16> {
+        // Escalation squads follow their team's goals (bot_escalation_objectives).
+        if self.bot_escalation_board().is_some() {
+            return self.bot_escalation_goal(squad).map(|goal| goal.objective());
+        }
         self.bot_mode_lane(squad).map(|lane| {
             self.bot_registry
                 .director
@@ -944,8 +983,21 @@ impl<W: Write> Engine<W> {
                 .unwrap_or(lane)
         })
     }
-    /// An objective's centre and the team that owns (defends) it.
+    /// An objective's centre and the team that owns (defends) it. An
+    /// Escalation point's owner changes with its captures; a neutral one has
+    /// no defender (`NO_OWNER`).
     pub(crate) fn bot_objective_center(&self, objective: u16) -> Option<([f32; 3], u8)> {
+        if let Some(point) = self
+            .bot_escalation_board()
+            .and_then(|board| board.point(objective))
+        {
+            return Some((
+                point.center,
+                point
+                    .owner
+                    .unwrap_or(crate::bot_escalation_objectives::NO_OWNER),
+            ));
+        }
         let catalog = self.objective_catalog.as_ref()?;
         let object = catalog
             .objects
@@ -2914,14 +2966,19 @@ impl<W: Write> Engine<W> {
                         continue;
                     }
                     let team = bot.target.squad.team();
-                    let Some(range) = operator_action(object, state, team, world)
-                        .map(|(_, range)| range)
-                        .or_else(|| {
-                            (repairs.get(&id) == Some(&index))
-                                .then(|| crate::bot_repair::repair_range(object, world, team))
-                                .flatten()
-                        })
-                    else {
+                    let Some(range) = mode_operator_action(
+                        self.bot_registry.director.escalation.as_ref(),
+                        object,
+                        state,
+                        team,
+                        world,
+                    )
+                    .map(|(_, range)| range)
+                    .or_else(|| {
+                        (repairs.get(&id) == Some(&index))
+                            .then(|| crate::bot_repair::repair_range(object, world, team))
+                            .flatten()
+                    }) else {
                         continue;
                     };
                     let key = (index, id, r.generation);
@@ -2989,13 +3046,15 @@ impl<W: Write> Engine<W> {
         };
         let mut covered = self.bot_cover.controlled_ids();
         let mut preempted: Vec<u16> = approaching.intersection(&covered).copied().collect();
+        let mut mounts = Vec::new();
         for (&id, bot) in &mut self.bot_registry.bots {
             let r = bot.target.runtime.unwrap();
             if bot.health == 0 {
                 bot.task = Default::default();
                 continue;
             }
-            if bot.has_supply_action() || approaching.contains(&id) {
+            // On a ladder a bot keeps its task until it steps off.
+            if bot.has_supply_action() || approaching.contains(&id) || bot.climb.is_some() {
                 continue;
             }
             let settled = operator_safe(bot);
@@ -3051,6 +3110,7 @@ impl<W: Write> Engine<W> {
                 t.attempts = 0;
                 t.unavailable_reported = false;
                 t.unreachable_since = None;
+                t.ladder = None;
                 // A new duty taken by a bot already covering the objective
                 // keeps its spot: it stops here instead of walking to a ring place.
                 // A guard inside its objective's blast zone walks out instead.
@@ -3106,6 +3166,22 @@ impl<W: Write> Engine<W> {
             let mut arrived = t
                 .goal
                 .is_some_and(|g| distance(g, r.position) <= policy.arrival_m);
+            // At the ladder this segment walked to: climb it
+            // (bot_escalation_objectives::ladders).
+            if let Some(hop) = t.ladder
+                && t.goal.is_some()
+                && (arrived
+                    || distance(hop.entry, r.position)
+                        <= crate::bot_escalation_objectives::ladders::MOUNT_M)
+                && r.physics_motion.is_some_and(|m| m.grounded)
+                && !bot.drop_committed
+                && bot.drop_waiting.is_none()
+            {
+                t.goal = None;
+                t.progress_at = now;
+                mounts.push((id, hop));
+                continue;
+            }
             if arrived && t.continuing && !bot.drop_committed && bot.drop_waiting.is_none() {
                 receipts.push(json!({"op":"bot_objective_segment_complete","object_index":id,"objective":t.objective,"position":r.position,"final_goal":t.role_goal,"timestamp_ms":now.as_millis()as u64}));
                 t.finish_segment(now);
@@ -3148,6 +3224,20 @@ impl<W: Write> Engine<W> {
             if arrived {
                 continue;
             }
+        }
+        for (id, hop) in mounts {
+            let mounted = self.start_bot_climb(id, hop, now);
+            let bot = self.bot_registry.bots.get_mut(&id).unwrap();
+            if !mounted {
+                // The link is gone or the bot cannot climb now: plan again.
+                bot.task.replan_from_here(now);
+            }
+            receipts.push(
+                json!({"op":"bot_ladder_mount","timestamp_ms":now.as_millis()as u64,
+                "object_index":id,"ladder":hop.link,"direction":hop.direction.code(),
+                "mounted":mounted,"objective":bot.task.objective,
+                "climb_ms":bot.climb.map(|c| c.duration().as_millis() as u64)}),
+            );
         }
         for id in preempted {
             covered.remove(&id);
@@ -3201,9 +3291,9 @@ impl<W: Write> Engine<W> {
             let mut fresh = Vec::new();
             let mut retry = Vec::new();
             for (&id, b) in &self.bot_registry.bots {
-                // Cover owns its bots' movement until it hands them back, and
-                // a medic approach owns its medic's.
-                if covered.contains(&id) || approaching.contains(&id) {
+                // Cover owns its bots' movement until it hands them back, a
+                // medic approach owns its medic's and a ladder its climber's.
+                if covered.contains(&id) || approaching.contains(&id) || b.climb.is_some() {
                     continue;
                 }
                 let supply_passage = b.supply_passage_seek();
@@ -3429,13 +3519,19 @@ impl<W: Write> Engine<W> {
                         .unwrap();
                     let world = self.objective_world.as_ref().unwrap();
                     let team = bot.target.squad.team();
-                    operator_action(object, world.state(objective).unwrap(), team, world)
-                        .map(|(_, range)| range)
-                        .or_else(|| {
-                            (bot.task.repair == Some(objective))
-                                .then(|| crate::bot_repair::repair_range(object, world, team))
-                                .flatten()
-                        })
+                    mode_operator_action(
+                        self.bot_registry.director.escalation.as_ref(),
+                        object,
+                        world.state(objective).unwrap(),
+                        team,
+                        world,
+                    )
+                    .map(|(_, range)| range)
+                    .or_else(|| {
+                        (bot.task.repair == Some(objective))
+                            .then(|| crate::bot_repair::repair_range(object, world, team))
+                            .flatten()
+                    })
                 })
                 .flatten();
             let operator_role = DestinationRole {
@@ -3628,6 +3724,8 @@ impl<W: Write> Engine<W> {
                 );
             let mut query_us = 0;
             let mut fallback = None;
+            let mut ladder_hop = None;
+            let ladders = self.bot_ladder_links().to_vec();
             let result = (|| {
                 let mut goal = static_goal?;
                 if !recovering
@@ -3732,7 +3830,26 @@ impl<W: Write> Engine<W> {
                             policy.spawn_exit_goal_weight,
                         )
                     };
-                    match route(&mut bot.target, goal) {
+                    let direct = match route(&mut bot.target, goal) {
+                        // On another navmesh island: walk to the first ladder
+                        // towards it (bot_escalation_objectives::ladders).
+                        Err(reason) if unreachable(reason) && !ladders.is_empty() => {
+                            let here = bot.target.runtime.unwrap().physical_position();
+                            match crate::bot_escalation_objectives::ladders::plan(
+                                &mesh,
+                                &ladders,
+                                here,
+                                point(goal),
+                            ) {
+                                Some(hop) => route(&mut bot.target, hop.entry)
+                                    .map(|()| ladder_hop = Some(hop))
+                                    .map_err(|_| reason),
+                                None => Err(reason),
+                            }
+                        }
+                        result => result,
+                    };
+                    match direct {
                         // Every candidate of this objective has been out of
                         // reach for a while: walk as far towards it as the
                         // ground goes instead of standing where it is.
@@ -3777,6 +3894,7 @@ impl<W: Write> Engine<W> {
                 }
                 let segment_goal = bot.target.registry_move_destination().unwrap_or(goal);
                 let t = &mut bot.task;
+                t.ladder = ladder_hop;
                 t.goal = Some(segment_goal);
                 t.continuing = !recovering && distance(segment_goal, goal) > policy.arrival_m;
                 if !recovering {
@@ -3808,6 +3926,9 @@ impl<W: Write> Engine<W> {
                     }
                     Err(_) => {}
                 }
+            }
+            if let (Ok(goal), Some(hop)) = (result, ladder_hop) {
+                receipts.push(json!({"op":"bot_ladder_route","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"goal":goal,"ladder":hop.link,"direction":hop.direction.code(),"entry":hop.entry}));
             }
             if let (Ok(_), Some((goal, approach))) = (result, fallback) {
                 receipts.push(json!({"op":"bot_objective_fallback","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"destination_role":role.name,"unreachable_goal":goal,"approach":approach}));
