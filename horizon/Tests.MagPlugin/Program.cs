@@ -135,6 +135,10 @@ Test("retail party authenticated membership", PartyMembershipChecks.Run);
 Test("retail party squad selection and fairness", PartyMembershipChecks.Matchmaking);
 Test("retail party atomic registry placement", LeadershipProgressionChecks.PartyRegistryPlacement);
 Test("faction matchmaking fairness and role selection", FactionMatchmakingChecks.Run);
+Test("three-faction profile rows and selections decode and encode; two-faction rows unchanged", ThreeFactionChecks.Codec);
+Test("three-team matches end in team_{n}_victory beside the two-team reasons", ThreeFactionChecks.TerminalReasons);
+Test("three-faction matchmaking has no opponent draw and honours per-faction minima", ThreeFactionChecks.Matchmaking);
+Test("configure_match names three team minima for a three-faction world only", ThreeFactionChecks.Configure);
 Test("pending human queue ownership and cancellation", PendingHumanQueueChecks.Run);
 Test("independent terminal cohort transport and requeue", LeadershipProgressionChecks.IndependentMatchCohortAdmission);
 Test("faction cohort formation while previous results are connected", LeadershipProgressionChecks.IndependentFactionCohortFormation);
@@ -293,7 +297,7 @@ Test("startup team minima share bridge policy and advertised total", () =>
     var supplied = new[] {1,1};
     var copied = new MagMatchStartupPolicy(1,8,supplied); supplied[0]=8;
     Check(copied.MinimumPlayers == 2, "Policy changed with caller array");
-    foreach (var teams in new[] {new[] {1}, new[] {1,1,1}, new[] {-1,1}, new[] {5,4}, new[] {int.MaxValue,1}})
+    foreach (var teams in new[] {new[] {1}, new[] {1,1,1,1}, new[] {-1,1}, new[] {-1,1,1}, new[] {5,4}, new[] {int.MaxValue,1}})
         Throws<ArgumentException>(() => new MagMatchStartupPolicy(1,8,teams));
     Throws<ArgumentException>(() => new MagMatchStartupPolicy(0,8,null));
     Throws<ArgumentException>(() => new MagMatchStartupPolicy(9,8,null));

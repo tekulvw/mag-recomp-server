@@ -57,6 +57,10 @@ namespace Server.Medius {
   public string Reason {get;}
   public IReadOnlyList<string> ReservationIds {get;}
   internal GameplayMatchTerminal(uint world,string match,string reason,IReadOnlyList<string> reservations) { WorldId=world;MatchId=match;Reason=reason;ReservationIds=reservations; }
+  /// <summary>A two-team match ends in <c>attacker_victory</c> or <c>defender_victory</c>; a three-team
+  /// (Escalation) match in <c>team_{n}_victory</c>, n the winning team (level slot) 0..2.</summary>
+  public static bool KnownReason(string reason)=>reason is "attacker_victory" or "defender_victory" or
+   "team_0_victory" or "team_1_victory" or "team_2_victory";
  }
  /// <summary>An applied admin_kill: <c>killed</c>, <c>gave_up</c> or <c>refused</c> (with the planner's denial code).</summary>
  public sealed record GameplayAdminKillOutcome(string Result, string Reason);
@@ -260,15 +264,18 @@ namespace Server.Medius {
      if(!success||!eventReply||!ExactFields(terminal,"world_id","match_id","reason","reservation_ids")||
       !terminal.GetProperty("world_id").TryGetUInt32(out var world)||terminal.GetProperty("match_id").ValueKind!=JsonValueKind.String||
       !Identifier(terminal.GetProperty("match_id").GetString())||terminal.GetProperty("reason").ValueKind!=JsonValueKind.String)return false;
-     var reason=terminal.GetProperty("reason").GetString();if(reason!="attacker_victory"&&reason!="defender_victory")return false;
+     var reason=terminal.GetProperty("reason").GetString();if(!GameplayMatchTerminal.KnownReason(reason))return false;
      var members=terminal.GetProperty("reservation_ids");if(members.ValueKind!=JsonValueKind.Array||members.GetArrayLength()>64)return false;
      var identities=new HashSet<string>(StringComparer.Ordinal);var ordered=new List<string>();
      foreach(var member in members.EnumerateArray()) {if(member.ValueKind!=JsonValueKind.String||!Identifier(member.GetString())||!identities.Add(member.GetString()))return false;ordered.Add(member.GetString());}
      parsedTerminal=new GameplayMatchTerminal(world,terminal.GetProperty("match_id").GetString(),reason,ordered.AsReadOnly());
     }
     IReadOnlyList<MagMatchProfile> parsedProfiles=Array.Empty<MagMatchProfile>();GameplaySelectedMatch parsedMatch=null;
-    if(hasProfiles&&!GameplayMatchProfileCodec.Profiles(profiles,success,capabilityNames.Contains(MagWorldCapacity.Capability),out parsedProfiles))return false;
-    if(hasSelectedMatch&&!GameplayMatchProfileCodec.Selection(selectedMatch,success,out parsedMatch))return false;
+    if(hasProfiles&&!GameplayMatchProfileCodec.Profiles(profiles,success,capabilityNames.Contains(MagWorldCapacity.Capability),
+     capabilityNames.Contains(GameplayMatchProfileCodec.ThreeFactionCapability),out parsedProfiles))return false;
+    // A select reply carries no capabilities; the host accepts a three-faction selection only for the
+    // three-faction row it chose (GameplaySelectedMatch.Selects), which needed the capability.
+    if(hasSelectedMatch&&!GameplayMatchProfileCodec.Selection(selectedMatch,success,true,out parsedMatch))return false;
     GameplayPartyReservation parsedParty=null;
     if(hasParty && party.ValueKind!=JsonValueKind.Null) {
      if(!success||eventReply||party.ValueKind!=JsonValueKind.Object)return false;

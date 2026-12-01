@@ -52,6 +52,9 @@ namespace Server.Medius
             if(!enabled && hello.MatchProfiles.Count==0)return;
             if(!enabled || _applicationId!=20231 || hello.MatchProfiles.Count==0)
                 throw new IOException("Incomplete retail match-profile capability.");
+            // Three-faction (Escalation) rows need a 2.12 world; registry worlds serve the v1.0 protocol.
+            if(InRegistry&&hello.MatchProfiles.Any(p=>p.ThreeFaction))
+                throw new IOException("Three-faction match profiles are not served by a registry world.");
             // A partial-pair world (a standalone test world) serves only the pairs its worker advertises.
             if(!(_options.PartialFactionPairs&&!InRegistry))
             foreach(var mode in hello.MatchProfiles.Select(p=>p.GameType).Distinct())
@@ -98,8 +101,7 @@ namespace Server.Medius
         public static bool MatchesFormationAcknowledgement(GameplayBridgeResponse reply,string formation,MagMatchProfile profile)
         {
             var selected=reply?.SelectedMatch;
-            return reply?.Ok==true&&selected!=null&&selected.FormationId==formation&&selected.ProfileId==profile.ProfileId&&
-                selected.GameType==profile.GameType&&selected.AttackingFaction==profile.AttackingFaction&&selected.DefendingFaction==profile.DefendingFaction;
+            return reply?.Ok==true&&selected!=null&&selected.FormationId==formation&&selected.Selects(profile);
         }
 
         /// <summary>Records intent and returns immediately; MLS keeps processing keepalives/cancel.</summary>
