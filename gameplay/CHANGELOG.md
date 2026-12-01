@@ -1,5 +1,90 @@
 # Changelog
 
+## [0.20.0-v212](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-212-v0.19.0...gameplay-212-v0.20.0-v212) (2026-12-01)
+
+
+### Features
+
+* **gameplay:** accept 2.12 bootstrap loadouts bound to the static ItemList order ([#475](https://github.com/tekulvw/mag-recomp-server/issues/475)) ([a03bd11](https://github.com/tekulvw/mag-recomp-server/commit/a03bd11de45b13b9205b0b56543552b5a19cb0fa))
+* **gameplay:** accept the 2.12 movement slope profile ([#494](https://github.com/tekulvw/mag-recomp-server/issues/494)) ([adea0a7](https://github.com/tekulvw/mag-recomp-server/commit/adea0a7d58e523199b1a744524756e1dcb30d52f))
+* **gameplay:** add 1793 snapshot-type and hexdump switches for join bisecting ([#478](https://github.com/tekulvw/mag-recomp-server/issues/478)) ([58780c8](https://github.com/tekulvw/mag-recomp-server/commit/58780c8d16644fa30b8977240809e224eb8cc731))
+* **gameplay:** add 2.12 ground-create field fills and a rotation switch ([cf1f086](https://github.com/tekulvw/mag-recomp-server/commit/cf1f086333f36588d3e4918c22ae1db53174f01e))
+* **gameplay:** add a 2.12 delay for the deferred object types after EnterGame ([620f8e3](https://github.com/tekulvw/mag-recomp-server/commit/620f8e3d19ebe3e19bf8b9724372f4cdd281483d))
+* **gameplay:** add a 2.12 dev lever that starts Escalation points held ([#548](https://github.com/tekulvw/mag-recomp-server/issues/548)) ([f57eb34](https://github.com/tekulvw/mag-recomp-server/commit/f57eb34fbb8b9018d26061ea810d28287ffbb2f7))
+* **gameplay:** add a 2.12 hold on a squad's next order after its objective closes ([4a2ca3e](https://github.com/tekulvw/mag-recomp-server/commit/4a2ca3eda3559d332e75673440d029e8232740c3))
+* **gameplay:** add a 2.12 objective field override and route Turret repairs ([#519](https://github.com/tekulvw/mag-recomp-server/issues/519)) ([6e34b05](https://github.com/tekulvw/mag-recomp-server/commit/6e34b05dd6b8c982a3a6b2be020993f6e8ffba1e))
+* **gameplay:** add a team count and per-team storage for 3-faction modes ([#538](https://github.com/tekulvw/mag-recomp-server/issues/538)) ([d5b1bf1](https://github.com/tekulvw/mag-recomp-server/commit/d5b1bf1320bbffc393b88c6168534dfd7087ecf8))
+* **gameplay:** add a test-world hospital starting health lever ([#517](https://github.com/tekulvw/mag-recomp-server/issues/517)) ([2c2503e](https://github.com/tekulvw/mag-recomp-server/commit/2c2503ecc42f14a25f60539fec4e9c94c0ef6eb5))
+* **gameplay:** add an opt-in 2.12 test position correction ([#488](https://github.com/tekulvw/mag-recomp-server/issues/488)) ([af5fc60](https://github.com/tekulvw/mag-recomp-server/commit/af5fc60bfcd3d727b58b2cd405aa4ac281fc12b9))
+* **gameplay:** add turret-object 2.12 wreck wire variants ([cacb821](https://github.com/tekulvw/mag-recomp-server/commit/cacb821cb4591130f1c8640e93af91280fa56303))
+* **gameplay:** bind hospital rocket rules to the 2.12 game archive ([#516](https://github.com/tekulvw/mag-recomp-server/issues/516)) ([85a805b](https://github.com/tekulvw/mag-recomp-server/commit/85a805bd188ba0f2006d7e82bf2a1171782e3fa9))
+* **gameplay:** carry a third team on the 2.12 wire ([#542](https://github.com/tekulvw/mag-recomp-server/issues/542)) ([c038b38](https://github.com/tekulvw/mag-recomp-server/commit/c038b384622be648535443b822c4c6fb238ae02d))
+* **gameplay:** cycle 2.12 test spawn corrections through a list per life ([#490](https://github.com/tekulvw/mag-recomp-server/issues/490)) ([c866787](https://github.com/tekulvw/mag-recomp-server/commit/c866787f196d89e27c9b32b949feae41c97df651))
+* **gameplay:** enable 2.12 ground vehicles and add Acquisition test levers ([#525](https://github.com/tekulvw/mag-recomp-server/issues/525)) ([edf1791](https://github.com/tekulvw/mag-recomp-server/commit/edf1791f14566a31bf5d180ea4374246fc3e0078))
+* **gameplay:** let a match profile opt out of leadership abilities ([#496](https://github.com/tekulvw/mag-recomp-server/issues/496)) ([02f3a6c](https://github.com/tekulvw/mag-recomp-server/commit/02f3a6c059a24ea4636857ff43f0c2819414f0ac))
+* **gameplay:** let bots play three-team Escalation ([#543](https://github.com/tekulvw/mag-recomp-server/issues/543)) ([deb68ea](https://github.com/tekulvw/mag-recomp-server/commit/deb68ea8a5a4dc79eb74818aa64aefbb52243b01))
+* **gameplay:** let damage destroy only a 2.12 hospital's turret ([#518](https://github.com/tekulvw/mag-recomp-server/issues/518)) ([9ead793](https://github.com/tekulvw/mag-recomp-server/commit/9ead79327c127e4c72996ad9ced16d37bcde480c))
+* **gameplay:** log frag candidates inside the radius that take no dose ([#487](https://github.com/tekulvw/mag-recomp-server/issues/487)) ([020c4ed](https://github.com/tekulvw/mag-recomp-server/commit/020c4ed7a482f167908bb5e63525e821a6efcda5))
+* **gameplay:** re-enter a 2.12 hospital seat change through an on-foot step ([#510](https://github.com/tekulvw/mag-recomp-server/issues/510)) ([e587fea](https://github.com/tekulvw/mag-recomp-server/commit/e587feae22bb2150021062658f4de739afc255be))
+* **gameplay:** run Escalation in live 3-team worlds ([#544](https://github.com/tekulvw/mag-recomp-server/issues/544)) ([0e0bc95](https://github.com/tekulvw/mag-recomp-server/commit/0e0bc95b26fb59a9ef5439e9a6acc1a20235453c))
+* **gameplay:** run Escalation's three-team objective rules ([#541](https://github.com/tekulvw/mag-recomp-server/issues/541)) ([882fc1f](https://github.com/tekulvw/mag-recomp-server/commit/882fc1f970fcee4d41794359528a5d70cc7f7fbe))
+* **gameplay:** send created 2.12 Turrets ahead of their emplacement ([#511](https://github.com/tekulvw/mag-recomp-server/issues/511)) ([ddb7155](https://github.com/tekulvw/mag-recomp-server/commit/ddb71551f04c73e39205ba92efcd75eee8a38cdc))
+* **gameplay:** send created 2.12 Turrets ahead of their parents by default ([#515](https://github.com/tekulvw/mag-recomp-server/issues/515)) ([bb55596](https://github.com/tekulvw/mag-recomp-server/commit/bb555969f76ee6ee640c27e0f67832a0f4a90af2))
+* **gameplay:** send switched-on 2.12 emplacements and their turrets ([#495](https://github.com/tekulvw/mag-recomp-server/issues/495)) ([46be47c](https://github.com/tekulvw/mag-recomp-server/commit/46be47c935bcb8f75cafa7d7864243518360ea5c))
+* **gameplay:** send switched-on 2.12 ground vehicles and helos ([#500](https://github.com/tekulvw/mag-recomp-server/issues/500)) ([8073e92](https://github.com/tekulvw/mag-recomp-server/commit/8073e92eff7beb77c80d78232c4934206f292d04))
+* **gameplay:** serve opted-in 1793 worlds through a 2.12 transcoder ([#473](https://github.com/tekulvw/mag-recomp-server/issues/473)) ([baaef54](https://github.com/tekulvw/mag-recomp-server/commit/baaef545e1a2b52e1e09f39309e382f3672c0a60))
+* **protocol:** add offline 2.12 first-match gameplay codecs ([#460](https://github.com/tekulvw/mag-recomp-server/issues/460)) ([e910e12](https://github.com/tekulvw/mag-recomp-server/commit/e910e127c67dc15d2d77112d479d54022786e291))
+* **protocol:** add the default-off 2.12 gameplay message-ID table ([#459](https://github.com/tekulvw/mag-recomp-server/issues/459)) ([49b8e2d](https://github.com/tekulvw/mag-recomp-server/commit/49b8e2d8bf5171257062e000b27e3a8b07cbab78))
+* **server:** harden 2.12 lifecycle and add Interdiction infantry mode ([#550](https://github.com/tekulvw/mag-recomp-server/issues/550)) ([eb9b009](https://github.com/tekulvw/mag-recomp-server/commit/eb9b00925ecc2b36137a7c8f590f93752fab3124))
+
+
+### Bug Fixes
+
+* **gameplay:** add BattleExperienceRaw to the 2.12 final sheet and dump stats ([#485](https://github.com/tekulvw/mag-recomp-server/issues/485)) ([009e0da](https://github.com/tekulvw/mag-recomp-server/commit/009e0da887422258a5377403728b4c381dd4f9e7))
+* **gameplay:** admit a player when the squad's shared spawn was withdrawn ([769504b](https://github.com/tekulvw/mag-recomp-server/commit/769504b71e12a589173af726c2b606578e73c502))
+* **gameplay:** change hospital seats in place and audit frag no-dose reasons ([#507](https://github.com/tekulvw/mag-recomp-server/issues/507)) ([4932bbd](https://github.com/tekulvw/mag-recomp-server/commit/4932bbda063f772b3e7d3a492c153d014f29664f))
+* **gameplay:** credit 2.12 Acquisition hospital occupant kills to the completing player ([#524](https://github.com/tekulvw/mag-recomp-server/issues/524)) ([0cd4491](https://github.com/tekulvw/mag-recomp-server/commit/0cd4491366d17644ae306b9bd132a9e25f07248a))
+* **gameplay:** credit 2.12 hospital objective kills to the completing player ([#520](https://github.com/tekulvw/mag-recomp-server/issues/520)) ([ca260f5](https://github.com/tekulvw/mag-recomp-server/commit/ca260f5134b38a1b8cece73a5eb1055153bb9f6f))
+* **gameplay:** credit a bot-armed Acquisition hospital's occupant kills to its planter ([53ae451](https://github.com/tekulvw/mag-recomp-server/commit/53ae4519e22227bad2b33946e01b15109be36091))
+* **gameplay:** drop v1 vehicle lists from 2.12 updates without losing the rest ([#491](https://github.com/tekulvw/mag-recomp-server/issues/491)) ([9f61989](https://github.com/tekulvw/mag-recomp-server/commit/9f6198927827eb386b0042c8b224b06806f1ab16))
+* **gameplay:** free drop passages from frozen permit holders and keep one failing bot from stopping the world tick ([#448](https://github.com/tekulvw/mag-recomp-server/issues/448)) ([f4ae638](https://github.com/tekulvw/mag-recomp-server/commit/f4ae638d2062ab87af7d6f8cac9865315d1b21b9))
+* **gameplay:** give 2.12 Acquisition Arrivals their owner and keep locked captures with the attackers ([a010314](https://github.com/tekulvw/mag-recomp-server/commit/a010314c9b30d6c8d64e4d8ab3f472a45b2497cf))
+* **gameplay:** hold 1793 gameplay messages until the client can take them ([#479](https://github.com/tekulvw/mag-recomp-server/issues/479)) ([3959334](https://github.com/tekulvw/mag-recomp-server/commit/3959334eb064d4e6951297546910636c460a8c7e))
+* **gameplay:** keep a 2.12 hospital usable while its turret is wrecked ([#521](https://github.com/tekulvw/mag-recomp-server/issues/521)) ([97b5297](https://github.com/tekulvw/mag-recomp-server/commit/97b529783d949e4f2894ac2dab7c7ba2e2093d55))
+* **gameplay:** let a 2.12 Acquisition capture reach as far as the client's capsule ([b6ec8a8](https://github.com/tekulvw/mag-recomp-server/commit/b6ec8a8ae33f0f9371dc953080da19fc3c22a7a3))
+* **gameplay:** let a 2.12 update header name its recipient ([#512](https://github.com/tekulvw/mag-recomp-server/issues/512)) ([c2181d2](https://github.com/tekulvw/mag-recomp-server/commit/c2181d29545479b22179c9c8a0acd130b9e230ce))
+* **gameplay:** let bots capture and defend Escalation points ([#549](https://github.com/tekulvw/mag-recomp-server/issues/549)) ([a911d94](https://github.com/tekulvw/mag-recomp-server/commit/a911d94e10f57f861ae76350728aa8e30200527f))
+* **gameplay:** let frags reach a hospital through its own bunker and release 2.12 turrets on exit ([#508](https://github.com/tekulvw/mag-recomp-server/issues/508)) ([f288016](https://github.com/tekulvw/mag-recomp-server/commit/f2880169ac65c9f1e2b72d8ac6589599ac5ca758))
+* **gameplay:** let jammed bots pass through each other and walk towards unreachable objectives ([#447](https://github.com/tekulvw/mag-recomp-server/issues/447)) ([46001e2](https://github.com/tekulvw/mag-recomp-server/commit/46001e2e05c362f9a919d34908dcf18f26d8c3bb))
+* **gameplay:** make the 2.12 gunner the Turret's turret_owner ([#514](https://github.com/tekulvw/mag-recomp-server/issues/514)) ([37f4401](https://github.com/tekulvw/mag-recomp-server/commit/37f440140443370253010b80eb9ed279a5b08f25))
+* **gameplay:** name the 2.12 emplacement a seated character sits in ([#505](https://github.com/tekulvw/mag-recomp-server/issues/505)) ([4964cbb](https://github.com/tekulvw/mag-recomp-server/commit/4964cbb97b20dda9f80485797ccf2ea8f7852098))
+* **gameplay:** preserve prior Escalation owner while securing ([#552](https://github.com/tekulvw/mag-recomp-server/issues/552)) ([f70a689](https://github.com/tekulvw/mag-recomp-server/commit/f70a68958a87636834d5d8337082ca629e3439ae))
+* **gameplay:** publish 2.12 Acquisition vehicle-wave deadlines in GameState ([3276338](https://github.com/tekulvw/mag-recomp-server/commit/327633895ce14258fa920a3cc97349a3f5a9c619))
+* **gameplay:** put the acting team first in 2.12 Domination StateActors ([#503](https://github.com/tekulvw/mag-recomp-server/issues/503)) ([b0fcc70](https://github.com/tekulvw/mag-recomp-server/commit/b0fcc7051ee47061f0ce4e6357b0d417466c30d3))
+* **gameplay:** put the final match XP on every 2.12 scoreboard row ([#489](https://github.com/tekulvw/mag-recomp-server/issues/489)) ([4b704ea](https://github.com/tekulvw/mag-recomp-server/commit/4b704ead3475b0b037ffaf100e0683f71db28cd2))
+* **gameplay:** read 2.12 game rules and hit locations in the structure catalog ([#498](https://github.com/tekulvw/mag-recomp-server/issues/498)) ([5bb7314](https://github.com/tekulvw/mag-recomp-server/commit/5bb731416892ead9bd482426a87a8f9603010e76))
+* **gameplay:** renumber 2.12 stat IDs and name objective owners ([#483](https://github.com/tekulvw/mag-recomp-server/issues/483)) ([a1d5e60](https://github.com/tekulvw/mag-recomp-server/commit/a1d5e6094258efb175f1f5f6ac2cab9fab54059c))
+* **gameplay:** renumber the 2.12 GameInfo mode and name Domination capture teams ([#492](https://github.com/tekulvw/mag-recomp-server/issues/492)) ([91b6a17](https://github.com/tekulvw/mag-recomp-server/commit/91b6a178ac78b5c3bf714998caa8e346e51e7d5a))
+* **gameplay:** renumber the 2.12 seat messages' emplacement ([#506](https://github.com/tekulvw/mag-recomp-server/issues/506)) ([a18a616](https://github.com/tekulvw/mag-recomp-server/commit/a18a61609125feca17dd971d65feb68734b538d3))
+* **gameplay:** score 2.12 auto-delivered Escorts that have no driver ([424c122](https://github.com/tekulvw/mag-recomp-server/commit/424c122e2069ec10e3091dca6509e6fba276ee78))
+* **gameplay:** select wire profile by protocol and refuse 1793 ([#458](https://github.com/tekulvw/mag-recomp-server/issues/458)) ([52fed2e](https://github.com/tekulvw/mag-recomp-server/commit/52fed2e1dec1bd59267a8065655da62b8cc38317))
+* **gameplay:** send 1793 clients the round end as ClockEndGameTime ([#482](https://github.com/tekulvw/mag-recomp-server/issues/482)) ([5c0c905](https://github.com/tekulvw/mag-recomp-server/commit/5c0c905437d72f70ee4efa4b222f7ca4377fabbf))
+* **gameplay:** send 2.12 Domination objectives with the Sabotage team rule ([#504](https://github.com/tekulvw/mag-recomp-server/issues/504)) ([cab2852](https://github.com/tekulvw/mag-recomp-server/commit/cab2852933b42219d867fd85d62aa37324e9c551))
+* **gameplay:** send Escalation scores to clients entering a running round ([#547](https://github.com/tekulvw/mag-recomp-server/issues/547)) ([6075a1a](https://github.com/tekulvw/mag-recomp-server/commit/6075a1a25d14276efff843c3edd1e820f27642bf))
+* **gameplay:** send every GameState field in the 1793 hold's first update ([#480](https://github.com/tekulvw/mag-recomp-server/issues/480)) ([632ce77](https://github.com/tekulvw/mag-recomp-server/commit/632ce77a73fb63f8c189a70626635a7eca7b8c84))
+* **gameplay:** send the 2.12 objective StateActor and add 1793 bisect switches ([#481](https://github.com/tekulvw/mag-recomp-server/issues/481)) ([0583efa](https://github.com/tekulvw/mag-recomp-server/commit/0583efa584a0f1cd87bf198922b316526046b00d))
+* **gameplay:** send the 2.12 Turret binding with its creation only ([#509](https://github.com/tekulvw/mag-recomp-server/issues/509)) ([576ed7f](https://github.com/tekulvw/mag-recomp-server/commit/576ed7fd8d2c9889cd989bee63e8288eb13362ea))
+* **gameplay:** show a 2.12 Acquisition Arrival as the attackers' while its Escort is in transit ([8cd2c2c](https://github.com/tekulvw/mag-recomp-server/commit/8cd2c2c43bf05102c7e62956d63aedd285284df5))
+* **gameplay:** split 2.12 updates that outgrow the message limit instead of dropping them ([#501](https://github.com/tekulvw/mag-recomp-server/issues/501)) ([015ff2f](https://github.com/tekulvw/mag-recomp-server/commit/015ff2f264c6ab490742e18829715bb6bd3515c0))
+* **gameplay:** start 2.12 lives on foot when the client never received their mount ([#502](https://github.com/tekulvw/mag-recomp-server/issues/502)) ([d1bcca0](https://github.com/tekulvw/mag-recomp-server/commit/d1bcca0c4ce5365c6e76d3c8899bbb7d9efa8e91))
+* **gameplay:** stop Escalation joins asking for the retail objective catalog ([#545](https://github.com/tekulvw/mag-recomp-server/issues/545)) ([85f4787](https://github.com/tekulvw/mag-recomp-server/commit/85f478773859cc13e3d39d4d323c0ccbaae4331f))
+* **gameplay:** treat the 2.12 claim's console ID as secret and name GameInfo fields ([#464](https://github.com/tekulvw/mag-recomp-server/issues/464)) ([7e01cb3](https://github.com/tekulvw/mag-recomp-server/commit/7e01cb34b3cb214f2f29777ab3f07afccc4ed3bf))
+
+
+### Performance Improvements
+
+* **gameplay:** give each navmesh query its own Detour context so off-tick route searches run beside the world tick ([#434](https://github.com/tekulvw/mag-recomp-server/issues/434)) ([fa4e6fe](https://github.com/tekulvw/mag-recomp-server/commit/fa4e6fea970f00e199e89b022c89e7063388dfb6))
+
 ## [0.20.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.19.0...gameplay-v0.20.0) (2026-11-28)
 
 
