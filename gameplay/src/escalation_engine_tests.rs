@@ -1,0 +1,626 @@
+//! A synthetic three-team Escalation world on protocol 1793, driven through
+//! the engine: a profile with an `escalation_config`, client objective
+//! requests, round ticks, ScoreChange and EndOfGame publications and the
+//! late-join objective bootstrap. Synthetic values only.
+use crate::escalation_objectives::NO_TEAM;
+use crate::match_flow::Publication;
+use crate::protocol::{self, EndOfGame, ScoreChange, ScoreChangeReason};
+use crate::protocol_v212::OptIn;
+use crate::protocol_v212::live::LiveConfig;
+use crate::protocol_v212::live_objects::BitIn;
+use crate::replication::{CharacterPosition, ObjectiveState};
+use crate::teams::TeamCount;
+use crate::{BRIDGE_VERSION, CharacterLife, Engine, Request, Response, player_tracking};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// Slots 0, 1 and 2 play factions 2, 0 and 1. Team 2 starts with 45 points.
+const FACTIONS: [u8; 3] = [2, 0, 1];
+const POINTS: [i16; 3] = [800, 800, 45];
+/// The 2.12 client's objective handles (type 13; the engine's 12).
+const A: u32 = 0x0d80_0001;
+const B: u32 = 0x0d80_0002;
+const C: u32 = 0x0d80_0003;
+const D: u32 = 0x0d80_0004;
+const MARKER: u32 = 0x0d80_0005;
+
+struct World {
+    dir: std::path::PathBuf,
+}
+impl World {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "mag-synthetic-escalation-engine-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        Self { dir }
+    }
+    fn write(&self, name: &str, value: Value) -> std::path::PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        path
+    }
+    fn engine(&self) -> Engine<Vec<u8>> {
+        let location =
+            json!([{"index":0,"token":7,"kind":"on_foot","position":{"x":2.,"y":0.,"z":2.}}]);
+        let two = self.write("two.json", json!({
+            "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC two teams",
+            "active":{"map_name":"synthetic_home_1","squad_index":0,"default_spawn":0,"available":[0]},
+            "match_profile":{"game_type":0,"auto_assign_teams":true,"team_capacity":1,"squad_capacity":1,
+                "attacking_faction":0,"has_bunkers":false,"has_objectives":false},
+            "maps":[{"name":"synthetic_home_1","owner_faction":1,"spawn_count":1,"locations":location,
+                "squads":[{"index":0,"team":0,"platoon":0,"squad":0,"faction":null,"available":[0],"default_spawn":0},
+                {"index":16,"team":1,"platoon":0,"squad":0,"faction":1,"available":[0],"default_spawn":0}]}]
+        }));
+        let squads: Vec<_> = (0..3_usize)
+            .flat_map(|side| (0..4_usize).map(move |k| (side, k)))
+            .map(|(side, k)| {
+                json!({"index":side * 16 + k,"team":side,"platoon":0,"squad":k,
+                "faction":FACTIONS[side],"available":[0],"default_spawn":0})
+            })
+            .collect();
+        let spawns = self.write("escalation-spawns.json", json!({
+            "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC escalation",
+            "active":{"map_name":"synthetic_escalation","squad_index":0,"default_spawn":0,"available":[0]},
+            "match_profile":{"game_type":4,"auto_assign_teams":true,"team_capacity":32,"squad_capacity":8,
+                "factions":FACTIONS,"spawn_wave_ms":[20000,20000,20000],
+                "initial_spawn_delay_ms":[15000,15000,15000],"maximum_points":POINTS,
+                "has_bunkers":false,"has_objectives":false},
+            "maps":[{"name":"synthetic_escalation","owner_faction":1,"spawn_count":1,
+                "locations":location,"squads":squads}]
+        }));
+        let mut config = crate::escalation_config::tests::synthetic();
+        config["rules"]["starting_points"] = json!(POINTS);
+        let config = self.write("escalation-config.json", config);
+        let registry = crate::match_profiles::Registry::load(self.write(
+            "profiles.json",
+            json!({"format":"mag_match_profiles_v1","profiles":[
+                {"profile_id":"escalation-synthetic","spawn_catalog":spawns,
+                    "escalation_config":config},
+                {"profile_id":"sabotage","spawn_catalog":two.clone()}
+            ]}),
+        ))
+        .unwrap();
+        let resources = crate::EngineResources::for_application(
+            crate::resources::tests::retail_items(),
+            crate::spawn_catalog::SpawnCatalog::load(two).unwrap(),
+            None,
+            crate::resources::tests::wire_profiles(),
+            20231,
+        )
+        .unwrap();
+        Engine::from_resources(Vec::new(), 1_000_000, resources)
+            .with_match_profiles(registry)
+            .unwrap()
+    }
+}
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn ok(response: Response) -> Response {
+    assert!(response.ok, "{:?}", response.error);
+    response
+}
+fn at(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+fn reservation(player: u16) -> String {
+    format!("synthetic-reservation-{player:04}")
+}
+
+/// A configured 1793 Escalation world with one ready human per team:
+/// player `t` plays team `t`.
+fn started_world(world: &World) -> Engine<Vec<u8>> {
+    let mut engine = world.engine();
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    ok(engine.handle(
+        Request::SelectMatchProfile {
+            v: BRIDGE_VERSION,
+            request_id: "select".into(),
+            formation_id: "formation-escalation".into(),
+            profile_id: "escalation-synthetic".into(),
+        },
+        Duration::ZERO,
+        1,
+    ));
+    ok(engine.handle(
+        Request::ConfigureMatch {
+            v: BRIDGE_VERSION,
+            request_id: "configure".into(),
+            minimum_players: 3,
+            minimum_players_per_team: [1, 1, 1].into(),
+            maximum_players: 32,
+            application_id: 20231,
+            protocol: Some(1793),
+        },
+        Duration::ZERO,
+        1,
+    ));
+    assert!(engine.escalation.is_some());
+    // These clients never receive a GameState; release gameplay replies at
+    // once instead of holding them for one.
+    engine.v212_holds = None;
+    assert_eq!(engine.wire_profile.team_count(), TeamCount::THREE);
+    for (player, faction) in FACTIONS.into_iter().enumerate() {
+        let player = player as u16;
+        ok(engine.handle(
+            Request::Reserve {
+                v: BRIDGE_VERSION,
+                request_id: format!("reserve-{player}"),
+                reservation_id: reservation(player),
+                world_id: 1,
+                player_id: player,
+                account_id: u32::from(player) + 1,
+                session_key: "aaaaaaaaaaaaaaaa".into(),
+                access_key: "bbbbbbbbbbbbbbbb".into(),
+                character: serde_json::from_value(json!({"name":format!("Synthetic {player}"),
+                    "faction":faction,"head":0,"voice":0,"universe_id":26}))
+                .unwrap(),
+            },
+            Duration::ZERO,
+            1,
+        ));
+    }
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        assert_eq!(actor.team(), actor.reservation.player as u8);
+        actor.ready_for_updates = true;
+        actor.entered_game = true;
+        actor.initial_objects = Some(Vec::new());
+        actor.objective_delta = Some(Vec::new());
+        actor.life = CharacterLife::Alive {
+            generation: 1,
+            health_quarter_points: 400,
+        };
+    }
+    engine.match_started = true;
+    engine.match_epoch = Some(Duration::ZERO);
+    engine
+}
+
+/// Put `player` on the ground at `x` (the synthetic points are 5 m spheres
+/// at x = 100 × index).
+fn stand(engine: &mut Engine<Vec<u8>>, player: u16, x: f32) {
+    let actor = engine
+        .active
+        .iter_mut()
+        .chain(engine.peers.values_mut())
+        .find(|a| a.reservation.player == player)
+        .unwrap();
+    actor.tracking.server_position(
+        CharacterPosition { x, y: 0., z: 0. },
+        player_tracking::PositionOrigin::ServerSpawn,
+        0,
+    );
+}
+
+/// `player` sends an objective request on `target`; the reply's kind.
+fn request(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    target: u32,
+    kind: protocol::ObjectiveInteractionKind,
+    now: Duration,
+) -> protocol::ObjectiveInteractionKind {
+    let payload = protocol::ObjectiveInteraction {
+        target_object_id: target,
+        kind,
+        actor_index: player,
+        trigger_index: 0,
+    }
+    .encode();
+    let response = ok(engine.handle(
+        Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: "event".into(),
+            reservation_id: reservation(player),
+            world_id: 1,
+            player_id: player,
+            transport: crate::Transport::Tcp,
+            direction: crate::Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: protocol::encode_hex(&payload),
+        },
+        now,
+        1,
+    ));
+    let replies: Vec<_> = response
+        .messages
+        .iter()
+        .filter(|m| m.player_id == player)
+        .filter_map(|m| {
+            match protocol::GameMessage::decode(&protocol::decode_hex(&m.payload_hex)).ok()? {
+                protocol::GameMessage::ObjectiveInteraction(reply)
+                    if reply.target_object_id == target =>
+                {
+                    Some(reply.kind)
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(
+        replies.len(),
+        1,
+        "{:?} {:?}",
+        response.messages,
+        String::from_utf8(engine.writer.clone())
+            .unwrap()
+            .lines()
+            .rev()
+            .take(6)
+            .map(|l| l.chars().take(600).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    replies[0]
+}
+
+/// Every application notice queued for `player`, taken from its queue.
+fn notices(engine: &mut Engine<Vec<u8>>, player: u16) -> Vec<Vec<u8>> {
+    let actor = engine
+        .active
+        .iter_mut()
+        .chain(engine.peers.values_mut())
+        .find(|a| a.reservation.player == player)
+        .unwrap();
+    actor
+        .pending_notifications
+        .drain(..)
+        .filter_map(|p| match p {
+            Publication::Application(bytes) => Some(bytes),
+            Publication::Replication(_) => None,
+        })
+        .collect()
+}
+fn score(engine: &Engine<Vec<u8>>, team: u8, points: i16, reason: ScoreChangeReason) -> Vec<u8> {
+    ScoreChange {
+        team,
+        points,
+        reason,
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap()
+}
+fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
+    String::from_utf8(engine.writer.clone())
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["op"] == op)
+        .collect()
+}
+
+/// (index, state, actor, owner, controller) of every row of the engine's
+/// three-team objective control pages.
+fn control_rows(engine: &Engine<Vec<u8>>, pages: &[Vec<u8>]) -> Vec<(u16, u8, u16, u8, u8)> {
+    let mut rows = Vec::new();
+    for page in pages {
+        let mut bits = BitIn::new(page);
+        let mut header = engine.wire_profile.header_bits();
+        while header > 0 {
+            let width = header.min(32);
+            bits.read(width).unwrap();
+            header -= width;
+        }
+        while bits.read(1).unwrap() == 1 {
+            let index = bits.read(16).unwrap() as u16;
+            let mut row = (index, 0, 0, 0, 0);
+            for field in 0..11 {
+                if bits.read(1).unwrap() == 0 {
+                    continue;
+                }
+                match field {
+                    2 => {
+                        row.1 = bits.read(8).unwrap() as u8;
+                        bits.read(32).unwrap();
+                        row.2 = bits.read(16).unwrap() as u16;
+                        row.3 = bits.read(8).unwrap() as u8;
+                        row.4 = bits.read(8).unwrap() as u8;
+                    }
+                    3 | 4 | 9 | 10 => {
+                        bits.read(32).unwrap();
+                    }
+                    6 => {
+                        bits.read(8).unwrap();
+                    }
+                    _ => panic!("unexpected objective field {field}"),
+                }
+            }
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+#[test]
+fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate, Nak};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    assert_eq!(engine.round.scores, Some(POINTS.into()));
+    let initial = notices(&mut engine, 0);
+    for (team, points) in POINTS.into_iter().enumerate() {
+        assert!(initial.contains(&score(
+            &engine,
+            team as u8,
+            points,
+            ScoreChangeReason::Initial
+        )));
+    }
+    // The bots see the board: A, B, C open, D locked.
+    let board = engine.bot_escalation_board().unwrap().clone();
+    assert!(board.points[3].locked);
+    assert_eq!(board.points[0].center, [100., 0., 0.]);
+
+    // Out of A's trigger the request is refused; inside it, accepted.
+    stand(&mut engine, 0, 90.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(500)), Nak);
+    assert_eq!(
+        engine.last_gameplay_denial,
+        Some("escalation_point_out_of_range")
+    );
+    stand(&mut engine, 0, 100.);
+    assert_eq!(request(&mut engine, 0, A, Activate, at(1_000)), Ack);
+    // Not a capture point: refused.
+    assert_eq!(request(&mut engine, 0, MARKER, Activate, at(1_100)), Nak);
+    engine.tick_match_clock(at(4_000), 1).unwrap();
+    engine.tick_match_clock(at(24_000), 1).unwrap();
+    let a = records(&engine, "escalation_objectives")
+        .into_iter()
+        .flat_map(|r| r["objectives"].as_array().unwrap().clone())
+        .rfind(|o| o["object_index"] == 1)
+        .unwrap();
+    assert_eq!(
+        (
+            a["state"].clone(),
+            a["owner"].clone(),
+            a["controller"].clone()
+        ),
+        (json!(ObjectiveState::Completed as u8), json!(0), json!(0))
+    );
+    notices(&mut engine, 0);
+    // One hold: team 0 bleeds 15 after 15 s, with reason 4.
+    engine.tick_match_clock(at(38_999), 1).unwrap();
+    assert!(notices(&mut engine, 0).is_empty());
+    engine.tick_match_clock(at(39_000), 1).unwrap();
+    assert_eq!(
+        notices(&mut engine, 1),
+        [score(&engine, 0, 785, ScoreChangeReason::TimedBleed)]
+    );
+
+    // A second hold escalates: A to C lock, D opens for team 0 5 s later.
+    stand(&mut engine, 0, 200.);
+    assert_eq!(request(&mut engine, 0, B, Activate, at(40_000)), Ack);
+    engine.tick_match_clock(at(43_000), 1).unwrap();
+    engine.tick_match_clock(at(63_000), 1).unwrap();
+    assert!(matches!(
+        engine.escalation.as_ref().unwrap().game().phase(),
+        crate::escalation_rules::Phase::Opening {
+            team: 0,
+            at_ms: 68_000
+        }
+    ));
+    // During the delay the bots already head for D.
+    assert_eq!(engine.bot_escalation_board().unwrap().holder(), Some(0));
+    stand(&mut engine, 1, 400.);
+    assert_eq!(request(&mut engine, 1, D, Activate, at(65_000)), Nak);
+    engine.tick_match_clock(at(68_000), 1).unwrap();
+
+    // A late joiner's bootstrap shows the owners: A and B team 0 (locked),
+    // C locked unowned, D open and owned by team 0.
+    let (pages, count) = engine.escalation_bootstrap(1, 68_000).unwrap().unwrap();
+    assert_eq!(count, 10);
+    let rows = control_rows(&engine, &pages);
+    let row = |index: u16| *rows.iter().find(|r| r.0 == index).unwrap();
+    let locked = ObjectiveState::Locked as u8;
+    assert_eq!((row(1).1, row(1).3), (locked, 0));
+    assert_eq!((row(2).1, row(2).3), (locked, 0));
+    assert_eq!((row(3).1, row(3).3, row(3).4), (locked, NO_TEAM, NO_TEAM));
+    assert_eq!(
+        (row(4).1, row(4).3, row(4).4),
+        (ObjectiveState::Deactivated as u8, 0, 0)
+    );
+    // The helicopter spawns start with team 2's owner; the marker completed.
+    assert_eq!(row(6).3, 2);
+    assert_eq!(row(5).1, ObjectiveState::Completed as u8);
+
+    // Team 1 captures D: team 0 gets the one-time change (reason 3) and every
+    // point returns to its start.
+    notices(&mut engine, 1);
+    assert_eq!(request(&mut engine, 1, D, Activate, at(70_000)), Ack);
+    engine.tick_match_clock(at(73_000), 1).unwrap();
+    engine.tick_match_clock(at(103_000), 1).unwrap();
+    let team0 = engine.round.scores.unwrap()[0];
+    let published = notices(&mut engine, 1);
+    assert!(
+        published.contains(&score(
+            &engine,
+            0,
+            team0,
+            ScoreChangeReason::PrimaryObjective
+        )),
+        "{published:?}"
+    );
+    let game = engine.escalation.as_ref().unwrap();
+    assert_eq!(game.game().phase(), crate::escalation_rules::Phase::Sub);
+    let reset = records(&engine, "escalation_event");
+    assert!(
+        reset
+            .iter()
+            .any(|r| r["event"] == "primary_captured" && r["holder"] == 0 && r["team"] == 1)
+    );
+    let (pages, _) = engine.escalation_bootstrap(1, 103_000).unwrap().unwrap();
+    let rows = control_rows(&engine, &pages);
+    let a = rows.iter().find(|r| r.0 == 1).unwrap();
+    assert_eq!((a.1, a.3), (ObjectiveState::Neutral as u8, NO_TEAM));
+
+    // Team 2 takes C and bleeds its 45 points to 0: it wins after the 2 s
+    // end-game delay.
+    stand(&mut engine, 2, 300.);
+    assert_eq!(request(&mut engine, 2, C, Activate, at(104_000)), Ack);
+    engine.tick_match_clock(at(107_000), 1).unwrap();
+    engine.tick_match_clock(at(127_000), 1).unwrap();
+    notices(&mut engine, 0);
+    engine.tick_match_clock(at(172_000), 1).unwrap();
+    assert_eq!(engine.round.scores.unwrap()[2], 0);
+    let outcome = engine.round.outcome.clone().unwrap();
+    assert_eq!((outcome.winner, outcome.deadline), (2, at(174_000)));
+    assert!(!outcome.finalized);
+    let end = EndOfGame {
+        winning_team: 2,
+        major_victory: outcome.major,
+        end_time_ms: 174_000,
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap();
+    let published = notices(&mut engine, 0);
+    assert!(published.contains(&end), "{published:?}");
+    assert_eq!(
+        engine.match_terminal.as_ref().unwrap().reason,
+        "team_2_victory"
+    );
+    // Requests after the end are refused; the round finalizes at its end.
+    stand(&mut engine, 1, 100.);
+    assert_eq!(request(&mut engine, 1, A, Activate, at(173_000)), Nak);
+    engine.tick_match_clock(at(174_000), 1).unwrap();
+    assert!(engine.round.outcome.as_ref().unwrap().finalized);
+}
+
+#[test]
+fn kills_of_both_enemy_factions_earn_enemy_faction_killer() {
+    use crate::escalation_match_flow::stat;
+    let world = World::new();
+    let mut engine = started_world(&world);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    for victim_team in [1, 2] {
+        for _ in 0..10 {
+            engine.escalation_kill(0, 0, victim_team);
+        }
+    }
+    let killer = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|a| a.reservation.player == 0)
+        .unwrap();
+    assert_eq!(
+        killer.reward_statistics.get(&stat::ENEMY_FACTION_KILLER),
+        Some(&1)
+    );
+    assert_eq!(killer.reward_statistics.get(&stat::EFK_RIBBONS), Some(&1));
+}
+
+#[test]
+fn profiles_bind_their_escalation_config_to_three_team_worlds() {
+    let world = World::new();
+    let engine = started_world(&world);
+    let configured = records(&engine, "match_configured").pop().unwrap();
+    assert_eq!(configured["escalation_rules"], json!(true));
+    // A two-team profile may not name an Escalation config.
+    let config = world.dir.join("escalation-config.json");
+    let two = world.dir.join("two.json");
+    let refused = crate::match_profiles::Registry::load(world.write(
+        "refused.json",
+        json!({"format":"mag_match_profiles_v1","profiles":[
+            {"profile_id":"sabotage","spawn_catalog":two,"escalation_config":config}]}),
+    ));
+    assert!(
+        refused
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("escalation_config_requires_three_faction_profile")
+    );
+    // A config for another map is refused at load.
+    let mut other = crate::escalation_config::tests::synthetic();
+    other["map_name"] = json!("another_map");
+    other["rules"]["starting_points"] = json!(POINTS);
+    let other = world.write("other-config.json", other);
+    let spawns = world.dir.join("escalation-spawns.json");
+    let refused = crate::match_profiles::Registry::load(world.write(
+        "mismatch.json",
+        json!({"format":"mag_match_profiles_v1","profiles":[
+            {"profile_id":"escalation","spawn_catalog":spawns,"escalation_config":other}]}),
+    ));
+    assert!(
+        refused
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("escalation_config_profile_mismatch")
+    );
+}
+
+#[test]
+fn bots_standing_on_a_point_capture_it_through_the_rules() {
+    let mut engine = crate::bot_registry::three_team_tests::engine("Escalation Bots");
+    engine
+        .reconcile_bot_population(Duration::ZERO, 1, &mut Default::default())
+        .unwrap();
+    // Team 0's first bot stands at (2, 0, 2): put A there, 1 m wide, and the
+    // other points far away.
+    let mut config = crate::escalation_config::tests::synthetic();
+    config["map_name"] = json!("synthetic_arena");
+    config["objectives"]["a"]["position"] = json!([2.0, 0.0, 2.0]);
+    config["objectives"]["a"]["maximum_distance_m"] = json!(1.0);
+    engine.escalation_config = Some(std::sync::Arc::new(
+        crate::escalation_config::Config::from_json(&config.to_string()).unwrap(),
+    ));
+    engine.escalation = engine.fresh_escalation().unwrap();
+    engine.wire_profile = engine
+        .wire_profile
+        .with_team_count(TeamCount::THREE)
+        .unwrap();
+    {
+        let config = engine.bot_registry.config.as_mut().unwrap();
+        config.autonomous = true;
+        let mut policy = crate::bot_objectives::ObjectivePolicy::bundled();
+        policy.interactions_enabled = true;
+        config.objective_policy = Some(policy);
+    }
+    for bot in engine.bot_registry.bots.values_mut() {
+        let runtime = bot.target.runtime.as_mut().unwrap();
+        let p = runtime.position;
+        runtime.physics_motion = Some(crate::bot_physics::Motion {
+            position: [p.x, p.y, p.z].map(f64::from),
+            vertical_velocity: 0.0,
+            slide_velocity: [0.0; 2],
+            grounded: true,
+            blocked: false,
+        });
+    }
+    engine.match_started = true;
+    engine.match_epoch = Some(Duration::ZERO);
+    // The first tick starts the match and hands the bots its board; the next
+    // one has the bot on A capture it.
+    engine.tick_match_clock(at(0), 1).unwrap();
+    assert!(engine.bot_escalation_board().is_some());
+    engine.tick_match_clock(at(100), 1).unwrap();
+    let a = crate::escalation_config::Token(0xa1);
+    let point = engine.escalation.as_ref().unwrap().game().point(a).unwrap();
+    let holder = point.holder().unwrap();
+    assert_eq!(holder.team, 0);
+    let actions = records(&engine, "bot_objective_action");
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0]["objective"], 1);
+    // The board shows team 0 capturing A, so team 0 has nothing more to ask.
+    engine.tick_match_clock(at(200), 1).unwrap();
+    assert_eq!(records(&engine, "bot_objective_action").len(), 1);
+    // The hold runs on its own after 3 s and A completes for team 0.
+    engine.tick_match_clock(at(3_100), 1).unwrap();
+    engine.tick_match_clock(at(23_100), 1).unwrap();
+    let point = engine.escalation.as_ref().unwrap().game().point(a).unwrap();
+    assert_eq!(point.held_by(), Some(0));
+    assert_eq!(
+        engine.bot_escalation_board().unwrap().points[0].owner,
+        Some(0)
+    );
+}

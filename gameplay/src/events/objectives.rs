@@ -165,6 +165,8 @@ impl<W: Write> Engine<W> {
         self.retire_match_selection();
         self.reset_spawn_progression();
         self.objective_world = self.objective_catalog.as_ref().map(ObjectiveWorld::new);
+        // A new round starts a new Escalation match (none outside Escalation).
+        self.escalation = self.fresh_escalation().ok().flatten();
         self.bot_registry.director = Default::default();
         for bot in self.bot_registry.bots.values_mut() {
             bot.task = Default::default();
@@ -320,6 +322,10 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
+        if self.escalation.is_some() {
+            // Escalation's points advance with its round (`tick_match_clock`).
+            return Ok(Vec::new());
+        }
         if self.domination_gameplay.is_some() {
             return self.tick_domination_objectives(now, wall);
         }
@@ -605,6 +611,9 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         use crate::acquisition_match_flow::OwnedRound;
+        if self.escalation.is_some() {
+            return self.tick_escalation(now, wall);
+        }
         if self.acquisition_round.is_some() {
             return self.tick_owned_round(OwnedRound::Acquisition, now, wall);
         }

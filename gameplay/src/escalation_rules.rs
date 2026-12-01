@@ -165,7 +165,7 @@ impl Escalation {
     pub fn new(config: &Config) -> Self {
         let o = &config.objectives;
         let mut points = BTreeMap::new();
-        for capture in [o.a, o.b, o.c, o.d] {
+        for capture in config.captures() {
             points.insert(
                 capture.token,
                 Point::new(

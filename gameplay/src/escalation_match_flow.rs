@@ -9,12 +9,11 @@
 //!
 //! Engine hooks this uses: `OutcomeRule::FirstToZero` (the zero outcome and
 //! the terminal reason) and `match_flow::Outcome` (the round outcome the
-//! shared round publication sends). Still to connect, outside this PR's
-//! files: an `Engine` field holding the match (lib.rs), a call from
-//! `tick_match_clock`/`tick_objectives` and from the objective request path
-//! (events/), a kill callback, and the three-team StateActor/ScoreChange
-//! encoders (PR 2). Until then the module is only exercised by its tests.
-#![cfg_attr(not(test), allow(dead_code))]
+//! shared round publication sends). `events/escalation.rs` runs it in the
+//! engine: the match is built when a three-team world configures (from the
+//! profile's `escalation_config`), ticks with the round clock, takes client
+//! and bot objective requests and kills, and publishes its steps.
+#![cfg_attr(not(test), allow(dead_code))] // `helicopter_spawn` waits for its level trigger.
 
 use crate::{
     escalation_config::{Config, Token},

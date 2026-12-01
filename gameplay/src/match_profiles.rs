@@ -189,6 +189,10 @@ struct Source {
     acquisition_gameplay: Option<PathBuf>,
     domination_round: Option<PathBuf>,
     domination_gameplay: Option<PathBuf>,
+    /// Escalation's per-map objectives and rules (`escalation_config`,
+    /// format `mag_escalation_config`); three-faction profiles only.
+    #[serde(default)]
+    escalation_config: Option<PathBuf>,
     bunker_placement: Option<PathBuf>,
     bunker_structure: Option<PathBuf>,
     bunker_allocation: Option<PathBuf>,
@@ -313,6 +317,7 @@ struct Loaded {
     acquisition: Option<Arc<acquisition_gameplay_engine::Setup>>,
     domination_round: Option<acquisition_round::Round>,
     domination: Option<domination_gameplay_provider::World>,
+    escalation: Option<Arc<escalation_config::Config>>,
     bunkers: Option<structures::BunkerWorld>,
     hospital_turret_source: Option<Arc<[u8]>>,
     hospital_rocket_source: Option<Arc<[u8]>>,
@@ -446,6 +451,7 @@ impl Registry {
                 source.acquisition_gameplay.as_mut(),
                 source.domination_round.as_mut(),
                 source.domination_gameplay.as_mut(),
+                source.escalation_config.as_mut(),
                 source.bunker_placement.as_mut(),
                 source.bunker_structure.as_mut(),
                 source.bunker_allocation.as_mut(),
@@ -497,6 +503,23 @@ impl Registry {
                 // inputs load refuse a third team.
                 return Err(io::Error::other("three_faction_profile_unsupported_input"));
             }
+            if !three_faction && source.escalation_config.is_some() {
+                return Err(io::Error::other(
+                    "escalation_config_requires_three_faction_profile",
+                ));
+            }
+            // The file must name this profile's map and starting points.
+            let escalation = source
+                .escalation_config
+                .as_ref()
+                .map(|path| {
+                    let config = escalation_config::Config::load(path)?;
+                    config
+                        .validate_match(spawns.map_name(), &policy)
+                        .map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(Arc::new(config))
+                })
+                .transpose()?;
             if policy.game_type == 1 && policy.has_bunkers && source.acquisition_gameplay.is_none()
             {
                 // Field hospitals follow their Structural objectives' forward spawns.
@@ -1015,6 +1038,7 @@ impl Registry {
                     acquisition,
                     domination_round,
                     domination,
+                    escalation,
                     bunkers,
                     hospital_turret_source,
                     hospital_rocket_source,
@@ -2148,6 +2172,7 @@ impl<W: Write> Engine<W> {
         self.active_abilities = active_abilities;
         self.acquisition_round = acquisition_round;
         self.domination_round = loaded.domination_round;
+        self.install_escalation_config(loaded.escalation);
         self.projectile_contacts = match (&self.acquisition_gameplay, &loaded.domination) {
             (Some(runtime), None) => runtime.setup.projectile_contacts.clone(),
             (None, Some(world)) => world.state.projectile_contacts.clone(),
@@ -3329,6 +3354,7 @@ mod tests {
                 damage: None,
                 domination_round: None,
                 domination: None,
+                escalation: None,
                 bunkers: None,
                 hospital_turret_source: None,
                 hospital_rocket_source: None,
@@ -5232,10 +5258,8 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         );
-        assert_eq!(
-            error(two).as_deref(),
-            Some("unsupported_match_profile_policy")
-        );
+        // The catalog itself refuses game type 4 on two teams.
+        assert_eq!(error(two).as_deref(), Some("invalid_three_faction_profile"));
         let mut other_mode = escalation_catalog([0, 1, 2], 1, 8, 1);
         other_mode["match_profile"]["game_type"] = json!(0);
         assert_eq!(

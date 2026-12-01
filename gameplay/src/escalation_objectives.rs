@@ -178,6 +178,18 @@ impl Point {
             controller: self.controller.unwrap_or(NO_TEAM),
         }
     }
+    /// The running timers a client counts down, as `(expiration, deactivation)`
+    /// times: the end of the capturer's hold while Activating, the capture's
+    /// completion while Activated, and the stop's end while Deactivating
+    /// (the completion stays). Zero when nothing runs.
+    pub fn timers(&self) -> (u32, u32) {
+        let capture = self.capture.map_or(0, |c| c.deadline_ms);
+        match self.state {
+            PointState::Activating | PointState::Activated => (capture, 0),
+            PointState::Deactivating => (capture, self.stop.map_or(0, |s| s.deadline_ms)),
+            _ => (0, 0),
+        }
+    }
     /// The character holding the point right now (capturing or stopping).
     pub fn holder(&self) -> Option<Actor> {
         match self.state {
@@ -388,6 +400,24 @@ mod tests {
             .map(|v| PointState::from_initial_active_state(v).map(PointState::wire))
             .collect();
         assert_eq!(mapped, [Some(1), Some(7), Some(0), Some(9), Some(13), None]);
+    }
+
+    #[test]
+    fn timers_follow_the_running_hold_capture_and_stop() {
+        let mut point = Point::new(PointState::Completed, Some(1), Some(TIMINGS));
+        assert_eq!(point.timers(), (0, 0));
+        point
+            .request(Action::Capture, actor(5, 0), true, 100)
+            .unwrap();
+        assert_eq!(point.timers(), (3_100, 0));
+        point.poll(3_100, always).unwrap();
+        assert_eq!(point.timers(), (23_100, 0));
+        point
+            .request(Action::Stop, actor(6, 1), true, 4_000)
+            .unwrap();
+        assert_eq!(point.timers(), (23_100, 7_000));
+        point.poll(7_000, always).unwrap();
+        assert_eq!(point.timers(), (0, 0));
     }
 
     #[test]
