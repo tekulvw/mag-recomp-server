@@ -37,7 +37,7 @@ fn terminal() -> Engine<Vec<u8>> {
         });
     }
     let mut next = e.round.clone();
-    next.scores = Some([0, 1000]);
+    next.scores = Some([0, 1000].into());
     next.outcome = Some(crate::match_flow::Outcome {
         winner: 1,
         major: true,
@@ -306,7 +306,7 @@ fn results_retention_bound_refuses_rollover_then_recovers_after_old_release() {
     assert!(reserve_identity(&mut e, 0, 1, &current).ok);
     for index in 1..8 {
         let mut next = e.round.clone();
-        next.scores = Some([0, 1000]);
+        next.scores = Some([0, 1000].into());
         next.outcome = Some(crate::match_flow::Outcome {
             winner: 1,
             major: false,
@@ -320,7 +320,7 @@ fn results_retention_bound_refuses_rollover_then_recovers_after_old_release() {
     }
     assert_eq!(e.results_cohorts.len(), 8);
     let mut next = e.round.clone();
-    next.scores = Some([0, 1000]);
+    next.scores = Some([0, 1000].into());
     next.outcome = Some(crate::match_flow::Outcome {
         winner: 1,
         major: false,
@@ -381,7 +381,7 @@ fn terminal_results_are_gated_by_own_rewards_instead_of_other_cohorts() {
         },
     });
     let mut next = e.round.clone();
-    next.scores = Some([0, 1000]);
+    next.scores = Some([0, 1000].into());
     next.outcome = Some(crate::match_flow::Outcome {
         winner: 1,
         major: false,
@@ -443,7 +443,7 @@ fn archived_reply_reports_its_own_terminal_instead_of_successor_terminal() {
     let key = roll(&mut e);
     let original = e.results_cohorts[&key].terminal.match_id.clone();
     let mut next = e.round.clone();
-    next.scores = Some([0, 1000]);
+    next.scores = Some([0, 1000].into());
     next.outcome = Some(crate::match_flow::Outcome {
         winner: 1,
         major: false,
@@ -622,7 +622,7 @@ fn duplicate_old_reward_ack_never_announces_successors_terminal() {
     };
     assert!(e.handle(request(), Duration::from_secs(4), 4).ok);
     let mut next = e.round.clone();
-    next.scores = Some([0, 1000]);
+    next.scores = Some([0, 1000].into());
     next.outcome = Some(crate::match_flow::Outcome {
         winner: 1,
         major: false,

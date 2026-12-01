@@ -1,5 +1,6 @@
 //! Neutral authored spawn data loaded from disk; no native resources or compiled coordinates.
 use crate::replication::CharacterPosition;
+use crate::teams::{ESCALATION_GAME_TYPE, PerTeam, TeamCount};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -131,18 +132,32 @@ pub struct MatchProfileFile {
     team_capacity: Option<usize>,
     #[serde(default)]
     squad_capacity: Option<usize>,
+    /// Per-team lists have one entry per team (`team_count`).
     #[serde(default)]
-    spawn_wave_ms: Option<[u32; 2]>,
+    spawn_wave_ms: Option<PerTeam<u32>>,
     #[serde(default)]
-    initial_spawn_delay_ms: Option<[u32; 2]>,
+    initial_spawn_delay_ms: Option<PerTeam<u32>>,
     #[serde(default)]
     attacking_faction: Option<u8>,
+    /// Three-faction profiles only (Escalation): the faction of each team, in
+    /// team order. The team index is the level's team slot (its boundary,
+    /// spawns and squads); the faction is the match's choice for that slot.
+    /// Replaces `attacking_faction`; the team count is its length.
     #[serde(default)]
-    maximum_points: Option<[i16; 2]>,
+    factions: Option<PerTeam<u8>>,
+    #[serde(default)]
+    maximum_points: Option<PerTeam<i16>>,
     #[serde(default)]
     has_bunkers: Option<bool>,
     #[serde(default)]
     has_objectives: Option<bool>,
+}
+impl MatchProfileFile {
+    fn team_count(&self) -> TeamCount {
+        self.factions
+            .as_ref()
+            .map_or(TeamCount::TWO, PerTeam::team_count)
+    }
 }
 /// Resolved disk-backed policy; match side is independent from faction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,13 +166,36 @@ pub struct MatchProfile {
     pub auto_assign_teams: bool,
     pub team_capacity: usize,
     pub squad_capacity: usize,
-    pub spawn_wave_ms: [u32; 2],
-    pub initial_spawn_delay_ms: [u32; 2],
+    pub spawn_wave_ms: PerTeam<u32>,
+    pub initial_spawn_delay_ms: PerTeam<u32>,
+    /// Team 0's faction. With three teams, still team 0's (see `faction_of`).
     pub attacking_faction: u8,
+    /// Team 1's faction. With three teams, still team 1's (see `faction_of`).
     pub defending_faction: u8,
-    pub maximum_points: [i16; 2],
+    pub maximum_points: PerTeam<i16>,
     pub has_bunkers: bool,
     pub has_objectives: bool,
+    /// 2, or 3 for a three-faction (Escalation) profile.
+    pub team_count: TeamCount,
+    /// Each team's faction, in team order.
+    pub factions: PerTeam<u8>,
+    /// The map's home faction. Two-team worlds: the defending faction.
+    pub owner_faction: u8,
+}
+impl MatchProfile {
+    /// `team`'s faction; `None` for a team this match does not have. Replaces
+    /// `if team == 0 { attacking_faction } else { defending_faction }`.
+    pub fn faction_of(&self, team: u8) -> Option<u8> {
+        self.factions.get(team).copied()
+    }
+    /// The teams `faction` plays, in team order (two-team profiles may give
+    /// both sides one faction only in development worlds).
+    pub fn teams_of(&self, faction: u8) -> impl Iterator<Item = u8> + '_ {
+        self.factions
+            .teams()
+            .filter(move |(_, f)| **f == faction)
+            .map(|(team, _)| team)
+    }
 }
 impl Default for MatchProfile {
     /// The original single-player Alyeska Domination policy.
@@ -167,13 +205,16 @@ impl Default for MatchProfile {
             auto_assign_teams: false,
             team_capacity: 8,
             squad_capacity: 8,
-            spawn_wave_ms: [10_000; 2],
-            initial_spawn_delay_ms: [10_000; 2],
+            spawn_wave_ms: [10_000; 2].into(),
+            initial_spawn_delay_ms: [10_000; 2].into(),
             attacking_faction: 1,
             defending_faction: 0,
-            maximum_points: [1200, 1000],
+            maximum_points: [1200, 1000].into(),
             has_bunkers: true,
             has_objectives: true,
+            team_count: TeamCount::TWO,
+            factions: [1, 0].into(),
+            owner_faction: 0,
         }
     }
 }
@@ -228,12 +269,14 @@ impl SpawnCatalog {
     }
     /// Operator override for each team's first spawn-wave delay, bounded like the
     /// authored policy. Every other match-profile field keeps its catalog value.
+    /// It names two teams: a three-team catalog takes its delays from its
+    /// profile only, and refuses the override.
     pub fn with_initial_spawn_delay_ms(mut self, delay_ms: [u32; 2]) -> Result<Self, &'static str> {
         if delay_ms.iter().any(|ms| !(1..=120_000).contains(ms)) {
             return Err("invalid_initial_spawn_delay_override");
         }
         let mut file = self.match_profile.take().unwrap_or_default();
-        file.initial_spawn_delay_ms = Some(delay_ms);
+        file.initial_spawn_delay_ms = Some(delay_ms.into());
         self.match_profile = Some(file);
         self.validate()?;
         Ok(self)
@@ -245,6 +288,13 @@ impl SpawnCatalog {
         self.source_sha256.as_deref()
     }
     fn validate(&self) -> Result<(), &'static str> {
+        let teams = self
+            .match_profile
+            .as_ref()
+            .map_or(TeamCount::TWO, MatchProfileFile::team_count);
+        if let Some(profile) = &self.match_profile {
+            Self::validate_team_values(profile)?;
+        }
         if self.format != "mag_spawn_catalog"
             || self.schema_version != 1
             || self.source.is_empty()
@@ -266,8 +316,9 @@ impl SpawnCatalog {
                 return Err("invalid_spawn_map");
             }
             if map.owner_faction.is_some_and(|f| f > 2)
-                || map.squads.len() > 32
+                || map.squads.len() > 16 * teams.len()
                 || (!map.squads.is_empty() && map.owner_faction.is_none())
+                || (teams == TeamCount::THREE && map.owner_faction.is_none())
             {
                 return Err("invalid_spawn_faction");
             }
@@ -281,13 +332,28 @@ impl SpawnCatalog {
             }
             let mut squad_ids = BTreeSet::new();
             for squad in &map.squads {
-                let address =
-                    crate::replication::SquadAddress::new(squad.team, squad.platoon, squad.squad)?;
+                let address = crate::replication::SquadAddress::new_for_teams(
+                    teams,
+                    squad.team,
+                    squad.platoon,
+                    squad.squad,
+                )?;
+                // Two teams: defending squads name the map owner, attacking
+                // squads none. Three teams: a squad names its team's faction
+                // or none.
+                let faction_mismatch = match self.match_profile.as_ref().and_then(|p| p.factions) {
+                    Some(factions) => squad
+                        .faction
+                        .is_some_and(|f| factions.get(squad.team) != Some(&f)),
+                    None => {
+                        (squad.team == 1 && squad.faction != map.owner_faction)
+                            || (squad.team == 0 && squad.faction.is_some())
+                    }
+                };
                 if address.squad_index() != squad.index
                     || !squad_ids.insert(squad.index)
                     || squad.faction.is_some_and(|f| f > 2)
-                    || (squad.team == 1 && squad.faction != map.owner_faction)
-                    || (squad.team == 0 && squad.faction.is_some())
+                    || faction_mismatch
                 {
                     return Err("invalid_squad_spawn_binding");
                 }
@@ -395,7 +461,7 @@ impl SpawnCatalog {
         {
             return Err("invalid_match_profile");
         }
-        crate::replication::SquadAddress::from_index(self.active.squad_index)?;
+        crate::replication::SquadAddress::from_index_for_teams(teams, self.active.squad_index)?;
         let map = self
             .maps
             .iter()
@@ -416,7 +482,7 @@ impl SpawnCatalog {
         }
         let profile = self.match_profile();
         if profile.team_capacity == 0
-            || profile.team_capacity > crate::world_capacity::MAX_WORLD_CHARACTERS / 2
+            || profile.team_capacity > crate::world_capacity::MAX_WORLD_CHARACTERS / teams.len()
             || profile.squad_capacity == 0
             || profile.squad_capacity > 8
             || profile
@@ -433,13 +499,47 @@ impl SpawnCatalog {
             if profile.has_bunkers && !matches!(profile.game_type, 1 | 2) {
                 return Err("automatic_bunker_assignment_unsupported");
             }
-            for team in 0..2 {
+            for team in teams.teams() {
                 let slots =
                     map.squads.iter().filter(|s| s.team == team).count() * profile.squad_capacity;
                 if slots < profile.team_capacity {
                     return Err("insufficient_configured_team_squads");
                 }
             }
+        }
+        Ok(())
+    }
+    /// A three-faction profile is Escalation's: game type 4, a faction for
+    /// each of three teams (each faction once), no attacking faction, and
+    /// every per-team list with three entries. Two-team profiles keep two.
+    fn validate_team_values(profile: &MatchProfileFile) -> Result<(), &'static str> {
+        let teams = profile.team_count();
+        if let Some(factions) = &profile.factions {
+            let mut seen = [false; 3];
+            for faction in factions {
+                if *faction > 2 || std::mem::replace(&mut seen[usize::from(*faction)], true) {
+                    return Err("invalid_three_faction_profile");
+                }
+            }
+            if teams != TeamCount::THREE
+                || profile.game_type != Some(ESCALATION_GAME_TYPE)
+                || profile.attacking_faction.is_some()
+                || profile.spawn_wave_ms.is_none()
+                || profile.maximum_points.is_none()
+            {
+                return Err("invalid_three_faction_profile");
+            }
+        }
+        if [
+            profile.spawn_wave_ms.map(|v| v.team_count()),
+            profile.initial_spawn_delay_ms.map(|v| v.team_count()),
+            profile.maximum_points.map(|v| v.team_count()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|count| count != teams)
+        {
+            return Err("match_profile_team_count_mismatch");
         }
         Ok(())
     }
@@ -471,18 +571,26 @@ impl SpawnCatalog {
     pub fn match_profile(&self) -> MatchProfile {
         let default = MatchProfile::default();
         let file = self.match_profile.clone().unwrap_or_default();
-        let defending = self
+        let owner = self
             .map_pool()
             .owner_faction
             .unwrap_or(default.defending_faction);
-        let attacking =
-            file.attacking_faction
-                .unwrap_or(if default.attacking_faction == defending {
-                    // Pick a distinct opposing faction so the local defender stays team 1.
-                    (defending + 1) % 3
-                } else {
-                    default.attacking_faction
-                });
+        let (factions, owner_faction) = match file.factions {
+            // Validated: three teams, each faction once.
+            Some(factions) => (factions, owner),
+            None => {
+                let attacking =
+                    file.attacking_faction
+                        .unwrap_or(if default.attacking_faction == owner {
+                            // Pick a distinct opposing faction so the local defender stays team 1.
+                            (owner + 1) % 3
+                        } else {
+                            default.attacking_faction
+                        });
+                (PerTeam::from([attacking, owner]), owner)
+            }
+        };
+        let (attacking, defending) = (factions[0], factions[1]);
         MatchProfile {
             game_type: file.game_type.unwrap_or(default.game_type),
             auto_assign_teams: file.auto_assign_teams,
@@ -497,6 +605,9 @@ impl SpawnCatalog {
             maximum_points: file.maximum_points.unwrap_or(default.maximum_points),
             has_bunkers: file.has_bunkers.unwrap_or(default.has_bunkers),
             has_objectives: file.has_objectives.unwrap_or(default.has_objectives),
+            team_count: factions.team_count(),
+            factions,
+            owner_faction,
         }
     }
     /// Selected map's entire pool, including points unavailable to the selected squad.

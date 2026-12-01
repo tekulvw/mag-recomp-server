@@ -922,7 +922,7 @@ fn forward_objective_links_fail_before_configuration_and_legacy_catalogs_are_unc
             v: BRIDGE_VERSION,
             request_id: "synthetic-config".into(),
             minimum_players: 1,
-            minimum_players_per_team: [0; 2],
+            minimum_players_per_team: [0; 2].into(),
             maximum_players: 8,
             application_id: 20231,
             protocol: None,

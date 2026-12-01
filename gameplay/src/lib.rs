@@ -51,6 +51,8 @@ mod bot_cover;
 #[cfg(test)]
 mod bot_cover_tests;
 mod bot_demolition;
+// Filled by the three-team bot work; declared here so it never edits this file.
+mod bot_escalation_objectives;
 mod bot_firearm_kd;
 pub mod bot_firearms;
 pub mod bot_healing;
@@ -114,6 +116,12 @@ pub mod domination_structural_effects;
 pub mod domination_structural_world;
 pub mod dynamic_collision;
 pub mod dynamic_collision_runtime;
+// Escalation (2.12 three-faction mode); filled by the Escalation rules work,
+// declared here so that work never edits this file (docs/three-team-design.md).
+mod escalation_config;
+mod escalation_match_flow;
+mod escalation_objectives;
+mod escalation_rules;
 #[cfg(test)]
 mod human_kill_reward_tests;
 mod human_static_resupply;
@@ -276,6 +284,7 @@ pub mod static_world_frags;
 mod structural_repair_authority;
 pub mod structure_catalog;
 pub mod structures;
+pub mod teams;
 pub mod telemetry;
 pub mod tick_timing;
 pub mod turret;
@@ -484,8 +493,9 @@ pub enum Request {
         v: u8,
         request_id: String,
         minimum_players: usize,
+        /// One entry per team of the selected profile; omitted, two zeros.
         #[serde(default)]
-        minimum_players_per_team: [usize; 2],
+        minimum_players_per_team: teams::PerTeam<usize>,
         maximum_players: usize,
         #[serde(default = "wire_profile::default_application_id")]
         application_id: u32,
@@ -922,7 +932,9 @@ impl Request {
                     || minimum_players > maximum_players
                     || *maximum_players > world_capacity::MAX_ADMITTED_HUMANS
                     || minimum_players_per_team.iter().any(|n| n > maximum_players)
-                    || minimum_players_per_team[0].saturating_add(minimum_players_per_team[1])
+                    || minimum_players_per_team
+                        .iter()
+                        .fold(0_usize, |sum, n| sum.saturating_add(*n))
                         > *maximum_players
                 {
                     return Err("invalid_match_limits");
@@ -1408,7 +1420,7 @@ struct Active {
     ground_exit: Option<(u16, Duration)>,
     match_clock_started: Option<Duration>,
     last_clock_points: i16,
-    round_scores: Option<[i16; 2]>,
+    round_scores: Option<teams::PerTeam<i16>>,
     pending_notifications: std::collections::VecDeque<match_flow::Publication>,
     end_announced: bool,
     results_announced: bool,
@@ -1462,7 +1474,7 @@ pub struct Engine<W: Write> {
     active: Option<Active>,
     peers: std::collections::BTreeMap<String, Active>,
     minimum_players: usize,
-    minimum_players_per_team: [usize; 2],
+    minimum_players_per_team: teams::PerTeam<usize>,
     maximum_players: usize,
     match_started: bool,
     /// The limits above came from an accepted `configure_match`, not the
@@ -1516,7 +1528,7 @@ pub struct Engine<W: Write> {
     match_epoch: Option<Duration>,
     alpha_turret: turret::ClientTurretFields,
     alpha_turret_reporter: Option<(String, u32)>,
-    team_waves: [Option<TeamWaveClock>; 2],
+    team_waves: teams::PerTeam<Option<TeamWaveClock>>,
     shared_drain_cursor: u16,
     shared_deferral: multiplayer::SharedDeferral,
     /// `--coalesce-character-replication`: join consecutive queued Character
@@ -1821,6 +1833,14 @@ impl<W: Write> Engine<W> {
             .as_ref()
             .map(|c| c.match_profile())
             .unwrap_or_default()
+    }
+    /// Teams in the selected world: 2, or 3 for an Escalation profile.
+    pub fn team_count(&self) -> teams::TeamCount {
+        self.match_profile().team_count
+    }
+    /// No wave running for any team of the selected world.
+    fn empty_team_waves(&self) -> teams::PerTeam<Option<TeamWaveClock>> {
+        teams::PerTeam::filled(self.team_count(), None)
     }
     pub fn map_name(&self) -> &str {
         self.spawn_catalog
@@ -2705,6 +2725,11 @@ impl<W: Write> Engine<W> {
                 if registry.has_large_world() {
                     capabilities.push(world_capacity::CAPABILITY.into());
                 }
+                // Only a registry with an Escalation row advertises it, so no
+                // existing world's discovery reply changes.
+                if registry.has_three_faction_profiles() {
+                    capabilities.push(teams::THREE_FACTION_PROFILES_CAPABILITY.into());
+                }
                 if self.party_reservations.enabled() {
                     capabilities.push(party_reservation::CAPABILITY.into());
                     capabilities.push(party_reservation::LATE_ENTRY_CAPABILITY.into());
@@ -2794,7 +2819,7 @@ impl<W: Write> Engine<W> {
             if self.peers.is_empty() {
                 self.reset_empty_gameplay_world();
                 self.clear_bot_world();
-                self.team_waves = [None; 2];
+                self.team_waves = self.empty_team_waves();
                 self.shared_drain_cursor = 0;
                 self.last_published_rosters.clear();
                 self.world_epoch = None;
@@ -2867,6 +2892,26 @@ impl<W: Write> Engine<W> {
                         wall_secs,
                     )?;
                     return Err(refusal.code());
+                }
+                // Three teams exist only for a selected Escalation profile on a
+                // 1793 world; anything else is refused here, never at runtime.
+                let teams = self.team_count();
+                if teams != teams::TeamCount::TWO
+                    && (self.match_profiles.is_none()
+                        || self.selected_match.is_none()
+                        || self.match_profile().game_type != teams::ESCALATION_GAME_TYPE
+                        || dialect.is_none())
+                {
+                    self.record(
+                        json!({"op":"gameplay_team_count_refused","application_id":application_id,
+                            "protocol":protocol,"team_count":teams,
+                            "game_type":self.match_profile().game_type}),
+                        wall_secs,
+                    )?;
+                    return Err("three_teams_require_escalation_1793_profile");
+                }
+                if minimum_players_per_team.team_count() != teams {
+                    return Err("invalid_team_quorum");
                 }
                 // A selected bot-filled profile may start with one human; bots
                 // fill both sides. Every other profile keeps one human per side.
@@ -3241,7 +3286,7 @@ impl<W: Write> Engine<W> {
                     if self.peers.is_empty() {
                         self.reset_empty_gameplay_world();
                         self.clear_bot_world();
-                        self.team_waves = [None; 2];
+                        self.team_waves = self.empty_team_waves();
                         self.shared_drain_cursor = 0;
                         self.last_published_rosters.clear();
                         self.world_epoch = None;

@@ -280,7 +280,7 @@ impl<W: Write> Engine<W> {
                 v: BRIDGE_VERSION,
                 request_id: "headless-sim-configure".into(),
                 minimum_players: 1,
-                minimum_players_per_team: [0, 0],
+                minimum_players_per_team: [0, 0].into(),
                 // Every human seat the loaded world admits: 64 in a legacy
                 // 64-character world, the human cap in a larger one.
                 maximum_players: self

@@ -39,7 +39,7 @@ fn configure(engine: &mut Engine<Vec<u8>>, protocol: Option<u32>) -> Response {
             v: BRIDGE_VERSION,
             request_id: "synthetic-protocol-configure".into(),
             minimum_players: 1,
-            minimum_players_per_team: [0; 2],
+            minimum_players_per_team: [0; 2].into(),
             maximum_players: 8,
             application_id: 20231,
             protocol,

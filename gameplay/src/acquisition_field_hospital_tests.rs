@@ -115,7 +115,7 @@ mod bound_emplacements {
         actor.pending_spawn_deadline = Some(Duration::from_millis(100));
         actor.mounted_seat = None;
         actor.mounted_bunker = None;
-        actor.round_scores = Some([111, 222]);
+        actor.round_scores = Some([111, 222].into());
         for tick in 100..108 {
             owner_tick(engine, tick);
             if engine.active.as_ref().unwrap().life.is_alive() {

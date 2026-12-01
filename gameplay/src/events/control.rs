@@ -41,8 +41,15 @@ pub(super) fn claim_reservation<W: Write>(
             start_time_ms: ctx.engine.world_epoch.unwrap_or(now).as_millis() as u32,
             attacking_faction: profile.attacking_faction,
             defending_faction: profile.defending_faction,
-            maximum_points: profile.maximum_points,
-            current_points: ctx.engine.round.scores.unwrap_or(profile.maximum_points),
+            // The v1.0 GameInfo carries two teams; a three-team world's
+            // GameInfo is the 2.12 wire work's, and is refused until then.
+            maximum_points: profile.maximum_points.two_teams()?,
+            current_points: ctx
+                .engine
+                .round
+                .scores
+                .unwrap_or(profile.maximum_points)
+                .two_teams()?,
             game_type: profile.game_type,
         };
         plan.session.new_claim = Some(Claimed {

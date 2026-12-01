@@ -221,6 +221,7 @@ impl<W: Write> Engine<W> {
     }
 
     pub fn from_resources(writer: W, max_log: u64, resources: EngineResources) -> Self {
+        let teams = resources.spawn_catalog.match_profile().team_count;
         Self {
             match_profiles: None,
             selected_match: None,
@@ -251,7 +252,7 @@ impl<W: Write> Engine<W> {
             active: None,
             peers: std::collections::BTreeMap::new(),
             minimum_players: 1,
-            minimum_players_per_team: [0; 2],
+            minimum_players_per_team: crate::teams::PerTeam::filled(teams, 0),
             maximum_players: 1,
             match_started: true,
             match_configured: false,
@@ -282,7 +283,7 @@ impl<W: Write> Engine<W> {
             match_epoch: None,
             alpha_turret: turret::ClientTurretFields::default(),
             alpha_turret_reporter: None,
-            team_waves: [None; 2],
+            team_waves: crate::teams::PerTeam::filled(teams, None),
             shared_drain_cursor: 0,
             shared_deferral: Default::default(),
             coalesce_character_replication: false,
@@ -681,7 +682,7 @@ pub(crate) mod tests {
                 v: BRIDGE_VERSION,
                 request_id: "synthetic-configure".into(),
                 minimum_players: 2,
-                minimum_players_per_team: [0; 2],
+                minimum_players_per_team: [0; 2].into(),
                 maximum_players: 2,
                 application_id: 20230,
                 protocol: None,

@@ -90,7 +90,7 @@ impl<W: Write> Engine<W> {
         &self,
         runtime: &active_ability_engine::Runtime,
         _now: Duration,
-    ) -> Result<[Option<TeamWaveClock>; 2], &'static str> {
+    ) -> Result<crate::teams::PerTeam<Option<TeamWaveClock>>, &'static str> {
         let mut clocks = self.team_waves;
         if self.match_profile().game_type != 2 {
             return Ok(clocks);

@@ -186,10 +186,10 @@ fn large_worlds_admit_humans_against_their_own_cap() {
         assert!(engine_limits(shape, 1, 32).is_ok());
         let quorum = self::engine(shape, world);
         assert_eq!(
-            quorum.validate_team_quorum([17, 1], 32),
+            quorum.validate_team_quorum([17, 1].into(), 32),
             Err("invalid_team_quorum")
         );
-        assert_eq!(quorum.validate_team_quorum([16, 16], 32), Ok(()));
+        assert_eq!(quorum.validate_team_quorum([16, 16].into(), 32), Ok(()));
     }
 }
 

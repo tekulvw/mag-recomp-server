@@ -1,5 +1,6 @@
 //! Explicit preloaded worlds for one idle, formation-selected retail worker.
 //! Catalogs stay external; selecting never performs disk I/O.
+use crate::teams::{ESCALATION_GAME_TYPE, PerTeam, TeamCount};
 use crate::*;
 use std::{
     collections::BTreeMap,
@@ -17,14 +18,25 @@ const MAX_MANIFEST: u64 = 1_048_576;
 pub struct Summary {
     pub profile_id: String,
     pub game_type: i8,
-    pub attacking_faction: u8,
-    pub defending_faction: u8,
+    /// A two-faction row names its pair; a three-faction row its `factions`
+    /// and `owner_faction` instead (never both; see [`Sides`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attacking_faction: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defending_faction: Option<u8>,
+    /// Each team's faction in team order (three-faction rows only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factions: Option<PerTeam<u8>>,
+    /// The map's home faction (three-faction rows only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_faction: Option<u8>,
     pub maximum_players: usize,
     pub team_capacity: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub squad_capacity: Option<usize>,
+    /// One entry per team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub squad_counts: Option<[usize; 2]>,
+    pub squad_counts: Option<PerTeam<usize>>,
     /// Total world population (humans plus bots) this profile fills to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_fill_total: Option<usize>,
@@ -41,6 +53,77 @@ impl Summary {
     pub fn admitted_humans(&self) -> usize {
         self.human_capacity.unwrap_or(self.maximum_players)
     }
+    /// Each team's faction; `None` for a row with neither or both forms.
+    pub fn team_factions(&self) -> Option<PerTeam<u8>> {
+        Sides::of(
+            self.attacking_faction,
+            self.defending_faction,
+            self.factions,
+            self.owner_faction,
+        )
+        .map(|sides| sides.factions())
+    }
+}
+/// How a profile row or selection names its factions: the two-team pair, or
+/// a three-team faction list (team order) with the map's home faction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sides {
+    Pair { attacking: u8, defending: u8 },
+    Factions { factions: PerTeam<u8>, owner: u8 },
+}
+impl Sides {
+    pub fn from_policy(policy: &spawn_catalog::MatchProfile) -> Self {
+        if policy.team_count == TeamCount::TWO {
+            Self::Pair {
+                attacking: policy.attacking_faction,
+                defending: policy.defending_faction,
+            }
+        } else {
+            Self::Factions {
+                factions: policy.factions,
+                owner: policy.owner_faction,
+            }
+        }
+    }
+    /// The one consistent form of the four optional fields.
+    pub fn of(
+        attacking: Option<u8>,
+        defending: Option<u8>,
+        factions: Option<PerTeam<u8>>,
+        owner: Option<u8>,
+    ) -> Option<Self> {
+        match (attacking, defending, factions, owner) {
+            (Some(attacking), Some(defending), None, None) => Some(Self::Pair {
+                attacking,
+                defending,
+            }),
+            (None, None, Some(factions), Some(owner))
+                if factions.team_count() == TeamCount::THREE =>
+            {
+                Some(Self::Factions { factions, owner })
+            }
+            _ => None,
+        }
+    }
+    /// `(attacking_faction, defending_faction, factions, owner_faction)`.
+    pub fn fields(self) -> (Option<u8>, Option<u8>, Option<PerTeam<u8>>, Option<u8>) {
+        match self {
+            Self::Pair {
+                attacking,
+                defending,
+            } => (Some(attacking), Some(defending), None, None),
+            Self::Factions { factions, owner } => (None, None, Some(factions), Some(owner)),
+        }
+    }
+    pub fn factions(self) -> PerTeam<u8> {
+        match self {
+            Self::Pair {
+                attacking,
+                defending,
+            } => [attacking, defending].into(),
+            Self::Factions { factions, .. } => factions,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -48,8 +131,15 @@ pub struct SelectedMatch {
     pub formation_id: String,
     pub profile_id: String,
     pub game_type: i8,
-    pub attacking_faction: u8,
-    pub defending_faction: u8,
+    /// The same choice as the profile row: the pair or `factions` + `owner_faction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attacking_faction: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defending_faction: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factions: Option<PerTeam<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_faction: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_epoch: Option<u64>,
 }
@@ -378,14 +468,34 @@ impl Registry {
                 return Err(io::Error::other("conflicting_match_gameplay_configuration"));
             }
             let policy = spawns.match_profile();
-            if !matches!(policy.game_type, 0..=2)
+            let teams = policy.team_count;
+            // Escalation (internal game type 4) is the one three-team mode, and
+            // it always has three teams; the existing modes keep two.
+            let three_faction = policy.game_type == ESCALATION_GAME_TYPE;
+            if !(matches!(policy.game_type, 0..=2) && teams == TeamCount::TWO
+                || three_faction && teams == TeamCount::THREE)
                 || !policy.auto_assign_teams
                 || (policy.has_bunkers && !matches!(policy.game_type, 1 | 2))
                 || (policy.game_type == 2 && spawns.map_pool().squads.len() != 32)
-                || policy.attacking_faction == policy.defending_faction
-                || spawns.map_pool().owner_faction != Some(policy.defending_faction)
+                || (!three_faction && policy.attacking_faction == policy.defending_faction)
+                || spawns.map_pool().owner_faction != Some(policy.owner_faction)
             {
                 return Err(io::Error::other("unsupported_match_profile_policy"));
+            }
+            if three_faction
+                && (source.objective_catalog.is_some()
+                    || source.acquisition_gameplay.is_some()
+                    || source.domination_round.is_some()
+                    || source.domination_gameplay.is_some()
+                    || source.ground_vehicles.is_some()
+                    || source.sabotage_structures.is_some()
+                    || source.human_static_resupply.is_some()
+                    || (source.active_abilities.is_some() && !source.active_abilities_disabled))
+            {
+                // Escalation brings its own objectives (escalation_config) and
+                // grants no leadership abilities; the two-team modules these
+                // inputs load refuse a third team.
+                return Err(io::Error::other("three_faction_profile_unsupported_input"));
             }
             if policy.game_type == 1 && policy.has_bunkers && source.acquisition_gameplay.is_none()
             {
@@ -407,8 +517,8 @@ impl Registry {
                 (true, ..) => return Err(io::Error::other("incomplete_match_profile_bunkers")),
                 (false, ..) => return Err(io::Error::other("unexpected_match_profile_bunkers")),
             };
-            // Every advertised seat must have an authored squad binding on both sides.
-            let capacities = [0, 1].map(|team| {
+            // Every advertised seat must have an authored squad binding on every team.
+            let capacities = PerTeam::from_fn(teams, |team| {
                 (spawns
                     .map_pool()
                     .squads
@@ -418,8 +528,8 @@ impl Registry {
                     * policy.squad_capacity)
                     .min(policy.team_capacity)
             });
-            if capacities != [policy.team_capacity; 2]
-                || policy.team_capacity * 2 > world_capacity::MAX_WORLD_CHARACTERS
+            if capacities != PerTeam::filled(teams, policy.team_capacity)
+                || policy.team_capacity * teams.len() > world_capacity::MAX_WORLD_CHARACTERS
             {
                 return Err(io::Error::other("match_profile_capacity_mismatch"));
             }
@@ -871,20 +981,25 @@ impl Registry {
                     crate::human_static_resupply::Catalog::load(path).map(Arc::new)
                 })
                 .transpose()?;
+            let (attacking_faction, defending_faction, factions, owner_faction) =
+                Sides::from_policy(&policy).fields();
+            let large = world_capacity::is_large_for(policy.team_capacity, teams);
             let summary = Summary {
                 profile_id: source.profile_id.clone(),
                 game_type: policy.game_type,
-                attacking_faction: policy.attacking_faction,
-                defending_faction: policy.defending_faction,
-                maximum_players: policy.team_capacity * 2,
+                attacking_faction,
+                defending_faction,
+                factions,
+                owner_faction,
+                maximum_players: policy.team_capacity * teams.len(),
                 team_capacity: policy.team_capacity,
                 squad_capacity: None,
                 squad_counts: None,
                 bot_fill_total: None,
-                human_capacity: world_capacity::is_large(policy.team_capacity)
-                    .then(|| world_capacity::human_capacity(policy.team_capacity)),
-                human_team_capacity: world_capacity::is_large(policy.team_capacity)
-                    .then(|| world_capacity::human_team_capacity(policy.team_capacity)),
+                human_capacity: large
+                    .then(|| world_capacity::human_capacity_for(policy.team_capacity, teams)),
+                human_team_capacity: large
+                    .then(|| world_capacity::human_team_capacity_for(policy.team_capacity, teams)),
             };
             profiles.insert(
                 source.profile_id,
@@ -954,6 +1069,14 @@ impl Registry {
 
     pub fn has_bot_fill(&self) -> bool {
         self.profiles.values().any(|profile| profile.bots.is_some())
+    }
+
+    /// Whether any row is a three-faction (Escalation) row, which only a
+    /// Horizon that understands `three_faction_profiles_v1` may accept.
+    pub fn has_three_faction_profiles(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|profile| profile.summary.factions.is_some())
     }
 
     /// Validate every profile's bots against that profile's own spawn catalog,
@@ -1449,8 +1572,9 @@ impl Registry {
                 loaded.spawns.match_profile(),
                 wire,
             )?;
-            items.validate_bootstrap_faction(loaded.summary.attacking_faction)?;
-            items.validate_bootstrap_faction(loaded.summary.defending_faction)?;
+            for faction in loaded.spawns.match_profile().factions {
+                items.validate_bootstrap_faction(faction)?;
+            }
         }
         Ok(())
     }
@@ -1666,7 +1790,7 @@ impl Registry {
             .map(|loaded| {
                 let mut summary = loaded.summary.clone();
                 let policy = loaded.spawns.match_profile();
-                let counts = [0, 1].map(|team| {
+                let counts = PerTeam::from_fn(policy.team_count, |team| {
                     loaded
                         .spawns
                         .map_pool()
@@ -1928,6 +2052,8 @@ impl<W: Write> Engine<W> {
             game_type: loaded.summary.game_type,
             attacking_faction: loaded.summary.attacking_faction,
             defending_faction: loaded.summary.defending_faction,
+            factions: loaded.summary.factions,
+            owner_faction: loaded.summary.owner_faction,
             admission_epoch: if self.party_reservations.enabled() {
                 Some(
                     self.round_number
@@ -2066,7 +2192,7 @@ impl<W: Write> Engine<W> {
             .spawn_catalog
             .as_ref()
             .and_then(|s| s.alternate_position());
-        self.team_waves = [None; 2];
+        self.team_waves = self.empty_team_waves();
         self.parachute_waves.clear();
         self.next_repair.clear();
         self.pending_bunker_damage.clear();
@@ -2081,13 +2207,14 @@ impl<W: Write> Engine<W> {
         self.alpha_turret_reporter = None;
         self.install_profile_bot_resupply(bot_resupply, bot_approach);
         // Bot-filled profiles default to a one-human start; others keep the
-        // two-human, one-per-side formation default.
+        // one-human-per-team formation default.
+        let teams = self.team_count();
         if bot_fill {
             self.minimum_players = 1;
-            self.minimum_players_per_team = [0; 2];
+            self.minimum_players_per_team = PerTeam::filled(teams, 0);
         } else {
-            self.minimum_players = 2;
-            self.minimum_players_per_team = [1; 2];
+            self.minimum_players = teams.len();
+            self.minimum_players_per_team = PerTeam::filled(teams, 1);
         }
         self.maximum_players = loaded.summary.admitted_humans();
         self.match_started = self.starts_without_quorum();
@@ -3182,8 +3309,10 @@ mod tests {
                 summary: Summary {
                     profile_id: "acquisition-world".into(),
                     game_type: 1,
-                    attacking_faction: policy.attacking_faction,
-                    defending_faction: policy.defending_faction,
+                    attacking_faction: Some(policy.attacking_faction),
+                    defending_faction: Some(policy.defending_faction),
+                    factions: None,
+                    owner_faction: None,
                     team_capacity: policy.team_capacity,
                     squad_capacity: None,
                     squad_counts: None,
@@ -3643,7 +3772,7 @@ mod tests {
                     v: BRIDGE_VERSION,
                     request_id: "configure".into(),
                     minimum_players: 2,
-                    minimum_players_per_team: teams,
+                    minimum_players_per_team: PerTeam::from(teams),
                     maximum_players: maximum,
                     application_id: 20231,
                     protocol: None,
@@ -3736,7 +3865,7 @@ mod tests {
             );
             assert_eq!(
                 engine.map_name(),
-                format!("synthetic_home_{}", selected.defending_faction)
+                format!("synthetic_home_{}", selected.defending_faction.unwrap())
             );
             assert_eq!(summary.maximum_players, 2);
             assert_eq!(summary.team_capacity, 1);
@@ -3899,7 +4028,7 @@ mod tests {
                     v: BRIDGE_VERSION,
                     request_id: "configure".into(),
                     minimum_players: minimum,
-                    minimum_players_per_team: teams,
+                    minimum_players_per_team: PerTeam::from(teams),
                     maximum_players: 2,
                     application_id: 20231,
                     protocol: None,
@@ -3981,7 +4110,7 @@ mod tests {
                 v: BRIDGE_VERSION,
                 request_id: "configure".into(),
                 minimum_players: minimum,
-                minimum_players_per_team: teams,
+                minimum_players_per_team: PerTeam::from(teams),
                 maximum_players: 2,
                 application_id: 20231,
                 protocol: None,
@@ -4017,7 +4146,7 @@ mod tests {
         assert_eq!(engine.bot_names.name_for(0), Some("Profile Alpha"));
         assert_eq!(
             (engine.minimum_players, engine.minimum_players_per_team),
-            (1, [0, 0])
+            (1, PerTeam::from([0, 0]))
         );
         assert!(
             engine.match_started,
@@ -4055,7 +4184,7 @@ mod tests {
         assert!(!engine.bot_registry.enabled());
         assert_eq!(
             (engine.minimum_players, engine.minimum_players_per_team),
-            (2, [1, 1])
+            (2, PerTeam::from([1, 1]))
         );
         assert_eq!(
             configure_quorum(engine, 1, [0, 0]).error.as_deref(),
@@ -4217,7 +4346,7 @@ mod tests {
         assert!(reserve(&mut engine).ok);
         let old_match = engine.reward_match_id.clone().unwrap();
         let mut next = engine.round.clone();
-        next.scores = Some([0, 1000]);
+        next.scores = Some([0, 1000].into());
         next.outcome = Some(match_flow::Outcome {
             winner: 1,
             major: true,
@@ -4817,6 +4946,316 @@ mod tests {
         assert_eq!(
             fixed.with_match_profiles(registry).err(),
             Some("match_profiles_require_idle_explicit_retail_engine")
+        );
+    }
+
+    /// Two-team bridge output recorded before the team count existed. Every
+    /// line must stay byte-identical (docs/three-team-design.md, Test plan).
+    fn bridge_lines(engine: &Engine<Vec<u8>>, op: &str) -> Vec<String> {
+        String::from_utf8(engine.writer.clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(&format!("\"op\":\"{op}\"")))
+            .map(str::to_owned)
+            .collect()
+    }
+    #[test]
+    fn golden_two_team_bridge_output_is_unchanged() {
+        let profiles = |hello: &str| hello[hello.find("\"match_profiles\":").unwrap()..].to_owned();
+        let files = Files::new();
+        let engine = party_worker(&files, true);
+        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        assert_eq!(
+            profiles(&hello),
+            r#""match_profiles":[{"profile_id":"party-profile","game_type":0,"attacking_faction":0,"defending_faction":1,"maximum_players":8,"team_capacity":4,"squad_capacity":2,"squad_counts":[2,2]}]}"#
+        );
+        let mut engine = self::engine(&files, Vec::new(), 1_000_000);
+        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        assert_eq!(
+            profiles(&hello),
+            concat!(
+                r#""match_profiles":[{"profile_id":"p-0-0-1","game_type":0,"attacking_faction":0,"defending_faction":1,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-0-2","game_type":0,"attacking_faction":0,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-1-0","game_type":0,"attacking_faction":1,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-1-2","game_type":0,"attacking_faction":1,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-2-0","game_type":0,"attacking_faction":2,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-2-1","game_type":0,"attacking_faction":2,"defending_faction":1,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-0-1","game_type":1,"attacking_faction":0,"defending_faction":1,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-0-2","game_type":1,"attacking_faction":0,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-1-0","game_type":1,"attacking_faction":1,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-1-2","game_type":1,"attacking_faction":1,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-2-0","game_type":1,"attacking_faction":2,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-2-1","game_type":1,"attacking_faction":2,"defending_faction":1,"maximum_players":2,"team_capacity":1}]}"#
+            )
+        );
+        assert!(select(&mut engine, "formation-golden", "p-1-2-0").ok);
+        let configured = engine.handle(
+            Request::ConfigureMatch {
+                v: BRIDGE_VERSION,
+                request_id: "configure".into(),
+                minimum_players: 2,
+                minimum_players_per_team: [1, 1].into(),
+                maximum_players: 2,
+                application_id: 20231,
+                protocol: None,
+            },
+            Duration::ZERO,
+            1,
+        );
+        assert!(configured.ok, "{:?}", configured.error);
+        assert_eq!(
+            bridge_lines(&engine, "match_profile_selected"),
+            [
+                r#"{"character_weapons":{"frag_blast":null,"infantry_rockets":null},"op":"match_profile_selected","selected_match":{"attacking_faction":2,"defending_faction":0,"formation_id":"formation-golden","game_type":1,"profile_id":"p-1-2-0"},"sequence":1,"unix_seconds":1}"#
+            ]
+        );
+        assert_eq!(
+            bridge_lines(&engine, "match_configured"),
+            [
+                r#"{"application_id":20231,"header_bits":148,"inventory_item_bits":12,"maximum_players":2,"minimum_players":2,"minimum_players_per_team":[1,1],"object_type_bits":20,"op":"match_configured","sequence":2,"stat_encoding":"unsigned_continuation_u32","unix_seconds":1}"#
+            ]
+        );
+        // The typed selection still serialises in its declared field order.
+        assert_eq!(
+            serde_json::to_string(engine.selected_match.as_ref().unwrap()).unwrap(),
+            r#"{"formation_id":"formation-golden","profile_id":"p-1-2-0","game_type":1,"attacking_faction":2,"defending_faction":0}"#
+        );
+    }
+
+    /// A synthetic Escalation catalog: three teams of `squads` eight-member
+    /// squads, team i playing `factions[i]`, on a map whose home is `owner`.
+    fn escalation_catalog(factions: [u8; 3], owner: u8, team: usize, squads: usize) -> Value {
+        let squads: Vec<_> = (0..3_usize)
+            .flat_map(|side| (0..squads).map(move |k| (side, k)))
+            .map(|(side, k)| {
+                json!({"index":side * 16 + k,"team":side,"platoon":k / 4,"squad":k % 4,
+                    "faction":factions[side],"available":[0],"default_spawn":0})
+            })
+            .collect();
+        json!({
+            "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC escalation",
+            "active":{"map_name":"synthetic_escalation","squad_index":0,"default_spawn":0,"available":[0]},
+            "match_profile":{"game_type":4,"auto_assign_teams":true,"team_capacity":team,"squad_capacity":8,
+                "factions":factions,"spawn_wave_ms":[20000,20000,20000],
+                "initial_spawn_delay_ms":[15000,15000,15000],"maximum_points":[800,800,800],
+                "has_bunkers":false,"has_objectives":false},
+            "maps":[{"name":"synthetic_escalation","owner_faction":owner,"spawn_count":1,
+                "locations":[{"index":0,"token":7,"kind":"on_foot","position":{"x":2.,"y":0.,"z":2.}}],
+                "squads":squads}]
+        })
+    }
+    fn escalation_registry(files: &Files, catalog: Value) -> io::Result<Registry> {
+        let path = files.write("escalation-spawns.json", catalog);
+        Registry::load(files.write(
+            "escalation-profiles.json",
+            json!({"format":"mag_match_profiles_v1","profiles":[
+                {"profile_id":"escalation-synthetic","spawn_catalog":path},
+                {"profile_id":"sabotage","spawn_catalog":files.spawns(0, 0, 1)}
+            ]}),
+        ))
+    }
+    fn configure_teams(
+        engine: &mut Engine<Vec<u8>>,
+        minimum: usize,
+        teams: PerTeam<usize>,
+        protocol: Option<u32>,
+    ) -> Response {
+        engine.handle(
+            Request::ConfigureMatch {
+                v: BRIDGE_VERSION,
+                request_id: "configure".into(),
+                minimum_players: minimum,
+                minimum_players_per_team: teams,
+                maximum_players: 32,
+                application_id: 20231,
+                protocol,
+            },
+            Duration::ZERO,
+            1,
+        )
+    }
+
+    #[test]
+    fn three_faction_profile_rows_replace_the_pair_and_advertise_the_capability() {
+        let files = Files::new();
+        // Team slots are the level's; factions are the match's choice per slot.
+        let registry =
+            escalation_registry(&files, escalation_catalog([1, 0, 2], 0, 32, 4)).unwrap();
+        assert!(registry.has_three_faction_profiles());
+        assert!(registry.has_large_world());
+        let mut engine = base_engine(&files, Vec::new(), 1_000_000)
+            .with_match_profiles(registry)
+            .unwrap();
+        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        assert!(hello.contains(&format!("\"{}\"", teams::THREE_FACTION_PROFILES_CAPABILITY)));
+        assert!(hello.contains(concat!(
+            r#"{"profile_id":"escalation-synthetic","game_type":4,"factions":[1,0,2],"owner_faction":0,"#,
+            r#""maximum_players":96,"team_capacity":32,"human_capacity":32,"human_team_capacity":16}"#
+        )));
+        // The two-faction row beside it is unchanged.
+        assert!(hello.contains(
+            r#"{"profile_id":"sabotage","game_type":0,"attacking_faction":0,"defending_faction":1,"maximum_players":2,"team_capacity":1}"#
+        ));
+        let party = engine.match_profiles.as_ref().unwrap().party_summaries();
+        assert_eq!(party[0].squad_counts, Some(PerTeam::from([4, 4, 4])));
+        assert_eq!(party[0].team_factions(), Some(PerTeam::from([1, 0, 2])));
+        assert_eq!(party[1].team_factions(), Some(PerTeam::from([0, 1])));
+
+        // Selection carries the same choice and sizes the world for three teams.
+        assert!(select(&mut engine, "formation-escalation", "escalation-synthetic").ok);
+        let line = bridge_lines(&engine, "match_profile_selected")
+            .pop()
+            .unwrap();
+        assert!(line.contains(
+            r#""selected_match":{"factions":[1,0,2],"formation_id":"formation-escalation","game_type":4,"owner_faction":0,"profile_id":"escalation-synthetic"}"#
+        ));
+        assert_eq!(engine.team_count(), TeamCount::THREE);
+        assert_eq!(engine.team_waves.team_count(), TeamCount::THREE);
+        assert!(engine.team_waves.iter().all(Option::is_none));
+        assert_eq!(engine.admission_capacity(), 96);
+        assert_eq!(engine.maximum_players, 32);
+        assert_eq!(engine.human_team_capacity(), 16);
+        assert_eq!(
+            (engine.minimum_players, engine.minimum_players_per_team),
+            (3, PerTeam::from([1, 1, 1]))
+        );
+        let policy = engine.match_profile();
+        assert_eq!(
+            (0..4)
+                .map(|team| policy.faction_of(team))
+                .collect::<Vec<_>>(),
+            [Some(1), Some(0), Some(2), None]
+        );
+        assert_eq!(policy.owner_faction, 0);
+        assert_eq!(policy.maximum_points, [800, 800, 800]);
+
+        // Selecting the two-team row returns every team-sized value to two.
+        assert!(select(&mut engine, "formation-sabotage", "sabotage").ok);
+        assert_eq!(engine.team_count(), TeamCount::TWO);
+        assert_eq!(engine.team_waves.team_count(), TeamCount::TWO);
+        assert_eq!(engine.minimum_players_per_team, [1, 1]);
+    }
+
+    #[test]
+    fn three_teams_configure_only_for_escalation_on_1793() {
+        let files = Files::new();
+        let registry =
+            escalation_registry(&files, escalation_catalog([0, 1, 2], 2, 32, 4)).unwrap();
+        let mut engine = base_engine(&files, Vec::new(), 1_000_000)
+            .with_match_profiles(registry)
+            .unwrap();
+        assert!(select(&mut engine, "formation-escalation", "escalation-synthetic").ok);
+        // v1.0 (protocol 1740) never serves three teams, and says why.
+        let refused = configure_teams(&mut engine, 3, [1, 1, 1].into(), None);
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("three_teams_require_escalation_1793_profile")
+        );
+        assert_eq!(
+            bridge_lines(&engine, "gameplay_team_count_refused").len(),
+            1
+        );
+        assert!(bridge_lines(&engine, "match_configured").is_empty());
+        engine.enable_protocol_1793(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            protocol_v212::live::LiveConfig::default(),
+        );
+        // Two minima for a three-team world are refused, as are zeros without bots.
+        assert_eq!(
+            configure_teams(&mut engine, 2, [1, 1].into(), Some(1793))
+                .error
+                .as_deref(),
+            Some("invalid_team_quorum")
+        );
+        assert_eq!(
+            configure_teams(&mut engine, 2, [1, 0, 1].into(), Some(1793))
+                .error
+                .as_deref(),
+            Some("match_profiles_require_two_human_sides")
+        );
+        assert_eq!(
+            configure_teams(&mut engine, 3, [17, 1, 1].into(), Some(1793))
+                .error
+                .as_deref(),
+            Some("invalid_team_quorum")
+        );
+        let configured = configure_teams(&mut engine, 3, [1, 1, 1].into(), Some(1793));
+        assert!(configured.ok, "{:?}", configured.error);
+        let line = bridge_lines(&engine, "match_configured").pop().unwrap();
+        assert!(
+            line.contains(r#""minimum_players_per_team":[1,1,1]"#),
+            "{line}"
+        );
+        assert_eq!(engine.minimum_players_per_team, [1, 1, 1]);
+    }
+
+    #[test]
+    fn two_team_worlds_refuse_three_minima() {
+        let files = Files::new();
+        let mut engine = engine(&files, Vec::new(), 1_000_000);
+        assert!(select(&mut engine, "formation-two", "p-0-0-1").ok);
+        assert_eq!(
+            configure_teams(&mut engine, 3, [1, 1, 1].into(), None)
+                .error
+                .as_deref(),
+            Some("invalid_team_quorum")
+        );
+        assert!(bridge_lines(&engine, "gameplay_team_count_refused").is_empty());
+    }
+
+    #[test]
+    fn three_faction_rows_are_escalation_only_and_refuse_two_team_inputs() {
+        let files = Files::new();
+        assert!(escalation_registry(&files, escalation_catalog([2, 0, 1], 1, 8, 1)).is_ok());
+        let error = |catalog: Value| {
+            escalation_registry(&files, catalog)
+                .err()
+                .map(|error| error.to_string())
+        };
+        // Game type 4 with two teams, or three teams for another mode.
+        let mut two = escalation_catalog([0, 1, 2], 1, 8, 1);
+        let profile = two["match_profile"].as_object_mut().unwrap();
+        profile.remove("factions");
+        profile.insert("attacking_faction".into(), json!(0));
+        for key in ["spawn_wave_ms", "initial_spawn_delay_ms", "maximum_points"] {
+            profile.insert(key.into(), json!([10, 10]));
+        }
+        two["maps"][0]["squads"] = json!(
+            two["maps"][0]["squads"].as_array().unwrap()[..2]
+                .iter()
+                .cloned()
+                .map(|mut squad| {
+                    if squad["team"] == 0 {
+                        squad["faction"] = Value::Null;
+                    }
+                    squad
+                })
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            error(two).as_deref(),
+            Some("unsupported_match_profile_policy")
+        );
+        let mut other_mode = escalation_catalog([0, 1, 2], 1, 8, 1);
+        other_mode["match_profile"]["game_type"] = json!(0);
+        assert_eq!(
+            error(other_mode).as_deref(),
+            Some("invalid_three_faction_profile")
+        );
+        // Inputs whose modules only handle two teams.
+        let path = files.write(
+            "escalation-objectives-spawns.json",
+            escalation_catalog([0, 1, 2], 1, 8, 1),
+        );
+        let refused = Registry::load(files.write(
+            "escalation-objectives.json",
+            json!({"format":"mag_match_profiles_v1","profiles":[
+                {"profile_id":"escalation","spawn_catalog":path,"ground_vehicles":path}
+            ]}),
+        ));
+        assert_eq!(
+            refused.err().map(|error| error.to_string()).as_deref(),
+            Some("three_faction_profile_unsupported_input")
         );
     }
 }

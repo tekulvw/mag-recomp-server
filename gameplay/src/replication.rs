@@ -180,6 +180,40 @@ impl SquadAddress {
             (index % 4) as u8,
         )
     }
+    /// A squad of a match with `teams` teams: team below the count, so a third
+    /// team's squads are 32..48. [`Self::new`] keeps the two-team bound for
+    /// every path that only handles two teams.
+    pub fn new_for_teams(
+        teams: crate::teams::TeamCount,
+        team: u8,
+        platoon: u8,
+        squad: u8,
+    ) -> Result<Self, &'static str> {
+        if !teams.contains(team) || platoon >= 4 || squad >= 4 {
+            return Err("invalid_squad_address");
+        }
+        Ok(Self {
+            team,
+            platoon,
+            squad,
+        })
+    }
+    /// [`Self::from_index`] for a match with `teams` teams: index below 16
+    /// times the count.
+    pub fn from_index_for_teams(
+        teams: crate::teams::TeamCount,
+        index: u16,
+    ) -> Result<Self, &'static str> {
+        if index >= 16 * u16::from(teams.get()) {
+            return Err("invalid_squad_index");
+        }
+        Self::new_for_teams(
+            teams,
+            (index / 16) as u8,
+            ((index % 16) / 4) as u8,
+            (index % 4) as u8,
+        )
+    }
     pub fn squad_index(self) -> u16 {
         u16::from(self.team) * 16 + u16::from(self.platoon) * 4 + u16::from(self.squad)
     }
