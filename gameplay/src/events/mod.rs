@@ -1159,6 +1159,9 @@ impl<W: Write> Engine<W> {
             }
         }
         let source_frag_owner_updates = self.source_frag_owner_updates();
+        // An Escalation round's current scores, for a client entering it.
+        let entry_scores = self.escalation.as_ref().and(self.round.scores);
+        let wire_profile = self.wire_profile;
         let active = self.active.as_mut().unwrap();
         if let Some((update, report)) = decoded.owner_update()
             && update.header.client_index == 0
@@ -1519,6 +1522,12 @@ impl<W: Write> Engine<W> {
         if plan.session.clear_selected_spawn {
             // The squad lost the stored point; follow its shared spawn again.
             active.selected_spawn = None;
+        }
+        if plan.session.entered_game
+            && !active.entered_game
+            && let Some(scores) = entry_scores
+        {
+            active.queue_entry_scores(scores, wire_profile)?;
         }
         active.entered_game |= plan.session.entered_game;
         if plan.session.server_position.is_some()
