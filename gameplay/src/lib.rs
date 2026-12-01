@@ -1938,6 +1938,12 @@ impl<W: Write> Engine<W> {
         }
     }
     /// The 2.12 test levers (`MAG_GAMEPLAY_V212_DEV_*`); all off for v1.0.
+    /// The 2.12 order hold (`MAG_GAMEPLAY_V212_ORDER_HOLD_MS`); zero for v1.0.
+    pub(crate) fn v212_order_hold(&self) -> Duration {
+        self.v212
+            .map(|dialect| dialect.config().order_hold)
+            .unwrap_or_default()
+    }
     pub(crate) fn v212_dev(&self) -> protocol_v212::live::DevLevers {
         self.v212
             .map(|dialect| dialect.config().dev)
@@ -2942,6 +2948,7 @@ impl<W: Write> Engine<W> {
                         json!(config.indices.vehicles().ground_throttle());
                     configured["v212_vehicle_wave_deadlines"] =
                         json!(config.vehicle_wave_deadlines);
+                    configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
                     configured["v212_ground_rotation"] =
