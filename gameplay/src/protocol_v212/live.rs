@@ -23,12 +23,17 @@
 //!   its trailing bit (0); `03EA` handles move; ObjectUpdate and CorrectionAck
 //!   are transcoded ([`super::live_objects`]). A message with no 2.12 form is
 //!   dropped and noted, never sent with its v1.0 number.
+//! - **Three teams** ([`Dialect::with_team_count`], Escalation only): the
+//!   engine writes the team-bearing members in their 2.12 width and shape,
+//!   which are copied instead of widened, and its GameInfo carries team 2 and
+//!   the role byte in a trailer (`docs/three-team-design.md`).
 use super::live_objects::{self, BitIn, BitOut};
 use super::{Message, OptIn, Sender, first_match, v1_message, v212_message};
 
 /// Iterated (signed char, u16) entries at the end of a 2.12 Squad.
 pub const SQUAD_ENTRIES_ENV: &str = "MAG_GAMEPLAY_V212_SQUAD_ENTRIES";
-/// The team GameInfo names as holding the attacker/defender role.
+/// The team GameInfo names as holding the attacker/defender role (two-team
+/// worlds; a three-team world's GameInfo names its map's home team).
 pub const ROLE_TEAM_ENV: &str = "MAG_GAMEPLAY_V212_ROLE_TEAM";
 /// Bisecting aid: the object types ObjectUpdates may carry, as names or 2.12
 /// numbers separated by `,` or `+` (for example `character,gamestate`).
@@ -110,18 +115,22 @@ pub const DEV_ACQ_AUTO_DELIVER_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_AUTO_DELIV
 pub const DEV_SPAWN_POINT_ENV: &str = "MAG_GAMEPLAY_V212_DEV_SPAWN_POINT";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
-/// The 2.12 game type of a v1.0 one. 2.12 renumbered its modes (GameType64,
-/// GameType_96_Sabotage, GameType128, GameTypeInterdiction, GameType256,
-/// GameTypeFactionExercise, GameTypeTraining): Sabotage stays 0, Acquisition
-/// moves from 1 to 2, Domination from 2 to 4 and Suppression from 3 to 5.
-/// Any other value has no v1.0 mode and is sent as it is.
-pub fn game_type_to_v212(v1: i8) -> i8 {
-    match v1 {
-        0 => 0,
-        1 => 2,
-        2 => 4,
-        3 => 5,
-        other => other,
+/// The 2.12 game type of an internal one. 2.12 renumbered its modes
+/// (GameType64, GameType_96_Sabotage, GameType128, GameTypeInterdiction,
+/// GameType256, GameTypeFactionExercise, GameTypeTraining): Sabotage stays 0,
+/// Acquisition moves from 1 to 2, Domination from 2 to 4 and Suppression from
+/// 3 to 5. Escalation (internal 4, [`crate::teams::ESCALATION_GAME_TYPE`]; v1.0
+/// has no such mode) is 2.12 GameType_96_Sabotage, 1. Any other value has no
+/// 2.12 mode and is refused: passing it through would name another mode
+/// (internal 4 sent as it is would be 2.12 Domination).
+pub fn game_type_to_v212(internal: i8) -> Option<i8> {
+    match internal {
+        0 => Some(0),
+        1 => Some(2),
+        2 => Some(4),
+        3 => Some(5),
+        crate::teams::ESCALATION_GAME_TYPE => Some(1),
+        _ => None,
     }
 }
 
@@ -837,6 +846,18 @@ impl Dialect {
     pub fn config(&self) -> LiveConfig {
         self.config
     }
+    /// The world's team count. Three (Escalation) makes the engine write the
+    /// internal three-team format, which is copied instead of widened.
+    pub fn with_team_count(mut self, teams: crate::teams::TeamCount) -> Self {
+        self.config.indices = self.config.indices.with_team_count(teams);
+        self
+    }
+    pub fn team_count(&self) -> crate::teams::TeamCount {
+        self.config.indices.team_count()
+    }
+    fn three_teams(&self) -> bool {
+        self.team_count() == crate::teams::TeamCount::THREE
+    }
     /// Records each objective's owning team (v1.0 index, team) for the
     /// StateActor's owner and controller members.
     pub fn with_objective_owners(mut self, owners: impl IntoIterator<Item = (u16, u8)>) -> Self {
@@ -1147,6 +1168,8 @@ impl Dialect {
         let mut out = bytes.to_vec();
         out[..2].copy_from_slice(&message.v212_id(self.opt_in).to_be_bytes());
         match message {
+            // A three-team engine already writes the 2-bit team.
+            Message::ScoreChange | Message::EndOfGame if self.three_teams() => {}
             Message::ScoreChange => out = widen_team(&out, &[16, 3])?,
             Message::EndOfGame => out = widen_team(&out, &[1, 32])?,
             Message::CharacterStats => {
@@ -1169,7 +1192,9 @@ impl Dialect {
     }
 
     /// v1.0 GameInfo (`0005`) → GameInfo `020C`, then ClientReservationResponse
-    /// `0005` with the claimant's client index.
+    /// `0005` with the claimant's client index. A three-team world's GameInfo
+    /// is followed by its trailer ([`crate::protocol::GameInfoThirdTeam`]):
+    /// team 2's faction, the role team and team 2's points.
     fn game_info(&self, bytes: &[u8]) -> Result<Outbound, &'static str> {
         let mut r = Bytes { bytes, pos: 2 };
         let client_index = r.u16()?;
@@ -1185,19 +1210,38 @@ impl Dialect {
             *value = r.u16()? as i16;
         }
         let game_type = r.take(1)?[0] as i8;
+        let third = if self.three_teams() {
+            let faction = r.take(1)?[0];
+            let role_team = r.take(1)?[0] as i8;
+            Some((faction, role_team, r.u16()? as i16, r.u16()? as i16))
+        } else {
+            None
+        };
         if r.pos != bytes.len() {
             return Err("invalid_v1_game_info");
         }
-        // Team 0 is the attacking faction and team 1 the defending one.
-        let info = first_match::GameInfo::two_teams(
-            level_name,
-            start,
-            [attacking, defending],
-            self.config.role_team,
-            [points[0], points[1]],
-            [points[2], points[3]],
-            game_type_to_v212(game_type),
-        );
+        let game_type = game_type_to_v212(game_type).ok_or("v212_game_type_without_212")?;
+        let info = match third {
+            // Team 0 is the attacking faction and team 1 the defending one.
+            None => first_match::GameInfo::two_teams(
+                level_name,
+                start,
+                [attacking, defending],
+                self.config.role_team,
+                [points[0], points[1]],
+                [points[2], points[3]],
+                game_type,
+            ),
+            Some((faction, role_team, maximum, current)) => first_match::GameInfo::three_teams(
+                level_name,
+                start,
+                [attacking, defending, faction],
+                role_team,
+                [points[0], points[1], maximum],
+                [points[2], points[3], current],
+                game_type,
+            )?,
+        };
         let mut messages: Vec<Vec<u8>> =
             first_match::claim_reply(self.opt_in, &info, client_index)?.into();
         // The 2.12 HUD counts down to this end time; v1.0 derived it locally.
@@ -1231,11 +1275,21 @@ impl Dialect {
             let (object_type, field) = match direction {
                 live_objects::Direction::ToV212 => (
                     live_objects::type_to_v212(item[8]),
-                    live_objects::field_to_v212(item[8], item[11], self.config.squad_entries),
+                    live_objects::field_to_v212(
+                        item[8],
+                        item[11],
+                        self.config.squad_entries,
+                        self.team_count(),
+                    ),
                 ),
                 live_objects::Direction::ToV1 => (
                     live_objects::type_to_v1(item[8]),
-                    live_objects::field_to_v1(item[8], item[11], self.config.squad_entries),
+                    live_objects::field_to_v1(
+                        item[8],
+                        item[11],
+                        self.config.squad_entries,
+                        self.team_count(),
+                    ),
                 ),
             };
             if let (Some(object_type), Some(field)) = (object_type, field) {
@@ -1288,7 +1342,10 @@ fn mount_seat(seat: live_objects::Seat, echo: SeatMountEcho) -> Vec<u8> {
 /// AutoMatchBonus (8), HappyHourBonus (12), TotalAwardedCash (13),
 /// EnemyVehicleAssists (23) and EnemyTurretAssists (26), and appended IDs
 /// from 127; only None, TotalExperience and BattleExperience keep theirs.
-/// v1.0 IDs past 0x78 have no 2.12 number.
+/// The Escalation statistics (`0x84`..=`0x89`, [`first_match::ESCALATION_STATS`])
+/// have no v1.0 ID, so the engine names them by their 2.12 number and they
+/// pass unchanged; only an Escalation world credits them. Other v1.0 IDs past
+/// 0x78 have no 2.12 number.
 pub fn stat_to_v212(v1: u8) -> Option<u8> {
     Some(match v1 {
         0..=2 => v1,
@@ -1297,6 +1354,9 @@ pub fn stat_to_v212(v1: u8) -> Option<u8> {
         0x0a..=0x12 => v1 + 4,
         0x13..=0x14 => v1 + 5,
         0x15..=0x78 => v1 + 6,
+        first_match::ESCALATION_PRIMARY_OBJECTIVE_SECURED..=first_match::ESCALATION_EFK_RIBBONS => {
+            v1
+        }
         _ => return None,
     })
 }

@@ -4,6 +4,7 @@ use crate::replication::{
     ObjectiveState, ObjectiveStateActor, ObjectiveStateDelta, ObjectiveStateSnapshot,
     PlayerAndSquad, SquadCreation, SquadOrders,
 };
+use crate::teams::TeamCount;
 use crate::wire_profile::{WireProfile, WireProfileCatalog};
 
 // Synthetic objects: invented names, indices and values only.
@@ -634,13 +635,13 @@ fn handles_and_types_renumber_both_ways() {
     for new in [0x0780_0001, 0x1580_0000, 0x1680_0000] {
         assert_eq!(handle_to_v1(new), Err("v212_handle_type_without_v1"));
     }
-    assert_eq!(field_to_v212(3, 14, 1), Some(14));
-    assert_eq!(field_to_v212(3, 15, 1), Some(16));
-    assert_eq!(field_to_v1(3, 15, 1), None);
-    assert_eq!(field_to_v1(3, 22, 1), Some(21));
-    assert_eq!(field_to_v212(7, 9, 1), Some(11));
-    assert_eq!(field_to_v212(8, 24, 0), None);
-    assert_eq!(field_to_v212(8, 24, 2), Some(28));
+    assert_eq!(field_to_v212(3, 14, 1, TeamCount::TWO), Some(14));
+    assert_eq!(field_to_v212(3, 15, 1, TeamCount::TWO), Some(16));
+    assert_eq!(field_to_v1(3, 15, 1, TeamCount::TWO), None);
+    assert_eq!(field_to_v1(3, 22, 1, TeamCount::TWO), Some(21));
+    assert_eq!(field_to_v212(7, 9, 1, TeamCount::TWO), Some(11));
+    assert_eq!(field_to_v212(8, 24, 0, TeamCount::TWO), None);
+    assert_eq!(field_to_v212(8, 24, 2, TeamCount::TWO), Some(28));
 }
 
 #[test]

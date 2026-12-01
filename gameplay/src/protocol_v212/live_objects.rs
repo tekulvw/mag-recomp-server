@@ -29,6 +29,12 @@
 //!
 //! Packed handles inside fields (squad tagged object, damage attacker and
 //! source, ability targets, projectile shooter) are renumbered too.
+//!
+//! A three-team world (Escalation, [`IndexMap::with_team_count`]) writes the
+//! team-bearing members in their 2.12 form already: the CharacterInfo team in
+//! 2 bits, a 12-field GameState and the 64-bit StateActor with the owner and
+//! controller the Escalation rules chose. They are copied, not widened or
+//! derived (`docs/three-team-design.md`).
 
 /// v1.0 retail and 2.12 type-mask widths.
 pub(crate) const V1_TYPE_BITS: usize = 20;
@@ -245,6 +251,9 @@ pub struct IndexMap {
     /// index, field, value) (`MAG_GAMEPLAY_V212_OBJECTIVE_FIELD_OVERRIDE`).
     objective_fields: [(u16, u8, u32); MAX_FIELD_OVERRIDES],
     objective_field_count: usize,
+    /// The world's team count. With three the engine writes the internal
+    /// three-team format, which is copied.
+    teams: crate::teams::TeamCount,
 }
 const MAX_FIELD_OVERRIDES: usize = 16;
 const MAX_OBJECTIVES: usize = 128;
@@ -266,6 +275,7 @@ impl Default for IndexMap {
             arrivals: [false; MAX_OBJECTIVES],
             objective_fields: [(0, 0, 0); MAX_FIELD_OVERRIDES],
             objective_field_count: 0,
+            teams: crate::teams::TeamCount::TWO,
         }
     }
 }
@@ -355,6 +365,18 @@ impl IndexMap {
     /// The override, if any.
     pub fn state_extra(&self) -> Option<[u8; 2]> {
         self.state_extra
+    }
+    /// The world's team count; with three the engine's team-bearing members
+    /// are already in their 2.12 form (see the module notes).
+    pub fn with_team_count(mut self, teams: crate::teams::TeamCount) -> Self {
+        self.teams = teams;
+        self
+    }
+    pub fn team_count(&self) -> crate::teams::TeamCount {
+        self.teams
+    }
+    fn three_teams(&self) -> bool {
+        self.teams == crate::teams::TeamCount::THREE
     }
     /// Sets each objective's owning team (v1.0 index, team).
     pub fn with_objective_owners(mut self, owners: impl IntoIterator<Item = (u16, u8)>) -> Self {
@@ -648,7 +670,8 @@ pub(super) enum Codec {
     /// A u16 objective index (0xffff for none).
     ObjectiveIndex,
     /// NetFieldStateActor: state u8 (renumbered by configuration), change
-    /// time u32, actor u16; 2.12 appends two u8 members (sent as 0).
+    /// time u32, actor u16; 2.12 appends two u8 members, the owner and
+    /// controller teams (derived for two teams, copied for three).
     StateActor,
     /// NetCharacterStateData: stance (2 bits) and state (6 bits), then three
     /// user-data bytes. A seated character (state 14) names its vehicle in
@@ -719,6 +742,19 @@ pub(super) fn transcode_payload(
             let state = src.read(8)? as u8;
             dst.write(cx.map.state(direction, state).into(), 8)?;
             dst.copy(src, 32 + 16)?;
+            // A three-team engine writes the two u8 members itself.
+            if cx.map.three_teams() {
+                let teams = src.read(16)?;
+                return dst.write(
+                    match cx.map.state_extra {
+                        Some([owner, controller]) if direction == Direction::ToV212 => {
+                            u64::from(owner) << 8 | u64::from(controller)
+                        }
+                        _ => teams,
+                    },
+                    16,
+                );
+            }
             // 2.12 appends two u8 members (64 bits in all); v1.0 has neither.
             match direction {
                 Direction::ToV212 => {
@@ -731,12 +767,17 @@ pub(super) fn transcode_payload(
         }
         Codec::CharacterInfo => {
             let (from, to) = match direction {
+                // A three-team engine writes the 2.12 width.
+                _ if cx.map.three_teams() => (2, 2),
                 Direction::ToV212 => (1, 2),
                 Direction::ToV1 => (2, 1),
             };
             let team = src.read(from)?;
             if to == 1 && team > 1 {
                 return Err("v212_team_without_v1");
+            }
+            if !cx.map.teams.contains(team as u8) {
+                return Err("v212_team_out_of_range");
             }
             dst.write(team, to)?;
             dst.copy(src, 16)?; // faction, class
@@ -829,9 +870,17 @@ fn v1_range(range: std::ops::RangeInclusive<u8>) -> impl Iterator<Item = Slot> {
     range.map(Slot::V1)
 }
 
-/// The field layout of a v1.0 type, or why the type is dropped.
-fn layout(v1_type: u8, squad_entries: u8) -> Result<Layout, &'static str> {
+/// The field layout of a v1.0 type, or why the type is dropped. A three-team
+/// world's GameState is already the 12-field 2.12 one.
+fn layout(
+    v1_type: u8,
+    squad_entries: u8,
+    teams: crate::teams::TeamCount,
+) -> Result<Layout, &'static str> {
     Ok(match v1_type {
+        7 if teams == crate::teams::TeamCount::THREE => {
+            Layout::same(GAME_STATE_WIDTHS.map(|width| Bits(width as u16)).to_vec())
+        }
         3 => {
             let v1 = vec![
                 Bits(1),
@@ -1023,12 +1072,24 @@ fn copies_verbatim(v1_type: u8) -> bool {
 }
 
 /// The 2.12 field index of a v1.0 field, for CorrectionAck items.
-pub(crate) fn field_to_v212(v1_type: u8, v1_field: u8, squad_entries: u8) -> Option<u8> {
-    layout(v1_type, squad_entries).ok()?.v212_index(v1_field)
+pub(crate) fn field_to_v212(
+    v1_type: u8,
+    v1_field: u8,
+    squad_entries: u8,
+    teams: crate::teams::TeamCount,
+) -> Option<u8> {
+    layout(v1_type, squad_entries, teams)
+        .ok()?
+        .v212_index(v1_field)
 }
 /// The v1.0 field index of a 2.12 field (`v212_type` is the 2.12 number).
-pub(crate) fn field_to_v1(v212_type: u8, v212_field: u8, squad_entries: u8) -> Option<u8> {
-    layout(type_to_v1(v212_type)?, squad_entries)
+pub(crate) fn field_to_v1(
+    v212_type: u8,
+    v212_field: u8,
+    squad_entries: u8,
+    teams: crate::teams::TeamCount,
+) -> Option<u8> {
+    layout(type_to_v1(v212_type)?, squad_entries, teams)
         .ok()?
         .v1_index(v212_field)
 }
@@ -1120,7 +1181,7 @@ pub(crate) fn split_v1(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Option<[
             chunks.push((t, start, src.pos, true));
             continue;
         }
-        let Ok(layout) = layout(t, squad_entries) else {
+        let Ok(layout) = layout(t, squad_entries, map.teams) else {
             // Another dropped type: only an empty list can be carried over.
             if src.read(1).ok()? != 0 {
                 return None;
@@ -1401,7 +1462,7 @@ fn transcode(
         }
         let layout = match v1_type
             .ok_or("v212_object_type_new")
-            .and_then(|t| layout(t, squad_entries))
+            .and_then(|t| layout(t, squad_entries, cx.map.teams))
         {
             Ok(layout) => layout,
             Err(reason) => {
