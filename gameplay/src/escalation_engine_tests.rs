@@ -624,3 +624,258 @@ fn bots_standing_on_a_point_capture_it_through_the_rules() {
         Some(0)
     );
 }
+
+/// One 2.12 client message from `player`, as the bridge forwards it.
+fn client(engine: &mut Engine<Vec<u8>>, player: u16, payload: &[u8], now: Duration) -> Response {
+    let response = engine.handle(
+        Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: "event".into(),
+            reservation_id: reservation(player),
+            world_id: 1,
+            player_id: player,
+            transport: crate::Transport::Tcp,
+            direction: crate::Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: protocol::encode_hex(payload),
+        },
+        now,
+        1,
+    );
+    assert!(
+        response.ok,
+        "player {player} {:02x?}: {:?}",
+        &payload[..2],
+        response.error
+    );
+    response
+}
+
+/// A 2.12 owner Character update: the engine's client form, in 2.12 numbering.
+fn character_update(
+    engine: &Engine<Vec<u8>>,
+    player: u16,
+    sequence: u32,
+    now: Duration,
+    position: CharacterPosition,
+) -> Vec<u8> {
+    let fields = player_tracking::ClientCharacterFields {
+        state: Some(crate::replication::CharacterState {
+            state: 0,
+            stance: 0,
+            user_data: [0; 3],
+        }),
+        position: Some(position),
+        ..Default::default()
+    };
+    let v1 = crate::replication::multiplayer::CharacterOwnerDelta {
+        sequence,
+        timestamp_ms: now.as_millis() as u32,
+        player,
+        fields: &fields,
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap();
+    let config = engine.v212.unwrap().config();
+    let done = crate::protocol_v212::live_objects::to_v212(
+        &v1,
+        config.squad_entries,
+        u32::MAX,
+        &config.indices,
+    );
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    done.bytes
+}
+
+/// A configured 1793 Escalation world, nobody admitted yet, with the live
+/// GameState hold.
+fn configured_world(world: &World) -> Engine<Vec<u8>> {
+    let mut engine = world.engine();
+    // Room for the events log of a minute of play.
+    engine.max_log = 1 << 30;
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    ok(engine.handle(
+        Request::SelectMatchProfile {
+            v: BRIDGE_VERSION,
+            request_id: "select".into(),
+            formation_id: "formation-escalation".into(),
+            profile_id: "escalation-synthetic".into(),
+        },
+        Duration::ZERO,
+        1,
+    ));
+    ok(engine.handle(
+        Request::ConfigureMatch {
+            v: BRIDGE_VERSION,
+            request_id: "configure".into(),
+            minimum_players: 3,
+            minimum_players_per_team: [1, 1, 1].into(),
+            maximum_players: 32,
+            application_id: 20231,
+            protocol: Some(1793),
+        },
+        Duration::ZERO,
+        1,
+    ));
+    engine
+}
+
+/// Reserve `player` with `faction` and walk the 2.12 join: ProtocolInfo, a
+/// time request, the claim, ClientReady, the GameState delay and EnterGame.
+fn join(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, start: u64) {
+    use crate::protocol_v212::first_match;
+    ok(engine.handle(
+        Request::Reserve {
+            v: BRIDGE_VERSION,
+            request_id: format!("reserve-{player}"),
+            reservation_id: reservation(player),
+            world_id: 1,
+            player_id: player,
+            account_id: u32::from(player) + 1,
+            session_key: "aaaaaaaaaaaaaaaa".into(),
+            access_key: "bbbbbbbbbbbbbbbb".into(),
+            character: serde_json::from_value(json!({"name":format!("Synthetic {player}"),
+                "faction":faction,"head":0,"voice":0,"universe_id":26}))
+            .unwrap(),
+        },
+        at(start),
+        1,
+    ));
+    let opt_in = OptIn::from_value(Some("1")).unwrap();
+    let info = protocol::ProtocolInfo {
+        protocol: 1793,
+        build: 0,
+    }
+    .encode();
+    client(engine, player, &info, at(start));
+    client(engine, player, &[0x00, 0x0b, 0, 0, 0, 1], at(start));
+    let identity = [0x42; 36];
+    let claim = first_match::ClaimReservation {
+        np_identity: &identity,
+        clan: b"",
+        public_key: b"pk",
+        private_key: b"vk",
+        symmetric_key: b"sk",
+        voice_port_available: false,
+        console_open_psid: first_match::ConsoleOpenPsid::from_bytes([7; 16]),
+    }
+    .encode(opt_in)
+    .unwrap();
+    client(engine, player, &claim, at(start));
+    client(engine, player, &[0x00, 0x06, 0x80], at(start + 10));
+    client(engine, player, &[0x00, 0x0b, 0, 0, 0, 2], at(start + 1_500));
+    client(engine, player, &[0x00, 0x07], at(start + 1_600));
+}
+
+#[test]
+fn a_2_12_client_joins_an_escalation_world_and_reports_its_character() {
+    let world = World::new();
+    let mut engine = configured_world(&world);
+    join(&mut engine, 0, FACTIONS[0], 0);
+    // The client's own Character reports, as live sends them after EnterGame.
+    for (k, now) in (1_700..4_000).step_by(100).enumerate() {
+        let update = character_update(
+            &engine,
+            0,
+            k as u32 + 1,
+            at(now),
+            CharacterPosition {
+                x: 2. + k as f32 * 0.1,
+                y: 0.,
+                z: 2.,
+            },
+        );
+        client(&mut engine, 0, &update, at(now));
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+    assert!(records(&engine, "gameplay_event_refused").is_empty());
+}
+
+/// One v1.0 client message body under its 2.12 number.
+fn renumbered(message: crate::protocol_v212::Message, body: &[u8]) -> Vec<u8> {
+    let opt_in = OptIn::from_value(Some("1")).unwrap();
+    let mut bytes = message.v212_id(opt_in).to_be_bytes().to_vec();
+    bytes.extend(body);
+    bytes
+}
+
+#[test]
+fn three_2_12_clients_spawn_move_and_capture_a_in_an_escalation_world() {
+    use crate::protocol_v212::Message;
+    let world = World::new();
+    let mut engine = configured_world(&world);
+    for (player, faction) in FACTIONS.into_iter().enumerate() {
+        join(&mut engine, player as u16, faction, 0);
+    }
+    let mut sequence = [0u32; 3];
+    let mut report = |engine: &mut Engine<Vec<u8>>, player: u16, now: u64, x: f32| {
+        sequence[usize::from(player)] += 1;
+        let update = character_update(
+            engine,
+            player,
+            sequence[usize::from(player)],
+            at(now),
+            CharacterPosition { x, y: 0., z: 0. },
+        );
+        client(engine, player, &update, at(now));
+    };
+    for now in (1_700..2_000).step_by(100) {
+        for player in 0..3 {
+            report(&mut engine, player, now, 2.);
+        }
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+    // Every client picks the spawn point and confirms its respawn.
+    for player in 0..3 {
+        client(
+            &mut engine,
+            player,
+            &renumbered(Message::CharacterSpawnSelection, &0u16.to_be_bytes()),
+            at(2_000),
+        );
+        client(
+            &mut engine,
+            player,
+            &renumbered(Message::ConfirmRespawn, &[]),
+            at(2_000),
+        );
+    }
+    for now in (2_100..20_000).step_by(100) {
+        for player in 0..3 {
+            report(&mut engine, player, now, 2.);
+        }
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+    let alive: Vec<_> = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .map(|a| (a.reservation.player, a.life.is_alive()))
+        .collect();
+    assert!(alive.iter().all(|(_, alive)| *alive), "{alive:?}");
+    // Player 0 walks onto A and activates it.
+    for (k, now) in (20_000..20_500).step_by(100).enumerate() {
+        stand(&mut engine, 0, 100.);
+        report(&mut engine, 0, now, 100. + k as f32 * 0.01);
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+    let activate = protocol::ObjectiveInteraction {
+        target_object_id: A,
+        kind: protocol::ObjectiveInteractionKind::Activate,
+        actor_index: 0,
+        trigger_index: 0,
+    }
+    .encode();
+    client(&mut engine, 0, &activate, at(20_500));
+    for now in (20_600..45_000).step_by(100) {
+        report(&mut engine, 0, now, 100.);
+        for player in 1..3 {
+            report(&mut engine, player, now, 2.);
+        }
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+    let a = crate::escalation_config::Token(0xa1);
+    let point = engine.escalation.as_ref().unwrap().game().point(a).unwrap();
+    assert_eq!(point.held_by(), Some(0));
+}
