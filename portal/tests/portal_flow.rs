@@ -3194,6 +3194,57 @@ async fn reports_are_stored_once(_: PgPoolOptions, connect: PgConnectOptions) {
 }
 
 #[sqlx::test]
+async fn reports_update_failures_are_metadata_only(_: PgPoolOptions, connect: PgConnectOptions) {
+    let (pool, test_db) = support::pool(connect).await;
+    let dir = temp_dir("update-reports");
+    let h = harness_full(pool, None, Some(dir_reports(&dir)), roomy_limits()).await;
+    let (_, token) = person_with_token(&h.pool, "rep-update", "UpdateReporter").await;
+    let id = new_id();
+    let report = json!({
+        "schema_version": 1, "report_id": id, "trigger": "update_failed",
+        "client": {"platform": "windows", "version": "0.16.0"},
+        "session": {"update": {
+            "from_version": "0.15.0", "to_version": "0.16.0", "phase": "verifying",
+            "error_class": "verify", "stage_durations_ms": {"build": 750}, "rollback": true
+        }}, "logs": {}, "metrics": {}
+    });
+    let (status, first) = h.report(&token, &report).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, again) = h.report(&token, &report).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first, again);
+    let (trigger, names, bytes, session): (String, Vec<String>, i64, String) =
+        sqlx::query_as("SELECT trigger, log_names, log_bytes, session::text FROM reports")
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(trigger, "update_failed");
+    assert!(names.is_empty());
+    assert_eq!(bytes, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&session).unwrap(),
+        report["session"]
+    );
+    let mut private = report.clone();
+    private["report_id"] = json!(new_id());
+    private["session"]["update"]["path"] = json!("C:\\fixture\\MAG");
+    let (status, _) = h.report(&token, &private).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    private["session"] = report["session"].clone();
+    private["logs"] =
+        report_support::report(&new_id(), &[("launcher.log", b"private log")])["logs"].clone();
+    let (status, _) = h.report(&token, &private).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM reports")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+    test_db.close().await;
+}
+
+#[sqlx::test]
 async fn reports_refuse_bad_requests(_: PgPoolOptions, connect: PgConnectOptions) {
     let (pool, test_db) = support::pool(connect).await;
     let dir = temp_dir("reports");

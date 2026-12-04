@@ -41,7 +41,7 @@ pub const SERVICE_DAILY: i64 = 200;
 /// The most a log is inflated to for staff (CLI and panel).
 pub const MAX_DECOMPRESSED: u64 = 64 << 20;
 
-pub const TRIGGERS: [&str; 7] = [
+pub const TRIGGERS: [&str; 8] = [
     "crash",
     "launch_error",
     "halt",
@@ -49,6 +49,7 @@ pub const TRIGGERS: [&str; 7] = [
     "audio",
     "network",
     "manual",
+    "update_failed",
 ];
 pub const PLATFORMS: [&str; 3] = ["macos", "linux", "windows"];
 
@@ -174,6 +175,123 @@ fn optional_object(
     }
 }
 
+fn update_version(value: &Value) -> bool {
+    let Some(value) = value.as_str() else {
+        return false;
+    };
+    if value == "unknown" {
+        return true;
+    }
+    let value = value.strip_prefix('v').unwrap_or(value);
+    let version = if let Some((version, suffix)) = value.split_once('-') {
+        if suffix.is_empty()
+            || suffix.len() > 24
+            || !suffix
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'.')
+        {
+            return false;
+        }
+        version
+    } else {
+        value
+    };
+    let parts: Vec<_> = version.split('.').collect();
+    (2..=4).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| (1..=6).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn exact_fields(value: &Value, fields: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == fields.len() && fields.iter().all(|key| object.contains_key(*key))
+    })
+}
+
+fn update_failure_metadata(raw: &RawReport) -> Result<(), Invalid> {
+    const PHASES: [&str; 15] = [
+        "validate",
+        "prepare-source",
+        "acquire",
+        "build",
+        "package",
+        "update-swap",
+        "migrate-layout",
+        "preflight",
+        "staging",
+        "swapping",
+        "verifying",
+        "keeping",
+        "cleaning",
+        "done",
+        "rolled-back",
+    ];
+    const ERRORS: [&str; 7] = [
+        "acl",
+        "disk-space",
+        "locked",
+        "io",
+        "verify",
+        "build",
+        "installer",
+    ];
+    const STAGES: [&str; 7] = [
+        "validate",
+        "prepare-source",
+        "acquire",
+        "build",
+        "package",
+        "update-swap",
+        "migrate-layout",
+    ];
+    let empty = |value: &Value| value.is_null() || value.as_object().is_some_and(|o| o.is_empty());
+    let Some(session) = raw.session.as_ref() else {
+        return Err(invalid("update_failed requires update metadata"));
+    };
+    if !exact_fields(&raw.client, &["platform", "version"])
+        || !update_version(&raw.client["version"])
+        || !exact_fields(session, &["update"])
+        || raw.metrics.as_ref().is_some_and(|value| !empty(value))
+        || raw.logs.as_ref().is_some_and(|logs| !logs.is_empty())
+    {
+        return Err(invalid("update_failed accepts metadata only"));
+    }
+    let update = &session["update"];
+    if !exact_fields(
+        update,
+        &[
+            "from_version",
+            "to_version",
+            "phase",
+            "error_class",
+            "stage_durations_ms",
+            "rollback",
+        ],
+    ) || !update_version(&update["from_version"])
+        || !update_version(&update["to_version"])
+        || !update["phase"]
+            .as_str()
+            .is_some_and(|phase| PHASES.contains(&phase))
+        || !update["error_class"]
+            .as_str()
+            .is_some_and(|error| ERRORS.contains(&error))
+        || !update["rollback"].is_boolean()
+        || !update["stage_durations_ms"]
+            .as_object()
+            .is_some_and(|stages| {
+                stages.len() <= STAGES.len()
+                    && stages.iter().all(|(stage, duration)| {
+                        STAGES.contains(&stage.as_str())
+                            && duration.as_u64().is_some_and(|ms| ms <= 86_400_000)
+                    })
+            })
+    {
+        return Err(invalid("invalid update_failed metadata"));
+    }
+    Ok(())
+}
+
 /// Checks a request body against the contract (docs/portal-reports.md).
 pub fn parse(body: &[u8]) -> Result<NewReport, Invalid> {
     let raw: RawReport = serde_json::from_slice(body).map_err(|e| {
@@ -189,6 +307,9 @@ pub fn parse(body: &[u8]) -> Result<NewReport, Invalid> {
         valid_report_id(&raw.report_id).ok_or_else(|| invalid("report_id must be a UUID v4"))?;
     if !TRIGGERS.contains(&raw.trigger.as_str()) {
         return Err(invalid("unknown trigger"));
+    }
+    if raw.trigger == "update_failed" {
+        update_failure_metadata(&raw)?;
     }
     let client_version = match raw.client.get("version") {
         Some(Value::String(v)) if (1..=64).contains(&v.chars().count()) => v.clone(),
@@ -741,6 +862,66 @@ mod tests {
             { "at_s": 139.9, "kind": "network", "ms": 3100, "phase": "match",
               "endpoint": "tcp 192.0.2.10:10473", "verdict": "network" } ] } });
         assert_eq!(check(&v).unwrap().trigger, "network");
+    }
+
+    fn update_failure() -> Value {
+        json!({
+            "schema_version": 1, "report_id": ID, "trigger": "update_failed",
+            "client": {"platform": "windows", "version": "0.16.0"},
+            "session": {"update": {
+                "from_version": "0.15.0", "to_version": "0.16.0",
+                "phase": "verifying", "error_class": "verify", "rollback": true,
+                "stage_durations_ms": {"validate": 2, "build": 750}
+            }}, "logs": {}, "metrics": {}
+        })
+    }
+
+    #[test]
+    fn accepts_bounded_update_failure_metadata_without_logs() {
+        let report = check(&update_failure()).unwrap();
+        assert_eq!(report.trigger, "update_failed");
+        assert_eq!(report.platform, "windows");
+        assert!(report.logs.is_empty());
+        let mut minimal = update_failure();
+        minimal.as_object_mut().unwrap().remove("logs");
+        minimal.as_object_mut().unwrap().remove("metrics");
+        assert!(check(&minimal).is_ok());
+    }
+
+    #[test]
+    fn update_failures_refuse_private_or_unbounded_fields() {
+        let cases = [
+            ("client", "path", json!("C:\\fixture\\MAG")),
+            ("session", "user_comment", json!("raw installer output")),
+            ("metrics", "trace", json!("raw log")),
+        ];
+        for (section, field, value) in cases {
+            let mut report = update_failure();
+            report[section][field] = value;
+            assert!(check(&report).is_err(), "{section}.{field}");
+        }
+        for (field, value) in [
+            ("from_version", json!("/fixture/MAG")),
+            ("to_version", json!("not a version")),
+            ("phase", json!("/tmp/private-step")),
+            ("error_class", json!("an exception with secrets")),
+            ("rollback", json!(1)),
+            ("raw_error", json!("private path and log text")),
+            ("stage_durations_ms", json!({"build": -1})),
+            ("stage_durations_ms", json!({"build": 86_400_001})),
+            ("stage_durations_ms", json!({"build": 0.5})),
+            ("stage_durations_ms", json!({"/tmp/private-stage": 1})),
+        ] {
+            let mut report = update_failure();
+            report["session"]["update"][field] = value;
+            assert!(check(&report).is_err(), "{field}");
+        }
+        let mut with_logs = update_failure();
+        with_logs["logs"] = base()["logs"].clone();
+        assert!(check(&with_logs).is_err());
+        let mut private_version = update_failure();
+        private_version["client"]["version"] = json!("C:\\fixture");
+        assert!(check(&private_version).is_err());
     }
 
     #[test]

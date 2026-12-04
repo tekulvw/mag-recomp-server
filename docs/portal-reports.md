@@ -27,7 +27,7 @@ as for tickets) and `Content-Type: application/json`. The body is at most 4 MiB.
 | --- | --- |
 | `schema_version` | `1`. |
 | `report_id` | A UUID version 4 the launcher generates; the idempotency key. Any case; stored lowercase. |
-| `trigger` | `crash`, `launch_error`, `halt`, `slow_frames`, `audio`, `network` or `manual`. `network`: the game server went silent for 2 s or more during a match while the client's frames kept coming; its `metrics` carry the network section and the timeline of frame-rate dips and network gaps (mag-recomp's docs/player-settings.md, "Frame-rate dips and network gaps"). |
+| `trigger` | `crash`, `launch_error`, `halt`, `slow_frames`, `audio`, `network`, `manual` or `update_failed`. `network`: the game server went silent for 2 s or more during a match while the client's frames kept coming; its `metrics` carry the network section and the timeline of frame-rate dips and network gaps (mag-recomp's docs/player-settings.md, "Frame-rate dips and network gaps"). |
 | `client` | Required JSON object with `version` (a string of 1 to 64 characters) and `platform` (`macos`, `linux` or `windows`); any other fields are free-form. At most 16 KiB serialized. |
 | `session` | Optional JSON object (or `null`), free-form, such as `start`, `end` (RFC 3339), `server`, `exit_code`, `duration_s` and `user_comment` (below). At most 12 KiB serialized. |
 | `metrics` | Optional JSON object (or `null`), free-form, such as a frame-time histogram, slow-frame counts, p50/p95/p99, hitches, audio underruns and drift. At most 64 KiB serialized. |
@@ -65,6 +65,27 @@ All bodies are JSON.
 
 The body size is checked first, then the switch, the per-address limit, the token, the ban, the
 body's contents, the `report_id` and finally the account's allowance.
+
+### Update failure metadata
+
+`update_failed` is the metadata-only installer report. The installer records a bounded local
+failure; the next launcher startup sends it through the existing opted-in, linked-account queue.
+The installer never sends a portal request. Existing authentication, idempotency, allowance and
+retention rules apply.
+
+For this trigger `client` contains only `platform` and `version`, and `session` contains only an
+`update` object with exactly `from_version`, `to_version`, `phase`, `error_class`,
+`stage_durations_ms` and boolean `rollback`. Version strings are `unknown` or a bounded numeric
+version (two to four dot-separated components of at most six digits, optional `v` prefix and an
+ASCII alphanumeric/dot suffix of at most 24 characters). Logs and metrics must be absent or empty.
+No paths, file names, raw error text, logs, hardware details or user comments are accepted.
+
+Phases are `validate`, `prepare-source`, `acquire`, `build`, `package`, `update-swap`,
+`migrate-layout`, `preflight`, `staging`, `swapping`, `verifying`, `keeping`, `cleaning`, `done`
+or `rolled-back`. Error classes are `acl`, `disk-space`, `locked`, `io`, `verify`, `build` or
+`installer`. Durations are integer milliseconds from zero through 86400000, using only the seven
+stage keys `validate`, `prepare-source`, `acquire`, `build`, `package`, `update-swap` and
+`migrate-layout`. Unknown metadata fields are rejected.
 
 ### Allowance
 
