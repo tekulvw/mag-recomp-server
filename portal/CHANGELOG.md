@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.11.0...portal-v0.12.0) (2026-12-04)
+
+
+### Features
+
+* **portal:** accept metadata-only installer update failures ([#556](https://github.com/tekulvw/mag-recomp-server/issues/556)) ([b36a563](https://github.com/tekulvw/mag-recomp-server/commit/b36a563984c2bbf74e14a1abdd00e9816e6cd6b0))
+
 ## [0.11.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.10.0...portal-v0.11.0) (2026-11-28)
 
 

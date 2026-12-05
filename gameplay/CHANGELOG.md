@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.20.0...gameplay-v0.20.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **gameplay:** free drop passages from frozen permit holders and keep one failing bot from stopping the world tick ([#448](https://github.com/tekulvw/mag-recomp-server/issues/448)) ([f4ae638](https://github.com/tekulvw/mag-recomp-server/commit/f4ae638d2062ab87af7d6f8cac9865315d1b21b9))
+* **gameplay:** let jammed bots pass through each other and walk towards unreachable objectives ([#447](https://github.com/tekulvw/mag-recomp-server/issues/447)) ([46001e2](https://github.com/tekulvw/mag-recomp-server/commit/46001e2e05c362f9a919d34908dcf18f26d8c3bb))
+* **gameplay:** tune Domination assault defaults so attackers win near the end ([#476](https://github.com/tekulvw/mag-recomp-server/issues/476)) ([0da65c2](https://github.com/tekulvw/mag-recomp-server/commit/0da65c29cdf7480251c8a5f928b07cf0776f30c0))
+
+
+### Performance Improvements
+
+* **gameplay:** give each navmesh query its own Detour context so off-tick route searches run beside the world tick ([#434](https://github.com/tekulvw/mag-recomp-server/issues/434)) ([fa4e6fe](https://github.com/tekulvw/mag-recomp-server/commit/fa4e6fea970f00e199e89b022c89e7063388dfb6))
+
 ## [0.20.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.19.0...gameplay-v0.20.0) (2026-11-28)
 
 
