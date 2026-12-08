@@ -2,7 +2,7 @@
 //! the engine: a profile with an `escalation_config`, client objective
 //! requests, round ticks, ScoreChange and EndOfGame publications and the
 //! late-join objective bootstrap. Synthetic values only.
-use crate::escalation_objectives::NO_TEAM;
+use crate::escalation_objectives::{NO_ACTOR, NO_TEAM};
 use crate::match_flow::Publication;
 use crate::protocol::{self, EndOfGame, ScoreChange, ScoreChangeReason};
 use crate::protocol_v212::OptIn;
@@ -222,6 +222,17 @@ fn request_trigger(
     trigger: u8,
     now: Duration,
 ) -> protocol::ObjectiveInteractionKind {
+    let response = request_response(engine, player, target, kind, trigger, now);
+    reply_kind(&response, player, target)
+}
+fn request_response(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    target: u32,
+    kind: protocol::ObjectiveInteractionKind,
+    trigger: u8,
+    now: Duration,
+) -> Response {
     let payload = protocol::ObjectiveInteraction {
         target_object_id: target,
         kind,
@@ -229,7 +240,7 @@ fn request_trigger(
         trigger_index: trigger,
     }
     .encode();
-    let response = ok(engine.handle(
+    ok(engine.handle(
         Request::Event {
             v: BRIDGE_VERSION,
             request_id: "event".into(),
@@ -244,7 +255,10 @@ fn request_trigger(
         },
         now,
         1,
-    ));
+    ))
+}
+/// The kind of the one objective reply `response` sent `player`.
+fn reply_kind(response: &Response, player: u16, target: u32) -> protocol::ObjectiveInteractionKind {
     let replies: Vec<_> = response
         .messages
         .iter()
@@ -260,19 +274,7 @@ fn request_trigger(
             }
         })
         .collect();
-    assert_eq!(
-        replies.len(),
-        1,
-        "{:?} {:?}",
-        response.messages,
-        String::from_utf8(engine.writer.clone())
-            .unwrap()
-            .lines()
-            .rev()
-            .take(6)
-            .map(|l| l.chars().take(600).collect::<String>())
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(replies.len(), 1, "{:?}", response.messages);
     replies[0]
 }
 
@@ -311,12 +313,24 @@ fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
         .collect()
 }
 
+/// A 2.12 objective row: (index, state, actor, owner, controller).
+type Row = (u16, u8, u16, u8, u8);
+/// A [`Row`] with its field 6.
+type RowF6 = (Row, Option<u8>);
+
 /// (index, state, actor, owner, controller) of every row of the engine's
 /// three-team objective control pages.
 fn control_rows(engine: &Engine<Vec<u8>>, pages: &[Vec<u8>]) -> Vec<(u16, u8, u16, u8, u8)> {
     control_rows_at(pages, engine.wire_profile.header_bits())
 }
 fn control_rows_at(pages: &[Vec<u8>], header_bits: usize) -> Vec<(u16, u8, u16, u8, u8)> {
+    control_rows_with_f6(pages, header_bits)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+/// [`control_rows_at`] with each row's field 6 (`None` when absent).
+fn control_rows_with_f6(pages: &[Vec<u8>], header_bits: usize) -> Vec<RowF6> {
     let mut rows = Vec::new();
     for page in pages {
         let mut bits = BitIn::new(page);
@@ -329,6 +343,7 @@ fn control_rows_at(pages: &[Vec<u8>], header_bits: usize) -> Vec<(u16, u8, u16, 
         while bits.read(1).unwrap() == 1 {
             let index = bits.read(16).unwrap() as u16;
             let mut row = (index, 0, 0, 0, 0);
+            let mut f6 = None;
             for field in 0..11 {
                 if bits.read(1).unwrap() == 0 {
                     continue;
@@ -345,12 +360,12 @@ fn control_rows_at(pages: &[Vec<u8>], header_bits: usize) -> Vec<(u16, u8, u16, 
                         bits.read(32).unwrap();
                     }
                     6 => {
-                        bits.read(8).unwrap();
+                        f6 = Some(bits.read(8).unwrap() as u8);
                     }
                     _ => panic!("unexpected objective field {field}"),
                 }
             }
-            rows.push(row);
+            rows.push((row, f6));
         }
     }
     rows
@@ -369,16 +384,166 @@ fn native_a(engine: &Engine<Vec<u8>>, now_ms: u32) -> (u16, u8, u16, u8, u8) {
         .unwrap()
 }
 
+type Sent = Vec<Vec<RowF6>>;
+/// The 2.12 rows (with field 6) of a 2.12 update that carries objectives
+/// only (type 13); `None` for any other message.
+fn objective_update_212(message: &[u8]) -> Option<Vec<RowF6>> {
+    use crate::protocol_v212::live_objects::V212_TYPE_BITS;
+    let mut bits = BitIn::new(message);
+    if bits.read(16).ok()? != 0x0008 {
+        return None;
+    }
+    for width in [32, 32, 16] {
+        bits.read(width).ok()?;
+    }
+    (bits.read(V212_TYPE_BITS).ok()? == 1 << 13)
+        .then(|| control_rows_with_f6(&[message.to_vec()], 151))
+}
+/// [`objective_update_212`] of a queued v1.0 update, as transcoded for 2.12.
+fn objective_update(engine: &Engine<Vec<u8>>, packet: &[u8]) -> Option<Vec<RowF6>> {
+    let messages = engine.v212.unwrap().outbound(packet).messages;
+    let [message] = messages.as_slice() else {
+        return None;
+    };
+    objective_update_212(message)
+}
+/// The objective updates `player` was sent since the last call, as the 2.12
+/// client receives them, one list of rows (with field 6) per update: those
+/// `response` (a reply that sent queued state) carried, then those queued.
+fn sent_to_after(engine: &mut Engine<Vec<u8>>, response: Option<&Response>, player: u16) -> Sent {
+    let mut updates: Sent = response
+        .into_iter()
+        .flat_map(|r| &r.messages)
+        .filter(|m| m.player_id == player && m.plugin_id == 1)
+        .filter_map(|m| objective_update_212(&protocol::decode_hex(&m.payload_hex)))
+        .collect();
+    loop {
+        let actor = engine
+            .active
+            .iter_mut()
+            .chain(engine.peers.values_mut())
+            .find(|a| a.reservation.player == player)
+            .unwrap();
+        let Some(packet) = actor.pending_shared.front().cloned() else {
+            break;
+        };
+        actor.pop_shared();
+        updates.extend(objective_update(engine, &packet));
+    }
+    updates
+}
+fn sent_to(engine: &mut Engine<Vec<u8>>, player: u16) -> Sent {
+    sent_to_after(engine, None, player)
+}
+/// The objective updates every player was sent since the last call (after
+/// `response`), which are the same for every viewer; the rows without
+/// field 6.
+fn sent_after(engine: &mut Engine<Vec<u8>>, response: Option<&Response>) -> Vec<Vec<Row>> {
+    let first = sent_to_after(engine, response, 0);
+    for viewer in 1..3 {
+        assert_eq!(
+            sent_to_after(engine, response, viewer),
+            first,
+            "viewer {viewer}"
+        );
+    }
+    first
+        .into_iter()
+        .map(|update| update.into_iter().map(|(row, _)| row).collect())
+        .collect()
+}
+fn sent(engine: &mut Engine<Vec<u8>>) -> Vec<Vec<Row>> {
+    sent_after(engine, None)
+}
+/// `player`'s objective request (which must be acknowledged), then the
+/// objective updates every viewer was sent for it.
+fn act(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    target: u32,
+    kind: protocol::ObjectiveInteractionKind,
+    now: Duration,
+) -> Vec<Vec<Row>> {
+    let response = request_response(engine, player, target, kind, 0, now);
+    assert_eq!(
+        reply_kind(&response, player, target),
+        protocol::ObjectiveInteractionKind::Ack
+    );
+    sent_after(engine, Some(&response))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Minimap {
+    Ally,
+    Enemy,
+    Contested,
+    Neutral,
+    Locked,
+}
+/// How the 2.12 minimap shows a point in `state` owned by `owner` to a
+/// viewer of team `viewer` (docs/escalation-gameplay.md, "2.12 wire
+/// mapping"): owner-relative for 0, 1, 6 and 8, the contested look for
+/// 2-4 and 10-12, inverted for 5 and 7, neutral for 13; 9 takes a two-team
+/// colour from field 6.
+fn minimap(state: u8, owner: u8, viewer: u8) -> Minimap {
+    let own = if owner == viewer {
+        Minimap::Ally
+    } else {
+        Minimap::Enemy
+    };
+    match state {
+        0 | 1 | 6 | 8 => own,
+        2..=4 | 10..=12 => Minimap::Contested,
+        5 | 7 if own == Minimap::Ally => Minimap::Enemy,
+        5 | 7 => Minimap::Ally,
+        9 => Minimap::Locked,
+        13 => Minimap::Neutral,
+        _ => panic!("state {state}"),
+    }
+}
+/// What each of the three viewers' minimaps shows for `row`.
+fn minimaps(row: (u16, u8, u16, u8, u8)) -> [Minimap; 3] {
+    [0, 1, 2].map(|viewer| minimap(row.1, row.3, viewer))
+}
+
+/// Every capture point (A-D, objectives 1-4) row the engine published
+/// avoids `states`, and every capture in progress (3) names its capturer.
+fn assert_capture_rows_avoid(engine: &Engine<Vec<u8>>, states: &[u8]) {
+    let rows: Vec<Value> = records(engine, "escalation_objectives")
+        .into_iter()
+        .flat_map(|r| r["objectives"].as_array().unwrap().clone())
+        .filter(|o| (1..=4).contains(&o["object_index"].as_u64().unwrap()))
+        .collect();
+    assert!(!rows.is_empty());
+    for row in rows {
+        let state = row["state"].as_u64().unwrap() as u8;
+        assert!(!states.contains(&state), "{row}");
+        if state == 3 {
+            assert_ne!(row["actor_index"], json!(NO_ACTOR), "{row}");
+        }
+    }
+}
+
+/// SYNTHETIC: a capture from Neutral goes out as Activated (3) with the
+/// capturer as actor and controller and no owner, for its whole run (the
+/// rules' Activating and Activated, and their logical owner change on
+/// activation); its completion as two updates, 3 already owned by the
+/// capturer and then held (1), so each team's minimap shows its own colour.
 #[test]
-fn neutral_activation_keeps_wire_owner_unowned_without_changing_logical_owner() {
+fn neutral_capture_sends_a_named_capture_then_a_two_step_hold() {
     use crate::escalation_config::Token;
-    use protocol::ObjectiveInteractionKind::{Ack, Activate, Deactivate, Nak};
+    use Minimap::*;
+    use protocol::ObjectiveInteractionKind::{Activate, Deactivate, Nak};
     let world = World::new();
     let mut engine = started_world(&world);
     engine.tick_match_clock(at(0), 1).unwrap();
+    sent(&mut engine);
+    assert_eq!(native_a(&engine, 0), (1, 13, NO_ACTOR, NO_TEAM, NO_TEAM));
     stand(&mut engine, 2, 100.);
-    assert_eq!(request(&mut engine, 2, A, Activate, at(1_000)), Ack);
-    assert_eq!(native_a(&engine, 1_000), (1, 2, 2, NO_TEAM, 2));
+    let capturing = (1, 3, 2, NO_TEAM, 2);
+    assert_eq!(act(&mut engine, 2, A, Activate, at(1_000)), [[capturing]]);
+    assert_eq!(minimaps(capturing), [Contested; 3]);
+    assert_eq!(native_a(&engine, 1_000), capturing);
     engine.tick_match_clock(at(4_000), 1).unwrap();
     let point = engine
         .escalation
@@ -393,7 +558,8 @@ fn neutral_activation_keeps_wire_owner_unowned_without_changing_logical_owner() 
         None,
         "an unfinished capture is not a settled hold"
     );
-    assert_eq!(native_a(&engine, 4_000), (1, 3, 2, NO_TEAM, 2));
+    assert_eq!(sent(&mut engine), [[capturing]]);
+    assert_eq!(native_a(&engine, 4_000), capturing);
     // The capturer must not gain defensive authority from its logical ownership.
     assert_eq!(request(&mut engine, 2, A, Deactivate, at(4_100)), Nak);
     assert_eq!(
@@ -401,7 +567,9 @@ fn neutral_activation_keeps_wire_owner_unowned_without_changing_logical_owner() 
         Some("escalation_point_not_defender")
     );
     engine.tick_match_clock(at(24_000), 1).unwrap();
-    assert_eq!(native_a(&engine, 24_000), (1, 7, 2, 2, 2));
+    assert_eq!(sent(&mut engine), [[(1, 3, 2, 2, 2)], [(1, 1, 2, 2, 2)]]);
+    assert_eq!(minimaps((1, 1, 2, 2, 2)), [Enemy, Enemy, Ally]);
+    assert_eq!(native_a(&engine, 24_000), (1, 1, 2, 2, 2));
     assert_eq!(
         engine
             .escalation
@@ -413,12 +581,32 @@ fn neutral_activation_keeps_wire_owner_unowned_without_changing_logical_owner() 
             .held_by(),
         Some(2)
     );
+    let stages: Vec<_> = records(&engine, "escalation_objectives")
+        .into_iter()
+        .rev()
+        .take(2)
+        .map(|r| (r["stage"].clone(), r["objectives"][0]["rule_state"].clone()))
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            (json!("current"), json!(ObjectiveState::Completed as u8)),
+            (json!("settle"), json!(ObjectiveState::Completed as u8))
+        ]
+    );
+    assert_capture_rows_avoid(&engine, &[2, 5, 7]);
 }
 
+/// SYNTHETIC: team 2 contests team 0's held A. The whole contest (the
+/// capturer's hold, the running capture with its logical owner change, the
+/// holder's stop and its release) goes out as 3 owned by team 0, controlled
+/// by team 2, with team 2's capturer as actor; a late joiner gets the same.
+/// A given-up capture and the holder's defence end as 3 then 1 for team 0.
 #[test]
-fn enemy_recapture_projects_previous_owner_only_while_activated() {
+fn a_contested_point_its_holder_defends_stays_the_holders() {
     use crate::escalation_config::Token;
-    use protocol::ObjectiveInteractionKind::{Ack, Activate, Deactivate, Nak, Release};
+    use Minimap::*;
+    use protocol::ObjectiveInteractionKind::{Activate, Deactivate, Nak, Release};
     let world = World::new();
     let mut engine = started_world(&world);
     engine
@@ -428,12 +616,21 @@ fn enemy_recapture_projects_previous_owner_only_while_activated() {
         .set_prehold(vec![(0, Token(0xa1))])
         .unwrap();
     engine.tick_match_clock(at(0), 1).unwrap();
+    let held = (1, 1, NO_ACTOR, 0, 0);
+    assert_eq!(sent(&mut engine), [[held]]);
+    assert_eq!(minimaps(held), [Ally, Enemy, Enemy]);
     stand(&mut engine, 2, 100.);
     stand(&mut engine, 0, 100.);
-    assert_eq!(request(&mut engine, 2, A, Activate, at(1_000)), Ack);
-    assert_eq!(request(&mut engine, 2, A, Release, at(2_000)), Ack);
-    assert_eq!(native_a(&engine, 2_000), (1, 7, 2, 0, 0));
-    assert_eq!(request(&mut engine, 2, A, Activate, at(3_000)), Ack);
+    let contested = (1, 3, 2, 0, 2);
+    assert_eq!(act(&mut engine, 2, A, Activate, at(1_000)), [[contested]]);
+    assert_eq!(native_a(&engine, 1_000), contested);
+    assert_eq!(minimaps(contested), [Contested; 3]);
+    // Given up during the capturer's hold: back to team 0's hold.
+    assert_eq!(
+        act(&mut engine, 2, A, Release, at(2_000)),
+        [[(1, 3, 2, 0, 0)], [(1, 1, 2, 0, 0)]]
+    );
+    assert_eq!(act(&mut engine, 2, A, Activate, at(3_000)), [[contested]]);
     engine.tick_match_clock(at(6_000), 1).unwrap();
     assert_eq!(
         engine
@@ -446,25 +643,115 @@ fn enemy_recapture_projects_previous_owner_only_while_activated() {
             .owner(),
         Some(2)
     );
-    assert_eq!(native_a(&engine, 6_000), (1, 3, 2, 0, 2));
+    assert_eq!(sent(&mut engine), [[contested]]);
+    assert_eq!(native_a(&engine, 6_000), contested);
     assert_eq!(request(&mut engine, 2, A, Deactivate, at(6_100)), Nak);
     assert_eq!(
         engine.last_gameplay_denial,
         Some("escalation_point_not_defender")
     );
-    // Deactivating retains the existing publication; only Activated is qualified.
-    assert_eq!(request(&mut engine, 0, A, Deactivate, at(7_000)), Ack);
-    assert_eq!(native_a(&engine, 7_000), (1, 4, 0, 2, 0));
-    assert_eq!(request(&mut engine, 0, A, Release, at(8_000)), Ack);
-    assert_eq!(native_a(&engine, 8_000), (1, 3, 0, 0, 2));
-    assert_eq!(request(&mut engine, 0, A, Deactivate, at(9_000)), Ack);
+    // The holder's stop, and its release, keep the capture's publication.
+    assert_eq!(act(&mut engine, 0, A, Deactivate, at(7_000)), [[contested]]);
+    assert_eq!(native_a(&engine, 7_000), contested);
+    assert_eq!(act(&mut engine, 0, A, Release, at(8_000)), [[contested]]);
+    assert_eq!(act(&mut engine, 0, A, Deactivate, at(9_000)), [[contested]]);
     engine.tick_match_clock(at(12_000), 1).unwrap();
+    assert_eq!(sent(&mut engine), [[(1, 3, 0, 0, 0)], [(1, 1, 0, 0, 0)]]);
+    assert_eq!(minimaps((1, 1, 0, 0, 0)), [Ally, Enemy, Enemy]);
     assert_eq!(native_a(&engine, 12_000), (1, 1, 0, 0, 0));
-    assert_eq!(request(&mut engine, 2, A, Activate, at(13_000)), Ack);
-    engine.tick_match_clock(at(16_000), 1).unwrap();
-    assert_eq!(native_a(&engine, 16_000), (1, 3, 2, 0, 2));
-    engine.tick_match_clock(at(36_000), 1).unwrap();
-    assert_eq!(native_a(&engine, 36_000), (1, 7, 2, 2, 2));
+    assert_capture_rows_avoid(&engine, &[2, 5, 7]);
+}
+
+/// SYNTHETIC: team 2 takes team 0's held A. The capture goes out as 3 owned
+/// by team 0 until it completes, then 3 and 1 owned by team 2.
+#[test]
+fn a_contested_point_the_contester_completes_flips_to_the_contester() {
+    use crate::escalation_config::Token;
+    use Minimap::*;
+    use protocol::ObjectiveInteractionKind::Activate;
+    let world = World::new();
+    let mut engine = started_world(&world);
+    engine
+        .escalation
+        .as_mut()
+        .unwrap()
+        .set_prehold(vec![(0, Token(0xa1))])
+        .unwrap();
+    engine.tick_match_clock(at(0), 1).unwrap();
+    sent(&mut engine);
+    stand(&mut engine, 2, 100.);
+    assert_eq!(
+        act(&mut engine, 2, A, Activate, at(1_000)),
+        [[(1, 3, 2, 0, 2)]]
+    );
+    engine.tick_match_clock(at(4_000), 1).unwrap();
+    assert_eq!(sent(&mut engine), [[(1, 3, 2, 0, 2)]]);
+    engine.tick_match_clock(at(24_000), 1).unwrap();
+    assert_eq!(sent(&mut engine), [[(1, 3, 2, 2, 2)], [(1, 1, 2, 2, 2)]]);
+    assert_eq!(minimaps((1, 1, 2, 2, 2)), [Enemy, Enemy, Ally]);
+    assert_eq!(native_a(&engine, 24_000), (1, 1, 2, 2, 2));
+    assert_capture_rows_avoid(&engine, &[2, 5, 7]);
+}
+
+/// SYNTHETIC: `MAG_GAMEPLAY_V212_ESC_HELD_STATE=7` sends a hold after a
+/// capture (and the dev prehold) as Completed (7), the earlier behaviour; a
+/// defence still ends in 1. Captures still go out as 3.
+#[test]
+fn the_held_state_lever_restores_completed_holds() {
+    use crate::escalation_config::Token;
+    use crate::protocol_v212::live::EscHeldState;
+    use protocol::ObjectiveInteractionKind::Activate;
+    assert_eq!(EscHeldState::parse(None), Ok(EscHeldState::Deactivated));
+    assert_eq!(
+        EscHeldState::parse(Some(" 1 ")),
+        Ok(EscHeldState::Deactivated)
+    );
+    assert_eq!(EscHeldState::parse(Some("7")), Ok(EscHeldState::Completed));
+    for bad in ["7then1", "2", "3", "x"] {
+        assert_eq!(
+            EscHeldState::parse(Some(bad)),
+            Err("invalid_v212_esc_held_state")
+        );
+    }
+    let world = World::new();
+    let default = started_world(&world);
+    assert_eq!(
+        records(&default, "match_configured").last().unwrap()["v212_esc_held_state"],
+        "1"
+    );
+    let live = LiveConfig::default()
+        .with_esc_held_state(Some("7"))
+        .unwrap();
+    let mut engine = started_world_with(&world, live);
+    assert_eq!(
+        records(&engine, "match_configured").last().unwrap()["v212_esc_held_state"],
+        "7"
+    );
+    engine
+        .escalation
+        .as_mut()
+        .unwrap()
+        .set_prehold(vec![(0, Token(0xb1))])
+        .unwrap();
+    engine.tick_match_clock(at(0), 1).unwrap();
+    assert_eq!(sent(&mut engine), [[(2, 7, NO_ACTOR, 0, 0)]]);
+    stand(&mut engine, 2, 100.);
+    assert_eq!(
+        act(&mut engine, 2, A, Activate, at(1_000)),
+        [[(1, 3, 2, NO_TEAM, 2)]]
+    );
+    engine.tick_match_clock(at(4_000), 1).unwrap();
+    engine.tick_match_clock(at(24_000), 1).unwrap();
+    assert_eq!(
+        sent(&mut engine),
+        [
+            [(1, 3, 2, NO_TEAM, 2)],
+            [(1, 3, 2, 2, 2)],
+            [(1, 7, 2, 2, 2)]
+        ]
+    );
+    assert_eq!(native_a(&engine, 24_000), (1, 7, 2, 2, 2));
+    assert_capture_rows_avoid(&engine, &[2, 5]);
 }
 
 #[test]
@@ -512,8 +799,9 @@ fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
             a["owner"].clone(),
             a["controller"].clone()
         ),
-        (json!(ObjectiveState::Completed as u8), json!(0), json!(0))
+        (json!(ObjectiveState::Deactivated as u8), json!(0), json!(0))
     );
+    assert_eq!(a["rule_state"], json!(ObjectiveState::Completed as u8));
     notices(&mut engine, 0);
     // One hold: team 0 bleeds 15 after 15 s, with reason 4.
     engine.tick_match_clock(at(38_999), 1).unwrap();
@@ -528,7 +816,25 @@ fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
     stand(&mut engine, 0, 200.);
     assert_eq!(request(&mut engine, 0, B, Activate, at(40_000)), Ack);
     engine.tick_match_clock(at(43_000), 1).unwrap();
+    for viewer in 0..3 {
+        sent_to(&mut engine, viewer);
+    }
     engine.tick_match_clock(at(63_000), 1).unwrap();
+    // The escalating capture still shows its hold, 3 then 1, before the
+    // rules lock A to C (9, field 6 = 0) and D (9) in the same step.
+    let updates = sent_to(&mut engine, 1);
+    assert_eq!(updates.len(), 3, "{updates:?}");
+    assert_eq!(updates[0], [((2, 3, 0, 0, 0), Some(100))]);
+    assert_eq!(updates[1], [((2, 1, 0, 0, 0), Some(100))]);
+    let locked = ObjectiveState::Locked as u8;
+    for index in 1..=4 {
+        let (row, f6) = *updates[2].iter().find(|(r, _)| r.0 == index).unwrap();
+        assert_eq!((row.1, f6), (locked, Some(0)), "{row:?}");
+    }
+    assert_eq!(
+        updates[2].iter().find(|(r, _)| r.0 == 1).unwrap().0,
+        (1, locked, 0, 0, 0)
+    );
     assert!(matches!(
         engine.escalation.as_ref().unwrap().game().phase(),
         crate::escalation_rules::Phase::Opening {
@@ -540,7 +846,12 @@ fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
     assert_eq!(engine.bot_escalation_board().unwrap().holder(), Some(0));
     stand(&mut engine, 1, 400.);
     assert_eq!(request(&mut engine, 1, D, Activate, at(65_000)), Nak);
+    for viewer in 0..3 {
+        sent_to(&mut engine, viewer);
+    }
     engine.tick_match_clock(at(68_000), 1).unwrap();
+    // D opens held by team 0.
+    assert_eq!(sent(&mut engine), [[(4, 1, NO_ACTOR, 0, 0)]]);
 
     // A late joiner's bootstrap shows the owners: A and B team 0 (locked),
     // C locked unowned, D open and owned by team 0.
@@ -563,9 +874,25 @@ fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
     // Team 1 captures D: team 0 gets the one-time change (reason 3) and every
     // point returns to its start.
     notices(&mut engine, 1);
-    assert_eq!(request(&mut engine, 1, D, Activate, at(70_000)), Ack);
+    assert_eq!(
+        act(&mut engine, 1, D, Activate, at(70_000)),
+        [[(4, 3, 1, 0, 1)]]
+    );
     engine.tick_match_clock(at(73_000), 1).unwrap();
+    assert_eq!(sent(&mut engine), [[(4, 3, 1, 0, 1)]]);
     engine.tick_match_clock(at(103_000), 1).unwrap();
+    // D's capture shows team 1's hold, 3 then 1, before the reset locks D
+    // and returns A to C to Neutral.
+    let updates = sent(&mut engine);
+    assert_eq!(updates.len(), 3, "{updates:?}");
+    assert_eq!(updates[0], [(4, 3, 1, 1, 1)]);
+    assert_eq!(updates[1], [(4, 1, 1, 1, 1)]);
+    let row = |index: u16| *updates[2].iter().find(|r| r.0 == index).unwrap();
+    assert_eq!(row(4).1, ObjectiveState::Locked as u8);
+    for index in 1..=3 {
+        let r = row(index);
+        assert_eq!((r.1, r.3, r.4), (13, NO_TEAM, NO_TEAM), "{r:?}");
+    }
     let team0 = engine.round.scores.unwrap()[0];
     let published = notices(&mut engine, 1);
     assert!(
@@ -620,6 +947,7 @@ fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
     assert_eq!(request(&mut engine, 1, A, Activate, at(173_000)), Nak);
     engine.tick_match_clock(at(174_000), 1).unwrap();
     assert!(engine.round.outcome.as_ref().unwrap().finalized);
+    assert_capture_rows_avoid(&engine, &[2, 5, 7]);
 }
 
 /// SYNTHETIC: with `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` naming B (objective
@@ -651,8 +979,9 @@ fn a_dev_prehold_lets_one_human_escalate() {
             b["owner"].clone(),
             b["controller"].clone()
         ),
-        (json!(ObjectiveState::Completed as u8), json!(2), json!(2))
+        (json!(ObjectiveState::Deactivated as u8), json!(2), json!(2))
     );
+    assert_eq!(b["rule_state"], json!(ObjectiveState::Completed as u8));
     assert_eq!(
         engine.bot_escalation_board().unwrap().points[1].owner,
         Some(2)

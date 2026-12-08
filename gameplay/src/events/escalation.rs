@@ -13,9 +13,10 @@ use super::*;
 use crate::{
     escalation_config::{Config, Token},
     escalation_match_flow::{EscalationMatch, StatCredit, Step},
-    escalation_objectives::{Action, Actor, PointState},
+    escalation_objectives::{Action, Actor, NO_TEAM, Point, PointState},
     match_flow::ScorePublication,
     objective_control::ObjectiveActor,
+    protocol_v212::live::EscHeldState,
     replication::{
         ObjectiveControlDelta, ObjectiveControlSnapshot, ObjectiveState, ObjectiveStateActor,
         ObjectiveTeams,
@@ -30,6 +31,9 @@ type Bootstrap = (Vec<Vec<u8>>, usize);
 /// An objective's network ID is this base with its pool index.
 const OBJECTIVE_ID_BASE: u32 = 0x0c80_0000;
 
+/// The state of an objective the rules move (the primary-phase marker, the
+/// helicopter forward spawns, the inert ones), sent as the rules name it.
+/// Capture points go out through [`capture_wire`] instead.
 fn wire_state(state: PointState) -> ObjectiveState {
     match state {
         PointState::Inactive => ObjectiveState::Inactive,
@@ -53,13 +57,109 @@ fn merge(into: &mut Step, from: Step) {
     into.records.extend(from.records);
 }
 
-/// The current control rows of `tokens` (each once, in objective order) and
-/// their owner and controller teams, as the three-team encoders take them.
+/// One objective as 2.12 clients are sent it, with the rules' own state for
+/// the record.
+#[derive(Clone, Copy, Debug)]
+struct WireRow {
+    row: ObjectiveControlDelta,
+    teams: ObjectiveTeams,
+    rule_state: PointState,
+}
+
+/// The state a capture point its team holds goes out in: Deactivated, or
+/// Completed for a hold after a capture with `MAG_GAMEPLAY_V212_ESC_HELD_STATE=7`.
+fn held_state(rule: PointState, held: EscHeldState) -> ObjectiveState {
+    match (rule, held) {
+        (PointState::Completed, EscHeldState::Completed) => ObjectiveState::Completed,
+        _ => ObjectiveState::Deactivated,
+    }
+}
+
+/// What 2.12 clients are sent for a capture point (A, B, C or D). The rules
+/// keep their own states (rewards and holds key on them); only the
+/// publication differs, because the 2.12 client reads the states for three
+/// teams this way:
+///
+/// - The minimap colours a point by its owner (u8@10): Ally for the owner's
+///   team, Enemy for the others. Deactivated (1) keeps that colour, Neutral
+///   (13) is neutral, Activating/Activated/Deactivating (2-4) are the
+///   contested look for everyone, and Completed (7) inverts it (the Sabotage
+///   "taken from its owner" meaning), as Locked (9) does with its team taken
+///   from field 6 bit 7.
+/// - The "Securing X" banners exist only on Activated (3) and "Secured X" on
+///   Deactivated (1). The client applies the state, then the owner, then the
+///   controller, so a banner sees the previous owner and controller. Its
+///   attacker is the StateActor actor's team when the actor is set and is
+///   not the owner's.
+///
+/// So:
+///
+/// | Rules | Sent: state, actor, owner, controller |
+/// |---|---|
+/// | Neutral, or held by no team | 13, -, none, none |
+/// | A capture running (Activating, Activated, or its owner stopping it) | 3, the capturer, the owner before the capture (none from Neutral), the capturing team |
+/// | Held (Completed after a capture, Deactivated after a defence or D's opening) | 1 (see [`held_state`]), -, the holder, the holder |
+/// | Locked | 9, -, owner and controller kept; field 6 = 0 |
+/// | Inactive | 0, as the rules have it |
+///
+/// A capture's end is sent in two updates (see `completion_rows`).
+fn capture_wire(point: &Point, held: EscHeldState) -> (ObjectiveStateActor, ObjectiveTeams) {
+    use ObjectiveState as S;
+    let published = point.published();
+    let (state, actor_index, owner, controller) = match published.state {
+        PointState::Neutral => (S::Neutral, published.actor, NO_TEAM, NO_TEAM),
+        PointState::Activating | PointState::Activated | PointState::Deactivating => {
+            match (point.running_capture(), point.capturer()) {
+                (Some((before, team)), Some(by)) => {
+                    (S::Activated, by.character, before.unwrap_or(NO_TEAM), team)
+                }
+                _ => (
+                    S::Activated,
+                    published.actor,
+                    published.owner,
+                    published.controller,
+                ),
+            }
+        }
+        PointState::Completed | PointState::Deactivated => match point.owner() {
+            Some(team) => (
+                held_state(published.state, held),
+                published.actor,
+                team,
+                team,
+            ),
+            None => (S::Neutral, published.actor, NO_TEAM, NO_TEAM),
+        },
+        PointState::Locked => (
+            S::Locked,
+            published.actor,
+            published.owner,
+            published.controller,
+        ),
+        PointState::Inactive => (
+            S::Inactive,
+            published.actor,
+            published.owner,
+            published.controller,
+        ),
+    };
+    (
+        ObjectiveStateActor {
+            state,
+            change_time_ms: published.change_time_ms,
+            actor_index,
+        },
+        ObjectiveTeams { owner, controller },
+    )
+}
+
+/// The current rows of `tokens` (each once, in objective order).
 fn objective_rows(
     game: &EscalationMatch,
     config: &Config,
+    held: EscHeldState,
     tokens: impl IntoIterator<Item = Token>,
-) -> (Vec<ObjectiveControlDelta>, Vec<(u16, ObjectiveTeams)>) {
+) -> Vec<WireRow> {
     let mut rows = BTreeMap::new();
     for token in tokens {
         let (Some(index), Some(point)) = (config.object_index(token), game.game().point(token))
@@ -68,37 +168,126 @@ fn objective_rows(
         };
         let published = point.published();
         let (expiration_time_ms, deactivation_time_ms) = point.timers();
-        let row = ObjectiveControlDelta {
-            object_index: index,
-            state_actor: ObjectiveStateActor {
-                state: wire_state(published.state),
-                change_time_ms: published.change_time_ms,
-                actor_index: published.actor,
-            },
-            expiration_time_ms,
-            deactivation_time_ms,
-            health_percent: 100,
-        };
-        // During Activated the native client uses owner to distinguish the
-        // team defending the capture from its capturer. Logical ownership may
-        // already have changed on activation; retain the previous wire owner
-        // until completion. Other states keep their existing publication.
-        let wire_owner = if published.state == PointState::Activated {
-            point
-                .running_capture()
-                .map_or(published.owner, |(before, _)| {
-                    before.unwrap_or(replication::NO_TEAM)
-                })
+        let capture = config.captures().any(|p| p.token == token);
+        let (state_actor, teams) = if capture {
+            capture_wire(point, held)
         } else {
-            published.owner
+            (
+                ObjectiveStateActor {
+                    state: wire_state(published.state),
+                    change_time_ms: published.change_time_ms,
+                    actor_index: published.actor,
+                },
+                ObjectiveTeams {
+                    owner: published.owner,
+                    controller: published.controller,
+                },
+            )
         };
-        let teams = ObjectiveTeams {
-            owner: wire_owner,
-            controller: published.controller,
+        // A locked point's minimap team is field 6 bit 7, a two-team rule;
+        // send 0 rather than a team the third one cannot have.
+        let health_percent = if capture && state_actor.state == ObjectiveState::Locked {
+            0
+        } else {
+            100
         };
-        rows.insert(index, (row, (index, teams)));
+        rows.insert(
+            index,
+            WireRow {
+                row: ObjectiveControlDelta {
+                    object_index: index,
+                    state_actor,
+                    expiration_time_ms,
+                    deactivation_time_ms,
+                    health_percent,
+                },
+                teams,
+                rule_state: published.state,
+            },
+        );
     }
-    rows.into_values().unzip()
+    rows.into_values().collect()
+}
+
+/// The capture points whose capture ended in this step with a hold (a
+/// completed capture, a defence, or a capture given up on a held point),
+/// each sent first as two rows ahead of its current one:
+///
+/// 1. still Activated (3), but already owned and controlled by the holder;
+/// 2. held (1), unless the point's current row (sent next) is that already.
+///
+/// A banner the client raises on the change to Deactivated sees the owner
+/// and controller the update before set, so "Secured X" names the new holder
+/// rather than the team the point was taken from. The second row keeps the
+/// hold visible when the rules moved the point on in the same step (the
+/// capture that escalates locks A to C; a capture of D resets it).
+fn completion_rows(
+    config: &Config,
+    held: EscHeldState,
+    step: &Step,
+    current: &[WireRow],
+) -> [Vec<WireRow>; 2] {
+    let mut ends = BTreeMap::new();
+    for (token, entry) in &step.objective_entries {
+        let capturing = matches!(
+            entry.previous,
+            PointState::Activating | PointState::Activated | PointState::Deactivating
+        );
+        let holding = matches!(
+            entry.published.state,
+            PointState::Completed | PointState::Deactivated
+        );
+        if capturing
+            && holding
+            && entry.published.owner != NO_TEAM
+            && config.captures().any(|p| p.token == *token)
+            && let Some(index) = config.object_index(*token)
+        {
+            ends.insert(index, *entry);
+        }
+    }
+    let mut settle = Vec::new();
+    let mut hold = Vec::new();
+    for (index, entry) in ends {
+        let teams = ObjectiveTeams {
+            owner: entry.published.owner,
+            controller: entry.published.owner,
+        };
+        let row = |state| WireRow {
+            row: ObjectiveControlDelta {
+                object_index: index,
+                state_actor: ObjectiveStateActor {
+                    state,
+                    change_time_ms: entry.published.change_time_ms,
+                    actor_index: entry.published.actor,
+                },
+                expiration_time_ms: 0,
+                deactivation_time_ms: 0,
+                health_percent: 100,
+            },
+            teams,
+            rule_state: entry.published.state,
+        };
+        settle.push(row(ObjectiveState::Activated));
+        let held_row = row(held_state(entry.published.state, held));
+        let shown = current.iter().any(|now| {
+            now.row.object_index == index
+                && now.row.state_actor.state == held_row.row.state_actor.state
+                && now.teams == teams
+        });
+        if !shown {
+            hold.push(held_row);
+        }
+    }
+    [settle, hold]
+}
+
+/// The control rows and the owner and controller list the three-team
+/// encoders take.
+fn split(rows: &[WireRow]) -> (Vec<ObjectiveControlDelta>, Vec<(u16, ObjectiveTeams)>) {
+    rows.iter()
+        .map(|r| (r.row, (r.row.object_index, r.teams)))
+        .unzip()
 }
 
 impl<W: Write> Engine<W> {
@@ -154,8 +343,13 @@ impl<W: Write> Engine<W> {
         let (Some(game), Some(config)) = (&self.escalation, &self.escalation_config) else {
             return Ok(None);
         };
-        let (rows, teams) =
-            objective_rows(game, config, game.snapshot().into_iter().map(|(t, _)| t));
+        let rows = objective_rows(
+            game,
+            config,
+            self.v212_esc_held_state(),
+            game.snapshot().into_iter().map(|(t, _)| t),
+        );
+        let (rows, teams) = split(&rows);
         let count = rows.len();
         let packets = ObjectiveControlSnapshot {
             sequence,
@@ -564,19 +758,32 @@ impl<W: Write> Engine<W> {
             .clone()
             .ok_or("escalation_config_required")?;
         let now_ms = now.as_millis() as u32;
-        let (rows, teams) = objective_rows(&game, &config, step.objectives.iter().map(|(t, _)| *t));
-        let packet = if rows.is_empty() {
-            None
-        } else {
-            Some(
+        let held = self.v212_esc_held_state();
+        let current = objective_rows(
+            &game,
+            &config,
+            held,
+            step.objectives.iter().map(|(t, _)| *t),
+        );
+        let [settle, hold] = completion_rows(&config, held, &step, &current);
+        // Each stage is its own update, in this order (see `completion_rows`).
+        let stages: Vec<(&str, Vec<WireRow>)> =
+            [("settle", settle), ("held", hold), ("current", current)]
+                .into_iter()
+                .filter(|(_, rows)| !rows.is_empty())
+                .collect();
+        let mut packets = Vec::with_capacity(stages.len());
+        for (_, rows) in &stages {
+            let (rows, teams) = split(rows);
+            packets.push(
                 ObjectiveControlSnapshot {
                     sequence: 1,
                     timestamp_ms: now_ms,
-                    objectives: rows.clone(),
+                    objectives: rows,
                 }
                 .encode_with_teams_with_profile(&[], &teams, self.wire_profile)?,
-            )
-        };
+            );
+        }
         let mut next = self.round.clone();
         next.scores = Some(game.round_scores());
         // A team's ScoreChange carries reason 3 when D's capture changed its
@@ -627,15 +834,18 @@ impl<W: Write> Engine<W> {
         for record in step.records {
             self.record(record, wall)?;
         }
-        if packet.is_some() {
+        for (stage, rows) in &stages {
             self.record(
-                json!({"op":"escalation_objectives","timestamp_ms":now_ms,
-                    "objectives":rows.iter().zip(&teams).map(|(row, (_, teams))| json!({
-                        "object_index":row.object_index,"state":row.state_actor.state as u8,
-                        "actor_index":row.state_actor.actor_index,
-                        "expiration_time_ms":row.expiration_time_ms,
-                        "deactivation_time_ms":row.deactivation_time_ms,
-                        "owner":teams.owner,"controller":teams.controller})).collect::<Vec<_>>()}),
+                json!({"op":"escalation_objectives","timestamp_ms":now_ms,"stage":stage,
+                    "objectives":rows.iter().map(|r| json!({
+                        "object_index":r.row.object_index,"state":r.row.state_actor.state as u8,
+                        "rule_state":r.rule_state as u8,
+                        "actor_index":r.row.state_actor.actor_index,
+                        "expiration_time_ms":r.row.expiration_time_ms,
+                        "deactivation_time_ms":r.row.deactivation_time_ms,
+                        "health_percent":r.row.health_percent,
+                        "owner":r.teams.owner,"controller":r.teams.controller}))
+                        .collect::<Vec<_>>()}),
                 wall,
             )?;
         }
@@ -655,7 +865,7 @@ impl<W: Write> Engine<W> {
         self.commit_rewards(objective_rewards);
         self.credit_escalation_stats(&step.stats);
         self.credit_escalation_stats(&results);
-        if let Some(packet) = packet {
+        for packet in packets {
             for recipient in self.peers.values_mut().chain(self.active.iter_mut()) {
                 if recipient.receives_objective_state() {
                     recipient.queue_state_shared(packet.clone());
