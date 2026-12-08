@@ -399,6 +399,8 @@ impl<W: Write> Engine<W> {
         let Some(mut game) = self.escalation.clone() else {
             return Ok(Vec::new());
         };
+        // A new round's match re-opens the spawns its objectives open.
+        self.sync_escalation_forward_spawns(now)?;
         let now_ms = now.as_millis() as u32;
         let mut step = Step::default();
         if game.game().started_ms().is_none() {
@@ -746,7 +748,7 @@ impl<W: Write> Engine<W> {
     /// Commit one step of the match: its records, the changed objectives
     /// (with their owners and controllers), its statistic credits, the round
     /// scores with their ScoreChange reasons, and the outcome.
-    fn commit_escalation_step(
+    pub(crate) fn commit_escalation_step(
         &mut self,
         mut game: EscalationMatch,
         step: Step,
@@ -874,6 +876,7 @@ impl<W: Write> Engine<W> {
         }
         self.publish_bot_escalation_board(&game, &config)?;
         self.escalation = Some(game);
+        self.sync_escalation_forward_spawns(now)?;
         self.publish_round_update(now, ScorePublication::Escalation { primary })
     }
 }

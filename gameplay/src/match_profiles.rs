@@ -553,6 +553,7 @@ impl Registry {
                     let config = escalation_config::Config::load(path)?;
                     config
                         .validate_match(spawns.map_name(), &policy)
+                        .and_then(|()| config.validate_spawns(&spawns))
                         .map_err(io::Error::other)?;
                     Ok::<_, io::Error>(Arc::new(config))
                 })

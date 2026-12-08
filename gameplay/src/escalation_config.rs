@@ -32,6 +32,9 @@
 //!                       "initial_owner": 2}, …],
 //!       "completes": ["0x…", "0x…"]
 //!     },
+//!     "bunkers": [{"token": "0x…", "object_index": 11, "initial_active_state": 0,
+//!                  "initial_owner": 1,
+//!                  "forward_spawn": {"index": 8, "token": "0x…"}}, …],
 //!     "inert": [{"token": "0x…", "object_index": 9, "initial_active_state": 0}]
 //!   },
 //!   "rules": {
@@ -62,10 +65,20 @@
 //! A, B and C start Neutral and D starts Locked, which is what the rules
 //! assume. Every team slot plays one faction through the match profile's
 //! `factions`; nothing here names a faction.
+//!
+//! **Forward spawns.** A helicopter spawn objective or a base bunker may name
+//! the spawn point it controls (`forward_spawn`: the point's index in the
+//! spawn catalog and its authored token). The 2.12 client enables such a point
+//! from the objective's state alone: a bunker's (the base's demolition
+//! structure, which starts standing) unless it is Completed (destroyed), a
+//! helicopter spawn's only while it is Completed. The server applies the same
+//! rule to the catalog, so a player of the owning team may pick the point
+//! exactly while the client offers it. `bunkers` and `forward_spawn` are
+//! optional; a file without them publishes and accepts what it did before.
 use crate::{
     escalation_objectives::{PointState, Timings},
     objective_range::{ObjectiveRange, TriggerBox},
-    spawn_catalog::MatchProfile,
+    spawn_catalog::{MatchProfile, SpawnCatalog, SpawnKind},
     teams::{ESCALATION_GAME_TYPE, PerTeam, TeamCount},
 };
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -120,6 +133,11 @@ pub struct Objectives {
     pub marker: RulePoint,
     #[serde(default)]
     pub helicopter_spawns: HelicopterSpawns,
+    /// Each base's bunker (its demolition structure): published in its
+    /// initial state with the base's team slot as owner. Each names the
+    /// forward spawn it keeps open while it stands.
+    #[serde(default)]
+    pub bunkers: Vec<RulePoint>,
     /// Objectives the rules publish in their initial state and never move.
     #[serde(default)]
     pub inert: Vec<RulePoint>,
@@ -192,6 +210,45 @@ pub struct RulePoint {
     pub initial_active_state: u8,
     #[serde(default)]
     pub initial_owner: Option<u8>,
+    /// The spawn point this objective enables (bunkers and helicopter spawns).
+    #[serde(default)]
+    pub forward_spawn: Option<SpawnRef>,
+}
+
+/// A spawn catalog point: its index and authored token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpawnRef {
+    pub index: u16,
+    pub token: Token,
+}
+
+/// How an objective's state opens its forward spawn (the level's FSP type).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardSpawnRule {
+    /// A bunker: open unless the objective is Completed (destroyed).
+    WhileStanding,
+    /// A helicopter spawn: open only while the objective is Completed.
+    WhileCompleted,
+}
+impl ForwardSpawnRule {
+    /// Whether the spawn is open with its objective in `state`.
+    pub fn open(self, state: PointState) -> bool {
+        match self {
+            Self::WhileStanding => state != PointState::Completed,
+            Self::WhileCompleted => state == PointState::Completed,
+        }
+    }
+}
+
+/// One objective-controlled spawn: the objective, the point, the rule and the
+/// team slot whose squads may use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForwardSpawn {
+    pub objective: Token,
+    pub spawn: SpawnRef,
+    pub rule: ForwardSpawnRule,
+    pub team: u8,
 }
 impl RulePoint {
     pub fn initial_state(&self) -> PointState {
@@ -278,6 +335,7 @@ impl Config {
             .chain(
                 std::iter::once(&o.marker)
                     .chain(&o.helicopter_spawns.objectives)
+                    .chain(&o.bunkers)
                     .chain(&o.inert)
                     .map(|p| {
                         (
@@ -297,6 +355,30 @@ impl Config {
     /// The capture point (A, B, C or D) at `object_index`.
     pub fn capture_at(&self, object_index: u16) -> Option<&CapturePoint> {
         self.captures().find(|p| p.object_index == object_index)
+    }
+    /// Every objective-controlled spawn: the bunkers', then the helicopter
+    /// spawns'. Validated: each names its owner team.
+    pub fn forward_spawns(&self) -> impl Iterator<Item = ForwardSpawn> + '_ {
+        let o = &self.objectives;
+        let rule = |rule| {
+            move |p: &RulePoint| {
+                Some(ForwardSpawn {
+                    objective: p.token,
+                    spawn: p.forward_spawn?,
+                    rule,
+                    team: p.initial_owner?,
+                })
+            }
+        };
+        o.bunkers
+            .iter()
+            .filter_map(rule(ForwardSpawnRule::WhileStanding))
+            .chain(
+                o.helicopter_spawns
+                    .objectives
+                    .iter()
+                    .filter_map(rule(ForwardSpawnRule::WhileCompleted)),
+            )
     }
     /// The objective index of `token`, for its StateActor.
     pub fn object_index(&self, token: Token) -> Option<u16> {
@@ -322,7 +404,31 @@ impl Config {
             return Err(INVALID);
         }
         let o = &self.objectives;
-        if o.helicopter_spawns.objectives.len() + o.inert.len() > MAX_LISTED_OBJECTIVES {
+        if o.helicopter_spawns.objectives.len() + o.bunkers.len() + o.inert.len()
+            > MAX_LISTED_OBJECTIVES
+        {
+            return Err(INVALID);
+        }
+        // Only bunkers and helicopter spawns open a spawn. A bunker belongs
+        // to a base (an owner team), starts standing and names its spawn; a
+        // helicopter spawn with a spawn names the team that uses it.
+        let mut spawns = BTreeSet::new();
+        if o.marker.forward_spawn.is_some()
+            || o.inert.iter().any(|p| p.forward_spawn.is_some())
+            || o.bunkers.iter().any(|b| {
+                b.forward_spawn.is_none()
+                    || b.initial_owner.is_none()
+                    || PointState::from_initial_active_state(b.initial_active_state)
+                        != Some(PointState::Deactivated)
+            })
+            || o.helicopter_spawns
+                .objectives
+                .iter()
+                .any(|p| p.forward_spawn.is_some() && p.initial_owner.is_none())
+            || !self.forward_spawns().all(|fsp| {
+                fsp.spawn.token.0 != 0 && fsp.spawn.index < 128 && spawns.insert(fsp.spawn.index)
+            })
+        {
             return Err(INVALID);
         }
         let mut tokens = BTreeSet::new();
@@ -404,6 +510,34 @@ impl Config {
         }
         Ok(())
     }
+
+    /// Whether the forward spawns belong to the selected spawn catalog: each
+    /// names a point with its token, where a life starts on foot, that
+    /// some squad lists and only squads of the objective's team list (so no
+    /// other team can pick it).
+    pub fn validate_spawns(&self, spawns: &SpawnCatalog) -> Result<(), &'static str> {
+        const MISMATCH: &str = "escalation_forward_spawn_catalog_mismatch";
+        for fsp in self.forward_spawns() {
+            let point = spawns.point(fsp.spawn.index).ok_or(MISMATCH)?;
+            let listed: Vec<_> = spawns
+                .map_pool()
+                .squads
+                .iter()
+                .filter(|squad| squad.available.contains(&fsp.spawn.index))
+                .collect();
+            if point.token != fsp.spawn.token.0
+                || !matches!(
+                    point.kind,
+                    SpawnKind::Insertion | SpawnKind::Alternate | SpawnKind::OnFoot
+                )
+                || listed.is_empty()
+                || listed.iter().any(|squad| squad.team != fsp.team)
+            {
+                return Err(MISMATCH);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -448,6 +582,59 @@ pub(crate) mod tests {
     }
     pub(crate) fn config() -> Config {
         Config::from_json(&synthetic().to_string()).unwrap()
+    }
+    /// [`synthetic`] with a bunker for team 0 and team 1, and forward spawns
+    /// on two helicopter spawns: F1 (bound, so it opens) and F2 (not bound).
+    /// Spawn points 1–4 are the bunkers' and the helicopters', in that order.
+    pub(crate) fn synthetic_with_bunkers() -> Value {
+        let mut value = synthetic();
+        let spawn = |index: u16| json!({"index":index,"token":format!("0x{:08x}", 0x5b00 + index)});
+        value["objectives"]["bunkers"] = json!([
+            {"token":"0x0000b000","object_index":11,"initial_active_state":0,"initial_owner":0,
+                "forward_spawn":spawn(1)},
+            {"token":"0x0000b001","object_index":12,"initial_active_state":0,"initial_owner":1,
+                "forward_spawn":spawn(2)}]);
+        value["objectives"]["helicopter_spawns"]["objectives"][0]["forward_spawn"] = spawn(3);
+        value["objectives"]["helicopter_spawns"]["objectives"][1]["forward_spawn"] = spawn(4);
+        value
+    }
+    pub(crate) fn config_with_bunkers() -> Config {
+        Config::from_json(&synthetic_with_bunkers().to_string()).unwrap()
+    }
+    /// A synthetic three-team catalog for [`synthetic_with_bunkers`]: point 0
+    /// is every squad's base; 1 and 2 are listed by team 0's and team 1's
+    /// first squad, 3 and 4 by team 2's.
+    pub(crate) fn bunker_catalog_json(kind: &str) -> Value {
+        let location = |index: u16, x: f32, kind: &str| {
+            json!({"index":index,"token":if index == 0 { 7 } else { 0x5b00 + u32::from(index) },
+                "kind":kind,"position":{"x":x,"y":0.,"z":2.}})
+        };
+        let squads: Vec<_> = (0..3_u16)
+            .flat_map(|team| (0..4_u16).map(move |k| (team, k)))
+            .map(|(team, k)| {
+                let mut available = vec![0];
+                match (team, k) {
+                    (0, 0) => available.push(1),
+                    (1, 0) => available.push(2),
+                    (2, 0) | (2, 1) => available.extend([3, 4]),
+                    _ => (),
+                }
+                json!({"index":team * 16 + k,"team":team,"platoon":0,"squad":k,"faction":null,
+                    "available":available,"default_spawn":0})
+            })
+            .collect();
+        json!({
+            "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC escalation bunkers",
+            "active":{"map_name":"synthetic_escalation","squad_index":0,"default_spawn":0,"available":[0,1]},
+            "match_profile":{"game_type":4,"auto_assign_teams":true,"team_capacity":32,"squad_capacity":8,
+                "factions":[2,0,1],"spawn_wave_ms":[20000,20000,20000],
+                "initial_spawn_delay_ms":[15000,15000,15000],"maximum_points":[800,800,800],
+                "has_bunkers":false,"has_objectives":false},
+            "maps":[{"name":"synthetic_escalation","owner_faction":1,"spawn_count":5,
+                "locations":[location(0, 2., "on_foot"), location(1, 1000., kind),
+                    location(2, 1100., kind), location(3, 1200., kind), location(4, 1300., kind)],
+                "squads":squads}]
+        })
     }
     pub(crate) fn escalation_profile() -> MatchProfile {
         MatchProfile {
@@ -601,5 +788,101 @@ pub(crate) mod tests {
             .unwrap()
             .remove("helicopter_spawns");
         assert!(Config::from_json(&value.to_string()).is_ok());
+    }
+
+    #[test]
+    fn bunkers_and_helicopter_spawns_name_their_forward_spawns() {
+        let config = config_with_bunkers();
+        assert_eq!(config.listed().count(), 12);
+        assert_eq!(config.object_index(Token(0xb001)), Some(12));
+        let spawns: Vec<_> = config
+            .forward_spawns()
+            .map(|f| {
+                (
+                    f.objective.0,
+                    f.spawn.index,
+                    f.spawn.token.0,
+                    f.rule,
+                    f.team,
+                )
+            })
+            .collect();
+        use ForwardSpawnRule::*;
+        assert_eq!(
+            spawns,
+            [
+                (0xb000, 1, 0x5b01, WhileStanding, 0),
+                (0xb001, 2, 0x5b02, WhileStanding, 1),
+                (0xf1, 3, 0x5b03, WhileCompleted, 2),
+                (0xf2, 4, 0x5b04, WhileCompleted, 2),
+            ]
+        );
+        assert!(WhileStanding.open(PointState::Deactivated));
+        assert!(!WhileStanding.open(PointState::Completed));
+        assert!(WhileCompleted.open(PointState::Completed));
+        assert!(!WhileCompleted.open(PointState::Deactivated));
+        // A file without bunkers or forward spawns names none.
+        assert_eq!(super::tests::config().forward_spawns().count(), 0);
+
+        let refuse = |edit: &dyn Fn(&mut Value)| {
+            let mut value = synthetic_with_bunkers();
+            edit(&mut value);
+            assert!(Config::from_json(&value.to_string()).is_err(), "{value}");
+        };
+        refuse(&|v| {
+            v["objectives"]["bunkers"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("initial_owner");
+        });
+        refuse(&|v| {
+            v["objectives"]["bunkers"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("forward_spawn");
+        });
+        refuse(&|v| v["objectives"]["bunkers"][0]["initial_active_state"] = json!(1));
+        refuse(&|v| v["objectives"]["bunkers"][0]["object_index"] = json!(1));
+        refuse(&|v| v["objectives"]["bunkers"][1]["forward_spawn"]["index"] = json!(1));
+        refuse(&|v| v["objectives"]["bunkers"][1]["forward_spawn"]["index"] = json!(128));
+        refuse(&|v| v["objectives"]["bunkers"][1]["forward_spawn"]["token"] = json!("0x00000000"));
+        refuse(&|v| {
+            v["objectives"]["marker"]["forward_spawn"] = json!({"index":9,"token":"0x00000009"})
+        });
+        refuse(&|v| {
+            v["objectives"]["helicopter_spawns"]["objectives"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("initial_owner");
+        });
+    }
+
+    #[test]
+    fn forward_spawns_must_match_the_spawn_catalog() {
+        let config = config_with_bunkers();
+        let catalog = |value: Value| SpawnCatalog::from_json(&value.to_string()).unwrap();
+        assert_eq!(
+            config.validate_spawns(&catalog(bunker_catalog_json("insertion"))),
+            Ok(())
+        );
+        const MISMATCH: Result<(), &str> = Err("escalation_forward_spawn_catalog_mismatch");
+        // An unsupported point (the catalog before bunkers were projected).
+        let mut unsupported = bunker_catalog_json("insertion");
+        unsupported["maps"][0]["locations"][1]["kind"] = json!("unsupported");
+        unsupported["maps"][0]["squads"][0]["available"] = json!([0]);
+        unsupported["active"]["available"] = json!([0]);
+        assert_eq!(config.validate_spawns(&catalog(unsupported)), MISMATCH);
+        // Another token at the index.
+        let mut token = bunker_catalog_json("insertion");
+        token["maps"][0]["locations"][2]["token"] = json!(0x9999);
+        assert_eq!(config.validate_spawns(&catalog(token)), MISMATCH);
+        // Another team's squad lists team 1's bunker spawn.
+        let mut shared = bunker_catalog_json("insertion");
+        shared["maps"][0]["squads"][1]["available"] = json!([0, 2]);
+        assert_eq!(config.validate_spawns(&catalog(shared)), MISMATCH);
+        // No squad lists it.
+        let mut unlisted = bunker_catalog_json("insertion");
+        unlisted["maps"][0]["squads"][4]["available"] = json!([0]);
+        assert_eq!(config.validate_spawns(&catalog(unlisted)), MISMATCH);
     }
 }
