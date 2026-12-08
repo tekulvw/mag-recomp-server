@@ -458,6 +458,7 @@ to one of them:
 | `MAG_GAMEPLAY_V212_DEFER_DELAY_MS` | `0` | Test aid: the `MAG_GAMEPLAY_V212_DEFER_TYPES` object types wait this many ms after EnterGame (0–120000) instead of going out once the client entered; later ones then go straight out. With `ground` (and `turret`), the GroundVehicle creates reach the client after its vehicle packs, requested at create time, are resident. Recorded as `v212_defer_delay_ms`. |
 | `MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES` | `1` | Acquisition: each team's next vehicle wave goes to its players as the GameState vehicle spawn deadline (v1.0 and 2.12 field 6 + 2 × team), once per change (`team_vehicle_wave_deadlines_published`). The 2.12 client spawns the world vehicle of a created GroundVehicle from its vehicle spawn system, which waits for that deadline; v1.0 never sent it. `0` turns it off. |
 | `MAG_GAMEPLAY_V212_ORDER_HOLD_MS` | `0` (off) | `<ms>` (0–60000): a squad's next automatic (bot-led) order waits this long after the objective its current order names closes (completed or destroyed). The 2.12 client drops that objective's completion banner, XP toast and marker change when the squad's order changes in the same update; 4000 lets them show. Human leaders' own orders are unaffected. Recorded as `v212_order_hold_ms`. |
+| `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 A seated character (Character state 14) names its vehicle in the state's
@@ -1043,7 +1044,7 @@ Domination:
 | `MAG_V212_DOMINATION_GAMEPLAY_HOST` | unset (off) | Bridge host of the Domination worker. |
 | `MAG_V212_DOMINATION_GAMEPLAY_PORT` | `31000` | Its bridge port. |
 | `MAG_V212_DOMINATION_MINIMUM_PLAYERS` | `2` | Minimum humans to form a match. Solo bot-fill validation lowers the default to 1. |
-| `MAG_V212_DOMINATION_DEVELOPMENT_SOLO_BOT_FILL` | unset (off) | Set to `1` to allow one human on a Domination profile with bot fill. Set to `0` to keep ordinary startup. |
+| `MAG_V212_DOMINATION_DEVELOPMENT_SOLO_BOT_FILL` | unset (off) | Set to `1` to allow one human on a Domination profile with bot fill; `1` requires `MAG_LOCAL_DME=1`, no `MAG_WORLD_REGISTRY` and a Domination host, or startup is refused. Unset, empty or `0` keep ordinary startup and never refuse it. Any other value is refused. |
 | `MAG_V212_DOMINATION_MAXIMUM_PLAYERS` | `32` | Humans the world admits (2-64). |
 | `MAG_V212_DOMINATION_WORLD_CAPACITY` | `256` | Characters the world may hold; profiles larger than this are not offered. |
 

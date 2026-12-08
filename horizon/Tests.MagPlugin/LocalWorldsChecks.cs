@@ -121,16 +121,39 @@ internal static partial class LeadershipProgressionChecks
             try { ExtraWorldSettings.FromEnvironment(Env(env), application, protocol); throw new Exception("Invalid solo Domination settings were accepted"); }
             catch (InvalidDataException) { }
         }
-        foreach (var value in new[] { "", "true", "2", " 1" })
+        foreach (var value in new[] { "true", "2", " 1" })
         {
             var bad = V212Base(); bad[flag] = value;
             Refused(bad);
+            try { ExtraWorldSettings.CheckDominationSoloStartup(Env(new() { ["MAG_LOCAL_DME"] = "1", [flag] = value })); throw new Exception("An invalid solo Domination value passed startup"); }
+            catch (InvalidDataException) { }
         }
         Refused(new() { [flag] = "1" });
-        var disabled = V212Base(); disabled[flag] = "0";
-        var ordinary = ExtraWorldSettings.FromEnvironment(mode, Env(disabled), 20231, 1793);
-        Check(ordinary.MinimumPlayers == 2 && ordinary.MinimumPlayersPerTeam.SequenceEqual(new[] { 1, 1 }),
-            "Explicitly disabled solo Domination changed ordinary startup");
+        foreach (var off in new[] { "0", "" })
+        {
+            var disabled = V212Base(); disabled[flag] = off;
+            var ordinary = ExtraWorldSettings.FromEnvironment(mode, Env(disabled), 20231, 1793);
+            Check(ordinary.MinimumPlayers == 2 && ordinary.MinimumPlayersPerTeam.SequenceEqual(new[] { 1, 1 }),
+                $"Solo Domination set to '{off}' changed ordinary startup");
+            Check(ExtraWorldSettings.FromEnvironment(Env(new() { [flag] = off }), 20231, 1793).Count == 0,
+                $"Solo Domination set to '{off}' without a Domination world refused startup");
+        }
+        // Off (unset, empty or 0) never refuses startup, whatever the DME and registry settings; only 1 needs
+        // MAG_LOCAL_DME=1 and no MAG_WORLD_REGISTRY.
+        foreach (var dme in new[] { null, "0", "1" })
+            foreach (var registry in new[] { null, "registry.json" })
+            {
+                var env = new Dictionary<string, string> { ["MAG_LOCAL_DME"] = dme, ["MAG_WORLD_REGISTRY"] = registry };
+                foreach (var off in new[] { null, "", "0" })
+                    ExtraWorldSettings.CheckDominationSoloStartup(Env(new Dictionary<string, string>(env) { [flag] = off }));
+                bool allowed = dme == "1" && registry == null;
+                try
+                {
+                    ExtraWorldSettings.CheckDominationSoloStartup(Env(new Dictionary<string, string>(env) { [flag] = "1" }));
+                    Check(allowed, $"Solo Domination started with MAG_LOCAL_DME={dme} and MAG_WORLD_REGISTRY={registry}");
+                }
+                catch (InvalidDataException) { Check(!allowed, "Solo Domination refused a local DME without a registry"); }
+            }
         var enabled = V212Base(); enabled[flag] = "1";
         Refused(enabled, protocol: 1740);
         Refused(enabled, application: 20230);

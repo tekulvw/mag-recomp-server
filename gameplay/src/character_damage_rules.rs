@@ -131,15 +131,22 @@ impl<W: Write> Engine<W> {
     /// Ordinary typed damage only. Heal/Resuscitate do not enter armor damage
     /// calculation, and self falling retains its existing separate base-one path.
     pub(crate) fn character_incoming_base(&self, attacker: u32, victim: u32, world: u32) -> f32 {
-        // Escalation's authored default is half teammate damage. Explicit
-        // source-bound rules can override it; legacy worlds retain base one.
+        // Explicit source-bound rules set teammate damage. Without them,
+        // `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` sets it in a 2.12 world.
+        // Unset, Escalation and Interdiction keep their authored half
+        // teammate damage (game creation rules: docs/escalation-gameplay.md,
+        // "Friendly fire" x0.5, and docs/interdiction-gameplay.md,
+        // `GameCreationType3` "friendly fire at 0.5"); legacy worlds retain
+        // base one.
         let friendly_fire = self.character_damage_rules.as_ref().map_or_else(
             || {
-                if self.escalation_config.is_some() || self.interdiction_config.is_some() {
-                    0.5
-                } else {
-                    1.0
-                }
+                self.v212_team_damage_scale().unwrap_or(
+                    if self.escalation_config.is_some() || self.interdiction_config.is_some() {
+                        0.5
+                    } else {
+                        1.0
+                    },
+                )
             },
             Rules::friendly_fire_multiplier,
         );

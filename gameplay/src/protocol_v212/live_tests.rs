@@ -1064,6 +1064,37 @@ fn the_defer_delay_is_bounded() {
 }
 
 #[test]
+fn the_team_damage_scale_keeps_the_mode_default_unless_set_and_is_bounded() {
+    assert_eq!(LiveConfig::default().team_damage_scale, None);
+    let scale = |value| {
+        LiveConfig::default()
+            .with_team_damage_scale(value)
+            .unwrap()
+            .team_damage_scale
+            .map(|scale| scale.get())
+    };
+    for (value, expected) in [
+        (None, None),
+        (Some(""), None),
+        (Some(" "), None),
+        (Some("0"), Some(0.0)),
+        (Some("0.5"), Some(0.5)),
+        (Some("1"), Some(1.0)),
+    ] {
+        assert_eq!(scale(value), expected, "{value:?}");
+    }
+    for bad in ["-0.01", "1.01", "NaN", "inf", "half"] {
+        assert_eq!(
+            LiveConfig::default()
+                .with_team_damage_scale(Some(bad))
+                .err(),
+            Some("invalid_v212_team_damage_scale"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn the_order_hold_is_off_by_default_and_bounded() {
     assert!(LiveConfig::default().order_hold.is_zero());
     assert_eq!(

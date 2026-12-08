@@ -1979,6 +1979,13 @@ impl<W: Write> Engine<W> {
             .map(|dialect| dialect.config().order_hold)
             .unwrap_or_default()
     }
+    /// The 2.12 teammate damage scale set by
+    /// `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE`; `None` when unset or for v1.0.
+    pub(crate) fn v212_team_damage_scale(&self) -> Option<f32> {
+        self.v212
+            .and_then(|dialect| dialect.config().team_damage_scale)
+            .map(protocol_v212::live::TeamDamageScale::get)
+    }
     pub(crate) fn v212_dev(&self) -> protocol_v212::live::DevLevers {
         self.v212
             .map(|dialect| dialect.config().dev)
@@ -3070,6 +3077,8 @@ impl<W: Write> Engine<W> {
                     configured["v212_vehicle_wave_deadlines"] =
                         json!(config.vehicle_wave_deadlines);
                     configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
+                    configured["v212_team_damage_scale"] =
+                        json!(config.team_damage_scale.map(|scale| scale.get()));
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
                     configured["v212_ground_rotation"] =

@@ -500,6 +500,23 @@ namespace Server.Medius
         /// <summary>The Domination world's host variable (the original extra world).</summary>
         public static string HostVariable => ExtraWorldMode.Domination.HostVariable;
 
+        /// <summary>Whether <see cref="DominationSoloVariable"/> asks for solo bot fill: <c>1</c> does; unset,
+        /// empty and <c>0</c> are off. Any other value throws.</summary>
+        public static bool DominationSoloRequested(Func<string, string> read) => read(DominationSoloVariable) switch
+        {
+            null or "" or "0" => false,
+            "1" => true,
+            _ => throw new InvalidDataException(DominationSoloVariable + " must be 0 or 1."),
+        };
+
+        /// <summary>The process-wide startup check: an invalid value, or <c>1</c> without MAG_LOCAL_DME=1 or with a
+        /// MAG_WORLD_REGISTRY, throws. Unset, empty and <c>0</c> never refuse startup.</summary>
+        public static void CheckDominationSoloStartup(Func<string, string> read)
+        {
+            if (DominationSoloRequested(read) && (read("MAG_LOCAL_DME") != "1" || read("MAG_WORLD_REGISTRY") != null))
+                throw new InvalidDataException(DominationSoloVariable + " requires MAG_LOCAL_DME=1 and no MAG_WORLD_REGISTRY.");
+        }
+
         public int GameType => Mode.GameType;
 
         /// <summary>Every configured extra world, in <see cref="ExtraWorldMode.All"/> order; empty when none
@@ -514,13 +531,12 @@ namespace Server.Medius
             ArgumentNullException.ThrowIfNull(mode);
             string hostVariable = mode.HostVariable;
             string host = read(hostVariable);
-            string solo = mode == ExtraWorldMode.Domination ? read(DominationSoloVariable) : null;
-            if (solo is not (null or "0" or "1"))
-                throw new InvalidDataException(DominationSoloVariable + " must be 0 or 1.");
+            bool solo = mode == ExtraWorldMode.Domination && DominationSoloRequested(read);
             if (string.IsNullOrEmpty(host))
             {
                 foreach (var name in Variables(mode))
                     if (!string.IsNullOrEmpty(read(name))) throw new InvalidDataException(name + " requires " + hostVariable + ".");
+                if (solo) throw new InvalidDataException(DominationSoloVariable + " requires " + hostVariable + ".");
                 return null;
             }
             if (applicationId != 20231 || protocol != 1793 || read(MagRetail212CharacterProfile.LocalGameplayVariable) != "1" ||
@@ -538,7 +554,7 @@ namespace Server.Medius
                     throw new InvalidDataException($"{name} must be {min}..{max}.");
                 return number;
             }
-            int floor = solo == "1" ? 1 : mode.DefaultMinimumPlayers;
+            int floor = solo ? 1 : mode.DefaultMinimumPlayers;
             int port = Number(mode.PortVariable, 31000, 1, 65535);
             int maximum = Number(mode.MaximumPlayersVariable, 32, mode.DefaultMinimumPlayers, MagWorldCapacity.LegacyWorldCharacters);
             int minimum = Number(mode.MinimumPlayersVariable, floor, floor, maximum);
@@ -557,7 +573,7 @@ namespace Server.Medius
                     throw new InvalidDataException($"{mode.MinimumPerFactionVariable} must be three counts (Valor,Raven,S.V.E.R.) totalling at most {maximum}.");
                 perFaction = counts.AsReadOnly();
             }
-            return new ExtraWorldSettings(mode, host, port, minimum, maximum, capacity, perFaction) { DevelopmentSoloBotFill = solo == "1" };
+            return new ExtraWorldSettings(mode, host, port, minimum, maximum, capacity, perFaction) { DevelopmentSoloBotFill = solo };
         }
 
         // Every variable of a mode besides its host.
@@ -566,7 +582,6 @@ namespace Server.Medius
             yield return mode.PortVariable; yield return mode.MinimumPlayersVariable;
             yield return mode.MaximumPlayersVariable; yield return mode.WorldCapacityVariable;
             if (mode.ThreeFactions) yield return mode.MinimumPerFactionVariable;
-            if (mode == ExtraWorldMode.Domination) yield return DominationSoloVariable;
         }
 
         /// <summary>The minima the world's host takes: per faction for Escalation, else per side.</summary>

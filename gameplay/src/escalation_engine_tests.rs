@@ -1388,10 +1388,16 @@ fn human_leave_trigger_cancels_activation_hold() {
         "leaving trigger should cancel pending activation: {state:?}"
     );
 }
+/// SYNTHETIC: a loaded rules file wins over `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE`.
 #[test]
 fn escalation_accepts_matching_character_damage_rules() {
     let world = World::new();
-    let engine = started_world(&world);
+    let engine = started_world_with(
+        &world,
+        LiveConfig::default()
+            .with_team_damage_scale(Some("0.75"))
+            .unwrap(),
+    );
     let spawns = engine.spawn_catalog.as_ref().unwrap();
     let v = json!({"schema_version":1,"application_id":20231,
         "map_name":spawns.map_name(),"game_type":spawns.match_profile().game_type,
@@ -1428,10 +1434,33 @@ fn escalation_accepts_matching_character_damage_rules() {
     );
 }
 
+/// SYNTHETIC: without a rules file, Escalation keeps its authored half
+/// teammate damage unless `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` sets another
+/// scale; enemies and self-damage always keep base one.
 #[test]
 fn escalation_default_damage_distinguishes_teammates_and_enemies() {
     let world = World::new();
-    let mut engine = started_world(&world);
+    for (lever, teammate) in [(None, 0.5), (Some("1"), 1.0), (Some("0.25"), 0.25)] {
+        let live = LiveConfig::default().with_team_damage_scale(lever).unwrap();
+        let mut engine = started_world_with(&world, live);
+        share_first_squad(&mut engine);
+        assert_eq!(
+            engine.character_incoming_base(0x03800000, 0x03800001, 1),
+            teammate,
+            "{lever:?}"
+        );
+        assert_eq!(
+            engine.character_incoming_base(0x03800000, 0x03800002, 1),
+            1.0
+        );
+        assert_eq!(
+            engine.character_incoming_base(0x03800000, 0x03800000, 1),
+            1.0
+        );
+    }
+}
+/// Puts player 1 in player 0's squad (same team).
+fn share_first_squad(engine: &mut Engine<Vec<u8>>) {
     let squad = engine
         .active
         .iter()
@@ -1447,18 +1476,6 @@ fn escalation_default_damage_distinguishes_teammates_and_enemies() {
         .find(|a| a.reservation.player == 1)
         .unwrap()
         .squad_catalog = squad;
-    assert_eq!(
-        engine.character_incoming_base(0x03800000, 0x03800001, 1),
-        0.5
-    );
-    assert_eq!(
-        engine.character_incoming_base(0x03800000, 0x03800002, 1),
-        1.0
-    );
-    assert_eq!(
-        engine.character_incoming_base(0x03800000, 0x03800000, 1),
-        1.0
-    );
 }
 #[test]
 fn escalation_capture_issues_ordinary_objective_rewards() {

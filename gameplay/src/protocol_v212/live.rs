@@ -102,6 +102,12 @@ pub const VEHICLE_WAVE_DEADLINES_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEA
 /// destroyed). The 2.12 client drops an objective's completion banner, XP
 /// toast and marker change when the squad's order changes in the same update.
 pub const ORDER_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_ORDER_HOLD_MS";
+/// A finite scale in 0..=1 for damage a character takes from a teammate in a
+/// 2.12 world that has no character-damage rules file. Unset or empty keeps
+/// the mode's authored default (0.5 in Escalation and Interdiction, 1
+/// elsewhere). A rules file's `friendly_fire_multiplier` still wins (see
+/// [`LiveConfig::team_damage_scale`]).
+pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// Test aid: Acquisition timed captures take this many seconds (the base
 /// before the capture modifier) instead of the objective's authored time.
 pub const DEV_ACQ_CAPTURE_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS";
@@ -288,10 +294,37 @@ pub struct LiveConfig {
     /// How long a squad's next automatic order waits after its ordered
     /// objective closes ([`ORDER_HOLD_ENV`]); zero is off.
     pub order_hold: std::time::Duration,
+    /// Teammate damage scale without a character-damage rules file
+    /// ([`TEAM_DAMAGE_SCALE_ENV`]); `None` keeps the mode's authored default.
+    pub team_damage_scale: Option<TeamDamageScale>,
     /// How a wrecked turret's hospital goes on the wire.
     pub turret_wreck_wire: crate::structures::WreckWire,
     /// Test levers, all off by default.
     pub dev: DevLevers,
+}
+
+/// A teammate damage scale: finite and within 0..=1, so never NaN, which
+/// makes equality total.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeamDamageScale(f32);
+impl Eq for TeamDamageScale {}
+impl TeamDamageScale {
+    /// Parses [`TEAM_DAMAGE_SCALE_ENV`] (unset or empty: `None`, the mode's
+    /// authored default).
+    pub fn parse(value: Option<&str>) -> Result<Option<Self>, &'static str> {
+        match value.map(str::trim).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(v) => v
+                .parse::<f32>()
+                .ok()
+                .filter(|scale| scale.is_finite() && (0.0..=1.0).contains(scale))
+                .map(|scale| Some(Self(scale)))
+                .ok_or("invalid_v212_team_damage_scale"),
+        }
+    }
+    pub fn get(self) -> f32 {
+        self.0
+    }
 }
 
 /// 2.12 test-world levers (`MAG_GAMEPLAY_V212_DEV_*`). Each is off unless
@@ -484,6 +517,7 @@ impl Default for LiveConfig {
             hospital_turret_wreck: true,
             vehicle_wave_deadlines: true,
             order_hold: std::time::Duration::ZERO,
+            team_damage_scale: None,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             dev: DevLevers::default(),
         }
@@ -538,6 +572,7 @@ impl LiveConfig {
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
         .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
         .with_order_hold(var(ORDER_HOLD_ENV).as_deref())?
+        .with_team_damage_scale(var(TEAM_DAMAGE_SCALE_ENV).as_deref())?
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
@@ -574,6 +609,11 @@ impl LiveConfig {
                 .map(std::time::Duration::from_millis)
                 .ok_or("invalid_v212_order_hold")?,
         };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE`: 0..=1, unset the mode's default.
+    pub fn with_team_damage_scale(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.team_damage_scale = TeamDamageScale::parse(value)?;
         Ok(self)
     }
     pub fn with_vehicle_wave_deadlines(
