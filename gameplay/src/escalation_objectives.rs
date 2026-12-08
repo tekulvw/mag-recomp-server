@@ -20,7 +20,9 @@ pub const NO_TEAM: u8 = 0xFF;
 /// No character: the actor of a point nobody has acted on yet.
 pub const NO_ACTOR: u16 = u16::MAX;
 
-/// The 2.12 objective states Escalation publishes, with their wire numbers.
+/// The rules' states of a point, numbered as the 2.12 objective states.
+/// The marker and helicopter spawns go out in these states; capture points
+/// (A-D) go out through the engine's 2.12 mapping (`events/escalation.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum PointState {
@@ -195,6 +197,11 @@ impl Point {
     /// before it began, and the capturing team.
     pub fn running_capture(&self) -> Option<(Option<u8>, u8)> {
         self.capture.map(|c| (c.before.owner, c.by.team))
+    }
+    /// The character whose capture is running, while one runs (also while
+    /// the team it is taken from stops it).
+    pub fn capturer(&self) -> Option<Actor> {
+        self.capture.map(|c| c.by)
     }
     /// The character holding the point right now (capturing or stopping).
     pub fn holder(&self) -> Option<Actor> {

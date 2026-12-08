@@ -125,6 +125,9 @@ pub const DEV_SPAWN_POINT_ENV: &str = "MAG_GAMEPLAY_V212_DEV_SPAWN_POINT";
 /// (Completed, owned and controlled by it), and the rules re-check the holds
 /// so its bleed (or escalation) applies.
 pub const DEV_ESC_PREHOLD_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD";
+/// `1` (default) or `7`: the StateActor state an Escalation capture point
+/// held after a capture goes out in (see [`EscHeldState`]).
+pub const ESC_HELD_STATE_ENV: &str = "MAG_GAMEPLAY_V212_ESC_HELD_STATE";
 const ALL_TYPES: u32 = (1 << live_objects::V212_TYPE_BITS) - 1;
 
 /// The 2.12 game type of an internal one. 2.12 renumbered its modes
@@ -299,6 +302,8 @@ pub struct LiveConfig {
     pub team_damage_scale: Option<TeamDamageScale>,
     /// How a wrecked turret's hospital goes on the wire.
     pub turret_wreck_wire: crate::structures::WreckWire,
+    /// The state an Escalation point held after a capture goes out in.
+    pub esc_held_state: EscHeldState,
     /// Test levers, all off by default.
     pub dev: DevLevers,
 }
@@ -324,6 +329,37 @@ impl TeamDamageScale {
     }
     pub fn get(self) -> f32 {
         self.0
+    }
+}
+
+/// `MAG_GAMEPLAY_V212_ESC_HELD_STATE`: the StateActor state of an Escalation
+/// capture point its team holds after capturing it. The 2.12 minimap colours
+/// Deactivated (1) by owner, Ally for the owner's team and Enemy for the
+/// others, but inverts Completed (7), the Sabotage "taken from the owner"
+/// meaning. A point held after a defence, or D opened for its holder, is
+/// always Deactivated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EscHeldState {
+    /// `1` (default): Deactivated.
+    #[default]
+    Deactivated,
+    /// `7`: Completed, the behaviour before this lever (inverted minimap).
+    Completed,
+}
+impl EscHeldState {
+    /// Parses the lever (unset or empty: the default).
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value.unwrap_or("").trim() {
+            "" | "1" => Ok(Self::Deactivated),
+            "7" => Ok(Self::Completed),
+            _ => Err("invalid_v212_esc_held_state"),
+        }
+    }
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Deactivated => "1",
+            Self::Completed => "7",
+        }
     }
 }
 
@@ -519,6 +555,7 @@ impl Default for LiveConfig {
             order_hold: std::time::Duration::ZERO,
             team_damage_scale: None,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
+            esc_held_state: EscHeldState::Deactivated,
             dev: DevLevers::default(),
         }
     }
@@ -568,6 +605,7 @@ impl LiveConfig {
             var(DEV_SPAWN_POINT_ENV).as_deref(),
         )?
         .with_dev_escalation_prehold(var(DEV_ESC_PREHOLD_ENV).as_deref())?
+        .with_esc_held_state(var(ESC_HELD_STATE_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
         .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
@@ -597,6 +635,11 @@ impl LiveConfig {
             "0" => false,
             _ => return Err("invalid_v212_hospital_turret_wreck"),
         };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_ESC_HELD_STATE` ([`EscHeldState::parse`]).
+    pub fn with_esc_held_state(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.esc_held_state = EscHeldState::parse(value)?;
         Ok(self)
     }
     pub fn with_order_hold(mut self, value: Option<&str>) -> Result<Self, &'static str> {

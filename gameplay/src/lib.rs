@@ -1986,6 +1986,13 @@ impl<W: Write> Engine<W> {
             .and_then(|dialect| dialect.config().team_damage_scale)
             .map(protocol_v212::live::TeamDamageScale::get)
     }
+    /// The state a held Escalation point goes out in
+    /// (`MAG_GAMEPLAY_V212_ESC_HELD_STATE`); the default for v1.0.
+    pub(crate) fn v212_esc_held_state(&self) -> protocol_v212::live::EscHeldState {
+        self.v212
+            .map(|dialect| dialect.config().esc_held_state)
+            .unwrap_or_default()
+    }
     pub(crate) fn v212_dev(&self) -> protocol_v212::live::DevLevers {
         self.v212
             .map(|dialect| dialect.config().dev)
@@ -3090,6 +3097,7 @@ impl<W: Write> Engine<W> {
                         json!(config.dev.spawn_point.map(|point| point.describe()));
                     configured["v212_dev_escalation_prehold"] =
                         json!(config.dev.escalation_prehold.describe());
+                    configured["v212_esc_held_state"] = json!(config.esc_held_state.describe());
                     configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
                     configured["v212_turret_wreck_wire"] =
                         json!(config.turret_wreck_wire.describe());

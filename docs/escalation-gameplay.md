@@ -305,25 +305,45 @@ messages the server already writes, with a third team in them.
 - **Objective StateActor.** State u8, change time u32, actor u16, owner team
   u8, controller team u8.
   - **Owner**: the owning team 0–2, or `0xFF` for no owner (Neutral points,
-    and D before it first opens).
+    and D before it first opens). While a capture runs, the team that held
+    the point before it began (`0xFF` from Neutral), even where the rules
+    already name the capturer the owner (A-C own on activation).
   - **Controller**: the team acting on the point. For a capture in progress,
-    the capturing team; otherwise the owner. **(inferred)** `0xFF` when there
-    is no owner and no capture (Q2).
-  - **Actor**: during every capture or defence, the actor must be the
-    interacting character. The client's own fallback when the actor is empty
-    assumes two teams and would name the wrong team for team 2.
-- **States (inferred, see Q1):**
+    the capturing team (also while the holder stops it); otherwise the
+    owner. `0xFF` when there is no owner and no capture.
+  - **Actor**: during a capture, the capturing character. The client names
+    the attacker of its banners from the actor's team when the actor is set
+    and differs from the owner; otherwise it assumes two teams
+    ((owner + 1) & 1), which named the wrong team (and showed "Securing" to
+    everyone) on neutral points.
+- **How the 2.12 client reads the states.** The minimap colours a point by
+  its owner: Ally for the owner's team, Enemy for the others. Deactivated (1)
+  and Repaired (6) keep that colour; Inactive (0) and Failed (8) keep it with
+  a flag; Activating (2), Activated (3), Deactivating (4) and 10-12 show the
+  contested look (blue for every viewer, as retail did); Completed (7) and
+  Repairing (5) invert it (the Sabotage "taken from its owner" meaning);
+  Locked (9) takes a two-team colour from objective field 6 bit 7; Neutral
+  (13) is neutral. The "Securing X" banners exist only on Activated (3) and
+  "Secured X" only on Deactivated (1) (or Completed, with the roles
+  swapped). The client applies the state, then the owner, then the
+  controller, so a banner raised on a state change sees the previous owner
+  and controller.
+- **States.** The rules keep their own states (holds, rewards and the
+  escalation key on them); A-D go out as:
 
-  | Our state | 2.12 state |
+  | Rules | 2.12 state, owner, controller |
   |---|---|
-  | Neutral | Neutral (13) |
-  | Being captured from Neutral | Activating (2), then Activated (3) while the hold runs |
-  | Owned (just captured) | Completed (7) |
-  | Owned (after defending a capture) | Deactivated (1) |
-  | Being captured from another owner | Activating (2) / Activated (3), owner unchanged until completion |
-  | Owner stopping a capture | Deactivating (4), then Deactivated (1) |
-  | Locked | Locked (9) |
-  | D opened for its holder | Deactivated (1), owner = holder |
+  | Neutral, or held by no team | Neutral (13), none, none |
+  | Being captured (from Neutral or from another owner; Activating, Activated, or the owner stopping it) | Activated (3), the owner before the capture, the capturing team; actor = the capturer |
+  | The capture ends held (completed, defended, or given up on a held point) | first Activated (3) already owned and controlled by the holder, then the held state in the next update |
+  | Owned (captured, defended, preheld, or D opened for its holder) | Deactivated (1), the holder, the holder |
+  | Locked (A-C in the primary phase, D while closed) | Locked (9), owner and controller kept; field 6 = 0 |
+
+  `MAG_GAMEPLAY_V212_ESC_HELD_STATE=7` sends a hold after a capture (and the
+  prehold) as Completed (7) instead, the earlier behaviour. The completing
+  capture that escalates, or that takes D, still shows its hold (3 then 1)
+  before the same step's Locked or reset rows. The primary-phase marker and
+  the helicopter forward spawns go out in the rules' states.
 
 - **Statistics** `0x84`–`0x89` go out in the existing 2.12 statistics message.
 
@@ -343,7 +363,7 @@ messages the server already writes, with a third team in them.
 | I10 | Statistic crediting (table above) and `MinKillsBothTeams` is never sent | statistic names and thresholds |
 | I11 | Console variants and structure animations need no message | per-team model slots in the client |
 | I12 | Role byte = owner faction | client fallback logic and the data's per-map owner |
-| I13 | Wire state numbers per phase (table above) | the client's new Neutral state and the existing secure-and-hold states |
+| I13 | Wire state numbers per phase (table above) | the 2.12 client's minimap and banner handling of each state (see above) |
 | I14 | A–C are secure-and-hold points starting Neutral; D starts Locked | the rule set and the client's new state names |
 | I15 | The primary-phase marker may be a real level objective | the rules drive one; level data not read |
 
