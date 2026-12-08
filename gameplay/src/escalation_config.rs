@@ -512,7 +512,7 @@ impl Config {
     }
 
     /// Whether the forward spawns belong to the selected spawn catalog: each
-    /// names a point with its token, of a kind a life can start at, that
+    /// names a point with its token, where a life starts on foot, that
     /// some squad lists and only squads of the objective's team list (so no
     /// other team can pick it).
     pub fn validate_spawns(&self, spawns: &SpawnCatalog) -> Result<(), &'static str> {
@@ -526,7 +526,10 @@ impl Config {
                 .filter(|squad| squad.available.contains(&fsp.spawn.index))
                 .collect();
             if point.token != fsp.spawn.token.0
-                || matches!(point.kind, SpawnKind::Unsupported)
+                || !matches!(
+                    point.kind,
+                    SpawnKind::Insertion | SpawnKind::Alternate | SpawnKind::OnFoot
+                )
                 || listed.is_empty()
                 || listed.iter().any(|squad| squad.team != fsp.team)
             {
