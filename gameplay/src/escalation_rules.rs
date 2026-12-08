@@ -34,12 +34,19 @@
 //!   (inferred; ties to the lowest index). The win is major when every loser
 //!   keeps the major-victory share of its starting points; quick when it came
 //!   within `quick_victory_ms`.
-//! - **Helicopter forward spawns (inferred).** When a listed helicopter spawn
-//!   objective enters Deactivated, every bound spawn objective completes.
+//! - **Helicopter forward spawns.** When a listed helicopter spawn objective
+//!   enters Deactivated, every bound spawn objective completes. The level
+//!   authors them Deactivated, so entering that initial state at level start
+//!   already completes the bound ones: a match starts with them Completed,
+//!   which is what opens their forward spawns on the 2.12 client.
+//! - **Bunkers.** Each base's bunker (its demolition structure) stands
+//!   (Deactivated, owned by the base's team) and keeps its forward spawn open.
+//!   The server does not simulate demolition in Escalation yet;
+//!   [`Escalation::destroy_bunker`] is the rule a destruction will drive.
 #![cfg_attr(not(test), allow(dead_code))] // Driven by escalation_match_flow; see its notes.
 
 use crate::{
-    escalation_config::{Config, Rules, Token},
+    escalation_config::{Config, ForwardSpawn, Rules, Token},
     escalation_objectives::{Action, Actor, Entry, Point, PointState, Published},
     match_flow::OutcomeRule,
     protocol::ScoreChangeReason,
@@ -153,6 +160,7 @@ pub struct Escalation {
     marker: Token,
     helicopter: Vec<Token>,
     helicopter_completes: Vec<Token>,
+    bunkers: Vec<Token>,
     points: BTreeMap<Token, Point>,
     scores: PerTeam<i16>,
     bleeds: PerTeam<Bleed>,
@@ -180,12 +188,26 @@ impl Escalation {
         }
         for rule in std::iter::once(&o.marker)
             .chain(&o.helicopter_spawns.objectives)
+            .chain(&o.bunkers)
             .chain(&o.inert)
         {
             points.insert(
                 rule.token,
                 Point::new(rule.initial_state(), rule.initial_owner, None),
             );
+        }
+        // The helicopter spawns' authored Deactivated start is an entry into
+        // Deactivated: the bound spawn objectives start Completed.
+        if o.helicopter_spawns
+            .objectives
+            .iter()
+            .any(|p| p.initial_state() == PointState::Deactivated)
+        {
+            for bound in &o.helicopter_spawns.completes {
+                if let Some(point) = points.get_mut(bound) {
+                    point.force(PointState::Completed, None, None, 0);
+                }
+            }
         }
         Self {
             rules: config.rules.clone(),
@@ -199,6 +221,7 @@ impl Escalation {
                 .map(|p| p.token)
                 .collect(),
             helicopter_completes: o.helicopter_spawns.completes.clone(),
+            bunkers: o.bunkers.iter().map(|p| p.token).collect(),
             points,
             scores: config.rules.starting_points,
             bleeds: PerTeam::filled(TeamCount::THREE, Bleed::default()),
@@ -327,6 +350,38 @@ impl Escalation {
         let mut events = Vec::new();
         self.force(token, state, Some(owner), None, now_ms, &mut events);
         Ok(events)
+    }
+
+    /// A base's bunker was destroyed: it completes (keeping its owner), which
+    /// closes its forward spawn. Nothing in Escalation destroys one yet.
+    pub fn destroy_bunker(
+        &mut self,
+        token: Token,
+        now_ms: u32,
+    ) -> Result<Vec<Event>, &'static str> {
+        if !self.running() {
+            return Err("escalation_round_not_running");
+        }
+        if !self.bunkers.contains(&token) {
+            return Err("escalation_objective_not_bunker");
+        }
+        let mut events = Vec::new();
+        self.force(
+            token,
+            PointState::Completed,
+            None,
+            None,
+            now_ms,
+            &mut events,
+        );
+        Ok(events)
+    }
+
+    /// Whether `spawn`'s objective opens its spawn point now.
+    pub fn forward_spawn_open(&self, spawn: &ForwardSpawn) -> bool {
+        self.points
+            .get(&spawn.objective)
+            .is_some_and(|point| spawn.rule.open(point.published().state))
     }
 
     /// Advance to `now_ms`: holds and captures due, D's opening, bleed ticks
@@ -741,7 +796,9 @@ pub(crate) mod tests {
         assert_eq!(state(&game, D), (Locked, NO_TEAM, NO_TEAM));
         assert_eq!(state(&game, MARKER), (Deactivated, NO_TEAM, NO_TEAM));
         assert_eq!(state(&game, Token(0xaa)), (Deactivated, NO_TEAM, NO_TEAM));
-        assert_eq!(state(&game, Token(0xf1)), (Deactivated, 2, 2));
+        // F1 and F3 are bound to the helicopter spawns' level-start entry.
+        assert_eq!(state(&game, Token(0xf1)), (Completed, 2, 2));
+        assert_eq!(state(&game, Token(0xf2)), (Deactivated, 2, 2));
         assert_eq!(game.scores(), [800, 800, 800]);
         assert_eq!(game.published().count(), 10);
         // Only A-D take requests; nothing before the start.
@@ -1179,6 +1236,19 @@ pub(crate) mod tests {
     #[test]
     fn helicopter_spawns_release_their_bound_spawns_when_one_deactivates() {
         let mut game = started();
+        // The authored Deactivated start already released the bound spawns.
+        assert_eq!(state(&game, Token(0xf1)), (Completed, 2, 2));
+        assert_eq!(state(&game, Token(0xf3)), (Completed, 2, 2));
+        assert_eq!(state(&game, Token(0xf2)), (Deactivated, 2, 2));
+        assert_eq!(state(&game, Token(0xf4)), (Deactivated, 2, 2));
+        // The level moving a bound spawn back to Deactivated completes it again.
+        let events = game
+            .set_helicopter_spawn(Token(0xf3), Deactivated, Some(2), 5)
+            .unwrap();
+        assert_eq!(state(&game, Token(0xf3)), (Completed, 2, 2));
+        assert!(events.contains(&Event::HelicopterSpawns {
+            trigger: Token(0xf3)
+        }));
         assert_eq!(
             game.set_helicopter_spawn(A, Completed, None, 10),
             Err("escalation_objective_not_helicopter_spawn")
@@ -1204,5 +1274,40 @@ pub(crate) mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn bunkers_stand_for_their_base_until_destroyed() {
+        let config = crate::escalation_config::tests::config_with_bunkers();
+        let mut game = Escalation::new(&config);
+        let bunker = Token(0xb0_01);
+        assert_eq!(state(&game, bunker), (Deactivated, 1, 1));
+        let spawns: Vec<_> = config.forward_spawns().collect();
+        let fsp = spawns.iter().find(|f| f.objective == bunker).unwrap();
+        assert!(game.forward_spawn_open(fsp));
+        // The helicopter spawn opens because its objective starts Completed.
+        let helo = spawns.iter().find(|f| f.objective == Token(0xf1)).unwrap();
+        assert!(game.forward_spawn_open(helo));
+        let closed = spawns.iter().find(|f| f.objective == Token(0xf2)).unwrap();
+        assert!(!game.forward_spawn_open(closed));
+        assert_eq!(
+            game.destroy_bunker(bunker, 5),
+            Err("escalation_round_not_running")
+        );
+        game.start(0).unwrap();
+        assert_eq!(
+            game.destroy_bunker(A, 5),
+            Err("escalation_objective_not_bunker")
+        );
+        let events = game.destroy_bunker(bunker, 5).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(state(&game, bunker), (Completed, 1, 1));
+        assert!(!game.forward_spawn_open(fsp));
+        // The other base's bunker still stands.
+        let other = spawns
+            .iter()
+            .find(|f| f.objective == Token(0xb0_00))
+            .unwrap();
+        assert!(game.forward_spawn_open(other));
     }
 }

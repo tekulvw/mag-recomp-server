@@ -45,6 +45,10 @@ impl World {
         path
     }
     fn engine(&self) -> Engine<Vec<u8>> {
+        self.engine_with(None, None)
+    }
+    /// [`Self::engine`] with this Escalation spawn catalog and config.
+    fn engine_with(&self, spawns: Option<Value>, config: Option<Value>) -> Engine<Vec<u8>> {
         let location =
             json!([{"index":0,"token":7,"kind":"on_foot","position":{"x":2.,"y":0.,"z":2.}}]);
         let two = self.write("two.json", json!({
@@ -63,7 +67,7 @@ impl World {
                 "faction":FACTIONS[side],"available":[0],"default_spawn":0})
             })
             .collect();
-        let spawns = self.write("escalation-spawns.json", json!({
+        let spawns = self.write("escalation-spawns.json", spawns.unwrap_or_else(|| json!({
             "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC escalation",
             "active":{"map_name":"synthetic_escalation","squad_index":0,"default_spawn":0,"available":[0]},
             "match_profile":{"game_type":4,"auto_assign_teams":true,"team_capacity":32,"squad_capacity":8,
@@ -72,8 +76,8 @@ impl World {
                 "has_bunkers":false,"has_objectives":false},
             "maps":[{"name":"synthetic_escalation","owner_faction":1,"spawn_count":1,
                 "locations":location,"squads":squads}]
-        }));
-        let mut config = crate::escalation_config::tests::synthetic();
+        })));
+        let mut config = config.unwrap_or_else(crate::escalation_config::tests::synthetic);
         config["rules"]["starting_points"] = json!(POINTS);
         let config = self.write("escalation-config.json", config);
         let registry = crate::match_profiles::Registry::load(self.write(
@@ -1219,7 +1223,10 @@ fn character_update(
 /// A configured 1793 Escalation world, nobody admitted yet, with the live
 /// GameState hold.
 fn configured_world(world: &World) -> Engine<Vec<u8>> {
-    let mut engine = world.engine();
+    configure(world.engine())
+}
+/// Select the Escalation profile of `engine` and configure a 1793 world.
+fn configure(mut engine: Engine<Vec<u8>>) -> Engine<Vec<u8>> {
     // Room for the events log of a minute of play.
     engine.max_log = 1 << 30;
     engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
@@ -2233,4 +2240,187 @@ fn interdiction_team_one_capture_uses_ordinary_deduplicated_rewards() {
     );
     engine.tick_match_clock(at(24001), 1).unwrap();
     assert_eq!(engine.pending_reward_batch(), rewards);
+}
+
+/// A configured world whose map has a bunker for team 0 (spawn 1) and team 1
+/// (spawn 2) and two helicopter spawns for team 2: spawn 3, whose objective
+/// the level completes, and spawn 4, whose objective stays Deactivated.
+fn bunker_world(world: &World) -> Engine<Vec<u8>> {
+    let mut spawns = crate::escalation_config::tests::bunker_catalog_json("insertion");
+    spawns["match_profile"]["maximum_points"] = json!(POINTS);
+    let config = crate::escalation_config::tests::synthetic_with_bunkers();
+    configure(world.engine_with(Some(spawns), Some(config)))
+}
+
+/// `player` picks `index` for its next life; whether the server accepted it.
+fn select_spawn(engine: &mut Engine<Vec<u8>>, player: u16, index: u16, now: u64) -> bool {
+    use crate::protocol_v212::Message;
+    engine.last_gameplay_denial = None;
+    client(
+        engine,
+        player,
+        &renumbered(Message::CharacterSpawnSelection, &index.to_be_bytes()),
+        at(now),
+    );
+    match engine.last_gameplay_denial {
+        None => true,
+        Some("character_spawn_unavailable") => false,
+        Some(other) => panic!("player {player}: {other}"),
+    }
+}
+
+/// Every player reports where it stands, and the world ticks, every 100 ms
+/// from `from` until `until`.
+fn play(engine: &mut Engine<Vec<u8>>, sequence: &mut [u32; 3], from: u64, until: u64) {
+    for now in (from..until).step_by(100) {
+        for player in 0..3_u16 {
+            let position = actor(engine, player).tracking.sample.map_or(
+                CharacterPosition {
+                    x: 2.,
+                    y: 0.,
+                    z: 2.,
+                },
+                |s| s.position,
+            );
+            sequence[usize::from(player)] += 1;
+            let update = character_update(
+                engine,
+                player,
+                sequence[usize::from(player)],
+                at(now),
+                position,
+            );
+            client(engine, player, &update, at(now));
+        }
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+}
+
+/// The spawn point each of `player`'s lives started at, in order.
+fn spawned_points(engine: &Engine<Vec<u8>>, player: u16) -> Vec<u64> {
+    records(engine, "event")
+        .iter()
+        .filter(|r| r["player_id"] == player && !r["decoded"]["life_generation"].is_null())
+        .filter_map(|r| r["decoded"]["spawn_point_index"].as_u64())
+        .collect()
+}
+
+#[test]
+fn bunker_and_helicopter_forward_spawns_follow_their_objectives() {
+    use crate::protocol_v212::Message;
+    let world = World::new();
+    let mut engine = bunker_world(&world);
+    for (player, faction) in FACTIONS.into_iter().enumerate() {
+        join(&mut engine, player as u16, faction, 0);
+    }
+    for player in 0..3 {
+        assert_eq!(
+            actor(&engine, player).squad_catalog.squad_index(),
+            player * 16
+        );
+    }
+    // Each bunker is published standing (Deactivated) for its base's team;
+    // the level-completed helicopter spawn is Completed for team 2.
+    let (pages, count) = engine.escalation_bootstrap(1, 0).unwrap().unwrap();
+    assert_eq!(count, 12);
+    let rows = control_rows(&engine, &pages);
+    let row = |index: u16| {
+        let r = *rows.iter().find(|r| r.0 == index).unwrap();
+        (r.1, r.3, r.4)
+    };
+    let deactivated = ObjectiveState::Deactivated as u8;
+    let completed = ObjectiveState::Completed as u8;
+    assert_eq!(row(11), (deactivated, 0, 0));
+    assert_eq!(row(12), (deactivated, 1, 1));
+    assert_eq!(row(6), (completed, 2, 2));
+    assert_eq!(row(7), (deactivated, 2, 2));
+
+    let mut sequence = [0u32; 3];
+    play(&mut engine, &mut sequence, 1_700, 2_000);
+    // Team 1 picks its bunker's spawn; team 0 and team 2 cannot.
+    assert!(select_spawn(&mut engine, 1, 2, 2_000));
+    assert!(!select_spawn(&mut engine, 0, 2, 2_000));
+    assert!(!select_spawn(&mut engine, 2, 2, 2_000));
+    // Team 0 picks its own bunker's spawn.
+    assert!(select_spawn(&mut engine, 0, 1, 2_000));
+    // Team 2 picks the open helicopter spawn, not the closed one.
+    assert!(!select_spawn(&mut engine, 2, 4, 2_000));
+    assert!(select_spawn(&mut engine, 2, 3, 2_000));
+    for player in 0..3 {
+        client(
+            &mut engine,
+            player,
+            &renumbered(Message::ConfirmRespawn, &[]),
+            at(2_000),
+        );
+    }
+    play(&mut engine, &mut sequence, 2_100, 20_000);
+    for (player, point, x) in [(0, 1, 1000.), (1, 2, 1100.), (2, 3, 1200.)] {
+        let me = actor(&engine, player);
+        assert!(me.life.is_alive(), "player {player}");
+        assert_eq!(spawned_points(&engine, player), [point], "player {player}");
+        assert_eq!(me.tracking.sample.unwrap().position.x, x, "player {player}");
+    }
+
+    // Team 1's bunker is destroyed: its spawn closes for team 1 (and the
+    // client is told), team 0's stays open.
+    actor_mut(&mut engine, 1).pending_shared.clear();
+    let bunker = crate::escalation_config::Token(0xb001);
+    engine
+        .destroy_escalation_bunker(bunker, at(20_000), 1)
+        .unwrap();
+    assert!(actor(&engine, 1).squad_catalog.alpha(2).is_none());
+    assert!(actor(&engine, 0).squad_catalog.alpha(1).is_some());
+    let (pages, _) = engine.escalation_bootstrap(1, 20_000).unwrap().unwrap();
+    let rows = control_rows(&engine, &pages);
+    let destroyed = rows.iter().find(|r| r.0 == 12).unwrap();
+    assert_eq!((destroyed.1, destroyed.3), (completed, 1));
+    let availability = crate::replication::SpawnAvailability::encode_update_with_profile(
+        1,
+        20_000,
+        &actor(&engine, 1).squad_catalog,
+        engine.wire_profile,
+    )
+    .unwrap();
+    assert!(actor(&engine, 1).pending_shared.contains(&availability));
+    assert!(!select_spawn(&mut engine, 1, 2, 20_100));
+
+    // Player 1 dies: its next life starts at the squad's own point.
+    client(
+        &mut engine,
+        1,
+        &renumbered(Message::KillSelf, &0x0380_0001u32.to_be_bytes()),
+        at(20_200),
+    );
+    client(
+        &mut engine,
+        1,
+        &renumbered(Message::ConfirmRespawn, &[]),
+        at(20_300),
+    );
+    play(&mut engine, &mut sequence, 20_400, 45_000);
+    assert!(actor(&engine, 1).life.is_alive());
+    assert_eq!(spawned_points(&engine, 1), [2, 0]);
+}
+
+#[test]
+fn escalation_maps_without_bunkers_keep_their_spawns_and_helicopter_rows() {
+    // The previous projection: no bunkers, no forward spawns. Spawn
+    // selection is unchanged and no catalog point is touched.
+    let world = World::new();
+    let mut engine = configured_world(&world);
+    join(&mut engine, 1, FACTIONS[1], 0);
+    assert!(select_spawn(&mut engine, 1, 0, 1_700));
+    assert!(!select_spawn(&mut engine, 1, 1, 1_700));
+    let (_, count) = engine.escalation_bootstrap(1, 0).unwrap().unwrap();
+    assert_eq!(count, 10);
+}
+
+fn actor_mut(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut crate::Active {
+    engine
+        .active
+        .iter_mut()
+        .chain(engine.peers.values_mut())
+        .find(|a| a.reservation.player == player)
+        .unwrap()
 }

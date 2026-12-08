@@ -204,12 +204,25 @@ After **every** committed state change of A, B or C, the server re-evaluates:
 - All three teams use 20 s waves, with the first wave 15 s after the match
   starts. The GameState object carries a player deadline and a vehicle
   deadline per team (three pairs in 2.12).
-- **Helicopter forward spawns.** Each map authors spawn objectives that start
-  unavailable. A level event makes a pair of them available at once (the data
-  describes them as forward spawns for a team's platoon). **(inferred)** Each
-  team has its own pair, and the event is a timed or start-of-match trigger in
-  the level data (see Q7). Until the level data is projected, a server may
-  enable them at the first wave behind an explicit setting; the default is off.
+- **Helicopter forward spawns.** The third team's base authors four
+  helicopter spawn objectives (owner team 2), each naming a spawn point. They
+  start Deactivated, and entering Deactivated runs the level's helicopter
+  spawn script, which completes two of them; those two name the helicopter
+  insertion points the team's squads list. So from the start of every match
+  those two objectives are Completed (owner and controller team 2) and their
+  insertion points are open. The 2.12 client enables a helicopter spawn only
+  while its objective is Completed, and the server does the same. There is no
+  helicopter vehicle: a life chosen there starts on foot at the point.
+- **Base bunkers.** Each squad base of teams 0 and 1 has a bunker (the
+  level's demolition structure, initially Deactivated, owned by the base's
+  team) whose forward spawn is the squad's insertion point. The 2.12 client
+  enables it unless the bunker is Completed (destroyed); the server publishes
+  each bunker Deactivated with its base's team as owner and accepts the point
+  for that team's squads while it stands. A life starts on foot at the point.
+  The server does not simulate bunker demolition in Escalation yet, so the
+  bunkers stand all match; a destroyed bunker closes its spawn (Completed),
+  and a player who had chosen it starts the next life at the squad's other
+  point.
 - Ground vehicles and reinforcements follow the map's data; reinforcements
   cost no points. A first server version may run infantry-only and must say
   so (no silent skip).
@@ -359,7 +372,7 @@ messages the server already writes, with a third team in them.
 | I6 | A rate change 15 → 30 starts a fresh interval | consistent with I5 and the existing score clock |
 | I7 | Clock end: lowest points wins, ties to the lowest index | the client can only show one winner |
 | I8 | Major victory: every loser keeps ≥ 50 % | countdown mode; see above |
-| I9 | Helicopter forward spawns: one pair per team, level-triggered | data names a pair per call and "platoon" |
+| I9 | Helicopter forward spawns: the level's Deactivated start completes the bound pair | the script's trigger and the authored initial state; client RE (FSP type 1 opens on Completed) |
 | I10 | Statistic crediting (table above) and `MinKillsBothTeams` is never sent | statistic names and thresholds |
 | I11 | Console variants and structure animations need no message | per-team model slots in the client |
 | I12 | Role byte = owner faction | client fallback logic and the data's per-map owner |
@@ -384,7 +397,8 @@ Each needs the level data, a static read of the 2.12 client, or a live test.
 - **Q6.** Is the primary-phase marker a replicated objective the client
   creates from the level? How does the HUD show D locked for two teams and
   open for one; does it need anything beyond the owner/controller bytes?
-- **Q7.** What triggers the helicopter forward spawns, and are they per team?
+- **Q7.** Answered: the level's helicopter spawn objectives start
+  Deactivated, which completes the bound pair; they are team 2's only.
 - **Q8.** Do GameResults `0266` or the character results carry second and
   third place? How does the client show a three-team result?
 - **Q9.** Does the client derive ribbons and medals from the statistics, or

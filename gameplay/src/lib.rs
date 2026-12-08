@@ -124,6 +124,7 @@ mod escalation_engine_tests;
 mod escalation_match_flow;
 mod escalation_objectives;
 mod escalation_rules;
+mod escalation_spawns;
 #[cfg(test)]
 mod human_kill_reward_tests;
 mod human_static_resupply;
@@ -3120,6 +3121,8 @@ impl<W: Write> Engine<W> {
                 }
                 self.record(configured, wall_secs)?;
                 self.escalation = escalation;
+                // Bunker and helicopter spawns open as the match's objectives say.
+                self.sync_escalation_forward_spawns(now)?;
                 self.interdiction = interdiction;
                 self.v212 = dialect;
                 self.v212_holds = dialect.map(|d| {

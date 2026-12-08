@@ -13,7 +13,7 @@
 //! engine: the match is built when a three-team world configures (from the
 //! profile's `escalation_config`), ticks with the round clock, takes client
 //! and bot objective requests and kills, and publishes its steps.
-#![cfg_attr(not(test), allow(dead_code))] // `helicopter_spawn` waits for its level trigger.
+#![cfg_attr(not(test), allow(dead_code))] // `helicopter_spawn` and `destroy_bunker` wait for their level triggers.
 
 use crate::{
     escalation_config::{Config, Token},
@@ -180,6 +180,13 @@ impl EscalationMatch {
         let events = self
             .game
             .set_helicopter_spawn(token, state, owner, now_ms)?;
+        Ok(self.step(events, now_ms))
+    }
+
+    /// A base's bunker was destroyed; its forward spawn closes. Nothing in
+    /// Escalation destroys one yet (see [`Escalation::destroy_bunker`]).
+    pub fn destroy_bunker(&mut self, token: Token, now_ms: u32) -> Result<Step, &'static str> {
+        let events = self.game.destroy_bunker(token, now_ms)?;
         Ok(self.step(events, now_ms))
     }
 
@@ -525,7 +532,8 @@ mod tests {
         let step = game
             .helicopter_spawn(Token(0xf4), PointState::Deactivated, Some(2), 6)
             .unwrap();
-        assert_eq!(step.objectives.len(), 3);
+        // The bound spawns completed when the level started.
+        assert_eq!(step.objectives.len(), 1);
         assert!(
             step.records
                 .iter()
