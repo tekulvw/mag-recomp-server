@@ -455,8 +455,7 @@ namespace Server.Medius
             int waitMs = sleepMS;
             string registryPath = Environment.GetEnvironmentVariable("MAG_WORLD_REGISTRY");
             bool localDme = Environment.GetEnvironmentVariable("MAG_LOCAL_DME") == "1";
-            if (Environment.GetEnvironmentVariable(ExtraWorldSettings.DominationSoloVariable) != null && (!localDme || registryPath != null))
-                throw new InvalidDataException(ExtraWorldSettings.DominationSoloVariable + " requires MAG_LOCAL_DME=1 and no MAG_WORLD_REGISTRY.");
+            ExtraWorldSettings.CheckDominationSoloStartup(Environment.GetEnvironmentVariable);
             LoadCharacterCatalog();
             ConfigureCharacterBackend(CharacterSchemaPolicy.Migrate);
             if (CharacterDatabase != null)

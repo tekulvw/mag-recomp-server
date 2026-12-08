@@ -218,7 +218,10 @@ After **every** committed state change of A, B or C, the server re-evaluates:
 
 - No leadership command abilities exist in this mode. A profile must run with
   abilities disabled.
-- Friendly fire multiplies teammate damage by 0.5. Damage from either of the
+- Friendly fire multiplies teammate damage by 0.5. A world without a
+  character-damage rules file uses 0.5 too unless
+  `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` sets another scale; a loaded rules
+  file wins over both. Damage from either of the
   other two teams is ordinary enemy damage. "Enemy" always means **any other
   team**.
 - Deaths cost no points.
