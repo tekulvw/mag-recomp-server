@@ -362,7 +362,7 @@ internal static class VoiceRelayChecks
 
         // A group above 255 travels whole in the address block; the voice header keeps its low byte.
         var uplink = VoiceForwardingChecks.Uplink(381, 1, 37);
-        Check(VoiceGroupSend.TryParse(uplink, out var send) && send.Group == 381 && uplink[6] == (byte)381, "2.12 proximity group 381 parses");
+        Check(VoiceGroupSend.TryParse(uplink, out var send) && send.Group == 381 && uplink[6] == (381 & 0xFF), "2.12 proximity group 381 parses with its low byte in the header");
     }
 
     public static void Subscription() => SubscriptionAsync().GetAwaiter().GetResult();
