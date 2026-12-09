@@ -100,6 +100,8 @@ Test("voice sanctions are stored per account, expire, journal and refuse what th
 Test("voice sanction cache refreshes on change, checks expiry per lookup and survives a bad read", LeadershipProgressionChecks.VoiceSanctionCacheRefresh);
 Test("voice sanctions through mag-admin and the admin API: dry run, apply, list and refusals", LeadershipProgressionChecks.VoiceSanctionAdmin);
 Test("DME port capacity configuration and leases", DmePortCapacityChecks.Budget);
+Test("DME UDP advertised base translates only the client-visible port", DmePortCapacityChecks.AdvertisedBase);
+Test("DME UDP advertised base reaches the DME from local worlds and the registry", DmePortCapacityChecks.AdvertisedBaseStartPaths);
 Test("DME port capacity bounds placement and keeps parties whole", DmePortCapacityChecks.Placement);
 Test("DME port capacity refuses standalone admission and frees ports on release", DmePortCapacityChecks.Admission);
 Test("DME port capacity holds registry players until transports release", DmePortCapacityChecks.Registry);

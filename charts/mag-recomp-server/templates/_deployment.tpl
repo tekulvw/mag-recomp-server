@@ -162,6 +162,12 @@ spec:
             {{- end }}
             - {name: MAG_DME_HUMAN_CAPACITY, value: {{ . | int | toString | quote }}}
             {{- end }}
+            {{- with $root.Values.network.udpAdvertisedBase }}
+            {{- if gt (add (int .) (sub (int (include "mag.udpPortEnd" $root)) 10474)) 65535 }}
+            {{- fail "network.udpAdvertisedBase plus the ports in network.udpPortRange must stay within 65535" }}
+            {{- end }}
+            - {name: MAG_GAME_UDP_BASE_PORT, value: {{ . | int | toString | quote }}}
+            {{- end }}
             {{- if $registry }}
             - {name: MAG_WORLD_REGISTRY, value: /world-registry/world-registry.json}
             {{- else }}

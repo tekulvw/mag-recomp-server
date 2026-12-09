@@ -397,7 +397,7 @@ namespace Server.Dme
                             Queue(new RT_MSG_SERVER_INFO_AUX_UDP()
                             {
                                 Ip = Program.SERVER_IP,
-                                Port = (ushort)data.ClientObject.UdpPort
+                                Port = (ushort)Program.Settings.AdvertisedUdpPort(data.ClientObject.UdpPort)
                             }, clientChannel);
                         }
                         break;
@@ -444,7 +444,7 @@ namespace Server.Dme
                         Queue(new RT_MSG_SERVER_INFO_AUX_UDP()
                         {
                             Ip = Program.SERVER_IP,
-                            Port = (ushort)data.ClientObject.UdpPort
+                            Port = (ushort)Program.Settings.AdvertisedUdpPort(data.ClientObject.UdpPort)
                         }, clientChannel);
                         break;
                     }

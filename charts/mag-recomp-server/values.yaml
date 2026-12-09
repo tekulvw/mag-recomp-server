@@ -41,6 +41,11 @@ network:
   # Optional lower cap on concurrent DME humans across all worlds (MAG_DME_HUMAN_CAPACITY),
   # at most the size of udpPortRange. Null uses the range size.
   dmeHumanCapacity: null
+  # Optional client-visible first game UDP port (MAG_GAME_UDP_BASE_PORT) for a server behind port
+  # translation: the human bound to 10474 + n is told this + n. Binding and the Service ports stay
+  # 10474 upward; the router must forward each advertised port to its bound one. Null tells clients
+  # the bound port.
+  udpAdvertisedBase: null
 runtime:
   # Existing Secret with medius-keys.json; never put RSA material in Helm values.
   existingSecret: ""

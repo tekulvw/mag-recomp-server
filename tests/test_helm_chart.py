@@ -1023,6 +1023,25 @@ class ChartTests(unittest.TestCase):
                 for c in d['spec']['template']['spec']['containers']:
                     self.assertFalse(any(e['name'].startswith('MAG_DME_') for e in c.get('env', [])))
 
+    def test_medius_udp_advertised_base(self):
+        def env(docs, role='medius'):
+            pods = [d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'].endswith('-medius')]
+            containers = [c for d in pods for c in d['spec']['template']['spec']['containers'] if c['name'] == role]
+            return [e.get('value') for c in containers for e in c['env'] if e['name'] == 'MAG_GAME_UDP_BASE_PORT']
+        # Unset: clients are told the bound port, as before.
+        self.assertEqual(env(render()), [])
+        # Behind port translation: only the advertised base changes; binding and the Service stay at 10474 upward.
+        ranged = {'start': 10474, 'end': 10505}
+        docs = render({'network': {'udpPortRange': ranged, 'udpAdvertisedBase': 11474}})
+        self.assertEqual(env(docs), ['11474'])
+        self.assertEqual(env(docs, 'maps'), [])
+        service = next(d for d in docs if d['kind'] == 'Service' and d['metadata']['name'].endswith('-medius'))
+        self.assertEqual([p['port'] for p in service['spec']['ports'] if p['protocol'] == 'UDP'], list(range(10474, 10506)))
+        self.assertEqual(env(render({'network': {'udpPortRange': ranged, 'udpAdvertisedBase': 65504}})), ['65504'])
+        for bad in (0, 65536, '11474', 65505):
+            with self.subTest(base=bad):
+                render({'network': {'udpPortRange': ranged, 'udpAdvertisedBase': bad}}, ok=False)
+
     def test_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run([HELM, 'package', str(CHART), '--destination', tmp], capture_output=True, text=True)
