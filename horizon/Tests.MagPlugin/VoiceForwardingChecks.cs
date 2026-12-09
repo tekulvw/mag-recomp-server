@@ -373,6 +373,7 @@ internal static partial class LeadershipProgressionChecks
                     reply212.VoiceGroups?.Numbering == VoiceGroupNumbering.V212, "synthetic 2.12 voice_groups frame");
                 lock (gate) typeof(LocalDmeHost).GetMethod("ApplyVoiceGroups", HostInternals)!.Invoke(host, new object[] { reply212 });
                 Check(host.VoiceTable == null, "a v1.0 world keeps no 2.12 table");
+                foreach (var client in everyone) Drain(client); // The budget burst above left platoon broadcasts queued.
                 Hears(alpha.client, VoiceForwardingChecks.Uplink(20, 200, 37), "no table after a mismatched numbering");
                 lock (gate) typeof(LocalDmeHost).GetMethod("ApplyVoiceGroups", HostInternals)!.Invoke(host, new object[] { reply });
                 Check(host.VoiceTable?.Revision == 2, "a v1.0 table applies again");
