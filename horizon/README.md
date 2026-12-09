@@ -119,6 +119,10 @@ port to 10073 and preserve UDP 10474. The Helm chart supplies these mappings.
 Each further concurrent human gets the next UDP port; `MAG_DME_UDP_PORT_END`
 (and optionally `MAG_DME_HUMAN_CAPACITY`) caps admitted humans at the forwarded
 ports, see docs/configured-world-registry.md, "DME port capacity".
+`MAG_GAME_UDP_BASE_PORT` is the client-visible counterpart for UDP, for a server
+behind port translation: the human bound to UDP 10474 + n is told this base + n
+instead (for example `11474` when the router forwards WAN 11474+n to 10474+n).
+Binding is unchanged. Unset, clients are told the bound port.
 DNS overrides change only hostname resolution; they cannot change client ports
 or replace compatible certificate templates.
 

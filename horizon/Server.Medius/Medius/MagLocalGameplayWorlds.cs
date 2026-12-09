@@ -120,8 +120,7 @@ namespace Server.Medius
                 DmeProgram.SERVER_IP = _address;
                 DmeProgram.RetailGameplayProtocol = _protocol ?? 1740;
                 DmeProgram.Settings.TCPPort = 10073;
-                DmeProgram.Settings.UDPPort = MagDmePortBudget.FirstPort;
-                DmeProgram.Settings.UDPPortLast = _portBudget.LastPort ?? 0;
+                _portBudget.ApplyTo(DmeProgram.Settings);
                 Logger.Info($"DME UDP port capacity: {_portBudget.Describe()}");
                 DmeProgram.Plugins = Program.Plugins ?? new Server.Plugins.PluginsManager("plugins/");
                 _manager = new Server.Dme.MediusManager(_applicationId) { LocalOnly = true };

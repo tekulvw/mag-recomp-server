@@ -88,6 +88,17 @@ namespace Server.Dme.Config
         public int UDPPortLast { get; set; } = 0;
 
         /// <summary>
+        /// First UDP port clients are told, or 0 to tell each client its bound port.
+        /// With a value, a client bound to <see cref="UDPPort"/> + n is told this + n,
+        /// for a server behind port translation.
+        /// </summary>
+        public int UDPPortAdvertisedFirst { get; set; } = 0;
+
+        /// <summary>The UDP port a client bound to <paramref name="boundPort"/> is told to use.</summary>
+        public int AdvertisedUdpPort(int boundPort) =>
+            UDPPortAdvertisedFirst > 0 && boundPort >= UDPPort ? UDPPortAdvertisedFirst + (boundPort - UDPPort) : boundPort;
+
+        /// <summary>
         /// Logging settings.
         /// </summary>
         public LogSettings Logging { get; set; } = new LogSettings();

@@ -138,8 +138,8 @@ namespace Server.Medius
             if (DmeProgram.LocalGameplay != null || DmeProgram.TcpServer.IsRunning || DmeProgram.Managers.ContainsKey(_config.ApplicationId))
             { await DisposeAsync(); throw new IOException("Integrated DME ownership is already assigned."); }
             DmeProgram.SERVER_IP = _config.ClientAddress;
-            DmeProgram.Settings.TCPPort = 10073; DmeProgram.Settings.UDPPort = MagDmePortBudget.FirstPort;
-            DmeProgram.Settings.UDPPortLast = _portBudget.LastPort ?? 0;
+            DmeProgram.Settings.TCPPort = 10073;
+            _portBudget.ApplyTo(DmeProgram.Settings);
             Logger.Info($"DME UDP port capacity for {_slots.Length} worlds: {_portBudget.Describe()}");
             DmeProgram.Plugins = Program.Plugins ?? new Server.Plugins.PluginsManager("plugins/");
             DmeProgram.Managers.Add(_config.ApplicationId, _manager);

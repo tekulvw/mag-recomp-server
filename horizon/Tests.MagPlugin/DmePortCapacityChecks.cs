@@ -1,3 +1,4 @@
+using System.Net;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Text;
@@ -93,6 +94,68 @@ internal static class DmePortCapacityChecks
             "Unbounded late party placement changed");
     }
 
+    /// <summary>MAG_GAME_UDP_BASE_PORT moves only the port clients are told, by the same offset
+    /// for every human; unset, clients are told the bound port as before.</summary>
+    public static void AdvertisedBase()
+    {
+        static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
+        static Func<string, string> Env(string end, string capacity, string advertised) => name =>
+            name == MagDmePortBudget.PortEndVariable ? end : name == MagDmePortBudget.CapacityVariable ? capacity
+            : name == MagDmePortBudget.AdvertisedFirstPortVariable ? advertised : null;
+        static Server.Dme.Config.ServerSettings Applied(MagDmePortBudget budget)
+        {
+            // Stale values must be overwritten, as when one process starts several DME owners.
+            var settings = new Server.Dme.Config.ServerSettings { UDPPort = 1, UDPPortLast = 2, UDPPortAdvertisedFirst = 3 };
+            budget.ApplyTo(settings);
+            return settings;
+        }
+
+        Check(MagDmePortBudget.AdvertisedFirstPortVariable == "MAG_GAME_UDP_BASE_PORT", "Advertised UDP base variable renamed");
+        foreach (var (end, capacity) in new[] { ((string)null, (string)null), ("10505", null), (null, "8") })
+        {
+            var plain = MagDmePortBudget.Load(Env(end, capacity, null));
+            var settings = Applied(plain);
+            Check(plain.AdvertisedFirstPort == null && settings.UDPPortAdvertisedFirst == 0 && settings.UDPPort == 10474 &&
+                settings.UDPPortLast == (plain.LastPort ?? 0) && !plain.Describe().Contains("advertised"),
+                $"Unset advertised base changed the DME settings: end={end} capacity={capacity}");
+            foreach (int bound in new[] { -1, 10474, 10480, 10505, 20000 })
+                Check(settings.AdvertisedUdpPort(bound) == bound, $"Unset advertised base did not tell the bound port {bound}");
+        }
+        Check(new Server.Dme.Config.ServerSettings { UDPPort = 10474 }.AdvertisedUdpPort(10490) == 10490,
+            "A default DME settings object advertised a translated port");
+
+        // The public 2.12 world: DME binds 10474-10505, the router forwards WAN 11474+n to 10474+n.
+        var translated = MagDmePortBudget.Load(Env("10505", null, "11474"));
+        var applied = Applied(translated);
+        Check(translated.AdvertisedFirstPort == 11474 && translated.Capacity == 32 && translated.LastPort == 10505 &&
+            translated.Source == "port_range", "Advertised base changed the forwarded range or its cap");
+        Check(applied.UDPPort == 10474 && applied.UDPPortLast == 10505 && applied.UDPPortAdvertisedFirst == 11474,
+            "Advertised base changed the bound ports or was not applied to the DME");
+        Check(applied.AdvertisedUdpPort(10474) == 11474 && applied.AdvertisedUdpPort(10475) == 11475 &&
+            applied.AdvertisedUdpPort(10505) == 11505, "Bound port was not advertised at the same offset from the base");
+        Check(applied.AdvertisedUdpPort(-1) == -1, "A client without a UDP port was given a translated one");
+        Check(translated.Describe().EndsWith(" advertised=11474-11505"), "Port status line lost the advertised range");
+        // A lower base, and a capacity-bounded range at the very top of the port space.
+        var lower = MagDmePortBudget.Load(Env(null, null, "9000"));
+        Check(lower.AdvertisedFirstPort == 9000 && Applied(lower).AdvertisedUdpPort(10480) == 9006 && lower.Describe().EndsWith(" advertised=9000+"),
+            "Unbounded range with a lower advertised base was not translated");
+        var top = MagDmePortBudget.Load(Env(null, "8", "65528"));
+        Check(Applied(top).AdvertisedUdpPort(10481) == 65535, "Highest advertised port was not reachable");
+        Check(MagDmePortBudget.Load(Env("10505", null, "65504")).AdvertisedFirstPort == 65504, "A range ending at 65535 was refused");
+
+        foreach (var (end, capacity, advertised) in new[] { ("10505", (string)null, "0"), ("10505", null, "65536"), ("10505", null, "abc"),
+                     ("10505", null, "-1"), ("10505", null, " 11474"), ("10505", null, ""), ("10505", null, "65505"),
+                     (null, null, "11474"), (null, "8", "65529"), ("10505", "40", "11474") })
+        {
+            try { MagDmePortBudget.Load(Env(end, capacity, advertised)); }
+            catch (ArgumentException) { continue; }
+            throw new Exception($"Invalid advertised UDP base accepted: end={end} capacity={capacity} advertised={advertised}");
+        }
+    }
+
+    /// <summary>The DME owners that serve 2.12 extra worlds and registry worlds apply the advertised base.</summary>
+    public static void AdvertisedBaseStartPaths() => LeadershipProgressionChecks.DmeAdvertisedBaseStartPaths();
+
     public static void Admission() => LeadershipProgressionChecks.DmePortHostAdmission();
     public static void Registry() => LeadershipProgressionChecks.DmePortRegistry();
     public static void Parties() => LeadershipProgressionChecks.DmePortRegistryParties();
@@ -100,6 +163,81 @@ internal static class DmePortCapacityChecks
 
 internal static partial class LeadershipProgressionChecks
 {
+    sealed class AdvertisedBaseRefusingTcp : Server.Dme.TcpServer
+    {
+        public override Task StartAsync() => Task.FromException(new IOException("Synthetic bind refusal"));
+        public override Task Stop() => Task.CompletedTask;
+    }
+
+    /// <summary>Both shared-DME owners hand the budget's advertised base to the integrated DME before
+    /// any client can connect: the local worlds owner (main plus Domination/Acquisition/Escalation
+    /// extra worlds) and the configured registry. Neither start completes; no port is bound.</summary>
+    public static void DmeAdvertisedBaseStartPaths() => WithDirectory(directory =>
+    {
+        var dme = Server.Dme.Program.Settings;
+        var (udp, last, advertised, tcp) = (dme.UDPPort, dme.UDPPortLast, dme.UDPPortAdvertisedFirst, dme.TCPPort);
+        var (ip, protocol, plugins, transport) = (Server.Dme.Program.SERVER_IP, Server.Dme.Program.RetailGameplayProtocol,
+            Server.Dme.Program.Plugins, Server.Dme.Program.TcpServer);
+        int previousApp = Server.Medius.Program.Settings.MagApplicationId;
+        Server.Medius.Program.Settings.MagApplicationId = 20231;
+        try { RunAsync().GetAwaiter().GetResult(); }
+        finally
+        {
+            (dme.UDPPort, dme.UDPPortLast, dme.UDPPortAdvertisedFirst, dme.TCPPort) = (udp, last, advertised, tcp);
+            Server.Dme.Program.SERVER_IP = ip; Server.Dme.Program.RetailGameplayProtocol = protocol;
+            Server.Dme.Program.Plugins = plugins; Server.Dme.Program.TcpServer = transport;
+            Server.Medius.Program.Settings.MagApplicationId = previousApp;
+        }
+        async Task RunAsync()
+        {
+            var store = new LocalCharacterStore(Path.Combine(directory, "characters.json"));
+
+            // Local worlds: the main world's worker is unreachable (discard port), so start
+            // fails after the DME globals are set and before any listener exists.
+            var budget = new MagDmePortBudget(10505, null, 11474);
+            dme.UDPPortAdvertisedFirst = 0;
+            var main = new LocalDmeHost(new GameplayBridge("127.0.0.1", 9), store, budget);
+            await using (var worlds = new MagLocalGameplayWorlds(main, new[] { new MagExtraWorldSpec(2, "Domination",
+                () => throw new InvalidDataException("synthetic")) }, 20231, IPAddress.Loopback, 1793, budget))
+            {
+                bool started = true;
+                try { await worlds.StartAsync(); }
+                catch (Exception) { started = false; }
+                Check(!started, "Local worlds started without a gameplay worker");
+            }
+            Check(dme.UDPPort == 10474 && dme.UDPPortLast == 10505 && dme.UDPPortAdvertisedFirst == 11474 &&
+                dme.AdvertisedUdpPort(10480) == 11480, "Local worlds did not give the DME the advertised UDP base");
+
+            // Configured registry: the transport refuses to bind after the globals are set.
+            await using var a = new RegistryWorker("first");
+            JsonObject Row(string id, int port) => new() { ["worker_id"] = id, ["worker_host"] = "127.0.0.1", ["worker_port"] = port,
+                ["minimum_players"] = 2, ["maximum_players"] = 2, ["minimum_players_per_team"] = new JsonArray(1, 1), ["draining"] = false };
+            JsonObject Config(string id, int port) => new() { ["format"] = "mag_world_registry_v1", ["application_id"] = 20231, ["client_address"] = "192.0.2.9",
+                ["client_tcp_port"] = 12073, ["workers"] = new JsonArray(Row(id, port)) };
+            Server.Dme.Program.TcpServer = new AdvertisedBaseRefusingTcp();
+            dme.UDPPortAdvertisedFirst = 0;
+            var registryBudget = new MagDmePortBudget(10477, null, 20000);
+            await using (var registry = new MagWorldRegistry(MagWorldRegistryConfig.Parse(Config("first", a.Port).ToJsonString()), store, portBudget: registryBudget))
+            {
+                try { await registry.StartAsync(); throw new Exception("Synthetic bind failure was ignored"); }
+                catch (IOException) { }
+            }
+            Check(dme.UDPPortLast == 10477 && dme.UDPPortAdvertisedFirst == 20000 && dme.AdvertisedUdpPort(10477) == 20003,
+                "The registry did not give the DME the advertised UDP base");
+
+            // Unset again: the next owner clears a previous owner's base.
+            await using var b = new RegistryWorker("second");
+            Server.Dme.Program.TcpServer = new AdvertisedBaseRefusingTcp();
+            await using (var registry = new MagWorldRegistry(MagWorldRegistryConfig.Parse(Config("second", b.Port).ToJsonString()), store,
+                portBudget: new MagDmePortBudget(10477, null)))
+            {
+                try { await registry.StartAsync(); throw new Exception("Synthetic bind failure was ignored"); }
+                catch (IOException) { }
+            }
+            Check(dme.UDPPortAdvertisedFirst == 0 && dme.AdvertisedUdpPort(10477) == 10477, "An unset base kept a previous owner's translation");
+        }
+    });
+
     /// <summary>A standalone world refuses a join past the cap with its full-world answer and frees the port on release.</summary>
     public static void DmePortHostAdmission() => WithDirectory(directory =>
     {
