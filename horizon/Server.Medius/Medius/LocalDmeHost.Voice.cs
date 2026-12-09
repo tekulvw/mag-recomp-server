@@ -24,6 +24,10 @@ namespace Server.Medius
         long _voiceCountersLoggedPackets;
         bool _supportsVoiceGroups;
         VoiceRelayTable _voiceTable;
+        bool _voiceNumberingWarned;
+
+        /// <summary>The relay group numbering this world's clients use (2.12 for protocol 1793).</summary>
+        VoiceGroupNumbering VoiceNumbering => VoiceGroupNumbering.ForProtocol(_options.GameplayProtocol);
 
         /// <summary>Ask the worker for voice_groups. Called with _gate held.</summary>
         bool WantsVoiceGroups => _voiceRelayOptions.Enabled && _supportsVoiceGroups;
@@ -35,10 +39,20 @@ namespace Server.Medius
         public string VoiceCounters { get { lock (_gate) return _voiceCounters.ToString(); } }
 
         /// <summary>Keep the newest table. Called with _gate held, for each routed world frame in
-        /// stream order; each frame carries the full table.</summary>
+        /// stream order; each frame carries the full table. A table in another numbering than this
+        /// world's is refused and clears the table, so nothing is relayed on mismatched groups.</summary>
         void ApplyVoiceGroups(GameplayBridgeResponse reply)
         {
             if (reply?.VoiceGroups == null || !WantsVoiceGroups) return;
+            var numbering = reply.VoiceGroups.Numbering ?? VoiceGroupNumbering.V1;
+            if (numbering != VoiceNumbering)
+            {
+                if (!_voiceNumberingWarned)
+                    Logger.Warn($"Voice relay: {StreamScope} refused voice_groups numbered {numbering} for a {VoiceNumbering} world; relaying nothing.");
+                _voiceNumberingWarned = true;
+                _voiceTable = null;
+                return;
+            }
             _voiceTable = new VoiceRelayTable(reply.VoiceGroups);
         }
 
@@ -116,7 +130,8 @@ namespace Server.Medius
                 (_voiceCountersLoggedMs != long.MinValue && now - _voiceCountersLoggedMs < VoiceCountersIntervalMs)) return;
             _voiceCountersLoggedMs = now;
             _voiceCountersLoggedPackets = _voiceCounters.ReceivedPackets;
-            Logger.Info($"Voice relay: {StreamScope} tier={VoiceRelayOptions.Name(_voiceRelayOptions.Tier)} {_voiceCounters}");
+            Logger.Info($"Voice relay: {StreamScope} tier={VoiceRelayOptions.Name(_voiceRelayOptions.Tier)}" +
+                $"{(VoiceNumbering == VoiceGroupNumbering.V1 ? "" : $" numbering={VoiceNumbering}")} {_voiceCounters}");
         }
 
         /// <summary>A bound, admitted client of this world's live match. Called with _gate held.</summary>

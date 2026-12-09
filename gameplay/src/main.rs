@@ -3448,6 +3448,7 @@ mod subscription_tests {
             let mut frame = frame("01");
             frame.voice_groups = Some(mag_gameplay::voice_routing::VoiceGroups {
                 revision,
+                numbering: Default::default(),
                 members: Vec::new(),
             });
             frame

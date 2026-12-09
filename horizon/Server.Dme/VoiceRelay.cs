@@ -35,6 +35,48 @@ namespace Server.Dme
         public static bool IsRelayGroup(int group) => (group >= 0 && group <= LastSquad) || IsProximity(group);
     }
 
+    /// <summary>A world's relay group numbering. <see cref="V1"/> is <see cref="VoiceGroupNumbers"/>
+    /// (two teams, 32 squads). A 2.12 world (protocol 1793, mag-recomp docs/voice-chat-v212.md) has
+    /// room for three teams and 48 squads: team = side (0..2), company = 3 + side, platoon =
+    /// 6 + platoon, platoon broadcast = 18 + platoon, squad = 30 + squad (30..77), party 78..125
+    /// (never served), proximity 126 + DME client index (126..381) and no group 382. The client
+    /// names the group in the send's address block, so the relay checks that number.</summary>
+    public sealed class VoiceGroupNumbering
+    {
+        public static readonly VoiceGroupNumbering V1 = new VoiceGroupNumbering("v1", 2, 20, 52, 82, 83, 338);
+        public static readonly VoiceGroupNumbering V212 = new VoiceGroupNumbering("v212", 3, 30, 78, 125, 126, 381);
+
+        /// <summary>The numbering of a world serving <paramref name="protocol"/>: 2.12 for 1793, else v1.0.</summary>
+        public static VoiceGroupNumbering ForProtocol(uint? protocol) => protocol == 1793 ? V212 : V1;
+
+        /// <summary>The name a voice_groups frame carries ("v212"); v1.0 frames carry none.</summary>
+        public string Name { get; }
+        public int Teams { get; }
+        public int FirstSquad { get; }
+        public int LastSquad => FirstSquad + 16 * Teams - 1;
+        public int FirstParty { get; }
+        public int LastParty { get; }
+        public int FirstProximity { get; }
+        public int LastProximity { get; }
+        public int NoGroup => LastProximity + 1;
+
+        VoiceGroupNumbering(string name, int teams, int firstSquad, int firstParty, int lastParty, int firstProximity, int lastProximity)
+        {
+            Name = name; Teams = teams; FirstSquad = firstSquad; FirstParty = firstParty; LastParty = lastParty;
+            FirstProximity = firstProximity; LastProximity = lastProximity;
+        }
+
+        public bool IsSquad(int group) => group >= FirstSquad && group <= LastSquad;
+        public bool IsStatic(int group) => group >= 0 && group <= LastSquad;
+        public bool IsParty(int group) => group >= FirstParty && group <= LastParty;
+        public bool IsProximity(int group) => group >= FirstProximity && group <= LastProximity;
+        /// <summary>The proximity group a DME client talks on, or -1 for an index without one.</summary>
+        public int ProximityGroup(int client) => client >= 0 && client <= LastProximity - FirstProximity ? FirstProximity + client : -1;
+        /// <summary>A group a voice_groups frame may name: a static tier or a proximity group.</summary>
+        public bool IsRelayGroup(int group) => IsStatic(group) || IsProximity(group);
+        public override string ToString() => Name;
+    }
+
     /// <summary>Which groups the relay serves. <see cref="All"/> (every static tier) is retail's
     /// rule and the default; <see cref="Squad"/> keeps a rollout to squad chat only.</summary>
     public enum VoiceRelayTier { Squad, All }
@@ -85,29 +127,39 @@ namespace Server.Dme
 
         public static string Name(VoiceRelayTier tier) => tier == VoiceRelayTier.Squad ? "squad" : "all";
 
-        public bool Serves(int group) =>
-            !VoiceGroupNumbers.IsParty(group) &&
-            (Tier == VoiceRelayTier.All ? group >= 0 && group <= VoiceGroupNumbers.LastSquad : VoiceGroupNumbers.IsSquad(group));
+        public bool Serves(int group) => Serves(group, VoiceGroupNumbering.V1);
+
+        /// <summary>Whether this tier serves <paramref name="group"/> in a world numbered <paramref name="numbering"/>.</summary>
+        public bool Serves(int group, VoiceGroupNumbering numbering) =>
+            numbering != null && !numbering.IsParty(group) &&
+            (Tier == VoiceRelayTier.All ? numbering.IsStatic(group) : numbering.IsSquad(group));
     }
 
     /// <summary>One human DME client's sets in a voice_groups frame.</summary>
     public sealed record VoiceGroupsMember(string ReservationId, ushort PlayerId, byte Side,
         IReadOnlyList<int> Listen, IReadOnlyList<int> Transmit);
 
-    /// <summary>A voice_groups world-stream frame: the full relay table at one revision.</summary>
-    public sealed record VoiceGroupsFrame(ulong Revision, IReadOnlyList<VoiceGroupsMember> Members);
+    /// <summary>A voice_groups world-stream frame: the full relay table at one revision, in the
+    /// numbering it names (v1.0 when it names none).</summary>
+    public sealed record VoiceGroupsFrame(ulong Revision, IReadOnlyList<VoiceGroupsMember> Members)
+    {
+        public VoiceGroupNumbering Numbering { get; init; } = VoiceGroupNumbering.V1;
+    }
 
     /// <summary>A world's relay table: the latest voice_groups frame, by DME client index.</summary>
     public sealed class VoiceRelayTable
     {
         readonly Dictionary<int, VoiceGroupsMember> _members;
         public ulong Revision { get; }
+        /// <summary>The numbering the table's groups use; decisions check groups against it.</summary>
+        public VoiceGroupNumbering Numbering { get; }
         public IReadOnlyCollection<VoiceGroupsMember> Members => _members.Values;
 
         public VoiceRelayTable(VoiceGroupsFrame frame)
         {
             if (frame == null) throw new ArgumentNullException(nameof(frame));
             Revision = frame.Revision;
+            Numbering = frame.Numbering ?? VoiceGroupNumbering.V1;
             _members = new Dictionary<int, VoiceGroupsMember>();
             foreach (var member in frame.Members)
                 if (!_members.TryAdd(member.PlayerId, member)) throw new ArgumentException("Duplicate voice_groups member.", nameof(frame));
@@ -200,7 +252,11 @@ namespace Server.Dme
         /// on the talker's side whose listen set has the group; never to the talker, never to the
         /// other side, never to a party group. A world without a table relays nothing.
         ///
-        /// A proximity group is allowed only as the talker's own (83 + its DME client index). While
+        /// Group numbers are checked in the table's numbering (<see cref="VoiceGroupNumbering"/>); the
+        /// host keeps only a table in its world's numbering.
+        ///
+        /// A proximity group is allowed only as the talker's own (83 + its DME client index, 126 + it
+        /// on 2.12). While
         /// gameplay lists no proximity group in the talker's transmit set (proximity chat off, the
         /// default) that copy is dropped as proximity_off. Once listed, it goes to every other bound
         /// client whose listen set has it, enemies included, and has its own byte budget.</summary>
@@ -216,15 +272,16 @@ namespace Server.Dme
             var source = table?.Find(talker);
             if (!talkerBound || source == null) return VoiceRelayDecision.Dropped(VoiceDropReason.Unbound);
             if (talkerMuted) return VoiceRelayDecision.Dropped(VoiceDropReason.Muted);
-            if (VoiceGroupNumbers.IsProximity(group))
+            var numbering = table.Numbering;
+            if (numbering.IsProximity(group))
             {
-                if (group != VoiceGroupNumbers.ProximityGroup(talker)) return VoiceRelayDecision.Dropped(VoiceDropReason.NotAllowedGroup);
+                if (group != numbering.ProximityGroup(talker)) return VoiceRelayDecision.Dropped(VoiceDropReason.NotAllowedGroup);
                 if (!source.Transmit.Contains(group)) return VoiceRelayDecision.Dropped(VoiceDropReason.ProximityOff);
                 if (budget == null || !budget.TryConsume(VoiceTalkerBudget.Key(talker, true), bytes, nowMs))
                     return VoiceRelayDecision.Dropped(VoiceDropReason.OverBudget);
                 return VoiceRelayDecision.Relay(Listeners(table, talker, group, recipientBound, side: null));
             }
-            if (VoiceGroupNumbers.IsParty(group) || !options.Serves(group) || !source.Transmit.Contains(group))
+            if (numbering.IsParty(group) || !options.Serves(group, numbering) || !source.Transmit.Contains(group))
                 return VoiceRelayDecision.Dropped(VoiceDropReason.NotAllowedGroup);
             if (budget == null || !budget.TryConsume(VoiceTalkerBudget.Key(talker, false), bytes, nowMs))
                 return VoiceRelayDecision.Dropped(VoiceDropReason.OverBudget);

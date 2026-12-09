@@ -46,6 +46,20 @@ groups, which the relay never serves. Retail also has 256 proximity groups (83 t
 client, which talks on 83 + its index; see "Proximity room". Retail's "no group" value is 339, which the
 client never sends.
 
+**2.12 worlds (protocol 1793).** The 2.12 client numbers the same tiers for up to three teams and 48
+squads (mag-recomp `docs/voice-chat-v212.md`): team group = side (0, 1, 2); company group = 3 + side;
+platoon group = 6 + platoon; platoon-broadcast group = 18 + platoon; squad group = 30 + squad (30 to
+77). Party groups are 78 to 125 (never served), proximity groups 126 to 381 (126 + the DME client
+index) and "no group" is 382. Side is the team the server sends the character (copied, three teams
+included) and squad the squad index the client was sent, after the transcoder's squad remap. The
+talk-channel message is `0x0271`, which the 1793 transcoder turns into `0x0259`. Gameplay selects
+the numbering by the world's protocol and names it in each frame (`"numbering":"v212"`); a v1.0 world's
+frames carry no numbering and keep the v1.0 numbers above, byte for byte. The DME selects it by its
+world's protocol too, checks a frame's sides and groups in the numbering the frame names, and refuses
+(clears) a table whose numbering is not its world's, so nothing is relayed on mismatched groups. The
+client names the group in the send's address block (whole) and in the voice header (low byte); the
+relay checks the address block's number.
+
 Who hears each channel (the retail delivery rule): Squad chat, the talker's squad; Platoon chat, the
 platoon leader and the platoon's four squad leaders; Company chat, the OIC and the platoon leaders;
 Platoon broadcast, the whole platoon; Team broadcast, the whole side. So each player's listen set is:
