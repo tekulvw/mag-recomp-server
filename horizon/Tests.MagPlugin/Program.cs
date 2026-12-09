@@ -90,6 +90,7 @@ Test("voice diagnostics are off by default, sample bounded and find lab voice bl
 Test("voice relay is off by default and serves every static tier unless MAG_VOICE_RELAY_TIER=squad", VoiceRelayChecks.Options);
 Test("voice_groups frames parse strictly into a relay table", VoiceRelayChecks.Codec);
 Test("voice relay decisions by role, tier, side, binding, budget and proximity", VoiceRelayChecks.Decisions);
+Test("voice relay uses the 2.12 group numbering for 1793 worlds and keeps v1.0 unchanged", VoiceRelayChecks.Numbering212);
 Test("voice_groups are requested on the world stream only when asked", VoiceRelayChecks.Subscription);
 Test("voice group sends parse by their address block, any group number", VoiceForwardingChecks.Parsing);
 Test("the voice listener form carries the talker index and the library message; a removed form switch is ignored", VoiceForwardingChecks.ListenerForms);

@@ -263,6 +263,108 @@ internal static class VoiceRelayChecks
         Check(counters.Dropped(VoiceDropReason.ProximityOff) == 1 && counters.ToString().Contains("proximity_off=1"), "proximity_off counter: " + counters);
     }
 
+    // A 2.12 (protocol 1793) world with three teams. Team 0: a member and the squad leader of squad 0
+    // (group 30). Team 1: a member of squad 16 (group 46), and an entry that names team 2's squad 47 and
+    // a party group. Team 2: a member and the OIC of squad 47 (group 77), the platoon leader of squad 32
+    // (platoon 8) in a world with several platoons, and an unplaced player.
+    static VoiceRelayTable World212() => new VoiceRelayTable(new VoiceGroupsFrame(9, new[]
+    {
+        Entry(1, 0, new[] { 0, 18, 30 }, new[] { 30 }),
+        Entry(2, 0, new[] { 0, 6, 18, 30 }, new[] { 6, 30 }),
+        Entry(3, 1, new[] { 1, 22, 46 }, new[] { 46 }),
+        Entry(7, 1, new[] { 1, 77 }, new[] { 77, 78 }),
+        Entry(4, 2, new[] { 2, 29, 77 }, new[] { 77 }),
+        Entry(5, 2, new[] { 2, 5, 29, 77 }, new[] { 2, 5, 17, 77 }),
+        Entry(6, 2, new[] { 2, 5, 14, 26, 62 }, new[] { 5, 14, 26, 62 }),
+        Entry(8, 2, new[] { 2 }, Array.Empty<int>()),
+    }) { Numbering = VoiceGroupNumbering.V212 });
+
+    public static void Numbering212()
+    {
+        // v1.0 keeps its numbers; 1793 selects 2.12.
+        var v1 = VoiceGroupNumbering.V1;
+        var v212 = VoiceGroupNumbering.V212;
+        Check(VoiceGroupNumbering.ForProtocol(null) == v1 && VoiceGroupNumbering.ForProtocol(1740) == v1 &&
+              VoiceGroupNumbering.ForProtocol(1725) == v1 && VoiceGroupNumbering.ForProtocol(1793) == v212, "numbering by protocol");
+        Check(v1.Teams == 2 && v1.FirstSquad == VoiceGroupNumbers.FirstSquad && v1.LastSquad == VoiceGroupNumbers.LastSquad &&
+              v1.FirstParty == VoiceGroupNumbers.FirstParty && v1.LastParty == VoiceGroupNumbers.LastParty &&
+              v1.FirstProximity == VoiceGroupNumbers.FirstProximity && v1.LastProximity == VoiceGroupNumbers.LastProximity &&
+              v1.NoGroup == 339, "v1.0 numbering");
+        Check(v212.Teams == 3 && v212.FirstSquad == 30 && v212.LastSquad == 77 && v212.FirstParty == 78 && v212.LastParty == 125 &&
+              v212.FirstProximity == 126 && v212.LastProximity == 381 && v212.NoGroup == 382 && v212.Name == "v212", "2.12 numbering");
+        Check(v212.ProximityGroup(0) == 126 && v212.ProximityGroup(255) == 381 && v212.ProximityGroup(256) == -1 &&
+              v212.ProximityGroup(-1) == -1, "2.12 proximity group numbers");
+        var all = VoiceRelayOptions.FromEnvironment(name => name == VoiceRelayOptions.Variable ? "1" : null);
+        var squad = new VoiceRelayOptions(true, VoiceRelayTier.Squad);
+        for (int group = -1; group <= 400; group++)
+        {
+            Check(all.Serves(group, v1) == all.Serves(group) && squad.Serves(group, v1) == squad.Serves(group), $"v1.0 serves {group} as before");
+            Check(all.Serves(group, v212) == (group >= 0 && group <= 77), $"2.12 all tiers serve {group}");
+            Check(squad.Serves(group, v212) == (group >= 30 && group <= 77), $"2.12 squad tier serves {group}");
+            Check(v212.IsParty(group) == (group >= 78 && group <= 125), $"2.12 party {group}");
+            Check(v212.IsRelayGroup(group) == ((group >= 0 && group <= 77) || (group >= 126 && group <= 381)), $"2.12 relay group {group}");
+        }
+        Check(!all.Serves(1, null), "no numbering serves nothing");
+
+        // Frames: a 2.12 frame names its numbering; sides 0..2 and its groups parse, nothing else.
+        static string Frame212(string members) =>
+            $"{{\"v\":2,\"request_id\":\"synthetic-world\",\"ok\":true,\"error\":null,\"messages\":[]," +
+            $"\"voice_groups\":{{\"revision\":4,\"numbering\":\"v212\",\"members\":[{members}]}}}}";
+        Check(Parse(Frame212(Member(A, 1, 2, "2,5,29,77,126,381", "77,127")), out var reply) && reply.VoiceGroups != null &&
+              reply.VoiceGroups.Numbering == v212 && reply.VoiceGroups.Members[0].Side == 2 &&
+              reply.VoiceGroups.Members[0].Listen.SequenceEqual(new[] { 2, 5, 29, 77, 126, 381 }), "2.12 frame refused");
+        Check(new VoiceRelayTable(reply.VoiceGroups).Numbering == v212, "the table keeps the frame's numbering");
+        Check(Parse(Frame(Member(A, 1, 0, "0,12,20", "20")), out reply) && reply.VoiceGroups.Numbering == v1, "a frame without a numbering is v1.0");
+        foreach (var bad in new[]
+        {
+            Frame212(Member(A, 1, 3, "0", "30")),
+            Frame212(Member(A, 1, 0, "0,78", "30")),
+            Frame212(Member(A, 1, 0, "0", "125")),
+            Frame212(Member(A, 1, 0, "0", "83")),
+            Frame212(Member(A, 1, 0, "0", "382")),
+            Frame212(Member(A, 1, 0, "0", "30")).Replace("\"v212\"", "\"v1\""),
+            Frame212(Member(A, 1, 0, "0", "30")).Replace("\"v212\"", "\"V212\""),
+            Frame212(Member(A, 1, 0, "0", "30")).Replace("\"v212\"", "1793"),
+            Frame212(Member(A, 1, 0, "0", "30")).Replace("\"numbering\":\"v212\",", "\"numbering\":\"v212\",\"numbering\":\"v212\","),
+            // v1.0 frames keep refusing 2.12-only sides and groups.
+            Frame(Member(A, 1, 2, "2", "77")),
+            Frame(Member(A, 1, 0, "0", "77")),
+            Frame(Member(A, 1, 0, "0", "381")),
+        })
+            Check(!Parse(bad, out _), "accepted: " + bad);
+
+        // Decisions in the 2.12 numbering.
+        var table = World212();
+        VoiceRelayDecision Decide212(VoiceRelayOptions options, int talker, int group, VoiceRelayTable t = null) =>
+            Decide(options, talker, group, table: t ?? table);
+        Relays(Decide212(squad, 1, 30), new[] { 2 }, "2.12 squad chat");
+        Relays(Decide212(squad, 4, 77), new[] { 5 }, "squad 47 on the third team; never the enemy entry");
+        Relays(Decide212(squad, 7, 77), Array.Empty<int>(), "an enemy entry naming squad 47 reaches nobody on team 2");
+        Relays(Decide212(squad, 3, 46), Array.Empty<int>(), "team 1 squad 16 alone");
+        Relays(Decide212(All, 2, 6), Array.Empty<int>(), "2.12 platoon chat from a squad leader");
+        Relays(Decide212(All, 5, 2), new[] { 4, 6, 8 }, "team 2 broadcast: team 2 only, unplaced included");
+        Relays(Decide212(All, 5, 5), new[] { 6 }, "team 2 company chat from the OIC");
+        Relays(Decide212(All, 6, 5), new[] { 5 }, "team 2 company chat from the platoon leader");
+        Drops(Decide212(squad, 5, 2), VoiceDropReason.NotAllowedGroup, "team broadcast off in the squad tier");
+        Drops(Decide212(All, 1, 20), VoiceDropReason.NotAllowedGroup, "v1.0's squad 0 is a 2.12 broadcast group");
+        Drops(Decide212(All, 7, 78), VoiceDropReason.NotAllowedGroup, "2.12 party groups are never served");
+        Drops(Decide212(All, 8, 2), VoiceDropReason.NotAllowedGroup, "unplaced, nothing to transmit");
+        Drops(Decide212(All, 1, 382), VoiceDropReason.NotAllowedGroup, "the no-group number");
+        Drops(Decide212(All, 4, 126 + 4), VoiceDropReason.ProximityOff, "2.12 proximity off: the talker's own copy");
+        Drops(Decide212(All, 4, 126 + 5), VoiceDropReason.NotAllowedGroup, "another client's 2.12 proximity group");
+        Drops(Decide212(All, 4, 83 + 4), VoiceDropReason.NotAllowedGroup, "the v1.0 proximity number is a 2.12 party group");
+        var near = new VoiceRelayTable(new VoiceGroupsFrame(10, new[]
+        {
+            Entry(4, 2, new[] { 2, 29, 77 }, new[] { 77, 130 }),
+            Entry(3, 1, new[] { 1, 22, 46, 130 }, new[] { 46 }),
+        }) { Numbering = VoiceGroupNumbering.V212 });
+        Relays(Decide212(All, 4, 130, near), new[] { 3 }, "2.12 proximity reaches nearby listeners on any team");
+
+        // A group above 255 travels whole in the address block; the voice header keeps its low byte.
+        var uplink = VoiceForwardingChecks.Uplink(381, 1, 37);
+        Check(VoiceGroupSend.TryParse(uplink, out var send) && send.Group == 381 && uplink[6] == (byte)381, "2.12 proximity group 381 parses");
+    }
+
     public static void Subscription() => SubscriptionAsync().GetAwaiter().GetResult();
 
     static async Task SubscriptionAsync()

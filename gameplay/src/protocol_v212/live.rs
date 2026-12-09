@@ -1013,6 +1013,11 @@ impl Dialect {
     pub fn team_count(&self) -> crate::teams::TeamCount {
         self.config.indices.team_count()
     }
+    /// The squad index a 2.12 client is sent for engine squad `index` (the
+    /// configured squad remap; identity by default).
+    pub fn client_squad(&self, index: u16) -> u16 {
+        self.cx(live_objects::Direction::ToV212).squad(index)
+    }
     fn three_teams(&self) -> bool {
         self.team_count() == crate::teams::TeamCount::THREE
     }

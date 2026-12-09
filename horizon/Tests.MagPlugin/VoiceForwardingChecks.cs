@@ -366,6 +366,16 @@ internal static partial class LeadershipProgressionChecks
                     $"budget: {heard} of 20 packed packets relayed; {host.VoiceCounters}");
                 Check(!host.VoiceCounters.Contains("over_budget=0"), "no packet went over budget: " + host.VoiceCounters);
                 Check(bridge.Requests.All(request => request["op"]!.GetValue<string>() != "event"), "voice reached the gameplay event bridge");
+
+                // This is a v1.0 world: a table in the 2.12 numbering is refused and clears the table.
+                var numbered = frame.Replace("\"revision\":2,", "\"revision\":3,\"numbering\":\"v212\",");
+                Check(GameplayBridgeResponseCodec.TryParse(Encoding.UTF8.GetBytes(numbered), "synthetic", true, out var reply212) &&
+                    reply212.VoiceGroups?.Numbering == VoiceGroupNumbering.V212, "synthetic 2.12 voice_groups frame");
+                lock (gate) typeof(LocalDmeHost).GetMethod("ApplyVoiceGroups", HostInternals)!.Invoke(host, new object[] { reply212 });
+                Check(host.VoiceTable == null, "a v1.0 world keeps no 2.12 table");
+                Hears(alpha.client, VoiceForwardingChecks.Uplink(20, 200, 37), "no table after a mismatched numbering");
+                lock (gate) typeof(LocalDmeHost).GetMethod("ApplyVoiceGroups", HostInternals)!.Invoke(host, new object[] { reply });
+                Check(host.VoiceTable?.Revision == 2, "a v1.0 table applies again");
             }
             finally
             {
