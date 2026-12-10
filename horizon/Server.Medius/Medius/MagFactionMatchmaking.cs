@@ -103,7 +103,7 @@ namespace Server.Medius
     {
         public static MagFactionSelection Select(IReadOnlyList<MagQueuedHuman> waiting,
             IReadOnlyList<MagMatchProfile> profiles, int minimumPlayers, int maximumPlayers,
-            int[] minimumPerTeam, Func<int, int> nextRandom, bool preferQueuedOpponent = false)
+            int[] minimumPerTeam, Func<int, int> nextRandom, bool preferQueuedOpponent = false, string pinnedProfileId = null)
         {
             var ordered = ValidateWaiting(waiting);
             ValidateOptions(minimumPlayers, maximumPlayers, minimumPerTeam);
@@ -128,6 +128,11 @@ namespace Server.Medius
                 .OrderBy(player => player.Order).ThenBy(player => player.TicketId, StringComparer.Ordinal).First();
             var candidates = feasible.Where(selection => selection.Profile.GameType == oldest.GameType &&
                 selection.Profile.Serves(oldest.Faction)).ToArray();
+            // A development pin (MagDevelopmentProfilePins) forms its profile whenever that profile serves the
+            // oldest human's faction and can form now; otherwise the ordinary choice below applies.
+            if (pinnedProfileId != null &&
+                candidates.FirstOrDefault(selection => selection.Profile.ProfileId == pinnedProfileId) is { } pinned)
+                return pinned;
             // A three-faction world has every faction on its own team: no opponent to draw and no
             // orientation. Its game type has only three-faction rows, so the choice is the map, at random.
             if (candidates[0].Profile.ThreeFaction) return candidates[Draw(nextRandom, candidates.Length)];

@@ -456,6 +456,7 @@ namespace Server.Medius
             string registryPath = Environment.GetEnvironmentVariable("MAG_WORLD_REGISTRY");
             bool localDme = Environment.GetEnvironmentVariable("MAG_LOCAL_DME") == "1";
             ExtraWorldSettings.CheckDominationSoloStartup(Environment.GetEnvironmentVariable);
+            MagDevelopmentProfilePins.CheckStartup(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
             LoadCharacterCatalog();
             ConfigureCharacterBackend(CharacterSchemaPolicy.Migrate);
             if (CharacterDatabase != null)
@@ -487,14 +488,25 @@ namespace Server.Medius
                     LocalDme = new LocalDmeHost(new GameplayBridge(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_HOST") ?? "mag-gameplay",
                         int.Parse(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_PORT") ?? "31000")), CreateCharacterStore(), DmePortBudget);
                     var extras = ExtraWorldSettings.FromEnvironment(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
+                    // Development lever, off unless set: pins the profile a 2.12 local world forms next.
+                    var pins = MagDevelopmentProfilePins.FromEnvironment(Environment.GetEnvironmentVariable, Settings.MagApplicationId,
+                        (uint)Settings.MagProtocolVersion, new[] { MagDevelopmentProfilePins.MainWorld }.Concat(extras.Select(extra => extra.Mode.Name)),
+                        message => Logger.Warn(message), message => Logger.Error(message));
+                    if (pins != null) Logger.Warn($"Development profile pins: {pins.Describe()}");
+                    LocalDme.PinDevelopmentProfiles(pins, MagDevelopmentProfilePins.MainWorld);
                     if (extras.Count == 0) await LocalDme.StartAsync();
                     else
                     {
                         // 2.12 test worlds: one more worker per configured mode (Domination, Acquisition, Escalation) on the same local DME.
                         var network = MagNetworkSettings.FromEnvironment();
                         LocalWorlds = new MagLocalGameplayWorlds(LocalDme, extras.Select(extra => new MagExtraWorldSpec(extra.GameType, extra.Mode.Name,
-                                () => new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
-                                    extra.Options(network.Address, network.GameTcpPort), portBudget: DmePortBudget))).ToArray(),
+                                () =>
+                                {
+                                    var host = new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
+                                        extra.Options(network.Address, network.GameTcpPort), portBudget: DmePortBudget);
+                                    host.PinDevelopmentProfiles(pins, extra.Mode.Name);
+                                    return host;
+                                })).ToArray(),
                             Settings.MagApplicationId, network.Address, 1793u, DmePortBudget);
                         Logger.Info($"Local gameplay worlds: main game_type={Settings.MagGameType}, " + string.Join(", ", extras.Select(extra =>
                             $"{extra.Mode.Name} worker={extra.Host}:{extra.Port} humans={extra.MinimumPlayers}..{extra.MaximumPlayers} " +
