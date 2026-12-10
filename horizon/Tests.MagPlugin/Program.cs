@@ -68,6 +68,9 @@ Test("2.12 everything-owned startup wiring and reset", Economy212Checks.StartupW
 Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
 Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
 Test("2.12 profile IDs and strict selection", Profile212Checks.WireIds);
+Test("MagAllowedFactions gives one faction mask for matchmaking and the MAPS hello", FactionAvailabilityChecks.Mask);
+Test("MAPS hello offers only allowed factions at character creation (2.12 0x0038, v1.0 unchanged when unset)", FactionAvailabilityChecks.HelloMask);
+Test("Character creation for a faction the world does not serve is refused with Error (1)", FactionAvailabilityChecks.CreateRefusal);
 Test("2.12 character slot create and record layouts", Profile212Checks.CharacterLayouts);
 
 Test("2.12 patch request vector and strict boundaries", Patch212Checks.Request);
