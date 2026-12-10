@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0-v212](https://github.com/tekulvw/mag-recomp-server/compare/chart-212-v0.13.1...chart-212-v0.14.0-v212) (2026-12-10)
+
+
+### Features
+
+* **horizon:** advertise a configurable DME UDP base for worlds behind port translation ([#562](https://github.com/tekulvw/mag-recomp-server/issues/562)) ([5f54796](https://github.com/tekulvw/mag-recomp-server/commit/5f547961ff088a88ac977d3b38312750ea83ec90))
+
 ## [0.14.0](https://github.com/tekulvw/mag-recomp-server/compare/chart-v0.13.1...chart-v0.14.0) (2026-11-28)
 
 
