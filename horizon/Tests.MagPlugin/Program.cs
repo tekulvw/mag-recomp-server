@@ -199,6 +199,7 @@ Test("portal ticket nonce use limit", PortalTicketChecks.Replay);
 Test("portal ticket one live session per account", PortalTicketChecks.LiveSessions);
 Test("portal ticket environment configuration", PortalTicketChecks.Configuration);
 Test("portal ticket MAS and MAPS sign-in, off mode unchanged", PortalTicketChecks.Sessions);
+Test("unanswered plugin payload logs redact credentials and long unknown bodies", PayloadLogChecks.Run);
 
 Test("bounded retail mode capacities", () =>
 {

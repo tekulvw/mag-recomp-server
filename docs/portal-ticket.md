@@ -144,8 +144,11 @@ What Medius does with a ticket:
   account ID stays on the session (`PortalAccountId`) for later use. A character's NP ID must
   still be all zero or carry an online ID equal to that name, ignoring case.
 - Logs carry the reason class (`ticket=accepted`, `ticket=expired`, `ticket=replayed`, …) in
-  the session state, and the retail no-reply log prints `payload=redacted` for NP authenticate
-  messages. Every refusal also logs a warning for staff, such as
+  the session state. The retail no-reply and MLS unhandled logs print `redacted(credential)` for
+  NP authenticate and login messages of either protocol (1740: 0x0034, 0x002e, prototype 0x0031,
+  0x002b; 1793: 0x0036, 0x0030), whether or not tickets are required, and
+  `redacted(unknown,hmac=...)` (a per-process keyed digest) for any other payload this build does
+  not parse that is longer than 16 bytes. Every refusal also logs a warning for staff, such as
   `MAG Maps app=20231 portal ticket refused: reason=expired account=alpha account_id=42
   issued_at=2026-11-23T08:00:00Z expires_at=2026-11-23T08:10:00Z age_s=7260`. The account and
   times appear only when the portal's signature verified; a forged or garbled ticket logs only
