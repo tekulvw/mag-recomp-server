@@ -125,6 +125,8 @@ Test("typed worker match profile bridge", MatchProfileBridgeChecks.Run);
 Test("Interdiction native queue mask and status serialization", LeadershipProgressionChecks.InterdictionWireBoundary);
 Test("Interdiction opt-in settings, two-faction profile and bot readiness", LeadershipProgressionChecks.InterdictionSettingsAndProfile);
 Test("Interdiction one human reaches the configured bot-filled local world", LeadershipProgressionChecks.InterdictionOneHumanAdmission);
+Test("2.12 main world serves partial faction pairs within MagAllowedFactions; v1.0 still needs every pair", LeadershipProgressionChecks.MainWorldPartialFactionPairs);
+Test("2.12 main world forms Sabotage on the oldest queued faction and a queued attacker", LeadershipProgressionChecks.MainWorldSelectsByOldestQueuedFaction);
 Test("local-world intent claim wins against a blocked replacement", LeadershipProgressionChecks.LocalWorldClaimWinsAgainstBlockedReplacement);
 Test("local-world intent prunes disconnected and refused sessions", LeadershipProgressionChecks.LocalWorldPrunesDisconnectedAndRejectedIntents);
 Test("local-world intent stale insertion preserves the replacement ticket", LeadershipProgressionChecks.LocalWorldStaleInsertionCannotReplaceCurrentTicket);
