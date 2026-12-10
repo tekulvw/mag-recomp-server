@@ -138,6 +138,9 @@ Test("local-world intent fences cancellation and replacement during direct alloc
 Test("local-world intent rejects allocations missing shared manager registration", LeadershipProgressionChecks.LocalWorldRejectsUnregisteredAllocation);
 Test("Domination development solo bot-filled formation", LeadershipProgressionChecks.DominationSoloBotFill);
 Test("Domination development solo settings", LeadershipProgressionChecks.DominationSoloSettings);
+Test("2.12 development profile pin settings", LeadershipProgressionChecks.DevelopmentProfilePinSettings);
+Test("2.12 development profile pin selection", LeadershipProgressionChecks.DevelopmentProfilePinSelection);
+Test("2.12 development profile pin on a world and from a file", LeadershipProgressionChecks.DevelopmentProfilePinHost);
 Test("2.12 extra local world settings and status merge", LeadershipProgressionChecks.LocalWorldSettings);
 Test("2.12 local worlds route joins by mode and refuse unserved factions at once", LeadershipProgressionChecks.LocalWorldRouting);
 Test("2.12 Escalation world variables, per-faction minima and status rows", LeadershipProgressionChecks.EscalationWorldSettings);

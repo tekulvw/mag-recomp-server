@@ -1088,6 +1088,34 @@ Acquisition:
   again every 10 s. Each extra world's admin name (kill, status) is its mode
   name above, and the status mode is `local-worlds`.
 
+### Development profile pin (opt-in)
+
+Each world picks, at random, among the match profiles that serve the oldest
+queued human's faction, so a client smoke test cannot aim at one map or faction
+pair. A development pin names the profile a world forms next:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_V212_DEV_PIN_PROFILES` | unset (off) | Comma-separated `world=profile_id`, read once at startup. |
+| `MAG_V212_DEV_PIN_PROFILES_FILE` | unset (off) | Path of a file with the same list (commas or new lines, `#` comments), read again at match formation whenever it changes. A missing or empty file pins nothing. |
+
+- A world is `main` (alias `sabotage`) or a configured extra world's admin name
+  (`domination`, `acquisition`, `escalation`, `interdiction`). Profile ids are the
+  ids the world's worker advertises, for example
+  `MAG_V212_DEV_PIN_PROFILES=main=mode0-attack1-defend0,domination=mag_canal_final-SVER`.
+- When the oldest queued human's faction is served by the pinned profile and that
+  profile can form now (a profile without bot fill still needs a human on each
+  side), the world forms it. Otherwise the world selects as usual and logs
+  `Development profile pin not used`. Each match formed on the pin logs
+  `Development profile pin formed`, and each world logs its pin at startup.
+- Either variable requires application 20231, protocol 1793, `MAG_LOCAL_DME=1`,
+  `MAG_V212_LOCAL_GAMEPLAY=1` and no `MAG_WORLD_REGISTRY`; setting both, a
+  malformed list, a world that is not configured or a profile the world's worker
+  does not offer refuses startup (the main world) or that world's start (an extra
+  world, retried every 10 s). A pin file changed later to an invalid list or an
+  unknown profile is logged as an error and pins nothing until it is fixed.
+- Unset or empty, matchmaking is unchanged.
+
 ## Offline checks
 
 `MagClan212Codec` provides direction-specific offline clan query methods for

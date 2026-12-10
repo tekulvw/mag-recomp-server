@@ -45,6 +45,52 @@ namespace Server.Medius
         DateTime _nextQueueNotice;
         DateTime _nextFormationAttempt;
         public bool UsesFactionMatchmaking => _matchProfiles.Count!=0;
+        // The development profile pin (MagDevelopmentProfilePins); null leaves matchmaking unchanged.
+        MagDevelopmentProfilePins _developmentPins;
+        string _developmentWorld;
+        string _developmentPinRefused;
+
+        /// <summary>Opts this local world into the development profile pin under its world name
+        /// (<see cref="MagDevelopmentProfilePins.MainWorld"/> or an extra world's admin name). Call before
+        /// start; null <paramref name="pins"/> leaves the world unchanged.</summary>
+        public void PinDevelopmentProfiles(MagDevelopmentProfilePins pins, string world)
+        {
+            if (pins == null) return;
+            ArgumentException.ThrowIfNullOrEmpty(world);
+            lock (_gate)
+            {
+                if (_started) throw new InvalidOperationException("Development profile pins must be set before the world starts.");
+                _developmentPins = pins; _developmentWorld = world;
+            }
+        }
+
+        // At the worker's hello: a pin must name a profile this world offers, or the world does not start.
+        void CheckDevelopmentProfilePin()
+        {
+            if (_developmentPins == null) return;
+            if (InRegistry) throw new IOException("Development profile pins are not served by a registry world.");
+            string pin = _developmentPins.For(_developmentWorld);
+            if (pin == null) { Logger.Info($"Development profile pin: world={_developmentWorld} none ({_developmentPins.Describe()})"); return; }
+            if (!_matchProfiles.Any(profile => profile.ProfileId == pin))
+                throw new IOException($"Development profile pin refused: world={_developmentWorld} profile={pin} is not an offered match profile; " +
+                    $"offered: {(_matchProfiles.Count == 0 ? "none" : string.Join(", ", _matchProfiles.Select(profile => profile.ProfileId)))}.");
+            Logger.Warn($"Development profile pin active: world={_developmentWorld} profile={pin} ({_developmentPins.Describe()})");
+        }
+
+        // The pin for the next formation, under _gate. A pin file changed to a profile this world does not
+        // offer is logged once and pins nothing.
+        string DevelopmentProfilePin()
+        {
+            string pin = _developmentPins?.For(_developmentWorld);
+            if (pin == null || _matchProfiles.Any(profile => profile.ProfileId == pin)) return pin;
+            if (_developmentPinRefused != pin)
+            {
+                _developmentPinRefused = pin;
+                Logger.Error($"Development profile pin ignored: world={_developmentWorld} profile={pin} is not an offered match profile; " +
+                    $"offered: {string.Join(", ", _matchProfiles.Select(profile => profile.ProfileId))}.");
+            }
+            return null;
+        }
 
         void InitializeFactionMatchmaking(GameplayBridgeResponse hello)
         {
@@ -349,12 +395,17 @@ namespace Server.Medius
                         // applies the shared cap before forwarding tickets.
                         int maximum=StandaloneHumanMaximum(PlacementStartup.MinimumPlayers,PlacementTeamMinima);
                         if(maximum==0)return;
+                        string pin=DevelopmentProfilePin();
                         var selection=MagFactionMatchmaking.Select(_humanQueue.Snapshot().Select(e=>e.Human).ToArray(),
                             _matchProfiles,PlacementStartup.MinimumPlayers,maximum,PlacementTeamMinima,RandomNumberGenerator.GetInt32,
-                            preferQueuedOpponent:_options.GameplayProtocol==1793);
+                            preferQueuedOpponent:_options.GameplayProtocol==1793,pinnedProfileId:pin);
                         if(selection==null)return;
                         if(!AdvanceTerminalCohort())return;
                         _formedProfile=selection.Profile;_formationId=Id();
+                        if(pin!=null)Logger.Warn(selection.Profile.ProfileId==pin
+                            ? $"Development profile pin formed: world={_developmentWorld} profile={pin} formation={_formationId}"
+                            : $"Development profile pin not used: world={_developmentWorld} pin={pin} formed={selection.Profile.ProfileId} " +
+                              $"formation={_formationId} (the oldest queued human's faction is not served by the pin, or it cannot form yet)");
                     }
                     profile=_formedProfile;formation=_formationId;
                 }
