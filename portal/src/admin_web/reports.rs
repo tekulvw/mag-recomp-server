@@ -14,7 +14,7 @@ use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
 
 use super::{CsrfOnly, Nav, require_staff, require_staff_form};
-use crate::reports::{self, Filter, PLATFORMS, TRIGGERS};
+use crate::reports::{self, Filter, PLATFORMS, TARGET_FILTERS, TRIGGERS};
 use crate::staff::{self, Role};
 use crate::web::{AppState, PageResult, Shared, Stamp, message, page, stamp};
 
@@ -44,6 +44,8 @@ struct ReportView {
     trigger: String,
     platform: String,
     version: String,
+    /// Empty when the launcher named no retail target.
+    retail_target: String,
     logs: usize,
     comment: String,
 }
@@ -58,10 +60,12 @@ struct ListPage {
     retention_days: i64,
     triggers: &'static [&'static str],
     platforms: &'static [&'static str],
+    targets: &'static [&'static str],
     days: Vec<DayView>,
     account: String,
     trigger: String,
     platform: String,
+    target: String,
     has_comment: bool,
     rows: Vec<ReportView>,
 }
@@ -71,6 +75,8 @@ struct ListQuery {
     account: Option<String>,
     trigger: Option<String>,
     platform: Option<String>,
+    /// A retail target, or `unknown` for reports that name none.
+    target: Option<String>,
     /// `yes`: only reports with a player comment.
     comment: Option<String>,
 }
@@ -117,6 +123,7 @@ async fn list_page(
         account: chosen(query.account, None),
         trigger: chosen(query.trigger, Some(&TRIGGERS)),
         platform: chosen(query.platform, Some(&PLATFORMS)),
+        retail_target: chosen(query.target, Some(&TARGET_FILTERS)),
         since: None,
         has_comment: query.comment.as_deref() == Some("yes"),
     };
@@ -138,6 +145,7 @@ async fn list_page(
             trigger: r.trigger,
             platform: r.platform,
             version: r.client_version,
+            retail_target: r.retail_target.unwrap_or_default(),
         })
         .collect();
     let Nav {
@@ -156,10 +164,12 @@ async fn list_page(
             retention_days: state.reports.as_ref().map_or(0, |r| r.retention_days),
             triggers: &TRIGGERS,
             platforms: &PLATFORMS,
+            targets: &TARGET_FILTERS,
             days,
             account: filter.account.unwrap_or_default(),
             trigger: filter.trigger.unwrap_or_default(),
             platform: filter.platform.unwrap_or_default(),
+            target: filter.retail_target.unwrap_or_default(),
             has_comment: filter.has_comment,
             rows,
         },
@@ -181,6 +191,7 @@ struct ReportPage {
     trigger: String,
     platform: String,
     version: String,
+    retail_target: Option<String>,
     log_names: Vec<String>,
     log_bytes: i64,
     comment: Option<String>,
@@ -236,6 +247,7 @@ async fn report_page(
             trigger: r.trigger,
             platform: r.platform,
             version: r.client_version,
+            retail_target: r.retail_target,
             log_names: r.log_names,
             log_bytes: r.log_bytes,
             comment: r.user_comment.as_deref().map(reports::comment_text),

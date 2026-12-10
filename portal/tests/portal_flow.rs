@@ -3245,6 +3245,155 @@ async fn reports_update_failures_are_metadata_only(_: PgPoolOptions, connect: Pg
 }
 
 #[sqlx::test]
+async fn reports_store_and_show_the_retail_target(_: PgPoolOptions, connect: PgConnectOptions) {
+    let (pool, test_db) = support::pool(connect).await;
+    use mag_portal::admin::ReportsCommand;
+    use mag_portal::staff::{self, Role};
+    let dir = temp_dir("target-reports");
+    let h = harness_full(pool, None, Some(dir_reports(&dir)), roomy_limits()).await;
+    let (_, token) = person_with_token(&h.pool, "rep-target", "Zulu").await;
+
+    // An older launcher sends no retail_target: still accepted, stored as NULL.
+    let old_id = new_id();
+    assert_eq!(
+        h.report(&token, &report(&old_id, &[])).await.0,
+        StatusCode::CREATED
+    );
+    let mut sent = vec![(old_id.clone(), None)];
+    for target in ["retail-v1.0", "retail-v2.12"] {
+        let id = new_id();
+        let mut body = report(&id, &[]);
+        body["client"]["retail_target"] = json!(target);
+        let (status, v) = h.report(&token, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{v}");
+        sent.push((id, Some(target)));
+    }
+    // So does an update failure, still metadata only.
+    let update_id = new_id();
+    let update = json!({
+        "schema_version": 1, "report_id": update_id, "trigger": "update_failed",
+        "client": {"platform": "windows", "version": "0.16.0", "retail_target": "retail-v2.12"},
+        "session": {"update": {
+            "from_version": "0.15.0", "to_version": "0.16.0", "phase": "verifying",
+            "error_class": "verify", "stage_durations_ms": {"build": 750}, "rollback": true
+        }}
+    });
+    let (status, v) = h.report(&token, &update).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    sent.push((update_id.clone(), Some("retail-v2.12")));
+
+    // An unknown value is refused outright, not stored.
+    let mut bad = report(&new_id(), &[]);
+    bad["client"]["retail_target"] = json!("retail-v2.13");
+    let (status, v) = h.report(&token, &bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(v["error"], "invalid_report");
+    assert_eq!(
+        v["detail"],
+        "client.retail_target must be retail-v1.0 or retail-v2.12"
+    );
+
+    for (id, target) in &sent {
+        let (stored,): (Option<String>,) =
+            sqlx::query_as("SELECT retail_target FROM reports WHERE id = $1::uuid")
+                .bind(id)
+                .fetch_one(&h.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), *target, "{id}");
+    }
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM reports")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 4);
+    // The column takes no other value, whatever writes it.
+    assert!(
+        sqlx::query("UPDATE reports SET retail_target = 'retail-v9' WHERE id = $1::uuid")
+            .bind(&old_id)
+            .execute(&h.pool)
+            .await
+            .is_err()
+    );
+
+    // The CLI lists the target (unknown for none), filters on it and shows it.
+    let list = |target: Option<&str>| ReportsCommand::List {
+        account: None,
+        trigger: None,
+        platform: None,
+        retail_target: target.map(Into::into),
+        since: None,
+        days: None,
+        has_comment: false,
+        limit: 50,
+    };
+    let out = run_cli(&h.pool, None, list(None)).await.unwrap();
+    assert_eq!(out.lines().count(), 4, "{out}");
+    let line = out.lines().find(|l| l.starts_with(&old_id)).unwrap();
+    assert!(line.contains("\t1.4.0\tunknown\t0 logs"), "{line}");
+    let out = run_cli(&h.pool, None, list(Some("retail-v2.12")))
+        .await
+        .unwrap();
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert!(out.lines().all(|l| l.contains("\tretail-v2.12\t")), "{out}");
+    let out = run_cli(&h.pool, None, list(Some("unknown"))).await.unwrap();
+    assert!(
+        out.starts_with(&old_id) && out.lines().count() == 1,
+        "{out}"
+    );
+    let show = |id: &str| ReportsCommand::Show {
+        report_id: id.into(),
+    };
+    let out = run_cli(&h.pool, None, show(&update_id)).await.unwrap();
+    assert!(out.contains("\nretail_target retail-v2.12\n"), "{out}");
+    let out = run_cli(&h.pool, None, show(&old_id)).await.unwrap();
+    assert!(out.contains("\nretail_target unknown\n"), "{out}");
+
+    // The panel: a column, a filter and the detail.
+    let m = h.sign_in("mod").await;
+    let granter = id_of(&h, "mod").await;
+    staff::set_staff(&h.pool, "mod@example.test", Role::Moderator, granter)
+        .await
+        .unwrap();
+    let (status, list) = body(h.get("/admin/reports", Some(&m)).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list.contains("<th>Game</th>"), "{list}");
+    assert!(list.contains("<td>retail-v1.0</td>") && list.contains("<td>retail-v2.12</td>"));
+    assert!(list.contains("<span class=\"quiet\">unknown</span>"));
+    assert!(list.contains("<option value=\"retail-v2.12\">retail-v2.12</option>"));
+    let (_, filtered) = body(h.get("/admin/reports?target=retail-v2.12", Some(&m)).await).await;
+    assert!(
+        filtered.contains(&update_id)
+            && !filtered.contains(&old_id)
+            && !filtered.contains(&sent[1].0),
+        "{filtered}"
+    );
+    assert!(filtered.contains("<option value=\"retail-v2.12\" selected>"));
+    let (_, filtered) = body(h.get("/admin/reports?target=unknown", Some(&m)).await).await;
+    assert!(filtered.contains(&old_id) && !filtered.contains(&update_id));
+    // An unknown filter value is ignored, as for the other filters.
+    let (_, filtered) = body(h.get("/admin/reports?target=retail-v9", Some(&m)).await).await;
+    assert!(filtered.contains(&old_id) && filtered.contains(&update_id));
+    let (_, detail) = body(
+        h.get(&format!("/admin/reports/{update_id}"), Some(&m))
+            .await,
+    )
+    .await;
+    assert!(
+        detail.contains("<dt>Game version</dt><dd>retail-v2.12</dd>"),
+        "{detail}"
+    );
+    let (_, detail) = body(h.get(&format!("/admin/reports/{old_id}"), Some(&m)).await).await;
+    assert!(
+        detail.contains("unknown (the launcher did not say)"),
+        "{detail}"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    test_db.close().await;
+}
+
+#[sqlx::test]
 async fn reports_refuse_bad_requests(_: PgPoolOptions, connect: PgConnectOptions) {
     let (pool, test_db) = support::pool(connect).await;
     let dir = temp_dir("reports");
@@ -3602,6 +3751,7 @@ async fn report_commands(_: PgPoolOptions, connect: PgConnectOptions) {
             account: account.map(Into::into),
             trigger: trigger.map(Into::into),
             platform: platform.map(Into::into),
+            retail_target: None,
             since: None,
             days: Some(1),
             has_comment: false,
@@ -3634,6 +3784,7 @@ async fn report_commands(_: PgPoolOptions, connect: PgConnectOptions) {
         account: None,
         trigger: None,
         platform: None,
+        retail_target: None,
         since: Some(time::OffsetDateTime::now_utc() + time::Duration::hours(1)),
         days: None,
         has_comment: false,
@@ -3791,6 +3942,7 @@ async fn report_comments(_: PgPoolOptions, connect: PgConnectOptions) {
         account: Some("kilo".into()),
         trigger: None,
         platform: None,
+        retail_target: None,
         since: None,
         days: None,
         has_comment,

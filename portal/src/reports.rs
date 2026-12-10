@@ -52,6 +52,13 @@ pub const TRIGGERS: [&str; 8] = [
     "update_failed",
 ];
 pub const PLATFORMS: [&str; 3] = ["macos", "linux", "windows"];
+/// The retail game builds a launcher may name in `client.retail_target`. The field is optional:
+/// launchers older than it send none, and their reports keep `retail_target` NULL ("unknown").
+pub const RETAIL_TARGETS: [&str; 2] = ["retail-v1.0", "retail-v2.12"];
+/// The staff filter value for reports that name no retail target.
+pub const UNKNOWN_TARGET: &str = "unknown";
+/// The staff filter choices: each retail target, then the reports that name none.
+pub const TARGET_FILTERS: [&str; 3] = ["retail-v1.0", "retail-v2.12", UNKNOWN_TARGET];
 
 /// The report service: where logs go and how long reports stay.
 pub struct Reports {
@@ -131,6 +138,8 @@ pub struct NewReport {
     pub trigger: String,
     pub platform: String,
     pub client_version: String,
+    /// `client.retail_target`, one of [`RETAIL_TARGETS`], when the launcher sent it.
+    pub retail_target: Option<String>,
     pub client: String,
     pub session: Option<String>,
     pub metrics: Option<String>,
@@ -209,6 +218,19 @@ fn exact_fields(value: &Value, fields: &[&str]) -> bool {
     })
 }
 
+/// `client.retail_target`: absent or `null` for launchers that do not send it, else one of
+/// [`RETAIL_TARGETS`]. Any other value is refused rather than stored, so the stored column
+/// only ever holds a known build and no free text reaches a metadata-only report.
+fn retail_target(client: &Value) -> Result<Option<String>, Invalid> {
+    match client.get("retail_target") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(t)) if RETAIL_TARGETS.contains(&t.as_str()) => Ok(Some(t.clone())),
+        _ => Err(invalid(
+            "client.retail_target must be retail-v1.0 or retail-v2.12",
+        )),
+    }
+}
+
 fn update_failure_metadata(raw: &RawReport) -> Result<(), Invalid> {
     const PHASES: [&str; 15] = [
         "validate",
@@ -249,7 +271,13 @@ fn update_failure_metadata(raw: &RawReport) -> Result<(), Invalid> {
     let Some(session) = raw.session.as_ref() else {
         return Err(invalid("update_failed requires update metadata"));
     };
-    if !exact_fields(&raw.client, &["platform", "version"])
+    // `retail_target` is checked against its allowlist by `retail_target` before this runs.
+    let client_fields: &[&str] = if raw.client.get("retail_target").is_some() {
+        &["platform", "version", "retail_target"]
+    } else {
+        &["platform", "version"]
+    };
+    if !exact_fields(&raw.client, client_fields)
         || !update_version(&raw.client["version"])
         || !exact_fields(session, &["update"])
         || raw.metrics.as_ref().is_some_and(|value| !empty(value))
@@ -308,6 +336,7 @@ pub fn parse(body: &[u8]) -> Result<NewReport, Invalid> {
     if !TRIGGERS.contains(&raw.trigger.as_str()) {
         return Err(invalid("unknown trigger"));
     }
+    let retail_target = retail_target(&raw.client)?;
     if raw.trigger == "update_failed" {
         update_failure_metadata(&raw)?;
     }
@@ -376,6 +405,7 @@ pub fn parse(body: &[u8]) -> Result<NewReport, Invalid> {
         trigger: raw.trigger,
         platform,
         client_version,
+        retail_target,
         client,
         session,
         metrics,
@@ -462,8 +492,9 @@ pub async fn submit(
         let names: Vec<&str> = report.logs.iter().map(|(n, _)| n.as_str()).collect();
         let inserted = sqlx::query(
             "INSERT INTO reports (id, account_id, received_at, trigger, platform, client_version,
-                                  client, session, metrics, log_names, log_bytes)
-             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11)",
+                                  client, session, metrics, log_names, log_bytes, retail_target)
+             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11,
+                     $12)",
         )
         .bind(&report.id)
         .bind(account.id)
@@ -476,6 +507,7 @@ pub async fn submit(
         .bind(&report.metrics)
         .bind(&names)
         .bind(report.log_bytes())
+        .bind(&report.retail_target)
         .execute(&mut *tx)
         .await;
         match inserted {
@@ -575,6 +607,8 @@ pub struct ReportRow {
     pub trigger: String,
     pub platform: String,
     pub client_version: String,
+    /// The retail build the launcher named; `None` for launchers that do not say.
+    pub retail_target: Option<String>,
     pub log_names: Vec<String>,
     pub log_bytes: i64,
     /// `session.user_comment`, when it is a string with something besides white space in it.
@@ -603,8 +637,8 @@ macro_rules! report_sql {
     ($extra:literal, $tail:literal) => {
         concat!(
             "SELECT r.id::text AS id, r.account_id, a.player_name, a.kind AS account_kind,
-                    r.received_at, r.trigger, r.platform, r.client_version, r.log_names,
-                    r.log_bytes, ",
+                    r.received_at, r.trigger, r.platform, r.client_version, r.retail_target,
+                    r.log_names, r.log_bytes, ",
             comment_sql!(),
             " AS user_comment",
             $extra,
@@ -620,6 +654,8 @@ pub struct Filter {
     pub account: Option<String>,
     pub trigger: Option<String>,
     pub platform: Option<String>,
+    /// One of [`TARGET_FILTERS`]: a retail target, or [`UNKNOWN_TARGET`] for reports naming none.
+    pub retail_target: Option<String>,
     pub since: Option<OffsetDateTime>,
     /// Only reports with a player comment.
     pub has_comment: bool,
@@ -634,6 +670,7 @@ pub async fn list(pool: &PgPool, filter: &Filter, limit: i64) -> sqlx::Result<Ve
                AND ($2::text IS NULL OR r.trigger = $2)
                AND ($3::text IS NULL OR r.platform = $3)
                AND ($4::timestamptz IS NULL OR r.received_at >= $4)
+               AND ($7::text IS NULL OR coalesce(r.retail_target, 'unknown') = $7)
                AND (NOT $5 OR "
         ),
         comment_sql!(),
@@ -645,6 +682,7 @@ pub async fn list(pool: &PgPool, filter: &Filter, limit: i64) -> sqlx::Result<Ve
     .bind(filter.since)
     .bind(filter.has_comment)
     .bind(limit)
+    .bind(&filter.retail_target)
     .fetch_all(pool)
     .await
 }
@@ -922,6 +960,58 @@ mod tests {
         let mut private_version = update_failure();
         private_version["client"]["version"] = json!("C:\\fixture");
         assert!(check(&private_version).is_err());
+    }
+
+    #[test]
+    fn retail_target_is_optional_and_allowlisted() {
+        // Older launchers send no retail_target; their reports still validate.
+        assert_eq!(check(&base()).unwrap().retail_target, None);
+        let mut null = base();
+        null["client"]["retail_target"] = Value::Null;
+        assert_eq!(check(&null).unwrap().retail_target, None);
+        for target in RETAIL_TARGETS {
+            let mut v = base();
+            v["client"]["retail_target"] = json!(target);
+            let r = check(&v).unwrap();
+            assert_eq!(r.retail_target.as_deref(), Some(target));
+            // Stored in the client JSON as sent, too.
+            let client: Value = serde_json::from_str(&r.client).unwrap();
+            assert_eq!(client["retail_target"], json!(target));
+        }
+        for bad in [
+            json!("retail-v2.13"),
+            json!("Retail-v2.12"),
+            json!("retail-v2.12 "),
+            json!(""),
+            json!("C:\\fixture\\MAG"),
+            json!(2.12),
+            json!(["retail-v2.12"]),
+            json!({"target": "retail-v2.12"}),
+        ] {
+            let mut v = base();
+            v["client"]["retail_target"] = bad.clone();
+            assert_eq!(
+                check(&v).unwrap_err(),
+                Invalid("client.retail_target must be retail-v1.0 or retail-v2.12".into()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_failures_may_name_their_retail_target() {
+        let mut report = update_failure();
+        report["client"]["retail_target"] = json!("retail-v2.12");
+        assert_eq!(
+            check(&report).unwrap().retail_target.as_deref(),
+            Some("retail-v2.12")
+        );
+        report["client"]["retail_target"] = json!("not a target");
+        assert!(check(&report).is_err());
+        // The field does not open the metadata-only client to anything else.
+        report["client"]["retail_target"] = json!("retail-v1.0");
+        report["client"]["gpu"] = json!("x");
+        assert!(check(&report).is_err());
     }
 
     #[test]
