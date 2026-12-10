@@ -9,6 +9,9 @@ assert.equal(require('release-please/package.json').version, '17.6.0');
 const root = path.resolve(__dirname, '..');
 const config = JSON.parse(fs.readFileSync(path.join(root, 'release-please-config.json')));
 const current = JSON.parse(fs.readFileSync(path.join(root, '.release-please-manifest.json')));
+// On the 2.12 integration branch, its own release-please manifest owns the source package versions.
+const candidateManifest = path.join(root, '.release-please-v212-manifest.json');
+const sourceVersions = fs.existsSync(candidateManifest) ? JSON.parse(fs.readFileSync(candidateManifest)) : current;
 const chartPath = 'charts/mag-recomp-server';
 const paths = ['horizon', 'gameplay', 'portal', chartPath];
 const seed = {horizon:'0.1.0',gameplay:'0.1.0',portal:'0.1.0',[chartPath]:'0.1.0'};
@@ -145,10 +148,11 @@ function publicationContract() {
   assert.equal(config['separate-pull-requests'],false);
   assert.match(config['bootstrap-sha'],/^[0-9a-f]{40}$/);
   assert.deepEqual(Object.keys(current).sort(),[...paths].sort());
-  assert.equal(fs.readFileSync(path.join(root,'horizon/version.txt'),'utf8').trim(),current.horizon);
-  assert.match(fs.readFileSync(path.join(root,'gameplay/Cargo.toml'),'utf8'),new RegExp(`^version = "${current.gameplay.replaceAll('.','\\.')}"$`,'m'));
-  assert.match(fs.readFileSync(path.join(root,'portal/Cargo.toml'),'utf8'),new RegExp(`^version = "${current.portal.replaceAll('.','\\.')}"$`,'m'));
-  assert.equal(YAML.parse(fs.readFileSync(path.join(root,chartPath,'Chart.yaml'),'utf8')).version,current[chartPath]);
+  assert.deepEqual(Object.keys(sourceVersions).sort(),[...paths].sort());
+  assert.equal(fs.readFileSync(path.join(root,'horizon/version.txt'),'utf8').trim(),sourceVersions.horizon);
+  assert.match(fs.readFileSync(path.join(root,'gameplay/Cargo.toml'),'utf8'),new RegExp(`^version = "${sourceVersions.gameplay.replaceAll('.','\\.')}"$`,'m'));
+  assert.match(fs.readFileSync(path.join(root,'portal/Cargo.toml'),'utf8'),new RegExp(`^version = "${sourceVersions.portal.replaceAll('.','\\.')}"$`,'m'));
+  assert.equal(YAML.parse(fs.readFileSync(path.join(root,chartPath,'Chart.yaml'),'utf8')).version,sourceVersions[chartPath]);
   await check('migration does not replay published history',[],{});
   await check('migration chore creates no releases',[{message:'chore: version server components independently',files:['release-please-config.json','.release-please-manifest.json','horizon/version.txt']}],{});
   await check('root documentation does not release packages',[{message:'fix: clarify deployment',files:['README.md']}],{});
