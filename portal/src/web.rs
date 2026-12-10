@@ -1533,13 +1533,14 @@ mod tests {
     }
 
     /// Facts every 2.12 announcement carries, upcoming or open.
-    const V212_FACTS: [&str; 10] = [
+    const V212_FACTS: [&str; 11] = [
         "MAG 2.12 for Windows",
         "<code>play212.magtest.online</code>",
         "Characters start fresh. Your v1.0 characters stay on the v1.0 world.",
         "Everything in the depot is yours.",
         "Finish Training and your character goes to level 70.",
-        "Sabotage on Cosmodrome, Domination on Baku and Acquisition on VOZ, each Valor against S.V.E.R. for now.",
+        "All three factions and every Sabotage, Acquisition and Domination map, with every faction pairing, as on the v1.0 world: each map's home faction defends it, and either of the other two attacks.",
+        "Sabotage: Syr Darya Uplink, Copper Hills Relay and Darien Network. Acquisition: Aralkum Mechanical, Elk Bay Logistics and Corvus Research. Domination: Absheron Refinery, Alyeska Terminus and Flores Basin Transfer.",
         "push-to-talk on K",
         "One magtest.online account works in both",
         "the project distributes no game files",
@@ -1588,8 +1589,8 @@ mod tests {
         assert!(
             html.contains("One magtest.online account works on both the v1.0 and the 2.12 world.")
         );
-        // Only the modes play212 runs.
-        for absent in ["Escalation", "Interdiction"] {
+        // Only the modes play212 runs, and no limits it has outgrown.
+        for absent in ["Escalation", "Interdiction", "for now", "Cosmodrome"] {
             assert!(!html.contains(absent), "{absent}");
         }
     }
