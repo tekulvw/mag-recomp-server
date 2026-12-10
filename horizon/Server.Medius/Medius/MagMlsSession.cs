@@ -42,10 +42,9 @@ namespace Server.Medius
         public bool IsExpired(DateTime now) => IsBound && (now - _lastActivity).TotalSeconds >= 120;
         // Why the last plugin message went unanswered before reaching a handler, or null.
         public string LastRefusal { get; private set; }
-        // Lower-case hex of the first bytes of an unanswered message, so a capture can name it.
-        public static string PayloadHead(byte[] payload, int limit = 64) =>
-            payload == null ? "" : Convert.ToHexString(payload, 0, Math.Min(payload.Length, limit)).ToLowerInvariant() +
-                (payload.Length > limit ? "..." : "");
+        // The first bytes of an unanswered message as hex, so a capture can name it; credentials
+        // and long unknown bodies are redacted (see MagPayloadLog).
+        public string PayloadHead(byte[] payload, int limit = 64) => MagPayloadLog.Describe(ApplicationId, payload, limit);
         public IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> HandleMany(RT_MSG_CLIENT_APP_TO_PLUGIN envelope, DateTime now)
         {
             LastRefusal = null;
