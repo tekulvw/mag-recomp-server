@@ -26,7 +26,7 @@
       "component": "portal-212"
     }
   },
-  "versioning": "prerelease",
+  "versioning": "default",
   "prerelease": true,
   "prerelease-type": "v212"
 }

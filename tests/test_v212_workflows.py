@@ -23,7 +23,9 @@ class V212WorkflowsTests(unittest.TestCase):
         self.assertEqual(set(spec['jobs']), {'candidate'})
         config = json.loads((ROOT / step['with']['config-file']).read_text())
         stable = json.loads((ROOT / 'release-please-config.json').read_text())
-        self.assertEqual(config['versioning'], 'prerelease')
+        # The manifest already carries the -v212 suffix, and default bumps keep it
+        # (0.16.0-v212 -> 0.17.0-v212). Prerelease versioning would count 212 up instead.
+        self.assertEqual(config['versioning'], 'default')
         self.assertTrue(config['prerelease'])
         self.assertEqual(config['prerelease-type'], 'v212')
         self.assertEqual(set(config['packages']), set(stable['packages']))
