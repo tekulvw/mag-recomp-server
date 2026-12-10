@@ -11,6 +11,34 @@ use crate::game_admin::GameAdmin;
 use crate::ticket::{self, TicketClaims, TicketError};
 use crate::tokens;
 
+/// What the public pages say about MAG 2.12 for Windows and its world
+/// (`PORTAL_ANNOUNCE_V212`). Off by default, so the site can be deployed before the launch with
+/// nothing about 2.12 showing, then switched to `upcoming` and `open` without a new build.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum AnnounceV212 {
+    /// Nothing about 2.12: the site describes the v1.0 world only.
+    #[default]
+    Off,
+    /// 2.12 is announced with its opening date and is not yet playable.
+    Upcoming,
+    /// 2.12 is playable: the announcement, how to play and the account panel say so.
+    Open,
+}
+
+impl AnnounceV212 {
+    pub fn upcoming(self) -> bool {
+        self == Self::Upcoming
+    }
+
+    pub fn open(self) -> bool {
+        self == Self::Open
+    }
+
+    pub fn shown(self) -> bool {
+        self != Self::Off
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// Scheme and host the site is served at, without a trailing slash.
@@ -35,6 +63,8 @@ pub struct Settings {
     pub game_admin: Option<GameAdmin>,
     /// Player reports one account may file in 24 hours (`PORTAL_PLAYER_REPORTS_PER_DAY`).
     pub player_reports_per_day: i64,
+    /// What the public pages say about MAG 2.12 (`PORTAL_ANNOUNCE_V212`).
+    pub announce_v212: AnnounceV212,
 }
 
 impl Settings {
@@ -57,6 +87,7 @@ impl Settings {
             owner_emails: Vec::new(),
             game_admin: None,
             player_reports_per_day: crate::player_reports::DEFAULT_PER_DAY,
+            announce_v212: AnnounceV212::Off,
         })
     }
 }

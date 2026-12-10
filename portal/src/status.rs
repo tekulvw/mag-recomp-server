@@ -108,6 +108,7 @@ pub fn servers_from_env(
         };
         let name = var("NAME").unwrap_or_else(|| match id {
             "live" => "Live".to_owned(),
+            "play212" => "MAG 2.12".to_owned(),
             other => other.to_owned(),
         });
         servers.push(StatusServer {
@@ -365,6 +366,8 @@ pub fn mode_name(game_type: u8) -> &'static str {
         0 => "Sabotage",
         1 => "Acquisition",
         2 => "Domination",
+        4 => "Escalation",
+        5 => "Interdiction",
         _ => "Unknown mode",
     }
 }
@@ -1289,7 +1292,56 @@ mod tests {
         }
         // Without the admin panel's game server, live needs its own settings.
         assert!(servers_from_env(None, env(&[("PORTAL_STATUS_SERVERS", "live")])).is_err());
+
+        // The 2.12 world beside live: a readable default name, its own admin API and host.
+        let servers = servers_from_env(
+            Some(&live),
+            env(&[
+                ("PORTAL_STATUS_SERVERS", "live,play212"),
+                (
+                    "PORTAL_STATUS_PLAY212_ADMIN_URL",
+                    "http://play212.example.test:10490",
+                ),
+                ("PORTAL_STATUS_PLAY212_ADMIN_SECRET_FILE", &secret),
+                ("PORTAL_STATUS_PLAY212_HOST", "play212.magtest.online"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(servers[1].id, "play212");
+        assert_eq!(servers[1].name, "MAG 2.12");
+        assert_eq!(servers[1].host.as_deref(), Some("play212.magtest.online"));
+        assert!(!servers[1].staff_only);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn play212_world_views() {
+        let mut worlds = vec![
+            world("sabotage", "open", 0, false),
+            world("domination", "open", 2, true),
+            world("acquisition", "open", 1, false),
+        ];
+        let m = worlds[1].current.as_mut().unwrap();
+        m.attacking_faction = 0;
+        m.defending_faction = 2;
+        let polled = Polled {
+            ok: Some((at(0), status(worlds))),
+            checked: Some(at(0)),
+            error: None,
+        };
+        let view = server_view(&server("play212", false), &polled, at(5), STALE);
+        assert_eq!(view.state, Health::Up);
+        let modes: Vec<_> = view.worlds.iter().flat_map(|w| w.modes.clone()).collect();
+        assert_eq!(modes, ["Sabotage", "Domination", "Acquisition"]);
+        let m = view.worlds[1].current.as_ref().unwrap();
+        assert_eq!(
+            (m.mode, m.attackers, m.defenders),
+            ("Domination", "Valor", "SVER")
+        );
+        // 2.12's other game types have names, should a server ever report them.
+        assert_eq!(mode_name(4), "Escalation");
+        assert_eq!(mode_name(5), "Interdiction");
+        assert_eq!(mode_name(3), "Unknown mode");
     }
 
     #[test]

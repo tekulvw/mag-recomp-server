@@ -298,6 +298,8 @@ struct HomePage {
     /// The public server status and banner, from the in-memory cache: no session needed.
     view: crate::status::StatusView,
     configured: bool,
+    /// What the page says about MAG 2.12 (`PORTAL_ANNOUNCE_V212`).
+    v212: crate::config::AnnounceV212,
 }
 
 #[derive(Template)]
@@ -642,6 +644,7 @@ async fn home(State(state): Shared, headers: HeaderMap) -> PageResult {
             nav_csrf: session.map(|s| s.csrf_token),
             configured: !view.servers.is_empty(),
             view,
+            v212: state.settings.announce_v212,
         },
     ))
 }
@@ -1512,6 +1515,84 @@ async fn api_ticket_keys(State(state): Shared) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::AnnounceV212;
+
+    fn home_page(v212: AnnounceV212) -> String {
+        let status =
+            crate::status::StatusService::new(Vec::new(), std::time::Duration::from_secs(15));
+        let view = status.view(OffsetDateTime::now_utc(), false);
+        HomePage {
+            nav_csrf: None,
+            player_name: None,
+            configured: false,
+            view,
+            v212,
+        }
+        .render()
+        .unwrap()
+    }
+
+    /// Facts every 2.12 announcement carries, upcoming or open.
+    const V212_FACTS: [&str; 10] = [
+        "MAG 2.12 for Windows",
+        "<code>play212.magtest.online</code>",
+        "Characters start fresh. Your v1.0 characters stay on the v1.0 world.",
+        "Everything in the depot is yours.",
+        "Finish Training and your character goes to level 70.",
+        "Sabotage on Cosmodrome, Domination on Baku and Acquisition on VOZ, each Valor against S.V.E.R. for now.",
+        "push-to-talk on K",
+        "One magtest.online account works in both",
+        "the project distributes no game files",
+        "The v1.0 world, <code>play.magtest.online</code>, is unchanged: macOS, Linux and v1.0 players keep playing there with their existing characters.",
+    ];
+
+    #[test]
+    fn home_page_without_the_2_12_announcement() {
+        let html = home_page(AnnounceV212::Off);
+        assert!(!html.contains("2.12"), "{html}");
+        assert!(!html.contains("play212"));
+        assert!(html.contains("Community server · play.magtest.online"));
+        assert!(html.contains("MAG connects to <code>play.magtest.online</code> by default."));
+        // Launcher linking is described as it works today.
+        assert!(html.contains("enter its code at <a href=\"/link\">magtest.online/link</a>."));
+        assert!(!html.contains("upcoming release"));
+    }
+
+    #[test]
+    fn home_page_announces_2_12_before_it_opens() {
+        let html = home_page(AnnounceV212::Upcoming);
+        for fact in V212_FACTS {
+            assert!(html.contains(fact), "missing {fact:?}");
+        }
+        assert!(html.contains("Opens Friday, 11 December 2026"));
+        assert!(html.contains("opens on Friday, 11 December 2026"));
+        assert!(!html.contains("Now open"));
+        // The rest of the page still describes v1.0 only until it opens.
+        assert!(html.contains("Community server · play.magtest.online"));
+        assert!(html.contains("MAG connects to <code>play.magtest.online</code> by default."));
+        assert!(!html.contains("both the v1.0 and the 2.12 world"));
+    }
+
+    #[test]
+    fn home_page_once_2_12_is_open() {
+        let html = home_page(AnnounceV212::Open);
+        for fact in V212_FACTS {
+            assert!(html.contains(fact), "missing {fact:?}");
+        }
+        assert!(html.contains("Now open") && !html.contains("11 December"));
+        assert!(html.contains("Community servers · play.magtest.online · play212.magtest.online"));
+        assert!(html.contains("Windows 10/11 (builds MAG 2.12)"));
+        assert!(html.contains(
+            "MAG v1.0 plays on <code>play.magtest.online</code> and MAG 2.12 on <code>play212.magtest.online</code>."
+        ));
+        assert!(
+            html.contains("One magtest.online account works on both the v1.0 and the 2.12 world.")
+        );
+        // Only the modes play212 runs.
+        for absent in ["Escalation", "Interdiction"] {
+            assert!(!html.contains(absent), "{absent}");
+        }
+    }
 
     #[test]
     fn stamps() {

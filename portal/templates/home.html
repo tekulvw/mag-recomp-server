@@ -4,7 +4,7 @@
 <div id="status-banner">{% if let Some(b) = view.banner %}<p class="banner" role="status"><strong>Notice:</strong> {{ b.message }}{% if let Some(t) = b.restart %} <span class="quiet">Back by {{ t }}.</span>{% endif %}</p>{% endif %}</div>
 <section class="hero">
   <div>
-    <p class="eyebrow">Community server · play.magtest.online</p>
+    <p class="eyebrow">{% if v212.open() %}Community servers · play.magtest.online · play212.magtest.online{% else %}Community server · play.magtest.online{% endif %}</p>
     <h1>MAG,<br>playable<br><em>again.</em></h1>
     <p class="lede">
       <a href="https://github.com/tekulvw/mag-recomp">mag-recomp</a> is a native static recompilation of
@@ -24,9 +24,33 @@
     <p class="eyebrow">Your account</p>
     <h2>One name, yours alone</h2>
     <p>Sign in with Google and claim your player name: nobody else can then play under it, and your characters follow you to any computer.</p>
-    <p class="quiet">Linking the MAG launcher to your account arrives in an upcoming release; until then the server still signs players in by name.</p>
+    <p class="quiet">In the MAG launcher, choose to link your account, then enter its code at <a href="/link">magtest.online/link</a>.{% if v212.open() %} One magtest.online account works on both the v1.0 and the 2.12 world.{% endif %}</p>
   </div>
 </section>
+{% if v212.shown() %}
+
+<section id="v212" class="split announce">
+  <div>
+    <p class="eyebrow">{% if v212.upcoming() %}Opens Friday, 11 December 2026{% else %}Now open{% endif %}</p>
+    <h2>MAG 2.12 for Windows</h2>
+    <p>{% if v212.upcoming() %}MAG 2.12 for Windows opens on Friday, 11 December 2026, on its own world: <code>play212.magtest.online</code>.{% else %}MAG 2.12 for Windows plays on its own world: <code>play212.magtest.online</code>.{% endif %}</p>
+    <ul>
+      <li>Characters start fresh. Your v1.0 characters stay on the v1.0 world.</li>
+      <li>Everything in the depot is yours.</li>
+      <li>Finish Training and your character goes to level 70.</li>
+      <li>Sabotage on Cosmodrome, Domination on Baku and Acquisition on VOZ, each Valor against S.V.E.R. for now.</li>
+      <li>In-match voice if you turn it on: push-to-talk on K.</li>
+    </ul>
+    <p>The two versions speak different online protocols, so the 2.12 world is separate from the v1.0 world. One magtest.online account works in both: the first 2.12 launch carries over your v1.0 account link, name, settings and controls once, and never changes your v1.0 settings.</p>
+  </div>
+  <div>
+    <h3>What you need</h3>
+    <p>You supply your own MAG 2.12 game files; the project distributes no game files. Besides what every version needs (under <a href="#play">How to play</a>), 2.12 needs the official update PKG <code>UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg</code> plus the four patch PSARCs, or a complete disc-edition 2.12 install (a folder or .zip). The digital edition (NPUA70126) is not supported yet.</p>
+    <p>The Windows installer builds 2.12 from client release 0.17.0 on; v0.16.0 and earlier build v1.0. Pointed at a v1.0 MAG folder, it upgrades it to 2.12, keeping saves, settings, logs and <em>Go back</em>.</p>
+    <p>The v1.0 world, <code>play.magtest.online</code>, is unchanged: macOS, Linux and v1.0 players keep playing there with their existing characters.</p>
+  </div>
+</section>
+{% endif %}
 
 <section id="status" class="server-status">
   <h2>Server status: <span id="status-headline">{{ view.headline }}</span></h2>
@@ -38,12 +62,12 @@
   <h2>How to play</h2>
   <ol class="tiles">
     <li class="tile"><span class="num">01</span><h3>Bring your own copy</h3>
-      <p>An unmodified disc dump of the retail v1.0 release (BCUS98110). Nothing from the game is ever downloaded or shared.</p></li>
+      <p>Your own complete, unmodified disc edition (BCUS98110, US), the firmware module <code>libsre.prx</code>, and your own RPCS3 to decrypt the files the installer names.{% if v212.open() %} MAG 2.12 also needs the 2.12 update (<a href="#v212">above</a>).{% endif %} The installer never downloads game content, firmware or RPCS3, and nothing from the game is ever shared.</p></li>
     <li class="tile"><span class="num">02</span><h3>Build it on your computer</h3>
-      <p>Get the installer for macOS (Apple Silicon), Windows 10/11 or Ubuntu 24.04+ from the
-      <a href="https://github.com/tekulvw/mag-recomp/releases">releases</a>, choose your game folder and click <em>Build MAG</em>. About an hour and 20&nbsp;GB.</p></li>
+      <p>Get the installer for {% if v212.open() %}Windows 10/11 (builds MAG 2.12), macOS (Apple Silicon) or Ubuntu 24.04+ (both build v1.0){% else %}macOS (Apple Silicon), Windows 10/11 or Ubuntu 24.04+{% endif %} from the
+      <a href="https://github.com/tekulvw/mag-recomp/releases">releases</a>, choose your game folder and click <em>Build MAG</em>. About an hour and 20&nbsp;GB. The in-app updater is inactive, so download each new installer by hand.</p></li>
     <li class="tile"><span class="num">03</span><h3>Pick your name and play</h3>
-      <p>MAG connects to <code>play.magtest.online</code> by default. A controller is the recommended way to play.</p></li>
+      <p>{% if v212.open() %}MAG v1.0 plays on <code>play.magtest.online</code> and MAG 2.12 on <code>play212.magtest.online</code>.{% else %}MAG connects to <code>play.magtest.online</code> by default.{% endif %} A controller is the recommended way to play.</p></li>
   </ol>
   <p class="quiet">The <a href="https://github.com/tekulvw/mag-recomp#for-players">player guide</a> covers first launch on each system, controls and settings.</p>
 </section>
