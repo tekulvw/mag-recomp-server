@@ -103,7 +103,7 @@ namespace Server.Medius
     {
         public static MagFactionSelection Select(IReadOnlyList<MagQueuedHuman> waiting,
             IReadOnlyList<MagMatchProfile> profiles, int minimumPlayers, int maximumPlayers,
-            int[] minimumPerTeam, Func<int, int> nextRandom)
+            int[] minimumPerTeam, Func<int, int> nextRandom, bool preferQueuedOpponent = false)
         {
             var ordered = ValidateWaiting(waiting);
             ValidateOptions(minimumPlayers, maximumPlayers, minimumPerTeam);
@@ -133,7 +133,8 @@ namespace Server.Medius
             if (candidates[0].Profile.ThreeFaction) return candidates[Draw(nextRandom, candidates.Length)];
             var opponents = candidates.Select(selection => selection.Profile.AttackingFaction == oldest.Faction
                 ? selection.Profile.DefendingFaction : selection.Profile.AttackingFaction).Distinct().OrderBy(f => f).ToArray();
-            byte opponent = opponents[Draw(nextRandom, opponents.Length)];
+            byte opponent = (preferQueuedOpponent ? QueuedOpponent(ordered, oldest.GameType, opponents) : null) ??
+                opponents[Draw(nextRandom, opponents.Length)];
             // Draw roles independently of map/profile count. Multiple maps with
             // the same ordered factions use the first feasible supplied profile.
             var orientations = candidates.Where(selection => selection.Profile.AttackingFaction == opponent ||
@@ -141,6 +142,29 @@ namespace Server.Medius
                 .GroupBy(selection => selection.Profile.AttackingFaction == oldest.Faction)
                 .OrderByDescending(group => group.Key).Select(group => group.First()).ToArray();
             return orientations[Draw(nextRandom, orientations.Length)];
+        }
+
+        /// <summary>Of the opponent factions a formation may face, the one with the most humans queued for the
+        /// mode, the older queue on a tie; null when none has a queued human (the opponent is then drawn).
+        /// 2.12 local worlds use it, so a human whose faction several attackers share (S.V.E.R. on Sabotage)
+        /// is matched against a faction that is waiting rather than one nobody queued for.</summary>
+        static byte? QueuedOpponent(MagQueuedHuman[] ordered, int gameType, IReadOnlyList<byte> opponents)
+        {
+            byte? best = null;
+            int bestSize = 0, bestFirst = int.MaxValue;
+            foreach (byte faction in opponents)
+            {
+                int size = 0, first = int.MaxValue;
+                for (int i = 0; i < ordered.Length; i++)
+                {
+                    if (ordered[i].GameType != gameType || ordered[i].Faction != faction) continue;
+                    size += ordered[i].Size;
+                    first = Math.Min(first, i);
+                }
+                if (size > bestSize || (size == bestSize && size > 0 && first < bestFirst))
+                { best = faction; bestSize = size; bestFirst = first; }
+            }
+            return best;
         }
 
         /// <summary>Human total required to form a new match on this profile: one per team unless the

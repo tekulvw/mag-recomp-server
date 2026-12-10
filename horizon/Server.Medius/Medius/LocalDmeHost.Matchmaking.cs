@@ -91,6 +91,17 @@ namespace Server.Medius
                 !profile.LargeWorld || profile.MaximumPlayers <= _options.WorldCapacity).ToArray());
             if (profiles.Count != hello.MatchProfiles.Count)
                 Logger.Info($"Gameplay world capacity {_options.WorldCapacity}: {hello.MatchProfiles.Count - profiles.Count} larger match profile(s) not offered.");
+            if (!InRegistry && _options.PartialFactionPairs)
+            {
+                // A partial-pair world offers only rows whose factions the operator allows (the main
+                // world's MagAllowedFactions), the list character creation and the MAPS faction mask read.
+                var allowed = Array.AsReadOnly(profiles.Where(profile => profile.TeamFactions.All(_allowedFactions.Contains)).ToArray());
+                if (allowed.Count == 0)
+                    throw new IOException("No advertised match profile is served by the allowed factions.");
+                if (allowed.Count != profiles.Count)
+                    Logger.Warn($"Allowed factions {string.Join(",", _allowedFactions.OrderBy(f => f))}: {profiles.Count - allowed.Count} match profile(s) not offered.");
+                profiles = allowed;
+            }
             if (InRegistry)
             {
                 profiles = Array.AsReadOnly(profiles.Where(profile =>
@@ -339,7 +350,8 @@ namespace Server.Medius
                         int maximum=StandaloneHumanMaximum(PlacementStartup.MinimumPlayers,PlacementTeamMinima);
                         if(maximum==0)return;
                         var selection=MagFactionMatchmaking.Select(_humanQueue.Snapshot().Select(e=>e.Human).ToArray(),
-                            _matchProfiles,PlacementStartup.MinimumPlayers,maximum,PlacementTeamMinima,RandomNumberGenerator.GetInt32);
+                            _matchProfiles,PlacementStartup.MinimumPlayers,maximum,PlacementTeamMinima,RandomNumberGenerator.GetInt32,
+                            preferQueuedOpponent:_options.GameplayProtocol==1793);
                         if(selection==null)return;
                         if(!AdvanceTerminalCohort())return;
                         _formedProfile=selection.Profile;_formationId=Id();

@@ -61,7 +61,12 @@ namespace Server.Medius
             return new LocalDmeHostOptions(settings.MagApplicationId, settings.MagGameType, settings.MagMinimumPlayers,
                 settings.MagMaximumPlayers, settings.MagMinimumPlayersPerTeam, settings.MagAllowedFactions,
                 network.Address, network.GameTcpPort)
-            { GameplayProtocol = settings.MagApplicationId == 20231 && settings.MagProtocolVersion == 1793 ? 1793u : null };
+            {
+                GameplayProtocol = settings.MagApplicationId == 20231 && settings.MagProtocolVersion == 1793 ? 1793u : null,
+                // A 2.12 main world serves the pairs its worker advertises (Sabotage Valor and Raven
+                // against S.V.E.R.), as the 2.12 extra worlds do; v1.0 keeps requiring every pair.
+                PartialFactionPairs = settings.MagApplicationId == 20231 && settings.MagProtocolVersion == 1793,
+            };
         }
     }
 }

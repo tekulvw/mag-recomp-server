@@ -7,6 +7,16 @@ Horizon requires all six ordered faction pairs for every mode advertised by the
 registry. Profiles select the defender-owned home map; saved characters retain
 their own faction, equipment and account identity.
 
+2.12 local worlds (protocol 1793, no registry) serve only the pairs their worker
+advertises: the extra worlds (`MAG_V212_*_GAMEPLAY_HOST`) and the main world,
+for example a Sabotage worker with Valor and Raven rows against S.V.E.R. A join
+from a faction no advertised row of its mode includes is refused at once. The
+main world also drops rows naming a faction outside its `MagAllowedFactions`
+(logged), so that list stays the one switch for character creation, the MAPS
+faction mask and matchmaking. A bot-filled main world needs per-side minima
+`MagMinimumPlayersPerTeam: [0, 0]` for one human to start; unset means `[1, 1]`
+in profile operation.
+
 For Sabotage and Acquisition:
 
 1. Queue authenticated human intent before allocating a DME client or reservation.
@@ -20,6 +30,10 @@ For Sabotage and Acquisition:
 3. Prioritize the longest-waiting eligible faction, randomly choose an eligible
    opponent, then independently draw a feasible attacker/defender orientation.
    Map/profile counts do not weight faction selection. Other factions stay queued.
+   2.12 local worlds choose the opponent from the queue instead: the eligible
+   opponent faction with the most humans queued for the mode, the older queue
+   on a tie, and draw only when no eligible opponent has anyone queued. A
+   S.V.E.R. human on 2.12 Sabotage then meets the attacker faction that is waiting.
 4. Acknowledge the exact profile and formation identity on an idle Rust worker,
    then configure its human quorum. Only then admit the selected cohort.
 5. Lock the pairing for that cohort. Late joins fill only its two factions within
@@ -54,8 +68,9 @@ Queue callbacks and cleanup retain their owner/session checks.
 
 The source supports one active DME/Rust world, with queued waiting cohorts.
 This is not concurrent multi-world hosting. Global legacy
-`MagAllowedFactions`/`MagGameType` availability applies to fixed operation;
-in registry mode the acknowledged profile matrix controls served modes/factions.
+`MagAllowedFactions`/`MagGameType` availability applies to fixed operation
+(and filters a 2.12 main world's profiles, above); in registry mode the
+acknowledged profile matrix controls served modes/factions.
 `MagAllowedFactions` also limits character creation in every mode: the MAPS
 hello faction mask carries bit `f` for each allowed wire faction `f` (7 when
 unset), which is the list the client offers at character creation, and MAS
