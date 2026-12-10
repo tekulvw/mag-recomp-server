@@ -28,7 +28,7 @@ as for tickets) and `Content-Type: application/json`. The body is at most 4 MiB.
 | `schema_version` | `1`. |
 | `report_id` | A UUID version 4 the launcher generates; the idempotency key. Any case; stored lowercase. |
 | `trigger` | `crash`, `launch_error`, `halt`, `slow_frames`, `audio`, `network`, `manual` or `update_failed`. `network`: the game server went silent for 2 s or more during a match while the client's frames kept coming; its `metrics` carry the network section and the timeline of frame-rate dips and network gaps (mag-recomp's docs/player-settings.md, "Frame-rate dips and network gaps"). |
-| `client` | Required JSON object with `version` (a string of 1 to 64 characters) and `platform` (`macos`, `linux` or `windows`); any other fields are free-form. At most 16 KiB serialized. |
+| `client` | Required JSON object with `version` (a string of 1 to 64 characters) and `platform` (`macos`, `linux` or `windows`), and optionally `retail_target` (below); any other fields are free-form. At most 16 KiB serialized. |
 | `session` | Optional JSON object (or `null`), free-form, such as `start`, `end` (RFC 3339), `server`, `exit_code`, `duration_s` and `user_comment` (below). At most 12 KiB serialized. |
 | `metrics` | Optional JSON object (or `null`), free-form, such as a frame-time histogram, slow-frame counts, p50/p95/p99, hitches, audio underruns and drift. At most 64 KiB serialized. |
 | `logs` | Optional map of log name to `{"encoding": "gzip+base64", "data": "<base64>"}`. Names match `^[a-z0-9][a-z0-9._-]{0,63}$`; at most 8 logs; each decoded log at most 2 MiB and all of them together at most 3 MiB; each must start with the gzip magic bytes `1f 8b`. |
@@ -40,6 +40,13 @@ The 12 KiB cap on `session` holds the longest comment in any characters (at most
 serialized, when every character is escaped as `\u00XX`) with more than 4 KiB left for the other
 fields. Staff tools show a comment only when it is a string with something besides white space in
 it; any other value is kept as free-form JSON and shown only in the session JSON.
+
+`client.retail_target` names the retail game build the launcher runs: `retail-v1.0` or
+`retail-v2.12`. It is optional, so launchers older than the field still send valid reports; absent
+or `null`, the report's game version is unknown. Any other value is refused with
+`400 invalid_report` and the detail `client.retail_target must be retail-v1.0 or retail-v2.12`,
+rather than stored: the stored column only ever holds a known build, and no free text reaches a
+metadata-only report. A launcher that runs a newer build needs a portal that lists it first.
 
 Any other top-level field, or another field inside a log entry, is refused. `client`, `session` and
 `metrics` are stored as given (JSONB), with sizes measured on their serialized form. Logs are stored
@@ -73,7 +80,7 @@ failure; the next launcher startup sends it through the existing opted-in, linke
 The installer never sends a portal request. Existing authentication, idempotency, allowance and
 retention rules apply.
 
-For this trigger `client` contains only `platform` and `version`, and `session` contains only an
+For this trigger `client` contains only `platform`, `version` and optionally `retail_target`, and `session` contains only an
 `update` object with exactly `from_version`, `to_version`, `phase`, `error_class`,
 `stage_durations_ms` and boolean `rollback`. Version strings are `unknown` or a bounded numeric
 version (two to four dot-separated components of at most six digits, optional `v` prefix and an
@@ -96,7 +103,9 @@ it.
 ## Storage and retention
 
 Rows live in the `reports` table (migration `0004_reports.sql`): the report ID, account, time
-received, trigger, platform, client version, the `client`, `session` and `metrics` JSON, the log
+received, trigger, platform, client version, retail target (migration
+`0010_reports_retail_target.sql`; NULL for reports that name none, including every report stored
+before it), the `client`, `session` and `metrics` JSON, the log
 names and their total compressed size. No client address is kept. The rows are small; logs never
 go into PostgreSQL.
 
@@ -143,8 +152,8 @@ staff) removes its reports' logs and, with the account, their rows.
 ### Admin panel
 
 `/admin/reports` (moderators and up) shows the last 14 days' counts per trigger and platform and the
-newest 100 reports, filtered by player name, trigger, platform and whether they carry a player
-comment, with the first 60 characters of each comment on one line. Each report's page shows its
+newest 100 reports, filtered by player name, trigger, platform, game version (a retail target, or
+`unknown` for reports that name none) and whether they carry a player comment, with the first 60 characters of each comment on one line. Each report's page shows its
 metadata, the whole comment (line breaks kept), and its metrics, session and client JSON. Only
 admins and owners can download a log; the download is the log decompressed (at most 64 MiB) as
 `text/plain` attachment, through a form carrying the session's CSRF token, and goes to the audit log
@@ -157,8 +166,8 @@ Run with `DATABASE_URL` set. `log` and `delete` also need the report store setti
 
 | Command | Effect |
 | --- | --- |
-| `mag-portal admin reports list [--account NAME] [--trigger T] [--platform P] [--since RFC3339 \| --days N] [--has-comment] [--limit N]` | Reports, newest first (default 50): ID, time, player and account, trigger, platform, version, log count and size, and the first 60 characters of the player comment on one line (`-` for none). `--has-comment` lists only reports with one. |
-| `mag-portal admin reports show <report_id>` | Metadata, the whole player comment (each line indented two spaces, or `comment none`) and the client, session and metrics JSON. |
+| `mag-portal admin reports list [--account NAME] [--trigger T] [--platform P] [--retail-target retail-v1.0\|retail-v2.12\|unknown] [--since RFC3339 \| --days N] [--has-comment] [--limit N]` | Reports, newest first (default 50): ID, time, player and account, trigger, platform, version, retail target (`unknown` for none), log count and size, and the first 60 characters of the player comment on one line (`-` for none). `--has-comment` lists only reports with one. |
+| `mag-portal admin reports show <report_id>` | Metadata (with `retail_target`, `unknown` for none), the whole player comment (each line indented two spaces, or `comment none`) and the client, session and metrics JSON. |
 | `mag-portal admin reports log <report_id> <name>` | One log, decompressed (at most 64 MiB), to stdout. Audit-logged as `read report log`. |
 | `mag-portal admin reports stats [--days N]` | Counts per UTC day, trigger and platform (default 14 days). |
 | `mag-portal admin reports delete <report_id>` | Deletes the report and its logs. Audit-logged as `delete report`. |

@@ -3,7 +3,7 @@
 {% block content %}
 {% include "admin_nav.html" %}
 <h1>Reports</h1>
-<p>Performance and error reports that launchers send, with their logs.{% if enabled %} Kept {{ retention_days }} days.{% else %} <strong>Reports are turned off on this server</strong> (<code>PORTAL_REPORTS</code>); launchers get 503 and existing logs cannot be read here.{% endif %} Only admins can download logs.</p>
+<p>Performance and error reports that launchers send, with their logs. The game version is the retail build the launcher names; older launchers do not say, so theirs show as unknown.{% if enabled %} Kept {{ retention_days }} days.{% else %} <strong>Reports are turned off on this server</strong> (<code>PORTAL_REPORTS</code>); launchers get 503 and existing logs cannot be read here.{% endif %} Only admins can download logs.</p>
 <h2>Last 14 days</h2>
 <div class="table-scroll">
 <table>
@@ -26,6 +26,10 @@
     <option value="">Any platform</option>
     {% for p in platforms %}<option value="{{ p }}"{% if platform == **p %} selected{% endif %}>{{ p }}</option>{% endfor %}
   </select>
+  <select name="target" aria-label="Game version">
+    <option value="">Any game version</option>
+    {% for g in targets %}<option value="{{ g }}"{% if target == **g %} selected{% endif %}>{{ g }}</option>{% endfor %}
+  </select>
   <select name="comment" aria-label="Comment">
     <option value="">With or without a comment</option>
     <option value="yes"{% if has_comment %} selected{% endif %}>With a comment</option>
@@ -35,10 +39,10 @@
 {% if rows.is_empty() %}<p class="quiet">No reports match.</p>{% else %}
 <div class="table-scroll">
 <table>
-  <thead><tr><th>Received</th><th>Player</th><th>Trigger</th><th>Platform</th><th>Version</th><th>Logs</th><th>Comment</th><th></th></tr></thead>
+  <thead><tr><th>Received</th><th>Player</th><th>Trigger</th><th>Platform</th><th>Version</th><th>Game</th><th>Logs</th><th>Comment</th><th></th></tr></thead>
   <tbody>
   {% for r in rows %}
-  <tr><td>{{ r.received }}</td><td><a href="/admin/users/{{ r.account_id }}">{% if r.player.is_empty() %}account {{ r.account_id }}{% else %}{{ r.player }}{% endif %}</a></td><td>{{ r.trigger }}</td><td>{{ r.platform }}</td><td>{{ r.version }}</td><td>{{ r.logs }}</td><td>{% if r.comment.is_empty() %}<span class="quiet">none</span>{% else %}{{ r.comment }}{% endif %}</td><td><a href="/admin/reports/{{ r.id }}">Details</a></td></tr>
+  <tr><td>{{ r.received }}</td><td><a href="/admin/users/{{ r.account_id }}">{% if r.player.is_empty() %}account {{ r.account_id }}{% else %}{{ r.player }}{% endif %}</a></td><td>{{ r.trigger }}</td><td>{{ r.platform }}</td><td>{{ r.version }}</td><td>{% if r.retail_target.is_empty() %}<span class="quiet">unknown</span>{% else %}{{ r.retail_target }}{% endif %}</td><td>{{ r.logs }}</td><td>{% if r.comment.is_empty() %}<span class="quiet">none</span>{% else %}{{ r.comment }}{% endif %}</td><td><a href="/admin/reports/{{ r.id }}">Details</a></td></tr>
   {% endfor %}
   </tbody>
 </table>
