@@ -93,6 +93,7 @@ holds ticket test vectors for other verifiers; regenerate them with
 | `PORTAL_REPORT_DIR` | for `dir` | Existing, writable folder for report logs. |
 | `PORTAL_REPORT_RETENTION_DAYS` | no | Days reports (rows and logs) are kept (default 30); purged hourly. |
 | `PORTAL_PLAYER_REPORTS_PER_DAY` | no | Player reports one account may file in 24 hours, 1 to 1000 (default 5). See [player reports](../docs/portal-player-reports.md). |
+| `PORTAL_ANNOUNCE_V212` | no | What the home page says about MAG 2.12 for Windows and its world, `play212.magtest.online`: `off` (default; nothing, the page describes the v1.0 world only), `upcoming` (an announcement that 2.12 opens on Friday, 11 December 2026; the rest of the page unchanged) or `open` (the announcement says it is open, and the hero, how-to-play steps and account panel name both worlds). Lets the site be deployed before the launch and switched at it with a restart, no new build. |
 | `PORTAL_LISTEN` | no | Listen address (default `0.0.0.0:8080`). Serve it behind a TLS-terminating proxy. |
 | `PORTAL_DB_ACQUIRE_TIMEOUT_SECONDS` | no | Seconds a request waits for a database connection, 1 to 60 (default 3). After it, API requests answer `503 busy` and pages a "Busy" page, both with `Retry-After`. |
 | `RUST_LOG` | no | Log filter (default `info`). |

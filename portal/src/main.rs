@@ -131,6 +131,10 @@ struct ServeArgs {
     #[arg(long, env = "PORTAL_PLAYER_REPORTS_PER_DAY", default_value_t = mag_portal::player_reports::DEFAULT_PER_DAY,
           value_parser = clap::value_parser!(i64).range(1..=1000))]
     player_reports_per_day: i64,
+    /// What the public pages say about MAG 2.12 for Windows: `off` (nothing), `upcoming`
+    /// (announced with its opening date) or `open` (playable).
+    #[arg(long, env = "PORTAL_ANNOUNCE_V212", value_enum, default_value = "off")]
+    announce_v212: mag_portal::config::AnnounceV212,
     /// Skip migrations at start (run `mag-portal migrate` separately).
     #[arg(long, env = "PORTAL_SKIP_MIGRATIONS")]
     skip_migrations: bool,
@@ -157,6 +161,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     settings.owner_emails = mag_portal::staff::parse_owner_emails(&args.owner_emails);
     settings.font_dir = args.font_dir;
     settings.player_reports_per_day = args.player_reports_per_day;
+    settings.announce_v212 = args.announce_v212;
     settings.client_ip_header = args
         .client_ip_header
         .map(|h| h.trim().to_ascii_lowercase())
