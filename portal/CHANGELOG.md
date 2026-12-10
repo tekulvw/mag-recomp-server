@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0-v212](https://github.com/tekulvw/mag-recomp-server/compare/portal-212-v0.10.0...portal-212-v0.11.0-v212) (2026-12-10)
+
+
+### Features
+
+* **portal:** accept metadata-only installer update failures ([#556](https://github.com/tekulvw/mag-recomp-server/issues/556)) ([b36a563](https://github.com/tekulvw/mag-recomp-server/commit/b36a563984c2bbf74e14a1abdd00e9816e6cd6b0))
+* **portal:** add optional stateless 2.12 news service ([#444](https://github.com/tekulvw/mag-recomp-server/issues/444)) ([99aa315](https://github.com/tekulvw/mag-recomp-server/commit/99aa315c4f691070408b67a2cf434b11d5653e13))
+
 ## [0.12.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.11.0...portal-v0.12.0) (2026-12-04)
 
 
