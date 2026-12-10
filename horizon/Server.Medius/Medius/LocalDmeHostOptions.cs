@@ -36,9 +36,7 @@ namespace Server.Medius
             if (advertisedAddress?.AddressFamily != AddressFamily.InterNetwork || advertisedAddress.Equals(IPAddress.Any) ||
                 advertisedAddress.GetAddressBytes()[0] >= 224 || gameTcpPort == 0)
                 throw new ArgumentException("Local gameplay requires a unicast IPv4 address and TCP port.");
-            var factions = allowedFactions == null ? new[] { 0, 1, 2 } : (int[])allowedFactions.Clone();
-            if (factions.Length == 0 || factions.Any(faction => faction < 0 || faction > 2) || factions.Distinct().Count() != factions.Length)
-                throw new ArgumentException("Allowed factions must contain distinct values in 0..2.", nameof(allowedFactions));
+            var factions = MagFactionAvailability.Normalize(allowedFactions);
             var minima = minimumPlayersPerTeam == null ? null : (int[])minimumPlayersPerTeam.Clone();
             StartupPolicy = new MagMatchStartupPolicy(minimumPlayers, maximumPlayers, minima);
             int supportedMaximum = LocalDmeHost.SupportedMaximumPlayers(applicationId, gameType, hasDominationProfiles: true);

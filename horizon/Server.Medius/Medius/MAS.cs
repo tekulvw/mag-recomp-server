@@ -160,18 +160,20 @@ namespace Server.Medius
                             data.MagMasSession.CharacterDataEnabled = Program.Settings.EnableMagCharacterData;
                             data.MagMasSession.LoginRegistry = Program.MagLoginTickets;
                             data.MagMasSession.CharacterStore = Program.CreateCharacterStore();
+                            data.MagMasSession.AllowedFactions = Program.Settings.MagAllowedFactions;
                             data.MagMasSession.PortalTickets = Program.PortalTickets;
                             data.MagMasSession.PortalLiveTimeoutSeconds = Program.GetAppSettingsOrDefault(data.ApplicationId).ClientTimeoutSeconds;
                             replies = data.MagMasSession.HandleMany(true, data.ApplicationId, plugin, Utils.GetHighPrecisionUtcTime());
                             sessionState = data.MagMasSession.State + "/" + data.MagMasSession.StorageStatus;
                             if (Program.PortalTickets != null) sessionState += "/ticket=" + data.MagMasSession.PortalTicketStatus;
-                            refusal = data.MagMasSession.PortalTicketRefusal;
+                            refusal = data.MagMasSession.PortalTicketRefusal ?? data.MagMasSession.CharacterCreateRefusal;
                         }
                         else
                         {
                             data.MagMapsSession.DevelopmentAuthEnabled = Program.Settings.EnableMagDevelopmentAuth;
                             data.MagMapsSession.CharacterStorageEnabled = Program.Settings.EnableMagCharacterStorage;
                             data.MagMapsSession.CharacterStore = Program.CreateCharacterStore();
+                            data.MagMapsSession.AllowedFactions = Program.Settings.MagAllowedFactions;
                             data.MagMapsSession.PortalTickets = Program.PortalTickets;
                             data.MagMapsSession.PortalLiveTimeoutSeconds = Program.GetAppSettingsOrDefault(data.ApplicationId).ClientTimeoutSeconds;
                             replies = data.MagMapsSession.HandleMany(true, data.ApplicationId, plugin, Utils.GetHighPrecisionUtcTime());

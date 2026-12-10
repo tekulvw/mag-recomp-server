@@ -19,6 +19,10 @@ namespace Server.Medius
         public MagLoginRegistry LoginRegistry { get; set; }
         public bool CharacterStorageEnabled { get; set; }
         public LocalCharacterStore CharacterStore { get; set; }
+        /// <summary>Configured <c>MagAllowedFactions</c>; null allows every faction.</summary>
+        public int[] AllowedFactions { get; set; }
+        /// <summary>Staff log line when the last message refused a character for its faction; null otherwise.</summary>
+        public string CharacterCreateRefusal { get; private set; }
         public string StorageStatus { get; private set; } = "inactive";
         public string AuthenticatedAccount { get; private set; }
         /// <summary>Portal tickets in required mode; null keeps the development identity policy.</summary>
@@ -57,6 +61,7 @@ namespace Server.Medius
             RT_MSG_CLIENT_APP_TO_PLUGIN envelope, DateTime now)
         {
             PortalTicketRefusal = null;
+            CharacterCreateRefusal = null;
             if (!enabled || !MagPluginRouting.IsSelectedApplication(applicationId) || !envelope.IsValid ||
                 !MagPluginRouting.IsClientPluginId(applicationId, envelope.PluginId))
                 return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
@@ -155,6 +160,14 @@ namespace Server.Medius
                 case MagCreateCharacterRequest request when AccountAuthEnabled && CharacterStorageEnabled &&
                     (State == SessionState.LocalDevelopmentAuthenticated || State == SessionState.CharacterCreated):
                     var result = MagNetResult.Error;
+                    if (!MagFactionAvailability.Allows(AllowedFactions, request.Faction))
+                    {
+                        // The hello mask hides unserved factions; a client that still asks gets a plain error.
+                        StorageStatus = "faction-unavailable";
+                        CharacterCreateRefusal = $"refused character creation for unserved faction {request.Faction} (allowed {MagFactionAvailability.Mask(AllowedFactions)})";
+                        ObserveActivity(now);
+                        return Reply(applicationId, new MagCreateCharacterResponse { TransactionId = request.TransactionId, Result = result });
+                    }
                     try
                     {
                         if (CharacterStore == null) throw new IOException("Character store unavailable.");

@@ -17,6 +17,8 @@ namespace Server.Medius
         public bool DevelopmentAuthEnabled { get; set; } = false;
         public bool CharacterStorageEnabled { get; set; }
         public LocalCharacterStore CharacterStore { get; set; }
+        /// <summary>Configured <c>MagAllowedFactions</c>; null offers every faction.</summary>
+        public int[] AllowedFactions { get; set; }
         public string StorageStatus { get; private set; } = "inactive";
         public string AuthenticatedAccount { get; private set; }
         /// <summary>Portal tickets in required mode; null keeps the development identity policy.</summary>
@@ -73,9 +75,11 @@ namespace Server.Medius
                     State = SessionState.HelloSent;
                     ObserveActivity(now);
                     // Empty/zero auxiliary values are explicit local policy awaiting retail runtime validation.
+                    // The faction mask is the client's SELECT PMC list: only factions this world serves.
+                    uint factionMask = MagFactionAvailability.Mask(AllowedFactions);
                     return Reply(applicationId, applicationId == 20231
-                        ? new MagRetailMapsHelloResponse { Success = true, Online = true, FactionMask = 7, AuxiliaryString = string.Empty, AuxiliaryValue = 0 }
-                        : new MagMapsHelloResponse { Success = true, Online = true, FactionMask = 7 });
+                        ? new MagRetailMapsHelloResponse { Success = true, Online = true, FactionMask = factionMask, AuxiliaryString = string.Empty, AuxiliaryValue = 0 }
+                        : new MagMapsHelloResponse { Success = true, Online = true, FactionMask = factionMask });
                 case MagRetailNpAuthenticateRequest request when PortalTickets != null && State == SessionState.HelloSent:
                     if (!PortalAuthenticate(request, now, out var retailRefusal)) return Refuse(applicationId, retailRefusal);
                     State = SessionState.WaitingForUniverse;

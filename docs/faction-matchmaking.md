@@ -56,6 +56,10 @@ The source supports one active DME/Rust world, with queued waiting cohorts.
 This is not concurrent multi-world hosting. Global legacy
 `MagAllowedFactions`/`MagGameType` availability applies to fixed operation;
 in registry mode the acknowledged profile matrix controls served modes/factions.
+`MagAllowedFactions` also limits character creation in every mode: the MAPS
+hello faction mask carries bit `f` for each allowed wire faction `f` (7 when
+unset), which is the list the client offers at character creation, and MAS
+refuses creating any other faction with the plain error result (1).
 Use a retail0/1/3 base configuration when selecting a64-player Horizon maximum.
 
 Profiles must supply all needed resource bindings. The current all-map projection
