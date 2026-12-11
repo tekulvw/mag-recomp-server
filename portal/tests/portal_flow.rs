@@ -3394,6 +3394,119 @@ async fn reports_store_and_show_the_retail_target(_: PgPoolOptions, connect: PgC
 }
 
 #[sqlx::test]
+async fn reports_accept_untriggered_samples(_: PgPoolOptions, connect: PgConnectOptions) {
+    let (pool, test_db) = support::pool(connect).await;
+    use mag_portal::admin::ReportsCommand;
+    use mag_portal::staff::{self, Role};
+    let dir = temp_dir("sample-reports");
+    let h = harness_full(pool, None, Some(dir_reports(&dir)), roomy_limits()).await;
+    let (_, token) = person_with_token(&h.pool, "rep-sample", "Sierra").await;
+
+    // A sample is a slow_frames-shaped body under its own trigger, logs and all.
+    let sample_id = new_id();
+    let mut sample = report(&sample_id, &[("launcher.log", b"an ordinary session\n")]);
+    sample["trigger"] = json!("sample");
+    sample["client"]["retail_target"] = json!("retail-v2.12");
+    let (status, v) = h.report(&token, &sample).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let crash_id = new_id();
+    let mut crash = report(&crash_id, &[]);
+    crash["trigger"] = json!("crash");
+    assert_eq!(h.report(&token, &crash).await.0, StatusCode::CREATED);
+    // Any other unknown trigger is still refused.
+    let mut unknown = report(&new_id(), &[]);
+    unknown["trigger"] = json!("samples");
+    let (status, v) = h.report(&token, &unknown).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(v["detail"], "unknown trigger");
+
+    let (trigger, names, target): (String, Vec<String>, Option<String>) =
+        sqlx::query_as("SELECT trigger, log_names, retail_target FROM reports WHERE id = $1::uuid")
+            .bind(&sample_id)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(trigger, "sample");
+    assert_eq!(names, vec!["launcher.log"]);
+    assert_eq!(target.as_deref(), Some("retail-v2.12"));
+    // Migration 0011, on top of 0010: the column check takes `sample` and still refuses others.
+    assert!(
+        sqlx::query("UPDATE reports SET trigger = 'sample' WHERE id = $1::uuid")
+            .bind(&crash_id)
+            .execute(&h.pool)
+            .await
+            .is_ok()
+    );
+    assert!(
+        sqlx::query("UPDATE reports SET trigger = 'samples' WHERE id = $1::uuid")
+            .bind(&crash_id)
+            .execute(&h.pool)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE reports SET trigger = 'crash' WHERE id = $1::uuid")
+        .bind(&crash_id)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    // The CLI filters on it and counts it under its own name.
+    let out = run_cli(
+        &h.pool,
+        None,
+        ReportsCommand::List {
+            account: None,
+            trigger: Some("sample".into()),
+            platform: None,
+            retail_target: None,
+            since: None,
+            days: None,
+            has_comment: false,
+            limit: 50,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.starts_with(&sample_id) && out.lines().count() == 1,
+        "{out}"
+    );
+    let out = run_cli(&h.pool, None, ReportsCommand::Stats { days: 14 })
+        .await
+        .unwrap();
+    let today = mag_portal::report_store::day(time::OffsetDateTime::now_utc());
+    assert!(out.contains(&format!("{today}\tsample\tlinux\t1")), "{out}");
+
+    // The panel: a filter choice, a count column, and Problems leaves the sample out.
+    let m = h.sign_in("mod").await;
+    let granter = id_of(&h, "mod").await;
+    staff::set_staff(&h.pool, "mod@example.test", Role::Moderator, granter)
+        .await
+        .unwrap();
+    let (status, list) = body(h.get("/admin/reports", Some(&m)).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        list.contains("<option value=\"sample\">sample</option>"),
+        "{list}"
+    );
+    assert!(list.contains("<th>sample</th>") && list.contains("<th>Problems</th>"));
+    // Today's row: crash 1 ... sample 1, macos 0, linux 2, windows 0, Problems 1, Total 2.
+    assert!(
+        list.contains("<td>0</td><td>2</td><td>0</td><td>1</td><td><strong>2</strong></td>"),
+        "{list}"
+    );
+    let (_, filtered) = body(h.get("/admin/reports?trigger=sample", Some(&m)).await).await;
+    assert!(
+        filtered.contains(&sample_id) && !filtered.contains(&crash_id),
+        "{filtered}"
+    );
+    assert!(filtered.contains("<option value=\"sample\" selected>"));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    test_db.close().await;
+}
+
+#[sqlx::test]
 async fn reports_refuse_bad_requests(_: PgPoolOptions, connect: PgConnectOptions) {
     let (pool, test_db) = support::pool(connect).await;
     let dir = temp_dir("reports");
