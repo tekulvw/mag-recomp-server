@@ -41,7 +41,7 @@ pub const SERVICE_DAILY: i64 = 200;
 /// The most a log is inflated to for staff (CLI and panel).
 pub const MAX_DECOMPRESSED: u64 = 64 << 20;
 
-pub const TRIGGERS: [&str; 8] = [
+pub const TRIGGERS: [&str; 9] = [
     "crash",
     "launch_error",
     "halt",
@@ -50,7 +50,13 @@ pub const TRIGGERS: [&str; 8] = [
     "network",
     "manual",
     "update_failed",
+    SAMPLE,
 ];
+/// The trigger of an untriggered report: a launcher now and then reports an ordinary session
+/// that met no trigger, as a baseline for the others. It follows the same rules as
+/// `slow_frames` (free-form `metrics`, optional logs); it is not a problem, so staff counts of
+/// problems leave it out.
+pub const SAMPLE: &str = "sample";
 pub const PLATFORMS: [&str; 3] = ["macos", "linux", "windows"];
 /// The retail game builds a launcher may name in `client.retail_target`. The field is optional:
 /// launchers older than it send none, and their reports keep `retail_target` NULL ("unknown").
@@ -900,6 +906,31 @@ mod tests {
             { "at_s": 139.9, "kind": "network", "ms": 3100, "phase": "match",
               "endpoint": "tcp 192.0.2.10:10473", "verdict": "network" } ] } });
         assert_eq!(check(&v).unwrap().trigger, "network");
+    }
+
+    #[test]
+    fn accepts_sample_reports_like_slow_frames() {
+        // The same body as a slow_frames report, logs and free-form metrics included.
+        let mut v = base();
+        v["trigger"] = json!(SAMPLE);
+        v["client"]["retail_target"] = json!("retail-v2.12");
+        let r = check(&v).unwrap();
+        assert_eq!(r.trigger, "sample");
+        assert_eq!(r.logs.len(), 1);
+        assert_eq!(r.retail_target.as_deref(), Some("retail-v2.12"));
+        // Metrics stay capped at 64 KiB, as for every report.
+        v["metrics"] = json!({ "pad": "x".repeat(MAX_METRICS) });
+        assert!(check(&v).is_err());
+        // Any other unknown trigger is still refused.
+        for bad in ["samples", "Sample", "perf", ""] {
+            let mut v = base();
+            v["trigger"] = json!(bad);
+            assert_eq!(
+                check(&v).unwrap_err(),
+                Invalid("unknown trigger".into()),
+                "{bad}"
+            );
+        }
     }
 
     fn update_failure() -> Value {

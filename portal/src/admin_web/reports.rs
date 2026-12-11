@@ -33,6 +33,8 @@ struct DayView {
     day: Stamp,
     by_trigger: Vec<i64>,
     by_platform: Vec<i64>,
+    /// Reports other than `sample`, which report ordinary sessions, not problems.
+    problems: i64,
     total: i64,
 }
 
@@ -106,6 +108,7 @@ fn days_view(counts: Vec<reports::DayCount>) -> Vec<DayView> {
                     .iter()
                     .map(|p| sum(&|c| c.platform == *p))
                     .collect(),
+                problems: sum(&|c| c.trigger != reports::SAMPLE),
                 total: sum(&|_| true),
                 day: Stamp::Day(day),
             }
