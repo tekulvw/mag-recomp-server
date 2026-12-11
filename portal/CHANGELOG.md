@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.13.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.12.0...portal-v0.13.0) (2026-12-11)
+
+
+### Features
+
+* **portal:** accept sampled launcher performance reports ([#572](https://github.com/tekulvw/mag-recomp-server/issues/572)) ([3e389d0](https://github.com/tekulvw/mag-recomp-server/commit/3e389d028d1f495522a93046ed0c7ff98f3b064f))
+* **portal:** describe MAG 2.12 for Windows on the home page behind PORTAL_ANNOUNCE_V212 ([#565](https://github.com/tekulvw/mag-recomp-server/issues/565)) ([8948296](https://github.com/tekulvw/mag-recomp-server/commit/89482969c138ec04de1df565a018f6e67279f690))
+* **portal:** record which retail game version each launcher report came from ([#564](https://github.com/tekulvw/mag-recomp-server/issues/564)) ([9c65829](https://github.com/tekulvw/mag-recomp-server/commit/9c65829402b29748dbfe3b264ab3649463e6983f))
+
+
+### Bug Fixes
+
+* **portal:** describe full map and faction parity for MAG 2.12 ([#571](https://github.com/tekulvw/mag-recomp-server/issues/571)) ([dbc1374](https://github.com/tekulvw/mag-recomp-server/commit/dbc13742f9bc7c4f60dd6bcc0637bbc176d8df35))
+
 ## [0.12.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.11.0...portal-v0.12.0) (2026-12-04)
 
 
