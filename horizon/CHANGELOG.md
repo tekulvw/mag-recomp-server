@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.0...medius-v0.16.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **horizon:** redact unrecognised credential payloads in Medius logs ([#563](https://github.com/tekulvw/mag-recomp-server/issues/563)) ([b989e5b](https://github.com/tekulvw/mag-recomp-server/commit/b989e5ba19973f216202db739c24c525611b2f14))
+
 ## [0.16.0](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.15.1...medius-v0.16.0) (2026-11-28)
 
 
