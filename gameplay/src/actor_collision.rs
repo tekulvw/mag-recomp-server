@@ -106,6 +106,8 @@ pub(crate) struct ActorGrid {
     probe_shape: crate::bot_physics::BodyShape,
     /// Bots passing through other bots' bodies (see `set_passing`).
     passing: BTreeSet<u16>,
+    /// Bots passing through placed structures (see `set_structure_passing`).
+    structure_passing: BTreeSet<u16>,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Query<'a> {
@@ -246,6 +248,16 @@ impl ActorGrid {
     /// every query a human body makes keep their rules.
     pub(crate) fn set_passing(&mut self, id: u16) {
         self.passing.insert(id);
+    }
+    /// Let bot `id`'s movement pass through placed structures (bunkers,
+    /// gates): its body is lodged in one and walks out. Ground under it,
+    /// structure floors included, still carries it.
+    pub(crate) fn set_structure_passing(&mut self, id: u16) {
+        self.structure_passing.insert(id);
+    }
+    /// Whether movement by `actor` passes through placed structures.
+    pub(crate) fn passes_structures(&self, actor: u16) -> bool {
+        self.structure_passing.contains(&actor)
     }
     #[cfg(test)]
     pub(crate) fn clear_passing(&mut self) {
