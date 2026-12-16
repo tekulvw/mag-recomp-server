@@ -6,7 +6,8 @@ engine. Every value is re-read from the engine at the mapped 2.12 place (TOC-rel
 re-resolved, semantic role guards re-checked) and must equal the map, so the map only supplies
 locations. The output is a private witness document the projectors read for 2.12:
 blast callback inputs, leadership consumer timings, melee facing thresholds, the ordinary bullet
-falloff constants, the FRAGO default radius and the falling-damage consumer constants.
+falloff constants, the FRAGO default radius, the falling-damage consumer constants and the
+vehicle-character collision operands.
 A value without a confident 2.12 counterpart is reported as unmapped, never filled from v1.0.
 """
 import argparse
@@ -34,6 +35,12 @@ SECTIONS = {
                'beyond_max_scale': 'bullet.beyond_max_scale',
                'falloff_slope': 'bullet.falloff_slope', 'falloff_intercept': 'bullet.falloff_intercept'},
     'frago': {'default_radius': 'frago.default_radius'},
+    'vehicle_collision': {'recent_exit_grace_ms': 'vehicle_collision.recent_exit_grace_ms',
+                          'motion_freshness_ms': 'vehicle_collision.motion_freshness_ms',
+                          'damage_type': 'vehicle_collision.damage_type',
+                          'damage_source_type': 'vehicle_collision.damage_source_type',
+                          'catastrophic_damage_hp': 'vehicle_collision.catastrophic_damage_hp',
+                          'minimum_motion_interval_ms': 'vehicle_collision.minimum_motion_interval_ms'},
     'falling': {'minimum_damage_exclusive': 'falling.minimum_damage_exclusive',
                 'jump_fall_state': 'falling.jump_fall_state', 'damage_type': 'falling.damage_type',
                 'damage_source_type': 'falling.damage_source_type'},

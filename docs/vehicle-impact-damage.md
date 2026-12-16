@@ -73,10 +73,16 @@ the vehicle's object ID as its index and goes to both squads.
 ## Producing the rules
 
 ```sh
-python3 tools/extraction/extract-retail-vehicle-collision.py \
+python3 tools/extraction/extract-retail-vehicle-collision.py --source-set retail-v1.0 \
   --elf /absolute/RETAIL_ELF --game-archive /absolute/game.psarc \
   --output /absolute/VEHICLE_COLLISION.json
 ```
+
+For 2.12, pass `--source-set retail-v2.12 --native-witnesses WITNESSES.json`.
+The game archive must be the 2.12 script overlay. The engine operands come from
+the `vehicle_collision` section of `project-retail-native-witnesses.py`, and
+each value is read again from the 2.12 engine. The run stops if a value has no
+confident 2.12 counterpart.
 
 The tool checks both inputs' SHA-256. It reads `VehicleCollisionDamageMinVelocity`
 and `VehicleCollisionDamageFactor` from the archive's server properties and
