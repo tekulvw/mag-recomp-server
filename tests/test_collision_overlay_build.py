@@ -92,6 +92,25 @@ class LevelOverlay(unittest.TestCase):
                 self.api.main(['--map', 'missing_map', '--patch', str(root / 'patch.psarc'), '--output', str(root / 'other.psarc')])
 
 
+    def test_global_resources_overlay_keeps_every_newest_member(self):
+        main = archive({'/run/mag/ps3/global_resources/g.zrb': b'g-disc', '/run/mag/ps3/global_resources/h.zrb': b'h'})
+        members, report = self.api.resolve_global([('main', self.Psarc(main)), ('patch', self.Psarc(self.patch))])
+        self.assertEqual(sorted(members), ['/run/mag/ps3/global_resources/g.zrb', '/run/mag/ps3/global_resources/h.zrb'])
+        self.assertEqual(report['members_by_source'], {'main': 1, 'patch': 1})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'main.psarc').write_bytes(main)
+            (root / 'patch.psarc').write_bytes(self.patch)
+            self.api.main(['--global-resources', '--base', str(root / 'main.psarc'), '--patch', str(root / 'patch.psarc'),
+                           '--output', str(root / 'main-overlay.psarc')])
+            written = self.Psarc((root / 'main-overlay.psarc').read_bytes())
+            content = {name: written.extract(index + 1) for index, name in enumerate(written.names)}
+            self.assertEqual(content['/run/mag/ps3/global_resources/g.zrb'], b'g')
+            with self.assertRaises(Exception):
+                self.api.main(['--global-resources', '--patch', str(root / 'patch.psarc'),
+                               '--output', str(root / 'again.psarc'), '--manifest-output', str(root / 'maps.json')])
+
+
 class BuildProfile(unittest.TestCase):
     def test_proofs_bind_to_their_build_engine(self):
         import retail_terrain

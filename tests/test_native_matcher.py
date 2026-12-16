@@ -131,6 +131,63 @@ def images(new_value=3.0, new_immediate=9):
     return old, new
 
 
+def lwz(register, displacement, base=2):
+    return (32 << 26) | (register << 21) | (base << 16) | (displacement & 0xffff)
+
+
+def string_images():
+    """An invented consumer loading a TOC cell that points at a C string, plus a cell pointing at
+    two invented words; 2.12 moves the code and the cells and changes the string."""
+    toc = DATA + 0x8000
+
+    def consumer(displacement, scratch):
+        return [stdu(0x40), MFLR, lwz(scratch, displacement), add(scratch + 1, scratch, 4),
+                mullw(3, scratch + 1, 5), add(4, 3, scratch), lwz(scratch + 2, displacement + 4),
+                add(3, 3, scratch + 2), BLR]
+
+    def cells(string_at, table_at, label):
+        return {toc - 0x7ff8 + string_at: struct.pack('>II', DATA + 0x100 + string_at, DATA + 0x200 + table_at),
+                DATA + 0x100 + string_at: label + b'\0', DATA + 0x200 + table_at: struct.pack('>II', 7, 9)}
+
+    old = elf([(0x10100, feeder(9)), (0x10200, consumer(-0x7ff8, 9))], cells(0, 0, b'seat_one'), toc)
+    new = elf([(0x10400, [stdu(0x20), li(3, 1), BLR]), (0x10600, feeder(11)), (0x10800, consumer(-0x7ff0, 11))],
+              cells(8, 16, b'seat_two'), toc)
+    return old, new
+
+
+class TargetFileTests(unittest.TestCase):
+    def test_merge_refuses_collisions_and_unknown_section_targets(self):
+        one = {'format': 'mag_native_match_targets', 'schema_version': 1,
+               'functions': [{'name': 'a', 'v1_address': '00010200'}], 'sections': {'s': {'f': 'a'}}}
+        merged = nm.merge_targets([one, {'references': [{'name': 'b', 'v1_instruction': '0', 'kind': 'simm'}]}])
+        self.assertEqual([row['name'] for row in merged['functions'] + merged['references']], ['a', 'b'])
+        with self.assertRaisesRegex(ValueError, 'Duplicate target a'):
+            nm.merge_targets([one, {'functions': [{'name': 'a', 'v1_address': '1'}]}])
+        with self.assertRaisesRegex(ValueError, 'Duplicate witness section s'):
+            nm.merge_targets([one, {'sections': {'s': {'g': 'a'}}}])
+        with self.assertRaisesRegex(ValueError, 'unknown target'):
+            nm.merge_targets([{'sections': {'s': {'f': 'missing'}}}])
+        with self.assertRaisesRegex(ValueError, 'different engines'):
+            nm.merge_targets([dict(one, old_elf_sha256='1'), {'old_elf_sha256': '2'}])
+
+    def test_pointer_kinds_read_strings_and_tables(self):
+        old, _ = string_images()
+        image = nm.Image(old)
+        self.assertEqual(nm.Matcher.value(image, 0x10208, 'tocptr_cstring', {})[0], 'seat_one')
+        self.assertEqual(nm.Matcher.value(image, 0x10218, 'tocptr_u32x2', {})[0], [7, 9])
+        self.assertEqual(nm.data_value(image, DATA + 0x8000 - 0x7ff4, 'tocptr_u32x2'), [7, 9])
+        with self.assertRaisesRegex(ValueError, 'Unknown data kind'):
+            nm.data_value(image, DATA, 'tocptr_bogus')
+
+    def test_every_published_target_file_pins_both_engines_and_merges(self):
+        files = sorted((TOOLS / 'native-targets').glob('*.json'))
+        documents = [json.loads(path.read_text()) for path in files]
+        for document in documents:
+            self.assertEqual(document['old_elf_sha256'], source_sets.identity('retail-v1.0', 'engine'))
+            self.assertEqual(document['new_elf_sha256'], source_sets.identity('retail-v2.12', 'engine'))
+        nm.merge_targets(documents)
+
+
 class ImageTests(unittest.TestCase):
     def test_descriptors_calls_and_toc_references(self):
         old, _ = images()
@@ -239,6 +296,39 @@ class WitnessTests(unittest.TestCase):
         self.assertEqual(result['sections']['frago']['unmapped'], ['default_radius'])
         with self.assertRaisesRegex(ValueError, 'No confident 2.12 counterpart for blast'):
             nm.witness_section(result, sha(self.new), 'blast')
+
+    def test_declared_sections_carry_function_witnesses_and_pointer_values(self):
+        toc = DATA + 0x8000
+        old, new = string_images()
+        source_sets.SOURCE_SETS['retail-v1.0']['roles']['engine']['sha256'] = sha(old)
+        source_sets.SOURCE_SETS['retail-v2.12']['roles']['engine']['sha256'] = sha(new)
+        targets = nm.merge_targets([
+            {'format': 'mag_native_match_targets', 'schema_version': 1,
+             'functions': [{'name': 'demo.consumer', 'v1_address': '00010200'}],
+             'references': [{'name': 'demo.label', 'v1_instruction': '00010208', 'kind': 'tocptr_cstring'}],
+             'sections': {'demo': {'consumer': 'demo.consumer', 'label': 'demo.label'}}},
+            {'format': 'mag_native_match_targets', 'schema_version': 1,
+             'data': [{'name': 'demo.table', 'v1_address': f'{toc - 0x7ff4:08x}', 'kind': 'tocptr_u32x2'}],
+             'sections': {'demo_table': {'table': 'demo.table'}}}])
+        mapping = nm.Matcher(nm.Image(old), nm.Image(new)).run(targets)
+        self.assertEqual(sorted(mapping['sections']), ['demo', 'demo_table'])
+        raw = json.dumps(mapping).encode()
+        result = self.tool.project(new, raw, 'retail-v2.12')
+        demo = result['sections']['demo']
+        self.assertEqual(demo['status'], 'complete', demo)
+        self.assertEqual(demo['values']['label'], 'seat_two')
+        self.assertEqual(demo['changed_from_v1'], [{'field': 'label', 'v1_value': 'seat_one', 'v212_value': 'seat_two'}])
+        self.assertEqual(demo['values']['consumer']['start'], '00010800')
+        self.assertEqual(demo['places']['consumer']['v1_function'], '00010200')
+        self.assertEqual(result['sections']['demo_table']['values']['table'], [7, 9])
+        tampered = json.loads(raw)
+        tampered['functions'][0]['v212']['masked_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'code differs from the map'):
+            self.tool.project(new, json.dumps(tampered).encode(), 'retail-v2.12')
+        clash = json.loads(raw)
+        clash['sections']['blast'] = {'x': 'demo.label'}
+        with self.assertRaisesRegex(ValueError, 'collide with built-in'):
+            self.tool.project(new, json.dumps(clash).encode(), 'retail-v2.12')
 
     def test_refuses_other_engines_and_tampered_maps(self):
         mapping = self.mapping()

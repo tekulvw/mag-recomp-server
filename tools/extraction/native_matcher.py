@@ -8,7 +8,9 @@ instruction or data references through that alignment. Its output names only add
 sizes, hashes, scores and the scalar values read at the mapped places.
 
 Library use: `Image(raw)`, `Matcher(v1, v212)`, `Matcher.run(targets)`.
-CLI use: `native_matcher.py --targets T --old-elf A --new-elf B --output OUT`.
+CLI use: `native_matcher.py --targets T [--targets T2 ...] --old-elf A --new-elf B --output OUT`.
+Target files may carry `sections` ({section: {field: target name}}); the map keeps them for
+`project-retail-native-witnesses.py`.
 """
 
 import argparse
@@ -32,6 +34,9 @@ D_FORM = {14, 15, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47
           51, 52, 53, 54, 55, 58, 62}
 LOADS = {'f32': {48}, 'f64': {50}, 'u32': {32}, 'u16': {40}, 's16': {42}, 'u8': {34}, 'u64': {58}}
 CONFIDENCE = ('exact', 'high', 'medium', 'low', 'none')
+# Kinds whose value sits behind the TOC cell: a C string or a table of big-endian words.
+POINTER_KINDS = ('tocptr_cstring', 'tocptr2_cstring', 'tocptr_u32x2', 'tocptr_u32x4', 'tocptr_u32x8')
+STRING_LIMIT = 256
 
 
 def require(condition, message):
@@ -729,6 +734,12 @@ class Matcher:
             require(cell is not None, f'Instruction at {hexa(address)} is not TOC-relative')
             pointer = image.scalar(cell, 'u32')
             return [float(v) for v in struct.unpack('>4f', image.read(pointer, 16))], pointer
+        if kind in POINTER_KINDS:
+            # The TOC cell holds a pointer (or, for the `2` kinds, a pointer to a pointer) to the value.
+            require(word >> 26 == 32, f'Instruction at {hexa(address)} is not a word load')
+            cell = image.toc_reference(address)
+            require(cell is not None, f'Instruction at {hexa(address)} is not TOC-relative')
+            return data_value(image, cell, kind), cell
         raise ValueError('Unknown reference kind ' + kind)
 
     def data_references(self, data_address, scope=None):
@@ -761,19 +772,72 @@ class Matcher:
             mapped = sorted({row['v212_address'] for row in rows if row.get('mapped')})
             values = sorted({json.dumps(row['v212_value']) for row in rows if row.get('mapped')})
             references.append({'name': spec['name'], 'kind': spec['kind'], 'v1_address': hexa(address),
-                               'v1_value': self.old.scalar(address, spec['kind'][4:]),
+                               'v1_value': data_value(self.old, address, spec['kind']),
                                'users': rows, 'v212_addresses': mapped,
                                'mapped': bool(mapped), 'consensus': len(mapped) == 1 and len(values) == 1,
                                'confidence': ('high' if len(mapped) == 1 and len(values) == 1 and any(
                                    row.get('confidence') in ('exact', 'high') for row in rows) else
                                    'medium' if len(mapped) == 1 and len(values) == 1 else 'low'),
                                'v212_value': json.loads(values[0]) if len(values) == 1 else None})
-        return {'schema_version': 1, 'format': 'mag_native_function_map',
-                'v1_elf_sha256': self.old.sha256, 'v212_elf_sha256': self.new.sha256,
+        result = {'schema_version': 1, 'format': 'mag_native_function_map',
+                  'v1_elf_sha256': self.old.sha256, 'v212_elf_sha256': self.new.sha256,
                 'method': 'relocation-masked instruction anchoring; register-masked aligned similarity with '
                           'callee, float-literal and link-order agreement; value-aware block search; '
                           'TOC-relative references through descriptor TOCs; semantic role guards',
-                'functions': functions, 'references': references}
+                  'functions': functions, 'references': references}
+        if targets.get('sections'):
+            result['sections'] = targets['sections']
+        return result
+
+
+def data_value(image, address, kind):
+    """The value a `toc_*` or pointer kind names at a data place (the TOC cell for pointer kinds)."""
+    if kind.startswith('toc_'):
+        value = image.scalar(address, kind[4:])
+        return float(value) if kind[4:] in ('f32', 'f64') else value
+    require(kind in POINTER_KINDS, 'Unknown data kind ' + kind)
+    pointer = image.scalar(address, 'u32')
+    if kind.startswith('tocptr_u32x'):
+        count = int(kind[len('tocptr_u32x'):])
+        return list(struct.unpack(f'>{count}I', image.read(pointer, 4 * count)))
+    if kind == 'tocptr2_cstring':
+        pointer = image.scalar(pointer, 'u32')
+    raw = b''
+    for size in (STRING_LIMIT, 64, 16, 4, 1):  # the string may end near a segment end
+        try:
+            raw = image.read(pointer, size)
+            break
+        except ValueError:
+            continue
+    end = raw.find(b'\0')
+    require(end > 0, f'No bounded C string at {hexa(pointer)}')
+    return raw[:end].decode('latin-1')
+
+
+def merge_targets(documents):
+    """One target specification from several files: names and sections must not collide."""
+    require(documents, 'Expected at least one target file')
+    merged = {'functions': [], 'references': [], 'data': [], 'sections': {}}
+    engines = {(row.get('old_elf_sha256'), row.get('new_elf_sha256')) for row in documents}
+    require(len(engines) == 1, 'Target files name different engines')
+    seen = set()
+    for document in documents:
+        require(document.get('format', 'mag_native_match_targets') == 'mag_native_match_targets'
+                and document.get('schema_version', 1) == 1, 'Expected a native match target file')
+        for key in ('functions', 'references', 'data'):
+            for spec in document.get(key, []):
+                require(spec['name'] not in seen, f"Duplicate target {spec['name']}")
+                seen.add(spec['name'])
+                merged[key].append(spec)
+        for section, fields in document.get('sections', {}).items():
+            require(section not in merged['sections'], f'Duplicate witness section {section}')
+            merged['sections'][section] = fields
+    for section, fields in merged['sections'].items():
+        require(isinstance(fields, dict) and fields and all(name in seen for name in fields.values()),
+                f'Witness section {section} names an unknown target')
+    if not merged['sections']:
+        del merged['sections']
+    return merged
 
 
 def semantic_tokens(image, start, words, layout=False):
@@ -905,7 +969,8 @@ def read_bounded(path, limit=ELF_LIMIT):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--targets', type=Path, required=True, help='target specification JSON')
+    parser.add_argument('--targets', type=Path, required=True, action='append',
+                        help='target specification JSON (repeatable; names must not collide)')
     parser.add_argument('--old-elf', type=Path, required=True, help='the v1.0 retail engine')
     parser.add_argument('--new-elf', type=Path, required=True, help='the 2.12 retail engine')
     parser.add_argument('--old-sha256', required=True)
@@ -915,9 +980,11 @@ def main():
     try:
         old, new = Image(read_bounded(args.old_elf)), Image(read_bounded(args.new_elf))
         require(old.sha256 == args.old_sha256 and new.sha256 == args.new_sha256, 'Engine identity mismatch')
-        targets = json.loads(args.targets.read_text())
+        raws = [path.read_bytes() for path in args.targets]
+        targets = merge_targets([json.loads(raw) for raw in raws])
         result = Matcher(old, new).run(targets)
-        result['targets_sha256'] = sha(args.targets.read_bytes())
+        # One file keeps the single-hash form earlier maps record.
+        result['targets_sha256'] = sha(raws[0]) if len(raws) == 1 else [sha(raw) for raw in raws]
         with args.output.open('x') as stream:
             stream.write(json.dumps(result, indent=1) + '\n')
     except (OSError, ValueError, KeyError) as error:
