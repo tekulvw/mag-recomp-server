@@ -202,8 +202,8 @@
     {
       "output": "retail-combat.json",
       "status": "external-proof",
-      "command": "project-retail-combat.py --catalog ITEMS --bindings BINDINGS --bootstrap BOOTSTRAP --bullet-witness BULLET_PROOF --melee-witness MELEE_PROOF --selection SELECTION --runtime-policy POLICY --output COMBAT",
-      "inputs": "Authored retail item catalog; exact hash-qualified binding report, bootstrap and bullet witness; independently qualified external melee witness; explicit equipment-name selection with melee witness digest; explicit supported server runtime policy",
+      "command": "project-retail-combat.py --source-set retail-v1.0 --catalog ITEMS --bindings BINDINGS --bootstrap BOOTSTRAP --bullet-witness BULLET_PROOF --melee-witness MELEE_PROOF --selection SELECTION --runtime-policy POLICY --output COMBAT; project-retail-combat.py --source-set retail-v2.12 --catalog ITEMS --armory ARMORY --native-witnesses WITNESSES --game-archive GAME_ARCHIVE --runtime-policy POLICY [--mounted-usage USAGE ...] --output COMBAT",
+      "inputs": "v1.0: authored retail item catalog; exact hash-qualified binding report, bootstrap and bullet witness; independently qualified external melee witness; explicit equipment-name selection with melee witness digest. 2.12: the set's item catalog and script overlay, the 2.12 Armory (extract-retail-v212-bootstrap.py) and the 2.12 native witnesses (melee and bullet sections); the selection is derived from the Armory and class default kits. Both: explicit supported server runtime policy",
       "dependencies": [
         "Python 3.11+ standard library"
       ],
