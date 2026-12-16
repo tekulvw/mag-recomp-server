@@ -18,7 +18,7 @@ python3 tools/extraction/extract-retail-domination.py --disc DISC --game-archive
 python3 tools/extraction/extract-retail-spawns.py --disc DISC --game-archive GAME --output SPAWN_METADATA_DIRECTORY
 python3 tools/extraction/build-retail-spawn-catalog.py --disc DISC --game-archive GAME --map MAP_NAME --active TEAM/PLATOON/SQUAD --output SPAWNS
 python3 tools/extraction/project-retail-sabotage-objectives.py --disc DISC --game-archive GAME [--map SABOTAGE_MAP] --output OBJECTIVE_METADATA
-python3 tools/extraction/project-retail-sabotage-structures.py --level-archive LEVEL_PSARC [--animated-root-packs ROOTS] --output STRUCTURES_DIRECTORY
+python3 tools/extraction/project-retail-sabotage-structures.py [--build v212] --level-archive LEVEL_PSARC [--animated-root-packs ROOTS] --output STRUCTURES_DIRECTORY
 python3 tools/extraction/extract-retail-objective-volumes.py --disc DISC [--game-archive GAME] --output OBJECTIVE_VOLUMES
 python3 tools/extraction/project-retail-abilities.py --rules RULES --output ABILITIES
 python3 tools/extraction/extract-retail-mediation-profile.py --elf RETAIL_ELF --output MEDIATION_PROFILE

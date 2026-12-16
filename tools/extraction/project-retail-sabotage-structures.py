@@ -40,6 +40,14 @@ PRESENTATION = frozenset({
     'SoundAttachedEventDef', 'ExplosionEventDef', 'AnimEventDef', 'PlayVOEventDef',
     'RotateNodeEventDef'})
 IDENTITY = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+# Retail 2.12 Sabotage CLVs (the 2.12 retail maps catalog). A 2.12 level is a
+# clean overlay (tools/collision/overlay_levels.py: the disc archive with the
+# HDD patches on top, referenced blocks only), checked against its maps.json.
+V212_CLV_SHA256 = {
+    'mag_cosmodrome_final': '43be2c62bb3e6669a7c06bb3e2117b26d99f374ff6571fd6f0ceda4371d9ae4d',
+    'mag_kennicott_final': 'd841c2705acce2d8da27e90ccb0c7097b4e03f88521579e734c8ab0a91eaf957',
+    'mag_remote_comms_final': '85b2bd689fc7cc33ccc43fa646c677f2b6633506fb924e04bfc6eeb3919736fa',
+}
 
 
 def require(condition, message):
@@ -231,7 +239,21 @@ def build_index(identity, objectives, actions_of, packs, parent_poses, standing=
             'standing': list(standing)}
 
 
-def project(level_path, output, animated_roots=None):
+def level_identity(level_path, raw, map_name, build):
+    """The pinned level archive and CLV identities for `build`."""
+    if build == 'v1':
+        sabotage = runpy.run_path(str(TOOLS / 'project-retail-sabotage-objectives.py'))
+        profile = sabotage['map_profile'](map_name)
+        return profile['level_sha256'], profile['clv_sha256']
+    require(build == 'v212' and map_name in V212_CLV_SHA256, 'Unsupported retail Sabotage map or build')
+    manifest = json.loads((level_path.parent / 'maps.json').read_text())
+    rows = [row['source'] for row in manifest['maps'] if row['map']['map'] == map_name]
+    require(len(rows) == 1 and rows[0].get('referenced_only') is True
+            and rows[0]['archive'] == level_path.name, 'Missing or unqualified clean level overlay')
+    return rows[0]['archive_sha256'], V212_CLV_SHA256[map_name]
+
+
+def project(level_path, output, animated_roots=None, build='v1'):
     raw = level_path.read_bytes()
     builder = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
     archive = builder['extractor']().Psarc(raw)
@@ -239,16 +261,15 @@ def project(level_path, output, animated_roots=None):
     require(len(clvs) == 1, 'Expected one level CLV')
     clv_name, = clvs
     map_name = clv_name.rsplit('/', 1)[1][:-4]
-    sabotage = runpy.run_path(str(TOOLS / 'project-retail-sabotage-objectives.py'))
-    profile = sabotage['map_profile'](map_name)
-    require(sha(raw) == profile['level_sha256'], 'Wrong original Sabotage level archive')
+    level_sha256, clv_sha256 = level_identity(level_path, raw, map_name, build)
+    require(sha(raw) == level_sha256, 'Wrong original Sabotage level archive')
     block = clv_name.rsplit('/', 1)[0] + '/resource_blocks/'
 
     def member(name):
         require(archive.names.count(name) == 1, f'Missing level member {name}')
         return archive.extract(archive.names.index(name) + 1)
     clv, data, physics = member(clv_name), member(block + 'globaldata.zrb'), member(block + 'physics.zrb')
-    require(sha(clv) == profile['clv_sha256'], 'CLV hash mismatch')
+    require(sha(clv) == clv_sha256, 'CLV hash mismatch')
     zrb = runpy.run_path(str(TOOLS.parent / 'collision/zrb_records.py'))
     helpers = runpy.run_path(str(TOOLS / 'retail_map_helpers.py'))
     graph = runpy.run_path(str(TOOLS / 'extract-retail-maps.py'))['objective_graph'](clv, helpers)
@@ -340,6 +361,8 @@ def project(level_path, output, animated_roots=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build', choices=('v1', 'v212'), default='v1',
+                        help='retail build: v1 disc archive, or a 2.12 clean overlay with maps.json beside it')
     parser.add_argument('--level-archive', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True, help='new directory outside the checkout')
     parser.add_argument('--animated-root-packs', type=Path,
@@ -349,7 +372,7 @@ def main():
     output = args.output.resolve()
     if output.exists() or output.is_relative_to(TOOLS.parents[1]):
         parser.error('Output must be a new directory outside the source checkout')
-    project(args.level_archive, output, args.animated_root_packs)
+    project(args.level_archive, output, args.animated_root_packs, args.build)
 
 
 if __name__ == '__main__':
