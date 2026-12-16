@@ -142,6 +142,7 @@ fn options_default_to_one_observer_and_read_every_setting() {
             ("MAG_SIM_COMPLETE_STRUCTURALS", "24@60, 27@90"),
             ("MAG_SIM_CLOCK", "wall"),
             ("MAG_SIM_STALL", "900@30"),
+            ("MAG_SIM_START_MATCH", "1"),
         ]),
     )
     .unwrap();
@@ -159,6 +160,7 @@ fn options_default_to_one_observer_and_read_every_setting() {
             wall_clock: true,
             realtime: false,
             stall: Some((900, 30)),
+            start_match: true,
         }
     );
     let realtime =
@@ -183,6 +185,7 @@ fn invalid_options_fail_instead_of_falling_back() {
         ("MAG_SIM_COMPLETE_STRUCTURALS", "x@10"),
         ("MAG_SIM_CLOCK", "real"),
         ("MAG_SIM_STALL", "900@30"),
+        ("MAG_SIM_START_MATCH", "yes"),
     ] {
         let error = HeadlessSimOptions::from_lookup(60, lookup(&[(name, value)])).unwrap_err();
         assert!(error.contains(name), "{name}={value:?}: {error}");
@@ -481,4 +484,30 @@ fn without_the_1793_opt_in_a_selected_profile_is_not_reconfigured() {
         .unwrap();
     assert_eq!(report.tick_errors, 0, "{:?}", report.first_tick_errors);
     assert!(records(&engine, "match_configured").is_empty());
+}
+
+#[test]
+fn a_started_sim_match_runs_the_escalation_round() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    for start_match in [false, true] {
+        let files = Files::new();
+        let mut engine = escalation_worker(&files);
+        engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+        let options = HeadlessSimOptions {
+            start_match,
+            ..options(5, "escalation", 1)
+        };
+        let report = engine.run_headless_sim(&options, 1, None).unwrap();
+        assert_eq!(report.tick_errors, 0, "{:?}", report.first_tick_errors);
+        // Live, the first human's first spawn starts the match clock; the
+        // never-spawning observers start it only when asked to.
+        if start_match {
+            assert!(engine.match_started);
+        }
+        let started = engine.active.as_ref().unwrap().match_clock_started;
+        assert_eq!(started.is_some(), start_match);
+        let game = engine.escalation.as_ref().unwrap().game();
+        assert_eq!(game.started_ms().is_some(), start_match);
+        assert_eq!(engine.bot_escalation_board().is_some(), start_match);
+    }
 }

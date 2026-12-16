@@ -21,6 +21,11 @@ How it works:
   which a three-team Escalation or an Interdiction profile needs; without the
   opt-in they get the legacy wire. Their 1793 join holds are switched off,
   because an observer never sends the EnterGame a hold waits for.
+- `MAG_SIM_START_MATCH=1` starts the match and its clock as the observers
+  join, standing in for the first human's first spawn, which starts them live
+  (observers never spawn). Mode round clocks, Escalation and Interdiction
+  (including bot captures) run only once the clock has started. Off by
+  default.
 - `MAG_SIM_OBSERVERS` observers (default `1`) are reserved as players
   `0..N`. Each is ready for updates and drains its reliable FIFO and
   notification queue the way a connected client does. Its one-time creation
