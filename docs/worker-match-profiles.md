@@ -146,6 +146,13 @@ regional collision or a regional team are refused: they need a
 coverage-qualified regional navmesh and live structure state that profile rows
 cannot supply.
 
+`tools/build-bot-population.py` builds a squad-bound population for a row from
+its spawn catalog and static collision world alone: eight (or `--per-squad`)
+slots per squad, shared between the squad's default and other active insertion
+or alternate points, on grounded, clear cells that join the point's ground
+without a step over 0.4 m. The AI policy blocks come from an operator policy
+file. The tool reads no earlier population.
+
 Selecting a profile installs that profile's validated population, names and
 resupply inputs; selecting a profile without bots leaves bots disabled. Bots
 start filling once a human is on foot, keep each team at no more than half of
