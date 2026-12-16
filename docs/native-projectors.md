@@ -191,6 +191,20 @@ commands have no pin-override option. Source precursor fingerprints are recorded
 in [PROVENANCE.md](../tools/extraction/PROVENANCE.md). Retaining tool source and
 hash identifiers conveys no rights in externally supplied game material.
 
+## Source sets (retail v1.0 and 2.12)
+
+`tools/extraction/source_sets.py` names every input a build's data is derived from, by role,
+with its SHA-256 (and size where fixed): the engine, the script archives, the four 2.12 patch
+archives, the DLC level archives, the clean 2.12 level overlays and the derived rules, maps and
+item catalogs. Only identities are recorded; locations come from the command line or from a
+private `{role: path}` manifest that `source_sets.py --source-set NAME --manifest M` verifies.
+
+A tool that adopts the source sets takes `--source-set retail-v1.0|retail-v2.12`. The option is
+required (there is no default), and the tool then accepts only that set's identity for each role
+it reads. A crossed input fails and names the build it belongs to; a missing role is an error,
+never a fallback to the other build. Older `--build v1|v212` switches (movement profile,
+character damage, Domination round) still default to v1 and are to move to `--source-set`.
+
 ## 2.12 Interdiction preparation
 
 ```sh
