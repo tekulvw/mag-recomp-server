@@ -777,6 +777,16 @@
         "Python 3.11+ standard library"
       ],
       "limitations": "Explicit Basic alternate policy with 32 identities and sixteen sparse squads. APCs unsupported; final snapped heights, collision/navigation and live acceptance require separate qualification."
+    },
+    {
+      "output": "retail-v212-bot-kits.json",
+      "status": "direct-with-policy",
+      "command": "project-retail-v212-bot-kits.py --items ITEMS --armory ARMORY --bootstrap-loadouts BOOTSTRAP --combat COMBAT [--combat COMBAT ...] --output OUTPUT",
+      "inputs": "2.12 item catalog, 2.12 Armory, 2.12 class default kits and the 2.12 combat metadata files the kits must satisfy",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Role weights, caps, role recipes, heads, voices and apparel chances are operator policy declared in the projector. Firearm, armor, grenade and healing choices are limited to what the given combat metadata simulates. The worker re-validates every kit at startup."
     }
   ]
 }
