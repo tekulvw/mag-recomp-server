@@ -23,7 +23,14 @@
     {"name": "frago.objective_properties_b", "v1_address": "00411f7c"},
     {"name": "frago.objective_properties_c", "v1_address": "00412e34"},
     {"name": "collision.filter_setup", "v1_address": "002fd558"},
-    {"name": "collision.filter_enable", "v1_address": "013203c8"}
+    {"name": "collision.filter_enable", "v1_address": "013203c8"},
+    {"name": "supply.client_level_loaded", "v1_address": "00735e80"},
+    {"name": "supply.sim_level_loaded", "v1_address": "00e1bf50"},
+    {"name": "supply.client_pool_registration", "v1_address": "000720e0"},
+    {"name": "supply.sim_pool_registration", "v1_address": "00909108"},
+    {"name": "supply.participation", "v1_address": "00239580"},
+    {"name": "supply.sim_interaction_lookup", "v1_address": "007896a0"},
+    {"name": "supply.sim_box_membership", "v1_address": "0086a200"}
   ],
   "references": [
     {"name": "blast.armor_rating_reduction", "v1_instruction": "0108b7dc", "kind": "toc_f32"},
@@ -55,7 +62,12 @@
     {"name": "radius.zero", "v1_instruction": "007a2460", "kind": "toc_f32"},
     {"name": "radius.epsilon", "v1_instruction": "007a246c", "kind": "toc_f32"},
     {"name": "radius.vector_a", "v1_instruction": "007a2400", "kind": "tocptr_f32x4"},
-    {"name": "radius.vector_b", "v1_instruction": "007a249c", "kind": "tocptr_f32x4"}
+    {"name": "radius.vector_b", "v1_instruction": "007a249c", "kind": "tocptr_f32x4"},
+    {"name": "supply.sim_request_family", "v1_instruction": "00e1bf84", "kind": "uimm"},
+    {"name": "supply.client_pool_capacity", "v1_instruction": "00072100", "kind": "simm"},
+    {"name": "supply.client_pool_family", "v1_instruction": "00072104", "kind": "simm"},
+    {"name": "supply.participation_mask", "v1_instruction": "00239580", "kind": "simm"},
+    {"name": "supply.unit_half_extent", "v1_instruction": "0086a2b4", "kind": "toc_f32"}
   ],
   "data": [
     {"name": "frago.default_radius", "v1_address": "01b3be68", "kind": "toc_f32"}
