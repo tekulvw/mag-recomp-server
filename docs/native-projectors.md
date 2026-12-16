@@ -110,7 +110,7 @@ catalog. No built-in map or display-name table is supplied.
 ## Retail combat
 
 ```sh
-python3 tools/extraction/project-retail-combat.py \
+python3 tools/extraction/project-retail-combat.py --source-set retail-v1.0 \
   --catalog INPUT_RETAIL_ITEMS --bindings INPUT_BINDING_REPORT \
   --bootstrap INPUT_BOOTSTRAP --bullet-witness INPUT_QUALIFIED_BULLET_PROOF \
   --melee-witness INPUT_QUALIFIED_MELEE_PROOF --selection INPUT_SELECTION \
@@ -137,6 +137,33 @@ one second. No weapon balance, equipment-name selection list or expiry grace
 default is embedded in the public tool. Output provenance records the selection
 and policy digests. Native physics, collision and live acceptance remain separate
 questions.
+
+```sh
+python3 tools/extraction/project-retail-combat.py --source-set retail-v2.12 \
+  --catalog INPUT_212_ITEMS --armory INPUT_212_ARMORY \
+  --native-witnesses INPUT_212_WITNESSES --game-archive INPUT_212_SCRIPT_OVERLAY \
+  --runtime-policy INPUT_SERVER_POLICY [--mounted-usage hospital_primary ...] \
+  --output OUTPUT_COMBAT
+```
+
+The 2.12 path takes none of the v1.0 inputs and refuses a v1.0 file in any role, naming it.
+The item catalog and script overlay must be the set's `items` and `game_archive`, and every
+catalog resource must match its overlay member. Wire IDs and the class default kits come from
+the 2.12 Armory (`extract-retail-v212-bootstrap.py` or `extract-retail-v212-character.py`,
+bound to the 2.12 engine). The melee facing thresholds and the ordinary ranged falloff come
+from the `melee` and `bullet` sections of `project-retail-native-witnesses.py`; an incomplete
+section, or falloff constants that differ from the runtime formula, is refused.
+
+The selection is derived, not supplied: bullets are the kits' Primary and Backup firearms,
+melee their Swipe knives, grenades the damaging timed debris grenades in their Gear slots, and
+healing every Armory active item with an authored heal percent and duration. Each
+`--mounted-usage` (`hospital_primary`, `ground_escort_primary`, `ground_apc_primary`) adds the
+first turret primary of each faction variant of the matching 2.12 vehicle registry type
+(`DefensiveEmplacement`, `Escort`, `APC`). The 2.12 engine reads no per-weapon melee
+`max_angle` (weapons author a global `MeleeAngleRange`, recorded in provenance), so knives
+without one carry none; a knife whose authored `max_range` is below its effective range is
+projected with `max_range` equal to the effective range, and provenance lists it. Armor
+arithmetic and health normalization are not re-derived from the 2.12 engine.
 
 ## Retail falling damage
 
@@ -229,7 +256,8 @@ The map names only addresses, sizes, hashes, scores and the scalar values read t
 `project-retail-native-witnesses.py --source-set retail-v2.12` re-reads every mapped value from
 the 2.12 engine and writes the witness document the 2.12 paths of these projectors read:
 `project-character-blast-rules.py`, `project-retail-leadership-passives.py`,
-`project-retail-frago-rules.py` (engine default radius) and `extract-retail-falling-damage.py`.
+`project-retail-frago-rules.py` (engine default radius), `extract-retail-falling-damage.py` and
+`project-retail-combat.py` (melee facing and ranged falloff).
 A section without a confident 2.12 counterpart is reported as incomplete and the projector refuses
 it; nothing is filled from v1.0. `project-retail-collision-filter-rows.py` reads the initial
 collision filter pairs from the mapped 2.12 filter setup function and builds the 32 filter rows.
