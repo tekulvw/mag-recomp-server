@@ -1514,6 +1514,9 @@ pub struct Engine<W: Write> {
     /// Engine ↔ 2.12 ObjectUpdate sequences per 1793 recipient (identity until
     /// an update is split).
     v212_sequences: std::collections::BTreeMap<String, protocol_v212::live::SequenceMap>,
+    /// Each 1793 recipient's last own StatUpdate (v1.0 bytes), sent again as
+    /// its full end-of-game sheet at the next CharacterStatsComplete.
+    v212_final_rows: std::collections::BTreeMap<String, Vec<u8>>,
     /// How often each (direction, message, reason) was dropped by the 1793
     /// transcoder.
     v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
@@ -2194,6 +2197,7 @@ impl<W: Write> Engine<W> {
             if let Some(reservation_id) = reset_reservation {
                 self.v212_sequences.remove(&reservation_id);
                 self.v212_game_state.remove(&reservation_id);
+                self.v212_final_rows.remove(&reservation_id);
                 if let Some(holds) = self.v212_holds.as_mut() {
                     holds.forget(&reservation_id);
                 }
@@ -2306,30 +2310,27 @@ impl<W: Write> Engine<W> {
             return;
         }
         let messages = std::mem::take(&mut response.messages);
-        // A recipient's last own StatUpdate before CharacterStatsComplete is
-        // its end-of-game sheet, which 2.12 takes with the trailing bit set.
-        let mut final_sheets = std::collections::BTreeSet::new();
-        for (index, message) in messages.iter().enumerate() {
-            if !message.payload_hex.starts_with("0205") {
-                continue;
-            }
-            let own = format!("0204{:04x}", message.player_id);
-            if let Some(sheet) = messages[..index].iter().rposition(|m| {
-                m.reservation_id == message.reservation_id && m.payload_hex.starts_with(&own)
-            }) {
-                final_sheets.insert(sheet);
-            }
-        }
-        for (index, message) in messages.into_iter().enumerate() {
+        for message in messages {
             let bytes = protocol::decode_hex(&message.payload_hex);
             let wire = bytes
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            let mut out = if final_sheets.contains(&index) {
-                dialect.final_stats(&bytes)
-            } else {
-                dialect.outbound(&bytes)
-            };
+            let mut out = dialect.outbound(&bytes);
+            // A recipient's last own StatUpdate before CharacterStatsComplete
+            // is its end-of-game sheet, which 2.12 takes again with the
+            // trailing bit set just before Complete. The bounded drain can
+            // split the end-of-game rows over replies, so the row is kept
+            // per recipient rather than looked for in this reply alone.
+            if wire == 0x0204 && bytes.get(2..4) == Some(&message.player_id.to_be_bytes()) {
+                self.v212_final_rows
+                    .insert(message.reservation_id.clone(), bytes.clone());
+            } else if wire == 0x0205
+                && let Some(row) = self.v212_final_rows.remove(&message.reservation_id)
+            {
+                // Its own row already noted any stat without a 2.12 ID.
+                out.messages
+                    .splice(0..0, dialect.final_sheet(&row).messages);
+            }
             // A split update's parts take consecutive 2.12 sequences; later
             // updates follow them (identity until the first split).
             let mut first_sequence = None;

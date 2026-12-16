@@ -705,11 +705,17 @@ fn stat_ids_follow_the_212_table() {
             0x02, 0x15, 0x00, 0x02, 3, 0x02, 0xac, 0x02, 0x10, 0x01, 0x03, 0xac, 0x02, 0x00
         ]
     );
-    // The final sheet goes out as the scoreboard row, then the full sheet.
-    let sheet = d.final_stats(&stats);
-    assert_eq!(sheet.messages.len(), 2);
-    assert_eq!(sheet.messages[0], out.messages[0]);
-    assert_eq!(*sheet.messages[1].last().unwrap(), 0x80);
+    // The full sheet is the same row with the trailing bit set.
+    let sheet = d.final_sheet(&stats);
+    assert_eq!(sheet.notes, ["v212_stat_without_212_id"]);
+    assert_eq!(sheet.messages.len(), 1);
+    let (bit, row) = out.messages[0].split_last().unwrap();
+    assert_eq!(*bit, 0x00);
+    assert_eq!(sheet.messages[0].split_last().unwrap(), (&0x80, row));
+    assert_eq!(
+        d.final_sheet(&[0x02, 0x05]).notes,
+        ["v212_final_sheet_without_stats"]
+    );
 }
 
 #[test]
@@ -769,7 +775,7 @@ fn a_multi_byte_total_experience_is_leb128_in_the_final_sheet() {
     .unwrap();
     // 111829 = 0x1B4D5: low seven bits first, 0x80 marks more.
     assert_eq!(
-        d.final_stats(&row).messages[1],
+        d.final_sheet(&row).messages[0],
         [0x02, 0x15, 0x00, 0x00, 1, 0x01, 0xd5, 0xe9, 0x06, 0x80]
     );
     let first_match::CharacterStats { stats, .. } =

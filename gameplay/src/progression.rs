@@ -449,6 +449,7 @@ impl<W: Write> Engine<W> {
         // rebind and explicit Release) discard this recipient's wire lifecycle.
         self.v212_sequences.remove(reservation_id);
         self.v212_game_state.remove(reservation_id);
+        self.v212_final_rows.remove(reservation_id);
         if let Some(holds) = self.v212_holds.as_mut() {
             holds.forget(reservation_id);
         }
