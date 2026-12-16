@@ -1276,7 +1276,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         if match_profiles_path.is_none()
             && objective_catalog
                 .as_ref()
-                .is_some_and(|o| o.source().capture_qualification == "native_source_gameplay")
+                .is_some_and(|o| o.is_source_gameplay())
         {
             return Err(io::Error::other(
                 if objective_catalog

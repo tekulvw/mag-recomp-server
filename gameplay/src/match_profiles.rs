@@ -877,7 +877,7 @@ impl Registry {
                 )
             } else {
                 if objectives.as_ref().is_some_and(|catalog| {
-                    catalog.source().capture_qualification == "native_source_gameplay"
+                    catalog.is_source_gameplay()
                         && !(policy.game_type == 2 && source.domination_gameplay.is_some())
                 }) {
                     return Err(io::Error::other(if policy.game_type == 2 {

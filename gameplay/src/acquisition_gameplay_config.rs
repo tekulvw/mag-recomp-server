@@ -597,7 +597,7 @@ impl Configuration {
             || self.vehicle_reinforcement_intervals_ms != spawns.match_profile().spawn_wave_ms
             || spawns.source_sha256() != Some(&self.source.spawn_catalog_sha256)
             || controller.fingerprint() != self.source.controller_sha256
-            || objective_source.capture_qualification != "native_source_gameplay"
+            || !objective_catalog.is_source_gameplay()
             || objective_source.binding_capture_sha256 != self.source.objective_binding_sha256
             || objective_source.startup_proof_sha256 != self.source.startup_proof_sha256
             || objective_source.rules_catalog_sha256.as_ref()

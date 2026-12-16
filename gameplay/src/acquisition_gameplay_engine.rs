@@ -436,7 +436,7 @@ impl<W: Write> Engine<W> {
         if setup.frag_character_blast && self.character_damage_rules.is_none() {
             return Err("acquisition_gameplay_requires_character_damage_rules");
         }
-        if catalog.source().capture_qualification != "native_source_gameplay"
+        if !catalog.is_source_gameplay()
             || setup.rules.starting_points != self.match_profile().maximum_points
             || setup.rules.starting_points.iter().any(|v| *v <= 0)
             || !(0..=100).contains(&setup.rules.major_percent)
