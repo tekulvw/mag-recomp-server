@@ -278,3 +278,38 @@ seats and turrets require separate qualification. A verified initial index field
 never establishes native runtime acceptance. Validate generated resources with
 the server's existing `--validate-catalogs` path before considering a separately
 coordinated live test.
+
+## 2.12 pool census join
+
+```sh
+python3 tools/extraction/join-v212-pool-census.py --source-set retail-v2.12 \
+  --census INPUT_CENSUS [--census INPUT_CENSUS ...] \
+  --authored INPUT_212_AUTHORED [--authored ...] --output-dir NEW_OUTPUT_DIR
+```
+
+The v1.0 binding layers (objective token/slot bindings, startup mapping, spawn pool order and
+forward-spawn contracts, supply and hospital allocation, the Domination mission start and Sim
+order) came from v1.0 native captures. For 2.12 they come from a lab **pool census** of the 2.12
+client (`mag_v212_pool_census_bindings`): one document per map and row, listing every live entry
+of each entity family at `level_loaded` (and optionally `mission_started` and
+`first_spawn_wave`) with its slot, 2.12 packed ID (`family << 24 | 0x800000 | slot`), authored
+token, class and states. The joiner checks it against 2.12 authored catalogs (Domination map
+metadata, Sabotage objective metadata, spawn catalogs, static supply placements, or a neutral
+`mag_v212_authored_entities` list) and writes, per map and row:
+
+- `mag_v212_objective_slot_bindings`: token -> slot, trigger order, Sim order, and the startup
+  mapping observed across mission start (authored initial state -> network state);
+- `mag_v212_spawn_pool_bindings`: token -> spawn index (the client's SpawnPoint index when the
+  census reports one for every point, otherwise the family-39 slot; `index_basis` says which),
+  pool positions, squad point lists and the forward-spawn contract;
+- `mag_v212_supply_bindings`: static supply (family 45) and emplacement (family 14) slots with
+  their allocation order;
+- `mag_v212_domination_core_bindings` (Domination rows): mission start, Sim schedule, platoon
+  slots, aircraft links and pose indexes.
+
+All indices are the 2.12 client's; family numbers in the layers are the 2.12 ones. The worker keeps
+its own v1.0 family numbering internally and renumbers handles at the protocol boundary. The
+census must name the 2.12 engine and content level 489979 and be a lab capture; an authored input
+that carries any v1.0 source-set identity or v1.0 binding capture identity is refused, and nothing
+missing from the census is filled in. `PROVENANCE.json` lists every layer with its census and
+authored identities and compares the slots of rows of the same map.
