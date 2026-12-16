@@ -153,7 +153,7 @@ def census_family(number, body, label):
                  'created_by': creator}
         for key, kind in (('allocation_ordinal', int), ('network_state', int), ('team', int), ('active', bool),
                           ('point_index', int), ('owner_team', int), ('fsp_type', int), ('spawn_type', int),
-                          ('net_index', int), ('authored_id', int)):
+                          ('net_index', int)):
             if row.get(key) is not None:
                 require(type(row[key]) is kind, f'{label}: invalid {key} in family {number} slot {slot}')
                 entry[key] = row[key]
@@ -171,6 +171,9 @@ def census_family(number, body, label):
                     'forward_spawn_token', 'linked_packed_id', 'linked_token'):
             if links.get(key) is not None:
                 entry.setdefault('links', {})[key] = hex32(links[key], f'{label} {key}')
+        for key in ('forward_spawn_unresolved', 'linked_unresolved'):
+            if links.get(key):
+                entry.setdefault('links', {})[key] = True
         if row.get('decoded_fields'):
             entry['decoded_fields'] = True
         by_slot[slot] = entry
@@ -231,6 +234,10 @@ def client_phase(doc, label):
     return f'timed:{uint(offset, 3_600_000, f"{label} timed offset")}'
 
 
+# A decoded reference the normaliser could not resolve: reported, never used as a link.
+UNRESOLVED = 'unresolved'
+
+
 def reference(value, family, label):
     """A decoded handle the normaliser resolved to {family, slot, token}: (packed ID, token) or None."""
     if value is None:
@@ -245,30 +252,36 @@ def decoded(number, item, label):
     """Decoded element fields of a client row (in `decoded` or on the row), as census entry keys."""
     fields = dict(item.get('decoded') or {})
     for key in ('state', 'owner_team', 'fsp_type', 'forward_spawn', 'enabled', 'spawn_type', 'linked', 'team',
-                'net_index', 'authored_id', 'handle'):
+                'net_index', 'handle'):
         if key in item and key not in fields:
             fields[key] = item[key]
     if not fields:
         return {}
     label = f'{label} family {number} slot {item.get("slot")}'
     entry, links = {'decoded_fields': True}, {}
-    for key in ('net_index', 'authored_id'):
-        if fields.get(key) is not None:
-            entry[key] = uint(fields[key], 0xffff, f'{label} {key}')
+    # Identity is slot + token. `handle` indexes the engine handle table, varies per process and
+    # only lets the normaliser resolve references; it is checked for shape, never used.
     if fields.get('handle') is not None:
         handle = fields['handle']
-        require(isinstance(handle, dict) and uint(handle.get('index'), 0x7fffff, f'{label} handle index')
-                == item.get('slot'), f'{label}: element handle index is not its slot')
+        require(isinstance(handle, dict), f'{label}: invalid handle')
+        uint(handle.get('index'), 0xffffffff, f'{label} handle index')
         uint(handle.get('salt'), 0xffffffff, f'{label} handle salt')
     if number == FAMILY['objective']:
+        if fields.get('net_index') is not None:
+            # The objective net bind uses the element's own object ID, the pool slot by construction.
+            entry['net_index'] = uint(fields['net_index'], 0xffff, f'{label} net_index')
+            require(entry['net_index'] == item.get('slot'), f'{label}: objective net_index is not its slot')
         if fields.get('state') is not None:
             entry['network_state'] = uint(fields['state'], 13, f'{label} state')
         for key in ('owner_team', 'fsp_type'):
             if fields.get(key) is not None:
                 entry[key] = uint(fields[key], 255, f'{label} {key}')
-        target = reference(fields.get('forward_spawn'), FAMILY['spawn'], label)
-        if target is not None:
-            links['forward_spawn_packed_id'], links['forward_spawn_token'] = target
+        if fields.get('forward_spawn') == UNRESOLVED:
+            links['forward_spawn_unresolved'] = True
+        else:
+            target = reference(fields.get('forward_spawn'), FAMILY['spawn'], label)
+            if target is not None:
+                links['forward_spawn_packed_id'], links['forward_spawn_token'] = target
     elif number == FAMILY['spawn']:
         if fields.get('enabled') is not None:
             require(type(fields['enabled']) is bool, f'{label}: invalid enabled')
@@ -278,7 +291,9 @@ def decoded(number, item, label):
         if fields.get('team') is not None:
             entry['team'] = uint(fields['team'], 2, f'{label} team')
         linked = fields.get('linked')
-        if linked is not None:
+        if linked == UNRESOLVED:
+            links['linked_unresolved'] = True
+        elif linked is not None:
             require(isinstance(linked, dict) and linked.get('family') in (1, 2, 14, 21),
                     f'{label}: linked entity is not a vehicle, emplacement or turret')
             links['linked_packed_id'], links['linked_token'] = reference(linked, linked['family'], label)
@@ -489,7 +504,11 @@ def add_objective_graph(model, definitions, instances, label):
         require(definition['class_name'] in OBJECTIVE_CLASSES, f'{label}: unknown objective class {definition["class_name"]}')
         fields = definition_fields(definition)
         entry = {'class': definition['class_name'], 'initial_state': None, 'active': None, 'fsp_type': None,
-                 'triggers': None}
+                 'triggers': None, 'object_id': None}
+        object_id = {field['name']: field for field in row.get('fields', [])}.get('ObjectID')
+        if object_id is not None:
+            require(type(object_id.get('value')) is int, f'{label}: invalid authored ObjectID')
+            entry['object_id'] = object_id['value']
         if 'InitialActiveState' in fields:
             entry['initial_state'] = enum_value(fields['InitialActiveState'], label)
         if 'Active' in fields:
@@ -595,7 +614,7 @@ def adapt_neutral(model, doc, game_map, label):
     for row in doc.get('objectives', []):
         put(model['objectives'], hex32(row['token'], label),
             {'class': row['class'], 'initial_state': row.get('initial_state'), 'active': row.get('active'),
-             'fsp_type': row.get('fsp_type'), 'triggers': None}, label)
+             'fsp_type': row.get('fsp_type'), 'triggers': None, 'object_id': row.get('object_id')}, label)
         if row.get('triggers') is not None:
             triggers = [hex32(t, label) for t in row['triggers']]
             model['triggers'].update(triggers)
@@ -722,20 +741,30 @@ def join_objectives(census, authored):
                 row.update(index=net, packed_id=packed(FAMILY['objective'], net))
         extra.sort(key=lambda row: row['index'])
     order = loaded['registration_order']
-    ordered, ordered_basis = None, None
+    ordered, ordered_basis, ordered_note = None, None, None
     if order is not None:
         ordered = [loaded['by_packed'][value]['token'] for value in order
                    if loaded['by_packed'][value]['token'] in bound]
         ordered_basis = 'registration_order'
-    elif bound and all(entry.get('net_index') is not None and entry.get('authored_id') == entry['net_index']
-                       for entry in bound.values()):
-        # Level objectives bind their net objects by authored ID, so the wire order is ascending
-        # authored ID; used only where the census shows the net index equals the authored ID.
-        ordered = [token for token, _ in sorted(bound.items(), key=lambda item: item[1]['net_index'])]
-        ordered_basis = 'ascending_authored_id'
+    else:
+        # Level objectives bind their net objects by object ID, so the wire order is ascending
+        # authored ID, but only where every objective's authored u16 ObjectID (matched by token)
+        # equals its net index / slot. An automatic ID (0xffffffff) or any difference leaves it missing.
+        authored_ids = {token: authored['objectives'][token].get('object_id') for token in bound}
+        if bound and all(value is not None and value <= 0xffff and value == index_of(bound[token])
+                         for token, value in authored_ids.items()):
+            ordered = [token for token, _ in sorted(bound.items(), key=lambda item: index_of(item[1]))]
+            ordered_basis = 'ascending_authored_id'
+        else:
+            automatic = sum(1 for value in authored_ids.values() if value is None or value > 0xffff)
+            ordered_note = (f'{automatic} of {len(bound)} objectives have no authored u16 ObjectID'
+                            if automatic else 'authored ObjectIDs differ from the net index')
     layer = header('mag_v212_objective_slot_bindings', census, authored)
     layer.update({'client_entity_family': FAMILY['objective'], 'objects': objects, 'index_basis': index_basis,
-                  'ordered_tokens_basis': ordered_basis, 'trigger_index_basis': basis,
+                  'ordered_tokens_basis': ordered_basis, 'ordered_tokens_note': ordered_note,
+                  'trigger_index_basis': basis,
+                  'unresolved_forward_spawns': sorted(token for token, entry in bound.items()
+                                                      if entry.get('links', {}).get('forward_spawn_unresolved')),
                   'unbound_authored_tokens': sorted(set(authored['objectives']) - set(bound)),
                   'unauthored_entries': extra, 'ordered_tokens': ordered,
                   'startup': startup(census, authored, bound, label, index_of)})
@@ -863,7 +892,8 @@ def join_spawns(census, authored, objectives):
             require(spawn_entry is not None and spawn_entry['token'] == entry['links']['forward_spawn_token'],
                     f'{label}: objective {entry["token"]} forward spawn {target} is not that census point')
             census_links[(entry['token'], spawn_entry['token'])] = entry.get('fsp_type')
-        compare = {'authored_only': [list(key) for key in sorted(set(links) - set(census_links))],
+        compare = {'unresolved_objectives': objectives['unresolved_forward_spawns'],
+                   'authored_only': [list(key) for key in sorted(set(links) - set(census_links))],
                    'census_only': [list(key) for key in sorted(set(census_links) - set(links))],
                    'fsp_type_differences': [
                        {'objective_token': key[0], 'spawn_token': key[1], 'authored': links[key],
@@ -884,6 +914,8 @@ def join_spawns(census, authored, objectives):
     layer = header('mag_v212_spawn_pool_bindings', census, authored)
     layer.update({'client_entity_family': FAMILY['spawn'], 'index_basis': basis, 'squad_basis': squad_basis,
                   'forward_spawn_basis': forward_basis, 'forward_spawn_comparison': compare,
+                  'unresolved_links': sorted(entry['token'] for entry in family['by_slot'].values()
+                                             if entry['token'] and entry.get('links', {}).get('linked_unresolved')),
                   'pool_order_equals_index': None if not position else
                   all(row['index'] == row['pool_position'] for row in points) and not extra,
                   'points': points, 'unbound_authored_tokens': sorted(set(authored['spawns']) - set(bound)),
@@ -970,7 +1002,8 @@ def join_domination(census, authored, objectives, spawns):
     if objectives['startup'] is None:
         missing.append('mission_start: no mission_started phase with objective network states')
     if objectives['ordered_tokens'] is None:
-        missing.append('sim_schedule: no objective registration order (and no confirmed net index = authored ID)')
+        missing.append('sim_schedule: no objective registration order; '
+                       + (objectives['ordered_tokens_note'] or 'no confirmed authored ObjectID = net index'))
     decoded_owners = all(row['owner_team'] is not None for row in objectives['objects'])
     if not decoded_owners:
         missing.append('owners: no decoded objective owner team')
