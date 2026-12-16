@@ -48,6 +48,11 @@ pub struct HeadlessSimOptions {
     /// simulated seconds, standing in for a slow tick, to measure how the
     /// world recovers from one (`MAG_SIM_STALL=900@30`).
     pub stall: Option<(u64, u64)>,
+    /// Start the match and its clock when the observers join
+    /// (`MAG_SIM_START_MATCH=1`), standing in for the first human's first
+    /// spawn, which starts them live. Mode rounds, Escalation and
+    /// Interdiction (bot captures included) run only on a started clock.
+    pub start_match: bool,
 }
 
 impl HeadlessSimOptions {
@@ -64,6 +69,7 @@ impl HeadlessSimOptions {
             wall_clock: false,
             realtime: false,
             stall: None,
+            start_match: false,
         }
     }
 
@@ -126,6 +132,11 @@ impl HeadlessSimOptions {
             Some("wall") => (true, false),
             Some("realtime") => (true, true),
             Some(other) => return Err(format!("invalid MAG_SIM_CLOCK: {other:?}")),
+        };
+        options.start_match = match lookup("MAG_SIM_START_MATCH").as_deref() {
+            None | Some("0") => false,
+            Some("1") => true,
+            Some(other) => return Err(format!("invalid MAG_SIM_START_MATCH: {other:?}")),
         };
         if let Some(stall) = lookup("MAG_SIM_STALL") {
             let invalid = || format!("invalid MAG_SIM_STALL: {stall:?}");
@@ -300,6 +311,39 @@ impl<W: Write> Engine<W> {
                 return Err(format!("bridge setup failed: {:?}", response.error));
             }
         }
+        // With the operator's 1793 opt-in, Horizon follows a profile selection
+        // with `configure_match` naming protocol 1793 (its startup policy
+        // capped at the profile's humans). Without that the observers would
+        // get the legacy wire, which cannot carry a third team or an
+        // Interdiction world. A bot-filled profile starts with one human; any
+        // other needs one per team.
+        if profile.is_some() && self.v212_enabled.is_some() {
+            let teams = self.team_count();
+            let bot_filled = self.bot_registry.enabled();
+            let per_team = teams::PerTeam::filled(teams, usize::from(!bot_filled));
+            let response = self.handle(
+                Request::ConfigureMatch {
+                    v: BRIDGE_VERSION,
+                    request_id: "headless-sim-configure-1793".into(),
+                    minimum_players: per_team.iter().sum::<usize>().max(1),
+                    minimum_players_per_team: per_team,
+                    maximum_players: self.maximum_players.min(
+                        self.human_admission_capacity_for(20231)
+                            .min(world_capacity::MAX_ADMITTED_HUMANS),
+                    ),
+                    application_id: 20231,
+                    protocol: Some(wire_profile::RETAIL_V212_PROTOCOL),
+                },
+                now,
+                wall,
+            );
+            if !response.ok {
+                return Err(format!("1793 configuration failed: {:?}", response.error));
+            }
+            // Observers never send the EnterGame a 1793 hold waits for; serve
+            // them at once, as they are already marked in game.
+            self.v212_holds = None;
+        }
         Ok(())
     }
 
@@ -400,6 +444,20 @@ impl<W: Write> Engine<W> {
                 );
             }
             joined.push((id, index, faction));
+        }
+        if options.start_match {
+            if let Some(active) = self.active.as_mut() {
+                active.match_clock_started.get_or_insert(now);
+            }
+            if !self.match_started {
+                self.match_started = true;
+                self.record(
+                    json!({"op":"match_started","source":"headless_sim",
+                        "timestamp_ms":now.as_millis() as u64}),
+                    wall,
+                )
+                .map_err(str::to_owned)?;
+            }
         }
         Ok(joined)
     }

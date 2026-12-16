@@ -2369,6 +2369,21 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         engine.set_bot_perception_override(bot_perception);
         engine.set_bot_cover_override(bot_cover.map(|c| c.0));
         engine.set_bot_cover_crouch_override(bot_cover.and_then(|c| c.1));
+        // MAG 2.12 worlds exist only with the operator's explicit opt-in (the
+        // headless sim configures its profile for 1793 with it, as Horizon does).
+        if let Ok(opt_in) = mag_gameplay::protocol_v212::OptIn::from_env() {
+            let config = mag_gameplay::protocol_v212::live::LiveConfig::from_env()
+                .map_err(io::Error::other)?;
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"protocol_1793_enabled",
+                    "squad_entries":config.squad_entries,"role_team":config.role_team,
+                    "snapshot_types":config.snapshot_type_numbers(),"hexdump":config.hexdump,
+                    "snapshot_hold":config.hold.describe(),"gamestate_flags":config.game_state_flags,
+                    "vehicles":config.indices.vehicles().describe()})
+            );
+            engine.enable_protocol_1793(opt_in, config);
+        }
         if let Some(seconds) = headless_sim_seconds {
             // LOCAL DIAGNOSTIC: a virtual-time match with never-spawning observers.
             let options =
@@ -2409,20 +2424,6 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 serde_json::json!({"event":"headless_sim_done","simulated_s":seconds,"wall_ms":began.elapsed().as_millis(),"tick_errors":report.tick_errors})
             );
             return Ok(());
-        }
-        // MAG 2.12 worlds exist only with the operator's explicit opt-in.
-        if let Ok(opt_in) = mag_gameplay::protocol_v212::OptIn::from_env() {
-            let config = mag_gameplay::protocol_v212::live::LiveConfig::from_env()
-                .map_err(io::Error::other)?;
-            eprintln!(
-                "{}",
-                serde_json::json!({"event":"protocol_1793_enabled",
-                    "squad_entries":config.squad_entries,"role_team":config.role_team,
-                    "snapshot_types":config.snapshot_type_numbers(),"hexdump":config.hexdump,
-                    "snapshot_hold":config.hold.describe(),"gamestate_flags":config.game_state_flags,
-                    "vehicles":config.indices.vehicles().describe()})
-            );
-            engine.enable_protocol_1793(opt_in, config);
         }
         // Served workers wait for Horizon's configure_match before admission.
         engine.require_match_configuration();
