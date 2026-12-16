@@ -168,6 +168,59 @@ fn committed_bonus_publishes_absolute_stat3_and_replays_without_awarding_again()
 }
 
 #[test]
+fn a_212_killer_gets_its_running_frago_total_as_stat_4_on_its_own_row_only() {
+    use crate::protocol_v212::{OptIn, live::Dialect, live::LiveConfig};
+    let mut e = fixture();
+    let first = kill(&mut e);
+    let killer = &e.active.as_ref().unwrap().reservation;
+    let (killer_id, killer_player) = (killer.id.clone(), killer.player);
+    // A second admitted reward in the same match, as Horizon numbers its tally.
+    let second = progression::RewardEvent {
+        reward_id: "synthetic-second-frago-reward".into(),
+        ..first.clone()
+    };
+    e.commit_rewards(vec![second.clone()]);
+    // Replies from here on pass through the 2.12 transcoder.
+    e.v212 = Some(Dialect::new(
+        OptIn::from_value(Some("1")).unwrap(),
+        LiveConfig::default(),
+    ));
+    let delivered = |r: &Response| {
+        assert!(r.ok, "{:?}", r.error);
+        r.messages
+            .iter()
+            .map(|m| {
+                (
+                    m.reservation_id.clone(),
+                    m.player_id,
+                    protocol::decode_hex(&m.payload_hex),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // Horizon folds the bonus into the match XP and returns the match's
+    // FRAGO total: 18 XP with 9 FRAGO, then 36 XP with 18 FRAGO.
+    for (reward, xp, frago) in [(&first, 18u8, 9u8), (&second, 36, 18)] {
+        let r = acknowledge(&mut e, ack_value(reward, xp.into(), Some(frago.into())));
+        // 0215 to the killer alone, on its own index 1: BattleExperience
+        // (the "+XP" source, bonus included once), FRAGOBonusPoints (4) as the
+        // running total, BattleExperienceRaw (3); bit clear.
+        assert_eq!(
+            delivered(&r),
+            [(
+                killer_id.clone(),
+                killer_player,
+                vec![0x02, 0x15, 0, 1, 3, 2, xp, 4, frago, 3, xp, 0x00]
+            )]
+        );
+    }
+    assert_eq!(
+        e.active.as_ref().unwrap().reward_statistics.get(&3),
+        Some(&18)
+    );
+}
+
+#[test]
 fn a_geometry_block_cannot_move_to_a_different_map_with_the_same_global_source_hash() {
     let mut input = catalog_input();
     input["map_name"] = json!("another_arena");

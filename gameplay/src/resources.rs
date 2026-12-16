@@ -262,6 +262,7 @@ impl<W: Write> Engine<W> {
             v212_holds: None,
             v212_game_state: Default::default(),
             v212_sequences: Default::default(),
+            v212_final_rows: Default::default(),
             v212_noted: Default::default(),
             v212_noted_players: Default::default(),
             last_wall_secs: 0,

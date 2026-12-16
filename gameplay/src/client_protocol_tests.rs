@@ -472,6 +472,136 @@ fn the_own_stats_before_stats_complete_carry_the_final_sheet_bit() {
 }
 
 #[test]
+fn a_split_end_of_game_drain_still_sends_each_recipient_only_its_own_frago_sheet() {
+    use crate::protocol_v212::live::LiveConfig;
+    let mut engine = engine();
+    let config = LiveConfig::default().with_hold(Some("off"), None).unwrap();
+    engine.enable_protocol_1793(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    );
+    assert!(configure(&mut engine, Some(1793)).ok);
+    let retail = engine.wire_profile;
+    // Final rows as the engine queues them: TotalExperience, BattleExperience
+    // (FRAGO bonus included) and the v1.0 FRAGO tally (3), per character.
+    let row = |index: u16, battle: i32, frago: i32| {
+        protocol::encode_hex(
+            &protocol::StatUpdate {
+                character_index: index,
+                stats: vec![
+                    protocol::StatValue {
+                        stat: 1,
+                        value: 100,
+                    },
+                    protocol::StatValue {
+                        stat: 2,
+                        value: battle,
+                    },
+                    protocol::StatValue {
+                        stat: 3,
+                        value: frago,
+                    },
+                ],
+            }
+            .encode_with_profile(retail)
+            .unwrap(),
+        )
+    };
+    let to = |player: u16, payload_hex: String| OutboundMessage {
+        reservation_id: format!("synthetic-reservation-{player:04}"),
+        world_id: 1,
+        player_id: player,
+        plugin_id: 1,
+        payload_hex,
+    };
+    let send = |engine: &mut Engine<Vec<u8>>, messages: Vec<OutboundMessage>| {
+        let mut response = Response::success("synthetic".into());
+        response.messages = messages;
+        engine.v212_outbound(engine.v212.unwrap(), &mut response, Duration::ZERO, 1);
+        response
+            .messages
+            .iter()
+            .map(|m| (m.player_id, protocol::decode_hex(&m.payload_hex)))
+            .collect::<Vec<_>>()
+    };
+    // The bounded drain ends a reply after recipient 0's own row; recipient
+    // 1's rows are interleaved, round-robin.
+    let first = send(
+        &mut engine,
+        vec![
+            to(0, row(0, 40, 12)),
+            to(1, row(0, 40, 12)),
+            to(0, row(1, 50, 20)),
+        ],
+    );
+    assert!(first.iter().all(|(_, m)| *m.last().unwrap() == 0x00));
+    // Recipient 0 already has its scoreboard row: index 0, FRAGO as 4.
+    assert_eq!(
+        first[0].1,
+        [
+            0x02, 0x15, 0x00, 0x00, 4, 0x01, 100, 0x02, 40, 0x04, 12, 0x03, 40, 0x00
+        ]
+    );
+    let second = send(
+        &mut engine,
+        vec![
+            to(1, row(1, 50, 20)),
+            to(0, "0205".into()),
+            to(1, row(2, 60, 30)),
+            to(1, "0205".into()),
+        ],
+    );
+    let sheets: Vec<_> = second
+        .iter()
+        .filter(|(_, m)| m.starts_with(&[0x02, 0x15]) && *m.last().unwrap() == 0x80)
+        .collect();
+    // Each recipient gets exactly one full sheet, its own, just before
+    // Complete, though its own row went out in an earlier reply (recipient 0)
+    // or a peer's row came after it (recipient 1).
+    assert_eq!(
+        second,
+        [
+            (
+                1,
+                vec![
+                    0x02, 0x15, 0x00, 0x01, 4, 0x01, 100, 0x02, 50, 0x04, 20, 0x03, 50, 0x00
+                ]
+            ),
+            (
+                0,
+                vec![
+                    0x02, 0x15, 0x00, 0x00, 4, 0x01, 100, 0x02, 40, 0x04, 12, 0x03, 40, 0x80
+                ]
+            ),
+            (0, vec![0x02, 0x16]),
+            (
+                1,
+                vec![
+                    0x02, 0x15, 0x00, 0x02, 4, 0x01, 100, 0x02, 60, 0x04, 30, 0x03, 60, 0x00
+                ]
+            ),
+            (
+                1,
+                vec![
+                    0x02, 0x15, 0x00, 0x01, 4, 0x01, 100, 0x02, 50, 0x04, 20, 0x03, 50, 0x80
+                ]
+            ),
+            (1, vec![0x02, 0x16]),
+        ]
+    );
+    assert!(
+        sheets
+            .iter()
+            .all(|(player, m)| m[2..4] == player.to_be_bytes())
+    );
+    // The sheet is consumed: a repeated Complete carries no second sheet.
+    assert_eq!(
+        send(&mut engine, vec![to(0, "0205".into())]),
+        [(0, vec![0x02, 0x16])]
+    );
+}
+
+#[test]
 fn a_level_70_final_sheet_carries_the_career_total_and_the_match_xp() {
     use crate::protocol_v212::live::LiveConfig;
     let mut engine = engine();

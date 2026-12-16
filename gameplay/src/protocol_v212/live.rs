@@ -1167,21 +1167,21 @@ impl Dialect {
         Ok(Inbound::Forward(out))
     }
 
-    /// One engine (v1.0) message → its 2.12 messages.
-    /// The local player's end-of-game stat sheet: CharacterStats with the
-    /// trailing bit set, which 2.12 stores into the full per-ID sheet the
-    /// results screens read (clear, it only updates the scoreboard row).
-    pub fn final_stats(&self, bytes: &[u8]) -> Outbound {
-        if bytes.get(..2) != Some(&[0x02, 0x04]) {
-            return self.outbound(bytes);
-        }
-        // The scoreboard row (bit clear) first, so the squad and MVP views
-        // show the final XP too, then the full sheet (bit set).
-        match stats_to_v212(bytes, false).and_then(|(row, _)| {
-            stats_to_v212(bytes, true).map(|(sheet, dropped)| (row, sheet, dropped))
-        }) {
-            Ok((row, stats, dropped)) => Outbound {
-                messages: vec![row, stats],
+    /// The local player's end-of-game stat sheet: its own last CharacterStats
+    /// before CharacterStatsComplete, again with the trailing bit set, which
+    /// 2.12 stores into the full per-ID sheet the results screens read. That
+    /// path ignores the index and overwrites the local sheet, so it may only
+    /// ever carry the recipient's own row; the row itself has already gone
+    /// out with the bit clear for the scoreboard, squad and MVP views.
+    pub fn final_sheet(&self, bytes: &[u8]) -> Outbound {
+        let sheet = if bytes.get(..2) == Some(&[0x02, 0x04]) {
+            stats_to_v212(bytes, true)
+        } else {
+            Err("v212_final_sheet_without_stats")
+        };
+        match sheet {
+            Ok((sheet, dropped)) => Outbound {
+                messages: vec![sheet],
                 notes: if dropped {
                     vec!["v212_stat_without_212_id"]
                 } else {
@@ -1196,6 +1196,7 @@ impl Dialect {
             },
         }
     }
+    /// One engine (v1.0) message → its 2.12 messages.
     pub fn outbound(&self, bytes: &[u8]) -> Outbound {
         match self.try_outbound(bytes) {
             Ok(mut done) => {
