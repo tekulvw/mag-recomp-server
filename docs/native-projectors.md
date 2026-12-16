@@ -377,3 +377,23 @@ census must name the 2.12 engine and content level 489979 and be a lab capture; 
 that carries any v1.0 source-set identity or v1.0 binding capture identity is refused, and nothing
 missing from the census is filled in. `PROVENANCE.json` lists every layer with its census and
 authored identities and compares the slots of rows of the same map.
+
+The client census may also carry decoded element fields (in a row's `decoded` object or on the
+row): objectives `state`, `owner_team`, `fsp_type`, `forward_spawn` (`{family, slot, token}`),
+spawn points `enabled`, `spawn_type`, `team`, `linked` (the vehicle or emplacement gating the
+point), and on any row `net_index`, `authored_id` and `handle` (`{index, salt}`). Timed snapshots
+(`trigger: "timed"` with `offset_ms`, or `settled+<n>s`) after the settled one give the objective
+states after mission start: the earliest is `mission_started`, the latest `mission_late`. With
+them the joiner fills:
+
+- the objective index from `net_index` when every placed objective has one (`index_basis`), and
+  the Sim order as ascending authored ID only where every net index equals its authored ID;
+- the startup mapping and the Domination `mission_start`, plus `late_changes` (objectives whose
+  state moved again by the later snapshot);
+- the forward-spawn contract from each objective's decoded ForwardSpawnPoint
+  (`forward_spawn_basis: census_decoded`), compared against the authored links;
+- objective owners, squad (9) and platoon (11) slots, and emplacement and vehicle links through
+  the spawn points' decoded `linked` field.
+
+Anything still undecoded (trigger order, squad contents) stays null and is listed under the
+Domination core layer's `missing`.

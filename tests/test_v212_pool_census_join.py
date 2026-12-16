@@ -136,7 +136,7 @@ CLIENT_KINDS = {1: 'ground_vehicle', 2: 'helo_vehicle', 13: 'objective', 14: 'de
                 39: 'spawn_point', 45: 'supply_point'}
 
 
-def client_doc(trigger, families):
+def client_doc(trigger, families, decoded=None):
     """A file as the client normaliser (mag-recomp tools/v212_pool_census.py) writes it."""
     body = {}
     for number, rows in families.items():
@@ -144,8 +144,9 @@ def client_doc(trigger, families):
         contiguous = [slot for slot, _ in rows] == list(range(len(rows)))
         body[str(number)] = {
             'family': number, 'kind': CLIENT_KINDS.get(number), 'consistent': True, 'observations': 3,
-            'rows': [{'family': number, 'slot': slot, 'packed_id': packed(number, slot), 'token': h(token),
-                      'allocation_ordinal': index if contiguous else None}
+            'rows': [dict({'family': number, 'slot': slot, 'packed_id': packed(number, slot), 'token': h(token),
+                           'allocation_ordinal': index if contiguous else None},
+                          **({'decoded': decoded[(number, slot)]} if decoded and (number, slot) in decoded else {}))
                      for index, (slot, token) in enumerate(rows)],
             'allocation': {'rule': 'lowest clear slot', 'contiguous_from_zero': contiguous,
                            'order': 'ascending_slot' if contiguous else 'not_derivable_from_one_snapshot'},
@@ -249,7 +250,8 @@ class PoolCensusJoinTests(unittest.TestCase):
         core = joined(census('domination', phases=[loaded_phase()]))['domination-core-bindings']
         self.assertIsNone(core['mission_start'])
         self.assertEqual(core['sim_schedule'], {'ordered_tokens': [h(OBJ['c']), h(OBJ['a']), h(OBJ['b'])]})
-        self.assertEqual(core['missing'], ['mission_start: no mission_started phase with objective network states'])
+        self.assertEqual([note.split(':')[0] for note in core['missing']],
+                         ['mission_start', 'owners', 'fsp_contracts', 'squads', 'squad contents'])
 
     def test_census_identity_refusals(self):
         cases = []
@@ -426,7 +428,9 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual([(row['point_token'], row['family'], row['phase']) for row in core['aircraft']],
                          [(h(SPAWN['helo']), 2, 'first_spawn_wave')])
         self.assertIsNone(core['sim_schedule'])
-        self.assertEqual(len(core['missing']), 3)
+        self.assertEqual([note.split(':')[0] for note in core['missing']],
+                         ['mission_start', 'sim_schedule', 'owners', 'fsp_contracts', 'triggers', 'squads',
+                          'squad contents', 'platoons'])
         # The CLI groups a row's settled and request files into one census.
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -442,6 +446,115 @@ class PoolCensusJoinTests(unittest.TestCase):
                              [f'{MAP}/{MAP}-Valor/{name}.json' for name in (
                                  'domination-core-bindings', 'objective-slot-bindings', 'spawn-pool-bindings',
                                  'supply-bindings')])
+
+    def decoded_files(self, late_state=3):
+        """Settled + timed (+15 s, +60 s) client files with the F3b decoded element fields."""
+        families = {13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c'])],
+                    39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']), (4, SPAWN['helo'])],
+                    14: [(0, SPAWN['hosp'])], 2: [(0, SPAWN['helo'])],
+                    9: [(0, 0x77770000)], 11: [(4, PLATOON)]}
+
+        def objectives(states):
+            # Net index = authored ID = 10 + slot; objective a has the forward spawn.
+            rows = {}
+            for (slot, name), state in zip(((2, 'a'), (0, 'b'), (1, 'c')), states):
+                rows[(13, slot)] = {'state': state, 'owner_team': 1, 'fsp_type': 1 if name == 'a' else 0,
+                                    'forward_spawn': {'family': 39, 'slot': 2, 'token': h(SPAWN['fwd'])}
+                                    if name == 'a' else None,
+                                    'net_index': 10 + slot, 'authored_id': 10 + slot,
+                                    'handle': {'index': slot, 'salt': 7}}
+            return rows
+
+        def spawns():
+            rows = {(39, slot): {'enabled': True, 'spawn_type': 0, 'linked': None} for slot in range(5)}
+            rows[(39, 3)]['linked'] = {'family': 14, 'slot': 0, 'token': h(SPAWN['hosp'])}
+            rows[(39, 4)]['linked'] = {'family': 2, 'slot': 0, 'token': h(SPAWN['helo'])}
+            return rows
+
+        files = []
+        for trigger, states in (('settled', (0, 0, 0)), ('settled+15s', (3, 3, 1)), ('settled+60s', (late_state, 3, 1))):
+            files.append((trigger, raw(client_doc(trigger, families, {**objectives(states), **spawns()}))))
+        return files
+
+    def test_decoded_fields_fill_startup_contracts_owners_and_links(self):
+        census_doc = J['load_census_group'](self.decoded_files(late_state=4))
+        self.assertEqual(sorted(census_doc['phases']), ['level_loaded', 'mission_late', 'mission_started'])
+        authored = neutral()
+        authored['platoons'] = [{'token': h(PLATOON)}]
+        layers = J['join'](census_doc, J['load_authored']([('authored', raw(authored))], MAP))
+        objectives = layers['objective-slot-bindings']
+        self.assertEqual(objectives['index_basis'], 'net_index')
+        self.assertEqual([(row['token'], row['object_index'], row['slot'], row['packed_id'])
+                          for row in objectives['objects']],
+                         [(h(OBJ['b']), 10, 0, packed(13, 10)), (h(OBJ['c']), 11, 1, packed(13, 11)),
+                          (h(OBJ['a']), 12, 2, packed(13, 12))])
+        self.assertEqual(objectives['ordered_tokens_basis'], 'ascending_authored_id')
+        self.assertEqual(objectives['ordered_tokens'], [h(OBJ['b']), h(OBJ['c']), h(OBJ['a'])])
+        self.assertEqual(objectives['startup']['desired_mapping'], {'1': 3})
+        self.assertEqual(objectives['startup']['initializer_network_state_request'], 1)
+        self.assertEqual(objectives['startup']['late_changes'],
+                         [{'token': h(OBJ['a']), 'mission_started_state': 3, 'late_state': 4}])
+        spawns = layers['spawn-pool-bindings']
+        self.assertEqual(spawns['forward_spawn_basis'], 'census_decoded')
+        self.assertEqual(spawns['forward_spawns'], [{
+            'objective_token': h(OBJ['a']), 'objective_index': 12, 'spawn_token': h(SPAWN['fwd']),
+            'spawn_point_index': 2, 'squad_indices': [0], 'fsp_type': 1}])
+        self.assertEqual(spawns['forward_spawn_comparison'],
+                         {'authored_only': [], 'census_only': [], 'fsp_type_differences': []})
+        supply = layers['supply-bindings']
+        self.assertEqual(supply['emplacements']['entries'][0]['spawn_token'], h(SPAWN['hosp']))
+        core = layers['domination-core-bindings']
+        self.assertEqual([row['client_network_index'] for row in core['mission_start']], [10, 11, 12])
+        self.assertEqual(core['sim_schedule'], {'ordered_tokens': [h(OBJ['b']), h(OBJ['c']), h(OBJ['a'])]})
+        self.assertEqual({row['owner_team'] for row in core['owners']}, {1})
+        self.assertEqual(core['fsp_contracts'], spawns['forward_spawns'])
+        self.assertEqual(core['aircraft'][0]['point_token'], h(SPAWN['helo']))
+        self.assertEqual(core['platoons'], [{'token': h(PLATOON), 'slot': 4}])
+        self.assertEqual(core['squads'], [{'token': h(0x77770000), 'slot': 0}])
+        self.assertEqual([note.split(':')[0] for note in core['missing']], ['triggers', 'squad contents'])
+
+    def test_decoded_field_refusals_and_partial_evidence(self):
+        files = self.decoded_files()
+        settled = json.loads(files[0][1])
+        # Authored ID differs from the net index: no registration order is claimed.
+        changed = copy.deepcopy(settled)
+        changed['families']['13']['rows'][0]['decoded']['authored_id'] = 99
+        census_doc = J['load_census_group']([('settled', raw(changed))] + files[1:])
+        layer = J['join'](census_doc, J['load_authored']([('authored', raw(neutral()))], MAP))
+        self.assertIsNone(layer['objective-slot-bindings']['ordered_tokens'])
+        self.assertIn('sim_schedule', ' '.join(layer['domination-core-bindings']['missing']))
+        # The authored link is reported when the census decodes no forward spawn for it.
+        dropped = copy.deepcopy(settled)
+        for row in dropped['families']['13']['rows']:
+            row['decoded']['forward_spawn'] = None
+        census_doc = J['load_census_group']([('settled', raw(dropped))] + files[1:])
+        layer = J['join'](census_doc, J['load_authored']([('authored', raw(neutral()))], MAP))
+        self.assertEqual(layer['spawn-pool-bindings']['forward_spawns'], [])
+        self.assertEqual(layer['spawn-pool-bindings']['forward_spawn_comparison']['authored_only'],
+                         [[h(OBJ['a']), h(SPAWN['fwd'])]])
+        cases = []
+        doc = copy.deepcopy(settled)
+        doc['families']['13']['rows'][2]['decoded']['forward_spawn']['token'] = h(SPAWN['s0'])
+        cases.append(([('settled', raw(doc))], 'is not that census point'))
+        doc = copy.deepcopy(settled)
+        doc['families']['13']['rows'][0]['decoded'].pop('net_index')
+        cases.append(([('settled', raw(doc))], 'net_index on some objectives only'))
+        doc = copy.deepcopy(settled)
+        doc['families']['13']['rows'][0]['decoded']['handle']['index'] = 5
+        cases.append(([('settled', raw(doc))], 'handle index is not its slot'))
+        doc = copy.deepcopy(settled)
+        doc['families']['13']['rows'][0]['decoded']['state'] = 14
+        cases.append(([('settled', raw(doc))], 'invalid .* state'))
+        doc = copy.deepcopy(settled)
+        doc['families']['39']['rows'][3]['decoded']['linked'] = {'family': 13, 'slot': 0, 'token': h(OBJ['b'])}
+        cases.append(([('settled', raw(doc))], 'not a vehicle, emplacement or turret'))
+        doc = copy.deepcopy(settled)
+        doc['trigger'] = 'later'
+        cases.append(([('settled', raw(doc))], 'settled, request or timed'))
+        for files_in, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                census_doc = J['load_census_group'](files_in)
+                J['join'](census_doc, J['load_authored']([('authored', raw(neutral()))], MAP))
 
     def test_client_normaliser_refusals(self):
         base = {13: [(0, OBJ['a'])], 39: [(0, SPAWN['s0'])]}
