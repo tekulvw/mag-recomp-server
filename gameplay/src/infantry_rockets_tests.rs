@@ -311,9 +311,14 @@ fn finite_round_budget_debits_only_the_candidate_and_refills_without_erasing_ref
     let third = second.after_shot(Duration::from_millis(11_100)).unwrap();
     let empty = third.after_shot(Duration::from_millis(11_650)).unwrap();
     assert_eq!(empty.remaining(), 0);
+    // A spent budget still admits the shot: the client may have refilled at
+    // a supply point the server never saw. It stays at zero, and the refire
+    // fence still applies.
+    let over = empty.after_shot(Duration::from_secs(30)).unwrap();
+    assert_eq!(over.remaining(), 0);
     assert_eq!(
-        empty.after_shot(Duration::from_secs(30)).unwrap_err(),
-        "infantry_rocket_ammo_empty"
+        over.after_shot(Duration::from_millis(30_100)).unwrap_err(),
+        "infantry_rocket_refire"
     );
     assert_eq!(empty.refilled().remaining(), 4);
     assert_eq!(

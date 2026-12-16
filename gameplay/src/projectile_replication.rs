@@ -151,6 +151,12 @@ impl ProjectileReplicas {
         Ok(())
     }
 
+    /// Whether a replicated projectile still occupies the slot.
+    pub(crate) fn holds(&self, slot: u8) -> bool {
+        self.slots
+            .get(usize::from(slot))
+            .is_some_and(Option::is_some)
+    }
     pub(crate) fn creation(&self, slot: u8, generation: u32) -> Option<ProjectileCreation> {
         self.slots
             .get(usize::from(slot))?

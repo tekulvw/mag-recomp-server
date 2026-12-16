@@ -284,16 +284,33 @@ fn infantry_rocket_authenticated_launch_retries_budget_refill_and_refire() {
     let too_soon = wire(&engine, 1, 65);
     assert!(dispatch(&mut engine, &too_soon, 1549).unwrap().is_empty());
     assert!(!state(&engine).occupies(1));
+    // The refused rocket's slot goes back to the thrower before it reuses it.
+    assert!(engine.projectile_cleanup_pending(engine.active.as_ref().unwrap(), 1));
+    engine.drain_shared(Vec::new(), 1).unwrap();
+    assert!(!engine.projectile_cleanup_pending(engine.active.as_ref().unwrap(), 1));
     launch(&mut engine, 1, 65, 1550);
     launch(&mut engine, 2, 66, 2100);
     launch(&mut engine, 3, 67, 2650);
     assert_eq!(rounds(&engine), 0);
 
-    // Simulate an already delivered removal to isolate budget admission.
+    // Simulate an already delivered removal to isolate budget admission. The
+    // client may have refilled at a supply point the server never saw, so a
+    // spent budget still admits the shot and records it as over budget.
     engine.active.as_mut().unwrap().infantry_rocket_state.slots[0] = None;
-    let empty = wire(&engine, 0, 68);
-    assert!(dispatch(&mut engine, &empty, 3200).unwrap().is_empty());
-    assert!(!state(&engine).occupies(0));
+    launch(&mut engine, 0, 68, 3200);
+    assert_eq!(rounds(&engine), 0);
+    let launches: Vec<_> = audit(&engine, "event")
+        .into_iter()
+        .filter(|row| row["decoded"]["type"] == "infantry_rocket_launch")
+        .filter(|row| row["decoded"]["disposition"].is_null())
+        .collect();
+    assert_eq!(launches.len(), 5);
+    assert!(
+        launches[..4]
+            .iter()
+            .all(|row| row["decoded"]["rounds_over_budget"].is_null())
+    );
+    assert_eq!(launches[4]["decoded"]["rounds_over_budget"], true);
 
     let refill = State::refill_for(
         engine.active.as_ref().unwrap(),
@@ -309,9 +326,10 @@ fn infantry_rocket_authenticated_launch_retries_budget_refill_and_refire() {
             .snapshot_packets(3200, engine.wire_profile)
             .unwrap()
             .len(),
-        3
+        4
     );
-    launch(&mut engine, 0, 68, 3200);
+    engine.active.as_mut().unwrap().infantry_rocket_state.slots[1] = None;
+    launch(&mut engine, 1, 69, 3750);
     assert_eq!(rounds(&engine), 3);
 }
 

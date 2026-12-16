@@ -630,6 +630,19 @@ pub(crate) mod tests {
         Catalog::from_bytes(&serde_json::to_vec(value).unwrap())
     }
 
+    /// A synthetic Sabotage supply catalog whose every box is centred on `at`,
+    /// with the 0x020b request that starts or stops (`phase` 0 or 1) a session
+    /// at its first provider.
+    pub(crate) fn sabotage_supply_at(at: [f32; 3]) -> (Arc<Catalog>, impl Fn(u8) -> Vec<u8>) {
+        let mut document = document_for("mag_cosmodrome_final", 0, 5);
+        for provider in document["providers"].as_array_mut().unwrap() {
+            provider["box"]["center"] = json!(at);
+        }
+        (Arc::new(parse(&document).unwrap()), |phase| {
+            request(phase, FAMILY_PREFIX)
+        })
+    }
+
     fn fixture() -> Engine<Vec<u8>> {
         let mut engine = acquisition_structural::connected_tests::fixture();
         Arc::get_mut(&mut engine.acquisition_gameplay.as_mut().unwrap().setup)

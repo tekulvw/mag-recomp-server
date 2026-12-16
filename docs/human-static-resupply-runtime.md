@@ -37,6 +37,15 @@ finite, positive effective interval. If an ordinary frag is selected, the pulse
 fills its launch budget to the authored cap. The retail client uses separate
 local clip and reserve timing.
 
+The client refills its own stock, so the server cannot witness every refill:
+a player who leaves before the first pulse, or a world without this catalog,
+refills on the client alone. An empty server budget therefore does not refuse
+a throw or launch. The throw is admitted, the count stays at zero and the
+throw record carries `ammo_over_budget` (`rounds_over_budget` for launchers).
+A throw or launch refused for another reason hands its projectile slot back to
+the owner with a removal, so a refusal cannot leave the client unable to throw
+again.
+
 Every shipped supply definition authors a 1 second TickRate and a 10 percent
 PercentRefreshRate, so a standing Character regains a tenth of its maximum HP
 each second. A positive authored percentage restores that fraction of effective maximum HP
