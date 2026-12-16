@@ -53,3 +53,37 @@ class TerrainMaterialProjectorTests(unittest.TestCase):
                                  (valid, 4, [0, 1, 2, 256])]:
             with self.subTest(size=size, slots=slots), self.assertRaises(ValueError):
                 project(raw, size, slots)
+
+
+class TerrainMaterialBuildTests(unittest.TestCase):
+    def manifest(self, directory, rows):
+        import json
+        (directory / 'maps.json').write_text(json.dumps({'maps': rows}))
+
+    def test_v212_requires_a_referenced_only_overlay_row(self):
+        import tempfile
+        overlay = PROJECTOR['overlay_archive_sha256']
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            archive = directory / 'synthetic_map.psarc'
+            row = {'map': {'map': 'synthetic_map'},
+                   'source': {'archive': 'synthetic_map.psarc', 'archive_sha256': 'ab' * 32,
+                              'referenced_only': True}}
+            self.manifest(directory, [row])
+            self.assertEqual(overlay(archive, 'synthetic_map'), 'ab' * 32)
+            with self.assertRaises(ValueError):
+                overlay(archive, 'other_map')
+            row['source']['referenced_only'] = False
+            self.manifest(directory, [row])
+            with self.assertRaises(ValueError):
+                overlay(archive, 'synthetic_map')
+
+    def test_builds_pin_distinct_authorities(self):
+        builds = PROJECTOR['BUILDS']
+        self.assertEqual(set(builds), {'v1', 'v212'})
+        self.assertEqual(builds['v1']['clv_versions'], (31,))
+        self.assertEqual(builds['v212']['clv_versions'], (33,))
+        self.assertFalse(builds['v1']['overlay'])
+        self.assertTrue(builds['v212']['overlay'])
+        self.assertNotEqual(builds['v1']['elf'], builds['v212']['elf'])
+        self.assertFalse(builds['v1']['games'] & builds['v212']['games'])

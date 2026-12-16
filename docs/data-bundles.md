@@ -76,6 +76,10 @@ file modes do not affect the archive.
 Acquisition and Domination can use the JSON index and material-slot array
 produced by `tools/extraction/project-retail-domination-terrain-materials.py`
 for the selected map and mode. List both files and their explicit pairing.
+For retail 2.12, run the projector with `--build v212`: it reads the 2.12 clean
+level overlays (each checked against the `maps.json` beside it), the 2.12 retail
+maps catalog and the 2.12 script archive, and its index names the 2.12 ELF, so it
+loads with objective catalogs whose source image is the 2.12 ELF.
 
 ```json
 {
