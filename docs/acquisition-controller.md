@@ -35,7 +35,7 @@ progression and match-end rules remain separate work.
 `tools/extraction/project-retail-acquisition-control.py` accepts:
 
 ```sh
-python3 tools/extraction/project-retail-acquisition-control.py \
+python3 tools/extraction/project-retail-acquisition-control.py --source-set retail-v1.0 \
   --spawn-catalog "$MAG_SPAWNS" --graph-proof "$MAG_CONTROL_PROOF" \
   --game-archive "$MAG_RETAIL_GAME" --output "$MAG_CONTROLLER" --check
 ```
@@ -48,6 +48,20 @@ prints do not become actions; unsupported statements, nested control flow,
 unknown conditional calls or incomplete functions fail. Integer-only trailing
 calls remain explicitly unbound. Original cross-chain targets are preserved.
 Proof hashes and structural joins do not independently certify native semantics.
+
+For 2.12, `--source-set retail-v2.12` takes `--level-archive` (the source set's
+clean overlay of the map) instead of `--graph-proof`. It builds the graph from that
+level itself:
+
+- The placed registration that calls
+  `scripts/objective_control/gametype_128.lua` supplies the controller token and the
+  twelve object parameters. These are four capture/Arrival pairs, then four volumes.
+- The capture objectives' `ForwardSpawnPoint` supplies the escort-vehicle spawn point.
+- The objective definitions supply the classes and event hooks checked above.
+
+The script is read from the 2.12 game archive. The spawn catalog must name the same
+2.12 game archive, level and CLV, and no v1.0 identity. `--graph-out` also writes
+the derived graph; the controller's `graph_proof_sha256` is that graph's digest.
 
 The standalone Rust consumer loads and evaluates the actual catalogs without
 starting an engine, listener or account store:

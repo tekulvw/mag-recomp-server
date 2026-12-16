@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Project the retail Domination callback graph into private controller data."""
+"""Project the retail Domination callback graph into private controller data.
+
+`--source-set` selects the build: the game archive must be that set's script archive (for
+retail-v2.12 the disc archive with the HDD scripts over it), the metadata must be projected over
+it, and for retail-v2.12 every map must be the set's clean level overlay and the metadata must name
+no v1.0 identity.
+"""
 
 import argparse
 import hashlib
@@ -7,8 +13,11 @@ import json
 from pathlib import Path
 import re
 import runpy
+import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
 IDENT = r'[A-Za-z_]\w*'
 STATES = {'Completed': 'completed', 'Locked': 'locked', 'Deactivated': 'deactivated'}
 ABILITIES = {'ClusterBomb': 'cluster_bomb', 'GasBombardment': 'gas_bombardment',
@@ -222,7 +231,11 @@ def parse_members(archive, fingerprints):
     return scripts
 
 
-def render(metadata_path, game_path):
+def v1_identities():
+    return {row['sha256'] for row in source_sets.get(source_sets.V1)['roles'].values()}
+
+
+def render(metadata_path, game_path, source_set=source_sets.V1):
     metadata_bytes = metadata_path.read_bytes()
     require(len(metadata_bytes) <= 16 * 1024 * 1024, 'Metadata exceeds parser bound')
     metadata = json.loads(metadata_bytes)
@@ -231,9 +244,16 @@ def render(metadata_path, game_path):
             'Require retail Domination metadata')
     builder = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
     raw = game_path.read_bytes()
-    game_hash = sha(raw)
-    require(game_hash == builder['GAME_ARCHIVE_SHA256'] == metadata['source_archive_sha256'],
-            'Retail game archive fingerprint mismatch')
+    game_hash = source_sets.check(source_set, 'game_archive', raw)
+    require(game_hash == metadata['source_archive_sha256'],
+            f'Metadata was not projected over the {source_set} game archive')
+    if source_set == source_sets.V212:
+        text = metadata_bytes.decode('utf-8')
+        require(not any(identity in text for identity in v1_identities()), 'Metadata names a v1.0 identity')
+        for row in metadata['maps']:
+            name = row['map']['map']
+            require(row['source']['archive_sha256'] == source_sets.identity(source_set, 'level:' + name),
+                    f'{name} level archive is not the {source_set} clean overlay')
     archive = builder['extractor']().Psarc(raw)
     fingerprints = metadata['script_sources_sha256']
     scripts = parse_members(archive, fingerprints)
@@ -241,13 +261,17 @@ def render(metadata_path, game_path):
     require(len(maps) == 3 and len({m['name'] for m in maps}) == 3
             and all(HASH.fullmatch(m[k]) for m in maps
                     for k in ('level_archive_sha256', 'level_clv_sha256')), 'Invalid retail map set')
-    return dict(format='mag_domination_control', schema_version=1,
-                game_archive_sha256=game_hash, metadata_sha256=sha(metadata_bytes),
-                script_sha256=list(fingerprints.values()), maps=maps)
+    result = dict(format='mag_domination_control', schema_version=1,
+                  game_archive_sha256=game_hash, metadata_sha256=sha(metadata_bytes),
+                  script_sha256=list(fingerprints.values()), maps=maps)
+    if source_set != source_sets.V1:
+        result['source_set'] = source_set
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     for name in ('metadata', 'game-archive', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--check', action='store_true')
@@ -256,7 +280,7 @@ def main():
             or args.output.resolve() in {p.resolve() for p in (args.metadata, args.game_archive)}):
         parser.error('Output must be private and outside the source checkout and inputs')
     try:
-        raw = (json.dumps(render(args.metadata, args.game_archive), indent=2, allow_nan=False) + '\n').encode()
+        raw = (json.dumps(render(args.metadata, args.game_archive, args.source_set), indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             require(args.output.read_bytes() == raw, 'Output differs from source reproduction')
         else:
