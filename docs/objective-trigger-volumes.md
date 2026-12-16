@@ -71,7 +71,7 @@ per `trigger_count`. For a catalog that was already projected, apply the same
 step without re-running the projection:
 
 ```sh
-python3 tools/extraction/apply-objective-trigger-volumes.py --runtime-catalog OBJECTIVE_RUNTIME --catalog OBJECTIVE_METADATA --trigger-volumes OBJECTIVE_VOLUMES --output OBJECTIVE_RUNTIME_WITH_BOXES
+python3 tools/extraction/apply-objective-trigger-volumes.py --source-set SET --runtime-catalog OBJECTIVE_RUNTIME --catalog OBJECTIVE_METADATA --trigger-volumes OBJECTIVE_VOLUMES --output OBJECTIVE_RUNTIME_WITH_BOXES
 ```
 
 `OBJECTIVE_METADATA` must be the exact file recorded in the runtime catalog's

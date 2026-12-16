@@ -28,9 +28,11 @@ WITNESS_LIMIT = 4 * 1024**2
 # comes from the native witnesses (tools/extraction/native-targets, frago.default_radius).
 DEFAULT_RADIUS_VA = 0x1b3be68
 # The 2.12 install's game archive. Its lobby progression catalog is read from the
-# compiled 2.12 patch tables instead of the archive's text scripts, and its
-# objective catalogs keep the v1.0 source image binding.
+# compiled 2.12 patch tables instead of the archive's text scripts. Its objective
+# catalogs are bound to the 2.12 engine by the pool census, never to the v1.0 image.
 V212_GAME_SHA = source_sets.identity(source_sets.V212, 'game_archive')
+V1_QUALIFICATIONS = {0: 'bounded_concurrent_token_slot_capture', 1: 'native_source_gameplay',
+                     2: 'native_source_gameplay'}
 V212_PROGRESSION_SOURCES = ('classes', 'equipment', 'headers')
 CATALOG_LIMIT = 8 * 1024**2
 AUTHORED_LIMIT = 64 * 1024**2
@@ -214,11 +216,6 @@ def project(objective_raw, authored_raw, progression_raw, default_radius, unboun
     authored_sha = sha(authored_raw)
     source = objective['source']
     require(source['authored_catalog_sha256'] == authored_sha, 'Wrong authored catalog SHA256')
-    # The worker binds the FRAGO block to its objective catalog's engine identity. A 2.12
-    # catalog may still carry the v1.0 runtime binding until its rebuild; the radius never does.
-    require(source['source_image_sha256'] == RETAIL_SHA
-            or (source_set == source_sets.V212 and source['source_image_sha256'] == V212_ENGINE_SHA),
-            'Wrong objective catalog source image')
 
     mode = objective['game_type']
     require(type(mode) is int and mode in MODE_CLASSES
@@ -227,9 +224,6 @@ def project(objective_raw, authored_raw, progression_raw, default_radius, unboun
             and objective['protocol'] == 0x6cc and objective['entity_family'] == objective['network_type'] == 12,
             'Expected a retail Acquisition, Domination or Sabotage objective catalog')
     qualification = source.get('capture_qualification')
-    require(qualification == ('bounded_concurrent_token_slot_capture' if mode == 0
-                              else 'native_source_gameplay'),
-            'Expected a gameplay-qualified objective catalog')
     name = objective['map_name']
     require(isinstance(name, str) and name, 'Invalid objective catalog map name')
 
@@ -246,6 +240,12 @@ def project(objective_raw, authored_raw, progression_raw, default_radius, unboun
     v212 = archive == V212_GAME_SHA
     require(source_set is None or (source_set == source_sets.V212) == v212,
             f'Authored archive is not from the {source_set} source set')
+    # The worker binds the FRAGO block to its objective catalog's engine identity: a 2.12 map's
+    # slots come from the 2.12 pool census on the 2.12 engine, a v1.0 map's from v1.0 evidence.
+    require(source['source_image_sha256'] == (V212_ENGINE_SHA if v212 else RETAIL_SHA),
+            'Wrong objective catalog source image')
+    require(qualification == (source_sets.V212_POOL_CENSUS if v212 else V1_QUALIFICATIONS[mode]),
+            'Expected a gameplay-qualified objective catalog')
     if v212:
         require(sorted(xp_sources) == list(V212_PROGRESSION_SOURCES),
                 'Wrong progression source archive for 2.12')
