@@ -25,6 +25,9 @@ use std::{
 #[path = "navmesh_drops.rs"]
 mod drops;
 pub use drops::{DropLink, WaypointKind};
+#[path = "navmesh_boundary.rs"]
+mod boundary;
+pub use boundary::BoundaryEdge;
 #[path = "navmesh_movement_profile.rs"]
 mod movement_profile;
 #[path = "navmesh_reference.rs"]

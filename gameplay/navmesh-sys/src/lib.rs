@@ -113,6 +113,7 @@ unsafe extern "C" {
         total: *mut c_int,
     ) -> c_int;
     pub fn mag_nav_component_id(handle: *mut std::ffi::c_void, position: *const f32) -> c_int;
+    pub fn mag_nav_poly_component(handle: *mut std::ffi::c_void, poly: u64) -> c_int;
     pub fn mag_nav_goals(
         handle: *mut std::ffi::c_void,
         goal: *const f32,
