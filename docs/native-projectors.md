@@ -388,9 +388,11 @@ is the string `"unresolved"`; it is reported, never used as a link. Timed snapsh
 mission start: the earliest is `mission_started`, the latest `mission_late`. With them the joiner
 fills:
 
-- the Sim order as ascending authored ID, only where every objective's authored u16 `ObjectID`
-  (from the 2.12 authored catalogs, matched by token) equals its net index; an automatic ID
-  (`0xffffffff`) or any difference leaves it missing, with the reason in `ordered_tokens_note`;
+- the Sim order: ascending authored ID where every objective's authored u16 `ObjectID` (from the
+  2.12 authored catalogs, matched by token) equals its net index; where every ID is automatic
+  (`0xffffffff`) and family 13 is filled 0..n-1, ascending slot (`v212_tick_walk_ascending_slot`:
+  the 2.12 engine's per-frame update walks each pool by slot and binds objectives by slot, the
+  proof is in `ordered_tokens_note`); otherwise missing, with the reason;
 - the startup mapping and the Domination `mission_start`, plus `late_changes` (objectives whose
   state moved again by the later snapshot);
 - the forward-spawn contract from each objective's decoded ForwardSpawnPoint
@@ -400,3 +402,11 @@ fills:
 
 Anything still undecoded (trigger order, squad contents) stays null and is listed under the
 Domination core layer's `missing`.
+
+`tools/extraction/decode-v212-census-triggers.py` looks for the per-objective trigger order in raw
+census snapshots (`prefix_hex`, recorded with `MAG_V212_POOL_CENSUS_RAW_BYTES`). It finds the
+census family holding the authored 2.12 trigger tokens, then scans each objective body for the
+trigger elements' own handles; the order is emitted only when every objective's hits start at one
+offset with one stride in every snapshot and name exactly its authored triggers. Otherwise it
+reports trigger -> objective links found in the trigger bodies as evidence, with no order. The
+joiner takes a consistent result with `--trigger-order` (`trigger_index_basis: census`).

@@ -122,7 +122,8 @@ def parse(raw, label):
 
 def census_family(number, body, label):
     require(isinstance(body, dict), f'{label}: family {number} must be an object')
-    allowed = {'name', 'pool_capacity', 'count', 'registration_order', 'entries', 'allocation_order'}
+    allowed = {'name', 'pool_capacity', 'count', 'registration_order', 'entries', 'allocation_order',
+               'contiguous_from_zero'}
     require(set(body) <= allowed and 'entries' in body and 'count' in body,
             f'{label}: family {number} has unknown or missing members')
     if 'name' in body and number in FAMILY_NAME:
@@ -185,7 +186,8 @@ def census_family(number, body, label):
         order = [hex32(value, f'{label} registration order') for value in order]
         require(sorted(order) == sorted(by_packed), f'{label}: family {number} registration order is not a permutation')
     return {'number': number, 'by_slot': by_slot, 'by_token': by_token, 'by_packed': by_packed,
-            'registration_order': order, 'allocation_order': body.get('allocation_order')}
+            'registration_order': order, 'allocation_order': body.get('allocation_order'),
+            'contiguous_from_zero': body.get('contiguous_from_zero')}
 
 
 def census_phase(body, label):
@@ -234,6 +236,15 @@ def client_phase(doc, label):
     return f'timed:{uint(offset, 3_600_000, f"{label} timed offset")}'
 
 
+# Why ascending slot is the 2.12 Sim order (static reading of the 2.12 engine 705a6ec6): the per-frame
+# update (GameObjectManager vslot 5, 0x2a37f8 -> loop 0x2a3364) walks the pools by type, then slots
+# 0..capacity-1 by the allocation bitmap (0x2a34b0-0x2a3544, element vslot 12 called at 0x2a352c), with
+# no separate objective list or sort; the objective net bind (0x501a88) uses ObjectID +0x18 = slot; and
+# creation with an automatic ID (0x25ed84) takes the lowest clear bit (0x25ef64-0x25efc0).
+TICK_WALK_PROOF = ('2.12 engine 705a6ec6: per-frame update GameObjectManager vslot 5 0x2a37f8 -> loop 0x2a3364 '
+                   'walks pools by type then slots 0..capacity-1 by bitmap (0x2a34b0-0x2a3544, element vslot 12 '
+                   'at 0x2a352c), no objective list or sort; net bind 0x501a88 uses ObjectID +0x18 = slot; '
+                   'automatic-ID create 0x25ed84 takes the lowest clear bit (0x25ef64-0x25efc0)')
 # A decoded reference the normaliser could not resolve: reported, never used as a link.
 UNRESOLVED = 'unresolved'
 
@@ -332,7 +343,8 @@ def client_document(doc, label):
             entry.update(decoded(number, item, label))
             entries.append(entry)
         allocation = body.get('allocation') or {}
-        families[key] = {'count': len(entries), 'entries': entries, 'allocation_order': allocation.get('order')}
+        families[key] = {'count': len(entries), 'entries': entries, 'allocation_order': allocation.get('order'),
+                         'contiguous_from_zero': allocation.get('contiguous_from_zero')}
     notes = [f'excluded snapshot {item.get("file")} family {item.get("type")}: {item.get("reason")}'
              for item in doc.get('excluded') or []]
     if doc.get('token_semantics'):
@@ -697,7 +709,7 @@ def header(layer, census, authored):
             'source': source_block(census, authored)}
 
 
-def join_objectives(census, authored):
+def join_objectives(census, authored, trigger_orders=None):
     label = f'{census["map"]} objectives'
     loaded = census['phases']['level_loaded']['families'][FAMILY['objective']]
     require(authored['objectives'], f'{label}: no authored objectives')
@@ -709,10 +721,14 @@ def join_objectives(census, authored):
     index_basis = 'net_index' if with_net else 'slot'
     index_of = (lambda entry: entry['net_index']) if with_net else (lambda entry: entry['slot'])
     require(len({index_of(entry) for entry in bound.values()}) == len(bound), f'{label}: duplicate objective index')
+    decoded_order = (trigger_orders or {}).get(census['row'].get('label'))
     objects = []
     basis = None
     for token, entry in bound.items():
         authored_triggers = authored['objectives'][token]['triggers']
+        if decoded_order is not None:
+            require(token in decoded_order, f'{label}: decoded trigger order lacks objective {token}')
+            entry = dict(entry, triggers=decoded_order[token])
         if 'triggers' in entry:
             if authored_triggers is not None:
                 require(sorted(entry['triggers']) == sorted(authored_triggers),
@@ -755,10 +771,18 @@ def join_objectives(census, authored):
                          for token, value in authored_ids.items()):
             ordered = [token for token, _ in sorted(bound.items(), key=lambda item: index_of(item[1]))]
             ordered_basis = 'ascending_authored_id'
+        elif (bound and all(value is None or value > 0xffff for value in authored_ids.values())
+              and loaded.get('contiguous_from_zero') is True):
+            # Automatic IDs in a pool filled 0..n-1: the 2.12 engine ticks and binds objectives in
+            # ascending family-13 slot order.
+            ordered = [token for token, _ in sorted(bound.items(), key=lambda item: item[1]['slot'])]
+            ordered_basis = 'v212_tick_walk_ascending_slot'
+            ordered_note = TICK_WALK_PROOF
         else:
             automatic = sum(1 for value in authored_ids.values() if value is None or value > 0xffff)
-            ordered_note = (f'{automatic} of {len(bound)} objectives have no authored u16 ObjectID'
-                            if automatic else 'authored ObjectIDs differ from the net index')
+            ordered_note = ('authored ObjectIDs differ from the net index' if not automatic
+                            else 'family 13 slots are not contiguous from zero' if automatic == len(bound)
+                            else f'{automatic} of {len(bound)} objectives have no authored u16 ObjectID')
     layer = header('mag_v212_objective_slot_bindings', census, authored)
     layer.update({'client_entity_family': FAMILY['objective'], 'objects': objects, 'index_basis': index_basis,
                   'ordered_tokens_basis': ordered_basis, 'ordered_tokens_note': ordered_note,
@@ -1081,9 +1105,24 @@ def join_domination(census, authored, objectives, spawns):
     return layer
 
 
-def join(census, authored):
+def load_trigger_orders(raws):
+    """{label: {objective token: [trigger tokens]}} from consistent decode-v212-census-triggers.py outputs."""
+    orders = {}
+    for name, raw in raws:
+        doc = parse(raw, name)
+        require(doc.get('format') == 'mag_v212_census_trigger_order' and doc.get('schema_version') == 1
+                and doc.get('engine_sha256') == ENGINE_SHA, f'{name}: not a 2.12 census trigger order')
+        if doc.get('orders') is None:
+            continue
+        for label, objectives in doc['orders'].items():
+            table = {hex32(token, name): [hex32(t, name) for t in triggers] for token, triggers in objectives.items()}
+            require(orders.setdefault(label, table) == table, f'{name}: conflicting trigger order for {label}')
+    return orders
+
+
+def join(census, authored, trigger_orders=None):
     """All layers for one census. Domination rows also get the core layer."""
-    objectives = join_objectives(census, authored)
+    objectives = join_objectives(census, authored, trigger_orders)
     spawns = join_spawns(census, authored, objectives)
     layers = {'objective-slot-bindings': objectives, 'spawn-pool-bindings': spawns,
               'supply-bindings': join_supply(census, authored)}
@@ -1131,6 +1170,8 @@ def main():
     parser.add_argument('--census', type=Path, action='append', required=True, help='pool census JSON (repeatable)')
     parser.add_argument('--authored', type=Path, action='append', required=True,
                         help='2.12 authored catalog JSON (repeatable; every one must name the census map)')
+    parser.add_argument('--trigger-order', type=Path, action='append', default=[],
+                        help='decode-v212-census-triggers.py output (repeatable); used only where consistent')
     parser.add_argument('--output-dir', type=Path, required=True,
                         help='new directory outside the checkout; one <map>/<row>/ folder per census')
     args = parser.parse_args()
@@ -1140,6 +1181,7 @@ def main():
         require(not output.is_relative_to(ROOT), 'output must be outside the public checkout')
         require(not output.exists(), 'refusing an existing output directory')
         authored_raw = [(str(path), path.read_bytes()) for path in args.authored]
+        trigger_orders = load_trigger_orders([(str(path), path.read_bytes()) for path in args.trigger_order])
         joined, provenance = {}, {'format': 'mag_v212_pool_census_join_provenance', 'schema_version': 1,
                                   'source_set': source_sets.V212, 'engine_sha256': ENGINE_SHA, 'outputs': {}}
         groups = {}
@@ -1151,7 +1193,7 @@ def main():
             authored = load_authored(authored_raw, census['map'])
             key = (census['map'], row_id(census['row']))
             require(key not in joined, f'two censuses for {key}')
-            joined[key] = join(census, authored)
+            joined[key] = join(census, authored, trigger_orders)
             for name, layer in joined[key].items():
                 relative = f'{key[0]}/{key[1]}/{name}.json'
                 provenance['outputs'][relative] = {
