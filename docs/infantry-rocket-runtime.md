@@ -29,11 +29,24 @@ The owner must be alive, entered, initialized, on foot and in an open round.
 The shared projectile slot must be free of active frags, rockets and pending
 cleanup. An exact active-flight retry does not spend another round.
 
-The finite allowance comes from the weapon's configured magazine capacity and
+The allowance comes from the weapon's configured magazine capacity and
 initial magazine count. Refire uses the authored interval. Native reload
 presentation and timing remain client-owned. An authorized static supply pulse
 restores spent launcher allowance in the same recorded candidate as its timer,
 frag refill and health effect; it preserves active flights and refire timing.
+
+The client refills its own rounds at a supply point, and the server cannot
+witness every refill: a pulse lands only after a full interval inside the box,
+and a world without a supply catalog sees none. A spent allowance therefore
+does not refuse a launch. The launch is admitted, the allowance stays at zero
+and the launch record carries `rounds_over_budget`. Refire still applies.
+
+The client gives each launch one of its projectile slots and frees it only when
+the server removes that projectile. A refused launch creates nothing, so the
+worker hands the slot back to the owner alone with a removal, unless the server
+still holds an object in that slot. Without it each refusal would keep a slot
+taken for the rest of the session, across respawns, until the client could not
+fire again. The slot is reused only after that removal is delivered.
 
 The traced retail creation path consumes launch position, quaternion and
 additional velocity from the authenticated client's request. This

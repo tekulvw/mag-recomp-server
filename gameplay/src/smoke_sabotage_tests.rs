@@ -238,10 +238,14 @@ fn sabotage_frag_from_gear_four_keeps_its_detonation_path_and_stock() {
         wire.count(&engine, OBSERVER, |p| is_creation(p, &engine)),
         1
     );
-    // An empty gear refuses the next throw without touching the other gear.
+    // An empty gear still admits the next throw, since the client may have
+    // refilled it unseen, and leaves the other gear's stock alone.
     wire.event(&mut engine, &again, 1001);
-    assert_eq!(denials(&engine), ["grenade_ammo_empty"]);
-    assert_eq!(actor(&engine, THROWER).gear5_grenade_remaining, 2);
+    assert!(denials(&engine).is_empty(), "{:?}", denials(&engine));
+    let thrower = actor(&engine, THROWER);
+    assert!(thrower.projectiles.get(2).is_some());
+    assert_eq!(thrower.grenade_remaining, 0);
+    assert_eq!(thrower.gear5_grenade_remaining, 2);
 
     // A frag detonation never creates a smoke volume and reaches every human.
     wire.event(&mut engine, &terminal, 1100);

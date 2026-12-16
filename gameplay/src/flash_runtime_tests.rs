@@ -255,17 +255,19 @@ fn flash_terminal_record_failure_rolls_back_parent_ammo_and_publication() {
     assert_eq!(source.grenade_remaining, 2);
 }
 #[test]
-fn flash_three_finite_uses_share_slots_and_do_not_require_old_flash_skill() {
+fn flash_counts_three_uses_on_shared_slots_without_old_flash_skill() {
     let mut e = fixture();
     e.active.as_mut().unwrap().reservation.character.skills = Some([1, 0, 0, 0, 0]);
     for (n, slot) in [0, 1, 2].into_iter().enumerate() {
         launch(&mut e, slot, 1000 + n as u64);
         assert_eq!(e.active.as_ref().unwrap().grenade_remaining, 2 - n as u8);
     }
+    // A fourth throw goes over the server's count but is still admitted: the
+    // client may have refilled at a supply point the server never saw.
     launch(&mut e, 3, 1004);
     assert_eq!(e.active.as_ref().unwrap().grenade_remaining, 0);
-    assert!(e.active.as_ref().unwrap().projectiles.get(3).is_none());
-    assert!(String::from_utf8_lossy(&e.writer).contains("grenade_ammo_empty"));
+    assert!(e.active.as_ref().unwrap().projectiles.get(3).is_some());
+    assert!(String::from_utf8_lossy(&e.writer).contains("\"ammo_over_budget\":true"));
 }
 
 #[test]

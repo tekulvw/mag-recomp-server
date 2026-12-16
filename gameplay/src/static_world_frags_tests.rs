@@ -529,3 +529,244 @@ fn a_covered_character_inside_the_radius_is_logged_as_an_occluded_miss() {
     detonate(&mut far);
     assert!(misses(&far).is_empty());
 }
+
+/// Synthetic retail items whose frag starts each life with `stock` throws.
+fn frag_items_with_stock(stock: u8) -> Arc<item_catalog::ItemCatalog> {
+    let (raw, mut metadata) = combat_fixture_documents(true, 0., 0., None, false, false);
+    metadata["grenades"][FRAG.to_string()]["initial_count"] = json!(stock);
+    finish_combat_fixture(
+        item_catalog::ItemCatalog::from_value_for_application(raw, synthetic_blast_rules(), 20231)
+            .unwrap(),
+        &metadata,
+    )
+}
+
+/// A Sabotage world whose thrower starts a life with two frags and stands
+/// inside a supply box.
+fn two_frag_sabotage() -> (Engine<Vec<u8>>, impl Fn(u8) -> Vec<u8>) {
+    let mut engine = unconfigured(None, 1.);
+    engine.item_catalog = frag_items_with_stock(2);
+    let mut engine = engine.with_static_world_frag_blast().unwrap();
+    let (catalog, supply) = crate::human_static_resupply::tests::sabotage_supply_at(THROWER);
+    engine.sabotage_static_resupply = Some(catalog);
+    engine.active.as_mut().unwrap().grenade_remaining = 2;
+    (engine, supply)
+}
+
+/// An authenticated `0210` frag throw into `slot`. `aim` varies the request
+/// so a later throw into the same slot is never mistaken for a retransmit.
+fn throw_into(
+    engine: &mut Engine<Vec<u8>>,
+    slot: u16,
+    aim: f32,
+    now_ms: u64,
+) -> Vec<OutboundMessage> {
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    let mut bits = replication::BitWriter::with_profile(engine.wire_profile);
+    bits.write(0x0210, 16).unwrap();
+    for value in THROWER
+        .into_iter()
+        .chain([0., 0., 0., 1.])
+        .chain([aim, 4., 10.])
+    {
+        bits.write(f32::to_bits(value), 32).unwrap();
+    }
+    for (value, width) in [
+        (u32::from(FRAG), 8),
+        (511, 10),
+        (u32::MAX, 32),
+        (0x0380_0000 | u32::from(player), 32),
+        (u32::from(player), 16),
+        (u32::from(slot), 16),
+        (0, 6),
+    ] {
+        bits.write(value, width).unwrap();
+    }
+    dispatch(engine, &bits.finish(), now_ms).unwrap()
+}
+
+/// Throw into `slot`, report it resting at `BLAST` after the fuse, apply its
+/// doses and deliver its cleanup, as the world tick would.
+fn throw_and_detonate(engine: &mut Engine<Vec<u8>>, slot: u16, aim: f32, now_ms: u64) {
+    assert!(
+        !throw_into(engine, slot, aim, now_ms).is_empty(),
+        "{:?}",
+        denials(engine)
+    );
+    let actor = engine.active.as_ref().unwrap();
+    let report = projectile_replication::ProjectileOwnerDelta {
+        header: replication::UpdateHeader {
+            sequence: actor.latest_owner_sequence + 1,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 1 << (16 + slot),
+            timestamp_ms: (now_ms + 200) as u32,
+        },
+        update: &projectile::ProjectileOwnerUpdate {
+            slot: slot as u8,
+            object_index: actor.reservation.player,
+            fields: projectile::ProjectileOwnerFields {
+                state: Some(2),
+                position: Some(replication::CharacterPosition {
+                    x: BLAST[0],
+                    y: BLAST[1],
+                    z: BLAST[2],
+                }),
+                rotation_xyzw: None,
+            },
+        },
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap();
+    dispatch(engine, &report, now_ms + 200).unwrap();
+    for step in 1..=14 {
+        let at = now_ms + 200 + step * 50;
+        idle(engine, at);
+        engine
+            .queue_projectile_publications(std::time::Duration::from_millis(at))
+            .unwrap();
+        engine.drain_shared(Vec::new(), 1).unwrap();
+    }
+    assert!(!engine.projectile_cleanup_pending(engine.active.as_ref().unwrap(), slot as u8));
+}
+
+fn stock(engine: &Engine<Vec<u8>>) -> u8 {
+    engine.active.as_ref().unwrap().grenade_remaining
+}
+
+/// The thrower spends both frags, each damaging the victim.
+fn spend_both(engine: &mut Engine<Vec<u8>>) -> u16 {
+    let mut before = health(victim(engine));
+    for (slot, now) in [(0, 1000), (1, 2000)] {
+        throw_and_detonate(engine, slot, 0., now);
+        let after = health(victim(engine));
+        assert!(after < before, "frag {slot} hit the victim");
+        before = after;
+    }
+    assert_eq!(stock(engine), 0);
+    assert_eq!(denials(engine), Vec::<String>::new());
+    before
+}
+
+#[test]
+fn a_frag_thrown_after_a_supply_pulse_is_accepted_and_blasts() {
+    let (mut engine, supply) = two_frag_sabotage();
+    let before = spend_both(&mut engine);
+    dispatch(&mut engine, &supply(0), 4000).unwrap();
+    engine
+        .tick_human_static_resupply(std::time::Duration::from_millis(5000), 1)
+        .unwrap();
+    assert_eq!(stock(&engine), 2);
+    dispatch(&mut engine, &supply(1), 5100).unwrap();
+    // The client reuses the lowest free slot, which the first frag freed.
+    throw_and_detonate(&mut engine, 0, 1., 6000);
+    assert_eq!(denials(&engine), Vec::<String>::new());
+    assert_eq!(stock(&engine), 1);
+    assert!(health(victim(&engine)) < before);
+}
+
+#[test]
+fn a_frag_thrown_after_a_refill_the_server_never_saw_is_accepted_and_blasts() {
+    // The client refills its own stock in the box. Here it leaves before
+    // the first one-second pulse, so the server's count stays empty; a world
+    // without a supply catalog never sees the refill at all.
+    let (mut engine, supply) = two_frag_sabotage();
+    let before = spend_both(&mut engine);
+    dispatch(&mut engine, &supply(0), 4000).unwrap();
+    dispatch(&mut engine, &supply(1), 4600).unwrap();
+    engine
+        .tick_human_static_resupply(std::time::Duration::from_millis(5000), 1)
+        .unwrap();
+    assert_eq!(stock(&engine), 0);
+    throw_and_detonate(&mut engine, 0, 1., 6000);
+    assert_eq!(denials(&engine), Vec::<String>::new());
+    assert_eq!(stock(&engine), 0);
+    assert!(health(victim(&engine)) < before);
+    let throws: Vec<_> = events(&engine)
+        .into_iter()
+        .filter(|row| row["decoded"]["type"] == "fire_grenade")
+        .collect();
+    assert_eq!(throws.len(), 3);
+    assert!(
+        throws[..2]
+            .iter()
+            .all(|row| row["decoded"]["ammo_over_budget"].is_null())
+    );
+    assert_eq!(throws[2]["decoded"]["ammo_over_budget"], true);
+    assert_eq!(throws[2]["decoded"]["projectile_created"], true);
+}
+
+/// Whether `packet` is the owner's removal for `slot`, at any timestamp.
+fn is_removal(engine: &Engine<Vec<u8>>, packet: &[u8], slot: u8) -> bool {
+    let Ok(update) = replication::ObjectUpdate::decode_with_profile(packet, engine.wire_profile)
+    else {
+        return false;
+    };
+    projectile_replication::ProjectileRemoval {
+        slot,
+        object_index: engine.active.as_ref().unwrap().reservation.player,
+    }
+    .encode_with_profile(
+        update.header.sequence,
+        update.header.timestamp_ms,
+        engine.wire_profile,
+    )
+    .is_ok_and(|removal| removal == packet)
+}
+
+#[test]
+fn a_refused_throw_hands_its_slot_back_to_the_thrower_only() {
+    let (mut engine, _) = two_frag_sabotage();
+    // Gear 4 holds an item no throw catalog names.
+    let actor = engine.active.as_mut().unwrap();
+    actor.spawned_loadout.as_mut().unwrap().inventories[0].slots[4] = Some(2);
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.pending_shared.clear();
+    }
+    assert!(throw_into(&mut engine, 2, 0., 1000).is_empty());
+    assert_eq!(denials(&engine), ["unsupported_projectile_item_or_slot"]);
+    let thrower = engine.active.as_ref().unwrap();
+    assert!(thrower.projectiles.get(2).is_none());
+    let released: Vec<_> = thrower
+        .pending_shared
+        .iter()
+        .filter(|packet| is_removal(&engine, packet, 2))
+        .collect();
+    assert_eq!(released.len(), 1);
+    assert!(
+        victim(&engine)
+            .pending_shared
+            .iter()
+            .all(|packet| !is_removal(&engine, packet, 2))
+    );
+    let throw = events(&engine)
+        .into_iter()
+        .find(|row| row["decoded"]["type"] == "fire_grenade")
+        .unwrap();
+    assert_eq!(throw["decoded"]["released_projectile_slot"], 2);
+}
+
+#[test]
+fn a_refusal_never_releases_a_slot_the_server_still_holds() {
+    let (mut engine, _) = two_frag_sabotage();
+    // A live frag holds slot 0; a different request into it is refused.
+    assert!(!throw_into(&mut engine, 0, 0., 1000).is_empty());
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.pending_shared.clear();
+    }
+    assert!(throw_into(&mut engine, 0, 1., 1010).is_empty());
+    assert_eq!(denials(&engine), ["projectile_slot_in_use"]);
+    let thrower = engine.active.as_ref().unwrap();
+    assert!(
+        thrower
+            .projectiles
+            .get(0)
+            .is_some_and(|flight| !flight.completed)
+    );
+    assert!(
+        thrower
+            .pending_shared
+            .iter()
+            .all(|packet| !is_removal(&engine, packet, 0))
+    );
+}
