@@ -12,6 +12,96 @@ const FAMILY_PREFIX: u32 = 0x2a80_0000;
 #[cfg(test)]
 const PANAMA: &str = "mag_panama_military_base_final";
 
+/// The 2.12 engine (`retail-v2.12` source set). A catalog that names it is a
+/// 2.12 projection and must name one of [`V212_LEVELS`].
+const V212_ENGINE_SHA256: &str = "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
+
+/// (map, mode, clean level overlay, CLV, authored providers) for the 2.12
+/// projections (`tools/project-retail-human-resupply.py --source-set
+/// retail-v2.12`). 2.12 authors a twelfth VOZ placement.
+const V212_LEVELS: [(&str, i8, &str, &str, usize); 9] = [
+    (
+        "mag_cosmodrome_final",
+        0,
+        "d49e5bd13f4d92735bb559711850a4600a43f4b97ea4df7447cd021f36d08b72",
+        "43be2c62bb3e6669a7c06bb3e2117b26d99f374ff6571fd6f0ceda4371d9ae4d",
+        5,
+    ),
+    (
+        "mag_kennicott_final",
+        0,
+        "a2840b85384298d916b8011cc0f16ee501e5a936fd8dbd1a8047e8ec5ef70db7",
+        "d841c2705acce2d8da27e90ccb0c7097b4e03f88521579e734c8ab0a91eaf957",
+        4,
+    ),
+    (
+        "mag_remote_comms_final",
+        0,
+        "4581c2c874a62f96933489895d7d20b1dc404e7d4caad33e6b405e1ab04e83da",
+        "85b2bd689fc7cc33ccc43fa646c677f2b6633506fb924e04bfc6eeb3919736fa",
+        5,
+    ),
+    (
+        "mag_alaska_subpen_final",
+        1,
+        "266b774e9ac23a23b3aa80b75ea01a316851a33d5f1b1078d89310f416657ed6",
+        "38d67b1fcc27e96fcdf051dd727d8e05b53d0c7b2e99036674e2cf5c8a2fc310",
+        10,
+    ),
+    (
+        "mag_panama_military_base_final",
+        1,
+        "a1309fe4460d24ce93ed58f7015b71ae6658364e4c6f205e3d7f7b7c69b80d0c",
+        "13cc5cfa6bd2eb335e44421125c00b7d05a7e43bdc60490b5d539f8f9260fb7f",
+        9,
+    ),
+    (
+        "mag_voz_final",
+        1,
+        "4fb4c866e0597849baa086aa34edcfb864d5072630d82237f6bfc537fadac72e",
+        "7c881beb633167fff39caef4a5dc968e4f9f822313f73ec35838c5b22a347b88",
+        12,
+    ),
+    (
+        "mag_baku_final",
+        2,
+        "d65df6f53bc824f574de5cd6be8abebe4bd552547ab2b3b8d0206fcaeead55d8",
+        "be77631333ceb10beb67c8a8145b8cc902cbece3a75a35ef1ce68b502dd3247a",
+        20,
+    ),
+    (
+        "mag_canal_final",
+        2,
+        "29e2dce6365b51db54d12bc20a9de125faabf15b62f59f76bdb6853459ff0e8f",
+        "68bfd55f0c0bb51bc1d48f81422c7f546a9f4869e976be74b4cdc59cb93abec4",
+        20,
+    ),
+    (
+        "mag_unalaska_final",
+        2,
+        "dcac9bfe7bf8039876ecf8c961c136a0d6bebf57550f010ada00c11159e1c74c",
+        "0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
+        21,
+    ),
+];
+
+/// Authored provider count for a catalog: a 2.12 catalog must name a pinned
+/// 2.12 level and CLV; any other catalog keeps the v1.0 inventory.
+fn provider_count(map: &str, mode: i8, source: &Source) -> Option<usize> {
+    if source.retail_elf_sha256 == V212_ENGINE_SHA256 {
+        return V212_LEVELS
+            .iter()
+            .find(|(name, level_mode, level, clv, _)| {
+                *name == map
+                    && *level_mode == mode
+                    && *level == source.level_archive_sha256
+                    && *clv == source.clv_sha256
+            })
+            .map(|row| row.4);
+    }
+    authored_provider_count(map, mode)
+}
+
 fn authored_provider_count(map: &str, mode: i8) -> Option<usize> {
     match (map, mode) {
         ("mag_cosmodrome_final" | "mag_remote_comms_final", 0) => Some(5),
@@ -156,7 +246,7 @@ impl Catalog {
         if catalog.schema_version != 1
             || catalog.format != "mag_retail_human_static_resupply"
             || catalog.application_id != 20231
-            || authored_provider_count(&catalog.map, catalog.mode) != Some(catalog.providers.len())
+            || provider_count(&catalog.map, catalog.mode, source) != Some(catalog.providers.len())
             || catalog.entity_family != 42
             || catalog.attacking_faction > 2
             || source.id_scope != "retail_fresh_successful_compiled_load"
@@ -1020,6 +1110,44 @@ pub(crate) mod tests {
             assert!(parse(&document_for(map, mode, count)).is_ok());
             assert!(parse(&document_for(map, 3 - mode, count)).is_err());
             assert!(parse(&document_for(map, mode, count - 1)).is_err());
+        }
+    }
+
+    #[test]
+    fn human_static_resupply_catalog_pins_2_12_levels_by_engine() {
+        let voz = V212_LEVELS
+            .iter()
+            .find(|row| row.0 == "mag_voz_final")
+            .unwrap();
+        let v212 = |count: u32| {
+            let mut value = document_for(voz.0, voz.1, count);
+            value["source"]["retail_elf_sha256"] = json!(V212_ENGINE_SHA256);
+            value["source"]["level_archive_sha256"] = json!(voz.2);
+            value["source"]["clv_sha256"] = json!(voz.3);
+            value
+        };
+        // 2.12 authors a twelfth VOZ provider; v1.0 has eleven.
+        assert!(parse(&v212(12)).is_ok());
+        assert!(parse(&v212(11)).is_err());
+        assert!(parse(&document_for(voz.0, voz.1, 12)).is_err());
+        assert!(parse(&document_for(voz.0, voz.1, 11)).is_ok());
+        for (key, value) in [
+            ("level_archive_sha256", "b".repeat(64)),
+            ("clv_sha256", "b".repeat(64)),
+        ] {
+            let mut moved = v212(12);
+            moved["source"][key] = json!(value);
+            assert!(parse(&moved).is_err(), "{key}");
+        }
+        let mut other_mode = v212(12);
+        other_mode["mode"] = json!(2);
+        assert!(parse(&other_mode).is_err());
+        for (map, mode, level, clv, count) in V212_LEVELS {
+            let mut value = document_for(map, mode, count as u32);
+            value["source"]["retail_elf_sha256"] = json!(V212_ENGINE_SHA256);
+            value["source"]["level_archive_sha256"] = json!(level);
+            value["source"]["clv_sha256"] = json!(clv);
+            assert!(parse(&value).is_ok(), "{map}");
         }
     }
 
