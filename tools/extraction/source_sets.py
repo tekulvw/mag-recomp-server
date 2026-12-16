@@ -80,6 +80,11 @@ SOURCE_SETS = {
             # that effective view (HDD members win). The HDD-only view lacks a few disc members.
             'game_archive': role('be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40', 'derived',
                                  'script overlay: disc game archive with hdd_scripts over it', 5501250),
+            # The 2.12 engine mounts the disc main archive under the content patches; the overlay is
+            # its effective global resources (tools/collision/overlay_levels.py --global-resources).
+            # 2.12 hospital, hulk and vehicle models are patch members there.
+            'main_archive': role('89941203a8fbe8ac1f36631314b0a7ea9126a86ead3abbaf42de4e9b842019a2', 'derived',
+                                 'main archive overlay: disc_main_archive with the patches over it', 198753248),
             'hdd_scripts_only': role('b8899bd154e8aae91956265861eec4c1bf70b9bab6b95fcbb7c21a647db5311c', 'derived',
                                      'hdd_scripts repacked alone (no disc fallback)', 3155363),
             'rules': role('a7e9c99b50e9fe920ce5ef2d89bfa035250632b004af70b64577a79441e0edee', 'derived',

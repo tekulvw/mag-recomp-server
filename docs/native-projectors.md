@@ -271,6 +271,20 @@ A section without a confident 2.12 counterpart is reported as incomplete and the
 it; nothing is filled from v1.0. `project-retail-collision-filter-rows.py` reads the initial
 collision filter pairs from the mapped 2.12 filter setup function and builds the 32 filter rows.
 
+Target files can be split by topic: `--targets` repeats, every file must pin the same two
+engines, and target names and sections must not collide. A target file may declare witness
+`sections` (`{section: {field: target name}}`) that the map carries and the witness projector
+adds to its built-in ones. A field may name a matched function instead of a reference: the
+witness then records the function's 2.12 bounds and code hashes (a code witness, re-checked
+against the engine). Besides `simm`, `uimm`, `toc_<scalar>` and `tocptr_f32x4`, references and
+data places can read `tocptr_cstring` / `tocptr2_cstring` (a C string behind one or two
+pointers from the TOC cell) and `tocptr_u32x2|4|8` (a table of words behind the cell).
+
+The 2.12 source set also pins `main_archive`, the effective global resources: the disc main
+archive with the content patches over it (`tools/collision/overlay_levels.py --global-resources`).
+2.12 hospital, hulk and vehicle models are patch members, so model readers take this overlay,
+not `disc_main_archive`.
+
 ## 2.12 pool census consumers
 
 A 2.12 catalog never takes its runtime indices from a v1.0 capture. The objective and spawn

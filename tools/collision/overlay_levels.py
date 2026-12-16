@@ -10,6 +10,10 @@ headers.zrb references are kept; references no source ships are reported. Compre
 are copied verbatim (no recompression), so the output is deterministic for the
 same inputs. Writes PSARC 1.3, and optionally a maps manifest in the shape
 extract-retail.py reads. Nothing is executed.
+
+With --global-resources the same overlay is built for the main archive (the disc main archive and
+the patches' /run/mag/ps3/global_resources/ members, newest winning): 2.12 hospital, hulk and
+vehicle models live there.
 """
 import argparse
 import hashlib
@@ -27,6 +31,7 @@ from archive import Psarc  # noqa: E402
 from packfile import CollisionFormatError  # noqa: E402
 
 LEVELS = '/run/mag/ps3/levels/'
+GLOBAL_RESOURCES = '/run/mag/ps3/global_resources/'
 REFERENCE = re.compile(rb'resource_blocks/([A-Za-z0-9_\-]+\.zrb)')
 
 
@@ -68,6 +73,24 @@ def resolve(sources, map_name, referenced_only=True):
         counts[origin[name]] = counts.get(origin[name], 0) + 1
     return members, dict(members=len(members), dropped_unreferenced=len(dropped), members_by_source=counts,
                          unresolved_references=missing)
+
+
+def resolve_global(sources):
+    """The effective global resources (the main archive): every member under
+    /run/mag/ps3/global_resources/, newest source winning. Returns ordered {name: (Psarc, index)}
+    and a report; nothing is dropped (global resources have no reference index)."""
+    members, origin = {}, {}
+    for label, archive in sources:
+        for index, name in enumerate(archive.names):
+            if name.startswith(GLOBAL_RESOURCES):
+                members[name] = (archive, index + 1)
+                origin[name] = label
+    require(members, 'no global resources in any source')
+    counts = {}
+    for name in members:
+        counts[origin[name]] = counts.get(origin[name], 0) + 1
+    return members, dict(members=len(members), dropped_unreferenced=0, members_by_source=counts,
+                         unresolved_references=[])
 
 
 def write(path, members):
@@ -115,8 +138,11 @@ def file_sha(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--map', required=True, help='Retail map identity, e.g. mag_cosmodrome_final')
-    parser.add_argument('--base', type=Path, help="The disc's level archive for this map (optional)")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--map', help='Retail map identity, e.g. mag_cosmodrome_final')
+    target.add_argument('--global-resources', action='store_true',
+                        help="the main archive's global resources instead of a level (--base: the disc main archive)")
+    parser.add_argument('--base', type=Path, help="The disc's level (or main) archive (optional)")
     parser.add_argument('--patch', type=Path, action='append', required=True,
                         help='Content patch archive, oldest first (repeatable); later archives win')
     parser.add_argument('--output', type=Path, required=True, help='New overlay archive path')
@@ -134,7 +160,11 @@ def main(argv=None):
             data = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
             sources.append((path.name, Psarc(data)))
             identities.append(dict(archive=path.name, sha256=file_sha(path), bytes=os.path.getsize(path)))
-        members, report = resolve(sources, args.map, referenced_only=not args.all_blocks)
+        if args.global_resources:
+            require(args.manifest_output is None, 'a maps manifest names a level overlay')
+            members, report = resolve_global(sources)
+        else:
+            members, report = resolve(sources, args.map, referenced_only=not args.all_blocks)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         temporary = Path(tempfile.mkdtemp(dir=args.output.parent)) / args.output.name
         try:
@@ -150,8 +180,8 @@ def main(argv=None):
         for handle in handles:
             handle.close()
     digest = file_sha(args.output)
-    result = dict(map=args.map, output=str(args.output), sha256=digest, sources=identities,
-                  referenced_only=not args.all_blocks, **report)
+    result = dict(map=args.map or 'global_resources', output=str(args.output), sha256=digest, sources=identities,
+                  referenced_only=not args.all_blocks and not args.global_resources, **report)
     if args.manifest_output:
         manifest = dict(schema_version=1, application_id=20231, maps=[dict(map=dict(map=args.map), source=dict(
             archive=args.output.name, archive_sha256=digest, overlay_sources=identities,

@@ -7,7 +7,8 @@ re-resolved, semantic role guards re-checked) and must equal the map, so the map
 locations. The output is a private witness document the projectors read for 2.12:
 blast callback inputs, leadership consumer timings, melee facing thresholds, the ordinary bullet
 falloff constants, the FRAGO default radius, the falling-damage consumer constants and the
-vehicle-character collision operands.
+vehicle-character collision operands, plus any section a target file declares (`sections`), whose
+fields may also name matched functions (code witnesses: 2.12 bounds and code hashes).
 A value without a confident 2.12 counterpart is reported as unmapped, never filled from v1.0.
 """
 import argparse
@@ -67,7 +68,7 @@ def reread(image, entry):
             if user.get('mapped'):
                 require(image.toc_reference(int(user['v212_instruction'], 16)) == address,
                         f"{user['name']}: instruction does not reach the agreed place")
-        value = float(image.scalar(address, kind[4:]))
+        value = native_matcher.data_value(image, address, kind)
         return value, {'v212_address': entry['v212_addresses'][0],
                        'v212_users': [u['v212_instruction'] for u in entry['users'] if u.get('mapped')]}
     instruction = int(entry['v212_instruction'], 16)
@@ -81,6 +82,21 @@ def reread(image, entry):
     return value, where
 
 
+def reread_function(image, entry):
+    """Re-check a mapped function: its 2.12 bounds must still hold the recorded masked code."""
+    bounds = entry['v212']
+    start, end = int(bounds['start'], 16), int(bounds['end_exclusive'], 16)
+    require(image.function(start) == (start, end), f"{entry['name']}: 2.12 function bounds differ")
+    masked = native_matcher.sha(b''.join(native_matcher.struct.pack('>I', native_matcher.mask_relocations(w))
+                                         for w in image.words(start, end)))
+    require(masked == bounds['masked_sha256'], f"{entry['name']}: 2.12 function code differs from the map")
+    value = {'start': bounds['start'], 'end_exclusive': bounds['end_exclusive'], 'masked_sha256': masked,
+             'sha256': native_matcher.sha(image.read(start, end - start))}
+    return value, {'v212_function': bounds['start'], 'v1_function': entry['v1']['start'],
+                   'scores': entry.get('scores'), 'identical_bytes': entry.get('identical_bytes'),
+                   'relocation_masked_equal': entry.get('relocation_masked_equal')}
+
+
 def project(engine_raw, map_raw, set_name):
     require(set_name == source_sets.V212, 'Native witnesses are projected for the 2.12 source set only')
     engine_sha = source_sets.check(set_name, 'engine', engine_raw)
@@ -92,10 +108,21 @@ def project(engine_raw, map_raw, set_name):
             'Function map was built for different engines')
     image = native_matcher.Image(engine_raw)
     entries = {row['name']: row for row in mapping['references']}
+    functions = {row['name']: row for row in mapping['functions']}
+    extra = mapping.get('sections', {})
+    require(isinstance(extra, dict) and not set(extra) & set(SECTIONS), 'Map sections collide with built-in ones')
     sections = {}
-    for section, fields in SECTIONS.items():
+    for section, fields in {**SECTIONS, **extra}.items():
         values, places, unmapped, changed = {}, {}, [], []
         for field, name in fields.items():
+            if name in functions:  # a code witness: the matched 2.12 function itself
+                entry = functions[name]
+                if entry.get('confidence') not in ACCEPTED or not entry.get('v212'):
+                    unmapped.append(field)
+                    continue
+                values[field], where = reread_function(image, entry)
+                places[field] = dict(where, method=entry.get('method'), confidence=entry['confidence'])
+                continue
             entry = entries.get(name)
             if entry is None or not entry.get('mapped') or entry.get('confidence') not in ACCEPTED:
                 unmapped.append(field)
