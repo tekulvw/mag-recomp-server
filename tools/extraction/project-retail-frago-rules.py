@@ -13,12 +13,18 @@ import math
 from pathlib import Path
 import re
 import struct
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 RETAIL_SHA = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
 # Both retail ObjectiveProperties constructors load this f32 before the definition
 # property FRAGOBonusRange can replace it, including with an explicit zero.
 DEFAULT_RADIUS_VA = 0x1b3be68
+# The 2.12 install's game archive. Its lobby progression catalog is read from the
+# compiled 2.12 patch tables instead of the archive's text scripts, and its
+# objective catalogs keep the v1.0 source image binding.
+V212_GAME_SHA = 'be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40'
+V212_PROGRESSION_SOURCES = ('classes', 'equipment', 'headers')
 CATALOG_LIMIT = 8 * 1024**2
 AUTHORED_LIMIT = 64 * 1024**2
 ELF_LIMIT = 64 * 1024**2
@@ -28,8 +34,10 @@ SECURE = 'ObjectiveSecureAndHoldProperties'
 DEMOLITION = 'ObjectiveDemolitionStructuralProperties'
 ARRIVAL = 'ObjectiveArrivalProperties'
 TRIGGER = 'ObjectiveTriggerProperties'
-MODE_CLASSES = {1: ('GameType128', {SECURE, DEMOLITION, ARRIVAL}),
+MODE_CLASSES = {0: ('GameType64', {SECURE, DEMOLITION}),
+                1: ('GameType128', {SECURE, DEMOLITION, ARRIVAL}),
                 2: ('GameType256', {SECURE, DEMOLITION})}
+SABOTAGE_FORMAT = 'mag_retail_sabotage_objective_metadata'
 
 
 def require(condition, message):
@@ -129,9 +137,18 @@ def elf_load_f32(image, address):
     return struct.unpack_from('>f', image, matches[0])[0]
 
 
+def authored_maps(authored):
+    """Return (source archive, map rows) for a multi-map or Sabotage catalog."""
+    if authored.get('format') == SABOTAGE_FORMAT:
+        # Sabotage metadata describes one map and names its archive in `source`.
+        return (authored['source']['game_archive_sha256'],
+                [{'map': authored['map'], 'objectives': authored['objectives']}])
+    return authored.get('source_archive_sha256'), authored['maps']
+
+
 def source_instances(authored, mode, name):
     mode_enum, target_classes = MODE_CLASSES[mode]
-    maps = [row for row in authored['maps'] if row['map']['map'] == name]
+    maps = [row for row in authored_maps(authored)[1] if row['map']['map'] == name]
     require(len(maps) == 1, f'Expected one authored map for {name}')
     selected = maps[0]
     require(selected['map']['mode_enum'] == mode_enum, 'Wrong authored map mode')
@@ -175,8 +192,12 @@ def objective_position(obj, placement):
     return [authored_float(placement[axis], axis) for axis in axes]
 
 
-def project(objective_raw, authored_raw, progression_raw, default_radius):
-    """Project using a supplied native radius or a reader called on first use."""
+def project(objective_raw, authored_raw, progression_raw, default_radius, unbound=None):
+    """Project using a supplied native radius or a reader called on first use.
+
+    A 2.12 map may author targets that its objective catalog does not network;
+    their tokens are appended to `unbound` (they cannot be tagged or held).
+    """
     objective = parse_document(objective_raw, CATALOG_LIMIT, 'objective catalog')
     authored = parse_document(authored_raw, AUTHORED_LIMIT, 'authored catalog')
     authored_sha = sha(authored_raw)
@@ -189,20 +210,33 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
             and objective['format'] == 'mag_retail_objective_catalog'
             and objective['schema_version'] == 1 and objective['application_id'] == 20231
             and objective['protocol'] == 0x6cc and objective['entity_family'] == objective['network_type'] == 12,
-            'Expected a retail Acquisition or Domination objective catalog')
+            'Expected a retail Acquisition, Domination or Sabotage objective catalog')
+    qualification = source.get('capture_qualification')
+    require(qualification == ('bounded_concurrent_token_slot_capture' if mode == 0
+                              else 'native_source_gameplay'),
+            'Expected a gameplay-qualified objective catalog')
     name = objective['map_name']
     require(isinstance(name, str) and name, 'Invalid objective catalog map name')
 
     require(authored['schema_version'] == 1 and (authored.get('application_id') == 20231
-            or (mode == 2 and authored.get('format') == 'mag_retail_domination_map_metadata')),
+            or (mode == 2 and authored.get('format') == 'mag_retail_domination_map_metadata'))
+            and (mode == 0) == (authored.get('format') == SABOTAGE_FORMAT),
             'Wrong authored catalog identity')
     progression = parse_document(progression_raw, CATALOG_LIMIT, 'progression catalog')
     require(progression['schema_version'] == 1 and progression['application_id'] == 20231,
             'Wrong retail progression catalog identity')
-    archive = digest(authored['source_archive_sha256'], 'authored source archive')
+    archive = digest(authored_maps(authored)[0], 'authored source archive')
     xp_sources = progression['source_sha256']
-    require(xp_sources['game.psarc'] == archive, 'Wrong progression source archive')
-    digest(xp_sources['experience.zpr'], 'progression experience member')
+    require(isinstance(xp_sources, dict), 'Wrong progression source archive')
+    v212 = archive == V212_GAME_SHA
+    if v212:
+        require(sorted(xp_sources) == list(V212_PROGRESSION_SOURCES),
+                'Wrong progression source archive for 2.12')
+        for member in V212_PROGRESSION_SOURCES:
+            digest(xp_sources[member], f'2.12 progression {member} member')
+    else:
+        require(xp_sources.get('game.psarc') == archive, 'Wrong progression source archive')
+        digest(xp_sources['experience.zpr'], 'progression experience member')
     vehicle_range = nonnegative_float32(progression['table']['FRAGOBonus_VehicleRange'], 'vehicle range')
 
     targets = source_instances(authored, mode, name)
@@ -211,7 +245,12 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
     slots = unique(objective['objects'], lambda row: row['object_index'], 'objective slot')
     require(slots and all(type(index) is int and 0 <= index < 128 for index in slots),
             'Invalid objective slot inventory')
-    require(bindings.keys() == targets.keys(), 'Incomplete or unexpected objective token inventory')
+    if v212:
+        require(bindings.keys() <= targets.keys(), 'Incomplete or unexpected objective token inventory')
+        if unbound is not None:
+            unbound.extend(f'0x{value:08x}' for value in sorted(targets.keys() - bindings.keys()))
+    else:
+        require(bindings.keys() == targets.keys(), 'Incomplete or unexpected objective token inventory')
 
     geometry = []
     for index, obj in sorted(slots.items()):
@@ -222,6 +261,8 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
             radius = authored_float(definition['FRAGOBonusRange'], 'FRAGOBonusRange')
             require(radius >= 0, 'Invalid authored FRAGOBonusRange: expected nonnegative f32')
         else:
+            # The native default is read from the v1.0 executable only.
+            require(not v212, 'Missing authored FRAGOBonusRange in a 2.12 map')
             if callable(default_radius):
                 default_radius = default_radius()
             radius = nonnegative_float32(default_radius, 'native objective radius')
@@ -260,10 +301,14 @@ def main():
         image = read_bounded(args.retail_elf, ELF_LIMIT)
         require(sha(image) == RETAIL_SHA, 'Wrong original retail ELF')
 
+        unbound = []
         projected = project(read_bounded(args.objective_catalog, CATALOG_LIMIT),
                             read_bounded(args.authored_catalog, AUTHORED_LIMIT),
                             read_bounded(args.progression_catalog, CATALOG_LIMIT),
-                            lambda: elf_load_f32(image, DEFAULT_RADIUS_VA))
+                            lambda: elf_load_f32(image, DEFAULT_RADIUS_VA), unbound)
+        if unbound:
+            print(f'{parser.prog}: 2.12 authored targets absent from the objective catalog: '
+                  + ', '.join(unbound), file=sys.stderr)
         raw = (json.dumps(projected, indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             require(read_bounded(output, len(raw)) == raw, 'FRAGO rules differ from reproduction')

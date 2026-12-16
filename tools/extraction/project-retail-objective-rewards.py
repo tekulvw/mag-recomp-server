@@ -10,7 +10,8 @@ TOOLS = Path(__file__).resolve().parent
 FRAGO = runpy.run_path(str(TOOLS / 'project-retail-frago-rules.py'))
 reward_rules = runpy.run_path(str(TOOLS / 'project-retail-objective-runtime.py'))['reward_rules']
 RETAIL_SHA = FRAGO['RETAIL_SHA']
-MODE_CLASSES = FRAGO['MODE_CLASSES']
+# Objective reward classification covers Acquisition and Domination only.
+MODE_CLASSES = {mode: FRAGO['MODE_CLASSES'][mode] for mode in (1, 2)}
 RUNTIME_CLASSES = {FRAGO['SECURE']: 'secure_hold', FRAGO['DEMOLITION']: 'structural', FRAGO['ARRIVAL']: None}
 CATALOG_LIMIT, AUTHORED_LIMIT, ELF_LIMIT = (
     FRAGO[key] for key in ('CATALOG_LIMIT', 'AUTHORED_LIMIT', 'ELF_LIMIT')

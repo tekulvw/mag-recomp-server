@@ -70,7 +70,8 @@ class FragoProjectionTests(unittest.TestCase):
             'format': 'mag_retail_objective_catalog', 'schema_version': 1,
             'application_id': 20231, 'protocol': 0x6cc, 'game_type': 1,
             'map_name': 'test_map', 'entity_family': 12, 'network_type': 12,
-            'source': {'source_image_sha256': RETAIL_SHA, 'startup_proof_sha256': 'c' * 64},
+            'source': {'source_image_sha256': RETAIL_SHA, 'startup_proof_sha256': 'c' * 64,
+                       'capture_qualification': 'native_source_gameplay'},
             'objects': [
                 {'token': '0x000000fb', 'object_index': 109, 'initial_state': 4},
                 {'token': '0x000000fa', 'object_index': 7, 'initial_state': 0,
@@ -109,6 +110,45 @@ class FragoProjectionTests(unittest.TestCase):
             ],
         })
 
+    def v212(self):
+        """Bind the fixture to the 2.12 archive and its compiled-table progression."""
+        archive = API['V212_GAME_SHA']
+        self.authored['source_archive_sha256'] = archive
+        self.progression['source_sha256'] = {'classes': 'b' * 64, 'equipment': 'c' * 64,
+                                             'headers': 'd' * 64}
+        # 2.12 maps author every target radius; the v1.0 default does not apply.
+        self.selected['objectives']['definitions'][2]['fields']['FRAGOBonusRange'] = authored_float(20)
+
+    def test_projects_2_12_maps_and_reports_unnetworked_authored_targets(self):
+        self.v212()
+        extra = placed('0x000000fe', '0x0000000b', [1, 2, 3])
+        self.selected['objectives']['instances'].append(extra)
+        unbound = []
+        authored = encode(self.authored)
+        self.catalog['source']['authored_catalog_sha256'] = sha(authored)
+        rules = API['project'](encode(self.catalog), authored, encode(self.progression),
+                               lambda: self.fail('Read the v1.0 default for 2.12'), unbound)['frago']
+        self.assertEqual(unbound, ['0x000000fe'])
+        self.assertEqual([(o['object_index'], o['radius']) for o in rules['objectives']],
+                         [(7, 9.75), (73, 20.0), (109, 0.0)])
+        self.assertEqual(rules['source']['progression_catalog_sha256'], sha(encode(self.progression)))
+
+    def test_2_12_still_requires_every_networked_objective_to_be_authored(self):
+        self.v212()
+        self.catalog['objects'][0]['token'] = '0x000000fd'
+        with self.assertRaisesRegex(ValueError, 'objective token inventory'):
+            self.project()
+
+    def test_2_12_requires_authored_radii_and_compiled_table_progression(self):
+        self.v212()
+        del self.selected['objectives']['definitions'][2]['fields']['FRAGOBonusRange']
+        with self.assertRaisesRegex(ValueError, 'Missing authored FRAGOBonusRange in a 2.12 map'):
+            self.project()
+        self.v212()
+        self.progression['source_sha256'] = {'game.psarc': API['V212_GAME_SHA'], 'experience.zpr': 'b' * 64}
+        with self.assertRaisesRegex(ValueError, 'progression source archive for 2.12'):
+            self.project()
+
     def test_zero_vehicle_range_is_preserved(self):
         self.progression['table']['FRAGOBonus_VehicleRange'] = 0
         self.assertEqual(self.project()['frago']['vehicle_range'], 0)
@@ -143,9 +183,51 @@ class FragoProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'progression.*archive'):
             self.project()
 
-    def test_rejects_non_acquisition_or_domination_catalog(self):
+    def test_rejects_catalog_of_another_mode(self):
+        self.catalog['game_type'] = 3
+        with self.assertRaisesRegex(ValueError, 'Acquisition, Domination or Sabotage'):
+            self.project()
+
+    def test_rejects_initial_load_catalog(self):
+        self.catalog['source']['capture_qualification'] = 'native_initial_load'
+        with self.assertRaisesRegex(ValueError, 'gameplay-qualified'):
+            self.project()
+
+    def sabotage(self):
+        """Recast the fixture as single-map Sabotage metadata and catalog."""
+        self.selected['map']['mode_enum'] = 'GameType64'
+        definitions = self.selected['objectives']['definitions']
+        definitions[2]['class_name'] = 'ObjectiveSecureAndHoldProperties'
+        self.authored = {'schema_version': 1, 'format': 'mag_retail_sabotage_objective_metadata',
+                         'application_id': 20231, 'map': self.selected['map'],
+                         'source': {'game_archive_sha256': self.digests['game.psarc']},
+                         'objectives': self.selected['objectives']}
         self.catalog['game_type'] = 0
-        with self.assertRaisesRegex(ValueError, 'Acquisition or Domination'):
+        self.catalog['source']['capture_qualification'] = 'bounded_concurrent_token_slot_capture'
+
+    def test_projects_single_map_sabotage_metadata(self):
+        self.sabotage()
+        rules = self.project()['frago']
+        self.assertEqual((rules['map_name'], rules['game_type']), ('test_map', 0))
+        self.assertEqual(rules['source']['authored_catalog_sha256'], sha(encode(self.authored)))
+        self.assertEqual([(o['object_index'], o['radius']) for o in rules['objectives']],
+                         [(7, 9.75), (73, 11.5), (109, 0.0)])
+
+    def test_sabotage_rejects_arrival_targets_and_multi_map_metadata(self):
+        self.sabotage()
+        self.selected['objectives']['definitions'][2]['class_name'] = 'ObjectiveArrivalProperties'
+        with self.assertRaisesRegex(ValueError, 'Unsupported authored objective class'):
+            self.project()
+        self.sabotage()
+        self.authored = {'schema_version': 1, 'application_id': 20231,
+                         'source_archive_sha256': self.digests['game.psarc'], 'maps': [self.selected]}
+        with self.assertRaisesRegex(ValueError, 'authored catalog identity'):
+            self.project()
+
+    def test_sabotage_requires_token_slot_capture(self):
+        self.sabotage()
+        self.catalog['source']['capture_qualification'] = 'native_source_gameplay'
+        with self.assertRaisesRegex(ValueError, 'gameplay-qualified'):
             self.project()
 
     def test_rejects_authored_mode_mismatch(self):
