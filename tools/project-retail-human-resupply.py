@@ -726,17 +726,26 @@ def census_slots(bindings_raw, engine_sha, map_name, placements, native, row):
         token = provider["token"]
         require(isinstance(token, str) and re.fullmatch(r"0x[0-9a-f]{8}", token), "invalid census token")
         name = int(token, 16)
-        slot, ordinal, order = provider["slot"], provider["allocation_ordinal"], provider.get("authored_order")
+        # The census leaves allocation_ordinal null when one snapshot cannot order the slots;
+        # the worker needs only the slot.
+        slot, ordinal, order = provider["slot"], provider.get("allocation_ordinal"), provider.get("authored_order")
         require(name in authored and name not in slots, f"census binds unknown or repeated token {token}")
         require(type(slot) is int and 0 <= slot < native["pool_capacity"]
                 and provider["packed_id"] == f"0x{(family << 24) | 0x800000 | slot:08x}"
-                and type(ordinal) is int and ordinal >= 0 and (order is None or order == authored[name]),
+                and (ordinal is None or type(ordinal) is int and ordinal >= 0)
+                and (order is None or order == authored[name]),
                 f"invalid census slot for {token}")
         slots[name] = {"slot": slot, "packed_id": provider["packed_id"], "allocation_ordinal": ordinal}
     require(len({value["slot"] for value in slots.values()}) == len(slots), "census repeats a supply slot")
     missing = sorted(set(authored) - set(slots))
     require(not missing, "census does not bind authored providers " + ", ".join(f"0x{v:08x}" for v in missing))
     return slots, layer
+
+
+def supply_order(layer):
+    order = layer["supply"].get("allocation_order")
+    require(order in (None, "ascending_slot", "not_derivable_from_one_snapshot"), "unknown census allocation order")
+    return order
 
 
 def project_v212(set_name, engine_raw, map_raw, archive_raw, map_name, bindings_raw, spawn_raw, world_raw):
@@ -768,6 +777,7 @@ def project_v212(set_name, engine_raw, map_raw, archive_raw, map_name, bindings_
         "worker_entity_family": WORKER_SUPPLY_FAMILY,
         "client_packed_targets": [slots[placement["name"]]["packed_id"] for placement in ordered],
         "allocation_ordinals": [slots[placement["name"]]["allocation_ordinal"] for placement in ordered],
+        "allocation_order": supply_order(layer),
         "slots_equal_authored_order": [slots[p["name"]]["slot"] for p in placements] == list(range(len(placements))),
         "supply_bindings": {"sha256": sha(bindings_raw), "source": layer["source"], "row": layer["row"]},
         "authored_layer_sha256": sha(encode(authored)),
