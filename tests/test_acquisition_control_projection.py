@@ -90,4 +90,57 @@ class ControlProjectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.project(spawn,proof,script)
 
 
+
+def invented_level(proof):
+    """The same invented graph as a 2.12 level presents it: a placed registration and objectives."""
+    selected = proof['maps'][0]
+    bindings = [dict(instance_token=hex(998), immediate=dict(member='/run/mag/ps3/scripts/other.lua', function='X',
+                                                             delay_ms=0, parameters=[]), delayed=[]),
+                dict(instance_token=hex(999), immediate=None, delayed=[]),
+                dict(instance_token=hex(999), immediate=dict(member=API.CONTROL_SCRIPT, function='ObjectiveControl',
+                     delay_ms=0, parameters=[dict(Object=p['object_token'], Number=0) for p in selected['parameters']]),
+                     delayed=[])]
+    definitions, instances = [], []
+    for index, chain in enumerate(selected['chains']):
+        for key, definition in (('spawn_objective_token', 'spawn_definition'), ('arrival_objective_token', 'arrival_definition')):
+            token = f"0x{1000 + 2 * index + (key == 'arrival_objective_token'):08x}"
+            definitions.append(dict(definition_token=token, **chain[definition]))
+            instances.append(dict(name_token=chain[key], definition_token=token))
+    return bindings, dict(definitions=definitions, instances=instances)
+
+
+class ControlGraphV212Tests(unittest.TestCase):
+    def test_level_graph_matches_the_proof_graph(self):
+        spawn, proof, script = invented()
+        bindings, objectives = invented_level(proof)
+        graph = API.controller_graph('invented', objectives, bindings, script)
+        selected = proof['maps'][0]
+        self.assertEqual(graph['parameters'], selected['parameters'])
+        self.assertEqual(graph['chains'], selected['chains'])
+        self.assertEqual((graph['script_function'], graph['script_instance_name_token']), ('ObjectiveControl', hex(999)))
+        out = API.project_graph(spawn, API.encode(spawn), graph, script, hashlib.sha256(script).hexdigest(), 'a' * 64, 'd' * 64)
+        self.assertEqual(out['chains'], API.project(API.encode(spawn), API.encode(proof), script)['chains'])
+        self.assertEqual(out['source']['graph_proof_sha256'], 'd' * 64)
+
+    def test_level_graph_refuses_missing_or_ambiguous_controller(self):
+        _, proof, script = invented()
+        bindings, objectives = invented_level(proof)
+        with self.assertRaisesRegex(ValueError, 'one invented objective-control registration'):
+            API.controller_graph('invented', objectives, bindings[:2], script)
+        with self.assertRaisesRegex(ValueError, 'one invented objective-control registration'):
+            API.controller_graph('invented', objectives, bindings + bindings[2:], script)
+        short = copy.deepcopy(bindings)
+        short[2]['immediate']['parameters'].pop()
+        with self.assertRaisesRegex(ValueError, 'twelve immediate object parameters'):
+            API.controller_graph('invented', objectives, short, script)
+        missing = copy.deepcopy(objectives)
+        missing['instances'].pop(0)
+        with self.assertRaisesRegex(ValueError, 'is not a placed objective'):
+            API.controller_graph('invented', missing, bindings, script)
+        no_forward = copy.deepcopy(objectives)
+        del no_forward['definitions'][0]['fields']['ForwardSpawnPoint']
+        with self.assertRaisesRegex(ValueError, 'no forward spawn point'):
+            API.controller_graph('invented', no_forward, bindings, script)
+
+
 if __name__=='__main__':unittest.main()

@@ -50,6 +50,15 @@ map-specific event hooks, immediate/delayed invocations and ordered state,
 score-rate and command-ability effects. Missing authored callbacks and empty
 ability targets are explicit diagnostic records.
 
+`--source-set` is required. For `retail-v2.12`:
+
+- The game archive must be the 2.12 script overlay.
+- The metadata must have been projected over that archive.
+- Every map must be the source set's clean level overlay.
+- Metadata that names any v1.0 identity is refused.
+
+The 2.12 scripts add the `MortarBarrage` and `ReconUAV` ability setters.
+
 `Map::effects` reads the current state supplied by its caller for the entire
 invocation. State-change effects are desired-state requests and do not mutate
 those observations. The Engine must commit the next entry before a later
