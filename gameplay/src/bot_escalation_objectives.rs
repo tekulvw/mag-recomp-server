@@ -52,6 +52,11 @@ pub(crate) struct Point {
     pub(crate) capturing: Option<u8>,
     /// Nobody may interact with it.
     pub(crate) locked: bool,
+    /// The running capture started on a neutral point although the board
+    /// names another team its owner (an Interdiction post, whose other team
+    /// may still stop it): the capturing team keeps it among its neutral
+    /// goals. Always `false` in Escalation.
+    pub(crate) neutral_capture: bool,
 }
 
 /// What the Escalation rules tell the bots: the input bots consume from
@@ -140,14 +145,16 @@ impl Board {
             .filter(|(_, p)| p.owner == Some(team) && p.capturing.is_some())
             .map(|(_, p)| Goal::Defend(p.objective))
             .collect();
+        let neutral =
+            |p: &Point| p.owner.is_none() || p.neutral_capture && p.capturing == Some(team);
         goals.extend(
             open.iter()
-                .filter(|(_, p)| p.owner.is_none())
+                .filter(|(_, p)| neutral(p))
                 .map(|(_, p)| Goal::Capture(p.objective)),
         );
         let mut enemy: Vec<&(usize, &Point)> = open
             .iter()
-            .filter(|(_, p)| p.owner.is_some_and(|owner| owner != team))
+            .filter(|(_, p)| !neutral(p) && p.owner.is_some_and(|owner| owner != team))
             .collect();
         enemy.sort_by_key(|(role, p)| {
             let owner = p.owner.unwrap_or(NO_OWNER);
@@ -243,6 +250,7 @@ impl Board {
                 owner,
                 capturing,
                 locked: matches!(published.state, PointState::Locked | PointState::Inactive),
+                neutral_capture: false,
             });
         }
         let board = Self {

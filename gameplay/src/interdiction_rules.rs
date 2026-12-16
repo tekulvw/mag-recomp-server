@@ -71,7 +71,12 @@ impl Point {
     pub fn published(&self) -> Published {
         self.published
     }
-    fn holder(&self) -> Option<Actor> {
+    /// The state the post had when its running capture started, if one runs.
+    pub fn capture_started_from(&self) -> Option<ObjectiveState> {
+        self.capture.map(|capture| capture.before.state)
+    }
+    /// The actor whose hold is in progress (an activation or a stop), if any.
+    pub fn holder(&self) -> Option<Actor> {
         match self.published.state {
             Activating | Retaking => self.capture.map(|capture| capture.by),
             Deactivating | CancelRetaken => self.stop.map(|stop| stop.by),

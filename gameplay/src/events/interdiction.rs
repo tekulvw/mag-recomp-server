@@ -8,7 +8,6 @@ use crate::{
     objective_control::ObjectiveActor,
     replication::{ObjectiveControlDelta, ObjectiveControlSnapshot, ObjectiveStateActor},
 };
-use std::collections::BTreeMap;
 
 fn rows(game: &Interdiction, config: &Config) -> Vec<ObjectiveControlDelta> {
     let mut rows: Vec<_> = game
@@ -88,28 +87,124 @@ impl<W: Write> Engine<W> {
             };
             step = game.start(epoch.as_millis() as u32)?;
         }
-        let actors: BTreeMap<_, _> = self
-            .active
-            .iter()
-            .chain(self.peers.values())
-            .filter_map(objectives::actor)
-            .map(|a| (a.player, a))
-            .collect();
+        let now_ms = now.as_millis() as u32;
+        let (requested, records) = self.interdiction_bot_requests(&mut game, now_ms);
+        step.objective_entries.extend(requested.objective_entries);
+        // Living bots hold posts as humans do (`escalation_actors` lists both).
+        let actors = self.escalation_actors();
         let reach = self.v212_capture_reach_m();
-        let next = game.tick_with_contact(now.as_millis() as u32, |token, holder| {
-            actors.get(&holder.character).is_some_and(|actor| {
-                u64::from(actor.generation) == holder.generation
-                    && actor.team == holder.team
-                    && config
-                        .captures()
-                        .find(|p| p.token == token)
-                        .is_some_and(|p| p.range().contains_with_reach(actor.position, reach))
-            })
+        let next = game.tick_with_contact(now_ms, |token, holder| {
+            actors
+                .get(&holder.character)
+                .is_some_and(|&(generation, team, position)| {
+                    generation == holder.generation
+                        && team == holder.team
+                        && config
+                            .captures()
+                            .find(|p| p.token == token)
+                            .is_some_and(|p| p.range().contains_with_reach(position, reach))
+                })
         });
         step.objective_entries.extend(next.objective_entries);
         step.scores.extend(next.scores);
         step.outcome = step.outcome.or(next.outcome);
+        for record in records {
+            self.record(record, wall)?;
+        }
         self.commit_interdiction(game, step, now, wall)
+    }
+
+    /// Bots act on the posts the way humans do (docs/interdiction-gameplay.md,
+    /// "Bots"): a living, grounded bot standing in a post's trigger asks the
+    /// rules for what the bots' board lets its team do there (capture the
+    /// post, or stop the other team's running capture), and lets go of a hold
+    /// once it leaves the trigger. A request the rules refuse changes nothing.
+    /// Returns the accepted steps and their records.
+    fn interdiction_bot_requests(
+        &self,
+        game: &mut Interdiction,
+        now_ms: u32,
+    ) -> (Step, Vec<serde_json::Value>) {
+        let mut step = Step::default();
+        let mut records = Vec::new();
+        let (Some(config), Some(board)) = (&self.interdiction_config, self.bot_escalation_board())
+        else {
+            return (step, records);
+        };
+        let enabled = self.bot_registry.config.as_ref().is_some_and(|c| {
+            c.autonomous
+                && c.objective_policy
+                    .as_ref()
+                    .is_some_and(|p| p.interactions_enabled)
+        });
+        if !enabled || !self.match_started || self.match_terminal.is_some() {
+            return (step, records);
+        }
+        let reach = self.v212_capture_reach_m();
+        for point in config.captures() {
+            let Some(holder) = game.point(point.token).and_then(|p| p.holder()) else {
+                continue;
+            };
+            let Some(runtime) = self
+                .bot_registry
+                .bots
+                .get(&holder.character)
+                .and_then(|bot| bot.target.runtime.as_ref())
+            else {
+                continue;
+            };
+            if point.range().contains_with_reach(runtime.position, reach) {
+                continue;
+            }
+            if let Ok(released) = game.request(point.token, Action::Release, holder, true, now_ms) {
+                records.push(json!({"op":"bot_objective_action",
+                    "object_index":holder.character,"generation":runtime.generation,
+                    "objective":point.object_index,"action":"release","accepted":true,
+                    "reason":"interdiction_left_trigger","team":holder.team,
+                    "position":runtime.position,"timestamp_ms":now_ms}));
+                step.objective_entries.extend(released.objective_entries);
+            }
+        }
+        for (&id, bot) in &self.bot_registry.bots {
+            let Some(runtime) = bot.target.runtime.as_ref() else {
+                continue;
+            };
+            if bot.health == 0
+                || bot.climb.is_some()
+                || !runtime.physics_motion.is_some_and(|m| m.grounded)
+            {
+                continue;
+            }
+            let team = bot.target.squad.team();
+            for point in config.captures() {
+                let Some(kind) = board.interaction(point.object_index, team) else {
+                    continue;
+                };
+                if !point.range().contains_with_reach(runtime.position, reach)
+                    || game.point(point.token).and_then(|p| p.holder()).is_some()
+                {
+                    continue;
+                }
+                let action = match kind {
+                    protocol::ObjectiveInteractionKind::Deactivate => Action::Stop,
+                    _ => Action::Capture,
+                };
+                let by = Actor {
+                    character: id,
+                    generation: u64::from(runtime.generation),
+                    team,
+                };
+                if let Ok(accepted) = game.request(point.token, action, by, true, now_ms) {
+                    records.push(json!({"op":"bot_objective_action",
+                        "object_index":id,"generation":runtime.generation,
+                        "objective":point.object_index,"action":kind as u8,"accepted":true,
+                        "reason":"interdiction_request_accepted","team":team,
+                        "position":runtime.position,"timestamp_ms":now_ms}));
+                    step.objective_entries.extend(accepted.objective_entries);
+                }
+            }
+        }
+        (step, records)
     }
 
     pub(super) fn event_interdiction_interaction(
@@ -337,6 +432,7 @@ impl<W: Write> Engine<W> {
                 actor.queue_state_shared(packet.clone());
             }
         }
+        self.publish_bot_interdiction_board(&game, &config)?;
         self.interdiction = Some(game);
         self.publish_round_update(
             now,

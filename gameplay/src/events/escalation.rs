@@ -361,7 +361,9 @@ impl<W: Write> Engine<W> {
     }
 
     /// Living on-foot holders and their latest position, keyed by character index.
-    fn escalation_actors(&self) -> BTreeMap<u16, (u64, u8, replication::CharacterPosition)> {
+    pub(super) fn escalation_actors(
+        &self,
+    ) -> BTreeMap<u16, (u64, u8, replication::CharacterPosition)> {
         let mut actors: BTreeMap<u16, (u64, u8, replication::CharacterPosition)> = self
             .peers
             .values()
