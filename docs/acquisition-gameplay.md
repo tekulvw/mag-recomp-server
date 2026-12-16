@@ -345,6 +345,18 @@ order. It also writes the promoted spawn catalog; rebind every resource that
 pins the old catalog's SHA-256. The client's acceptance of these emplacements
 (seating and exits on a live client) remains a lab check.
 
+The tool needs `--source-set`.
+
+- With `retail-v2.12`, `--supply-bindings` (a `mag_v212_supply_bindings` pool
+  census layer) replaces the allocation model. Each field hospital takes the
+  emplacement slot that the 2.12 client was observed to give it.
+- `--mode census-allocation` writes only that allocation for one map.
+- The census must name the 2.12 engine and the spawn profile's row.
+- The census must link every type-8 point of the 2.12 spawn catalog, with the
+  same spawn index.
+- The 2.12 Domination placement mode is refused until 2.12 placer, clearance and
+  passenger-pose proofs exist.
+
 ### Field-hospital turrets
 
 Acquisition field hospitals use the same three faction emplacement variants as

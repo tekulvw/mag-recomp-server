@@ -1,8 +1,10 @@
 """Synthetic tests for hospital source projection and qualified spawn promotion."""
 
+import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / 'tools/extraction/project-retail-domination-hospitals.py'
@@ -130,6 +132,84 @@ class AcquisitionHospitalProjectionTests(unittest.TestCase):
         seats['structure_catalog_sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'structure catalog'):
             self.project(spawn, exits, model, structure_raw, seats)
+
+
+
+sys.path.insert(0, str(SOURCE.parent))
+import source_sets  # noqa: E402
+
+MAP = 'mag_voz_final'
+
+
+def census_inputs(entries=None):
+    """An invented 2.12 Acquisition spawn catalog with three field-hospital points and its census."""
+    level = source_sets.identity(source_sets.V212, 'level:' + MAP)
+    points = [dict(index=i, token=0x500 + i, kind='alternate' if i >= 3 else 'unsupported', active=True)
+              for i in range(5)]
+    links = [dict(index=i, spawn_type=8, category=2, user_class=0, active=True, squad_links=[[1, 0, i, 2]])
+             for i in range(3)]
+    spawn = dict(format='mag_spawn_catalog', schema_version=1, active=dict(map_name=MAP),
+                 match_profile=dict(game_type=1, attacking_faction=0),
+                 maps=[dict(name=MAP, owner_faction=2, locations=points, squads=[])],
+                 source=json.dumps(dict(map=MAP, level_archive_sha256=level, level_clv_sha256='c' * 64,
+                                        game_archive_sha256=source_sets.identity(source_sets.V212, 'game_archive'),
+                                        unsupported_spawn_links=links)))
+    if entries is None:
+        entries = [dict(token=None, spawn_token='0x%08x' % (0x500 + i), spawn_point_index=i, slot=slot,
+                        packed_id='0x%08x' % (14 << 24 | 0x800000 | slot), allocation_ordinal=slot)
+                   for i, slot in ((0, 2), (1, 0), (2, 1))]
+        entries.append(dict(token='0x00000077', spawn_token=None, spawn_point_index=None, slot=3,
+                            packed_id='0x0e800003', allocation_ordinal=3))
+    layer = dict(format='mag_v212_supply_bindings', schema_version=1, map_name=MAP,
+                 row=dict(mode='acquisition', attacking_faction=0, defending_faction=2),
+                 source=dict(engine_sha256=source_sets.identity(source_sets.V212, 'engine'),
+                             census_sha256=['f' * 64], authored_sha256={}, qualification='v212_pool_census',
+                             joiner='tools/extraction/join-v212-pool-census.py', unresolved=[]),
+                 supply=dict(client_entity_family=45, providers=[]),
+                 emplacements=dict(client_entity_family=14, entries=entries))
+    return spawn, layer
+
+
+class CensusAllocationTests(unittest.TestCase):
+    def allocate(self, spawn, layer, source_set=source_sets.V212):
+        encode = lambda value: json.dumps(value).encode()
+        return json.loads(PROJECTOR.census_allocation(encode(spawn), encode(layer), source_set))
+
+    def test_slots_come_from_the_census(self):
+        spawn, layer = census_inputs()
+        result = self.allocate(spawn, layer)
+        self.assertEqual(result['format'], PROJECTOR.ALLOCATION)
+        self.assertEqual(result['allocation_scope'], PROJECTOR.SCOPE)
+        self.assertEqual(result['retail_elf_sha256'], source_sets.identity(source_sets.V212, 'engine'))
+        objects = result['maps'][0]['objects']
+        self.assertEqual([(row['object_index'], row['spawn_index']) for row in objects], [(0, 1), (1, 2), (2, 0)])
+        self.assertEqual(objects[0]['packed_id'], '0x0e800000')
+
+    def test_refuses_incomplete_moved_or_foreign_census(self):
+        spawn, layer = census_inputs()
+        cases = []
+        bad = copy.deepcopy(layer); bad['emplacements']['entries'].pop(0)
+        cases.append((spawn, bad, 'no emplacement for field hospitals 0x00000500'))
+        bad = copy.deepcopy(layer); bad['emplacements']['entries'][0]['spawn_point_index'] = 4
+        cases.append((spawn, bad, 'differs from the spawn catalog'))
+        bad = copy.deepcopy(layer); bad['emplacements']['entries'][1]['slot'] = 2
+        cases.append((spawn, bad, 'invalid census emplacement slot'))
+        bad = copy.deepcopy(layer); bad['emplacements']['entries'][0]['spawn_token'] = '0x00000504'
+        cases.append((spawn, bad, 'census emplacement links spawn 0x00000504'))
+        bad = copy.deepcopy(layer); bad['source']['engine_sha256'] = source_sets.identity(source_sets.V1, 'engine')
+        cases.append((spawn, bad, '2.12 pool census supply layer'))
+        bad = copy.deepcopy(layer); bad['row']['attacking_faction'] = 1
+        cases.append((spawn, bad, 'census row differs'))
+        foreign = copy.deepcopy(spawn)
+        foreign['source'] = foreign['source'].replace(
+            source_sets.identity(source_sets.V212, 'game_archive'), source_sets.identity(source_sets.V1, 'game_archive'))
+        cases.append((foreign, layer, 'not the retail-v2.12 mag_voz_final level'))
+        for candidate, census, error in cases:
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.allocate(candidate, census)
+        with self.assertRaisesRegex(ValueError, '2.12 source'):
+            self.allocate(spawn, layer, source_sets.V1)
 
 
 if __name__ == '__main__':
