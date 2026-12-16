@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.20.2](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.20.1...gameplay-v0.20.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **gameplay:** keep bot starts off the points where their side's humans spawn ([#579](https://github.com/tekulvw/mag-recomp-server/issues/579)) ([1a60132](https://github.com/tekulvw/mag-recomp-server/commit/1a60132748dc4a0ebfe191b535cb6d2223454a1a))
+* **gameplay:** keep grenades and launchers throwable after a refill the server never saw ([#578](https://github.com/tekulvw/mag-recomp-server/issues/578)) ([39b1c94](https://github.com/tekulvw/mag-recomp-server/commit/39b1c944a86d35e7cdbde8a7eb880d1eb437bcf2))
+* **gameplay:** let a bot lodged in a placed structure walk out of it ([#582](https://github.com/tekulvw/mag-recomp-server/issues/582)) ([2679329](https://github.com/tekulvw/mag-recomp-server/commit/26793298a14da2bc6cf2ce34112a3229e363da12))
+* **gameplay:** let Sabotage catalogs carry FRAGO geometry and report missing geometry ([#574](https://github.com/tekulvw/mag-recomp-server/issues/574)) ([dc76a88](https://github.com/tekulvw/mag-recomp-server/commit/dc76a88881598e573c05a725877805bbe634ce31))
+* **gameplay:** start a lone defender's attacking bots while strategics renew its wave clock ([#577](https://github.com/tekulvw/mag-recomp-server/issues/577)) ([38a7905](https://github.com/tekulvw/mag-recomp-server/commit/38a79058f0e0781f46bc4fe42ebc6a638c780a30))
+
 ## [0.20.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.20.0...gameplay-v0.20.1) (2026-12-04)
 
 
