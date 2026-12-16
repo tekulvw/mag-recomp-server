@@ -67,9 +67,15 @@
     {"name": "supply.client_pool_capacity", "v1_instruction": "00072100", "kind": "simm"},
     {"name": "supply.client_pool_family", "v1_instruction": "00072104", "kind": "simm"},
     {"name": "supply.participation_mask", "v1_instruction": "00239580", "kind": "simm"},
-    {"name": "supply.unit_half_extent", "v1_instruction": "0086a2b4", "kind": "toc_f32"}
+    {"name": "supply.unit_half_extent", "v1_instruction": "0086a2b4", "kind": "toc_f32"},
+    {"name": "vehicle_collision.recent_exit_grace_ms", "v1_instruction": "007c68d0", "kind": "simm"},
+    {"name": "vehicle_collision.motion_freshness_ms", "v1_instruction": "007ed610", "kind": "simm"},
+    {"name": "vehicle_collision.damage_type", "v1_instruction": "007ee2cc", "kind": "simm"},
+    {"name": "vehicle_collision.damage_source_type", "v1_instruction": "007ee2f4", "kind": "simm"},
+    {"name": "vehicle_collision.catastrophic_damage_hp", "v1_instruction": "007ee3c4", "kind": "toc_f32"}
   ],
   "data": [
-    {"name": "frago.default_radius", "v1_address": "01b3be68", "kind": "toc_f32"}
+    {"name": "frago.default_radius", "v1_address": "01b3be68", "kind": "toc_f32"},
+    {"name": "vehicle_collision.minimum_motion_interval_ms", "v1_address": "01b4cca4", "kind": "toc_f32"}
   ]
 }

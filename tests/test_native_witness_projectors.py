@@ -114,6 +114,49 @@ class PortedProjectorTests(unittest.TestCase):
                 tool.produce_v212(root / 'engine', root / 'archive', root / 'witnesses.json')
 
 
+    def test_vehicle_collision_rereads_2_12_operands_and_refuses_gaps(self):
+        from test_native_projectors import archive_bytes
+        _, new = synthetic.images(new_value=3.0, new_immediate=5)
+        source_sets.SOURCE_SETS['retail-v2.12']['roles']['engine']['sha256'] = sha(new)
+        tool = load('extract-retail-vehicle-collision')
+        image = nm.Image(new)
+        cell = f'{image.toc_reference(0x10814):08x}'
+        places = {'recent_exit_grace_ms': {'v212_instruction': '00010608'},
+                  'motion_freshness_ms': {'v212_instruction': '00010608'},
+                  'damage_type': {'v212_instruction': '0001082c'},
+                  'damage_source_type': {'v212_instruction': '00010608'},
+                  'catastrophic_damage_hp': {'v212_instruction': '00010814', 'v212_address': cell},
+                  'minimum_motion_interval_ms': {'v212_address': cell}}
+        values = {'recent_exit_grace_ms': 3, 'motion_freshness_ms': 3, 'damage_type': 5,
+                  'damage_source_type': 3, 'catastrophic_damage_hp': 3.0, 'minimum_motion_interval_ms': 3.0}
+        zpr = b'Invented = { VehicleCollisionDamageMinVelocity = "4", VehicleCollisionDamageFactor = "21" }'
+        game = archive_bytes({tool.MEMBER: zpr})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'engine').write_bytes(new)
+            (root / 'game').write_bytes(game)
+            witnesses = root / 'witnesses.json'
+            witnesses.write_text(json.dumps(self.witnesses(sha(new), 'vehicle_collision', values, places)))
+            with self.assertRaisesRegex(ValueError, 'game_archive: input is not the retail-v2.12 source'):
+                tool.produce_v212(root / 'engine', root / 'game', witnesses)
+            source_sets.SOURCE_SETS['retail-v2.12']['roles']['game_archive']['sha256'] = sha(game)
+            result = tool.produce_v212(root / 'engine', root / 'game', witnesses)
+            self.assertEqual([result[key] for key in values], list(values.values()))
+            self.assertEqual((result['minimum_velocity_mps'], result['damage_per_mps']), (4, 21))
+            self.assertEqual(result['source_build'], 'retail')
+            self.assertEqual(result['provenance']['retail_elf_sha256'], sha(new))
+            self.assertEqual(result['provenance']['source_set'], 'retail-v2.12')
+            witnesses.write_text(json.dumps(self.witnesses(sha(new), 'vehicle_collision',
+                                                           dict(values, damage_type=6), places)))
+            with self.assertRaisesRegex(ValueError, 'disagrees with the 2.12 engine: damage_type'):
+                tool.produce_v212(root / 'engine', root / 'game', witnesses)
+            incomplete = self.witnesses(sha(new), 'vehicle_collision', values, places, status='incomplete')
+            incomplete['sections']['vehicle_collision']['unmapped'] = ['catastrophic_damage_hp']
+            witnesses.write_text(json.dumps(incomplete))
+            with self.assertRaisesRegex(ValueError, 'No confident 2.12 counterpart for vehicle_collision'):
+                tool.produce_v212(root / 'engine', root / 'game', witnesses)
+
+
 def filter_engines():
     """Invented setup functions enabling layer pairs through one enable function."""
     toc = synthetic.DATA + 0x8000
