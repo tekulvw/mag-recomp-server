@@ -213,10 +213,10 @@ fn bot_firearm_kd_survives_respawn_but_not_a_new_allocation() {
     );
 
     native_firearm_hit(&mut engine, target);
-    engine.team_waves[usize::from(old_life.team)] = Some(TeamWaveClock {
-        first_deadline: Duration::from_millis(1050),
-        period: Duration::from_secs(10),
-    });
+    engine.team_waves[usize::from(old_life.team)] = Some(TeamWaveClock::starting(
+        Duration::from_millis(1050),
+        Duration::from_secs(10),
+    ));
     engine.tick_bots(Duration::from_millis(1100), 1).unwrap();
     let respawned = &engine.bot_registry.bots[&target];
     assert_eq!(respawned.health, 400);
@@ -1970,10 +1970,10 @@ fn ordinary_frag_death_counts_registry_victim_once_and_preserves_launcher_credit
 
     let allocation = bot.allocation_generation;
     let generation = bot.target.runtime.unwrap().generation;
-    engine.team_waves[usize::from(bot.target.squad.team())] = Some(TeamWaveClock {
-        first_deadline: Duration::from_millis(1050),
-        period: Duration::from_secs(10),
-    });
+    engine.team_waves[usize::from(bot.target.squad.team())] = Some(TeamWaveClock::starting(
+        Duration::from_millis(1050),
+        Duration::from_secs(10),
+    ));
     engine.tick_bots(Duration::from_millis(1100), 1).unwrap();
     let bot = &engine.bot_registry.bots[&target];
     assert_eq!(bot.health, 400);

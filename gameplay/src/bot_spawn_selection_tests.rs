@@ -76,6 +76,10 @@ fn geometry_hash(vertices: &[[f64; 3]], triangles: &[[u32; 3]]) -> String {
 /// A 60 m floor; the walking navmesh covers only x <= 48, so points 5 and 9
 /// have collision support but no route to or from the walking network.
 fn engine() -> Engine<Vec<u8>> {
+    engine_with(spawns())
+}
+
+fn engine_with(spawns: SpawnCatalog) -> Engine<Vec<u8>> {
     let items = crate::bot_registry::identity_tests::bootstrap_items();
     let names = crate::bot_names::Catalog::from_json(
         &serde_json::to_vec(
@@ -86,7 +90,7 @@ fn engine() -> Engine<Vec<u8>> {
     .unwrap();
     let resources = EngineResources::for_application(
         std::sync::Arc::new(items),
-        spawns(),
+        spawns,
         None,
         crate::resources::tests::wire_profiles(),
         20231,
@@ -1183,10 +1187,10 @@ fn each_side_starts_its_bots_at_its_own_first_wave() {
     let mut value = spawns_value();
     value["match_profile"]["initial_spawn_delay_ms"] = json!(delays);
     engine.spawn_catalog = Some(serde_json::from_value(value).unwrap());
-    engine.team_waves[usize::from(human)] = Some(TeamWaveClock {
-        first_deadline: Duration::from_secs(35),
-        period: Duration::from_secs(20),
-    });
+    engine.team_waves[usize::from(human)] = Some(TeamWaveClock::starting(
+        Duration::from_secs(35),
+        Duration::from_secs(20),
+    ));
     assert_eq!(
         engine.bot_team_first_wave(human),
         Some(Duration::from_secs(35))
@@ -1221,6 +1225,158 @@ fn each_side_starts_its_bots_at_its_own_first_wave() {
     );
     reconcile(&mut engine, 35);
     assert!(teams(&engine).contains(&human), "{:?}", teams(&engine));
+}
+
+#[test]
+fn a_lone_defenders_attackers_start_while_strategics_renew_its_clock() {
+    // Strategics renew a side's clock to its next wave once each wave is
+    // due, so that wave is always ahead. A lone human's side (20 s initial
+    // delay) renews at 20 s and 40 s; the bot-only side (35 s) still starts
+    // at its own first wave, counted from the human's confirmation.
+    let mut engine = engine();
+    engine.bot_names = crate::bot_names::Catalog::from_json(
+        &serde_json::to_vec(&json!({"entries":[{"name":"Synthetic One"},
+            {"name":"Synthetic Two"},{"name":"Synthetic Three"},{"name":"Synthetic Four"}]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let config = engine.bot_registry.config.clone().unwrap();
+    let mut engine = engine.with_bot_population(config, 4).unwrap();
+    let reserve = engine.handle(
+        Request::Reserve {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-renewed-wave-reserve".into(),
+            reservation_id: "synthetic-renewed-wave-human".into(),
+            world_id: 1,
+            player_id: 0,
+            account_id: 1,
+            session_key: "aaaaaaaaaaaaaaaa".into(),
+            access_key: "bbbbbbbbbbbbbbbb".into(),
+            character: serde_json::from_value(json!({"name":"Synthetic Human",
+                "faction":2,"head":0,"voice":0,"universe_id":26,"character_id":1}))
+            .unwrap(),
+        },
+        Duration::ZERO,
+        1,
+    );
+    assert!(reserve.ok, "{:?}", reserve.error);
+    let human = engine.active.as_ref().unwrap().team();
+    let bots_only = 1 - human;
+    let mut delays = [0; 2];
+    delays[usize::from(human)] = 20_000;
+    delays[usize::from(bots_only)] = 35_000;
+    let mut value = spawns_value();
+    value["match_profile"]["initial_spawn_delay_ms"] = json!(delays);
+    engine.spawn_catalog = Some(serde_json::from_value(value).unwrap());
+    engine.team_waves[usize::from(human)] = Some(TeamWaveClock::starting(
+        Duration::from_secs(20),
+        Duration::from_secs(20),
+    ));
+    let count = |engine: &Engine<Vec<u8>>, team: u8| {
+        engine
+            .bot_registry
+            .bots
+            .values()
+            .filter(|b| b.target.squad.team() == team)
+            .count()
+    };
+    let reconcile = |engine: &mut Engine<Vec<u8>>, secs| {
+        engine
+            .reconcile_bot_population(Duration::from_secs(secs), 1, &mut Default::default())
+            .unwrap()
+    };
+    let renew = |engine: &mut Engine<Vec<u8>>, secs| {
+        let clock = engine.team_waves[usize::from(human)].as_mut().unwrap();
+        clock
+            .advance_native_cycle(Duration::from_secs(secs))
+            .unwrap();
+    };
+    reconcile(&mut engine, 20);
+    assert_eq!(count(&engine, human), 1);
+    renew(&mut engine, 20);
+    assert_eq!(
+        engine.team_waves[usize::from(human)].map(|c| c.first_deadline),
+        Some(Duration::from_secs(40))
+    );
+    assert_eq!(
+        engine.bot_team_first_wave(bots_only),
+        Some(Duration::from_secs(35))
+    );
+    reconcile(&mut engine, 34);
+    assert_eq!(count(&engine, bots_only), 0);
+    renew(&mut engine, 40);
+    reconcile(&mut engine, 41);
+    assert_eq!(count(&engine, bots_only), 2);
+}
+
+#[test]
+fn bots_start_off_the_points_where_their_sides_humans_spawn() {
+    // A human spawns exactly on an on-foot point's authored position and does
+    // not step aside. Slot 0 sits on squad 0's insertion point 0, so a bot
+    // started there and a human of squad 0 spawning a moment later stood
+    // inside each other. With a human on its side the bot starts beside the
+    // point (without one it keeps the slot: see
+    // `authored_default_keeps_the_population_slot`).
+    let mut value = spawns_value();
+    value["active"] = json!({"map_name":"synthetic_arena","squad_index":0,"default_spawn":0,
+        "available":[0,1,3,4,5]});
+    let mut engine = engine_with(serde_json::from_value(value).unwrap());
+    let reserve = engine.handle(
+        Request::Reserve {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-spawn-point-reserve".into(),
+            reservation_id: "synthetic-spawn-point-human".into(),
+            world_id: 1,
+            player_id: 0,
+            account_id: 1,
+            session_key: "aaaaaaaaaaaaaaaa".into(),
+            access_key: "bbbbbbbbbbbbbbbb".into(),
+            character: serde_json::from_value(json!({"name":"Synthetic Human",
+                "faction":2,"head":0,"voice":0,"universe_id":26,"character_id":1}))
+            .unwrap(),
+        },
+        Duration::ZERO,
+        1,
+    );
+    assert!(reserve.ok, "{:?}", reserve.error);
+    assert_eq!(engine.active.as_ref().unwrap().team(), 0);
+    let clear = |at: replication::CharacterPosition, of: [f64; 3]| {
+        (f64::from(at.x) - of[0]).hypot(f64::from(at.z) - of[2])
+            >= crate::bot_spawn_selection::HUMAN_SPAWN_CLEARANCE_M
+    };
+    let (choice, _) = choose(&mut engine, &Default::default());
+    let spawn = spawned(choice);
+    assert_eq!(spawn.arrival, Arrival::PopulationSlot);
+    assert_eq!(spawn.spawn_point, Some(HOME));
+    assert!(
+        clear(spawn.position, [10., 0., 10.]),
+        "{:?}",
+        spawn.position
+    );
+    // Beside the point: on the floor, within the slot's ring.
+    let p = spawn.position;
+    assert!(
+        p.y.abs() < 0.01 && (p.x - 10.).abs() <= 3. && (p.z - 10.).abs() <= 3.,
+        "{p:?}"
+    );
+    // A bot starting at an authored point keeps off its anchor as well.
+    let mut actors = crate::actor_collision::ActorGrid::default();
+    occupy(&mut actors, 300, spawn.position);
+    for index in [HOME, ALTERNATE] {
+        let (candidates, _) = engine.bot_spawn_candidates_uncached(index).unwrap();
+        let anchor = engine
+            .spawn_catalog
+            .as_ref()
+            .unwrap()
+            .point(index)
+            .unwrap()
+            .position;
+        let placed = engine
+            .free_bot_placement(200, 0, &candidates, &actors)
+            .unwrap()
+            .unwrap();
+        assert!(clear(placed, point(anchor)), "{placed:?} on point {index}");
+    }
 }
 
 fn lane_receipts(receipts: &[Value]) -> usize {

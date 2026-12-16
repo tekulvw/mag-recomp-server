@@ -286,10 +286,10 @@ fn alive_with_twenty_second_waves() -> Engine<Vec<u8>> {
     let mut engine = engine_with_first_life();
     engine.enable_world_ticks();
     let team = usize::from(actor(&engine).team());
-    engine.team_waves[team] = Some(TeamWaveClock {
-        first_deadline: Duration::from_millis(1000),
-        period: Duration::from_secs(20),
-    });
+    engine.team_waves[team] = Some(TeamWaveClock::starting(
+        Duration::from_millis(1000),
+        Duration::from_secs(20),
+    ));
     engine
 }
 
@@ -378,10 +378,10 @@ fn a_death_further_from_the_wave_than_the_cutoff_still_takes_it() {
 fn without_world_ticks_the_owner_update_requeue_applies_the_same_cutoff() {
     let mut engine = engine_with_first_life();
     let team = usize::from(actor(&engine).team());
-    engine.team_waves[team] = Some(TeamWaveClock {
-        first_deadline: Duration::from_millis(1000),
-        period: Duration::from_secs(20),
-    });
+    engine.team_waves[team] = Some(TeamWaveClock::starting(
+        Duration::from_millis(1000),
+        Duration::from_secs(20),
+    ));
     die(&mut engine);
     owner_update(&mut engine, 700);
     assert_eq!(
