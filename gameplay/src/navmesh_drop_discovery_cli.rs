@@ -341,7 +341,7 @@ pub fn run(
                             *failures.entry("landing_unsupported".into()).or_default() += 1;
                             continue;
                         };
-                        if landing[1] > launch[1] - 0.3 {
+                        if landing[1] >= launch[1] - 0.1 {
                             *failures.entry("landing_not_lower".into()).or_default() += 1;
                             continue;
                         }
@@ -389,7 +389,9 @@ pub fn run(
                                 .or_default() += 1;
                             continue;
                         }
-                        let source_point = sources[sample.source].1;
+                        // Stand the body at the source the way a probe is stood up.
+                        let source_point = supported(&t, sources[sample.source].1, body)
+                            .unwrap_or(sources[sample.source].1);
                         if let Err(e) = replay(&t, &mesh, source_point, launch, body, None) {
                             *failures.entry(format!("prefix_{e}")).or_default() += 1;
                             continue 'sample;
