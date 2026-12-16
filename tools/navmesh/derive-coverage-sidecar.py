@@ -7,6 +7,8 @@ a check, and writes basis `source_verified`:
 
 - The region is the f32 extent of every world vertex, padded like
   `make-coverage-sidecar.py --whole-world` (the same box a reference bake uses).
+  `--bounds` narrows it to a box inside that extent (for a world too dense to
+  bake whole); the reason is required and recorded.
 - A receipt must show that the world holds the level's complete initial static
   geometry. Two receipt kinds are accepted:
   * a static root inventory (`--root-inventory`): one row for the world's map,
@@ -89,7 +91,7 @@ def check_assembly(world, world_sha256, assembly, assembly_sha256):
 
 
 def derive(world, world_sha256, *, inventory=None, inventory_sha256=None, assembly=None,
-           assembly_sha256=None, margin_xz=0.0, margin_y=3.0):
+           assembly_sha256=None, margin_xz=0.0, margin_y=3.0, bounds=None, bounds_reason=None):
     require((inventory is None) != (assembly is None), 'supply exactly one completeness receipt')
     require(isinstance(world.get('metadata'), dict) and isinstance(world.get('instances'), list),
             'invalid collision world')
@@ -103,6 +105,13 @@ def derive(world, world_sha256, *, inventory=None, inventory_sha256=None, assemb
                  f'build {metadata.get("build")}), padded {margin_xz} m horizontally and {margin_y} m vertically; '
                  'scope is the initial compiled static geometry, so moving and later-state collision is outside it')
     provenance = [statement] + [f'derived: {fact}' for fact in facts]
+    if bounds is not None:
+        require(isinstance(bounds_reason, str) and bounds_reason.strip(), 'narrowed bounds need a reason')
+        low, high = [float(v) for v in bounds[:3]], [float(v) for v in bounds[3:]]
+        require(all(box['min'][i] <= low[i] < high[i] <= box['max'][i] for i in range(3)),
+                'narrowed bounds must lie inside the whole-world extent')
+        provenance.append(f'derived: region narrowed to {low}..{high} inside that extent: {bounds_reason.strip()}')
+        box = dict(min=low, max=high)
     sidecar = dict(
         format=PREPARE['COVERAGE_FORMAT'], map_name=metadata['map_name'], world_sha256=world_sha256,
         basis='source_verified',
@@ -128,6 +137,9 @@ def main():
     receipt.add_argument('--assembly', type=Path)
     parser.add_argument('--margin-xz', type=float, default=0.0)
     parser.add_argument('--margin-y', type=float, default=3.0)
+    parser.add_argument('--bounds', nargs=6, type=float, metavar=('MIN_X', 'MIN_Y', 'MIN_Z', 'MAX_X', 'MAX_Y', 'MAX_Z'),
+                        help='Narrow the region to this box inside the whole-world extent')
+    parser.add_argument('--bounds-reason', help='Why the region is narrowed (required with --bounds)')
     parser.add_argument('--output', required=True, type=Path, help='New sidecar file')
     args = parser.parse_args()
     require(not args.output.exists(), 'refusing existing output file')
@@ -137,11 +149,13 @@ def main():
     if args.root_inventory:
         inventory, inventory_sha256 = read_json(args.root_inventory, 256 * 1024 * 1024)
         sidecar = derive(world, digest, inventory=inventory, inventory_sha256=inventory_sha256,
-                         margin_xz=args.margin_xz, margin_y=args.margin_y)
+                         margin_xz=args.margin_xz, margin_y=args.margin_y, bounds=args.bounds,
+                         bounds_reason=args.bounds_reason)
     else:
         assembly, assembly_sha256 = read_json(args.assembly, 256 * 1024 * 1024)
         sidecar = derive(world, digest, assembly=assembly, assembly_sha256=assembly_sha256,
-                         margin_xz=args.margin_xz, margin_y=args.margin_y)
+                         margin_xz=args.margin_xz, margin_y=args.margin_y, bounds=args.bounds,
+                         bounds_reason=args.bounds_reason)
     encoded = (json.dumps(sidecar, indent=2, allow_nan=False) + '\n').encode()
     require(len(encoded) <= PREPARE['MAX_COVERAGE_BYTES'], 'sidecar exceeds the 64 KiB limit')
     with args.output.open('xb') as output:

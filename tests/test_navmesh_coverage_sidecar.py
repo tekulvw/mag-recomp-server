@@ -258,6 +258,18 @@ class DerivedCoverageTests(unittest.TestCase):
             derive(two_root_world(), SHA, inventory=inventory(), inventory_sha256="d" * 64,
                    assembly=good, assembly_sha256="e" * 64)
 
+    def test_narrowed_bounds_stay_inside_the_extent_and_need_a_reason(self):
+        derive = self.tools["derive"]
+        args = dict(inventory=inventory(), inventory_sha256="d" * 64)
+        value = derive(two_root_world(), SHA, bounds=[1, 0, 1, 10, 5, 10], bounds_reason="dense corner", **args)
+        box, = value["physics_regions"]
+        self.assertEqual((box["min"], box["max"]), ([1, 0, 1], [10, 5, 10]))
+        self.assertTrue(any("dense corner" in line for line in value["provenance"]))
+        with self.assertRaisesRegex(ValueError, "need a reason"):
+            derive(two_root_world(), SHA, bounds=[1, 0, 1, 10, 5, 10], bounds_reason=" ", **args)
+        with self.assertRaisesRegex(ValueError, "inside the whole-world extent"):
+            derive(two_root_world(), SHA, bounds=[-5, 0, 1, 10, 5, 10], bounds_reason="too wide", **args)
+
     def test_cli_checks_the_world_hash_and_refuses_existing_output(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

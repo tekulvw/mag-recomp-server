@@ -82,12 +82,19 @@ padding gives the same bounds as `prepare.py --reference`, so a world that fits
 the 512-tile reference grid also fits the runtime grid. Repeat
 `--region MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z` to add explicit boxes.
 
+`tools/navmesh/derive-coverage-sidecar.py` writes the same whole-world region
+with basis `source_verified` after it checks a completeness receipt, so no
+operator assertion is needed: either a static root inventory whose mesh
+instances and roots are exactly the world's (`--root-inventory`), or a compiled
+assembly report bound to the world hash with no missing resources
+(`--assembly`). Source meshes the inventory omits are listed in the provenance.
+
 ## Using a sidecar
 
 | Consumer | Option |
 |---|---|
 | `tools/navmesh/prepare.py` | `--collision-coverage COVERAGE_JSON` appends the sidecar's regions to the bake input and records the sidecar's hash in the preparation manifest |
-| `mag-navmesh add-drop`, `goals`, `search-spawn-exits`, `replay-drop` | `--collision-coverage COVERAGE_JSON` beside `--collision-world` |
+| `mag-navmesh add-drop`, `goals`, `search-spawn-exits`, `discover-drops`, `replay-drop` | `--collision-coverage COVERAGE_JSON` beside `--collision-world` |
 | `cargo run --example sample_bot_population` | Optional ninth argument, after `FALL_RULES` |
 | Direct gameplay worker | `--collision-coverage COVERAGE_JSON` beside `--collision-world` |
 | Match-profile registry | `collision_coverage` path beside the row's `collision_world` |

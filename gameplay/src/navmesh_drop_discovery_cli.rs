@@ -93,8 +93,10 @@ fn default_inset() -> f64 {
     0.45
 }
 fn default_passes() -> usize {
-    3
+    4
 }
+/// Intermediate islands one island's failed search may add.
+const MAX_STEPPING: usize = 4;
 
 impl Parameters {
     fn validate(&self) -> Result<(), &'static str> {
@@ -123,7 +125,7 @@ impl Parameters {
             || !(0.05..=5.).contains(&self.snap_radius_m)
             || !(0.05..=32.).contains(&self.snap_height_m)
             || !(0.05..=2.).contains(&self.launch_inset_m)
-            || !(1..=4).contains(&self.passes)
+            || !(1..=6).contains(&self.passes)
             || self.id_base == 0
         {
             return Err("invalid search spacing");
@@ -222,7 +224,7 @@ pub fn run(
 
     // Sources: islands are source components that hold no goal.
     let mut source_rows = vec![];
-    let mut islands = BTreeMap::<i32, Vec<(usize, Point)>>::new();
+    let mut islands = BTreeMap::<i32, Vec<(String, Point)>>::new();
     for (index, source) in config.sources.iter().enumerate() {
         let snapped = snap(
             &mesh,
@@ -232,24 +234,33 @@ pub fn run(
         );
         let stranded = snapped.is_some_and(|(c, _)| c != main);
         if let (true, Some((component, point))) = (stranded, snapped) {
-            islands.entry(component).or_default().push((index, point));
+            islands
+                .entry(component)
+                .or_default()
+                .push((config.sources[index].label.clone(), point));
         }
         source_rows.push(json!({"label":source.label,"position":source.position,
             "component":snapped.map(|s| s.0),"snapped":snapped.map(|s| s.1),"stranded":stranded,
             "off_mesh":snapped.is_none()}));
     }
 
-    let island_ids: Vec<i32> = islands.keys().copied().collect();
+    let source_islands: Vec<i32> = islands.keys().copied().collect();
+    // Source islands first; components their drops could only land on are
+    // appended as intermediate islands, so a later pass can connect them and
+    // a source island can then drop onto them.
+    let mut island_ids = source_islands.clone();
     let mut connected = BTreeSet::from([main]);
     let mut links: Vec<navmesh::DropLink> = vec![];
     let mut island_rows = BTreeMap::<i32, serde_json::Value>::new();
     for pass in 0..config.passes {
-        let before = links.len();
-        for (ordinal, &island) in island_ids.iter().enumerate() {
+        let before = (links.len(), island_ids.len());
+        for ordinal in 0..island_ids.len() {
+            let island = island_ids[ordinal];
             if connected.contains(&island) {
                 continue;
             }
-            let sources = &islands[&island];
+            let sources = islands[&island].clone();
+            let mut stepping: Vec<(i32, Point)> = vec![];
             let mut failures = BTreeMap::<String, usize>::new();
             let edges = mesh.component_boundary(sources[0].1, 200_000)?;
             let mut samples = vec![];
@@ -340,6 +351,12 @@ pub fn run(
                         };
                         if !connected.contains(&component) {
                             *failures.entry("landing_not_connected".into()).or_default() += 1;
+                            if stepping.len() < MAX_STEPPING
+                                && !islands.contains_key(&component)
+                                && !stepping.iter().any(|(c, _)| *c == component)
+                            {
+                                stepping.push((component, landing));
+                            }
                             continue;
                         }
                         if links.len() + accepted.len() >= 64 {
@@ -386,11 +403,18 @@ pub fn run(
                     }
                 }
             }
-            let labels: Vec<_> = sources
-                .iter()
-                .map(|(i, _)| config.sources[*i].label.clone())
-                .collect();
+            let labels: Vec<_> = sources.iter().map(|(label, _)| label.clone()).collect();
+            if accepted.is_empty() {
+                for (component, landing) in stepping {
+                    islands.insert(
+                        component,
+                        vec![(format!("intermediate below island {island}"), landing)],
+                    );
+                    island_ids.push(component);
+                }
+            }
             island_rows.insert(island, json!({"component":island,"pass":pass,"sources":labels,
+                "intermediate":!source_islands.contains(&island),
                 "open_edges":edges.len(),"samples":samples.len(),
                 "links":accepted.iter().map(|l| json!({"id":l.id,"launch":l.launch,"landing":l.landing,
                     "max_drop_height":l.max_drop_height,
@@ -401,7 +425,7 @@ pub fn run(
                 links.extend(accepted);
             }
         }
-        if links.len() == before {
+        if (links.len(), island_ids.len()) == before {
             break;
         }
     }
@@ -417,7 +441,7 @@ pub fn run(
     )?;
     let mesh_bytes = serde_json::to_vec(&art)?;
     fs::write(out.join("world-drops.mag-nav"), &mesh_bytes)?;
-    let unconnected: Vec<i32> = island_ids
+    let unconnected: Vec<i32> = source_islands
         .iter()
         .copied()
         .filter(|i| !connected.contains(i))
@@ -427,7 +451,8 @@ pub fn run(
         serde_json::to_vec_pretty(
             &json!({"main_component":main,"goal_components":goal_components,
             "goals":goal_rows,"sources":source_rows,"islands":island_rows.values().collect::<Vec<_>>(),
-            "unconnected_islands":unconnected,"links":links.len()}),
+            "unconnected_islands":unconnected,"intermediate_islands":island_ids.len() - source_islands.len(),
+            "links":links.len()}),
         )?,
     )?;
     let file_sha = |p: &str| fs::read(p).map(|b| navmesh::sha256(&b));
@@ -445,8 +470,8 @@ pub fn run(
     )?;
     println!(
         "done islands={} connected={} links={} unconnected={}",
-        island_ids.len(),
-        island_ids.len() - unconnected.len(),
+        source_islands.len(),
+        source_islands.len() - unconnected.len(),
         links.len(),
         unconnected.len()
     );
@@ -463,7 +488,7 @@ mod tests {
             "max_drop_height_m":5.5,"max_drop_height_source":"synthetic"}"#;
         let p: Parameters = serde_json::from_str(base).unwrap();
         assert!(p.validate().is_ok());
-        assert_eq!((p.links_per_island, p.id_base, p.passes), (3, 100, 3));
+        assert_eq!((p.links_per_island, p.id_base, p.passes), (3, 100, 4));
         let mut v: serde_json::Value = serde_json::from_str(base).unwrap();
         v["max_drop_height_source"] = json!(" ");
         assert!(
