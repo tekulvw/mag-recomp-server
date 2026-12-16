@@ -3,7 +3,10 @@
 """Read falling-damage scalars from exact hash-qualified retail ELF and archive.
 
 No disassembly, DWARF generation, game execution or runtime capture is performed.
-The fixed addresses are supported-build layout metadata, not embedded values.
+The fixed addresses are v1.0 layout metadata, not embedded values. For the 2.12 source set
+the engine places come from project-retail-native-witnesses.py and are re-read from the 2.12
+engine; when the witnesses have no confident 2.12 counterpart for a field the run fails and
+names it (2.12 replaced the v1.0 falling model, so nothing is filled from v1.0).
 """
 import argparse
 import hashlib
@@ -15,12 +18,17 @@ import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'collision'))
-from archive import Psarc
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive import Psarc  # noqa: E402
+import native_matcher  # noqa: E402
+import source_sets  # noqa: E402
 
 SOURCES = {
-    'retail': '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c',
-    'archive': 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f',
+    'retail': source_sets.identity(source_sets.V1, 'engine'),
+    'archive': source_sets.identity(source_sets.V1, 'game_archive'),
 }
+FIELDS = {'minimum_damage_exclusive': 'toc_f32', 'jump_fall_state': 'simm', 'damage_type': 'simm',
+          'damage_source_type': 'simm'}
 
 
 def sha(data):
@@ -63,7 +71,7 @@ class Elf:
 
 
 
-def project(retail, zpr):
+def project(retail, zpr, engine_fields=None):
     parser = runpy.run_path(str(Path(__file__).with_name('extract-item-catalog.py')))
     resource = parser['normalize'](parser['Parser'](zpr.decode('utf-8-sig'), 'server.zpr').parse())
 
@@ -81,19 +89,26 @@ def project(retail, zpr):
             raise ValueError('Require one finite authored scalar ' + name)
         return matches[0]
 
-    # Existing supported-build TOC interpretation; no copied instruction verifier.
-    resolver_toc = 0x1B35B20
-    getter_toc = resolver_toc + 0x10000 - 0x1C
-    fall_toc = getter_toc + 0x10000 - 0x294
-    threshold = struct.unpack('>f', retail.read(fall_toc - 0x8000, 4)[0])[0]
+    if engine_fields is None:
+        # v1.0 TOC interpretation; no copied instruction verifier.
+        resolver_toc = 0x1B35B20
+        getter_toc = resolver_toc + 0x10000 - 0x1C
+        fall_toc = getter_toc + 0x10000 - 0x294
+        engine_fields = {
+            'minimum_damage_exclusive': struct.unpack('>f', retail.read(fall_toc - 0x8000, 4)[0])[0],
+            'jump_fall_state': retail.word(0x7CBD3C) & 0xFFFF,
+            'damage_type': retail.word(0x7CBA6C) & 0xFFFF,
+            'damage_source_type': retail.word(0x7CBA7C) & 0xFFFF,
+        }
+    threshold = engine_fields['minimum_damage_exclusive']
     config = {
         'schema_version': 1, 'source_build': 'retail', 'application_id': 20231,
         'min_height': authored('FallingDamageMinHeight'),
         'damage_factor': authored('FallingDamageFactor'),
         'minimum_damage_exclusive': threshold,
-        'jump_fall_state': retail.word(0x7CBD3C) & 0xFFFF,
-        'damage_type': retail.word(0x7CBA6C) & 0xFFFF,
-        'damage_source_type': retail.word(0x7CBA7C) & 0xFFFF,
+        'jump_fall_state': engine_fields['jump_fall_state'],
+        'damage_type': engine_fields['damage_type'],
+        'damage_source_type': engine_fields['damage_source_type'],
     }
     if (config['min_height'] < 0 or config['damage_factor'] <= 0
             or not math.isfinite(threshold) or threshold < 0
@@ -101,6 +116,32 @@ def project(retail, zpr):
             or config['damage_source_type'] != 1):
         raise ValueError('Invalid falling-damage rules')
     return config
+
+
+def produce_v212(elf_path, archive_path, witnesses_path):
+    """2.12: engine fields from the native witnesses (re-read here), authored scalars from the archive."""
+    raw = elf_path.read_bytes()
+    engine = source_sets.check(source_sets.V212, 'engine', raw)
+    row = native_matcher.witness_section(json.loads(witnesses_path.read_bytes()), engine, 'falling')
+    image = native_matcher.Image(raw)
+    engine_fields = {}
+    for field, kind in FIELDS.items():
+        value, _ = native_matcher.Matcher.value(image, int(row['places'][field]['v212_instruction'], 16), kind, {})
+        if value != row['values'][field]:
+            raise ValueError('native witness disagrees with the 2.12 engine: ' + field)
+        engine_fields[field] = value
+    game = archive_path.read_bytes()
+    source_sets.check(source_sets.V212, 'game_archive', game)
+    archive = Psarc(game)
+    member = '/run/mag/ps3/settings/server.zpr'
+    if member not in archive.names:
+        raise ValueError('Missing server properties member')
+
+    class Engine:
+        def read(self, address, size):
+            raise ValueError('2.12 engine fields come from the native witnesses')
+
+    return project(Engine(), archive.extract(archive.names.index(member) + 1), engine_fields)
 
 
 def produce(elf_path, archive_path):
@@ -117,14 +158,27 @@ def produce(elf_path, archive_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--elf', type=Path, required=True)
     parser.add_argument('--game-archive', type=Path, required=True)
     parser.add_argument('--config-output', type=Path, required=True)
+    parser.add_argument('--native-witnesses', type=Path, help='2.12 only: project-retail-native-witnesses.py output')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     if args.config_output.resolve() in {args.elf.resolve(), args.game_archive.resolve()}:
         raise ValueError('input_output_collision')
-    payload = (json.dumps(produce(args.elf, args.game_archive), indent=2, allow_nan=False) + '\n').encode()
+    if args.source_set == source_sets.V212:
+        if args.native_witnesses is None:
+            parser.error('retail-v2.12 requires --native-witnesses')
+        try:
+            config = produce_v212(args.elf, args.game_archive, args.native_witnesses)
+        except ValueError as error:
+            parser.exit(1, f'{parser.prog}: {error}\n')
+    else:
+        if args.native_witnesses is not None:
+            parser.error('--native-witnesses is for the retail-v2.12 source set')
+        config = produce(args.elf, args.game_archive)
+    payload = (json.dumps(config, indent=2, allow_nan=False) + '\n').encode()
     if args.check:
         if args.config_output.read_bytes() != payload:
             raise ValueError('falling_damage_rules_differ')

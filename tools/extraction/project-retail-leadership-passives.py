@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Project disk-backed retail leadership modifiers; does not infer native consumers.
 
-Input is the maintained extract-retail-rules.py output. --check never writes;
-normal mode creates a new file exclusively. No game resources are distributed.
+Input is the maintained extract-retail-rules.py output of the selected source set. The two
+consumer timings come from that set's engine: v1.0 from the reviewed native witness, 2.12 from
+project-retail-native-witnesses.py. --check never writes; normal mode creates a new file
+exclusively. No game resources are distributed.
 """
 import argparse
 import hashlib
 import json
 import math
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/extraction'))
+import native_matcher  # noqa: E402
+import source_sets  # noqa: E402
 MEMBER = 'scripts/character_leadership_abilities.zpr'
 KINDS = {'kCharModReloadTime', 'kCharModChemicalDamageTaken', 'kCharModMovementSpeed',
          'kCharModIncapacitatedTime', 'kCharModExplosiveDamageTaken',
@@ -24,11 +30,21 @@ def number(value):
     require(type(value) in (int, float) and math.isfinite(value), 'nonfinite or nonnumeric authored value')
     return value
 
-def project(raw, native=None):
+def consumer_constants(native, source_set):
+    """The engine's two timings from the source set's own witness (never another build's)."""
+    engine = source_sets.identity(source_set, 'engine')
     require(native is not None, 'independent native consumer witness is required')
     require(native.get('schema_version') == 1 and native.get('application_id') == 20231, 'unsupported native consumer witness')
-    require(native.get('retail_elf_sha256') == '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c', 'wrong retail consumer witness')
-    policy = native['consumer_constants']
+    if source_set == source_sets.V212:
+        return native_matcher.witness_section(native, engine, 'leadership')['values']
+    require(native.get('retail_elf_sha256') == engine, 'wrong retail consumer witness')
+    return native['consumer_constants']
+
+
+def project(raw, native=None, source_set=source_sets.V1):
+    policy = consumer_constants(native, source_set)
+    require(raw.get('source_archive_sha256') == source_sets.identity(source_set, 'game_archive'),
+            f'rules are not from the {source_set} game archive')
     require(all(type(policy.get(k)) is int and 0 < policy[k] <= 65535 for k in ('refresh_hold_ms', 'removal_grace_ms')), 'invalid native timing constants')
     require(raw.get('schema_version') == 1 and raw.get('application_id') == 20231, 'wrong rules schema/application')
     resource = raw['resources'][MEMBER]
@@ -64,6 +80,7 @@ def encoded(value): return (json.dumps(value, indent=2, allow_nan=False) + '\n')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--rules', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--native-witness', type=Path, required=True)
@@ -72,7 +89,8 @@ def main():
     inputs = [v for k, v in vars(args).items() if k != "output" and isinstance(v, Path)]
     if args.output.resolve() in {v.resolve() for v in inputs}:
         parser.error("output must not replace source inputs")
-    output = encoded(project(json.loads(args.rules.read_text()), json.loads(args.native_witness.read_text())))
+    output = encoded(project(json.loads(args.rules.read_text()), json.loads(args.native_witness.read_text()),
+                             args.source_set))
     if args.check:
         require(args.output.read_bytes() == output, 'leadership projection differs')
     else:

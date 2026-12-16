@@ -149,6 +149,54 @@ class FragoProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'progression source archive for 2.12'):
             self.project()
 
+    def test_2_12_source_set_uses_the_2_12_engine_default_and_its_catalog_binding(self):
+        self.v212()
+        del self.selected['objectives']['definitions'][2]['fields']['FRAGOBonusRange']
+        self.catalog['source']['source_image_sha256'] = API['V212_ENGINE_SHA']
+        authored = encode(self.authored)
+        self.catalog['source']['authored_catalog_sha256'] = sha(authored)
+        rules = API['project'](encode(self.catalog), authored, encode(self.progression), 31.5, None,
+                               'retail-v2.12')['frago']
+        self.assertEqual([(o['object_index'], o['radius']) for o in rules['objectives']],
+                         [(7, 9.75), (73, 31.5), (109, 0.0)])
+        self.assertEqual(rules['source']['source_image_sha256'], API['V212_ENGINE_SHA'])
+
+    def test_source_set_must_match_the_authored_archive(self):
+        self.v212()
+        authored = encode(self.authored)
+        self.catalog['source']['authored_catalog_sha256'] = sha(authored)
+        with self.assertRaisesRegex(ValueError, 'not from the retail-v1.0 source set'):
+            API['project'](encode(self.catalog), authored, encode(self.progression), 1.0, None, 'retail-v1.0')
+        self.setUp()
+        authored = encode(self.authored)
+        self.catalog['source']['authored_catalog_sha256'] = sha(authored)
+        with self.assertRaisesRegex(ValueError, 'not from the retail-v2.12 source set'):
+            API['project'](encode(self.catalog), authored, encode(self.progression), 1.0, None, 'retail-v2.12')
+
+    def test_v1_source_set_refuses_a_2_12_catalog_binding(self):
+        self.catalog['source']['source_image_sha256'] = API['V212_ENGINE_SHA']
+        with self.assertRaisesRegex(ValueError, 'Wrong objective catalog source image'):
+            self.project()
+
+    def test_2_12_default_radius_is_reread_at_the_witnessed_place(self):
+        image = elf64_be(0x3000)
+        witnesses = {'format': 'mag_retail_native_witnesses', 'schema_version': 1,
+                     'retail_elf_sha256': sha(image),
+                     'sections': {'frago': {'status': 'complete', 'unmapped': [],
+                                            'values': {'default_radius': 12.5},
+                                            'places': {'default_radius': {'v212_address': '00003004'}}}}}
+        self.assertEqual(API['v212_default_radius'](image, encode(witnesses)), 12.5)
+        witnesses['sections']['frago']['values']['default_radius'] = 13.0
+        with self.assertRaisesRegex(ValueError, 'differs from the 2.12 engine'):
+            API['v212_default_radius'](image, encode(witnesses))
+        witnesses['retail_elf_sha256'] = 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'different engine'):
+            API['v212_default_radius'](image, encode(witnesses))
+        witnesses['retail_elf_sha256'] = sha(image)
+        witnesses['sections']['frago'] = {'status': 'incomplete', 'unmapped': ['default_radius']}
+        with self.assertRaisesRegex(ValueError, 'No confident 2.12 counterpart for frago'):
+            API['v212_default_radius'](image, encode(witnesses))
+
     def test_zero_vehicle_range_is_preserved(self):
         self.progression['table']['FRAGOBonus_VehicleRange'] = 0
         self.assertEqual(self.project()['frago']['vehicle_range'], 0)
@@ -343,9 +391,9 @@ class ElfDefaultTests(unittest.TestCase):
 
 
 class ProjectorCliTests(unittest.TestCase):
-    def run_cli(self, objective, authored, progression, elf, output, *args):
+    def run_cli(self, objective, authored, progression, elf, output, *args, source_set='retail-v1.0'):
         return subprocess.run(
-            [sys.executable, str(PROJECTOR), '--objective-catalog', str(objective),
+            [sys.executable, str(PROJECTOR), '--source-set', source_set, '--objective-catalog', str(objective),
              '--authored-catalog', str(authored), '--progression-catalog', str(progression),
              '--retail-elf', str(elf), '--output', str(output), *args],
             capture_output=True, text=True,
@@ -358,8 +406,15 @@ class ProjectorCliTests(unittest.TestCase):
             elf.write_bytes(elf64_be(0x1b3be64))
             result = self.run_cli(root / 'objects.json', root / 'authored.json', root / 'xp.json', elf, output)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('original retail ELF', result.stderr)
+            self.assertIn('engine: input is not the retail-v1.0 source', result.stderr)
             self.assertFalse(output.exists())
+
+    def test_source_set_is_required(self):
+        result = subprocess.run([sys.executable, str(PROJECTOR), '--objective-catalog', 'a', '--authored-catalog', 'b',
+                                 '--progression-catalog', 'c', '--retail-elf', 'd', '--output', 'e'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--source-set', result.stderr)
 
     def test_rejects_input_path_as_output_including_check_mode(self):
         with tempfile.TemporaryDirectory() as directory:
