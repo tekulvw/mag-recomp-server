@@ -70,7 +70,8 @@ class FragoProjectionTests(unittest.TestCase):
             'format': 'mag_retail_objective_catalog', 'schema_version': 1,
             'application_id': 20231, 'protocol': 0x6cc, 'game_type': 1,
             'map_name': 'test_map', 'entity_family': 12, 'network_type': 12,
-            'source': {'source_image_sha256': RETAIL_SHA, 'startup_proof_sha256': 'c' * 64},
+            'source': {'source_image_sha256': RETAIL_SHA, 'startup_proof_sha256': 'c' * 64,
+                       'capture_qualification': 'native_source_gameplay'},
             'objects': [
                 {'token': '0x000000fb', 'object_index': 109, 'initial_state': 4},
                 {'token': '0x000000fa', 'object_index': 7, 'initial_state': 0,
@@ -143,9 +144,51 @@ class FragoProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'progression.*archive'):
             self.project()
 
-    def test_rejects_non_acquisition_or_domination_catalog(self):
+    def test_rejects_catalog_of_another_mode(self):
+        self.catalog['game_type'] = 3
+        with self.assertRaisesRegex(ValueError, 'Acquisition, Domination or Sabotage'):
+            self.project()
+
+    def test_rejects_initial_load_catalog(self):
+        self.catalog['source']['capture_qualification'] = 'native_initial_load'
+        with self.assertRaisesRegex(ValueError, 'gameplay-qualified'):
+            self.project()
+
+    def sabotage(self):
+        """Recast the fixture as single-map Sabotage metadata and catalog."""
+        self.selected['map']['mode_enum'] = 'GameType64'
+        definitions = self.selected['objectives']['definitions']
+        definitions[2]['class_name'] = 'ObjectiveSecureAndHoldProperties'
+        self.authored = {'schema_version': 1, 'format': 'mag_retail_sabotage_objective_metadata',
+                         'application_id': 20231, 'map': self.selected['map'],
+                         'source': {'game_archive_sha256': self.digests['game.psarc']},
+                         'objectives': self.selected['objectives']}
         self.catalog['game_type'] = 0
-        with self.assertRaisesRegex(ValueError, 'Acquisition or Domination'):
+        self.catalog['source']['capture_qualification'] = 'bounded_concurrent_token_slot_capture'
+
+    def test_projects_single_map_sabotage_metadata(self):
+        self.sabotage()
+        rules = self.project()['frago']
+        self.assertEqual((rules['map_name'], rules['game_type']), ('test_map', 0))
+        self.assertEqual(rules['source']['authored_catalog_sha256'], sha(encode(self.authored)))
+        self.assertEqual([(o['object_index'], o['radius']) for o in rules['objectives']],
+                         [(7, 9.75), (73, 11.5), (109, 0.0)])
+
+    def test_sabotage_rejects_arrival_targets_and_multi_map_metadata(self):
+        self.sabotage()
+        self.selected['objectives']['definitions'][2]['class_name'] = 'ObjectiveArrivalProperties'
+        with self.assertRaisesRegex(ValueError, 'Unsupported authored objective class'):
+            self.project()
+        self.sabotage()
+        self.authored = {'schema_version': 1, 'application_id': 20231,
+                         'source_archive_sha256': self.digests['game.psarc'], 'maps': [self.selected]}
+        with self.assertRaisesRegex(ValueError, 'authored catalog identity'):
+            self.project()
+
+    def test_sabotage_requires_token_slot_capture(self):
+        self.sabotage()
+        self.catalog['source']['capture_qualification'] = 'native_source_gameplay'
+        with self.assertRaisesRegex(ValueError, 'gameplay-qualified'):
             self.project()
 
     def test_rejects_authored_mode_mismatch(self):

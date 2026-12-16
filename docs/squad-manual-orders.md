@@ -41,8 +41,9 @@ fallback order list, so a cleared tag publishes FFFFFFFF. The squad's FRAGO assi
 the existing Sabotage primary, the first authored objective that is not Inactive,
 Completed or Locked. Kill, support and objective rewards use it with the existing
 geometry and admission gates. Sabotage objective rewards take the objective as
-their context. Sabotage FRAGO geometry still needs a projector extension for the
-Sabotage authored classes; without geometry, rewards keep base XP.
+their context. The FRAGO projector also reads the single-map Sabotage objective
+metadata (Secure and Hold and Structural targets), and a Sabotage token/slot
+catalog may carry the resulting geometry; without geometry, rewards keep base XP.
 
 Orders commit only after the event is recorded. Loss or replacement of the held
 squad leader clears the waypoint and manual tag with the role reconciliation,

@@ -27,8 +27,16 @@ and keeps old-round receipts from altering new-round totals or another character
 
 ## Source data preparation
 
+A catalog without the `frago` section cannot qualify any reward, so every
+contextual reward keeps base XP while Horizon still enables the bonus. The
+startup `listening` event and `--validate-catalogs` output report
+`frago_geometry`: whether the base catalog carries it (`base`) and which match
+profiles do (`profiles`) or do not (`profiles_without`). A world whose profiles
+are all listed under `profiles_without` awards no FRAGO bonus.
+
 Use `tools/extraction/project-retail-frago-rules.py` with an existing source-gameplay
-objective catalog, its exact authored map catalog, the selected extracted
+(or Sabotage token/slot) objective catalog, its exact authored map catalog (for
+Sabotage, the map's own objective metadata), the selected extracted
 progression catalog and the owned original retail ELF. Supply `--objective-catalog`,
 `--authored-catalog`, `--progression-catalog`, `--retail-elf` and a private `--output`;
 `--check` reproduces exact output bytes. Original inputs and populated outputs
