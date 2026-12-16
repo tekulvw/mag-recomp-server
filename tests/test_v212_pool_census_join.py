@@ -428,10 +428,13 @@ class PoolCensusJoinTests(unittest.TestCase):
         core = layers['domination-core-bindings']
         self.assertEqual([(row['point_token'], row['family'], row['phase']) for row in core['aircraft']],
                          [(h(SPAWN['helo']), 2, 'first_spawn_wave')])
-        self.assertIsNone(core['sim_schedule'])
         self.assertEqual([note.split(':')[0] for note in core['missing']],
-                         ['mission_start', 'sim_schedule', 'owners', 'fsp_contracts', 'triggers', 'squads',
+                         ['mission_start', 'owners', 'fsp_contracts', 'triggers', 'squads',
                           'squad contents', 'platoons'])
+        # Automatic authored IDs and family 13 filled 0..n-1: the tick walk order (ascending slot).
+        self.assertEqual(objectives['ordered_tokens_basis'], 'v212_tick_walk_ascending_slot')
+        self.assertEqual(core['sim_schedule'], {'ordered_tokens': [h(OBJ['b']), h(OBJ['c']), h(OBJ['a'])]})
+        self.assertIn('0x2a3364', objectives['ordered_tokens_note'])
         # The CLI groups a row's settled and request files into one census.
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -533,10 +536,20 @@ class PoolCensusJoinTests(unittest.TestCase):
     def test_decoded_field_partial_evidence_and_refusals(self):
         files = self.decoded_files()
         settled = json.loads(files[0][1])
-        # Automatic authored ObjectIDs (0xffffffff) or a mismatch: no registration order is claimed.
-        for ids, note in (((0xffffffff,) * 3, '3 of 3 objectives have no authored u16 ObjectID'),
-                          ((2, 0, 5), 'authored ObjectIDs differ from the net index')):
-            layer = self.join_files(files, self.authored_with_ids(ids))
+        # Automatic authored ObjectIDs (0xffffffff) in a pool filled 0..n-1: ascending slot.
+        layer = self.join_files(files, self.authored_with_ids((0xffffffff,) * 3))
+        self.assertEqual(layer['objective-slot-bindings']['ordered_tokens_basis'], 'v212_tick_walk_ascending_slot')
+        self.assertEqual(layer['objective-slot-bindings']['ordered_tokens'], [h(OBJ['b']), h(OBJ['c']), h(OBJ['a'])])
+        # A hole in family 13, some explicit IDs, or a mismatch: no order is claimed.
+        holed = copy.deepcopy(settled)
+        holed['families']['13']['allocation'].update(contiguous_from_zero=False,
+                                                     order='not_derivable_from_one_snapshot')
+        for files_in, ids, note in (
+                ([('settled', raw(holed))] + files[1:], (0xffffffff,) * 3,
+                 'family 13 slots are not contiguous from zero'),
+                (files, (0xffffffff, 0, 1), '1 of 3 objectives have no authored u16 ObjectID'),
+                (files, (2, 0, 5), 'authored ObjectIDs differ from the net index')):
+            layer = self.join_files(files_in, self.authored_with_ids(ids))
             self.assertIsNone(layer['objective-slot-bindings']['ordered_tokens'])
             self.assertEqual(layer['objective-slot-bindings']['ordered_tokens_note'], note)
             self.assertIn(note, ' '.join(layer['domination-core-bindings']['missing']))
