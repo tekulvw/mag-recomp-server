@@ -84,6 +84,44 @@ The first connected slice must describe those omissions when selected, rather
 than advertise complete Interdiction support. Missing explicit resources fail
 before match allocation; default worlds retain their current behavior.
 
+## Bots
+
+Autonomous bots (a profile's `bot_population` with `autonomous: true` and an
+`objective_policy` with interactions enabled) play the posts through the same
+rules humans use. This section is the replacement behaviour; it is not taken
+from the original game's bot logic.
+
+- **What bots see.** After each committed change the world gives the bots a
+  board of the three posts, the shape Escalation bots read
+  (`bot_escalation_objectives`). A post is neutral, held by team 0
+  (Completed), held by team 1 (Deactivated), or contested. While a capture
+  runs (its activation hold, its completion timer, and any stop of it) the
+  capturing team is shown capturing it and the other team owning it: that
+  team may still stop it, and takes the post if it does. The board's fourth,
+  primary entry has no Interdiction meaning and is always locked.
+- **Goals, most urgent first.** A team defends each post the other team is
+  capturing; then captures the neutral posts in config order (a neutral post
+  it is itself capturing stays there, so its squads keep working it); then
+  captures the posts the other team holds, the team holding more posts first;
+  then guards the posts it holds. A team's squads spread over these goals in
+  squad order, as in Escalation.
+- **Operators.** Each post has at most one operator bot. Only a bot whose
+  team the rules would hear at that moment is drafted: either team at a
+  neutral post, the non-holding team at a held post, the stopping team while
+  a capture runs on its completion timer, and nobody new during a hold. The
+  bot holding a post stays its operator while it holds.
+- **Acting.** A living, grounded bot standing in a post's trigger asks the
+  rules for a capture, or for a stop of the other team's running capture.
+  Requests the rules refuse change nothing. A holding bot that leaves the
+  trigger releases its hold; a bot that dies loses it in the rules' own tick.
+  Bots earn no objective rewards.
+
+Synthetic checks cover the board in each post state, bots walking into a
+trigger and capturing a post with the other team's tickets bleeding, and a
+bot stopping the other team's running capture. Bot movement, fighting and
+round length on a real map are qualified privately with headless runs; they
+are not a claim about native bot behaviour (the original game has none).
+
 ## Rewards still to qualify
 
 The 2.12 experience table supplies primary activation 5 XP, primary secured
@@ -118,8 +156,8 @@ For the first human infantry test, configure an extra local 1793 world using
 `MAG_V212_INTERDICTION_MINIMUM_PLAYERS=2`; the host derives the
 ordinary profile's one-human-per-side quorum. `_MAXIMUM_PLAYERS` defaults to 32 humans and
 `_WORLD_CAPACITY` to 128 Characters. The default one-human policy is usable only
-when a worker advertises a qualified bot-filled profile; the initial infantry
-slice makes no such bot acceptance claim. Preserve the outer
+when a worker advertises a bot-filled profile whose autonomous bots play the
+posts ("Bots" above). Preserve the outer
 `MAG_V212_LOCAL_GAMEPLAY=1`, protocol 1793 and worker
 `MAG_GAMEPLAY_PROTOCOL_1793=1` opt-ins.
 

@@ -970,7 +970,8 @@ impl<W: Write> Engine<W> {
     /// of a team the rules let act on it (capture it, or stop a capture of its
     /// team's point), nearest the trigger first and keeping the bot already
     /// working it. The points and their triggers come from the rules and the
-    /// map's `escalation_config`; Escalation worlds have no objective catalog.
+    /// map's `escalation_config` (or an Interdiction match's posts,
+    /// `bot_interdiction_objectives`); neither mode has an objective catalog.
     /// A human holding a point keeps it. An operator that finds no standing
     /// place in the trigger rests like a catalog operator does.
     fn escalation_operators(
@@ -980,29 +981,34 @@ impl<W: Write> Engine<W> {
         objective_of: impl Fn(u16, &crate::bot_registry::WorldBot) -> Option<u16>,
     ) -> BTreeMap<u16, u16> {
         let mut operators = BTreeMap::new();
-        let (Some(board), Some(config), Some(game)) = (
-            self.bot_registry.director.escalation.as_ref(),
-            self.escalation_config.as_deref(),
-            self.escalation.as_ref(),
-        ) else {
+        let Some(board) = self.bot_registry.director.escalation.as_ref() else {
             return operators;
         };
         let mut failed = Vec::new();
-        for point in config.captures() {
+        for (point, holder) in self.bot_capture_points() {
             let index = point.object_index;
-            let holder = game.game().point(point.token).and_then(|p| p.holder());
             if holder.is_some_and(|h| !self.bot_registry.bots.contains_key(&h.character)) {
                 continue;
             }
             let anchor = position(point.range().anchor());
+            // Interdiction drafts only a bot the rules would hear now (or
+            // the bot already holding the post, which stays first); Escalation
+            // drafts by the board alone.
+            let teams = self.interdiction_post_teams(point.token);
             let mut choices = Vec::new();
             for (&id, bot) in &self.bot_registry.bots {
                 let Some(r) = bot.target.runtime else {
                     continue;
                 };
+                let holding = holder
+                    .is_some_and(|h| h.character == id && h.generation == u64::from(r.generation));
+                let team = bot.target.squad.team();
                 if objective_of(id, bot) != Some(index)
                     || !operator_safe(bot)
-                    || board.interaction(index, bot.target.squad.team()).is_none()
+                    || board.interaction(index, team).is_none()
+                    || teams
+                        .as_ref()
+                        .is_some_and(|t| !holding && !t.contains(&team))
                 {
                     continue;
                 }
@@ -1020,15 +1026,20 @@ impl<W: Write> Engine<W> {
                 {
                     continue;
                 }
-                let stable = holder
-                    .is_some_and(|h| h.character == id && h.generation == u64::from(r.generation))
+                let stable = holding
                     || (bot.task.operator
                         && bot.task.objective == Some(index)
                         && bot.task.generation == r.generation);
-                choices.push((!stable, distance(r.position, anchor), id));
+                let first = teams.is_some() && holding;
+                choices.push((!first, !stable, distance(r.position, anchor), id));
             }
-            choices.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-            if let Some((_, _, id)) = choices.first() {
+            choices.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then(a.1.cmp(&b.1))
+                    .then(a.2.total_cmp(&b.2))
+                    .then(a.3.cmp(&b.3))
+            });
+            if let Some((_, _, _, id)) = choices.first() {
                 operators.insert(index, *id);
             }
         }
@@ -3378,6 +3389,7 @@ impl<W: Write> Engine<W> {
         let mut selected_ids = std::collections::BTreeSet::new();
         // Escalation operators stand in the trigger the map's config names.
         let escalation_config = self.escalation_config.clone();
+        let interdiction_config = self.interdiction_config.clone();
         while candidates < policy.candidate_checks_per_tick
             && queries < policy.route_queries_per_tick
             && started.elapsed().as_micros() < u128::from(policy.planning_slice_us)
@@ -3604,11 +3616,18 @@ impl<W: Write> Engine<W> {
             let escalation_point = escalation_config
                 .as_deref()
                 .filter(|_| self.bot_registry.director.escalation.is_some())
-                .and_then(|config| config.capture_at(objective));
+                .and_then(|config| config.capture_at(objective))
+                .or_else(|| {
+                    interdiction_config
+                        .as_deref()
+                        .filter(|_| self.bot_registry.director.escalation.is_some())
+                        .and_then(|config| config.capture_at(objective))
+                });
             let operator_rule = operator
                 .then(|| {
-                    // An Escalation point's trigger, while the rules let the
-                    // bot's team act on it (escalation_operators).
+                    // An Escalation point's (or Interdiction post's)
+                    // trigger, while the rules let the bot's team act on it
+                    // (escalation_operators).
                     if let Some(point) = escalation_point {
                         return self
                             .bot_registry

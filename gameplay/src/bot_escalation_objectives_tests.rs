@@ -15,6 +15,7 @@ fn point(objective: u16) -> Point {
         owner: None,
         capturing: None,
         locked: false,
+        neutral_capture: false,
     }
 }
 

@@ -57,6 +57,7 @@ mod bot_firearm_kd;
 pub mod bot_firearms;
 pub mod bot_healing;
 pub mod bot_incapacitation;
+mod bot_interdiction_objectives;
 pub mod bot_kits;
 mod bot_medic_approach;
 pub mod bot_names;
