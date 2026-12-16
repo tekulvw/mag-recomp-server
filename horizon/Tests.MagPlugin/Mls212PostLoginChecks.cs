@@ -10,7 +10,7 @@ internal static class Mls212PostLoginChecks
     private static void Check(bool condition, string message)
     { if (!condition) throw new Exception(message); }
 
-    private static RT_MSG_CLIENT_APP_TO_PLUGIN Envelope(byte[] payload, byte pluginId)
+    internal static RT_MSG_CLIENT_APP_TO_PLUGIN Envelope(byte[] payload, byte pluginId)
     {
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
@@ -30,7 +30,7 @@ internal static class Mls212PostLoginChecks
         return request;
     }
 
-    private static T WithProfile<T>(int application, uint protocol, Func<T> action)
+    internal static T WithProfile<T>(int application, uint protocol, Func<T> action)
     {
         var settings = Server.Medius.Program.Settings;
         int oldApp = settings.MagApplicationId; uint oldProtocol = settings.MagProtocolVersion;
@@ -38,7 +38,7 @@ internal static class Mls212PostLoginChecks
         finally { settings.MagApplicationId = oldApp; settings.MagProtocolVersion = oldProtocol; }
     }
 
-    private static MagMlsSession Ready(MagLoginRegistry registry, string account, string channel, DateTime now, bool development = true)
+    internal static MagMlsSession Ready(MagLoginRegistry registry, string account, string channel, DateTime now, bool development = true)
     {
         var ticket = registry.IssueForAccount(account, 7, 1, now);
         var session = new MagMlsSession { DevelopmentAuthEnabled = development };
@@ -220,7 +220,7 @@ internal static class Mls212PostLoginChecks
             Check(Send(unlocks).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-received-no-reply/owned=5/title=0/all-products-owned",
                 "Unlocks not recorded: " + mls.StorageStatus + "/" + mls.LastRefusal);
             Check(mls.LoggedHead(unlocks) == "redacted" && !mls.StorageStatus.Contains("5a"), "Unlocks bytes reach the log");
-            Check(Send(unlocks[..60]).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-unreadable-no-reply/bytes=60/all-products-owned",
+            Check(Send(unlocks[..60]).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-unreadable-no-reply/bytes=60/reason=tail-not-52/owned-count=5/all-products-owned",
                 "Unreadable unlocks not taken: " + mls.StorageStatus);
             registry.Release("synthetic-212-post");
             return 0;

@@ -32,31 +32,51 @@ namespace RT.Models.MAG
             payload != null && payload.Length >= 2 && payload[0] == MessageType >> 8 && payload[1] == (MessageType & 0xff);
 
         /// <summary>Reads the two lists. False unless the message is exactly the lists plus the identity tail.</summary>
-        public static bool TryParse(byte[] payload, out Lists lists)
+        public static bool TryParse(byte[] payload, out Lists lists) => TryParse(payload, out lists, out _);
+
+        /// <summary>
+        /// Reads the two lists, or names the first field that did not fit. The failure is a fixed stage name,
+        /// followed for a message long enough to hold the tail by <c>owned-count=N</c>: the u16 right after the
+        /// type, which lies before the tail. No other byte of the message, and none of the tail, is reported.
+        /// </summary>
+        public static bool TryParse(byte[] payload, out Lists lists, out string failure)
         {
             lists = null;
-            if (!IsMessage(payload)) return false;
-            int offset = 2;
-            if (!TryReadList(payload, ref offset, out var owned)) return false;
-            if (offset + 1 > payload.Length) return false;
-            byte flag = payload[offset++];
-            if (!TryReadList(payload, ref offset, out var title)) return false;
-            if (payload.Length - offset != IdentityTailBytes) return false;
-            lists = new Lists { Owned = owned, Flag = flag, Title = title, PrefixLength = offset };
-            return true;
+            failure = null;
+            if (!IsMessage(payload)) { failure = "not-unlocks"; return false; }
+            string stage = Read(payload, out lists);
+            if (stage == null) return true;
+            failure = payload.Length >= 4 + IdentityTailBytes ? $"{stage}/owned-count={(payload[2] << 8) | payload[3]}" : stage;
+            return false;
         }
 
-        private static bool TryReadList(byte[] payload, ref int offset, out int[] values)
+        private static string Read(byte[] payload, out Lists lists)
+        {
+            lists = null;
+            int offset = 2;
+            string stage = TryReadList(payload, ref offset, "owned", out var owned);
+            if (stage != null) return stage;
+            if (offset + 1 > payload.Length) return "flag-past-end";
+            byte flag = payload[offset++];
+            stage = TryReadList(payload, ref offset, "title", out var title);
+            if (stage != null) return stage;
+            if (payload.Length - offset != IdentityTailBytes) return "tail-not-52";
+            lists = new Lists { Owned = owned, Flag = flag, Title = title, PrefixLength = offset };
+            return null;
+        }
+
+        private static string TryReadList(byte[] payload, ref int offset, string name, out int[] values)
         {
             values = null;
-            if (offset + 2 > payload.Length) return false;
+            if (offset + 2 > payload.Length) return name + "-count-past-end";
             int count = (payload[offset] << 8) | payload[offset + 1];
             offset += 2;
-            if (count > MaximumListLength || offset + 4L * count > payload.Length) return false;
+            if (count > MaximumListLength) return name + "-count-over-bound";
+            if (offset + 4L * count > payload.Length) return name + "-list-past-end";
             values = new int[count];
             for (int i = 0; i < count; i++, offset += 4)
                 values[i] = (payload[offset] << 24) | (payload[offset + 1] << 16) | (payload[offset + 2] << 8) | payload[offset + 3];
-            return true;
+            return null;
         }
 
         /// <summary>A synthetic message for tests and tools: the lists followed by a caller-supplied tail.</summary>

@@ -46,6 +46,12 @@ namespace Server.Medius
         public void ObserveActivity(DateTime now)
         { if (IsBound && _registry.Touch(_channelId, now)) _lastActivity = now; }
         public bool IsExpired(DateTime now) => IsBound && (now - _lastActivity).TotalSeconds >= 120;
+        public enum Unlocks212State { None, Read, Unreadable }
+        /// <summary>Whether this session's 2.12 Unlocks (0x0257) arrived and could be read.</summary>
+        public Unlocks212State Unlocks212 { get; private set; }
+        /// <summary>The product indices the session's last readable 0x0257 named owned, or null. Nothing
+        /// else of that message is kept.</summary>
+        public IReadOnlySet<int> OwnedProducts212 { get; private set; }
         // Why the last plugin message went unanswered before reaching a handler, or null.
         public string LastRefusal { get; private set; }
         // Lower-case hex of the first bytes of an unanswered message, so a capture can name it.
@@ -345,13 +351,24 @@ namespace Server.Medius
             {
                 // NetMessageUnlocks, new in 2.12, sent once after sign-in: the client's own product-table
                 // indices it considers owned (A) or title-matched (B). The client registers no reply and the
-                // server answers none. Ownership is never decided from these lists: every product counts as
-                // owned for every character (see MagLoadoutCatalog.GrantsForFaction), and no join is ever refused as
-                // not entitled. Only the list sizes are recorded; the identity tail is never read or logged.
+                // server answers none. Item ownership is never decided from these lists: every product's items
+                // count as owned for every character (see MagLoadoutCatalog.GrantsForFaction). Only the owned
+                // indices are kept, for the DLC join guard (MagV212DlcJoinGuard); the identity tail is never
+                // read, kept or logged.
                 if (State != SessionState.Ready) LastRefusal = "unlocks-before-ready";
-                else StorageStatus = MagUnlocks212Codec.TryParse(payload, out var lists)
-                    ? $"unlocks-received-no-reply/owned={lists.Owned.Length}/title={lists.Title.Length}/all-products-owned"
-                    : $"unlocks-unreadable-no-reply/bytes={payload.Length}/all-products-owned";
+                else if (MagUnlocks212Codec.TryParse(payload, out var lists, out string failure))
+                {
+                    OwnedProducts212 = new HashSet<int>(lists.Owned);
+                    Unlocks212 = Unlocks212State.Read;
+                    StorageStatus = $"unlocks-received-no-reply/owned={lists.Owned.Length}/title={lists.Title.Length}/all-products-owned";
+                }
+                else
+                {
+                    // An unreadable message replaces nothing it could have said: the session has no owned set.
+                    OwnedProducts212 = null;
+                    Unlocks212 = Unlocks212State.Unreadable;
+                    StorageStatus = $"unlocks-unreadable-no-reply/bytes={payload.Length}/reason={failure}/all-products-owned";
+                }
                 ObserveActivity(now);
                 return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
             }

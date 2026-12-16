@@ -277,6 +277,18 @@ namespace Server.Medius
                             if (wire212 && gameplay is RT.Models.MAG.MagRetailJoinGameRequest join212 &&
                                 RT.Models.MAG.MagMessageCodec.TryParseForProtocol(plugin.Payload, data.ApplicationId, 1793, out var raw212) && raw212 is RT.Models.MAG.MagJoinGame212Request mask212)
                                 Logger.Info($"MAG 2.12 join kind={mask212.Kind} mask=0x{mask212.Value0:x} game_type={(join212.Value == Mag212LobbyTranslation.UnmappedMode ? "unmapped" : join212.Value.ToString())} value1={mask212.Value1} clientType={mask212.ClientType} partyId={mask212.PartyId}");
+                            if (wire212 && gameplay is RT.Models.MAG.MagJoinGameRequest guardedJoin)
+                            {
+                                // An add-on mode's join from a client whose Unlocks left that pack out is refused
+                                // as not entitled (MagV212DlcJoinGuard; MAG_V212_DLC_JOIN_GUARD=0 turns it off).
+                                var verdict = MagV212DlcJoinGuard.Evaluate(Program.V212DlcJoinGuard, data.MagMlsSession, guardedJoin);
+                                if (MagV212DlcJoinGuard.LogLine(verdict, data.MagMlsSession.OwnedProducts212) is string guardLine) Logger.Info(guardLine);
+                                if (verdict.Refuse)
+                                {
+                                    Queue(MagPluginRouting.ToMlsSession(Wire(MagV212DlcJoinGuard.Refusal(guardedJoin.TransactionId)), data.ApplicationId, data.MagMlsSession), clientChannel);
+                                    break;
+                                }
+                            }
                             if (gameplay is RT.Models.MAG.MagJoinGameRequest queuedJoin && Program.GameplayLobby.UsesFactionMatchmaking)
                             {
                                 var queuedSession=data.MagMlsSession;var queuedCharacter=queuedSession.CharacterId;var queuedApplication=data.ApplicationId;

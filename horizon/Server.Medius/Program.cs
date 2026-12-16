@@ -61,6 +61,8 @@ namespace Server.Medius
         public static MagTrainingCompletionCatalog TrainingCompletionCatalog { get; private set; }
         /// <summary>The 2.12 lobby profile's "everything owned" switch (MAG_V212_EVERYTHING_OWNED).</summary>
         public static bool EverythingOwned212 { get; private set; }
+        /// <summary>Refuse 2.12 add-on mode joins the client's Unlocks says it does not own (MAG_V212_DLC_JOIN_GUARD, default on).</summary>
+        public static bool V212DlcJoinGuard { get; private set; } = true;
         public static byte InitialSkillPoints { get; private set; }
         /// <summary>Optional operator starting level for new characters (MAG_STARTING_LEVEL).</summary>
         public static byte? StartingLevel { get; private set; }
@@ -457,6 +459,9 @@ namespace Server.Medius
             bool localDme = Environment.GetEnvironmentVariable("MAG_LOCAL_DME") == "1";
             ExtraWorldSettings.CheckDominationSoloStartup(Environment.GetEnvironmentVariable);
             MagDevelopmentProfilePins.CheckStartup(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
+            V212DlcJoinGuard = MagV212DlcJoinGuard.EnabledFromEnvironment(Environment.GetEnvironmentVariable);
+            if (Settings.MagProtocolVersion == 1793 && localDme)
+                Logger.Info($"2.12 DLC join guard: {(V212DlcJoinGuard ? "on" : $"off ({MagV212DlcJoinGuard.Variable}=0)")}");
             LoadCharacterCatalog();
             ConfigureCharacterBackend(CharacterSchemaPolicy.Migrate);
             if (CharacterDatabase != null)

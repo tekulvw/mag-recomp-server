@@ -876,9 +876,15 @@ The lists are 0-based indices into the client's own UnlockTable product
 lists: A is the products it considers owned, B the products of its running
 title. They are not entitlement IDs. The client registers no reply.
 
-- **MLS** answers nothing. It records only the list sizes
-  (`unlocks-received-no-reply/owned=5/title=0/all-products-owned`) and never
-  decides ownership from them.
+- **MLS** answers nothing. It logs only the list sizes
+  (`unlocks-received-no-reply/owned=5/title=0/all-products-owned`) and keeps
+  only the owned indices, for the DLC join guard below. Item ownership is never
+  decided from them.
+- **Unreadable.** A `0257` that does not fit this layout keeps no owned set and
+  is logged by the first field that did not fit, plus the u16 right after the
+  type, which lies before the tail:
+  `unlocks-unreadable-no-reply/bytes=79/reason=tail-not-52/owned-count=5/all-products-owned`.
+  The count is left out when the message is too short to hold the tail after it.
 - **Privacy:** the identity tail is never read into a model, logged or
   captured.
   - The capture writes the bytes before the tail, the parsed lists and
@@ -897,8 +903,9 @@ title. They are not entitlement IDs. The client registers no reply.
     identity. A manifest member named `depot` is SHA256-checked like the other
     members. Startup logs the number of granted items and the catalog digest.
   - Unset, only the creation grants and skill awards own items.
-- **No NotEntitled refusal exists.** A join is refused only for a mode, faction,
-  capacity or session reason; none of those is an entitlement.
+- **DLC join guard.** See "DLC mode join guard" below: an Escalation or
+  Interdiction join is refused with NetResult 24 when the owned list leaves out
+  that pack. No other join is refused for an entitlement.
 - **No server-delivered settings.** The patch reply sends no settings or
   script, so the client's `CheckEntitlements` setting is entirely
   client-side.
@@ -914,7 +921,41 @@ Server-side ownership gates, for reference:
   entitlement.
 - **The 1.0 rules extractor** reads `scripts/entitled_gear.zpr` for coverage
   only; no catalog or runtime check uses it.
-- **Gameplay admission** does not check ownership.
+- **Gameplay admission** checks only the add-on packs, through the DLC join
+  guard below.
+
+## DLC mode join guard (protocol 1793)
+
+Escalation and Interdiction need their add-on packs. A client without the pack
+that queues is admitted, cannot load the level and drops with "Unknown network
+error" about 15 s later. Clients that read the pack's licence lock the mode's
+tile; older and modified clients still queue. MLS therefore checks each 2.12
+join by mode (kind 1) for an add-on mode against the session's `0257` owned
+list (`MagV212DlcJoinGuard`):
+
+| mode | join mask | lobby type | product index |
+|---|---|---|---|
+| Interdiction | `0x08` | 5 | 0 (`power_pack_1`) |
+| Escalation | `0x02` | 4 | 1 (`power_pack_2`) |
+
+The other indices are 2 `gear_pack_1`, 3 `demo_mag_unlock` and 4 `mag_unlock`.
+Clients that claim every add-on always send 0..4.
+
+- **Pack listed:** the join goes to the lobby as before.
+- **Pack missing:** MLS answers `0013` with result 24 (`kNetJoinGNotEntitled`),
+  the request's transaction and no endpoint, and the join never reaches the
+  lobby. The client shows a recoverable join-error popup. One line is logged:
+  `MAG 2.12 DLC join refused: mode=Escalation reason=pack-not-owned product=1 owned=0,2,3,4 result=24`.
+- **No `0257`, or an unreadable one:** the join is allowed (fail open) and
+  logged: `MAG 2.12 DLC join allowed: mode=Escalation reason=no-unlocks-received (fail open)`
+  or `reason=unlocks-unreadable`.
+- **Base modes, joins by location and every 1740 session** are never checked.
+- **Privacy:** the guard keeps only the owned indices. Its lines name the mode,
+  the reason and those indices, never an account, OpenPSID or SceNpId.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_V212_DLC_JOIN_GUARD` | unset (on) | Unset, empty or `1`: the guard is on for every 2.12 session that reaches a gameplay lobby (the local 2.12 worlds). `0` turns it off, and add-on joins reach the lobby whatever the client owns. Any other value refuses to start. Startup logs `2.12 DLC join guard: on` or `off`. |
 
 ## Supply Depot and "everything owned" (protocol 1793)
 
