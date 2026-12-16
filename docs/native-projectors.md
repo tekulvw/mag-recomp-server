@@ -378,16 +378,19 @@ that carries any v1.0 source-set identity or v1.0 binding capture identity is re
 missing from the census is filled in. `PROVENANCE.json` lists every layer with its census and
 authored identities and compares the slots of rows of the same map.
 
-The client census may also carry decoded element fields (in a row's `decoded` object or on the
-row): objectives `state`, `owner_team`, `fsp_type`, `forward_spawn` (`{family, slot, token}`),
-spawn points `enabled`, `spawn_type`, `team`, `linked` (the vehicle or emplacement gating the
-point), and on any row `net_index`, `authored_id` and `handle` (`{index, salt}`). Timed snapshots
-(`trigger: "timed"` with `offset_ms`, or `settled+<n>s`) after the settled one give the objective
-states after mission start: the earliest is `mission_started`, the latest `mission_late`. With
-them the joiner fills:
+The client census also carries decoded element fields under each row's `decoded`: objectives
+`state` (0..13), `owner_team`, `fsp_type`, `forward_spawn` and `net_index` (the objective's own
+object ID, which is its slot); spawn points `enabled`, `spawn_type` and `linked` (the vehicle or
+emplacement gating the point); and `handle` (`{index, salt}`, an engine handle-table index that
+varies per process, so identity stays slot + token). A reference the normaliser could not resolve
+is the string `"unresolved"`; it is reported, never used as a link. Timed snapshots
+(`trigger: "timed"` with `offset_ms`) after the settled one give the objective states after
+mission start: the earliest is `mission_started`, the latest `mission_late`. With them the joiner
+fills:
 
-- the objective index from `net_index` when every placed objective has one (`index_basis`), and
-  the Sim order as ascending authored ID only where every net index equals its authored ID;
+- the Sim order as ascending authored ID, only where every objective's authored u16 `ObjectID`
+  (from the 2.12 authored catalogs, matched by token) equals its net index; an automatic ID
+  (`0xffffffff`) or any difference leaves it missing, with the reason in `ordered_tokens_note`;
 - the startup mapping and the Domination `mission_start`, plus `late_changes` (objectives whose
   state moved again by the later snapshot);
 - the forward-spawn contract from each objective's decoded ForwardSpawnPoint

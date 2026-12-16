@@ -177,7 +177,8 @@ def objective_slots(raw, map_name):
 
 
 def state(value, label):
-    require(type(value) is int and 0 <= value <= 12, f'Invalid {label} network state')
+    # 2.12 objective state index: 0..13 (decoded from the 2.12 client).
+    require(type(value) is int and 0 <= value <= 13, f'Invalid {label} network state')
     return value
 
 
