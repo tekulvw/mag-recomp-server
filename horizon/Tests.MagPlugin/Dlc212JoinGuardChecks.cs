@@ -1,0 +1,207 @@
+using System.Text;
+using RT.Models;
+using RT.Models.MAG;
+using Server.Medius;
+
+// Synthetic 2.12 DLC join guard checks: product lists, identity tails and joins are invented here.
+internal static class Dlc212JoinGuardChecks
+{
+    private static void Check(bool condition, string message)
+    { if (!condition) throw new Exception(message); }
+
+    // A synthetic identity tail: a recognisable OpenPSID and an SceNpId with an invented online ID.
+    private static readonly byte[] Tail = Enumerable.Repeat((byte)0xa5, 16)
+        .Concat(Encoding.ASCII.GetBytes("zq-online-npid1")).Concat(Enumerable.Repeat((byte)0xc3, 21)).ToArray();
+
+    private static readonly string[] TailForms =
+    {
+        "a5a5", "A5A5", "c3c3", "C3C3", "zq-online-npid1", "zq-online",
+        Convert.ToHexString(Encoding.ASCII.GetBytes("zq-online")), Convert.ToHexString(Encoding.ASCII.GetBytes("zq-online")).ToLowerInvariant(),
+        Convert.ToBase64String(Tail.Take(16).ToArray())
+    };
+
+    private static void NoIdentity(string text, string where)
+    {
+        if (text == null) return;
+        foreach (string form in TailForms)
+            Check(!text.Contains(form), $"{where} carries identity bytes ({form}): {text}");
+    }
+
+    private static MagRetailJoinGameRequest Join(uint mask, byte kind = 1, int transaction = 0x21) =>
+        Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { TransactionId = transaction, Kind = kind, Value0 = mask });
+
+    /// <summary>0x0257 parses into the owned indices, and a failure names a stage, never the tail.</summary>
+    public static void Parse()
+    {
+        Check(Tail.Length == MagUnlocks212Codec.IdentityTailBytes, "Synthetic tail shape");
+        byte[] message = MagUnlocks212Codec.Serialize(new[] { 0, 2, 3, 4 }, 1, new[] { 4 }, Tail);
+        Check(MagUnlocks212Codec.TryParse(message, out var lists, out string failure) && failure == null &&
+            lists.Owned.SequenceEqual(new[] { 0, 2, 3, 4 }) && lists.Flag == 1 && lists.Title.SequenceEqual(new[] { 4 }) &&
+            lists.PrefixLength == message.Length - 52, "Unlocks lists not read");
+        // The pre-licence client's message (all five products, no title list) is 79 bytes.
+        byte[] all = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 0, Array.Empty<int>(), Tail);
+        Check(all.Length == 79 && MagUnlocks212Codec.TryParse(all, out var allLists) && allLists.Owned.SequenceEqual(new[] { 0, 1, 2, 3, 4 }),
+            "79-byte unlocks not read");
+
+        // Failures: a fixed stage name plus the u16 right after the type, and only when the tail is past it.
+        void Fails(byte[] payload, string expected)
+        {
+            Check(!MagUnlocks212Codec.TryParse(payload, out var none, out string reason) && none == null && reason == expected,
+                $"Expected failure {expected}, got {reason}");
+            NoIdentity(reason, "Parse failure");
+        }
+        Fails(all[..78], "tail-not-52/owned-count=5");
+        Fails(all.Append((byte)0).ToArray(), "tail-not-52/owned-count=5");
+        Fails(all[..3], "owned-count-past-end");
+        Fails(all[..20], "owned-list-past-end");
+        Fails(all[..24], "flag-past-end");
+        byte[] littleEndian = (byte[])all.Clone(); littleEndian[2] = 0x05; littleEndian[3] = 0x00;
+        Fails(littleEndian, "owned-count-over-bound/owned-count=1280");
+        byte[] bigTitle = (byte[])all.Clone(); bigTitle[25] = 0x7f;
+        Fails(bigTitle, "title-count-over-bound/owned-count=5");
+        Check(!MagUnlocks212Codec.TryParse(new byte[] { 0x02, 0x58, 0, 0 }, out _, out string other) && other == "not-unlocks", "Other type parsed");
+    }
+
+    /// <summary>The MLS session keeps only the owned indices; the redacted log forms carry no identity byte.</summary>
+    public static void Session() => Mls212PostLoginChecks.WithProfile(20231, 1793, () =>
+    {
+        var now = DateTime.UtcNow;
+        var registry = new MagLoginRegistry();
+        var mls = Mls212PostLoginChecks.Ready(registry, "synthetic212", "synthetic-212-dlc", now);
+        IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> Send(byte[] payload, byte plugin = 1) => mls.HandleMany(Mls212PostLoginChecks.Envelope(payload, plugin), now);
+        byte[] Wire(MagMessage message) => MagMessageCodec.SerializeForProtocol(message, 20231, 1793);
+        byte[] noEscalation = MagUnlocks212Codec.Serialize(new[] { 0, 2, 3, 4 }, 1, Array.Empty<int>(), Tail);
+
+        // Before Ready the message is refused and nothing is kept.
+        Check(Send(noEscalation).Count == 0 && mls.LastRefusal == "unlocks-before-ready" &&
+            mls.Unlocks212 == MagMlsSession.Unlocks212State.None && mls.OwnedProducts212 == null, "Unlocks kept before Ready");
+        NoIdentity(mls.LastRefusal, "Refusal");
+        Send(Wire(new MagHello()), 0);
+        Send(Wire(new MagProtocolInfo { ProtocolVersion = 1793 }));
+        Check(mls.State == MagMlsSession.SessionState.Ready, "1793 MLS not ready");
+
+        Check(Send(noEscalation).Count == 0 && mls.LastRefusal == null && mls.Unlocks212 == MagMlsSession.Unlocks212State.Read &&
+            mls.OwnedProducts212.OrderBy(v => v).SequenceEqual(new[] { 0, 2, 3, 4 }), "Owned products not kept");
+        Check(mls.StorageStatus == "unlocks-received-no-reply/owned=4/title=0/all-products-owned", "Unlocks status: " + mls.StorageStatus);
+        Check(mls.LoggedHead(noEscalation) == "redacted", "Unlocks head not redacted");
+        NoIdentity(mls.StorageStatus, "Storage status");
+        // The session keeps no copy of the message: no property holds the tail.
+        foreach (var property in typeof(MagMlsSession).GetProperties())
+        {
+            if (property.GetIndexParameters().Length != 0) continue;
+            object value = property.GetValue(mls);
+            if (value is byte[] bytes)
+                Check(!Convert.ToHexString(bytes).Contains(Convert.ToHexString(Tail.Take(16).ToArray())), $"{property.Name} holds the OpenPSID");
+            NoIdentity(value?.ToString(), property.Name);
+        }
+        Check(MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Refuse, "Escalation admitted without its pack");
+        Check(MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x08)).Outcome == MagV212DlcJoinGuard.Outcome.Owned, "Interdiction refused with its pack");
+
+        // An unreadable message leaves no owned set behind (fail open) and is logged by stage only.
+        Check(Send(noEscalation[..60]).Count == 0 && mls.Unlocks212 == MagMlsSession.Unlocks212State.Unreadable && mls.OwnedProducts212 == null &&
+            mls.StorageStatus == "unlocks-unreadable-no-reply/bytes=60/reason=tail-not-52/owned-count=4/all-products-owned",
+            "Unreadable unlocks status: " + mls.StorageStatus);
+        NoIdentity(mls.StorageStatus, "Unreadable status");
+        Check(MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Outcome == MagV212DlcJoinGuard.Outcome.AllowedUnreadableUnlocks, "Unreadable unlocks refused");
+        // A later readable message replaces it.
+        Send(MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 0, Array.Empty<int>(), Tail));
+        Check(mls.Unlocks212 == MagMlsSession.Unlocks212State.Read && mls.OwnedProducts212.Count == 5 &&
+            MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Outcome == MagV212DlcJoinGuard.Outcome.Owned, "Escalation refused with its pack");
+        registry.Release("synthetic-212-dlc");
+
+        // The payload capture keeps the lists and never the tail.
+        string line = MagPayloadCapture.Line("mls", "c1", noEscalation, "Ready", 0, new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        NoIdentity(line, "Capture line");
+        Check(line.Contains("\"tail_redacted\":52"), "Capture line not redacted: " + line);
+        NoIdentity(MagPayloadCapture.Line("mls", "c1", noEscalation[..60], "Ready", 0, DateTime.UtcNow), "Unreadable capture line");
+        return 0;
+    });
+
+    /// <summary>Owned packs allow, missing packs refuse with NetResult 24, no 0x0257 allows, 1740 is untouched.</summary>
+    public static void Joins()
+    {
+        var all = new HashSet<int> { 0, 1, 2, 3, 4 };
+        var noEscalation = new HashSet<int> { 0, 2, 3, 4 };
+        var noInterdiction = new HashSet<int> { 1, 2, 3, 4 };
+        var read = MagMlsSession.Unlocks212State.Read;
+        MagV212DlcJoinGuard.Outcome Outcome(uint mask, IReadOnlySet<int> owned, MagMlsSession.Unlocks212State state = MagMlsSession.Unlocks212State.Read,
+            bool enabled = true, uint protocol = 1793, byte kind = 1) =>
+            MagV212DlcJoinGuard.Evaluate(enabled, protocol, Join(mask, kind), state, owned).Outcome;
+
+        // Escalation is 2.12 mask 0x02 (lobby type 4), product 1; Interdiction is mask 0x08 (lobby type 5), product 0.
+        Check(Outcome(0x02, all) == MagV212DlcJoinGuard.Outcome.Owned && Outcome(0x08, all) == MagV212DlcJoinGuard.Outcome.Owned, "Owned packs refused");
+        Check(Outcome(0x02, noEscalation) == MagV212DlcJoinGuard.Outcome.Refused && Outcome(0x08, noEscalation) == MagV212DlcJoinGuard.Outcome.Owned,
+            "Escalation pack not enforced");
+        Check(Outcome(0x08, noInterdiction) == MagV212DlcJoinGuard.Outcome.Refused && Outcome(0x02, noInterdiction) == MagV212DlcJoinGuard.Outcome.Owned,
+            "Interdiction pack not enforced");
+        Check(Outcome(0x02, new HashSet<int>()) == MagV212DlcJoinGuard.Outcome.Refused, "Empty owned list admitted Escalation");
+        // Base modes are never guarded, whatever the list says.
+        foreach (uint mask in new[] { 0x01u, 0x04u, 0x10u, 0x20u, 0x40u, 0x0au, 0u })
+            Check(Outcome(mask, new HashSet<int>()) == MagV212DlcJoinGuard.Outcome.NotGuarded, $"Mask 0x{mask:x} guarded");
+        // A join by location carries no mode mask.
+        Check(Outcome(4, new HashSet<int>(), kind: 2) == MagV212DlcJoinGuard.Outcome.NotGuarded, "Kind 2 join guarded");
+        // No 0x0257 (or an unreadable one): fail open.
+        Check(Outcome(0x02, null, MagMlsSession.Unlocks212State.None) == MagV212DlcJoinGuard.Outcome.AllowedNoUnlocks &&
+            Outcome(0x08, null, MagMlsSession.Unlocks212State.Unreadable) == MagV212DlcJoinGuard.Outcome.AllowedUnreadableUnlocks, "Missing unlocks refused");
+        // Off, and every 1740 join: untouched.
+        Check(Outcome(0x02, noEscalation, enabled: false) == MagV212DlcJoinGuard.Outcome.NotGuarded, "Disabled guard refused");
+        Check(Outcome(0x02, noEscalation, protocol: 1740) == MagV212DlcJoinGuard.Outcome.NotGuarded, "1740 join guarded");
+        foreach (var v1 in new MagJoinGameRequest[]
+            {
+                new MagRetailJoinGameRequest { Preference = 1, Value = 4 }, new MagRetailJoinGameRequest { Preference = 1, Value = 5 },
+                new MagJoinGameRequest { Preference = 1, Value = 4 }
+            })
+        {
+            Check(MagV212DlcJoinGuard.Evaluate(true, 1740, v1, MagMlsSession.Unlocks212State.Read, new HashSet<int>()).Outcome == MagV212DlcJoinGuard.Outcome.NotGuarded,
+                "A 1740 join was guarded");
+        }
+        Check(MagV212DlcJoinGuard.Evaluate(true, 1793, new MagJoinGameRequest { Preference = 1, Value = 4 }, read, new HashSet<int>()).Outcome ==
+            MagV212DlcJoinGuard.Outcome.NotGuarded, "A prototype join was guarded");
+        Mls212PostLoginChecks.WithProfile(20231, 1740, () =>
+        {
+            // A 1740 session never reads 0x0257 and is never guarded.
+            var now = DateTime.UtcNow;
+            var registry = new MagLoginRegistry();
+            var mls = Mls212PostLoginChecks.Ready(registry, "synthetic212", "synthetic-1740-dlc", now);
+            mls.HandleMany(Mls212PostLoginChecks.Envelope(MagMessageCodec.SerializeForApplication(new MagHello(), 20231), 0), now);
+            mls.HandleMany(Mls212PostLoginChecks.Envelope(MagMessageCodec.SerializeForApplication(new MagProtocolInfo { ProtocolVersion = 1740 }, 20231), 1), now);
+            mls.HandleMany(Mls212PostLoginChecks.Envelope(MagUnlocks212Codec.Serialize(new[] { 0 }, 0, Array.Empty<int>(), Tail), 1), now);
+            Check(mls.Unlocks212 == MagMlsSession.Unlocks212State.None && mls.OwnedProducts212 == null, "1740 session read 0x0257");
+            Check(MagV212DlcJoinGuard.Evaluate(true, mls, new MagRetailJoinGameRequest { Preference = 1, Value = 4 }).Outcome ==
+                MagV212DlcJoinGuard.Outcome.NotGuarded, "1740 session guarded");
+            registry.Release("synthetic-1740-dlc");
+            return 0;
+        });
+
+        // The refusal is 0x0013 with NetResult 24 and the request's transaction, and no endpoint.
+        byte[] refusal = MagMessageCodec.SerializeForProtocol(Mag212LobbyTranslation.ToWire(MagV212DlcJoinGuard.Refusal(0x21)), 20231, 1793);
+        Check(refusal[0] == 0x00 && refusal[1] == 0x13 && MagMessageCodec.TryParseForProtocol(refusal, 20231, 1793, out var parsed) &&
+            parsed is MagJoinGame212Response { TransactionId: 0x21, Result: 24, ServerPort: 0, WorldId: 0 } response &&
+            response.ServerAddress.All(b => b == 0) && response.AccessKey.All(b => b == 0), "Refusal is not 0x0013 result 24");
+
+        // One line per guarded decision: mode and reason, the owned indices, and no identity.
+        var refused = MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), read, noEscalation);
+        Check(MagV212DlcJoinGuard.LogLine(refused, noEscalation) ==
+            "MAG 2.12 DLC join refused: mode=Escalation reason=pack-not-owned product=1 owned=0,2,3,4 result=24", "Refusal line");
+        Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x08), read, new HashSet<int>()), new HashSet<int>()) ==
+            "MAG 2.12 DLC join refused: mode=Interdiction reason=pack-not-owned product=0 owned=none result=24", "Interdiction refusal line");
+        Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), MagMlsSession.Unlocks212State.None, null), null) ==
+            "MAG 2.12 DLC join allowed: mode=Escalation reason=no-unlocks-received (fail open)", "Fail-open line");
+        Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x08), MagMlsSession.Unlocks212State.Unreadable, null), null) ==
+            "MAG 2.12 DLC join allowed: mode=Interdiction reason=unlocks-unreadable (fail open)", "Unreadable fail-open line");
+        Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), read, all), all) == null &&
+            MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x01), read, all), all) == null, "Unguarded joins logged");
+    }
+
+    /// <summary>MAG_V212_DLC_JOIN_GUARD: on unless 0; other values refuse to start.</summary>
+    public static void Switch()
+    {
+        bool Enabled(string value) => MagV212DlcJoinGuard.EnabledFromEnvironment(name => name == MagV212DlcJoinGuard.Variable ? value : null);
+        Check(Enabled(null) && Enabled("") && Enabled("1") && Enabled(" 1 ") && !Enabled("0") && !Enabled(" 0"), "Switch values");
+        foreach (string bad in new[] { "yes", "off", "2", "true" })
+        {
+            try { Enabled(bad); throw new Exception($"Switch accepted {bad}"); }
+            catch (InvalidDataException) { }
+        }
+    }
+}
