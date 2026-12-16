@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Build an all-faction retail Suppression, Sabotage, Acquisition or Domination spawn profile.
 
-Reads the original retail disc dump and the decrypted retail game.psarc directly,
+Reads the selected source set's level archive and game archive directly (`--source-set`,
+required: retail-v1.0 or retail-v2.12; each input must be that set's pinned identity),
 through the tracked extract-retail-spawns.py parser, and writes the Rust
 SpawnCatalog schema. Never writes next to the game files. Positions are the
-authored pre-terrain-snap coordinates; runtime pool indices are NOT verified for retail.
+authored pre-terrain-snap coordinates and the rules are the map's own level table.
+Runtime pool indices are NOT verified by this extraction.
 """
 import argparse
 import hashlib
@@ -12,18 +14,16 @@ import importlib.util
 import json
 import runpy
 from pathlib import Path
+import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+
 GAME_ARCHIVE_SHA256 = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 SETTINGS_SHA256 = 'ed3b62d496bb0f36d53ec9a2ec3b29cae930f9e714af41e8c828f3c2dd9ed922'
-# Game-property sources by build. 2.12 reads settings/gameproperties.zpr from the HDD script
-# archive (tpps.psarc) or from the disc-plus-tpps overlay; both carry the same member.
-SOURCE_SETS = {
-    'v1': {'game_archives': (GAME_ARCHIVE_SHA256,), 'settings': SETTINGS_SHA256},
-    'v212': {'game_archives': ('f139102f4c51fdf9ea8ce85b8211c30c013dd8cde164fccaccd1b6f17e4f1a40',
-                               'be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40'),
-             'settings': 'b229233ab0353780c5c62d73ebf14a8d38265d43e158107ff3da36c2f575a830'},
-}
+# settings/gameproperties.zpr inside the 2.12 source set's game archive (the script overlay).
+V212_SETTINGS_SHA256 = 'b229233ab0353780c5c62d73ebf14a8d38265d43e158107ff3da36c2f575a830'
 
 FACTIONS = {'Valor': 0, 'Raven': 1, 'SVER': 2}
 KINDS = {0: 'insertion', 1: 'alternate'}
@@ -158,20 +158,33 @@ def faction_exercise_rules(settings):
     return original_rules(settings, 'GameTypeFactionExercise')
 
 
-def extract(disc, game_archive, map_name):
-    """Run the tracked retail extractor for one map straight from the original files."""
+def game_identities(source_set):
+    """(game archive, settings member) SHA-256 a source set's catalogs are built from."""
+    if source_set == source_sets.V1:
+        return GAME_ARCHIVE_SHA256, SETTINGS_SHA256
+    if source_set == source_sets.V212:
+        return source_sets.identity(source_set, 'game_archive'), V212_SETTINGS_SHA256
+    raise SystemExit(f'Unsupported source set {source_set!r}')
+
+
+def extract(disc, game_archive, map_name, source_set=source_sets.V1):
+    """Run the tracked retail extractor for one map straight from the source set's files."""
     x = extractor()
     game = game_archive.read_bytes()
-    if sha(game) != GAME_ARCHIVE_SHA256:
-        raise SystemExit('Wrong retail game.psarc')
+    game_sha, settings_sha = game_identities(source_set)
+    if sha(game) != game_sha:
+        raise SystemExit(f'Wrong retail game.psarc for {source_set}')
     arc = x.Psarc(game)
     settings = arc.extract(arc.names.index('/run/mag/ps3/settings/gameproperties.zpr') + 1)
     info = {m['map']: m for m in x.catalog_settings(settings.decode())}.get(map_name)
     if info is None or info['mode_enum'] not in MODES:
         raise SystemExit('Map is not a supported retail spawn profile')
-    match_rules, rules_source = original_rules(settings, info['mode_enum'], map_name)
+    match_rules, rules_source = original_rules(settings, info['mode_enum'], map_name, settings_sha)
     level = disc / 'PS3_GAME/USRDIR/run/mag/ps3/levels' / (map_name + '.psarc')
-    points = x.extract_map(level, info)
+    try:
+        points = x.extract_map(level, info, source_set)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     if info['mode_enum'] == 'GameType256':
         domination = runpy.run_path(str(TOOLS / 'extract-retail-domination.py'))
         if points['unresolved_squad_references']:
@@ -195,8 +208,8 @@ def extract(disc, game_archive, map_name):
 
 
 def build(disc, game_archive, map_name, active_team, active_platoon, active_squad,
-          attacking_faction=None, capacity='local64'):
-    points, groups, game_sha, match_rules, rules_source = extract(disc, game_archive, map_name)
+          attacking_faction=None, capacity='local64', source_set=source_sets.V1):
+    points, groups, game_sha, match_rules, rules_source = extract(disc, game_archive, map_name, source_set)
     owner = points['map']['owner_faction']
     mode = points['map']['mode_enum']
     sabotage = mode == 'GameType64'
@@ -292,6 +305,8 @@ def build(disc, game_archive, map_name, active_team, active_platoon, active_squa
               'level_archive_sha256': points['source']['archive_sha256'], 'level_clv_sha256': points['source']['clv_sha256'],
               'game_rules_source': rules_source,
               'note': 'Authored pre-terrain-snap coordinates; retail runtime pool indices unverified'}
+    if source_set != source_sets.V1:
+        source['source_set'] = source_set
     if opposing:
         graph = points['objectives']
         expected = SABOTAGE_OBJECTIVES.get(map_name) if sabotage else None
@@ -334,8 +349,11 @@ def build(disc, game_archive, map_name, active_team, active_platoon, active_squa
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--disc', type=Path, required=True, help='original retail disc dump directory containing PS3_GAME')
-    parser.add_argument('--game-archive', type=Path, required=True, help='decrypted retail game.psarc (sha256 b49c9435...)')
+    source_sets.add_argument(parser)
+    parser.add_argument('--disc', type=Path, required=True,
+                        help="disc-layout directory with PS3_GAME/USRDIR/run/mag/ps3/levels (2.12: the set's clean level overlays)")
+    parser.add_argument('--game-archive', type=Path, required=True,
+                        help="the source set's game_archive (v1.0 game.psarc; 2.12 script overlay)")
     parser.add_argument('--map', required=True)
     parser.add_argument('--active', required=True, help='team/platoon/squad index for the local player')
     parser.add_argument('--attacking-faction', choices=tuple(FACTIONS),
@@ -349,7 +367,8 @@ def main():
     if args.output.resolve() == args.game_archive.resolve() or args.output.resolve().is_relative_to(args.disc.resolve()):
         raise SystemExit('Output must not replace original assets')
     catalog = build(args.disc, args.game_archive, args.map, *map(int, args.active.split('/')),
-                    attacking_faction=args.attacking_faction, capacity=args.capacity)
+                    attacking_faction=args.attacking_faction, capacity=args.capacity,
+                    source_set=args.source_set)
     text = json.dumps(catalog, indent=2) + '\n'
     if args.check:
         if args.output.read_text() != text:

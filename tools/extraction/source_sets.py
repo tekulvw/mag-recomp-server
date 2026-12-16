@@ -117,6 +117,30 @@ SOURCE_SETS = {
 }
 
 
+# The CLV member each pinned level archive of a set contains (2.12: the clean overlays above;
+# the same CLVs the 2.12 retail_maps catalog records). v1.0 level archives are pinned by the
+# tools that read them, not here.
+LEVEL_CLVS = {
+    V212: {
+        'mag_cosmodrome_final': '43be2c62bb3e6669a7c06bb3e2117b26d99f374ff6571fd6f0ceda4371d9ae4d',
+        'mag_kennicott_final': 'd841c2705acce2d8da27e90ccb0c7097b4e03f88521579e734c8ab0a91eaf957',
+        'mag_remote_comms_final': '85b2bd689fc7cc33ccc43fa646c677f2b6633506fb924e04bfc6eeb3919736fa',
+        'mag_voz_final': '7c881beb633167fff39caef4a5dc968e4f9f822313f73ec35838c5b22a347b88',
+        'mag_panama_military_base_final': '13cc5cfa6bd2eb335e44421125c00b7d05a7e43bdc60490b5d539f8f9260fb7f',
+        'mag_alaska_subpen_final': '38d67b1fcc27e96fcdf051dd727d8e05b53d0c7b2e99036674e2cf5c8a2fc310',
+        'mag_baku_final': 'be77631333ceb10beb67c8a8145b8cc902cbece3a75a35ef1ce68b502dd3247a',
+        'mag_canal_final': '68bfd55f0c0bb51bc1d48f81422c7f546a9f4869e976be74b4cdc59cb93abec4',
+        'mag_unalaska_final': '0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd',
+        'mag_3fsabotage_valor_final': '64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84',
+    },
+}
+
+# Runtime binding evidence a 2.12 catalog may name: the F3 pool census of our own 2.12 client,
+# joined by tools/extraction/join-v212-pool-census.py. v1.0 native captures are never 2.12 evidence.
+V212_POOL_CENSUS = 'v212_pool_census'
+V212_SPAWN_INDEX_BASIS = 'v212_pool_census_slots'
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -156,6 +180,26 @@ def set_of(role_name, digest):
         if row['roles'].get(role_name, {}).get('sha256') == digest:
             return name
     return None
+
+
+def level_role(map_name):
+    return 'level:' + map_name
+
+
+def has_level(name, map_name):
+    return level_role(map_name) in get(name)['roles']
+
+
+def check_level(name, map_name, archive_raw):
+    """Refuse a level archive that is not the set's pinned `level:<map>`; return its SHA-256."""
+    return check(name, level_role(map_name), archive_raw)
+
+
+def level_clv(name, map_name):
+    """The pinned CLV SHA-256 inside the set's level archive for `map_name`; never a fallback."""
+    clvs = LEVEL_CLVS.get(name, {})
+    require(map_name in clvs, f'Source set {name} pins no CLV for {map_name}')
+    return clvs[map_name]
 
 
 def add_argument(parser):
