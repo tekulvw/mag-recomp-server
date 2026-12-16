@@ -99,8 +99,91 @@ const QUALIFIED_MAPS: [MapPins; 9] = [
     },
 ];
 
-fn map_pins(map: &str) -> Option<&'static MapPins> {
-    QUALIFIED_MAPS.iter().find(|pins| pins.map == map)
+/// The same maps and selections on the clean 2.12 level overlays (the disc
+/// archive with the 2.12 HDD patches applied). Each qualification is the
+/// selection witness `tools/project-retail-bot-resupply.py --build v212`
+/// reproduces from that level. 2.12 authors a twelfth VOZ placement.
+const V212_QUALIFIED_MAPS: [MapPins; 9] = [
+    MapPins {
+        map: "mag_cosmodrome_final",
+        mode: 0,
+        level_sha256: "d49e5bd13f4d92735bb559711850a4600a43f4b97ea4df7447cd021f36d08b72",
+        clv_sha256: "43be2c62bb3e6669a7c06bb3e2117b26d99f374ff6571fd6f0ceda4371d9ae4d",
+        qualification_sha256: "5a14167fcb40d3359beefccfe893da507645179efd7de285e3a45ab07ed694dd",
+        providers: 3,
+    },
+    MapPins {
+        map: "mag_kennicott_final",
+        mode: 0,
+        level_sha256: "a2840b85384298d916b8011cc0f16ee501e5a936fd8dbd1a8047e8ec5ef70db7",
+        clv_sha256: "d841c2705acce2d8da27e90ccb0c7097b4e03f88521579e734c8ab0a91eaf957",
+        qualification_sha256: "76d639a69ef45e3ba8b44988ec625f63654599870e274bf88f3c6a7645853e47",
+        providers: 2,
+    },
+    MapPins {
+        map: "mag_remote_comms_final",
+        mode: 0,
+        level_sha256: "4581c2c874a62f96933489895d7d20b1dc404e7d4caad33e6b405e1ab04e83da",
+        clv_sha256: "85b2bd689fc7cc33ccc43fa646c677f2b6633506fb924e04bfc6eeb3919736fa",
+        qualification_sha256: "0fffe762671fd169ded9f70d01d87f6c960fec1fb153fb81231a113060b6c6a8",
+        providers: 3,
+    },
+    MapPins {
+        map: "mag_alaska_subpen_final",
+        mode: 1,
+        level_sha256: "266b774e9ac23a23b3aa80b75ea01a316851a33d5f1b1078d89310f416657ed6",
+        clv_sha256: "38d67b1fcc27e96fcdf051dd727d8e05b53d0c7b2e99036674e2cf5c8a2fc310",
+        qualification_sha256: "f51f34a698fa5bee10ca597ce18e1f4113de5454348ffd07d918f05885c12c34",
+        providers: 10,
+    },
+    MapPins {
+        map: "mag_panama_military_base_final",
+        mode: 1,
+        level_sha256: "a1309fe4460d24ce93ed58f7015b71ae6658364e4c6f205e3d7f7b7c69b80d0c",
+        clv_sha256: "13cc5cfa6bd2eb335e44421125c00b7d05a7e43bdc60490b5d539f8f9260fb7f",
+        qualification_sha256: "69cff2515a122948c224c985bc7df41c120b1f4b603e483517609ef336df4b82",
+        providers: 9,
+    },
+    MapPins {
+        map: "mag_voz_final",
+        mode: 1,
+        level_sha256: "4fb4c866e0597849baa086aa34edcfb864d5072630d82237f6bfc537fadac72e",
+        clv_sha256: "7c881beb633167fff39caef4a5dc968e4f9f822313f73ec35838c5b22a347b88",
+        qualification_sha256: "0338f69d4c4d03123ba50ee1ac021c409cf275200bde4a9576c91d70d9d07c6a",
+        providers: 12,
+    },
+    MapPins {
+        map: "mag_baku_final",
+        mode: 2,
+        level_sha256: "d65df6f53bc824f574de5cd6be8abebe4bd552547ab2b3b8d0206fcaeead55d8",
+        clv_sha256: "be77631333ceb10beb67c8a8145b8cc902cbece3a75a35ef1ce68b502dd3247a",
+        qualification_sha256: "bbd5f882560388fb1568875567c1c38ba4fd835c4fd73b30767b845c5e9b2408",
+        providers: 20,
+    },
+    MapPins {
+        map: "mag_canal_final",
+        mode: 2,
+        level_sha256: "29e2dce6365b51db54d12bc20a9de125faabf15b62f59f76bdb6853459ff0e8f",
+        clv_sha256: "68bfd55f0c0bb51bc1d48f81422c7f546a9f4869e976be74b4cdc59cb93abec4",
+        qualification_sha256: "6e588f736d6a7599f3a39f16daec39269fd4cdc688bf0c0e7c5dc0f97d447a0a",
+        providers: 20,
+    },
+    MapPins {
+        map: "mag_unalaska_final",
+        mode: 2,
+        level_sha256: "dcac9bfe7bf8039876ecf8c961c136a0d6bebf57550f010ada00c11159e1c74c",
+        clv_sha256: "0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
+        qualification_sha256: "032e80db3158bdea0599381b7b5cff609158adfb8b6c3b971f7729a18341d737",
+        providers: 21,
+    },
+];
+
+/// The pins for one map's level archive, from either source set.
+fn map_pins(map: &str, level_sha256: &str) -> Option<&'static MapPins> {
+    QUALIFIED_MAPS
+        .iter()
+        .chain(V212_QUALIFIED_MAPS.iter())
+        .find(|pins| pins.map == map && pins.level_sha256 == level_sha256)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,7 +349,7 @@ impl Catalog {
     }
 
     fn valid(&self) -> bool {
-        let Some(pins) = map_pins(&self.map) else {
+        let Some(pins) = map_pins(&self.map, &self.source.archive_sha256) else {
             return false;
         };
         let mut names = BTreeSet::new();
@@ -396,7 +479,20 @@ mod tests {
                 ("mag_unalaska_final", 2, 21),
             ]
         );
-        for pins in &QUALIFIED_MAPS {
+        let v212: Vec<_> = V212_QUALIFIED_MAPS
+            .iter()
+            .map(|pins| (pins.map, pins.mode, pins.providers))
+            .collect();
+        // The same maps and modes; 2.12 authors one more VOZ placement.
+        let expected: Vec<_> = counts
+            .iter()
+            .map(|&(map, mode, providers)| {
+                (map, mode, providers + usize::from(map == "mag_voz_final"))
+            })
+            .collect();
+        assert_eq!(v212, expected);
+        let all = || QUALIFIED_MAPS.iter().chain(V212_QUALIFIED_MAPS.iter());
+        for pins in all() {
             let raw = fixture_for(pins);
             assert!(parses(&raw), "{}", pins.map);
             let catalog = Catalog::from_bytes(&serde_json::to_vec(&raw).unwrap()).unwrap();
@@ -419,7 +515,20 @@ mod tests {
                 moved["mode"] = json!(mode);
                 assert!(!parses(&moved), "{} mode {mode}", pins.map);
             }
-            for other in QUALIFIED_MAPS.iter().filter(|other| other.map != pins.map) {
+            // The other source set's identity or witness never completes this one.
+            for other in all()
+                .filter(|other| other.map == pins.map && other.level_sha256 != pins.level_sha256)
+            {
+                for (field, value) in [
+                    ("clv_sha256", other.clv_sha256),
+                    ("qualification_sha256", other.qualification_sha256),
+                ] {
+                    let mut mixed = raw.clone();
+                    mixed["source"][field] = json!(value);
+                    assert!(!parses(&mixed), "{} {field} across builds", pins.map);
+                }
+            }
+            for other in all().filter(|other| other.map != pins.map) {
                 assert!(
                     catalog
                         .validate_binding(20231, other.map, other.mode, &spawn, &collision)
