@@ -203,6 +203,74 @@ fn a_structure_placed_on_a_bot_does_not_trap_it() {
     assert!(end[0] < 18., "{end:?}");
 }
 
+/// A pillar the body overlaps inside a tight closed ring of walls: no free
+/// standing room inside (so not an enclosed room), and the ring's inner
+/// faces are not part of the overlap.
+fn lodging_pocket() -> CollisionWorld {
+    boxes(&[
+        ([-0.2, 0., -0.2], [0.2, 2.5, 0.2]),
+        ([-0.9, 0., -0.9], [0.9, 2.5, -0.6]),
+        ([-0.9, 0., 0.6], [0.9, 2.5, 0.9]),
+        ([-0.9, 0., -0.6], [-0.6, 2.5, 0.6]),
+        ([0.6, 0., -0.6], [0.9, 2.5, 0.6]),
+    ])
+}
+
+#[test]
+fn a_body_lodged_in_a_structure_is_held_until_it_passes_through_structures() {
+    let floor = floor_world();
+    let mut sequences = SequenceCollisionState::default();
+    sequences.synthetic_structure_mesh(
+        3,
+        Pose::at([20., 0., 10.]),
+        lodging_pocket(),
+        Some(PACK_LAYER),
+    );
+    let structures = snapshot(&sequences);
+    let world = with(&floor, &structures);
+    let start = [20., 0., 10.];
+    let body = Body::default();
+    assert!(structures.body_penetrates(start, body).unwrap());
+    assert!(!structures.enclosed(start));
+    let east = [4.5, 0., 0.];
+    let held = walk(&world, start, east);
+    assert!(held[0] < 20.6, "walked out of the pocket: {held:?}");
+
+    // Passing through structures, it walks out; the floor still carries it.
+    let mut grid = crate::actor_collision::ActorGrid::default();
+    grid.set_structure_passing(1);
+    let terrain = WorldTerrain::new(Some(&world), "synthetic")
+        .unwrap()
+        .with_actors(crate::actor_collision::Query {
+            grid: &grid,
+            actor: 1,
+        });
+    let mut motion = Motion::new([start[0], start[1] + 0.01, start[2]]);
+    motion = terrain.advance(motion, [0.; 3], 0.5, body).unwrap();
+    for _ in 0..60 {
+        motion = terrain.advance(motion, east, 0.05, body).unwrap();
+    }
+    assert!(motion.position[0] > 25., "{motion:?}");
+    assert!(
+        motion.grounded && motion.position[1].abs() < 0.05,
+        "{motion:?}"
+    );
+
+    // Another bot's movement is still held by every structure.
+    let terrain = WorldTerrain::new(Some(&world), "synthetic")
+        .unwrap()
+        .with_actors(crate::actor_collision::Query {
+            grid: &grid,
+            actor: 2,
+        });
+    let mut motion = Motion::new([15., 0.01, 10.]);
+    motion = terrain.advance(motion, [0.; 3], 0.5, body).unwrap();
+    for _ in 0..60 {
+        motion = terrain.advance(motion, east, 0.05, body).unwrap();
+    }
+    assert!(motion.position[0] < 20. - 0.9, "{motion:?}");
+}
+
 #[test]
 fn a_bunker_shell_blocks_except_at_its_door() {
     let floor = floor_world();

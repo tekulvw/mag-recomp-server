@@ -624,8 +624,13 @@ impl<'a> WorldTerrain<'a> {
         // The mode's placed structures in their current state: intact walls,
         // gates and shells stop the body like static geometry does. Both body
         // shapes sweep their box (radius, height): conservative for a capsule,
-        // whose lowest point may sit just below the feet.
-        if let Some(structures) = self.world.bot_structures() {
+        // whose lowest point may sit just below the feet. A bot the progress
+        // watchdog found lodged in a structure passes through them.
+        if let Some(structures) = self.world.bot_structures()
+            && !self
+                .actors
+                .is_some_and(|q| q.grid.passes_structures(q.actor))
+        {
             let mut work = crate::bot_structure_collision::STRUCTURE_WORK_LIMIT;
             let low = if body.shape.capsule().is_some() {
                 body.bottom().min(0.0)
