@@ -9,6 +9,10 @@ half-extents are half of each scale. A point is enclosed when, on every box
 axis, its offset from the centre is within the half-extent plus the caller's
 padding radius. The uniform Scale field is not used by that construction.
 
+`--source-set` (required) selects the build: with retail-v2.12 every level archive must be
+one of the set's pinned clean level overlays (with its pinned CLV) and the optional game
+archive must be the set's script overlay; retail-v1.0 accepts the v1.0 game archive.
+
 This reads static authored data only. It does not establish which character
 reference point or padding the original client uses for the interaction prompt,
 the client's facing gate, native trigger-index order, runtime pool IDs or live
@@ -22,8 +26,11 @@ from pathlib import Path
 import re
 import runpy
 import struct
+import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
 FORMAT = 'mag_retail_objective_trigger_volumes'
 BOX_CLASS = 'TriggerVolumeBoxProperties'
 TRIGGER_CLASS = 'ObjectiveTriggerProperties'
@@ -122,21 +129,24 @@ def project_level(graph, instances, classes, euler_basis):
             'counts': {'objectives': len(by_objective), 'triggers': len(triggers)}}
 
 
-def configured(game_archive, spawns):
+def configured(game_archive, spawns, source_set=None):
     """Optional map identity annotation from the global settings archive."""
     if game_archive is None:
         return {}
-    arc = spawns['Psarc'](game_archive.read_bytes())
+    raw = game_archive.read_bytes()
+    if source_set is not None:
+        source_sets.check(source_set, 'game_archive', raw)
+    arc = spawns['Psarc'](raw)
     settings = arc.extract(arc.names.index('/run/mag/ps3/settings/gameproperties.zpr') + 1).decode()
     return {row['map']: {k: row[k] for k in ('display_name', 'mode', 'owner_faction')}
             for row in spawns['catalog_settings'](settings)}
 
 
-def extract(disc, game_archive=None, only=None):
+def extract(disc, game_archive=None, only=None, source_set=None):
     spawns = runpy.run_path(str(TOOLS / 'extract-retail-spawns.py'))
     maps_tool = runpy.run_path(str(TOOLS / 'extract-retail-maps.py'))
     helpers = runpy.run_path(str(TOOLS / 'retail_map_helpers.py'))
-    identity = configured(game_archive, spawns)
+    identity = configured(game_archive, spawns, source_set)
     paths = sorted((disc / LEVELS).glob('*.psarc'))
     if only:
         paths = [p for p in paths if p.stem in only]
@@ -148,6 +158,7 @@ def extract(disc, game_archive=None, only=None):
         archive = spawns['Psarc'](raw_archive)
         member = '/run/mag/ps3/levels/%s/%s.clv' % (path.stem, path.stem)
         data = archive.extract(archive.names.index(member) + 1)
+        spawns['check_level'](source_set, path.stem, raw_archive, data)
         clv = spawns['retail_clv'](data)
         graph = maps_tool['objective_graph'](data, spawns)
         level = project_level(graph, clv.tables('InstanceProperties'), classes_by_token(clv), helpers['euler_basis'])
@@ -155,7 +166,8 @@ def extract(disc, game_archive=None, only=None):
                      'source': {'archive': LEVELS + '/' + path.name, 'archive_sha256': sha(raw_archive),
                                 'clv_member': member, 'clv_sha256': sha(data)},
                      **level})
-    return {'schema_version': 1, 'format': FORMAT, 'application_id': 20231,
+    built = {} if source_set in (None, source_sets.V1) else {'source_set': source_set}
+    return {'schema_version': 1, 'format': FORMAT, 'application_id': 20231, **built,
             'volume_semantics': 'oriented_box_half_scale', 'maps': maps,
             'counts': {'maps': len(maps), 'objectives': sum(m['counts']['objectives'] for m in maps),
                        'triggers': sum(m['counts']['triggers'] for m in maps)},
@@ -164,7 +176,9 @@ def extract(disc, game_archive=None, only=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--disc', type=Path, required=True)
+    source_sets.add_argument(parser)
+    parser.add_argument('--disc', type=Path, required=True,
+                        help="disc-layout directory with PS3_GAME/USRDIR/run/mag/ps3/levels (2.12: the set's clean level overlays)")
     parser.add_argument('--game-archive', type=Path, help='Optional global game.psarc; adds map mode/faction identity')
     parser.add_argument('--map', action='append', help='Restrict to this level name; repeatable')
     parser.add_argument('--output', type=Path, required=True)
@@ -172,7 +186,7 @@ def main():
     args = parser.parse_args()
     require(not args.output.resolve().is_relative_to(args.disc.resolve()), 'output must be outside the original disc')
     require(not args.output.resolve().is_relative_to(TOOLS.parents[1]), 'output must be outside the source checkout')
-    data = extract(args.disc, args.game_archive, args.map)
+    data = extract(args.disc, args.game_archive, args.map, args.source_set)
     raw = (json.dumps(data, indent=1, allow_nan=False) + '\n').encode()
     if args.check:
         require(args.output.read_bytes() == raw, 'objective volume catalog differs from regeneration')

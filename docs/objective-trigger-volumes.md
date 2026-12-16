@@ -7,10 +7,12 @@ write it outside the source checkout and never commit it. Public tests use only
 invented values.
 
 ```sh
-python3 tools/extraction/extract-retail-objective-volumes.py --disc DISC [--game-archive GAME] [--map LEVEL]... --output OBJECTIVE_VOLUMES
+python3 tools/extraction/extract-retail-objective-volumes.py --source-set SET --disc DISC [--game-archive GAME] [--map LEVEL]... --output OBJECTIVE_VOLUMES
 ```
 
-`--game-archive` only adds the configured map name, mode and owning faction.
+`--source-set` (`retail-v1.0` or `retail-v2.12`) is required; with 2.12 every level
+archive must be one of the set's pinned clean level overlays and `--game-archive` its
+script overlay. `--game-archive` only adds the configured map name, mode and owning faction.
 `--map` restricts extraction to named levels. `--check` regenerates in memory
 and requires the existing output to be byte-identical.
 

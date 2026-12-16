@@ -14,7 +14,9 @@ import argparse, collections, csv, hashlib, json, math, re, struct
 import sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools/collision'))
+sys.path.insert(0,str(ROOT/'tools/extraction'))
 from archive import Psarc
+import source_sets
 
 SPAWN_TYPES={-1:'SpawnPointTypeUndefined',0:'SpawnPointBasic',1:'SpawnPointHALO',2:'SpawnPointNaval',3:'SpawnPointAPC',4:'SpawnPointHelo',5:'SpawnPointLALODropZone',6:'SpawnPointBeachhead',7:'SpawnPointMotorPool',8:'SpawnPointFieldHospital',9:'SpawnPointEscortVehicle'}
 CATEGORIES={0:'SpawnPointCategoryInsertion',1:'SpawnPointCategoryAlternate',2:'SpawnPointCategoryForward'}
@@ -103,11 +105,19 @@ def retail_clv(data):
 def evidence(table):
  return {k:table[k] for k in ('offset','end','source_sha256')}
 
-def extract_map(path,info):
+def check_level(source_set,map_name,archive,clv):
+ """With a source set that pins its levels (2.12), refuse any other level archive or CLV."""
+ if source_set is None or not source_sets.has_level(source_set,map_name):
+  if source_set is not None and source_set!=source_sets.V1:raise ValueError(f'{source_set} pins no level archive for {map_name}')
+  return
+ source_sets.check_level(source_set,map_name,archive)
+ if sha(clv)!=source_sets.level_clv(source_set,map_name):raise ValueError(f'{map_name}: CLV is not the {source_set} source')
+
+def extract_map(path,info,source_set=None):
  archive=path.read_bytes();arc=Psarc(archive);names=arc.names;extract=arc.extract
  members=[(i,n) for i,n in enumerate(names,1) if n.endswith('.clv')]
  if len(members)!=1:raise ValueError(f'Expected one CLV: {path}')
- index,member=members[0];data=extract(index);clv=retail_clv(data)
+ index,member=members[0];data=extract(index);check_level(source_set,path.stem,archive,data);clv=retail_clv(data)
  definitions=clv.tables('SpawnPointProperties');props={p['name_token']:p for p in definitions}
  assert len(props)==len(definitions)
  instances=clv.tables('InstanceProperties');spawns=[i for i in instances if i['preceding_token'] in props]
@@ -124,14 +134,17 @@ def extract_map(path,info):
  counts={'spawn_definitions':len(props),'spawn_instances':len(points),'all_instance_records':len(instances),'platoon_property_records':len(platoons),'squad_reference_entries':len(refs),'resolved_squad_reference_entries':len(refs)-len(unresolved),'unique_squad_groups':len({(r['team'],r['platoon_id'],r['squad']) for r in refs}),'spawn_instances_without_structured_squad_link':sum(not p['squad_links'] for p in points),'user_classes':dict(collections.Counter(p['user_class_name'] for p in points)),'active_instances':sum(p['active'] for p in points),'inactive_instances':sum(not p['active'] for p in points),'teams':dict(collections.Counter(p['match_side'] for p in points)),'types':dict(collections.Counter(p['spawn_type_name'] for p in points))}
  return {'map':info,'source':{'archive':str(path),'archive_bytes':len(archive),'archive_sha256':sha(archive),'clv_member':member,'clv_bytes':len(data),'clv_sha256':sha(data),'tokenmap_members':[n for n in names if 'tokenmap' in n.lower()]},'counts':counts,'parser_audit':clv.audit,'unresolved_squad_references':unresolved,'points':points}
 
+BUILD_LABELS={source_sets.V1:'BCUS98110 01.00',source_sets.V212:'BCUS98110 02.12 (content level 489979)'}
+
 def main():
  parser=argparse.ArgumentParser(description=__doc__)
- parser.add_argument('--disc',type=Path,required=True,help="original retail disc dump directory containing PS3_GAME")
- parser.add_argument('--game-archive',type=Path,required=True,help='decrypted retail game.psarc (sha256 b49c9435...)')
+ source_sets.add_argument(parser)
+ parser.add_argument('--disc',type=Path,required=True,help="disc-layout directory containing PS3_GAME/USRDIR/run/mag/ps3/levels (2.12: the set's clean level overlays)")
+ parser.add_argument('--game-archive',type=Path,required=True,help="the source set's game_archive (v1.0: decrypted game.psarc; 2.12: the script overlay)")
  parser.add_argument('--output',type=Path,required=True)
  args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
  game=args.game_archive.read_bytes()
- if sha(game)!='b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f':raise ValueError('Wrong retail game settings archive')
+ source_sets.check(args.source_set,'game_archive',game)
  arc=Psarc(game);names=arc.names;extract=arc.extract;settings_name='/run/mag/ps3/settings/gameproperties.zpr';settings=extract(names.index(settings_name)+1)
  configured=catalog_settings(settings.decode());byname={m['map']:m for m in configured};maps=[]
  training_name='/run/mag/ps3/scripts/training_missions.zpr';training=extract(names.index(training_name)+1)
@@ -144,7 +157,7 @@ def main():
   info=byname.get(path.stem)
   if info is None:
    info={'map':path.stem,'display_name':None,'owner_faction':None,'owner_faction_enum':None,'mode':'Training (filename inference)','mode_enum':None,'source':'Physical archive; absent from multiplayer GameLevelData configuration','filename_faction_hint':next((f for s,f in [('raven','Raven'),('sver','SVER'),('valor','Valor')] if s in path.stem),None)}
-  result=extract_map(path,info);maps.append(result);dump(args.output/(path.stem+'.json'),result);print(path.stem,json.dumps(result['counts']),flush=True)
+  result=extract_map(path,info,args.source_set);maps.append(result);dump(args.output/(path.stem+'.json'),result);print(path.stem,json.dumps(result['counts']),flush=True)
  groups=[]
  for m in maps:
   grouped=collections.defaultdict(list)
@@ -160,6 +173,6 @@ def main():
   for m in maps:
    for p in m['points']:
     row={k:m['map'][k] for k in ('map','display_name','mode','owner_faction')};row.update({k:p[k] for k in ('catalog_id','team','faction','name_token','active','radius','spawn_type','user_class','category')});row.update(zip(('x','y','z'),p['position_xyz']));row.update(zip(('rotate_x','rotate_y','rotate_z'),p['rotation_xyz']));row['squad_links']=';'.join(f"team{r['team']}/platoon{r['platoon_id']}/{r['squad']}/slot{r['slot']}" for r in p['squad_links']);writer.writerow(row)
- summary={'schema_version':1,'build':'BCUS98110 01.00','scope':'Every SpawnPointProperties-linked instance in all physical retail map archives','source_disc':str(args.disc),'game_archive_sha256':sha(game),'settings_member':settings_name,'settings_sha256':sha(settings),'training_member':training_name,'training_sha256':sha(training),'localized_names_member':localized_name,'localized_names_sha256':sha(localized),'map_count':len(maps),'configured_but_not_bundled':[m for m in configured if m['map'] not in {r['map']['map'] for r in maps}],'total_spawn_instances':sum(len(m['points']) for m in maps),'total_squad_groups':len(groups),'total_squad_references':sum(m['counts']['squad_reference_entries'] for m in maps),'unresolved_squad_references':sum(len(m['unresolved_squad_references']) for m in maps),'maps':[{'metadata':m['map'],'source':m['source'],'counts':m['counts'],'file':m['map']['map']+'.json'} for m in maps],'rotation_units':'Raw RotateX/Y/Z floats; degrees is a prototype-derived interpretation, not retail runtime validation','team_labels_source':'Retail gameproperties.zpr explicitly comments Team 0 is attacker and Team 1 defender; training interpretation not independently confirmed','enum_labels_source':'Prototype DWARF enum declarations; retail numeric values retained and not independently runtime-validated','limitations':['Static authored locations, not runtime activation, collision clearance or network pool IDs.','Retail token spellings are unavailable; identifiers remain opaque hex values.','Attacking faction is match-selected; defending faction follows retail map owner.','Faction Exercise uses its configured owning faction for both teams.','Training map selection is faction-specific in training_missions.zpr; per-team character faction remains unknown.','SPType/Category/UserClass descriptive labels follow prototype DWARF; raw retail numbers remain authoritative.'],'output_files':{p.name:sha(p.read_bytes()) for p in sorted(args.output.glob('*')) if p.is_file() and p.name!='catalog.json'}}
+ summary={'schema_version':1,'build':BUILD_LABELS[args.source_set],'scope':'Every SpawnPointProperties-linked instance in all physical retail map archives','source_disc':str(args.disc),'game_archive_sha256':sha(game),'settings_member':settings_name,'settings_sha256':sha(settings),'training_member':training_name,'training_sha256':sha(training),'localized_names_member':localized_name,'localized_names_sha256':sha(localized),'map_count':len(maps),'configured_but_not_bundled':[m for m in configured if m['map'] not in {r['map']['map'] for r in maps}],'total_spawn_instances':sum(len(m['points']) for m in maps),'total_squad_groups':len(groups),'total_squad_references':sum(m['counts']['squad_reference_entries'] for m in maps),'unresolved_squad_references':sum(len(m['unresolved_squad_references']) for m in maps),'maps':[{'metadata':m['map'],'source':m['source'],'counts':m['counts'],'file':m['map']['map']+'.json'} for m in maps],'rotation_units':'Raw RotateX/Y/Z floats; degrees is a prototype-derived interpretation, not retail runtime validation','team_labels_source':'Retail gameproperties.zpr explicitly comments Team 0 is attacker and Team 1 defender; training interpretation not independently confirmed','enum_labels_source':'Prototype DWARF enum declarations; retail numeric values retained and not independently runtime-validated','limitations':['Static authored locations, not runtime activation, collision clearance or network pool IDs.','Retail token spellings are unavailable; identifiers remain opaque hex values.','Attacking faction is match-selected; defending faction follows retail map owner.','Faction Exercise uses its configured owning faction for both teams.','Training map selection is faction-specific in training_missions.zpr; per-team character faction remains unknown.','SPType/Category/UserClass descriptive labels follow prototype DWARF; raw retail numbers remain authoritative.'],'output_files':{p.name:sha(p.read_bytes()) for p in sorted(args.output.glob('*')) if p.is_file() and p.name!='catalog.json'}}
  dump(args.output/'catalog.json',summary)
 if __name__=='__main__':main()

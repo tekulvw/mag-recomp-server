@@ -9,7 +9,7 @@ which fills all 32 squads. Squad addresses are the same under both policies; see
 [spawn catalog capacity](extraction.md#spawn-catalog-capacity).
 
 ```sh
-python3 tools/extraction/build-retail-spawn-catalog.py \
+python3 tools/extraction/build-retail-spawn-catalog.py --source-set SET \
   --disc DISC --game-archive GAME --map MAP --active 0/0/0 \
   --attacking-faction FACTION --output SPAWNS
 ```

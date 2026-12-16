@@ -2,7 +2,10 @@
 """Project original Sabotage objective/control metadata; never execute original Lua.
 
 Supports the three retail Sabotage maps listed in SABOTAGE_MAPS. Each map pins
-its level archive/CLV identity, configured defender and authored cardinalities.
+its configured defender and authored cardinalities; `--source-set` (required) selects
+the build whose level archive, CLV and game archive identities are accepted: the v1.0
+pins below, or the 2.12 source set's clean level overlays and script overlay. A 2.12
+run never reads a v1.0 input.
 
 No native resources, runtime object identities or general Lua interpretation are
 supplied. Typed CLV fields retain raw bytes/offsets for unresolved semantics.
@@ -18,6 +21,9 @@ import struct
 import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+
 GAME_SHA = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 MAP = 'mag_cosmodrome_final'
 # Identity pins and authored cardinalities per supported retail Sabotage map.
@@ -42,10 +48,14 @@ SABOTAGE_MAPS = {
 }
 
 
-def map_profile(map_name):
+def map_profile(map_name, source_set=source_sets.V1):
     """Return the pinned identity/cardinality profile and member paths for one map."""
     require(map_name in SABOTAGE_MAPS, 'Unsupported retail Sabotage map: ' + str(map_name))
-    profile = dict(SABOTAGE_MAPS[map_name], map=map_name,
+    row = dict(SABOTAGE_MAPS[map_name])
+    if source_set != source_sets.V1:
+        row.update(level_sha256=source_sets.identity(source_set, source_sets.level_role(map_name)),
+                   clv_sha256=source_sets.level_clv(source_set, map_name))
+    profile = dict(row, map=map_name,
                    level='PS3_GAME/USRDIR/run/mag/ps3/levels/' + map_name + '.psarc',
                    clv='/run/mag/ps3/levels/' + map_name + '/' + map_name + '.clv')
     return profile
@@ -61,6 +71,19 @@ MEMBERS = {
     'scripts/game_objective_descriptions/gametype_64_descriptions.zpr': '31f8dfd74957f2855d11509510055c659c56ad778cdf7e626a27b1d70375ba87',
     'scripts/game_objective_descriptions/gametype_description_table_locations.zpr': '7316233becc911e5782aaccc2ca8d60e2416c734609130833601b406983fe93c',
 }
+# The same members inside the 2.12 game archive (be9db71b). Three are byte-identical to v1.0;
+# the description table locations changed.
+V212_MEMBERS = dict(MEMBERS, **{
+    'scripts/game_objective_descriptions/gametype_description_table_locations.zpr': '2b8dcc51df552efef88ad2d962773b1b4728542a99b14382c9e3ea3065ebb840',
+})
+
+
+def build_inputs(source_set):
+    """(game archive SHA-256, script members) a source set's projection reads."""
+    if source_set == source_sets.V1:
+        return GAME_SHA, MEMBERS
+    require(source_set == source_sets.V212, f'Unsupported source set {source_set!r}')
+    return source_sets.identity(source_set, 'game_archive'), V212_MEMBERS
 
 
 def require(condition, message):
@@ -135,6 +158,44 @@ def instance_rows(instances, token):
     return rows
 
 
+def squad_objective_lists(raw_clv):
+    """Every authored squad objective list of one level CLV, in any mode.
+
+    Returns rows {team, platoon, squad, squad_index, entries: [{objective_token, order}]} with
+    squad_index = 16 * team + 4 * platoon + squad; entries keep authored list order (duplicates
+    included). Authored data only: which objectives the client creates is separate evidence.
+    """
+    x = runpy.run_path(str(TOOLS / 'extract-retail-spawns.py'))
+    clv = x['retail_clv'](raw_clv)
+    for classname in ('SquadObjectiveListPropTable', 'PlatoonProperties'):
+        register(clv, classname)
+    instances = clv.tables('InstanceProperties')
+    platoons = {}
+    for table in clv.tables('PlatoonProperties'):
+        prop = values(table['fields'])
+        name = values(instance_rows(instances, table['name_token'])[0]['fields'])['Name']
+        require(name not in platoons, 'Duplicate platoon instance')
+        platoons[name] = (prop['Team'], prop['ID'])
+    rows, seen = [], set()
+    for table in clv.tables('SquadObjectiveListPropTable'):
+        instance_rows(instances, table['name_token'])
+        prop = values(decoded_fields(clv, table['fields']))
+        require(prop['Platoon'] in platoons, 'Unresolved squad list platoon')
+        team, platoon = platoons[prop['Platoon']]
+        squad = prop['Squad']
+        require(all(type(v) is int for v in (team, platoon, squad)) and team in (0, 1)
+                and 0 <= platoon < 4 and 0 <= squad < 4, 'Invalid authored squad address')
+        address = 16 * team + 4 * platoon + squad
+        require(address not in seen, 'Duplicate authored squad objective list')
+        seen.add(address)
+        entries = []
+        for entry in prop['SquadObjectives']:
+            target = values(entry['fields'])
+            entries.append({'objective_token': target['Objective'], 'order': target['Order']})
+        rows.append({'team': team, 'platoon': platoon, 'squad': squad, 'squad_index': address, 'entries': entries})
+    return sorted(rows, key=lambda row: row['squad_index'])
+
+
 def script_facts(raw):
     """Convert a hash-pinned literal Lua subset to data; never emit/execute code.
 
@@ -188,13 +249,14 @@ def cardinality(profile, key, actual, message):
     require(actual == profile[key], message)
 
 
-def project(disc, game_archive, map_name=MAP):
-    profile = map_profile(map_name)
+def project(disc, game_archive, map_name=MAP, source_set=source_sets.V1):
+    profile = map_profile(map_name, source_set)
+    game_sha, members = build_inputs(source_set)
     level, clv_member = profile['level'], profile['clv']
     x = runpy.run_path(str(TOOLS / 'extract-retail-spawns.py'))
     maps = runpy.run_path(str(TOOLS / 'extract-retail-maps.py'))
     helpers = runpy.run_path(str(TOOLS / 'retail_map_helpers.py'))
-    game = x['Psarc'](checked(game_archive.read_bytes(), GAME_SHA, 'game.psarc'))
+    game = x['Psarc'](checked(game_archive.read_bytes(), game_sha, 'game.psarc'))
     def member(relative):
         path = '/run/mag/ps3/' + relative
         return game.extract(game.names.index(path) + 1)
@@ -228,7 +290,7 @@ def project(disc, game_archive, map_name=MAP):
     cardinality(profile, 'records', tuple(len(records[c]) for c in records),
                 'Unexpected control/list/platoon counts')
     resources = []
-    for path, expected in MEMBERS.items():
+    for path, expected in members.items():
         data = checked(member(path), expected, path)
         resources.append({'member': '/run/mag/ps3/' + path, 'bytes': len(data),
                           'sha256': sha(data),
@@ -255,7 +317,7 @@ def project(disc, game_archive, map_name=MAP):
     cardinality(profile, 'controls', len(controls), 'Missing original control argument binding')
     triggers = []
     forward = []
-    spawn = x['extract_map'](disc / level, configured[0])
+    spawn = x['extract_map'](disc / level, configured[0], source_set)
     by_token = {p['name_token']: p for p in spawn['points']}
     for definition in graph['definitions']:
         field = definition['fields']
@@ -274,16 +336,19 @@ def project(disc, game_archive, map_name=MAP):
                             'runtime_policy': 'Unsupported inactive authored LALO; metadata only, not selectable or activated by this projection.'})
     require(len(triggers) == profile['triggers'] and len(forward) == profile['forward_spawns'],
             'Unexpected authored objective links')
-    return {'schema_version': 1, 'format': 'mag_retail_sabotage_objective_metadata',
-            'application_id': 20231, 'map': configured[0], 'runtime_indices_verified': False,
-            'source': {'game_archive_sha256': GAME_SHA, 'level_archive': level,
+    source = {'game_archive_sha256': game_sha, 'level_archive': level,
                        'level_archive_sha256': profile['level_sha256'], 'clv_member': clv_member,
                        'clv_sha256': profile['clv_sha256'], 'settings_member': '/run/mag/ps3/settings/gameproperties.zpr',
                        'settings_sha256': sha(settings),
                        'projector': 'tools/extraction/project-retail-sabotage-objectives.py',
                        'readers': ['tools/extraction/extract-retail-spawns.py',
                                    'tools/extraction/extract-retail-maps.py',
-                                   'tools/extraction/retail_map_helpers.py', 'tools/collision/archive.py']},
+                                   'tools/extraction/retail_map_helpers.py', 'tools/collision/archive.py']}
+    if source_set != source_sets.V1:
+        source['source_set'] = source_set
+    return {'schema_version': 1, 'format': 'mag_retail_sabotage_objective_metadata',
+            'application_id': 20231, 'map': configured[0], 'runtime_indices_verified': False,
+            'source': source,
             'objectives': graph, 'trigger_links': triggers,
             'script_objects': records['ScriptObjectProperties'],
             'control_argument_bindings': controls,
@@ -301,7 +366,9 @@ def project(disc, game_archive, map_name=MAP):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--disc', type=Path, required=True)
+    source_sets.add_argument(parser)
+    parser.add_argument('--disc', type=Path, required=True,
+                        help="disc-layout directory with PS3_GAME/USRDIR/run/mag/ps3/levels (2.12: the set's clean level overlays)")
     parser.add_argument('--game-archive', type=Path, required=True)
     parser.add_argument('--map', default=MAP, choices=tuple(SABOTAGE_MAPS),
                         help='Retail Sabotage map; defaults to ' + MAP)
@@ -313,7 +380,7 @@ def main():
         require(output != args.game_archive.resolve() and not output.is_relative_to(args.disc.resolve()),
                 'Output cannot replace original assets')
         require(args.check or not args.output.exists(), 'Output already exists; use --check')
-        result = project(args.disc, args.game_archive, args.map)
+        result = project(args.disc, args.game_archive, args.map, args.source_set)
         encoded = (json.dumps(result, indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             require(args.output.read_bytes() == encoded, 'Objective projection differs')
