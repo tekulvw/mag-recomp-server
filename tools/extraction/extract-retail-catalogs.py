@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Extract the retail skill and structure catalogs from the original game archive.
 
-Reads the decrypted retail game.psarc directly (sha256 pinned) with the existing
-literal Lua/ZPR parser; nothing is executed. Item ordinals come from
-gameplay/data/retail-items.json (extract-item-catalog.py --game-archive).
+Reads the --source-set's game archive directly (SHA-256 pinned by the set) with the existing
+literal Lua/ZPR parser; nothing is executed. Item ordinals come from that archive's item catalog
+(extract-item-catalog.py --game-archive; for 2.12 the set's pinned `items`). The 2.12 path writes
+only the skill catalog: the structure catalog's native rules have no 2.12 source.
 --check regenerates in memory and requires byte-identical output files.
 Prototype-recovered native constants are carried as flagged, unverified-for-retail.
 """
@@ -16,6 +17,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 PARSER = ROOT/'tools/extraction/extract-item-catalog.py'
+sys.path.insert(0, str(ROOT/'tools/extraction'))
+import source_sets  # noqa: E402
 SCRIPTS = '/run/mag/ps3/'
 STRUCTURE_SOURCES = (
     'scripts/vehicles.zpr', 'scripts/vehicle_damagemodel.lua', 'scripts/vehicle_collision_info.lua',
@@ -34,20 +37,27 @@ def encode(value):
     return (json.dumps(value, indent=2)+'\n').encode()
 
 
-def open_archive(path, parser):
+def open_archive(path, source_set):
     sys.path.insert(0, str(ROOT/'tools/collision'))
     from archive import Psarc
     raw = path.read_bytes()
-    if sha(raw) != parser['RETAIL_ARCHIVE_HASH']:
-        raise SystemExit('Wrong retail game.psarc')
+    try:
+        digest = source_sets.check(source_set, 'game_archive', raw)
+    except ValueError as error:
+        raise SystemExit(str(error))
     archive = Psarc(raw)
-    return sha(raw), lambda name: archive.extract(archive.names.index(SCRIPTS+name)+1)
+    return digest, lambda name: archive.extract(archive.names.index(SCRIPTS+name)+1)
 
 
-def render(archive_path, items_path, skills_output, structures_output, native_rules_path):
+def render(archive_path, items_path, skills_output, structures_output, native_rules_path, source_set=source_sets.V1):
     parser = runpy.run_path(str(PARSER))
-    archive_sha, member = open_archive(archive_path, parser)
+    archive_sha, member = open_archive(archive_path, source_set)
     item_bytes = items_path.read_bytes(); items = json.loads(item_bytes)
+    if 'items' in source_sets.get(source_set)['roles']:
+        try:
+            source_sets.check(source_set, 'items', item_bytes)
+        except ValueError as error:
+            raise SystemExit(str(error))
     if items['application_id'] != 20231 or items['schema_version'] != 2 or items['build']['source_archive_sha256'] != archive_sha:
         raise SystemExit('retail item catalog does not come from this archive; run extract-item-catalog.py --game-archive first')
     skills_raw = member('scripts/character_skills.zpr')
@@ -61,6 +71,8 @@ def render(archive_path, items_path, skills_output, structures_output, native_ru
               'source_sha256': {'game.psarc': archive_sha, 'character_skills.zpr': sha(skills_raw),
                                 'gameplay/data/retail-items.json': sha(item_bytes)},
               'equipment_token_item_refs': bindings, 'table': table}
+    if structures_output is None:
+        return {skills_output: encode(skills)}
 
     source_bytes = {name: member(name) for name in STRUCTURE_SOURCES}
     resources, literals = {}, {}
@@ -126,18 +138,23 @@ def render(archive_path, items_path, skills_output, structures_output, native_ru
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--game-archive', type=Path, required=True, help='decrypted retail game.psarc (sha256 b49c9435...)')
+    source_sets.add_argument(p)
+    p.add_argument('--game-archive', type=Path, required=True, help="the source set's game_archive")
     p.add_argument('--items', type=Path, required=True)
     p.add_argument('--skills-output', type=Path, required=True)
-    p.add_argument('--structures-output', type=Path, required=True)
-    p.add_argument('--native-rules', type=Path, required=True, help='externally verified structure native_rules object; constants are not in authored resources')
+    p.add_argument('--structures-output', type=Path, help='retail-v1.0 only')
+    p.add_argument('--native-rules', type=Path, help='retail-v1.0 only: externally verified structure native_rules object; constants are not in authored resources')
     p.add_argument('--check', action='store_true')
     a = p.parse_args()
-    sources = {v.resolve() for v in (a.game_archive, a.items, a.native_rules)}
-    outputs = (a.skills_output, a.structures_output)
-    if len({v.resolve() for v in outputs}) != 2 or any(v.resolve() in sources for v in outputs):
+    if a.source_set == source_sets.V1 and not (a.structures_output and a.native_rules):
+        p.error('retail-v1.0 requires --structures-output and --native-rules')
+    if a.source_set != source_sets.V1 and (a.structures_output or a.native_rules):
+        p.error(f'{a.source_set} writes only the skill catalog (no structure native rules for this build)')
+    sources = {v.resolve() for v in (a.game_archive, a.items, a.native_rules) if v}
+    outputs = [v for v in (a.skills_output, a.structures_output) if v]
+    if len({v.resolve() for v in outputs}) != len(outputs) or any(v.resolve() in sources for v in outputs):
         p.error('outputs must be distinct and separate from source inputs')
-    outputs = render(a.game_archive, a.items, a.skills_output, a.structures_output, a.native_rules)
+    outputs = render(a.game_archive, a.items, a.skills_output, a.structures_output, a.native_rules, a.source_set)
     if a.check:
         bad = [str(path) for path, raw in outputs.items() if not path.is_file() or path.read_bytes() != raw]
         if bad:

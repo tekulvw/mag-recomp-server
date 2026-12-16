@@ -6,8 +6,13 @@ import json
 import math
 from pathlib import Path
 import runpy
+import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+# Game-property pins of build-retail-spawn-catalog.py, by source set.
+BUILDER_SETS = {source_sets.V1: 'v1', source_sets.V212: 'v212'}
 
 
 def require(condition, message):
@@ -47,13 +52,14 @@ def project_rules(rules, source, spawn, spawn_sha256, game_sha256, level_name=No
                 provenance=provenance)
 
 
-def project(game_path, spawn_raw, build='v1'):
-    """v1 reads the mode's table; v212 reads the spawn map's own level table (2.12 keeps one
-    copy per level, and each row must name its own)."""
+def project(game_path, spawn_raw, source_set):
+    """v1.0 reads the mode's table; 2.12 reads the spawn map's own level table (2.12 keeps one
+    copy per level, and each row must name its own). The game archive must be the set's own."""
     builder = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
+    build = BUILDER_SETS[source_set]
     sources = builder['SOURCE_SETS'][build]
     original = game_path.read_bytes()
-    require(sha(original) in sources['game_archives'], 'Wrong original retail game archive')
+    source_sets.check(source_set, 'game_archive', original)
     archive = builder['extractor']().Psarc(original)
     member = '/run/mag/ps3/settings/gameproperties.zpr'
     raw = archive.extract(archive.names.index(member) + 1)
@@ -74,8 +80,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('game-archive', 'spawn-catalog', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--build', choices=('v1', 'v212'), default='v1',
-                        help='game-property source set (default v1)')
+    source_sets.add_argument(parser)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     try:
@@ -85,7 +90,7 @@ def main():
         }, 'Output must be outside the source checkout and inputs')
         raw = args.spawn_catalog.read_bytes()
         require(len(raw) <= 1_048_576, 'Spawn input exceeds bound')
-        encoded = (json.dumps(project(args.game_archive, raw, args.build), indent=2, allow_nan=False) + '\n').encode()
+        encoded = (json.dumps(project(args.game_archive, raw, args.source_set), indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             require(output.read_bytes() == encoded, 'Character damage rules differ')
         else:

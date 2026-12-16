@@ -8,12 +8,12 @@ The full [machine-readable catalog manifest](../tools/extraction/catalog-manifes
 
 ## Direct retail archive extraction
 
-Run commands from the repository root. Capitalized arguments stand for your explicit external paths. Create output parent directories first. The readers are pinned to the original supported retail build; another update or DLC is not silently treated as equivalent.
+Run commands from the repository root. Capitalized arguments stand for your explicit external paths. Create output parent directories first. The readers are pinned to the original supported retail build; another update or DLC is not silently treated as equivalent. Readers that support both retail builds take a required `--source-set retail-v1.0|retail-v2.12` (`SET` below) and accept only that build's pinned inputs ([source sets](native-projectors.md#source-sets-retail-v10-and-212)).
 
 ```sh
-python3 tools/extraction/extract-item-catalog.py --game-archive GAME --output ITEMS
-python3 tools/extraction/extract-retail-rules.py --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE
-python3 tools/extraction/extract-retail-maps.py --disc DISC --game-archive GAME --output MAPS
+python3 tools/extraction/extract-item-catalog.py --source-set SET --game-archive GAME --output ITEMS
+python3 tools/extraction/extract-retail-rules.py --source-set SET --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE
+python3 tools/extraction/extract-retail-maps.py --source-set SET --disc DISC --game-archive GAME --output MAPS
 python3 tools/extraction/extract-retail-domination.py --disc DISC --game-archive GAME --output DOMINATION_METADATA
 python3 tools/extraction/extract-retail-spawns.py --disc DISC --game-archive GAME --output SPAWN_METADATA_DIRECTORY
 python3 tools/extraction/build-retail-spawn-catalog.py --disc DISC --game-archive GAME --map MAP_NAME --active TEAM/PLATOON/SQUAD --output SPAWNS
@@ -54,10 +54,10 @@ The mediation profile extracts a protocol word through ELF load mappings. Its di
 These commands are useful stages but do not acquire or verify the complete upstream native evidence:
 
 ```sh
-python3 tools/extraction/extract-retail-catalogs.py --game-archive GAME --items ITEMS --native-rules STRUCTURE_NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES
+python3 tools/extraction/extract-retail-catalogs.py --source-set retail-v1.0 --game-archive GAME --items ITEMS --native-rules STRUCTURE_NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES
 python3 tools/extraction/extract-retail-progression-catalog.py --game-archive GAME --witness TRAINING_WITNESS --output PROGRESSION
 python3 tools/extraction/project-retail-leadership-passives.py --rules RULES --native-witness LEADERSHIP_WITNESS --output PASSIVES
-python3 tools/extraction/project-retail-leadership-role-policy.py --rules RULES --default-record LOCAL_RECORD --output ROLE_POLICY
+python3 tools/extraction/project-retail-leadership-role-policy.py --source-set SET --rules RULES --default-record LOCAL_RECORD --output ROLE_POLICY
 python3 tools/extraction/extract-retail-armory.py --catalog-dir EXTERNAL_CATALOG_DIRECTORY --output ARMORY
 python3 tools/extraction/project-retail-objective-runtime.py --catalog OBJECTIVE_METADATA --bindings TOKEN_SLOT_BINDINGS --startup-proof STARTUP_WITNESS --rules RULES --output OBJECTIVE_RUNTIME
 python3 tools/extraction/apply-objective-trigger-volumes.py --runtime-catalog OBJECTIVE_RUNTIME --catalog OBJECTIVE_METADATA --trigger-volumes OBJECTIVE_VOLUMES --output OBJECTIVE_RUNTIME_WITH_BOXES
@@ -126,11 +126,11 @@ When the grid has at most 256 tiles (an 819.2 m square), the bake writes the 256
 The supported application 20231 retail build provides an explicit movement slope profile. Project it from your own exact retail ELF and game archive; the tool verifies the ELF, archive and character-settings member hashes before emitting the external JSON:
 
 ```sh
-python3 tools/navmesh/project-retail-movement-profile.py --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON
-python3 tools/navmesh/project-retail-movement-profile.py --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON --check
+python3 tools/navmesh/project-retail-movement-profile.py --source-set retail-v1.0 --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON
+python3 tools/navmesh/project-retail-movement-profile.py --source-set retail-v1.0 --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON --check
 ```
 
-For MAG 2.12 (protocol 1793 test worlds), add `--build v212` and pass the 2.12 engine and its decrypted HDD script archive (`tpps.psarc`) as `--game-archive`. The tool and the loaders accept only the two exact projections (v1.0 and 2.12). Both author 54 degrees. The 2.12 engine is assumed to read these two angles as v1.0 does; that reading has not been re-verified natively.
+For MAG 2.12 (protocol 1793 test worlds), use `--source-set retail-v2.12` and pass the 2.12 engine and its decrypted HDD script archive (`tpps.psarc`) as `--game-archive`. The tool and the loaders accept only the two exact projections (v1.0 and 2.12). Both author 54 degrees. The 2.12 engine is assumed to read these two angles as v1.0 does; that reading has not been re-verified natively.
 
 Pass `--movement-profile MOVEMENT_JSON` explicitly to `mag-navmesh bake`, `query`, `inspect`, or `component`. Reference `bake-reference`, `inspect-reference` and `query-reference` accept the same option. Use the same projected file for baking and loading. Profiled runtime artifacts use `mag_navmesh_world_v3`, or `mag_navmesh_world_v5` for the wide layout; profiled reference bundles use `mag_navmesh_reference_v2`. Their manifests bind the profile hash, and their binary containers have separate versions. Missing or different rules, a legacy artifact paired with the new rules, or a profiled artifact paired with legacy drop certificates are rejected.
 

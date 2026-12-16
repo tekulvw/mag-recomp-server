@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Project the ordinary authored ascent profile from supported retail sources.
 
-`--build v1` (the default) reads the retail v1.0 engine and game archive. `--build v212` reads the
-2.12 engine and its HDD script archive (the decrypted `tpps.psarc`), which carries the 2.12
-`scripts/character.zpr` under the same member path."""
+`--source-set retail-v1.0` reads the retail v1.0 engine and game archive. `--source-set
+retail-v2.12` reads the 2.12 engine and its HDD script archive (the decrypted `tpps.psarc`, role
+`hdd_scripts`), which carries the 2.12 `scripts/character.zpr` under the same member path. There is
+no default, and an input of the other build is refused by name."""
 import argparse
 import hashlib
 import json
@@ -14,29 +15,33 @@ import sys
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS / 'collision'))
-from archive import Psarc
+sys.path.insert(0, str(TOOLS / 'extraction'))
+from archive import Psarc  # noqa: E402
+import source_sets  # noqa: E402
 
 MEMBER = '/run/mag/ps3/scripts/character.zpr'
 SOURCES = {
-    'retail_elf_sha256': '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c',
-    'game_archive_sha256': 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f',
+    'retail_elf_sha256': source_sets.identity(source_sets.V1, 'engine'),
+    'game_archive_sha256': source_sets.identity(source_sets.V1, 'game_archive'),
     'character_zpr_sha256': '87c76a863bbe869891ade8719eab12f451b38b22f094cfbc86a294b0bd8b9f98',
 }
 # MAG 2.12: its engine, the HDD script archive that replaces the v1.0 game archive, and that
 # archive's character settings. The 2.12 engine's reading of these two angles is assumed to match
 # v1.0's (same names and settings table); it has not been re-verified natively.
 SOURCES_V212 = {
-    'retail_elf_sha256': '705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3',
-    'game_archive_sha256': 'f139102f4c51fdf9ea8ce85b8211c30c013dd8cde164fccaccd1b6f17e4f1a40',
+    'retail_elf_sha256': source_sets.identity(source_sets.V212, 'engine'),
+    'game_archive_sha256': source_sets.identity(source_sets.V212, 'hdd_scripts'),
     'character_zpr_sha256': '3c9840bb4ff2ee1e4814da761d3473d17e77c98bd74e0bdb232a207f29e6b57a',
 }
-BUILDS = {'v1': SOURCES, 'v212': SOURCES_V212}
+BUILDS = {source_sets.V1: SOURCES, source_sets.V212: SOURCES_V212}
 
 
 def verify_hash(raw, key, sources=None):
     digest = hashlib.sha256(raw).hexdigest()
-    if digest != (SOURCES if sources is None else sources)[key]:
-        raise ValueError(f'{key}: SHA-256 mismatch')
+    sources = SOURCES if sources is None else sources
+    if digest != sources[key]:
+        others = [name for name, row in BUILDS.items() if row is not sources and row[key] == digest]
+        raise ValueError(f'{key}: SHA-256 mismatch' + (f' (it is the {others[0]} input)' if others else ''))
     return digest
 
 
@@ -110,8 +115,7 @@ def main():
     cli.add_argument('--game-archive', required=True, type=Path)
     cli.add_argument('--output', required=True, type=Path)
     cli.add_argument('--check', action='store_true', help='verify the existing output byte for byte')
-    cli.add_argument('--build', choices=sorted(BUILDS), default='v1',
-                     help='the supported source set (default v1)')
+    source_sets.add_argument(cli)
     args = cli.parse_args()
     try:
         if args.output.resolve() in (args.elf.resolve(), args.game_archive.resolve()):
@@ -119,7 +123,7 @@ def main():
         if args.output.exists() and any(args.output.samefile(source)
                                         for source in (args.elf, args.game_archive)):
             raise ValueError('output must differ from both source files')
-        output = (json.dumps(produce(args.elf, args.game_archive, BUILDS[args.build]), indent=2) + '\n').encode()
+        output = (json.dumps(produce(args.elf, args.game_archive, BUILDS[args.source_set]), indent=2) + '\n').encode()
         if args.check:
             if read_source(args.output, 64 * 1024) != output:
                 raise ValueError('movement profile differs from projected output')

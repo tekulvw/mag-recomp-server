@@ -212,7 +212,7 @@
     {
       "output": "retail-extraction-coverage.json",
       "status": "direct",
-      "command": "extract-retail-rules.py --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
+      "command": "extract-retail-rules.py --source-set SET --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
       "inputs": "Original retail archive and regenerated retail-items.json",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -256,7 +256,7 @@
     {
       "output": "retail-incapacitation.json",
       "status": "direct",
-      "command": "extract-retail-incapacitation-rules.py --game-archive GAME_ARCHIVE --output INCAPACITATION_RULES; project-retail-combat-incapacitation.py --combat COMBAT --item-catalog ITEMS --output COMBAT_WITH_DOWNED_BODY",
+      "command": "extract-retail-incapacitation-rules.py --source-set SET --game-archive GAME_ARCHIVE --output INCAPACITATION_RULES; project-retail-combat-incapacitation.py --combat COMBAT --item-catalog ITEMS --output COMBAT_WITH_DOWNED_BODY",
       "inputs": "Exact supported retail game archive (SHA256 checked); for an older combat catalog, the same item catalog its provenance names",
       "dependencies": [
         "Python 3.11+ standard library",
@@ -288,7 +288,7 @@
     {
       "output": "retail-items.json",
       "status": "direct",
-      "command": "extract-item-catalog.py --game-archive GAME --output OUTPUT",
+      "command": "extract-item-catalog.py --source-set SET --game-archive GAME --output OUTPUT",
       "inputs": "Decrypted original retail game.psarc",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -308,7 +308,7 @@
     {
       "output": "retail-leadership-role-policy-native.json",
       "status": "direct-with-policy",
-      "command": "project-retail-leadership-role-policy.py --rules RULES --default-record POLICY --output OUTPUT",
+      "command": "project-retail-leadership-role-policy.py --source-set SET --rules RULES --default-record POLICY --output OUTPUT",
       "inputs": "Regenerated rules and explicit fallback record",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -336,7 +336,7 @@
     {
       "output": "retail-maps.json",
       "status": "direct",
-      "command": "extract-retail-maps.py --disc DISC --game-archive GAME --output OUTPUT",
+      "command": "extract-retail-maps.py --source-set SET --disc DISC --game-archive GAME --output OUTPUT",
       "inputs": "Original retail disc directory and decrypted game.psarc",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -382,7 +382,7 @@
     {
       "output": "retail-rules.json",
       "status": "direct",
-      "command": "extract-retail-rules.py --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
+      "command": "extract-retail-rules.py --source-set SET --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
       "inputs": "Original retail archive and regenerated retail-items.json",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -421,7 +421,7 @@
     {
       "output": "retail-skills.json",
       "status": "external-proof",
-      "command": "extract-retail-catalogs.py --game-archive GAME --items ITEMS --native-rules NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES",
+      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS [--native-rules NATIVE_RULES --structures-output STRUCTURES (retail-v1.0 only)]",
       "inputs": "Original retail archive, regenerated item catalog and external structure native_rules object",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -431,7 +431,7 @@
     {
       "output": "retail-structures.json",
       "status": "external-proof",
-      "command": "extract-retail-catalogs.py --game-archive GAME --items ITEMS --native-rules NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES",
+      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS [--native-rules NATIVE_RULES --structures-output STRUCTURES (retail-v1.0 only)]",
       "inputs": "Original retail archive, regenerated item catalog and external structure native_rules object",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -583,7 +583,7 @@
     {
       "output": "domination-round.json",
       "status": "direct",
-      "command": "project-retail-domination-round.py --game-archive GAME --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
+      "command": "project-retail-domination-round.py --source-set SET --game-archive GAME --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
       "inputs": "Original retail game archive and exact projected worker resources",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -623,7 +623,7 @@
     {
       "output": "character-damage-rules.json",
       "status": "direct",
-      "command": "project-retail-character-damage-rules.py --game-archive GAME --spawn-catalog SPAWNS --output OUTPUT",
+      "command": "project-retail-character-damage-rules.py --source-set SET --game-archive GAME --spawn-catalog SPAWNS --output OUTPUT",
       "inputs": "Original retail game archive and exact selected-mode spawn profile",
       "dependencies": [
         "Python 3.11+ standard library"

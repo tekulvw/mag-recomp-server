@@ -79,7 +79,7 @@ class RetailMovementProfileTests(unittest.TestCase):
                     self.produce()
 
     def test_the_212_build_reads_its_own_source_set_only(self):
-        self.assertEqual(self.tool['BUILDS'], {'v1': self.sources, 'v212': self.tool['SOURCES_V212']})
+        self.assertEqual(self.tool['BUILDS'], {'retail-v1.0': self.sources, 'retail-v2.12': self.tool['SOURCES_V212']})
         v212 = self.tool['SOURCES_V212']
         self.stage('fMaxAscentAngle = 54, fMaxNoSlideAngle = 54', sources=v212)
         self.assertEqual(self.tool['produce'](self.elf, self.archive, v212), {
@@ -89,6 +89,6 @@ class RetailMovementProfileTests(unittest.TestCase):
             'max_ascent_degrees': 54.0,
             'max_no_slide_degrees': 54.0,
         })
-        # The default (v1.0) set refuses the 2.12 inputs.
-        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+        # The v1.0 set refuses the 2.12 inputs and names their build.
+        with self.assertRaisesRegex(ValueError, r'SHA-256 mismatch \(it is the retail-v2.12 input\)'):
             self.produce()
