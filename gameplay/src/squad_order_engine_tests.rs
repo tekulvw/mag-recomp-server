@@ -593,28 +593,31 @@ fn sabotage_without_squad_order_rules_denies_with_a_configuration_reason() {
 }
 
 fn sabotage_geometry(engine: &mut Engine<Vec<u8>>, near: &[u16]) {
-    let map_name = engine.map_name().to_owned();
-    let catalog = engine.objective_catalog.as_mut().unwrap();
-    let objectives: Vec<_> = catalog
-        .objects
+    // Install the geometry through ordinary catalog validation, as a worker
+    // loads a projected Sabotage catalog.
+    let mut catalog = crate::spawn_progression::tests::objective_json();
+    let objectives: Vec<_> = catalog["objects"]
+        .as_array()
+        .unwrap()
         .iter()
         .map(|o| {
-            let position = if near.contains(&o.object_index) {
+            let index = o["object_index"].as_u64().unwrap() as u16;
+            let position = if near.contains(&index) {
                 [130., 3., 100.]
             } else {
                 [1000., 3., 1000.]
             };
-            json!({"object_index":o.object_index,"position":position,"radius":5.})
+            json!({"object_index":index,"position":position,"radius":5.})
         })
         .collect();
-    catalog.frago = Some(
-        serde_json::from_value(json!({"schema_version":1,"map_name":map_name,"game_type":0,
-            "source":{"authored_catalog_sha256":catalog.source().authored_catalog_sha256,
-                "progression_catalog_sha256":"b".repeat(64),
-                "source_image_sha256":catalog.source().source_image_sha256},
-            "vehicle_range":7.,"objectives":objectives}))
-        .unwrap(),
-    );
+    catalog["frago"] = json!({"schema_version":1,"map_name":engine.map_name(),"game_type":0,
+        "source":{"authored_catalog_sha256":catalog["source"]["authored_catalog_sha256"],
+            "progression_catalog_sha256":"b".repeat(64),
+            "source_image_sha256":catalog["source"]["source_image_sha256"]},
+        "vehicle_range":7.,"objectives":objectives});
+    let catalog = objective_catalog::ObjectiveCatalog::from_json(&catalog.to_string()).unwrap();
+    assert!(catalog.has_frago_geometry());
+    engine.objective_catalog = Some(catalog);
 }
 
 fn sabotage_kill(engine: &mut Engine<Vec<u8>>, now_ms: u64) -> progression::RewardEvent {

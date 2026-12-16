@@ -1137,6 +1137,23 @@ impl Registry {
             .any(|profile| profile.summary.human_capacity.is_some())
     }
 
+    /// Profile ids with objectives, split by whether their catalog carries
+    /// FRAGO geometry (`frago_geometry`, `no_frago_geometry`).
+    pub fn frago_geometry(&self) -> (Vec<&str>, Vec<&str>) {
+        let with_objectives = || {
+            self.profiles.iter().filter_map(|(id, profile)| {
+                profile
+                    .objectives
+                    .as_ref()
+                    .map(|catalog| (id.as_str(), catalog.has_frago_geometry()))
+            })
+        };
+        (
+            with_objectives().filter(|p| p.1).map(|p| p.0).collect(),
+            with_objectives().filter(|p| !p.1).map(|p| p.0).collect(),
+        )
+    }
+
     pub fn has_bot_fill(&self) -> bool {
         self.profiles.values().any(|profile| profile.bots.is_some())
     }
