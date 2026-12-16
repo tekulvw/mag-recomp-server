@@ -4,6 +4,13 @@
 No ordinal fallback, original binary resource loading, Lua execution, client
 launch or automatic catalog activation is performed. Capture normalization is
 an independent review step; this tool consumes its explicit qualified result.
+
+`--source-set` (required) selects the build. retail-v1.0 reads the reviewed v1.0
+token/slot capture (`--bindings`) and startup proof (`--startup-proof`). retail-v2.12
+reads only the 2.12 pool-census objective layer (`--census-bindings`,
+`mag_v212_objective_slot_bindings`): its slots, and the startup mapping observed in
+the census's mission-start phase. The authored catalog, rules and every identity must
+come from the same set; a v1.0 capture or proof is never accepted for 2.12.
 """
 import argparse
 import json
@@ -12,8 +19,13 @@ from pathlib import Path
 import re
 import runpy
 import struct
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/extraction'))
+import source_sets  # noqa: E402
+import v212_census  # noqa: E402
+
 HELPER = ROOT / 'tools/extraction/project-retail-objective-observer.py'
 _api = runpy.run_path(str(HELPER))
 require, load, token, fields, emit = (_api[k] for k in ('require', 'load', 'token', 'fields', 'emit'))
@@ -172,7 +184,7 @@ def scoring(graph):
     return result
 
 
-def match_rules(rules):
+def match_rules(rules, map_name=None):
     resource = rules['resources']['settings/gameproperties.zpr']
     types = resource['parameters']['GameCreationPropertiesTable']['m_gameCreationTypes']
     selected = [(name, row['GameCreationType']) for name, row in types.items()
@@ -182,10 +194,15 @@ def match_rules(rules):
     pointer = '/GameCreationPropertiesTable/m_gameCreationTypes/' + name + '/GameCreationType'
     if 'm_gameRules' in creation:
         authored, pointer = creation['m_gameRules'], pointer + '/m_gameRules'
-    else:  # 2.12 keeps an identical copy of the mode's rules in each of its levels.
+    else:  # 2.12 keeps a copy of the mode's rules in each of its levels.
         levels = creation.get('m_gameLevels')
         require(isinstance(levels, dict) and levels, 'missing Sabotage game rules')
         tables = [(level, row.get('GameLevelData', {}).get('m_gameRules')) for level, row in levels.items()]
+        if map_name is not None:
+            # The map's own level table, never another level's identical-looking copy.
+            tables = [(level, row.get('GameLevelData', {}).get('m_gameRules')) for level, row in levels.items()
+                      if row.get('GameLevelData', {}).get('m_levelName') == map_name]
+            require(len(tables) == 1, 'no Sabotage game rules for the selected level')
         require(all(isinstance(table, dict) and table == tables[0][1] for _, table in tables),
                 'per-level Sabotage game rules differ or are missing')
         authored, pointer = tables[0][1], pointer + '/m_gameLevels/' + tables[0][0] + '/GameLevelData/m_gameRules'
@@ -317,26 +334,10 @@ def control_rules(graph, bound):
     }
 
 
-def produce(args):
-    local_end_delay = getattr(args, 'local_end_game_delay_ms', None)
-    if local_end_delay is not None:
-        require(getattr(args, 'include_interactions', False),
-                'local end-game delay requires --include-interactions')
-        uint(local_end_delay, 60_000, 'local end-game delay')
-        require(local_end_delay > 0, 'local end-game delay must be positive')
-    graph, graph_sha = load(args.catalog)
+def reviewed_slots(args, graph, map_name, objectives, triggers):
+    """v1.0: the reviewed token/slot capture and the static startup proof."""
     binding, _ = load(args.bindings)
     startup, startup_sha = load(args.startup_proof)
-    objectives, triggers = _api['authored_entities'](graph)
-    interaction_by_token = (interactions(graph, getattr(args, 'interaction_radius_m', 5.0))
-                            if getattr(args, 'include_interactions', False) else {})
-    if getattr(args, 'trigger_volumes', None) is not None:
-        require(getattr(args, 'include_interactions', False), 'trigger volumes require --include-interactions')
-        volumes, _ = load(args.trigger_volumes)
-        interaction_by_token = attach_trigger_volumes(graph, interaction_by_token, volumes)
-    scoring_by_token = scoring(graph) if getattr(args, 'include_interactions', False) else {}
-    reward_by_token = reward_rules(graph) if getattr(args, 'include_interactions', False) else {}
-    map_name = graph['map']['map']
     require(binding['format'] == 'mag_retail_objective_slot_bindings'
             and type(binding['schema_version']) is int and binding['schema_version'] == 1,
             'wrong normalized bindings format/schema')
@@ -359,12 +360,12 @@ def produce(args):
     rows = binding['objects']
     require(isinstance(rows, list) and len(rows) == len(objectives), 'missing or extra objective bindings')
     expected = {row['raw_token_expected']: row for row in objectives}
-    bound, indices = {}, set()
+    slots, states, indices = {}, {}, set()
     for row in rows:
         name = token(row['token'])
         require(name not in triggers, 'trigger token is not an objective entity')
         require(name in expected, 'unknown objective token')
-        require(name not in bound, 'duplicate objective token')
+        require(name not in slots, 'duplicate objective token')
         index = uint(row['object_index'], 127, 'objective object_index')
         require(index not in indices, 'duplicate objective slot')
         packed = row['packed_id']
@@ -373,16 +374,82 @@ def produce(args):
         packed = uint(packed, 0xffffffff, 'packed objective ID')
         require(packed == 0x0c800000 | index, 'packed objective family/slot mismatch')
         authored = expected[name]
-        state = mapping[str(authored['authored_initial_state'])] if authored['authored_active'] else inactive
-        bound[name] = {'token': name, 'object_index': index, 'initial_state': state}
+        slots[name] = index
+        states[name] = mapping[str(authored['authored_initial_state'])] if authored['authored_active'] else inactive
+        indices.add(index)
+    require(set(slots) == set(expected), 'missing objective token bindings')
+    return slots, states, {'binding_capture_sha256': capture_sha, 'startup_proof_sha256': startup_sha,
+                           'source_image_sha256': image_sha, 'capture_qualification': binding['qualification']}
+
+
+def census_slots(args, map_name, objectives, triggers):
+    """2.12: the pool-census objective layer; its mission-start phase gives the startup states."""
+    require(getattr(args, 'census_bindings', None) is not None, '2.12 needs --census-bindings')
+    raw = args.census_bindings.read_bytes()
+    census = v212_census.objective_slots(raw, map_name)
+    require(census['startup'] is not None,
+            'census layer has no mission-start phase: the 2.12 startup mapping is not observed')
+    expected = {row['raw_token_expected']: row for row in objectives}
+    bound = {f'0x{name:08x}': row for name, row in census['objects'].items()}
+    require(not set(bound) & set(triggers), 'trigger token is not an objective entity')
+    unknown = sorted(set(bound) - set(expected))
+    require(not unknown, 'census binds objectives the 2.12 catalog does not author: ' + ', '.join(unknown))
+    missing = sorted(set(expected) - set(bound))
+    require(not missing, 'authored objectives without a 2.12 client slot: ' + ', '.join(missing))
+    startup = census['startup']
+    slots, states = {}, {}
+    for name, authored in expected.items():
+        row = startup['observed'][int(name, 16)]
+        require(row['authored_initial_state'] == authored['authored_initial_state']
+                and row['authored_active'] is authored['authored_active'],
+                'census authored startup differs from the 2.12 catalog for ' + name)
+        state = (startup['desired'].get(authored['authored_initial_state']) if authored['authored_active']
+                 else startup['inactive'])
+        require(state is not None, 'census startup mapping does not cover ' + name)
+        slots[name] = bound[name]['object_index']
+        states[name] = state
+    return slots, states, {'binding_capture_sha256': census['sha256'], 'startup_proof_sha256': census['sha256'],
+                           'source_image_sha256': census['source']['engine_sha256'],
+                           'capture_qualification': v212_census.QUALIFICATION}
+
+
+def produce(args):
+    local_end_delay = getattr(args, 'local_end_game_delay_ms', None)
+    if local_end_delay is not None:
+        require(getattr(args, 'include_interactions', False),
+                'local end-game delay requires --include-interactions')
+        uint(local_end_delay, 60_000, 'local end-game delay')
+        require(local_end_delay > 0, 'local end-game delay must be positive')
+    source_set = getattr(args, 'source_set', source_sets.V1)
+    graph, graph_sha = load(args.catalog)
+    require(graph['source']['game_archive_sha256'] == source_sets.identity(source_set, 'game_archive'),
+            'authored catalog is not from the ' + source_set + ' source set')
+    objectives, triggers = _api['authored_entities'](graph)
+    interaction_by_token = (interactions(graph, getattr(args, 'interaction_radius_m', 5.0))
+                            if getattr(args, 'include_interactions', False) else {})
+    if getattr(args, 'trigger_volumes', None) is not None:
+        require(getattr(args, 'include_interactions', False), 'trigger volumes require --include-interactions')
+        volumes, _ = load(args.trigger_volumes)
+        require(volumes.get('source_set', source_sets.V1) == source_set,
+                'trigger volumes are not from the ' + source_set + ' source set')
+        interaction_by_token = attach_trigger_volumes(graph, interaction_by_token, volumes)
+    scoring_by_token = scoring(graph) if getattr(args, 'include_interactions', False) else {}
+    reward_by_token = reward_rules(graph) if getattr(args, 'include_interactions', False) else {}
+    map_name = graph['map']['map']
+    require(graph['application_id'] == 20231, 'wrong application identity')
+    if source_set == source_sets.V212:
+        slots, startup_states, provenance = census_slots(args, map_name, objectives, triggers)
+    else:
+        slots, startup_states, provenance = reviewed_slots(args, graph, map_name, objectives, triggers)
+    bound = {}
+    for name, index in slots.items():
+        bound[name] = {'token': name, 'object_index': index, 'initial_state': startup_states[name]}
         if name in interaction_by_token:
             bound[name].update(interaction_by_token[name])
         if name in scoring_by_token:
             bound[name].update(scoring_by_token[name])
         if name in reward_by_token:
             bound[name].update(reward_by_token[name])
-        indices.add(index)
-    require(set(bound) == set(expected), 'missing objective token bindings')
     platoons = {}
     for row in graph['platoons']:
         prop = fields(row['fields'])
@@ -419,16 +486,16 @@ def produce(args):
     require(len(squads) == 8 and {s['team'] for s in squads} == {0, 1}, 'expected eight both-team authored squads')
     result = {'schema_version': 1, 'format': 'mag_retail_objective_catalog', 'application_id': 20231,
             'protocol': 1740, 'game_type': 0, 'map_name': map_name, 'entity_family': 12, 'network_type': 12,
-            'source': {'authored_catalog_sha256': graph_sha, 'binding_capture_sha256': capture_sha,
-                       'startup_proof_sha256': startup_sha, 'source_image_sha256': image_sha,
-                       'capture_qualification': binding['qualification']},
+            'source': dict(authored_catalog_sha256=graph_sha, **provenance),
             'objects': sorted(bound.values(), key=lambda row: row['object_index']),
             'squads': sorted(squads, key=lambda row: row['squad_index'])}
     if getattr(args, 'include_interactions', False):
         result.update(control_rules(graph, bound))
         rules, rules_sha = load(args.rules)
         require(rules['application_id'] == graph['application_id'], 'wrong rules application identity')
-        result['match_rules'], provenance = match_rules(rules)
+        if source_set == source_sets.V212:
+            source_sets.check(source_set, 'rules', args.rules.read_bytes())
+        result['match_rules'], provenance = match_rules(rules, map_name if source_set == source_sets.V212 else None)
         if local_end_delay is not None:
             result['match_rules']['local_end_game_delay_ms'] = local_end_delay
         result['source'].update(provenance, rules_catalog_sha256=rules_sha)
@@ -436,10 +503,13 @@ def produce(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
     parser.add_argument('--catalog', type=Path, required=True)
-    parser.add_argument('--bindings', type=Path, required=True, help='Reviewed normalized token/slot capture JSON')
-    parser.add_argument('--startup-proof', type=Path, required=True)
+    parser.add_argument('--bindings', type=Path, help='v1.0: reviewed normalized token/slot capture JSON')
+    parser.add_argument('--startup-proof', type=Path, help='v1.0: static startup proof')
+    parser.add_argument('--census-bindings', type=Path,
+                        help='2.12: mag_v212_objective_slot_bindings layer (pool census) for this map')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--include-interactions', action='store_true',
@@ -452,8 +522,16 @@ def main():
     parser.add_argument('--trigger-volumes', type=Path,
                         help='extract-retail-objective-volumes.py output; replaces the point distance with authored trigger boxes')
     args = parser.parse_args()
+    if args.source_set == source_sets.V212:
+        if args.bindings or args.startup_proof or not args.census_bindings:
+            parser.error('retail-v2.12 reads --census-bindings only (no v1.0 capture or startup proof)')
+        evidence = [args.census_bindings]
+    else:
+        if args.census_bindings or not (args.bindings and args.startup_proof):
+            parser.error('retail-v1.0 needs --bindings and --startup-proof')
+        evidence = [args.bindings, args.startup_proof]
     try:
-        emit(args, produce(args), [args.catalog, args.bindings, args.startup_proof, args.rules, HELPER, Path(__file__)])
+        emit(args, produce(args), [args.catalog, *evidence, args.rules, HELPER, Path(__file__)])
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
 

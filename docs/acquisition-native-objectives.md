@@ -30,7 +30,7 @@ qualification is required before enabling post-start gameplay effects.
 ## Projection
 
 ```sh
-python3 tools/extraction/project-retail-acquisition-initial-objectives.py \
+python3 tools/extraction/project-retail-acquisition-initial-objectives.py --source-set retail-v1.0 \
   --spawn-catalog "$MAG_SPAWNS" --bindings "$MAG_OBJECTIVE_BINDINGS" \
   --native-elf "$MAG_RETAIL_ELF" --output "$MAG_INITIAL_OBJECTIVES" --check
 ```

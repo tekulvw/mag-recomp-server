@@ -118,6 +118,9 @@ class FragoProjectionTests(unittest.TestCase):
                                              'headers': 'd' * 64}
         # 2.12 maps author every target radius; the v1.0 default does not apply.
         self.selected['objectives']['definitions'][2]['fields']['FRAGOBonusRange'] = authored_float(20)
+        # A 2.12 catalog's slots come from the 2.12 pool census on the 2.12 engine.
+        self.catalog['source']['source_image_sha256'] = API['V212_ENGINE_SHA']
+        self.catalog['source']['capture_qualification'] = 'v212_pool_census'
 
     def test_projects_2_12_maps_and_reports_unnetworked_authored_targets(self):
         self.v212()
@@ -172,6 +175,16 @@ class FragoProjectionTests(unittest.TestCase):
         self.catalog['source']['authored_catalog_sha256'] = sha(authored)
         with self.assertRaisesRegex(ValueError, 'not from the retail-v2.12 source set'):
             API['project'](encode(self.catalog), authored, encode(self.progression), 1.0, None, 'retail-v2.12')
+
+    def test_2_12_maps_refuse_a_v1_catalog_binding_or_capture(self):
+        self.v212()
+        self.catalog['source']['source_image_sha256'] = RETAIL_SHA
+        with self.assertRaisesRegex(ValueError, 'Wrong objective catalog source image'):
+            self.project()
+        self.v212()
+        self.catalog['source']['capture_qualification'] = 'native_source_gameplay'
+        with self.assertRaisesRegex(ValueError, 'gameplay-qualified'):
+            self.project()
 
     def test_v1_source_set_refuses_a_2_12_catalog_binding(self):
         self.catalog['source']['source_image_sha256'] = API['V212_ENGINE_SHA']

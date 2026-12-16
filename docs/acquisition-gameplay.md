@@ -432,7 +432,7 @@ and nobody can drop. `tools/extraction/project-retail-acquisition-lalo.py`
 promotes them to `kind: "parachute"`:
 
 ```sh
-python3 tools/extraction/project-retail-acquisition-lalo.py \
+python3 tools/extraction/project-retail-acquisition-lalo.py --source-set SET \
   --catalog SPAWNS --source SPAWN_EXTRACTION --output OUTPUT
 ```
 

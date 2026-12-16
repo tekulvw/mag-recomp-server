@@ -1,11 +1,22 @@
 #!/usr/bin/env python3
-"""Project original inactive Domination LALO human arrival poses."""
+"""Project original inactive Domination LALO human arrival poses.
+
+`--source-set` (required): retail-v1.0 reads the private v1.0 LALO pose receipt
+(`--lalo-poses`). retail-v2.12 derives each drop zone's pose from its authored 2.12
+placement (`--source`, the 2.12 retail maps catalog or a per-map extraction), the same
+derivation project-retail-acquisition-lalo.py uses, on a catalog with pool-census indices.
+"""
 import argparse
 import json
 from pathlib import Path
 import runpy
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_sets  # noqa: E402
 
 APC = runpy.run_path(str(Path(__file__).with_name('project-retail-apc-insertion.py')))
+LALO = runpy.run_path(str(Path(__file__).with_name('project-retail-acquisition-lalo.py')))
 require, sha, encode = (APC[key] for key in ('require', 'sha', 'encode'))
 
 
@@ -56,15 +67,35 @@ def project(spawn_raw, lalo_raw):
     return encode(spawns)
 
 
+def project_v212(spawn_raw, source_raw):
+    """2.12: authored drop-zone poses on a pool-census Domination catalog."""
+    catalog, source = json.loads(spawn_raw), json.loads(source_raw)
+    require(catalog['format'] == 'mag_spawn_catalog' and catalog['match_profile']['game_type'] == 2
+            and catalog['match_profile']['auto_assign_teams'] is True and len(catalog['maps']) == 1,
+            'Require a 2.12 Domination profile')
+    LALO['check_build'](source_sets.V212, catalog, source, source_raw)
+    result = LALO['produce'](catalog, source, source_raw, (2,), 'domination_lalo')
+    points = [p for p in result['maps'][0]['locations'] if p['kind'] == 'parachute']
+    require(len(points) == 8, 'Expected eight authored Domination drop zones')
+    return encode(result)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('spawn-catalog', 'lalo-poses', 'output'):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
+    for name in ('spawn-catalog', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--lalo-poses', type=Path, help='v1.0: private LALO pose receipt')
+    parser.add_argument('--source', type=Path, help='2.12: retail maps catalog or per-map spawn extraction')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    require(len({p.resolve() for p in (args.spawn_catalog, args.lalo_poses, args.output)}) == 3,
+    v212 = args.source_set == source_sets.V212
+    evidence = args.source if v212 else args.lalo_poses
+    if evidence is None or (args.lalo_poses if v212 else args.source) is not None:
+        parser.error('retail-v1.0 reads --lalo-poses; retail-v2.12 reads --source')
+    require(len({p.resolve() for p in (args.spawn_catalog, evidence, args.output)}) == 3,
             'Require separate LALO input and output paths')
-    output = project(args.spawn_catalog.read_bytes(), args.lalo_poses.read_bytes())
+    output = (project_v212 if v212 else project)(args.spawn_catalog.read_bytes(), evidence.read_bytes())
     if args.check:
         require(args.output.read_bytes() == output, 'Projected Domination LALO spawn catalog differs')
     else:

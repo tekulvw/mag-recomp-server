@@ -107,7 +107,7 @@ class AcquisitionLaloTests(unittest.TestCase):
             work = Path(directory)
             (work / 'catalog.json').write_text(json.dumps(catalog))
             (work / 'source.json').write_text(json.dumps({'maps': [source]}))
-            command = [sys.executable, str(TOOL), '--catalog', str(work / 'catalog.json'),
+            command = [sys.executable, str(TOOL), '--source-set', 'retail-v1.0', '--catalog', str(work / 'catalog.json'),
                        '--source', str(work / 'source.json'), '--output', str(work / 'out.json')]
             subprocess.run(command, check=True, capture_output=True)
             subprocess.run(command + ['--check'], check=True, capture_output=True)

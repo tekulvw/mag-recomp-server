@@ -392,7 +392,7 @@
     {
       "output": "retail-sabotage-objective-observer.json",
       "status": "external-proof",
-      "command": "project-retail-objective-observer.py --catalog CATALOG --spawn-observer SPAWN --pool-proof POOL --binding-proof BINDING --startup-proof STARTUP --output OUTPUT",
+      "command": "project-retail-objective-observer.py --source-set SET --catalog CATALOG --spawn-observer SPAWN --pool-proof POOL --binding-proof BINDING --startup-proof STARTUP --output OUTPUT",
       "inputs": "Authored objective metadata, external spawn observer config and three reviewed native witnesses",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -469,7 +469,7 @@
     {
       "output": "retail-sver-sab-local-objective-interactions.json",
       "status": "external-proof",
-      "command": "project-retail-objective-runtime.py --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions --local-end-game-delay-ms MS [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
+      "command": "project-retail-objective-runtime.py --source-set SET --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions --local-end-game-delay-ms MS [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
       "inputs": "Same objective inputs and explicit local timing policy",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -479,7 +479,7 @@
     {
       "output": "retail-sver-sab-objective-interactions.json",
       "status": "external-proof",
-      "command": "project-retail-objective-runtime.py --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
+      "command": "project-retail-objective-runtime.py --source-set SET --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
       "inputs": "Same inputs as objective runtime projection",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -489,7 +489,7 @@
     {
       "output": "retail-sver-sab-objective-runtime.json",
       "status": "external-proof",
-      "command": "project-retail-objective-runtime.py --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --output OUTPUT",
+      "command": "project-retail-objective-runtime.py --source-set SET --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --output OUTPUT",
       "inputs": "Authored objective catalog, reviewed normalized token/slot bindings, native startup witness and regenerated rules",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -573,7 +573,7 @@
     {
       "output": "domination-initial-objectives.json",
       "status": "external-proof",
-      "command": "project-retail-domination-initial-objectives.py --metadata METADATA --bindings BINDINGS --native-replay REPLAY --native-elf ELF --map MAP --output OUTPUT",
+      "command": "project-retail-domination-initial-objectives.py --source-set SET --metadata METADATA --bindings BINDINGS --native-replay REPLAY --native-elf ELF --map MAP --output OUTPUT",
       "inputs": "Retail metadata, original ELF and qualified client factory/load/native replay receipts",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -593,7 +593,7 @@
     {
       "output": "domination-spawns.json",
       "status": "external-proof",
-      "command": "project-retail-domination-spawns.py --spawn-catalog SPAWNS --bindings BINDINGS --factory-proof FACTORY --native-elf ELF --output OUTPUT",
+      "command": "project-retail-domination-spawns.py --source-set SET --spawn-catalog SPAWNS --bindings BINDINGS --factory-proof FACTORY --native-elf ELF --output OUTPUT",
       "inputs": "Original retail ELF, qualified initial SpawnPoint pool proof and authored profile",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -603,7 +603,7 @@
     {
       "output": "domination-triggers.json",
       "status": "external-proof",
-      "command": "project-retail-domination-triggers.py --metadata METADATA --bindings BINDINGS --objective-catalog OBJECTIVES --native-elf ELF --output OUTPUT",
+      "command": "project-retail-domination-triggers.py --source-set SET --metadata METADATA --bindings BINDINGS --objective-catalog OBJECTIVES --native-elf ELF --output OUTPUT",
       "inputs": "Original retail ELF and qualified initial trigger registration proof",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -613,7 +613,7 @@
     {
       "output": "domination-fsp-bindings.json",
       "status": "external-proof",
-      "command": "project-retail-domination-fsp.py --metadata METADATA --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
+      "command": "project-retail-domination-fsp.py --source-set SET --metadata METADATA --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
       "inputs": "Retail metadata and qualified matching objective/spawn catalogs",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -663,7 +663,7 @@
     {
       "output": "domination-lalo-spawns.json",
       "status": "external-proof",
-      "command": "project-retail-domination-lalo.py --spawn-catalog SPAWNS --lalo-poses POSES --output OUTPUT",
+      "command": "project-retail-domination-lalo.py --source-set SET --spawn-catalog SPAWNS --lalo-poses POSES --output OUTPUT",
       "inputs": "Original type5 position, rotation, native lane spacing/state and static clearance receipt",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -673,7 +673,7 @@
     {
       "output": "acquisition-lalo-spawns.json",
       "status": "direct",
-      "command": "project-retail-acquisition-lalo.py --catalog SPAWNS --source SPAWN_EXTRACTION --output OUTPUT",
+      "command": "project-retail-acquisition-lalo.py --source-set SET --catalog SPAWNS --source SPAWN_EXTRACTION --output OUTPUT",
       "inputs": "Projected Acquisition spawn catalog and the authored type5 drop-zone position, rotation, radius and squad link",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -771,7 +771,7 @@
     {
       "output": "interdiction-infantry-spawns.json",
       "status": "external-proof",
-      "command": "project-retail-interdiction-spawns.py --metadata METADATA --bindings BINDINGS --native-elf ELF --infantry-policy authored-basic-alternates --attacking-faction FACTION --output OUTPUT",
+      "command": "project-retail-interdiction-spawns.py --source-set SET --metadata METADATA --bindings BINDINGS --native-elf ELF --infantry-policy authored-basic-alternates --attacking-faction FACTION --output OUTPUT",
       "inputs": "Matching authored inventory, exact source-approved native spawn-binding receipt and original 2.12 ELF",
       "dependencies": [
         "Python 3.11+ standard library"

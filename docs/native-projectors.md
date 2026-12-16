@@ -271,6 +271,31 @@ A section without a confident 2.12 counterpart is reported as incomplete and the
 it; nothing is filled from v1.0. `project-retail-collision-filter-rows.py` reads the initial
 collision filter pairs from the mapped 2.12 filter setup function and builds the 32 filter rows.
 
+## 2.12 pool census consumers
+
+A 2.12 catalog never takes its runtime indices from a v1.0 capture. The objective and spawn
+projectors read the binding layers `tools/extraction/join-v212-pool-census.py` writes from a
+census of our own 2.12 client (`tools/extraction/v212_census.py` validates them: the 2.12
+engine, `qualification: v212_pool_census`, no v1.0 input, packed IDs matching family and slot):
+
+| projector | `--source-set retail-v2.12` input | output identity |
+|---|---|---|
+| `project-retail-objective-runtime.py` | `--census-bindings` (objective layer, with the mission-start phase) | `capture_qualification: v212_pool_census`, 2.12 engine |
+| `project-retail-acquisition-initial-objectives.py` | `--census-bindings`, `--authored-catalog` (2.12 retail maps), `--level-archive` | `v212_pool_census` with `initial_load_scope` |
+| `project-retail-domination-initial-objectives.py` | `--census-bindings`, `--level-archive` | `v212_pool_census` with `initial_load_scope` |
+| `project-retail-domination-triggers.py` | `--census-bindings` (census trigger order only) | trigger vectors from the census |
+| `project-retail-domination-gameplay-objectives.py` | `--census-bindings` (startup and registration order) | `v212_pool_census` |
+| `build-retail-spawn-catalog.py` | `--pool-bindings` (spawn layer); Sabotage also `--objective-catalog`, `--authored-spawns` | `runtime_indices_basis: v212_pool_census_slots` (or `v212_pool_census_point_index`) |
+| `project-retail-domination-spawns.py` | `--pool-bindings` | as above |
+| `project-retail-domination-fsp.py` | `--pool-bindings` (checked against the joined contract) | unchanged format |
+| `project-retail-domination-lalo.py`, `project-retail-acquisition-lalo.py` | `--source` (2.12 authored drop zones) | parachute poses from authored rotation |
+
+`project-retail-frago-rules.py` and `project-retail-objective-rewards.py` accept a 2.12 map's
+catalog only with the 2.12 engine and `v212_pool_census`. Authored squad objective lists come
+from the map's 2.12 CLV. A census without a mission-start phase leaves the startup mapping
+unobserved and the projectors refuse rather than derive it. `project-retail-objective-observer.py`
+is a v1.0-only capture aid and refuses 2.12.
+
 ## 2.12 Interdiction preparation
 
 ```sh
@@ -284,7 +309,7 @@ python3 tools/extraction/project-retail-interdiction.py configure \
   --policy INPUT_PROJECTION_POLICY --native-elf INPUT_ORIGINAL_212_ELF \
   --output OUTPUT_INTERDICTION_CONFIG
 
-python3 tools/extraction/project-retail-interdiction-spawns.py \
+python3 tools/extraction/project-retail-interdiction-spawns.py --source-set retail-v2.12 \
   --metadata OUTPUT_AUTHORED_METADATA --bindings INPUT_SPAWN_RECEIPT \
   --native-elf INPUT_ORIGINAL_212_ELF \
   --infantry-policy authored-basic-alternates --attacking-faction Valor \

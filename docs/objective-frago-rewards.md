@@ -45,14 +45,14 @@ The saved ledger remains schema 3. An older Horizon reader rejects contextual ob
 `tools/extraction/project-retail-objective-rewards.py` layers the existing authored Category/SubType classification onto a final source-gameplay objective catalog. It checks the original retail image identity, exact metadata digest, mode/map identity, full token/slot inventory and runtime class compatibility. Secure and Hold, Structural and Acquisition Arrival entries receive classification; Arrival remains without a native action class and contributes only through its proved consumers, including endgame. Existing FRAGO geometry and every other field are preserved. Conflicting preexisting classification, malformed enums and ambiguous overrides are rejected.
 
 ```sh
-python3 tools/extraction/project-retail-objective-rewards.py \
+python3 tools/extraction/project-retail-objective-rewards.py --source-set retail-v1.0 \
   --metadata /private-inputs/authored-maps.json \
   --objectives /private-inputs/gameplay-objectives.json \
   --native-elf /private-inputs/original-retail.elf \
   --output /private-outputs/objectives-with-rewards.json
 ```
 
-Rerun with `--check` for exact-byte reproduction. Use a new output outside the checkout and update only an owned isolated profile's source-bound objective pins. Extraction does not activate profiles, deploy services, edit accounts or publish original data.
+With `--source-set retail-v2.12` the catalog must name the 2.12 engine and `capture_qualification: v212_pool_census`, the metadata must come from the 2.12 game archive and `--native-elf` is the 2.12 engine. Rerun with `--check` for exact-byte reproduction. Use a new output outside the checkout and update only an owned isolated profile's source-bound objective pins. Extraction does not activate profiles, deploy services, edit accounts or publish original data.
 
 ## Acceptance boundary and next sources
 

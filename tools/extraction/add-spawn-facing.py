@@ -11,11 +11,20 @@ applied first) and the character's forward is that rotation applied to +z; this
 composition matched the client's own SpawnPoint orientations exactly, including
 pitched and rolled points, in qualified captures. Positions,
 indices, kinds and every other field are left unchanged.
+
+`--source-set` (required) names the build of both inputs: for retail-v2.12 the catalog
+must be built from the 2.12 set and the extraction must be the set's retail maps catalog
+or carry the same pinned 2.12 CLV; a v1.0 input is refused, and the reverse.
 """
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_sets  # noqa: E402
 
 
 def require(condition, message):
@@ -61,8 +70,33 @@ def produce(catalog, source):
     return result
 
 
+def check_build(source_set, catalog, source, source_raw):
+    """Both inputs come from `source_set` (2.12: pinned game archive and level CLV)."""
+    try:
+        provenance = json.loads(catalog.get('source', '{}'))
+    except (TypeError, ValueError):
+        provenance = {}
+    provenance = provenance if isinstance(provenance, dict) else {}
+    name = catalog['active']['map_name']
+    source_sha = hashlib.sha256(source_raw).hexdigest()
+    v212_game = source_sets.identity(source_sets.V212, 'game_archive')
+    if source_set != source_sets.V212:
+        require(provenance.get('game_archive_sha256') != v212_game
+                and source_sets.set_of('retail_maps', source_sha) in (None, source_set),
+                'Inputs are from the 2.12 source set')
+        return
+    clv = source_sets.level_clv(source_set, name)
+    require(provenance.get('game_archive_sha256') == v212_game and provenance.get('level_clv_sha256') == clv,
+            'Catalog is not built from the 2.12 source set')
+    if source_sets.set_of('retail_maps', source_sha) != source_set:
+        rows = [m for m in source.get('maps', [source]) if isinstance(m, dict) and m.get('map', {}).get('map') == name]
+        require(len(rows) == 1 and rows[0].get('source', {}).get('clv_sha256') == clv,
+                'Extraction is not of the 2.12 level')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--catalog', type=Path, required=True, help='projected mag_spawn_catalog JSON')
     parser.add_argument('--source', type=Path, required=True,
                         help='all-map spawn extraction (extract-retail-spawns.py output)')
@@ -71,7 +105,10 @@ def main():
     args = parser.parse_args()
     require(args.output.resolve() not in (args.catalog.resolve(), args.source.resolve()),
             'Output must not replace an input')
-    value = produce(json.loads(args.catalog.read_bytes()), json.loads(args.source.read_bytes()))
+    source_raw = args.source.read_bytes()
+    catalog, source = json.loads(args.catalog.read_bytes()), json.loads(source_raw)
+    check_build(args.source_set, catalog, source, source_raw)
+    value = produce(catalog, source)
     raw = json.dumps(value, indent=2) + '\n'
     if args.check:
         require(args.output.read_text() == raw, 'Output does not match')

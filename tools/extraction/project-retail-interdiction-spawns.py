@@ -4,12 +4,19 @@
 Requires an explicit authored-basic-alternates policy and opposing faction.
 Preserves APC identities as unsupported entries; it does not implement APC
 insertion or establish final terrain-snapped heights or native runtime parity.
+
+`--source-set` is required and must be retail-v2.12: Interdiction is a 2.12 DLC mode, and
+the projector's engine and level pins are that set's identities.
 """
 import argparse
 import json
 import math
 from pathlib import Path
 import runpy
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_sets  # noqa: E402
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -179,8 +186,16 @@ def parse_active(value):
     return parts
 
 
+def check_pins():
+    """The projector's 2.12 pins are the 2.12 source set's identities."""
+    require(COMMON['NATIVE_SHA256'] == source_sets.identity(source_sets.V212, 'engine')
+            and all(row['archive'] == source_sets.identity(source_sets.V212, 'dlc_' + name[4:-6])
+                    for name, row in COMMON['MAPS'].items()), 'Interdiction pins differ from the 2.12 source set')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     for field in ('metadata', 'bindings', 'native-elf', 'output'):
         parser.add_argument('--' + field, type=Path, required=True)
     parser.add_argument('--infantry-policy', choices=(POLICY,), required=True)
@@ -188,7 +203,10 @@ def main():
     parser.add_argument('--active', type=parse_active, default=(0, 0, 0), help='team/platoon/squad (default 0/0/0)')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.source_set != source_sets.V212:
+        parser.error('Interdiction is a 2.12 DLC mode: use --source-set retail-v2.12')
     try:
+        check_pins()
         inputs = [args.metadata, args.bindings, args.native_elf]
         protect_output(args.output, inputs)
         metadata_raw = COMMON['read_bounded'](args.metadata, 4 * 1024**2)

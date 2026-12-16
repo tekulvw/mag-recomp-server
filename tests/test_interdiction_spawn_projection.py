@@ -272,7 +272,7 @@ class InterdictionSpawnProjectionTests(unittest.TestCase):
                                                   ('metadata.json', 'bindings.json', 'native.bin', 'output.json')]
             metadata.write_bytes(encode(self.metadata)); bindings.write_bytes(encode(self.bindings()))
             native.write_bytes(b'invented native bytes, not a qualified original')
-            command = [sys.executable, str(TOOL), '--metadata', str(metadata), '--bindings', str(bindings),
+            command = [sys.executable, str(TOOL), '--source-set', 'retail-v2.12', '--metadata', str(metadata), '--bindings', str(bindings),
                        '--native-elf', str(native), '--output', str(output),
                        '--infantry-policy', 'authored-basic-alternates', '--attacking-faction', 'Valor']
             result = subprocess.run(command, capture_output=True, text=True)

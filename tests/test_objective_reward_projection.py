@@ -213,7 +213,7 @@ class ObjectiveRewardProjectionTests(unittest.TestCase):
             output = path / 'output.json'
             for dest, raw in [(metadata_path, metadata), (objective_path, objective), (image_path, image)]:
                 dest.write_bytes(raw)
-            args = [str(PROJECTOR), '--metadata', str(metadata_path), '--objectives', str(objective_path),
+            args = [str(PROJECTOR), '--source-set', 'retail-v1.0', '--metadata', str(metadata_path), '--objectives', str(objective_path),
                     '--native-elf', str(image_path), '--output', str(output)]
 
             def invoke(argv):

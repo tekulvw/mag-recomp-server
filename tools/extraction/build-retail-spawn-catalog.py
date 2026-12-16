@@ -7,6 +7,13 @@ through the tracked extract-retail-spawns.py parser, and writes the Rust
 SpawnCatalog schema. Never writes next to the game files. Positions are the
 authored pre-terrain-snap coordinates and the rules are the map's own level table.
 Runtime pool indices are NOT verified by this extraction.
+
+For 2.12, `--pool-bindings` installs a `mag_v212_spawn_pool_bindings` census layer
+(tools/extraction/v212_census.py): indices become the 2.12 client slots
+(`runtime_indices_basis: v212_pool_census_slots`, or
+`v212_pool_census_point_index` when the census reports SpawnPoint indices), squads are checked against the
+census order and, for Sabotage, the census forward-spawn links become `forward_spawns`
+with their authored drop zones as parachute points. v1.0 captures are never accepted.
 """
 import argparse
 import hashlib
@@ -19,6 +26,7 @@ import sys
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import source_sets  # noqa: E402
+import v212_census  # noqa: E402
 
 GAME_ARCHIVE_SHA256 = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 SETTINGS_SHA256 = 'ed3b62d496bb0f36d53ec9a2ec3b29cae930f9e714af41e8c828f3c2dd9ed922'
@@ -347,6 +355,134 @@ def build(disc, game_archive, map_name, active_team, active_platoon, active_squa
                       'runtime_indices_verified': False, 'squads': squads}]}
 
 
+def check_objectives(objectives, name):
+    """A 2.12 objective catalog bound by the same census family; returns {object_index: token}."""
+    source = objectives.get('source', {})
+    if (objectives.get('format') != 'mag_retail_objective_catalog' or objectives.get('map_name') != name
+            or source.get('source_image_sha256') != source_sets.identity(source_sets.V212, 'engine')
+            or source.get('capture_qualification') != v212_census.QUALIFICATION):
+        raise SystemExit('Forward spawns need the 2.12 pool-census objective catalog of this map')
+    return {row['object_index']: int(row['token'], 16) for row in objectives['objects']}
+
+
+def promote_drop_zone(location, point):
+    """An authored inactive LALO drop zone becomes a parachute point with its authored pose."""
+    if not (point['spawn_type'] == 5 and point['category'] == 2 and point['active'] is False
+            and point['user_class'] == 0 and point['snap_to_terrain'] is False
+            and [location['position'][axis] for axis in 'xyz'] == point['position_xyz']):
+        raise SystemExit(f"Forward spawn {location['index']} is not an authored inactive LALO drop zone")
+    lalo = runpy.run_path(str(TOOLS / 'project-retail-acquisition-lalo.py'))
+    if point['radius'] != lalo['DEFAULT_RADIUS']:
+        raise SystemExit(f"Forward spawn {location['index']} has a non-default drop radius")
+    try:
+        pose = lalo['drop_pose'](point['rotation_xyz'])
+    except SystemExit as error:
+        raise SystemExit(f"Forward spawn {location['index']}: {error}") from error
+    location['kind'] = 'parachute'
+    location['parachute'] = pose
+
+
+def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b''):
+    """Install a 2.12 pool census on a freshly built 2.12 catalog.
+
+    Indices become the 2.12 client slots, squads keep their authored lists in slot numbers and
+    are checked against the census order, and Sabotage forward spawns become the census's
+    authored objective -> drop-zone links. Nothing missing is filled from authored order.
+    """
+    result = json.loads(json.dumps(catalog))
+    if len(result['maps']) != 1:
+        raise SystemExit('Pool census binds a one-map catalog')
+    world = result['maps'][0]
+    name = world['name']
+    source = json.loads(result['source'])
+    if (source.get('game_archive_sha256') != source_sets.identity(source_sets.V212, 'game_archive')
+            or source.get('level_archive_sha256') != source_sets.identity(source_sets.V212, source_sets.level_role(name))
+            or source.get('level_clv_sha256') != source_sets.level_clv(source_sets.V212, name)):
+        raise SystemExit('Pool census binds only a catalog built from the 2.12 source set')
+    if world.get('runtime_indices_verified') is not False or 'runtime_indices_basis' in world:
+        raise SystemExit('Catalog already has runtime indices')
+    pool = binding['points']
+    tokens = {location['token'] for location in world['locations']}
+    missing = sorted(tokens - set(pool))
+    if missing:
+        raise SystemExit('Authored spawn points without a 2.12 client slot: '
+                         + ', '.join(f'0x{t:08x}' for t in missing))
+    if set(pool) != tokens:
+        raise SystemExit('Census binds spawn points this catalog does not author')
+    if sorted(row['index'] for row in pool.values()) != list(range(len(tokens))):
+        raise SystemExit('Authored 2.12 spawn indices are not the dense range 0..n-1 a catalog indexes')
+    remap = {}
+    for location in world['locations']:
+        row = pool[location['token']]
+        if row['active'] is None:
+            raise SystemExit(f"Spawn 0x{location['token']:08x}: census has no Active flag")
+        if row['active'] is not location['active']:
+            raise SystemExit(f"Spawn 0x{location['token']:08x}: census Active differs from authored Active")
+        remap[location['index']] = row['index']
+        location['index'] = row['index']
+    world['locations'].sort(key=lambda row: row['index'])
+    by_index = {row['index']: row for row in world['locations']}
+    for squad in [result['active'], *world['squads']]:
+        squad['available'] = [remap[index] for index in squad['available']]
+        squad['default_spawn'] = remap[squad['default_spawn']]
+    if binding['squads']:
+        if set(binding['squads']) != {squad['index'] for squad in world['squads']}:
+            raise SystemExit('Census squads differ from the authored squads')
+        for squad in world['squads']:
+            census = binding['squads'][squad['index']]
+            supported = [i for i in census['members']
+                         if i in by_index and by_index[i]['active'] and by_index[i]['kind'] != 'unsupported']
+            if squad['available'] != supported:
+                raise SystemExit(f"Squad {squad['index']}: availability differs from the census point order")
+            zero = census['category_zero']
+            if zero is not None and zero in squad['available'] and zero != squad['default_spawn']:
+                raise SystemExit(f"Squad {squad['index']}: default differs from the census category-zero point")
+    for row in source.get('unsupported_spawn_links', []):
+        row['index'] = remap[row['index']]
+    for row in source.get('default_spawn_fallbacks', []):
+        row['default_spawn'] = remap[row['default_spawn']]
+    source['pool_census'] = v212_census.provenance(binding)
+    source['pool_census']['index_basis'] = binding['basis']
+    source['pool_census']['squad_order'] = (binding['squad_basis'] or 'authored') if binding['squads'] else 'authored'
+    source['note'] = 'Authored pre-terrain-snap coordinates; 2.12 client slots from the pool census'
+    world['runtime_indices_verified'] = True
+    world['runtime_indices_basis'] = v212_census.spawn_index_basis(binding)
+    links = binding['forward_spawns']
+    if result['match_profile']['game_type'] == MODES['GameType64'] and links:
+        if objectives is None:
+            raise SystemExit('Sabotage forward spawns need --objective-catalog')
+        slots = check_objectives(objectives, name)
+        points = {int(p['name_token'], 16): p for p in (authored or {}).get('points', [])}
+        rules, promoted = [], []
+        for link in links:
+            if slots.get(link['objective_index']) != link['objective_token']:
+                raise SystemExit(f"Forward objective {link['objective_index']} differs from the objective catalog")
+            location = by_index[link['spawn_point_index']]
+            if location['kind'] == 'unsupported':
+                if location['token'] not in points:
+                    raise SystemExit('Forward drop zones need the authored spawn extraction')
+                promote_drop_zone(location, points[location['token']])
+                promoted.append(location['index'])
+            for squad in link['squads']:
+                rules.append({'objective_index': link['objective_index'], 'squad_index': squad,
+                              'spawn_point_index': location['index']})
+        world['forward_spawns'] = sorted(rules, key=lambda r: (r['objective_index'], r['squad_index']))
+        result['match_profile']['has_objectives'] = True
+        source['objective_runtime_activation'] = {
+            'objective_catalog_sha256': sha(objectives_raw),
+            'binding_capture_sha256': objectives['source']['binding_capture_sha256']}
+        source['forward_spawn_projection'] = {
+            'points': sorted(set(promoted)), 'contract': 'census forward links',
+            'pose': 'authored drop zone: rotation applied to +z, 10 m wave spacing (project-retail-acquisition-lalo.py)'}
+    elif links:
+        source['pool_census']['forward_links_for_mode_projectors'] = len(links)
+    result['source'] = json.dumps(source, sort_keys=True, separators=(',', ':')
+                                  if result['match_profile']['game_type'] == MODES['GameType256'] else None)
+    if len(result['source'].encode()) >= 8192:
+        raise SystemExit('Runtime spawn provenance exceeds source field bound')
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source_sets.add_argument(parser)
@@ -354,6 +490,12 @@ def main():
                         help="disc-layout directory with PS3_GAME/USRDIR/run/mag/ps3/levels (2.12: the set's clean level overlays)")
     parser.add_argument('--game-archive', type=Path, required=True,
                         help="the source set's game_archive (v1.0 game.psarc; 2.12 script overlay)")
+    parser.add_argument('--pool-bindings', type=Path,
+                        help='2.12 only: mag_v212_spawn_pool_bindings layer for this map (2.12 client slots)')
+    parser.add_argument('--objective-catalog', type=Path,
+                        help='2.12 Sabotage with --pool-bindings: the pool-census objective catalog the forward spawns name')
+    parser.add_argument('--authored-spawns', type=Path,
+                        help='2.12 Sabotage with --pool-bindings: extract-retail-spawns.py output for the drop-zone poses')
     parser.add_argument('--map', required=True)
     parser.add_argument('--active', required=True, help='team/platoon/squad index for the local player')
     parser.add_argument('--attacking-faction', choices=tuple(FACTIONS),
@@ -366,9 +508,26 @@ def main():
     args = parser.parse_args()
     if args.output.resolve() == args.game_archive.resolve() or args.output.resolve().is_relative_to(args.disc.resolve()):
         raise SystemExit('Output must not replace original assets')
+    if args.source_set != source_sets.V212 and (args.pool_bindings or args.objective_catalog or args.authored_spawns):
+        raise SystemExit('--pool-bindings, --objective-catalog and --authored-spawns are 2.12 options')
+    if args.pool_bindings is None and (args.objective_catalog or args.authored_spawns):
+        raise SystemExit('--objective-catalog and --authored-spawns need --pool-bindings')
     catalog = build(args.disc, args.game_archive, args.map, *map(int, args.active.split('/')),
                     attacking_faction=args.attacking_faction, capacity=args.capacity,
                     source_set=args.source_set)
+    if args.pool_bindings is not None:
+        try:
+            binding = v212_census.spawn_pool(args.pool_bindings.read_bytes(), args.map)
+        except (KeyError, TypeError, ValueError) as error:
+            raise SystemExit(f'Spawn pool layer: {error}') from error
+        objectives_raw = args.objective_catalog.read_bytes() if args.objective_catalog else b''
+        authored = None
+        if args.authored_spawns:
+            authored = json.loads(args.authored_spawns.read_bytes())
+            if authored.get('source', {}).get('clv_sha256') != source_sets.level_clv(source_sets.V212, args.map):
+                raise SystemExit('Authored spawn extraction is not this 2.12 level')
+        catalog = bind_pool(catalog, binding, authored,
+                            json.loads(objectives_raw) if objectives_raw else None, objectives_raw)
     text = json.dumps(catalog, indent=2) + '\n'
     if args.check:
         if args.output.read_text() != text:
