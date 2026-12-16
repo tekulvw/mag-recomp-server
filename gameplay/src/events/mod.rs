@@ -212,6 +212,8 @@ struct CombatChanges {
     smoke_volumes: smoke_runtime::State,
     /// Equipment gear and its remaining throws after an accepted launch.
     new_grenade_remaining: Option<(u8, u8)>,
+    /// The owner's projectile slot to free after a refused throw or launch.
+    released_projectile_slot: Option<u8>,
     static_resupply: Option<human_static_resupply::Change>,
     new_grenade_damage: Option<std::collections::VecDeque<PendingDamage>>,
     queued_fall: Option<PendingDamage>,
@@ -1287,6 +1289,20 @@ impl<W: Write> Engine<W> {
         active
             .projectile_publications
             .extend(plan.combat.projectile_publications);
+        if let Some(slot) = plan.combat.released_projectile_slot {
+            // Only the owner holds the refused projectile; no peer saw it.
+            active.queue_shared(
+                projectile_replication::ProjectileRemoval {
+                    slot,
+                    object_index: active.reservation.player,
+                }
+                .encode_with_profile(
+                    1,
+                    now.as_millis() as u32,
+                    self.wire_profile,
+                )?,
+            );
+        }
         if let Some(change) = plan.combat.static_resupply {
             use human_static_resupply::Change;
             let target = match change {

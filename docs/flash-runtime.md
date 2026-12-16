@@ -16,7 +16,7 @@ is not an equipment gate: normal authenticated current equipped inventory and
 Recruit-granted availability govern this route.
 
 Admission reuses gear slot 4, the four common grenade projectile slots, retained
-parent creation, duplicate detection, fuse, finite ammo and static resupply.
+parent creation, duplicate detection, fuse, the counted stock and static resupply.
 Launch provenance includes reservation, world, player, allocation, current life
 and round. An admitted owner terminal sends one ordinary state-2 Debris terminal
 to peers. The locally predicted owner does not receive this remote explosion
@@ -83,7 +83,7 @@ projectile replication supplies its separate native hearing effect.
 
 Synthetic Rust checks cover codec boundaries, cardinal facing and equality,
 radial/weak selection, authenticated current-life yaw, transition invalidation,
-record failures, self/allied targeting, finite ammo/refill, peer-only terminal,
+record failures, self/allied targeting, counted stock/refill, peer-only terminal,
 cleanup/reuse, exact contact-layer filtering, material costs and query errors.
 Independent startup/replay against external owner-held data remains separate
 from live-client visual or behavioral acceptance. Releases remain manual.

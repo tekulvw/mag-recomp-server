@@ -144,9 +144,13 @@ fn guided_unlocked_sentinel_uses_dumb_and_finite_refire_budget_without_lock_gate
             .remaining(),
         0
     );
+    // A spent budget still admits the shot, since the client may have
+    // refilled unseen; it stays at zero.
     let fourth = wire(&e, 3, u32::MAX);
     dispatch(&mut e, &fourth, 2650).unwrap();
-    assert!(!e.active.as_ref().unwrap().infantry_rocket_state.occupies(3));
+    let state = &e.active.as_ref().unwrap().infantry_rocket_state;
+    assert!(state.occupies(3));
+    assert_eq!(state.guided_budget.unwrap().rounds.remaining(), 0);
     let candidate = State::refill_guided_for(
         e.active.as_ref().unwrap(),
         e.guided_launchers.as_deref().unwrap(),
@@ -259,6 +263,8 @@ fn guided_all_factions_require_owned_skill_and_matching_sight_without_stock_rule
         actor.spawned_loadout.as_mut().unwrap().inventories[inv].slots[21] = None;
         dispatch(&mut e, &w, 1001).unwrap();
         assert!(!e.active.as_ref().unwrap().infantry_rocket_state.occupies(0));
+        // The refused launch handed slot 0 back; deliver that before reuse.
+        e.drain_shared(Vec::new(), 1).unwrap();
         e.active
             .as_mut()
             .unwrap()

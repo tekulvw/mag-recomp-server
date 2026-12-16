@@ -503,6 +503,12 @@ impl RoundBudget {
 
     /// A successful candidate consumes one round. The client handles reload
     /// timing. The server keeps the separately authored refire interval.
+    ///
+    /// The client refills its own rounds at a supply point, and the server
+    /// cannot witness every refill (a pulse lands only after a full interval
+    /// inside the box, and a world without a supply catalog sees none). A
+    /// spent budget therefore does not refuse the shot; it stays at zero and
+    /// the launch records that it went over budget.
     pub fn after_shot(self, now: Duration) -> Result<Self, &'static str> {
         if let Some(last_shot) = self.last_shot {
             let elapsed = now
@@ -514,12 +520,8 @@ impl RoundBudget {
                 return Err("infantry_rocket_refire");
             }
         }
-        let remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or("infantry_rocket_ammo_empty")?;
         Ok(Self {
-            remaining,
+            remaining: self.remaining.saturating_sub(1),
             last_shot: Some(now),
             ..self
         })

@@ -590,13 +590,13 @@ impl<W: Write> Engine<W> {
             None if matches!(variant, Variant::Guided(_)) => state.guided_budget,
             None => state.budget,
         };
-        let rounds = match current_budget {
+        let before = match current_budget {
             Some(budget) if budget.life == generation && budget.item == variant.item() => {
                 budget.rounds
             }
             _ => RoundBudget::new(variant.weapon())?,
-        }
-        .after_shot(now)?;
+        };
+        let rounds = before.after_shot(now)?;
         let source = LaunchSource {
             allocation_sequence: actor.allocation_sequence,
             reservation: actor.reservation.id.clone(),
@@ -623,11 +623,17 @@ impl<W: Write> Engine<W> {
             header(slot, next_sequence, now.as_millis() as u32),
             self.wire_profile,
         )?;
-        let audit = json!({"type":"infantry_rocket_launch","source":source,"allocation_sequence":actor.allocation_sequence,"slot":slot,
+        let mut audit = json!({"type":"infantry_rocket_launch","source":source,"allocation_sequence":actor.allocation_sequence,"slot":slot,
             "origin":origin,"velocity":velocity,"gear":request.ammo_index,
             "motion_authority":if variant.is_underbarrel() { "server_bounded_ballistic" } else if matches!(variant,Variant::Guided(_)){"server_guided_or_unlocked_dumb"}else { "server_straight" },
             "launch_target":request.target_id,
             "rounds_remaining":rounds.remaining()});
+        if before.remaining() == 0 {
+            audit
+                .as_object_mut()
+                .expect("launch audit object")
+                .insert("rounds_over_budget".into(), json!(true));
+        }
         let mut state = state.clone();
         let budget = Some(LifeBudget {
             life: generation,
