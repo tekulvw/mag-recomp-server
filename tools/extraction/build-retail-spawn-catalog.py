@@ -16,6 +16,14 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 GAME_ARCHIVE_SHA256 = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 SETTINGS_SHA256 = 'ed3b62d496bb0f36d53ec9a2ec3b29cae930f9e714af41e8c828f3c2dd9ed922'
+# Game-property sources by build. 2.12 reads settings/gameproperties.zpr from the HDD script
+# archive (tpps.psarc) or from the disc-plus-tpps overlay; both carry the same member.
+SOURCE_SETS = {
+    'v1': {'game_archives': (GAME_ARCHIVE_SHA256,), 'settings': SETTINGS_SHA256},
+    'v212': {'game_archives': ('f139102f4c51fdf9ea8ce85b8211c30c013dd8cde164fccaccd1b6f17e4f1a40',
+                               'be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40'),
+             'settings': 'b229233ab0353780c5c62d73ebf14a8d38265d43e158107ff3da36c2f575a830'},
+}
 
 FACTIONS = {'Valor': 0, 'Raven': 1, 'SVER': 2}
 KINDS = {0: 'insertion', 1: 'alternate'}
@@ -52,24 +60,33 @@ def extractor():
     return module
 
 
-def creation_rules(key, creation):
+def creation_rules(key, creation, level_name=None):
     """A mode's authored rule table and its JSON pointer. v1.0 keeps one table on the mode; 2.12
-    moved it into every level of the mode, so those copies must all be identical."""
+    moved it into every level of the mode. With `level_name`, a per-level layout gives that
+    level's own table; without it, the copies must all be identical and the first is named."""
     base = f'/GameCreationPropertiesTable/m_gameCreationTypes/{key}/GameCreationType'
     if 'm_gameRules' in creation:
         return creation['m_gameRules'], base + '/m_gameRules'
     levels = creation.get('m_gameLevels')
     if not isinstance(levels, dict) or not levels:
         raise SystemExit('Require one original selected mode rule table')
+    if level_name is not None:
+        own = [(name, wrapper.get('GameLevelData', {})) for name, wrapper in levels.items()
+               if isinstance(wrapper, dict) and wrapper.get('GameLevelData', {}).get('m_levelName') == level_name]
+        if len(own) != 1 or not isinstance(own[0][1].get('m_gameRules'), dict):
+            raise SystemExit('Require one rule table for the selected level')
+        name, data = own[0]
+        return data['m_gameRules'], f'{base}/m_gameLevels/{name}/GameLevelData/m_gameRules'
     tables = [(name, wrapper.get('GameLevelData', {}).get('m_gameRules')) for name, wrapper in levels.items()]
     if any(not isinstance(table, dict) for _, table in tables) or any(table != tables[0][1] for _, table in tables):
         raise SystemExit('Per-level authored mode rules differ or are missing')
     return tables[0][1], f'{base}/m_gameLevels/{tables[0][0]}/GameLevelData/m_gameRules'
 
 
-def original_rules(settings, mode_enum):
-    """Parse the original literal table; never execute authored Lua/ZPR."""
-    if sha(settings) != SETTINGS_SHA256:
+def original_rules(settings, mode_enum, level_name=None, settings_sha256=None):
+    """Parse the original literal table; never execute authored Lua/ZPR. `level_name` selects that
+    level's own table in a per-level (2.12) layout; `settings_sha256` pins another build's member."""
+    if sha(settings) != (SETTINGS_SHA256 if settings_sha256 is None else settings_sha256):
         raise SystemExit('Wrong retail gameproperties.zpr')
     parser = runpy.run_path(str(TOOLS / 'extract-item-catalog.py'))
     properties = parser['normalize'](parser['Parser'](settings.decode(), 'gameproperties.zpr').parse())
@@ -79,7 +96,7 @@ def original_rules(settings, mode_enum):
     if len(matches) != 1:
         raise SystemExit('Require one original selected mode rule table')
     key, creation = matches[0]
-    rules, pointer = creation_rules(key, creation)
+    rules, pointer = creation_rules(key, creation, level_name)
     points = [rules[f'StartingPointsTeam{team}'] for team in (0, 1)]
     waves = [rules[f'SpawnIntervalTeam{team}'] for team in (0, 1)]
     initial = [rules[f'SpawnInitialDelayTeam{team}'] for team in (0, 1)]
@@ -152,7 +169,7 @@ def extract(disc, game_archive, map_name):
     info = {m['map']: m for m in x.catalog_settings(settings.decode())}.get(map_name)
     if info is None or info['mode_enum'] not in MODES:
         raise SystemExit('Map is not a supported retail spawn profile')
-    match_rules, rules_source = original_rules(settings, info['mode_enum'])
+    match_rules, rules_source = original_rules(settings, info['mode_enum'], map_name)
     level = disc / 'PS3_GAME/USRDIR/run/mag/ps3/levels' / (map_name + '.psarc')
     points = x.extract_map(level, info)
     if info['mode_enum'] == 'GameType256':

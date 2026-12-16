@@ -19,26 +19,41 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def project_rules(rules, source, spawn, spawn_sha256, game_sha256):
+def project_rules(rules, source, spawn, spawn_sha256, game_sha256, level_name=None):
+    """`level_name` (2.12): `rules` is that level's own table. The spawn catalog is then bound by
+    hash, map, mode and starting score; the rules source it recorded is not trusted, since 2.12
+    catalogs may name the first level's copy or another build's settings."""
     require(len(spawn['maps']) == 1 and type(spawn['match_profile']['game_type']) is int
             and spawn['match_profile']['game_type'] in range(4), 'Invalid selected mode')
-    provenance = json.loads(spawn['source'])['game_rules_source']
-    require(all(provenance[key] == source[key] for key in ('sha256', 'rules_json_pointer')),
-            'Rules source mismatch')
+    if level_name is None:
+        provenance = json.loads(spawn['source'])['game_rules_source']
+        require(all(provenance[key] == source[key] for key in ('sha256', 'rules_json_pointer')),
+                'Rules source mismatch')
+    else:
+        require(spawn['maps'][0]['name'] == level_name, 'Rules level differs from the spawn map')
+        require(spawn['match_profile'].get('maximum_points')
+                == [rules.get(f'StartingPointsTeam{team}') for team in (0, 1)],
+                'Spawn starting score differs from the level rules')
     value = rules['FriendlyFireDamageMultiplier']
     require(type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 100,
             'Unsupported friendly fire multiplier')
+    provenance = dict(spawn_catalog_sha256=spawn_sha256,
+                      game_archive_sha256=game_sha256, rules_member_sha256=source['sha256'],
+                      json_pointer=source['rules_json_pointer'] + '/FriendlyFireDamageMultiplier')
+    if level_name is not None:
+        provenance['level_name'] = level_name
     return dict(schema_version=1, application_id=20231, map_name=spawn['maps'][0]['name'],
                 game_type=spawn['match_profile']['game_type'], friendly_fire_multiplier=value,
-                provenance=dict(spawn_catalog_sha256=spawn_sha256,
-                                game_archive_sha256=game_sha256, rules_member_sha256=source['sha256'],
-                                json_pointer=source['rules_json_pointer'] + '/FriendlyFireDamageMultiplier'))
+                provenance=provenance)
 
 
-def project(game_path, spawn_raw):
+def project(game_path, spawn_raw, build='v1'):
+    """v1 reads the mode's table; v212 reads the spawn map's own level table (2.12 keeps one
+    copy per level, and each row must name its own)."""
     builder = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
+    sources = builder['SOURCE_SETS'][build]
     original = game_path.read_bytes()
-    require(sha(original) == builder['GAME_ARCHIVE_SHA256'], 'Wrong original retail game archive')
+    require(sha(original) in sources['game_archives'], 'Wrong original retail game archive')
     archive = builder['extractor']().Psarc(original)
     member = '/run/mag/ps3/settings/gameproperties.zpr'
     raw = archive.extract(archive.names.index(member) + 1)
@@ -46,18 +61,21 @@ def project(game_path, spawn_raw):
     mode = spawn['match_profile']['game_type']
     modes = {value: key for key, value in builder['MODES'].items()}
     require(type(mode) is int and mode in modes, 'Unsupported selected mode')
-    _, source = builder['original_rules'](raw, modes[mode])
+    level = spawn['maps'][0]['name'] if build == 'v212' else None
+    _, source = builder['original_rules'](raw, modes[mode], level, sources['settings'])
     literal = runpy.run_path(str(TOOLS / 'extract-item-catalog.py'))
     rules = literal['normalize'](literal['Parser'](raw.decode(), member).parse())
     for key in source['rules_json_pointer'].split('/')[1:]:
         rules = rules[key]
-    return project_rules(rules, source, spawn, sha(spawn_raw), sha(original))
+    return project_rules(rules, source, spawn, sha(spawn_raw), sha(original), level)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('game-archive', 'spawn-catalog', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--build', choices=('v1', 'v212'), default='v1',
+                        help='game-property source set (default v1)')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     try:
@@ -67,7 +85,7 @@ def main():
         }, 'Output must be outside the source checkout and inputs')
         raw = args.spawn_catalog.read_bytes()
         require(len(raw) <= 1_048_576, 'Spawn input exceeds bound')
-        encoded = (json.dumps(project(args.game_archive, raw), indent=2, allow_nan=False) + '\n').encode()
+        encoded = (json.dumps(project(args.game_archive, raw, args.build), indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             require(output.read_bytes() == encoded, 'Character damage rules differ')
         else:
