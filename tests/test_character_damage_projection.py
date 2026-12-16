@@ -24,6 +24,20 @@ class CharacterDamageProjectionTests(unittest.TestCase):
         self.assertEqual(output['provenance']['json_pointer'],
                          '/synthetic/rules/FriendlyFireDamageMultiplier')
 
+    def test_a_level_table_binds_the_spawn_by_map_and_score_not_its_recorded_pointer(self):
+        rules = {'FriendlyFireDamageMultiplier': 0.5, 'StartingPointsTeam0': 700, 'StartingPointsTeam1': 600}
+        self.spawn['match_profile']['maximum_points'] = [700, 600]
+        source = {'sha256': 'e'*64, 'rules_json_pointer': '/synthetic/levels/GameLevelData2/rules'}
+        output = self.project(rules, source, self.spawn, 'a'*64, 'c'*64, 'invented')
+        self.assertEqual(output['provenance']['json_pointer'],
+                         '/synthetic/levels/GameLevelData2/rules/FriendlyFireDamageMultiplier')
+        self.assertEqual(output['provenance']['level_name'], 'invented')
+        with self.assertRaisesRegex(ValueError, 'level'):
+            self.project(rules, source, self.spawn, 'a'*64, 'c'*64, 'foreign')
+        rules['StartingPointsTeam0'] = 701
+        with self.assertRaisesRegex(ValueError, 'score'):
+            self.project(rules, source, self.spawn, 'a'*64, 'c'*64, 'invented')
+
     def test_rejects_foreign_rules_and_nonfinite_or_boolean_values(self):
         self.source['sha256'] = 'd'*64
         with self.assertRaisesRegex(ValueError, 'source'):

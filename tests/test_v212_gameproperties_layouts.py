@@ -46,6 +46,20 @@ class GamePropertiesLayouts(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'differ'):
                 original(differing, 'GameType128')
 
+    def test_a_named_level_reads_its_own_table_not_the_first_copy(self):
+        original = runpy.run_path(str(TOOLS / 'extraction/build-retail-spawn-catalog.py'))['original_rules']
+        raw = per_level(dict(RULES, StartingPointsTeam0=901))
+        digest = hashlib.sha256(raw).hexdigest()
+        profile, source = original(raw, 'GameType128', 'invented_1', digest)
+        self.assertEqual(profile['maximum_points'], [901, 800])
+        self.assertEqual(source['rules_json_pointer'], '/GameCreationPropertiesTable/m_gameCreationTypes/'
+                         'Invented/GameCreationType/m_gameLevels/GameLevelData1/GameLevelData/m_gameRules')
+        self.assertEqual(original(raw, 'GameType128', 'invented_0', digest)[0]['maximum_points'], [900, 800])
+        with self.assertRaisesRegex(SystemExit, 'selected level'):
+            original(raw, 'GameType128', 'invented_9', digest)
+        with self.assertRaisesRegex(SystemExit, 'gameproperties'):
+            original(raw, 'GameType128', 'invented_1', 'f' * 64)
+
     def test_sabotage_runtime_rules_read_either_layout(self):
         match = runpy.run_path(str(TOOLS / 'extraction/project-retail-objective-runtime.py'))['match_rules']
         authored = {'EndGameDelay': 15000, 'MajorVictoryPercent': 70}
