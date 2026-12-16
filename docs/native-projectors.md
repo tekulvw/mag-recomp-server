@@ -327,10 +327,12 @@ python3 tools/extraction/join-v212-pool-census.py --source-set retail-v2.12 \
 The v1.0 binding layers (objective token/slot bindings, startup mapping, spawn pool order and
 forward-spawn contracts, supply and hospital allocation, the Domination mission start and Sim
 order) came from v1.0 native captures. For 2.12 they come from a lab **pool census** of the 2.12
-client (`mag_v212_pool_census_bindings`): one document per map and row, listing every live entry
-of each entity family at `level_loaded` (and optionally `mission_started` and
-`first_spawn_wave`) with its slot, 2.12 packed ID (`family << 24 | 0x800000 | slot`), authored
-token, class and states. The joiner checks it against 2.12 authored catalogs (Domination map
+client (`mag_v212_pool_census_bindings`, written per row label by the client's normaliser,
+mag-recomp `tools/v212_pool_census.py`): every live entry of each entity family after the map
+load (`settled`) and optionally mid-match (`request`), with its slot, 2.12 packed ID
+(`family << 24 | 0x800000 | slot`), authored instance token and allocation order. The joiner also
+reads a richer form with mission-start network states, squad lists and pool order; what a census
+lacks stays null in the layers (Domination core lists it under `missing`), never filled in. The joiner checks it against 2.12 authored catalogs (Domination map
 metadata, Sabotage objective metadata, spawn catalogs, static supply placements, or a neutral
 `mag_v212_authored_entities` list) and writes, per map and row:
 
