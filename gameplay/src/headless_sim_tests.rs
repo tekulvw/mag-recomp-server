@@ -378,3 +378,107 @@ fn unknown_profiles_and_too_many_observers_fail_clearly() {
         .unwrap_err();
     assert!(error.contains("17 observers exceed"), "{error}");
 }
+
+/// A worker serving one synthetic Escalation profile: three teams (factions
+/// 2, 0 and 1) on the sim floor, three bot slots per team and a fill of 9.
+fn escalation_worker(files: &Files) -> Engine<Vec<u8>> {
+    let squads: Vec<_> = (0..3u16)
+        .map(|team| {
+            let faction = [2, 0, 1][usize::from(team)];
+            json!({"index":team * 16,"team":team,"platoon":0,"squad":0,
+                "faction":faction,"available":[0],"default_spawn":0})
+        })
+        .collect();
+    let spawns = files.write("escalation-spawns.json", json!({
+        "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC headless sim escalation",
+        "active":{"map_name":MAP,"squad_index":0,"default_spawn":0,"available":[0]},
+        "match_profile":{"game_type":4,"auto_assign_teams":true,"team_capacity":3,"squad_capacity":3,
+            "factions":[2, 0, 1],"spawn_wave_ms":[20000,20000,20000],
+            "initial_spawn_delay_ms":[15000,15000,15000],"maximum_points":[800,800,800],
+            "has_bunkers":false,"has_objectives":false},
+        "maps":[{"name":MAP,"owner_faction":0,"spawn_count":1,
+            "locations":[{"index":0,"token":7,"kind":"on_foot","position":{"x":2.,"y":0.,"z":2.}}],
+            "squads":squads}]
+    }));
+    let mut config = crate::escalation_config::tests::synthetic();
+    config["map_name"] = json!(MAP);
+    let config = files.write("escalation-config.json", config);
+    let manifest = files.manifest();
+    let row = |id: &str| -> Value {
+        let profiles: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        profiles["profiles"][0][id].clone()
+    };
+    let slots: Vec<_> = (0..9)
+        .map(|i| json!({"team": i / 3, "position": {"x": f64::from(i) + 1., "y": 0., "z": 2.}}))
+        .collect();
+    let population = files.write("escalation-population.json", json!({
+        "format":"mag_bot_population_v1","map_name":MAP,"firearms":{"enabled":false},"slots":slots
+    }));
+    let manifest = files.write(
+        "escalation-manifest.json",
+        json!({"format":"mag_match_profiles_v1","profiles":[{
+            "profile_id":"escalation","spawn_catalog":spawns,"collision_world":row("collision_world"),
+            "bot_population":population,"bot_fill_total":9,"bot_names":row("bot_names"),
+            "escalation_config":config,"active_abilities_disabled":true}]}),
+    );
+    let resources = EngineResources::for_application(
+        Arc::new(crate::bot_registry::identity_tests::bootstrap_items()),
+        spawn_catalog::SpawnCatalog::load(files.spawns()).unwrap(),
+        None,
+        crate::resources::tests::wire_profiles(),
+        20231,
+    )
+    .unwrap();
+    Engine::from_resources(Vec::new(), 100_000_000, resources)
+        .with_match_profiles(match_profiles::Registry::load(manifest).unwrap())
+        .unwrap()
+}
+
+fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
+    String::from_utf8_lossy(&engine.writer)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["op"] == op)
+        .collect()
+}
+
+#[test]
+fn with_the_1793_opt_in_a_selected_profile_is_configured_for_protocol_1793() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    let files = Files::new();
+    let mut engine = escalation_worker(&files);
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    let report = engine
+        .run_headless_sim(&options(5, "escalation", 1), 1, None)
+        .unwrap();
+    // Horizon's order: select the profile, then configure it for 1793 with
+    // one human (the profile is bot-filled) and a zero minimum per team.
+    let configured = records(&engine, "match_configured");
+    assert_eq!(configured.len(), 1, "{configured:?}");
+    assert_eq!(configured[0]["protocol"], 1793);
+    assert_eq!(configured[0]["minimum_players"], 1);
+    assert_eq!(configured[0]["minimum_players_per_team"], json!([0, 0, 0]));
+    assert_eq!(engine.team_count(), teams::TeamCount::THREE);
+    // Bots on the third team encode on the 1793 wire: no tick fails.
+    assert_eq!(report.tick_errors, 0, "{:?}", report.first_tick_errors);
+    assert_eq!(report.bots_max, 8);
+    assert!(
+        engine
+            .bot_registry
+            .bots
+            .values()
+            .any(|b| b.target.squad.team() == 2)
+    );
+    assert!(engine.escalation.is_some());
+}
+
+#[test]
+fn without_the_1793_opt_in_a_selected_profile_is_not_reconfigured() {
+    let files = Files::new();
+    let mut engine = worker(&files);
+    let report = engine
+        .run_headless_sim(&options(1, "small", 1), 1, None)
+        .unwrap();
+    assert_eq!(report.tick_errors, 0, "{:?}", report.first_tick_errors);
+    assert!(records(&engine, "match_configured").is_empty());
+}

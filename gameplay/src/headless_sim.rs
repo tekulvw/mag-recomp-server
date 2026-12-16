@@ -300,6 +300,39 @@ impl<W: Write> Engine<W> {
                 return Err(format!("bridge setup failed: {:?}", response.error));
             }
         }
+        // With the operator's 1793 opt-in, Horizon follows a profile selection
+        // with `configure_match` naming protocol 1793 (its startup policy
+        // capped at the profile's humans). Without that the observers would
+        // get the legacy wire, which cannot carry a third team or an
+        // Interdiction world. A bot-filled profile starts with one human; any
+        // other needs one per team.
+        if profile.is_some() && self.v212_enabled.is_some() {
+            let teams = self.team_count();
+            let bot_filled = self.bot_registry.enabled();
+            let per_team = teams::PerTeam::filled(teams, usize::from(!bot_filled));
+            let response = self.handle(
+                Request::ConfigureMatch {
+                    v: BRIDGE_VERSION,
+                    request_id: "headless-sim-configure-1793".into(),
+                    minimum_players: per_team.iter().sum::<usize>().max(1),
+                    minimum_players_per_team: per_team,
+                    maximum_players: self.maximum_players.min(
+                        self.human_admission_capacity_for(20231)
+                            .min(world_capacity::MAX_ADMITTED_HUMANS),
+                    ),
+                    application_id: 20231,
+                    protocol: Some(wire_profile::RETAIL_V212_PROTOCOL),
+                },
+                now,
+                wall,
+            );
+            if !response.ok {
+                return Err(format!("1793 configuration failed: {:?}", response.error));
+            }
+            // Observers never send the EnterGame a 1793 hold waits for; serve
+            // them at once, as they are already marked in game.
+            self.v212_holds = None;
+        }
         Ok(())
     }
 
