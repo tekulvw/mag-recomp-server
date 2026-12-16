@@ -624,9 +624,28 @@ fn handles_and_types_renumber_both_ways() {
         (0x0c80_0005, 0x0d80_0005),
         (0x0d80_0001, 0x0e80_0001),
         (0x1380_0002, 0x1480_0002),
+        // Entity families past the replication types: spawn point 35 → 39,
+        // static supply provider 42 → 45.
+        (0x2380_0005, 0x2780_0005),
+        (0x2a80_0011, 0x2d80_0011),
     ] {
         assert_eq!(handle_to_v212(v1), v212);
         assert_eq!(handle_to_v1(v212), Ok(v1));
+    }
+    // A 2.12 handle carrying a renumbered family's v1.0 number names some
+    // other 2.12 family; the engine would read it as a spawn point or supply.
+    for alias in [0x2380_0001, 0x2a80_0001] {
+        assert_eq!(handle_to_v1(alias), Err("v212_handle_family_without_v1"));
+    }
+    // Families with no known renumbering keep their number both ways.
+    assert_eq!(handle_to_v212(0x3080_0002), 0x3080_0002);
+    assert_eq!(handle_to_v1(0x3080_0002), Ok(0x3080_0002));
+    for (v1, v212) in RENUMBERED_FAMILIES {
+        assert_eq!(family_to_v212(v1), Some(v212));
+        assert_eq!(family_to_v1(v212), Some(v1));
+        // Neither side collides with a replication type.
+        assert_eq!(type_to_v212(v1), None);
+        assert_eq!(type_to_v1(v212), None);
     }
     for sentinel in [u32::MAX, 0, 0x0000_0012] {
         assert_eq!(handle_to_v212(sentinel), sentinel);

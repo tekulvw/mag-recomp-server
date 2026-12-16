@@ -387,6 +387,34 @@ fn client_messages_are_renumbered_with_their_handles() {
     turret.extend([0x3f; 24]);
     assert_eq!(forward(&d, &turret), [0x02, 0x1d, 0x0d, 0x80, 0x00, 0x04]);
 
+    // StaticResupply 0x021d names a 2.12 family-45 supply provider; the
+    // engine's catalog lists v1.0 family 42.
+    let profile = WireProfileCatalog::embedded().profile(20231).unwrap();
+    for phase in [0u8, 1] {
+        let mut resupply = vec![0x02, 0x1d, phase];
+        resupply.extend(0x2d80_0012u32.to_be_bytes());
+        let v1 = forward(&d, &resupply);
+        assert_eq!(v1, [0x02, 0x0b, phase, 0x2a, 0x80, 0x00, 0x12]);
+        let GameMessage::StaticResupply(request) =
+            GameMessage::decode_with_profile(&v1, profile).unwrap()
+        else {
+            panic!("not a static resupply")
+        };
+        assert_eq!(request.target, 0x2a80_0012);
+    }
+    // A 2.12 family-42 ID is not a supply provider in 2.12: refused, not
+    // passed to the engine as one.
+    assert_eq!(
+        d.inbound(&[0x02, 0x1d, 0, 0x2a, 0x80, 0x00, 0x12])
+            .unwrap_err(),
+        "v212_handle_family_without_v1"
+    );
+    // A tagged spawn point (2.12 family 39) reaches the engine as family 35.
+    assert_eq!(
+        forward(&d, &[0x02, 0x17, 0x27, 0x80, 0x00, 0x04]),
+        [0x02, 0x06, 0x23, 0x80, 0x00, 0x04]
+    );
+
     // Tag, objective interaction, heal and simple bodies.
     assert_eq!(
         forward(&d, &[0x02, 0x17, 0x0d, 0x80, 0x00, 0x02]),

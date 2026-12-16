@@ -4,6 +4,10 @@ use serde::Deserialize;
 use std::{collections::BTreeSet, path::Path};
 
 const MAX_BYTES: u64 = 65_536;
+/// v1.0 family 42, the engine's numbering. A 2.12 client names a provider as
+/// family 45; the 1793 transcoder renumbers its `0x020b` target to family 42
+/// before the engine sees it (`protocol_v212::live_objects::RENUMBERED_FAMILIES`),
+/// so a 2.12 world's catalog also lists family-42 targets.
 const FAMILY_PREFIX: u32 = 0x2a80_0000;
 #[cfg(test)]
 const PANAMA: &str = "mag_panama_military_base_final";

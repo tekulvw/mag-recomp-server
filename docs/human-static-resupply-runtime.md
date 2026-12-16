@@ -15,6 +15,12 @@ Omitting the field disables human static resupply. Use offline
 `--validate-catalogs` startup to verify the resource binding. The readiness output
 reports `human_static_resupply_validated`.
 
+A MAG 2.12 (protocol 1793) client names the same providers as family 45
+(`0x2d80_0000 | slot`). The 1793 transcoder renumbers the `0x020b` target to
+family 42 before the engine sees it, so a 2.12 world's catalog also lists
+family-42 targets (`entity_family` 42); a catalog that lists the 2.12 family-45
+IDs is refused.
+
 The worker uses the supplied catalog's exact family-42 target IDs and requires
 the matching map, mode, attacking faction, source ELF, spawn bytes, collision
 world bytes, and retail combat catalog. Its source provenance comes from the
