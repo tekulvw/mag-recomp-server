@@ -1089,10 +1089,10 @@ fn a_bleed_out_expiry_just_before_a_wave_waits_for_the_following_wave() {
     // after the 7 s bleed-out. Its client is still playing the death then,
     // so the world tick queues it for the following wave instead.
     let team = usize::from(patient(&engine).team());
-    engine.team_waves[team] = Some(TeamWaveClock {
-        first_deadline: Duration::from_millis(7100),
-        period: Duration::from_secs(20),
-    });
+    engine.team_waves[team] = Some(TeamWaveClock::starting(
+        Duration::from_millis(7100),
+        Duration::from_secs(20),
+    ));
     let response = engine.tick_world(Duration::from_secs(7), 1, "synthetic-tick".into());
     assert!(response.ok, "{:?}", response.error);
     let queued = patient(&engine);
@@ -1207,10 +1207,10 @@ fn downed_owner_with_waves() -> Engine<Vec<u8>> {
     engine.match_started = true;
     down_patient(&mut engine, Duration::ZERO);
     let team = usize::from(patient(&engine).team());
-    engine.team_waves[team] = Some(TeamWaveClock {
-        first_deadline: Duration::from_secs(3),
-        period: Duration::from_secs(20),
-    });
+    engine.team_waves[team] = Some(TeamWaveClock::starting(
+        Duration::from_secs(3),
+        Duration::from_secs(20),
+    ));
     patient_owns_events(&mut engine);
     engine
 }

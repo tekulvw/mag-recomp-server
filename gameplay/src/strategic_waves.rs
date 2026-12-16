@@ -28,10 +28,7 @@ mod tests {
 
     #[test]
     fn interval_change_preserves_current_wave_then_uses_new_period() {
-        let clock = TeamWaveClock {
-            first_deadline: ms(10_000),
-            period: ms(20_000),
-        };
+        let clock = TeamWaveClock::starting(ms(10_000), ms(20_000));
         let mut slowed = clock.with_renewal_period(ms(30_000)).unwrap();
         assert_eq!(slowed.next_after(ms(5_000)).unwrap(), ms(10_000));
         assert_eq!(slowed.next_after(ms(10_000)).unwrap(), ms(40_000));
@@ -43,10 +40,7 @@ mod tests {
 
     #[test]
     fn strategic_order_between_deadline_and_world_tick_preserves_the_due_wave() {
-        let clock = TeamWaveClock {
-            first_deadline: ms(10_000),
-            period: ms(20_000),
-        };
+        let clock = TeamWaveClock::starting(ms(10_000), ms(20_000));
         let mut changed = clock.with_renewal_period(ms(30_000)).unwrap();
         assert_eq!(changed.first_deadline, ms(10_000));
         changed.advance_native_cycle(ms(10_020)).unwrap();
@@ -55,12 +49,10 @@ mod tests {
 
     #[test]
     fn expiry_after_due_wave_does_not_retime_the_renewed_wave() {
-        let mut clock = TeamWaveClock {
-            first_deadline: ms(10_000),
-            period: ms(30_000),
-        };
+        let mut clock = TeamWaveClock::starting(ms(10_000), ms(30_000));
         clock.advance_native_cycle(ms(10_000)).unwrap();
         assert_eq!(clock.first_deadline, ms(40_000));
+        assert_eq!(clock.first_wave, ms(10_000));
         clock.advance_native_cycle(ms(40_020)).unwrap();
         let clock = clock.with_renewal_period(ms(20_000)).unwrap();
         assert_eq!(clock.next_after(ms(40_020)).unwrap(), ms(70_020));

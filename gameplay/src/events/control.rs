@@ -356,14 +356,13 @@ pub(super) fn team_wave_clock<W: Write>(
     let period = Duration::from_millis(u64::from(
         engine.strategic_spawn_interval(team, policy.spawn_wave_ms[usize::from(team)])?,
     ));
-    Ok(TeamWaveClock {
-        first_deadline: now
-            .checked_add(Duration::from_millis(u64::from(
-                policy.initial_spawn_delay_ms[usize::from(team)],
-            )))
-            .ok_or("wave_clock_overflow")?,
+    Ok(TeamWaveClock::starting(
+        now.checked_add(Duration::from_millis(u64::from(
+            policy.initial_spawn_delay_ms[usize::from(team)],
+        )))
+        .ok_or("wave_clock_overflow")?,
         period,
-    })
+    ))
 }
 
 pub(super) fn confirm_respawn<W: Write>(

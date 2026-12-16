@@ -1187,10 +1187,10 @@ fn each_side_starts_its_bots_at_its_own_first_wave() {
     let mut value = spawns_value();
     value["match_profile"]["initial_spawn_delay_ms"] = json!(delays);
     engine.spawn_catalog = Some(serde_json::from_value(value).unwrap());
-    engine.team_waves[usize::from(human)] = Some(TeamWaveClock {
-        first_deadline: Duration::from_secs(35),
-        period: Duration::from_secs(20),
-    });
+    engine.team_waves[usize::from(human)] = Some(TeamWaveClock::starting(
+        Duration::from_secs(35),
+        Duration::from_secs(20),
+    ));
     assert_eq!(
         engine.bot_team_first_wave(human),
         Some(Duration::from_secs(35))
@@ -1295,6 +1295,88 @@ fn bots_start_off_the_points_where_their_sides_humans_spawn() {
             .unwrap();
         assert!(clear(placed, point(anchor)), "{placed:?} on point {index}");
     }
+}
+
+#[test]
+fn a_lone_defenders_attackers_start_while_strategics_renew_its_clock() {
+    // Strategics renew a side's clock to its next wave once each wave is
+    // due, so that wave is always ahead. A lone human's side (20 s initial
+    // delay) renews at 20 s and 40 s; the bot-only side (35 s) still starts
+    // at its own first wave, counted from the human's confirmation.
+    let mut engine = engine();
+    engine.bot_names = crate::bot_names::Catalog::from_json(
+        &serde_json::to_vec(&json!({"entries":[{"name":"Synthetic One"},
+            {"name":"Synthetic Two"},{"name":"Synthetic Three"},{"name":"Synthetic Four"}]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let config = engine.bot_registry.config.clone().unwrap();
+    let mut engine = engine.with_bot_population(config, 4).unwrap();
+    let reserve = engine.handle(
+        Request::Reserve {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-renewed-wave-reserve".into(),
+            reservation_id: "synthetic-renewed-wave-human".into(),
+            world_id: 1,
+            player_id: 0,
+            account_id: 1,
+            session_key: "aaaaaaaaaaaaaaaa".into(),
+            access_key: "bbbbbbbbbbbbbbbb".into(),
+            character: serde_json::from_value(json!({"name":"Synthetic Human",
+                "faction":2,"head":0,"voice":0,"universe_id":26,"character_id":1}))
+            .unwrap(),
+        },
+        Duration::ZERO,
+        1,
+    );
+    assert!(reserve.ok, "{:?}", reserve.error);
+    let human = engine.active.as_ref().unwrap().team();
+    let bots_only = 1 - human;
+    let mut delays = [0; 2];
+    delays[usize::from(human)] = 20_000;
+    delays[usize::from(bots_only)] = 35_000;
+    let mut value = spawns_value();
+    value["match_profile"]["initial_spawn_delay_ms"] = json!(delays);
+    engine.spawn_catalog = Some(serde_json::from_value(value).unwrap());
+    engine.team_waves[usize::from(human)] = Some(TeamWaveClock::starting(
+        Duration::from_secs(20),
+        Duration::from_secs(20),
+    ));
+    let count = |engine: &Engine<Vec<u8>>, team: u8| {
+        engine
+            .bot_registry
+            .bots
+            .values()
+            .filter(|b| b.target.squad.team() == team)
+            .count()
+    };
+    let reconcile = |engine: &mut Engine<Vec<u8>>, secs| {
+        engine
+            .reconcile_bot_population(Duration::from_secs(secs), 1, &mut Default::default())
+            .unwrap()
+    };
+    let renew = |engine: &mut Engine<Vec<u8>>, secs| {
+        let clock = engine.team_waves[usize::from(human)].as_mut().unwrap();
+        clock
+            .advance_native_cycle(Duration::from_secs(secs))
+            .unwrap();
+    };
+    reconcile(&mut engine, 20);
+    assert_eq!(count(&engine, human), 1);
+    renew(&mut engine, 20);
+    assert_eq!(
+        engine.team_waves[usize::from(human)].map(|c| c.first_deadline),
+        Some(Duration::from_secs(40))
+    );
+    assert_eq!(
+        engine.bot_team_first_wave(bots_only),
+        Some(Duration::from_secs(35))
+    );
+    reconcile(&mut engine, 34);
+    assert_eq!(count(&engine, bots_only), 0);
+    renew(&mut engine, 40);
+    reconcile(&mut engine, 41);
+    assert_eq!(count(&engine, bots_only), 2);
 }
 
 fn lane_receipts(receipts: &[Value]) -> usize {
