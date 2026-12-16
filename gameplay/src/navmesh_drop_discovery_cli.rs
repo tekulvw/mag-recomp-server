@@ -41,6 +41,16 @@ struct Parameters {
     max_drop_height_source: String,
     #[serde(default = "default_links_per_island")]
     links_per_island: usize,
+    /// Extra exits for islands many sources share: an island gets
+    /// `ceil(sources * links_per_source)` links, at least `links_per_island`
+    /// and at most `max_links_per_island` (default: `links_per_island`).
+    #[serde(default)]
+    links_per_source: f64,
+    #[serde(default)]
+    max_links_per_island: Option<usize>,
+    /// Landings of one island's links at least this far apart (0: unchecked).
+    #[serde(default)]
+    min_landing_spacing_m: f64,
     #[serde(default = "default_spacing")]
     min_launch_spacing_m: f64,
     #[serde(default = "default_sample_spacing")]
@@ -119,6 +129,11 @@ impl Parameters {
             return Err("invalid drop height cap or missing cap source");
         }
         if !(1..=8).contains(&self.links_per_island)
+            || self
+                .max_links_per_island
+                .is_some_and(|m| !(self.links_per_island..=8).contains(&m))
+            || !(0. ..=2.).contains(&self.links_per_source)
+            || !(0. ..=20.).contains(&self.min_landing_spacing_m)
             || !(0.5..=20.).contains(&self.min_launch_spacing_m)
             || !(0.25..=5.).contains(&self.sample_spacing_m)
             || !(1. ..=2000.).contains(&self.max_approach_m)
@@ -306,9 +321,15 @@ pub fn run(
                 }
             }
             samples.sort_by(|a, b| a.approach_m.total_cmp(&b.approach_m));
+            let wanted = ((sources.len() as f64 * config.links_per_source).ceil() as usize).clamp(
+                config.links_per_island,
+                config
+                    .max_links_per_island
+                    .unwrap_or(config.links_per_island),
+            );
             let mut accepted = vec![];
             'sample: for sample in &samples {
-                if accepted.len() >= config.links_per_island {
+                if accepted.len() >= wanted {
                     break;
                 }
                 if accepted.iter().any(|l: &navmesh::DropLink| {
@@ -359,8 +380,17 @@ pub fn run(
                             }
                             continue;
                         }
+                        if accepted
+                            .iter()
+                            .any(|l| xz(l.landing, landing) < config.min_landing_spacing_m)
+                        {
+                            *failures.entry("landing_spacing".into()).or_default() += 1;
+                            continue;
+                        }
                         if links.len() + accepted.len() >= 64 {
-                            return Err("drop link limit (64) reached".into());
+                            // The runtime takes at most 64 links: report, keep what fits.
+                            *failures.entry("mesh_link_limit".into()).or_default() += 1;
+                            break 'sample;
                         }
                         let id = config
                             .id_base
@@ -514,6 +544,23 @@ mod tests {
                 .unwrap()
                 .validate()
                 .is_err()
+        );
+        v["links_per_island"] = json!(4);
+        v["max_links_per_island"] = json!(3);
+        assert!(
+            serde_json::from_value::<Parameters>(v.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        v["max_links_per_island"] = json!(8);
+        v["links_per_source"] = json!(0.25);
+        v["min_landing_spacing_m"] = json!(6.);
+        assert!(
+            serde_json::from_value::<Parameters>(v.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
         );
         v["links_per_island"] = json!(2);
         v["seed_link"] = json!(1);
