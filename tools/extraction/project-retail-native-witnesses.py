@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Project native engine constants for a retail source set from a v1.0 -> 2.12 function map.
+
+Offline only. Input is the 2.12 engine and a `native_matcher.py` map built against the same
+engine. Every value is re-read from the engine at the mapped 2.12 place (TOC-relative loads are
+re-resolved, semantic role guards re-checked) and must equal the map, so the map only supplies
+locations. The output is a private witness document the projectors read for 2.12:
+blast callback inputs, leadership consumer timings, melee facing thresholds, the ordinary bullet
+falloff constants, the FRAGO default radius and the falling-damage consumer constants.
+A value without a confident 2.12 counterpart is reported as unmapped, never filled from v1.0.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import native_matcher  # noqa: E402
+import source_sets  # noqa: E402
+
+MAP_LIMIT = 16 * 1024**2
+ACCEPTED = ('exact', 'high', 'medium')
+SECTIONS = {
+    'blast': {'armor_rating_reduction': 'blast.armor_rating_reduction',
+              'armor_prevention_reduction': 'blast.armor_prevention_reduction',
+              'hit_location': 'blast.hit_location', 'damage_type': 'blast.damage_type'},
+    'leadership': {'refresh_hold_ms': 'leadership.refresh_hold_ms',
+                   'removal_grace_ms': 'leadership.removal_grace_ms'},
+    'melee': {'front_dot_threshold': 'melee.front_dot_threshold',
+              'back_dot_threshold': 'melee.back_dot_threshold'},
+    'bullet': {'within_effective_scale': 'bullet.within_effective_scale',
+               'beyond_max_scale': 'bullet.beyond_max_scale',
+               'falloff_slope': 'bullet.falloff_slope', 'falloff_intercept': 'bullet.falloff_intercept'},
+    'frago': {'default_radius': 'frago.default_radius'},
+    'falling': {'minimum_damage_exclusive': 'falling.minimum_damage_exclusive',
+                'jump_fall_state': 'falling.jump_fall_state', 'damage_type': 'falling.damage_type',
+                'damage_source_type': 'falling.damage_source_type'},
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def reread(image, entry):
+    """Re-read one mapped reference from the engine and check it against the map."""
+    kind = entry['kind']
+    if 'users' in entry:  # a data place reached through several instructions
+        require(entry.get('consensus') is True and len(entry['v212_addresses']) == 1,
+                f"{entry['name']}: no single 2.12 place")
+        address = int(entry['v212_addresses'][0], 16)
+        for user in entry['users']:
+            if user.get('mapped'):
+                require(image.toc_reference(int(user['v212_instruction'], 16)) == address,
+                        f"{user['name']}: instruction does not reach the agreed place")
+        value = float(image.scalar(address, kind[4:]))
+        return value, {'v212_address': entry['v212_addresses'][0],
+                       'v212_users': [u['v212_instruction'] for u in entry['users'] if u.get('mapped')]}
+    instruction = int(entry['v212_instruction'], 16)
+    value, target = native_matcher.Matcher.value(image, instruction, kind, entry)
+    where = {'v212_instruction': entry['v212_instruction']}
+    if target is not None:
+        require(native_matcher.hexa(target) == entry['v212_address'], f"{entry['name']}: TOC place differs")
+        where['v212_address'] = entry['v212_address']
+    if entry.get('role'):
+        require(native_matcher.guard(image, instruction, entry['role']), f"{entry['name']}: role does not hold")
+    return value, where
+
+
+def project(engine_raw, map_raw, set_name):
+    require(set_name == source_sets.V212, 'Native witnesses are projected for the 2.12 source set only')
+    engine_sha = source_sets.check(set_name, 'engine', engine_raw)
+    mapping = json.loads(map_raw)
+    require(mapping.get('format') == 'mag_native_function_map' and mapping.get('schema_version') == 1,
+            'Expected a native function map')
+    require(mapping['v212_elf_sha256'] == engine_sha
+            and mapping['v1_elf_sha256'] == source_sets.identity(source_sets.V1, 'engine'),
+            'Function map was built for different engines')
+    image = native_matcher.Image(engine_raw)
+    entries = {row['name']: row for row in mapping['references']}
+    sections = {}
+    for section, fields in SECTIONS.items():
+        values, places, unmapped, changed = {}, {}, [], []
+        for field, name in fields.items():
+            entry = entries.get(name)
+            if entry is None or not entry.get('mapped') or entry.get('confidence') not in ACCEPTED:
+                unmapped.append(field)
+                continue
+            value, where = reread(image, entry)
+            require(value == entry['v212_value'], f'{name}: engine value differs from the map')
+            values[field] = value
+            places[field] = dict(where, method=entry.get('method', 'data_consensus'),
+                                 confidence=entry['confidence'])
+            if value != entry['v1_value']:
+                changed.append({'field': field, 'v1_value': entry['v1_value'], 'v212_value': value})
+        sections[section] = {'status': 'complete' if not unmapped else 'incomplete', 'values': values,
+                             'unmapped': unmapped, 'changed_from_v1': changed, 'places': places}
+    melee = sections['melee']
+    if melee['status'] == 'complete':
+        require(melee['values']['front_dot_threshold'] < melee['values']['back_dot_threshold'],
+                'Melee facing thresholds out of order')
+        # The role guards fix the meaning: dot <= front selects the front scalar (offset 208),
+        # dot > back selects the back scalar (offset 216); everything else is the side scalar.
+        melee['facing'] = dict(melee['values'], front_comparison='dot <= front_dot_threshold',
+                               back_comparison='dot > back_dot_threshold',
+                               side_comparison='all remaining finite dot values',
+                               scalar_table_offsets={'front': 208, 'side': 212, 'back': 216})
+    bullet = sections['bullet']
+    if bullet['status'] == 'complete' and bullet['values'] == {
+            'within_effective_scale': 1.0, 'beyond_max_scale': 0.0, 'falloff_slope': -0.5, 'falloff_intercept': 1.0}:
+        bullet['ordinary_ranged_formula'] = (
+            'base_character_damage * penetration * range_scale; scale=1 below effective; '
+            'fma((distance-effective)/(max-effective),-0.5,1) below max; 0 otherwise')
+    return {'schema_version': 1, 'format': 'mag_retail_native_witnesses', 'application_id': 20231,
+            'source_set': set_name, 'retail_elf_sha256': engine_sha,
+            'v1_elf_sha256': mapping['v1_elf_sha256'], 'native_map_sha256': sha(map_raw),
+            'targets_sha256': mapping.get('targets_sha256'),
+            'tools': {'matcher_sha256': sha((TOOLS / 'native_matcher.py').read_bytes()),
+                      'projector_sha256': sha(Path(__file__).read_bytes())},
+            'sections': sections,
+            'limitations': [
+                'Static file evidence: matched code, re-read constants and local control-flow roles; no execution.',
+                'A section marked incomplete has no confident 2.12 counterpart for the listed fields.',
+                'Function equivalence beyond the mapped places and their roles is not claimed.']}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
+    parser.add_argument('--retail-elf', type=Path, required=True)
+    parser.add_argument('--native-map', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--check', action='store_true')
+    args = parser.parse_args()
+    try:
+        require(args.output.resolve() not in {args.retail_elf.resolve(), args.native_map.resolve()},
+                'Output must not replace an input')
+        raw = native_matcher.read_bounded(args.retail_elf)
+        result = project(raw, native_matcher.read_bounded(args.native_map, MAP_LIMIT), args.source_set)
+        encoded = (json.dumps(result, indent=1, allow_nan=False) + '\n').encode()
+        if args.check:
+            require(args.output.read_bytes() == encoded, 'Native witnesses differ from reproduction')
+        else:
+            with args.output.open('xb') as stream:
+                stream.write(encoded)
+        print(json.dumps({'output': str(args.output), 'sha256': sha(encoded), 'check': args.check,
+                          'incomplete': sorted(k for k, v in result['sections'].items()
+                                               if v['status'] != 'complete')}))
+    except (OSError, KeyError, ValueError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

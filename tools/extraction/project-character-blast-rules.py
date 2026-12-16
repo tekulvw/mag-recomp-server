@@ -2,9 +2,12 @@
 # Adapted project-owned projector; precursor source SHA256: 5bd66a3f8446594083ee091727646c4f13d44fd9b857ad9170fb6ce1b1324f63
 """Project native character blast inputs from exact retained original evidence.
 
-Offline only. Default mode creates a new configuration exclusively; --check
-compares without writing. --retain-dev-literal reproduces the bounded original
-DEV literal witness from the hash-checked ELF, without execution or disassembly.
+Offline only. `--source-set retail-v1.0` projects the reviewed v1.0 witness bundle;
+`--source-set retail-v2.12` projects the 2.12 engine's callback inputs from
+project-retail-native-witnesses.py output, re-read at their 2.12 places. Default mode creates
+a new configuration exclusively; --check compares without writing. --retain-dev-literal
+reproduces the bounded original DEV literal witness from the hash-checked ELF, without
+execution or disassembly.
 """
 import argparse
 import hashlib
@@ -12,6 +15,10 @@ import json
 from pathlib import Path
 import struct
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_matcher  # noqa: E402
+import source_sets  # noqa: E402
 
 DEV_SHA256 = 'efea4d5ef0d14915c75382a56c23f5006fd6916b4080b8a386de01603358a09d'
 RETAIL_SHA256 = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
@@ -134,22 +141,60 @@ def project(inputs, checker_path):
                 'Existing retail combat authority gates are not changed by this configuration.']}
 
 
+def project_v212(engine_raw, witnesses_raw):
+    """2.12 callback inputs: the native witnesses' blast section, re-read from the 2.12 engine."""
+    engine = source_sets.check(source_sets.V212, 'engine', engine_raw)
+    document = json.loads(witnesses_raw)
+    row = native_matcher.witness_section(document, engine, 'blast')
+    image = native_matcher.Image(engine_raw)
+    damage = {}
+    for field, kind in (('armor_rating_reduction', 'toc_f32'), ('armor_prevention_reduction', 'toc_f32'),
+                        ('hit_location', 'simm'), ('damage_type', 'simm')):
+        place = row['places'][field]
+        value, target = native_matcher.Matcher.value(image, int(place['v212_instruction'], 16), kind, {})
+        check(value == row['values'][field], 'native_witness_engine_disagreement:' + field)
+        check(target is None or native_matcher.hexa(target) == place['v212_address'], 'native_witness_place:' + field)
+        damage[field] = value
+    return {'schema_version': 1, 'applications': [20230, 20231], 'character_damage': damage,
+            'provenance': {
+                'scope': 'Character DamageData prepared by the 2.12 blast callback, before downstream virtual hooks',
+                'source_set': source_sets.V212, 'original_retail_elf_sha256': engine,
+                'native_witnesses_sha256': sha(witnesses_raw), 'native_map_sha256': document['native_map_sha256'],
+                'places': row['places'], 'changed_from_v1': row['changed_from_v1'],
+                'projector_sha256': sha(Path(__file__).read_bytes())},
+            'limitations': [
+                'Places come from the v1.0 -> 2.12 function map; values are re-read from the 2.12 engine.',
+                'This projection does not establish collision, cover, damage admission, modifiers, normalization, runtime ammo aliases or live acceptance.']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--evidence', type=Path, help='qualified external witness bundle; acquisition/checker not supplied')
     parser.add_argument('--checker', type=Path, help='external original checker source matching comparison.json')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--retain-dev-literal', action='store_true')
     parser.add_argument('--dev-elf', type=Path)
+    parser.add_argument('--retail-elf', type=Path, help='2.12 only: the 2.12 engine')
+    parser.add_argument('--native-witnesses', type=Path, help='2.12 only: project-retail-native-witnesses.py output')
     args = parser.parse_args()
     output = args.output
+    v212 = args.source_set == source_sets.V212
+    if v212 and (args.retail_elf is None or args.native_witnesses is None or args.retain_dev_literal):
+        parser.error('retail-v2.12 projection requires --retail-elf and --native-witnesses')
+    if not v212 and (args.retail_elf is not None or args.native_witnesses is not None):
+        parser.error('--retail-elf and --native-witnesses are for the retail-v2.12 source set')
     if args.retain_dev_literal and args.dev_elf is None:
         parser.error('--retain-dev-literal requires --dev-elf')
-    if not args.retain_dev_literal and (args.evidence is None or args.checker is None):
+    if not v212 and not args.retain_dev_literal and (args.evidence is None or args.checker is None):
         parser.error('projection requires --evidence and --checker')
     try:
-        if args.retain_dev_literal:
+        if v212:
+            check(output.resolve() not in {args.retail_elf.resolve(), args.native_witnesses.resolve()},
+                  'input_output_collision')
+            result = project_v212(native_matcher.read_bounded(args.retail_elf), args.native_witnesses.read_bytes())
+        elif args.retain_dev_literal:
             check(output.resolve() != args.dev_elf.resolve(), 'input_output_collision')
             result = retain_dev_literal(args.dev_elf)
         else:

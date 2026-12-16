@@ -205,6 +205,35 @@ it reads. A crossed input fails and names the build it belongs to; a missing rol
 never a fallback to the other build. Older `--build v1|v212` switches (movement profile,
 character damage, Domination round) still default to v1 and are to move to `--source-set`.
 
+## v1.0 to 2.12 native function map
+
+The 2.12 engine was recompiled, so the fixed v1.0 addresses the projectors read do not apply
+to it. `tools/extraction/native_matcher.py` finds the 2.12 counterpart of each v1.0 place listed
+in `tools/extraction/native-targets/retail-v1.0-to-v2.12.json` (v1.0 addresses only):
+
+- Function starts come from the descriptor table, direct call targets (through TOC-switching
+  stubs) and prologues after a terminating instruction; a function without a descriptor takes the
+  TOC of the nearest described function before it.
+- Candidates come from relocation-, register- and layout-masked anchor windows and from callers
+  of confidently matched callees. They are scored by register-masked aligned similarity, callee
+  agreement and float-literal agreement; link order only breaks near-ties. Each function gets a
+  confidence (`exact`, `high`, `medium`, `low`) from the score and its margin over the next
+  candidate.
+- A reference (an immediate, or a TOC-relative constant) is mapped through the function
+  alignment, else through a value-aware block search (TOC float loads compared by value), and
+  must satisfy its semantic role where one is given (which comparison path reaches which scalar,
+  or which stack slot an immediate is stored to). Data places reached by several v1.0
+  instructions must agree on one 2.12 place.
+
+The map names only addresses, sizes, hashes, scores and the scalar values read there.
+`project-retail-native-witnesses.py --source-set retail-v2.12` re-reads every mapped value from
+the 2.12 engine and writes the witness document the 2.12 paths of these projectors read:
+`project-character-blast-rules.py`, `project-retail-leadership-passives.py`,
+`project-retail-frago-rules.py` (engine default radius) and `extract-retail-falling-damage.py`.
+A section without a confident 2.12 counterpart is reported as incomplete and the projector refuses
+it; nothing is filled from v1.0. `project-retail-collision-filter-rows.py` reads the initial
+collision filter pairs from the mapped 2.12 filter setup function and builds the 32 filter rows.
+
 ## 2.12 Interdiction preparation
 
 ```sh
