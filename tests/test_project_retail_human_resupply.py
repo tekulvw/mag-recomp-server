@@ -434,6 +434,14 @@ class HumanStaticSupplyV212Tests(unittest.TestCase):
         self.assertEqual(receipt["client_packed_targets"], ["0x33800000", "0x33800001"])
         self.assertFalse(receipt["slots_equal_authored_order"])
         self.assertTrue(self.project(self.census([0, 1]))[1]["slots_equal_authored_order"])
+        unordered = json.loads(self.census([1, 0]))
+        unordered["supply"]["allocation_order"] = "not_derivable_from_one_snapshot"
+        for provider in unordered["supply"]["providers"]:
+            provider["allocation_ordinal"] = None
+        catalog, receipt, _ = self.project(json.dumps(unordered).encode())
+        self.assertEqual([p["packed_target"] for p in catalog["providers"]], [0x2A800000, 0x2A800001])
+        self.assertEqual(receipt["allocation_ordinals"], [None, None])
+        self.assertEqual(receipt["allocation_order"], "not_derivable_from_one_snapshot")
 
     def test_catalog_refuses_census_and_profiles_that_do_not_fit(self):
         v1_engine = source_sets.identity(source_sets.V1, "engine")

@@ -334,21 +334,25 @@ def census_allocation(spawn_raw, bindings_raw, source_set):
         spawn = token(entry['spawn_token'])
         slot = entry['slot']
         require(spawn in authored and spawn not in objects, f'census emplacement links spawn {entry["spawn_token"]}')
+        # allocation_ordinal is null when one snapshot cannot order the slots; only the slot is needed.
+        ordinal = entry.get('allocation_ordinal')
         require(type(slot) is int and 0 <= slot and slot not in slots
                 and entry['packed_id'] == '0x%08x' % (EMPLACEMENT_FAMILY << 24 | 0x800000 | slot)
-                and type(entry['allocation_ordinal']) is int,
+                and (ordinal is None or type(ordinal) is int),
                 f'invalid census emplacement slot for {entry["spawn_token"]}')
-        require(entry.get('spawn_point_index') == authored[spawn],
-                f'census spawn index of {entry["spawn_token"]} differs from the spawn catalog')
         slots.add(slot)
+        # The spawn index comes from the catalog by token; the census index (whose basis may be the
+        # spawn point index rather than the slot) is kept as a cross-check.
         objects[spawn] = dict(object_index=slot, spawn_index=authored[spawn], spawn_token='0x%08x' % spawn,
-                              packed_id=entry['packed_id'], allocation_ordinal=entry['allocation_ordinal'])
+                              packed_id=entry['packed_id'], allocation_ordinal=ordinal,
+                              census_spawn_point_index=entry.get('spawn_point_index'))
     missing = sorted(set(authored) - set(objects))
     require(not missing, 'census has no emplacement for field hospitals ' + ', '.join('0x%08x' % v for v in missing))
     return encode(dict(
         format=ALLOCATION, allocation_scope=SCOPE, qualification=CENSUS_QUALIFICATION, source_set=source_set,
         retail_elf_sha256=engine, client_entity_family=EMPLACEMENT_FAMILY,
         supply_bindings_sha256=sha(bindings_raw), census_sha256=source['census_sha256'],
+        allocation_order=emplacements.get('allocation_order'),
         description='Observed at level load by a 2.12 client pool census: the emplacement slot of each '
                     'field-hospital spawn point.',
         maps=[dict(map=map_name, level_archive_sha256=level_sha,

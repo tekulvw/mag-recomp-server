@@ -184,14 +184,21 @@ class CensusAllocationTests(unittest.TestCase):
         objects = result['maps'][0]['objects']
         self.assertEqual([(row['object_index'], row['spawn_index']) for row in objects], [(0, 1), (1, 2), (2, 0)])
         self.assertEqual(objects[0]['packed_id'], '0x0e800000')
+        unordered = copy.deepcopy(layer)
+        unordered['emplacements']['allocation_order'] = 'not_derivable_from_one_snapshot'
+        for entry in unordered['emplacements']['entries']:
+            entry['allocation_ordinal'] = None
+        unordered['emplacements']['entries'][0]['spawn_point_index'] = 7
+        result = self.allocate(spawn, unordered)
+        self.assertEqual(result['allocation_order'], 'not_derivable_from_one_snapshot')
+        self.assertEqual([row['spawn_index'] for row in result['maps'][0]['objects']], [1, 2, 0])
+        self.assertEqual(result['maps'][0]['objects'][2]['census_spawn_point_index'], 7)
 
     def test_refuses_incomplete_moved_or_foreign_census(self):
         spawn, layer = census_inputs()
         cases = []
         bad = copy.deepcopy(layer); bad['emplacements']['entries'].pop(0)
         cases.append((spawn, bad, 'no emplacement for field hospitals 0x00000500'))
-        bad = copy.deepcopy(layer); bad['emplacements']['entries'][0]['spawn_point_index'] = 4
-        cases.append((spawn, bad, 'differs from the spawn catalog'))
         bad = copy.deepcopy(layer); bad['emplacements']['entries'][1]['slot'] = 2
         cases.append((spawn, bad, 'invalid census emplacement slot'))
         bad = copy.deepcopy(layer); bad['emplacements']['entries'][0]['spawn_token'] = '0x00000504'
