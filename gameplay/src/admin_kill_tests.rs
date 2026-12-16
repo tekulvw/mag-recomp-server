@@ -339,10 +339,10 @@ fn the_killed_character_rejoins_by_itself_but_never_on_a_wave_inside_the_cutoff(
     engine.enable_world_ticks();
     // Waves at 2.36 s, 22.36 s, ...
     let team = usize::from(engine.active.as_ref().unwrap().team());
-    engine.team_waves[team] = Some(TeamWaveClock {
-        first_deadline: Duration::from_millis(2360),
-        period: Duration::from_secs(20),
-    });
+    engine.team_waves[team] = Some(TeamWaveClock::starting(
+        Duration::from_millis(2360),
+        Duration::from_secs(20),
+    ));
 
     let killed_ms = 210;
     assert_eq!(outcome(&kill(&mut engine, FIRST, killed_ms)).0, "killed");

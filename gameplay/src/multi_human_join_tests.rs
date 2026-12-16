@@ -85,10 +85,7 @@ fn blocked_bot_retries_after_team_wave_renews() {
         ..bot.damage
     };
     let at = Duration::from_millis;
-    engine.team_waves[0] = Some(TeamWaveClock {
-        first_deadline: at(100),
-        period: at(1000),
-    });
+    engine.team_waves[0] = Some(TeamWaveClock::starting(at(100), at(1000)));
     engine
         .commit_bot_damage(id, generation, damage, at(50))
         .unwrap();

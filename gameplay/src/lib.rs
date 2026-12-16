@@ -1170,10 +1170,22 @@ const MAX_REPLICATION_HISTORY: usize = 1024;
 /// Each match side retains its own configured schedule, including shared factions.
 #[derive(Clone, Copy, Debug)]
 struct TeamWaveClock {
+    /// The next wave the clock is anchored to; strategic renewal moves it.
     first_deadline: Duration,
     period: Duration,
+    /// The side's first wave as the schedule started, which renewal and
+    /// period changes leave in place.
+    first_wave: Duration,
 }
 impl TeamWaveClock {
+    /// A schedule whose first wave is at `first_deadline`.
+    fn starting(first_deadline: Duration, period: Duration) -> Self {
+        Self {
+            first_deadline,
+            period,
+            first_wave: first_deadline,
+        }
+    }
     fn next_after(self, now: Duration) -> Result<Duration, &'static str> {
         if now < self.first_deadline {
             return Ok(self.first_deadline);
