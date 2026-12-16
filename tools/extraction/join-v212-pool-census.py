@@ -1,0 +1,820 @@
+#!/usr/bin/env python3
+"""Join a 2.12 client pool census with 2.12 authored catalogs into worker binding layers.
+
+A pool census (`mag_v212_pool_census_bindings`) records, for one 2.12 client run of one map and
+one row, the live entries of each entity family: slot, packed ID, authored instance token, class,
+and a few states. The authored catalogs say which tokens exist and how they are linked (objective
+triggers, forward-spawn links, squad spawn lists, supply placements, field hospitals). The joiner
+checks the two against each other and writes the binding layers the 2.12 projectors read in place
+of the v1.0 native binding captures:
+
+- `mag_v212_objective_slot_bindings`: objective token -> slot, trigger order, Sim order and the
+  startup state mapping observed across mission start;
+- `mag_v212_spawn_pool_bindings`: spawn token -> slot and pool position, squad point lists and the
+  forward-spawn contract;
+- `mag_v212_supply_bindings`: static supply and emplacement slots with their allocation order;
+- `mag_v212_domination_core_bindings`: mission start, Sim schedule, platoon slots, aircraft links
+  and pose indexes (Domination rows only).
+
+Every input must come from the 2.12 source set: the census names the 2.12 engine, and an authored
+input that carries a v1.0 identity is refused. Nothing is inferred: a missing census field leaves
+the derived field out or fails, it is never filled from another build.
+
+Only identities, slots, tokens and states are handled; no game file is read.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/extraction'))
+import source_sets  # noqa: E402
+
+CENSUS_FORMAT = 'mag_v212_pool_census_bindings'
+QUALIFICATION = 'v212_pool_census'
+CONTENT_LEVEL = 489979
+ENGINE_SHA = source_sets.identity(source_sets.V212, 'engine')
+GAME_ARCHIVE_SHA = source_sets.identity(source_sets.V212, 'game_archive')
+HANDLE_FLAG = 0x800000
+INPUT_LIMIT = 64 * 1024**2
+PHASES = ('level_loaded', 'mission_started', 'first_spawn_wave')
+MODES = ('sabotage', 'acquisition', 'domination', 'escalation', 'interdiction')
+CREATORS = ('level_load', 'script', 'dynamic')
+FAMILY = {'ground': 1, 'helo': 2, 'squad': 9, 'platoon': 11, 'objective': 13, 'emplacement': 14,
+          'turret': 21, 'spawn': 39, 'supply': 45}
+FAMILY_NAME = {number: name for name, number in FAMILY.items()}
+REQUIRED_FAMILIES = ('objective', 'spawn', 'supply', 'emplacement')
+# v1.0 identities an authored 2.12 input must never carry: the v1.0 source set plus the v1.0
+# native binding captures and startup proofs these layers replace.
+V1_CAPTURES = (
+    'f6d0c67407d69f14cf5a6c4c1a8e7ddbb7c84ba3aca3bc2f0c7280af38b15be8',
+    '966d7baaf29bc6dfc9498919be210819e893180542ecc6546b0c8c2f7f374700',
+    'b6c620d56f06cecd695124142f928b54efdd3045de91462c7312dcabe0db3307',
+    'fe65e513a11565c4e185552d9cd96f53fd67f35f11193212852cf58c38ea053a',
+    '7ef4dd3e613b001dd27bdbfae4140e9b320ca9e6f2eab6ef1c68e64c7f989918',
+)
+OBJECTIVE_CLASSES = ('ObjectiveSecureAndHoldProperties', 'ObjectiveDemolitionStructuralProperties')
+TRIGGER_CLASS = 'ObjectiveTriggerProperties'
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def v1_identities():
+    roles = source_sets.get(source_sets.V1)['roles']
+    return tuple(row['sha256'] for row in roles.values()) + V1_CAPTURES
+
+
+def uint(value, maximum, label):
+    require(type(value) is int and 0 <= value <= maximum, f'invalid {label}')
+    return value
+
+
+def hex32(value, label):
+    if type(value) is int:
+        require(0 <= value <= 0xffffffff, f'invalid {label}')
+        return f'0x{value:08x}'
+    require(isinstance(value, str) and re.fullmatch(r'0x[0-9a-fA-F]{8}', value), f'invalid {label}')
+    return value.lower()
+
+
+def packed(family, slot):
+    return f'0x{family << 24 | HANDLE_FLAG | slot:08x}'
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f'duplicate JSON key {key!r}')
+        result[key] = value
+    return result
+
+
+def parse(raw, label):
+    require(len(raw) <= INPUT_LIMIT, f'{label} exceeds the input limit')
+    try:
+        return json.loads(raw, object_pairs_hook=unique,
+                          parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+    except ValueError as error:
+        raise ValueError(f'{label}: invalid JSON ({error})') from None
+
+
+# Census ----------------------------------------------------------------------------------------
+
+def census_family(number, body, label):
+    require(isinstance(body, dict), f'{label}: family {number} must be an object')
+    allowed = {'name', 'pool_capacity', 'count', 'registration_order', 'entries'}
+    require(set(body) <= allowed and 'entries' in body and 'count' in body,
+            f'{label}: family {number} has unknown or missing members')
+    if 'name' in body and number in FAMILY_NAME:
+        require(body['name'] == FAMILY_NAME[number], f'{label}: family {number} is not {body["name"]!r}')
+    entries = body['entries']
+    require(isinstance(entries, list) and uint(body['count'], 0x7fffff, f'{label} count') == len(entries),
+            f'{label}: family {number} count differs from its entries')
+    if body.get('pool_capacity') is not None:
+        require(uint(body['pool_capacity'], 0x800000, f'{label} capacity') >= len(entries),
+                f'{label}: family {number} exceeds its pool capacity')
+    by_slot, by_token, by_packed = {}, {}, {}
+    for row in entries:
+        require(isinstance(row, dict), f'{label}: family {number} entry must be an object')
+        slot = uint(row.get('slot'), 0x7fffff, f'{label} slot')
+        packed_id = hex32(row.get('packed_id'), f'{label} packed ID')
+        require(packed_id == packed(number, slot), f'{label}: packed ID {packed_id} is not family {number} slot {slot}')
+        require(slot not in by_slot, f'{label}: duplicate slot {slot} in family {number}')
+        creator = row.get('created_by')
+        require(creator in CREATORS, f'{label}: invalid created_by in family {number} slot {slot}')
+        token = row.get('token')
+        if token is not None:
+            token = hex32(token, f'{label} token')
+            require(token not in by_token, f'{label}: duplicate token {token} in family {number}')
+        require(creator != 'level_load' or token is not None,
+                f'{label}: placed entity in family {number} slot {slot} has no token')
+        require(isinstance(row.get('class'), str) and row['class'], f'{label}: missing class in family {number}')
+        entry = {'slot': slot, 'packed_id': packed_id, 'token': token, 'class': row['class'],
+                 'created_by': creator}
+        for key, kind in (('allocation_ordinal', int), ('network_state', int), ('team', int), ('active', bool),
+                          ('point_index', int)):
+            if row.get(key) is not None:
+                require(type(row[key]) is kind, f'{label}: invalid {key} in family {number} slot {slot}')
+                entry[key] = row[key]
+        if row.get('triggers') is not None:
+            triggers = []
+            for trigger in row['triggers']:
+                triggers.append((uint(trigger['index'], 255, f'{label} trigger index'),
+                                 hex32(trigger['token'], f'{label} trigger token')))
+            require(len({t for _, t in triggers}) == len(triggers) == len({i for i, _ in triggers}),
+                    f'{label}: duplicate trigger in family {number} slot {slot}')
+            entry['triggers'] = [token for _, token in sorted(triggers)]
+        links = row.get('links') or {}
+        require(isinstance(links, dict), f'{label}: invalid links')
+        for key in ('spawn_packed_id', 'vehicle_type_token', 'parent_packed_id'):
+            if links.get(key) is not None:
+                entry.setdefault('links', {})[key] = hex32(links[key], f'{label} {key}')
+        by_slot[slot] = entry
+        by_packed[packed_id] = entry
+        if token is not None:
+            by_token[token] = entry
+    order = body.get('registration_order')
+    if order is not None:
+        order = [hex32(value, f'{label} registration order') for value in order]
+        require(sorted(order) == sorted(by_packed), f'{label}: family {number} registration order is not a permutation')
+    return {'number': number, 'by_slot': by_slot, 'by_token': by_token, 'by_packed': by_packed,
+            'registration_order': order}
+
+
+def census_phase(body, label):
+    require(isinstance(body, dict) and body.get('phase') in PHASES, f'{label}: unknown phase')
+    label = f'{label} {body["phase"]}'
+    families = {}
+    for key, family in body.get('families', {}).items():
+        require(re.fullmatch(r'[0-9]{1,2}', key), f'{label}: invalid family key {key!r}')
+        families[int(key)] = census_family(int(key), family, label)
+    phase = {'phase': body['phase'], 'families': families, 'spawn_pool_order': None, 'squads': None}
+    spawn = families.get(FAMILY['spawn'])
+    if spawn is not None:
+        order = [hex32(value, f'{label} spawn pool order') for value in body.get('spawn_pool_order') or []]
+        require(sorted(order) == sorted(spawn['by_packed']),
+                f'{label}: spawn_pool_order must list every spawn entry once')
+        phase['spawn_pool_order'] = order
+    if body.get('squads') is not None:
+        squads = {}
+        for row in body['squads']:
+            index = uint(row['squad_index'], 0xffff, f'{label} squad index')
+            require(index not in squads, f'{label}: duplicate squad {index}')
+            squad = {'squad_index': index, 'team': uint(row['team'], 2, f'{label} squad team'),
+                     'platoon': uint(row['platoon'], 15, f'{label} platoon'),
+                     'squad': uint(row['squad'], 15, f'{label} squad'),
+                     'spawn_points': [hex32(value, f'{label} squad point') for value in row.get('spawn_points', [])],
+                     'category_zero': None, 'initial_objective': None}
+            for key in ('category_zero', 'initial_objective'):
+                if row.get(key) is not None:
+                    squad[key] = hex32(row[key], f'{label} squad {key}')
+            squads[index] = squad
+        phase['squads'] = squads
+    return phase
+
+
+def load_census(raw, label='census'):
+    doc = parse(raw, label)
+    require(doc.get('format') == CENSUS_FORMAT and doc.get('schema_version') == 1,
+            f'{label}: not a {CENSUS_FORMAT} schema 1 document')
+    client = doc.get('client') or {}
+    require(client.get('engine_sha256') == ENGINE_SHA,
+            f'{label}: census engine is not the {source_sets.V212} engine'
+            + (' (it is the v1.0 engine)' if client.get('engine_sha256') == source_sets.identity(source_sets.V1, 'engine') else ''))
+    require(client.get('content_level') == CONTENT_LEVEL, f'{label}: census content level is not {CONTENT_LEVEL}')
+    require(client.get('lab_only') is True, f'{label}: census must be a lab capture')
+    game_map = doc.get('map') or {}
+    require(isinstance(game_map.get('name'), str) and re.fullmatch(r'[a-z0-9_]{1,128}', game_map['name']),
+            f'{label}: invalid map name')
+    row = doc.get('row') or {}
+    require(row.get('mode') in MODES, f'{label}: invalid row mode')
+    if row['mode'] == 'escalation':
+        factions = row.get('factions')
+        require(isinstance(factions, list) and sorted(factions) == [0, 1, 2], f'{label}: invalid Escalation factions')
+    else:
+        attack, defend = row.get('attacking_faction'), row.get('defending_faction')
+        require(attack in (0, 1, 2) and defend in (0, 1, 2) and attack != defend, f'{label}: invalid row factions')
+    phases = {}
+    for body in doc.get('phases') or []:
+        phase = census_phase(body, label)
+        require(phase['phase'] not in phases, f'{label}: duplicate phase {phase["phase"]}')
+        phases[phase['phase']] = phase
+    require('level_loaded' in phases, f'{label}: the level_loaded phase is required')
+    loaded = phases['level_loaded']['families']
+    for name in REQUIRED_FAMILIES:
+        require(FAMILY[name] in loaded, f'{label}: level_loaded has no {name} family ({FAMILY[name]})')
+    # A placed entity keeps its slot for the whole run.
+    for later in phases.values():
+        for number, family in later['families'].items():
+            first = loaded.get(number)
+            if first is None:
+                continue
+            for token, entry in family['by_token'].items():
+                if token in first['by_token']:
+                    require(first['by_token'][token]['slot'] == entry['slot'],
+                            f'{label}: token {token} moved slot in family {number} at {later["phase"]}')
+    unresolved = doc.get('unresolved') or []
+    require(isinstance(unresolved, list) and all(isinstance(note, str) for note in unresolved),
+            f'{label}: unresolved must be a list of strings')
+    return {'sha256': sha(raw), 'map': game_map['name'], 'row': row, 'phases': phases,
+            'unresolved': unresolved, 'captured_at': doc.get('captured_at')}
+
+
+def row_id(row):
+    if row.get('profile_id'):
+        require(re.fullmatch(r'[A-Za-z0-9_.-]{1,96}', row['profile_id']), 'invalid profile id')
+        return row['profile_id']
+    if row['mode'] == 'escalation':
+        return 'escalation-' + ''.join(str(f) for f in row['factions'])
+    return f'{row["mode"]}-attack{row["attacking_faction"]}-defend{row["defending_faction"]}'
+
+
+# Authored catalogs -----------------------------------------------------------------------------
+
+def empty_authored():
+    return {'objectives': {}, 'triggers': set(), 'spawns': {}, 'squads': {}, 'forward_spawns': {},
+            'supply': {}, 'emplacement_spawns': set(), 'platoons': set(), 'roles': {}}
+
+
+def put(table, key, value, label):
+    """Add authored data; a second input may only fill what the first left unknown (None)."""
+    if key not in table:
+        table[key] = value
+        return
+    old = table[key]
+    if isinstance(old, dict) and isinstance(value, dict):
+        require(set(old) == set(value), f'{label}: conflicting authored data for {key}')
+        for field, new in value.items():
+            if old[field] is None:
+                old[field] = new
+            else:
+                require(new is None or new == old[field], f'{label}: conflicting authored {field} for {key}')
+        return
+    if old is None:
+        table[key] = value
+        return
+    require(value is None or old == value, f'{label}: conflicting authored data for {key}')
+
+
+def enum_value(field, label):
+    raw = bytes.fromhex(field['raw_hex'])
+    require(len(raw) == 13 and raw[:8] == bytes.fromhex('deadbeef00000001') and raw[8:12] == bytes(4),
+            f'{label}: invalid authored enum')
+    return raw[12]
+
+
+def definition_fields(definition):
+    fields = definition['fields']
+    if isinstance(fields, list):
+        return {row['name']: row for row in fields}
+    return fields
+
+
+def add_objective_graph(model, definitions, instances, label):
+    """Objective and trigger instances of an authored objective graph (Sabotage or Domination)."""
+    by_token = {hex32(row['definition_token'], label): row for row in definitions}
+    for row in instances:
+        name = hex32(row['name_token'], label)
+        definition = by_token.get(hex32(row['definition_token'], label))
+        require(definition is not None, f'{label}: instance {name} has no definition')
+        if definition['class_name'] == TRIGGER_CLASS:
+            model['triggers'].add(name)
+            continue
+        require(definition['class_name'] in OBJECTIVE_CLASSES, f'{label}: unknown objective class {definition["class_name"]}')
+        fields = definition_fields(definition)
+        entry = {'class': definition['class_name'], 'initial_state': None, 'active': None, 'fsp_type': None,
+                 'triggers': None}
+        if 'InitialActiveState' in fields:
+            entry['initial_state'] = enum_value(fields['InitialActiveState'], label)
+        if 'Active' in fields:
+            require(type(fields['Active']['value']) is bool, f'{label}: invalid Active')
+            entry['active'] = fields['Active']['value']
+        if 'FSPType' in fields:
+            entry['fsp_type'] = enum_value(fields['FSPType'], label)
+        put(model['objectives'], name, entry, label)
+
+
+def add_triggers(model, objective, triggers, label):
+    entry = model['objectives'].get(objective)
+    require(entry is not None, f'{label}: trigger link to unknown objective {objective}')
+    for trigger in triggers:
+        require(trigger in model['triggers'], f'{label}: unknown trigger {trigger}')
+    if entry['triggers'] is None:
+        entry['triggers'] = []
+    entry['triggers'].extend(t for t in triggers if t not in entry['triggers'])
+
+
+def add_spawn(model, row, label):
+    name = hex32(row['name_token'] if 'name_token' in row else row['token'], label)
+    entry = {'kind': row.get('kind'), 'spawn_type_name': row.get('spawn_type_name'),
+             'spawn_type': row.get('spawn_type'), 'team': row.get('team'), 'vehicle_type_token': None}
+    if row.get('vehicle_type_token') not in (None, ''):
+        entry['vehicle_type_token'] = hex32(row['vehicle_type_token'], label)
+    put(model['spawns'], name, entry, label)
+    return name
+
+
+def add_squad(model, row, label):
+    key = (uint(row['team'], 2, label), uint(row['platoon'], 15, label), uint(row['squad'], 15, label))
+    put(model['squads'], key, tuple(hex32(t, label) for t in row['spawns']), label)
+
+
+def add_forward(model, objective, spawn, fsp_type, label):
+    put(model['forward_spawns'], (objective, spawn), fsp_type, label)
+
+
+def adapt_sabotage(model, doc, game_map, label):
+    require(doc['map']['map'] == game_map, f'{label}: authored map is {doc["map"]["map"]}')
+    require(doc['source'].get('game_archive_sha256') == GAME_ARCHIVE_SHA, f'{label}: not over the 2.12 game archive')
+    add_objective_graph(model, doc['objectives']['definitions'], doc['objectives']['instances'], label)
+    links = {}
+    for row in doc.get('trigger_links', []):
+        links.setdefault(hex32(row['objective_instance_token'], label), []).append(
+            hex32(row['trigger_instance_token'], label))
+    for objective, triggers in links.items():
+        add_triggers(model, objective, triggers, label)
+    for row in doc.get('forward_spawn_links', []):
+        objective = hex32(row['objective_instance_token'], label)
+        spawn = add_spawn(model, row['spawn'], label)
+        add_forward(model, objective, spawn, model['objectives'].get(objective, {}).get('fsp_type'), label)
+
+
+def adapt_domination(model, doc, game_map, label):
+    require(doc.get('source_archive_sha256') == GAME_ARCHIVE_SHA, f'{label}: not over the 2.12 game archive')
+    rows = [row for row in doc['maps'] if row['map']['map'] == game_map]
+    require(len(rows) == 1, f'{label}: no single authored map {game_map}')
+    row = rows[0]
+    add_objective_graph(model, row['objectives']['definitions'], row['objectives']['instances'], label)
+    for volume in row.get('objective_trigger_volumes', []):
+        add_triggers(model, hex32(volume['objective_token'], label),
+                     [hex32(t['trigger_token'], label) for t in volume['triggers']], label)
+    for spawn in row.get('spawns', []):
+        add_spawn(model, spawn, label)
+    for squad in row.get('squads', []):
+        add_squad(model, squad, label)
+    for link in row.get('forward_spawns', []):
+        objective = hex32(link['objective_token'], label)
+        require(objective in model['objectives'], f'{label}: forward spawn from unknown objective {objective}')
+        add_forward(model, objective, hex32(link['spawn_token'], label),
+                    model['objectives'][objective]['fsp_type'], label)
+    for bunker in row.get('bunker_candidates', []):
+        model['emplacement_spawns'].add(add_spawn(model, bunker['spawn'], label))
+
+
+def adapt_spawn_catalog(model, doc, game_map, label):
+    source = doc.get('source')
+    if isinstance(source, str):
+        source = parse(source.encode(), label + ' source')
+    require(isinstance(source, dict) and source.get('game_archive_sha256') == GAME_ARCHIVE_SHA,
+            f'{label}: spawn catalog is not over the 2.12 game archive')
+    maps = [row for row in doc['maps'] if row['name'] == game_map]
+    require(len(maps) == 1, f'{label}: no single spawn map {game_map}')
+    for location in maps[0]['locations']:
+        add_spawn(model, location, label)
+
+
+def adapt_supply(model, doc, game_map, label):
+    require(doc['map'] == game_map, f'{label}: authored map is {doc["map"]}')
+    level = doc['source']['level_archive_sha256']
+    require(source_sets.set_of(f'level:{game_map}', level) == source_sets.V212,
+            f'{label}: supply placements are not from the 2.12 level overlay')
+    for row in doc['placements']:
+        put(model['supply'], hex32(row['instance_name_token'], label),
+            {'authored_order': uint(row['authored_order'], 0xffff, label)}, label)
+
+
+def adapt_neutral(model, doc, game_map, label):
+    require(doc.get('schema_version') == 1 and doc.get('map_name') == game_map, f'{label}: wrong neutral map/schema')
+    require((doc.get('source') or {}).get('source_set') == source_sets.V212, f'{label}: neutral input is not from the 2.12 set')
+    for row in doc.get('objectives', []):
+        put(model['objectives'], hex32(row['token'], label),
+            {'class': row['class'], 'initial_state': row.get('initial_state'), 'active': row.get('active'),
+             'fsp_type': row.get('fsp_type'), 'triggers': None}, label)
+        if row.get('triggers') is not None:
+            triggers = [hex32(t, label) for t in row['triggers']]
+            model['triggers'].update(triggers)
+            add_triggers(model, hex32(row['token'], label), triggers, label)
+    for row in doc.get('spawns', []):
+        add_spawn(model, row, label)
+    for row in doc.get('squads', []):
+        add_squad(model, row, label)
+    for row in doc.get('forward_spawns', []):
+        add_forward(model, hex32(row['objective_token'], label), hex32(row['spawn_token'], label),
+                    row.get('fsp_type'), label)
+    for row in doc.get('supply', []):
+        put(model['supply'], hex32(row['token'], label), {'authored_order': row.get('authored_order')}, label)
+    for row in doc.get('emplacements', []):
+        model['emplacement_spawns'].add(hex32(row['spawn_token'], label))
+    for row in doc.get('platoons', []):
+        model['platoons'].add(hex32(row['token'], label))
+
+
+ADAPTERS = {
+    'mag_retail_sabotage_objective_metadata': ('sabotage_objectives', adapt_sabotage),
+    'mag_retail_domination_map_metadata': ('domination_metadata', adapt_domination),
+    'mag_spawn_catalog': ('spawn_catalog', adapt_spawn_catalog),
+    'mag_v212_static_supply_authored': ('static_supply', adapt_supply),
+    'mag_v212_authored_entities': ('authored_entities', adapt_neutral),
+}
+
+
+def load_authored(inputs, game_map):
+    """inputs: [(label, raw)]. Every input must be 2.12 and carry no v1.0 identity."""
+    model = empty_authored()
+    refused = v1_identities()
+    for label, raw in inputs:
+        text = raw.decode('utf-8', 'replace')
+        for identity in refused:
+            require(identity not in text, f'{label}: authored input carries the v1.0 identity {identity[:8]}')
+        doc = parse(raw, label)
+        require(isinstance(doc, dict) and doc.get('format') in ADAPTERS, f'{label}: unsupported authored format')
+        role, adapt = ADAPTERS[doc['format']]
+        adapt(model, doc, game_map, label)
+        model['roles'].setdefault(role, []).append(sha(raw))
+    for key, entry in model['objectives'].items():
+        if entry['triggers'] is not None:
+            require(key not in model['triggers'], f'authored objective {key} is also a trigger')
+    return model
+
+
+# Joins -----------------------------------------------------------------------------------------
+
+def placed(family, authored, label, excluded=()):
+    """Split census entries into authored-bound, unauthored, and refuse unknown placed tokens."""
+    bound, extra = {}, []
+    for entry in sorted(family['by_slot'].values(), key=lambda e: e['slot']):
+        token = entry['token']
+        if token is None:
+            extra.append({'index': entry['slot'], 'packed_id': entry['packed_id'], 'class': entry['class'],
+                          'created_by': entry['created_by']})
+            continue
+        require(token not in excluded, f'{label}: census entry {token} is an authored trigger, not an objective')
+        require(token in authored, f'{label}: census token {token} is not authored')
+        bound[token] = entry
+    return bound, extra
+
+
+def source_block(census, authored):
+    return {'engine_sha256': ENGINE_SHA, 'census_sha256': [census['sha256']],
+            'authored_sha256': {role: sorted(values) for role, values in sorted(authored['roles'].items())},
+            'joiner': 'tools/extraction/join-v212-pool-census.py', 'qualification': QUALIFICATION,
+            'unresolved': list(census['unresolved'])}
+
+
+def header(layer, census, authored):
+    return {'format': layer, 'schema_version': 1, 'map_name': census['map'], 'row': census['row'],
+            'source': source_block(census, authored)}
+
+
+def join_objectives(census, authored):
+    label = f'{census["map"]} objectives'
+    loaded = census['phases']['level_loaded']['families'][FAMILY['objective']]
+    require(authored['objectives'], f'{label}: no authored objectives')
+    bound, extra = placed(loaded, authored['objectives'], label, authored['triggers'])
+    objects = []
+    basis = None
+    for token, entry in bound.items():
+        authored_triggers = authored['objectives'][token]['triggers']
+        if 'triggers' in entry:
+            if authored_triggers is not None:
+                require(sorted(entry['triggers']) == sorted(authored_triggers),
+                        f'{label}: census triggers of {token} differ from the authored ones')
+            triggers, kind = entry['triggers'], 'census'
+        elif authored_triggers:
+            triggers, kind = authored_triggers, 'authored_order'
+        else:
+            triggers, kind = [], None
+        if kind is not None:
+            require(basis in (None, kind), f'{label}: mixed trigger order sources')
+            basis = kind
+        objects.append({'token': token, 'object_index': entry['slot'], 'packed_id': entry['packed_id'],
+                        'class': entry['class'],
+                        'triggers': [{'token': t, 'trigger_index': i} for i, t in enumerate(triggers)]})
+    objects.sort(key=lambda row: row['object_index'])
+    order = loaded['registration_order']
+    ordered = None
+    if order is not None:
+        ordered = [loaded['by_packed'][value]['token'] for value in order
+                   if loaded['by_packed'][value]['token'] in bound]
+    layer = header('mag_v212_objective_slot_bindings', census, authored)
+    layer.update({'client_entity_family': FAMILY['objective'], 'objects': objects,
+                  'trigger_index_basis': basis,
+                  'unbound_authored_tokens': sorted(set(authored['objectives']) - set(bound)),
+                  'unauthored_entries': extra, 'ordered_tokens': ordered,
+                  'startup': startup(census, authored, bound, label)})
+    return layer
+
+
+def startup(census, authored, bound, label):
+    started = census['phases'].get('mission_started')
+    if started is None:
+        return None
+    family = started['families'].get(FAMILY['objective'])
+    require(family is not None, f'{label}: mission_started has no objective family')
+    observed, mapping, inactive = [], {}, set()
+    for token, entry in sorted(bound.items(), key=lambda item: item[1]['slot']):
+        after = family['by_token'].get(token)
+        require(after is not None, f'{label}: objective {token} is gone at mission start')
+        require('network_state' in entry and 'network_state' in after,
+                f'{label}: objective {token} has no network state')
+        source = authored['objectives'][token]
+        row = {'token': token, 'object_index': entry['slot'],
+               'authored_initial_state': source['initial_state'], 'authored_active': source['active'],
+               'level_loaded_state': entry['network_state'], 'mission_started_state': after['network_state']}
+        observed.append(row)
+        if source['active'] is True and source['initial_state'] is not None:
+            key = str(source['initial_state'])
+            require(mapping.setdefault(key, after['network_state']) == after['network_state'],
+                    f'{label}: authored initial state {key} starts in two network states')
+        elif source['active'] is False:
+            inactive.add(after['network_state'])
+    require(len(inactive) <= 1, f'{label}: inactive objectives start in more than one network state')
+    return {'desired_mapping': dict(sorted(mapping.items())),
+            'initializer_network_state_request': next(iter(inactive), None), 'observed': observed}
+
+
+def spawn_slots(census, authored, label):
+    loaded = census['phases']['level_loaded']
+    family = loaded['families'][FAMILY['spawn']]
+    bound, extra = placed(family, authored['spawns'], label)
+    position = {value: index for index, value in enumerate(loaded['spawn_pool_order'])}
+    return family, bound, extra, position
+
+
+def join_spawns(census, authored, objectives):
+    label = f'{census["map"]} spawns'
+    require(authored['spawns'], f'{label}: no authored spawn points')
+    family, bound, extra, position = spawn_slots(census, authored, label)
+    # The spawn catalog index is the SpawnPoint's own index when the client reports it for every
+    # point (2.12 keeps it apart from the pool slot); otherwise the slot, and the layer says which.
+    with_index = [entry for entry in family['by_slot'].values() if 'point_index' in entry]
+    require(not with_index or len(with_index) == len(family['by_slot']),
+            f'{label}: point_index must be given for every spawn entry or none')
+    basis = 'point_index' if with_index else 'slot'
+    index_of = (lambda entry: entry['point_index']) if with_index else (lambda entry: entry['slot'])
+    require(len({index_of(entry) for entry in family['by_slot'].values()}) == len(family['by_slot']),
+            f'{label}: duplicate spawn point index')
+    points = [{'token': token, 'index': index_of(entry), 'slot': entry['slot'],
+               'pool_position': position[entry['packed_id']], 'packed_id': entry['packed_id'],
+               'class': entry['class'], 'active': entry.get('active')}
+              for token, entry in bound.items()]
+    points.sort(key=lambda row: row['index'])
+    objective_index = {row['token']: row['object_index'] for row in objectives['objects']}
+    squads = []
+    census_squads = census['phases']['level_loaded']['squads']
+    for index, squad in sorted((census_squads or {}).items()):
+        members = []
+        for value in squad['spawn_points']:
+            entry = family['by_packed'].get(value)
+            require(entry is not None, f'{label}: squad {index} lists unknown point {value}')
+            members.append(entry)
+        tokens = [entry['token'] for entry in members]
+        key = (squad['team'], squad['platoon'], squad['squad'])
+        if key in authored['squads']:
+            require(sorted(t for t in tokens if t) == sorted(authored['squads'][key]),
+                    f'{label}: squad {index} points differ from the authored squad {key}')
+        row = {'squad_index': index, 'team': squad['team'], 'platoon': squad['platoon'], 'squad': squad['squad'],
+               'available': [index_of(entry) for entry in members], 'points': tokens,
+               'index_matches_authored_formula': index == 16 * squad['team'] + 4 * squad['platoon'] + squad['squad'],
+               'category_zero': None, 'initial_objective_index': None}
+        if squad['category_zero'] is not None:
+            require(squad['category_zero'] in squad['spawn_points'],
+                    f'{label}: squad {index} category-zero point is not in its list')
+            row['category_zero'] = index_of(family['by_packed'][squad['category_zero']])
+        if squad['initial_objective'] is not None:
+            target = census['phases']['level_loaded']['families'][FAMILY['objective']]['by_packed'].get(
+                squad['initial_objective'])
+            require(target is not None, f'{label}: squad {index} initial objective is not an objective')
+            row['initial_objective_index'] = target['slot']
+        squads.append(row)
+    forward = []
+    for (objective, spawn), fsp_type in sorted(authored['forward_spawns'].items()):
+        require(objective in objective_index, f'{label}: forward spawn from unbound objective {objective}')
+        require(spawn in bound, f'{label}: forward spawn to unbound point {spawn}')
+        index = index_of(bound[spawn])
+        forward.append({'objective_token': objective, 'objective_index': objective_index[objective],
+                        'spawn_token': spawn, 'spawn_point_index': index,
+                        'squad_indices': [row['squad_index'] for row in squads if index in row['available']],
+                        'fsp_type': fsp_type})
+    forward.sort(key=lambda row: (row['objective_index'], row['spawn_point_index']))
+    layer = header('mag_v212_spawn_pool_bindings', census, authored)
+    layer.update({'client_entity_family': FAMILY['spawn'], 'index_basis': basis,
+                  'pool_order_equals_index': all(row['index'] == row['pool_position'] for row in points)
+                  and not extra,
+                  'points': points, 'unbound_authored_tokens': sorted(set(authored['spawns']) - set(bound)),
+                  'unauthored_entries': extra, 'squads': squads, 'forward_spawns': forward})
+    return layer
+
+
+def phase_with(census, number):
+    """The first phase that has the family (level_loaded first)."""
+    for name in PHASES:
+        phase = census['phases'].get(name)
+        if phase is not None and number in phase['families']:
+            return phase
+    return None
+
+
+def join_supply(census, authored):
+    label = f'{census["map"]} supply'
+    loaded = census['phases']['level_loaded']['families']
+    spawns = loaded[FAMILY['spawn']]
+    providers = []
+    supply = loaded[FAMILY['supply']]
+    for entry in sorted(supply['by_slot'].values(), key=lambda e: e['slot']):
+        if entry['token'] is None:
+            continue
+        require(entry['token'] in authored['supply'], f'{label}: census supply token {entry["token"]} is not authored')
+        require('allocation_ordinal' in entry, f'{label}: supply {entry["token"]} has no allocation ordinal')
+        providers.append({'token': entry['token'], 'slot': entry['slot'], 'packed_id': entry['packed_id'],
+                          'allocation_ordinal': entry['allocation_ordinal'],
+                          'authored_order': authored['supply'][entry['token']]['authored_order']})
+    require(len({row['allocation_ordinal'] for row in providers}) == len(providers),
+            f'{label}: duplicate supply allocation ordinal')
+    emplacements = []
+    for entry in sorted(loaded[FAMILY['emplacement']]['by_slot'].values(), key=lambda e: e['slot']):
+        require('allocation_ordinal' in entry, f'{label}: emplacement slot {entry["slot"]} has no allocation ordinal')
+        spawn_value = entry.get('links', {}).get('spawn_packed_id')
+        spawn = spawns['by_packed'].get(spawn_value) if spawn_value else None
+        require(spawn_value is None or spawn is not None, f'{label}: emplacement links an unknown spawn point')
+        spawn_token = spawn['token'] if spawn else None
+        if spawn_token is not None and authored['emplacement_spawns']:
+            require(spawn_token in authored['emplacement_spawns'],
+                    f'{label}: emplacement spawn point {spawn_token} is not an authored field hospital')
+        emplacements.append({'token': entry['token'], 'spawn_token': spawn_token,
+                             'spawn_point_index': spawn.get('point_index', spawn['slot']) if spawn else None, 'slot': entry['slot'],
+                             'packed_id': entry['packed_id'], 'allocation_ordinal': entry['allocation_ordinal']})
+    require(len({row['allocation_ordinal'] for row in emplacements}) == len(emplacements),
+            f'{label}: duplicate emplacement allocation ordinal')
+    layer = header('mag_v212_supply_bindings', census, authored)
+    layer.update({'supply': {'client_entity_family': FAMILY['supply'], 'providers': providers,
+                             'unbound_authored_tokens': sorted(set(authored['supply'])
+                                                               - {row['token'] for row in providers})},
+                  'emplacements': {'client_entity_family': FAMILY['emplacement'], 'entries': emplacements}})
+    return layer
+
+
+def join_domination(census, authored, objectives, spawns):
+    label = f'{census["map"]} domination core'
+    require(objectives['startup'] is not None, f'{label}: needs the mission_started phase')
+    require(objectives['ordered_tokens'] is not None, f'{label}: needs the objective registration order')
+    loaded = census['phases']['level_loaded']['families']
+    platoons = []
+    if FAMILY['platoon'] in loaded:
+        for entry in sorted(loaded[FAMILY['platoon']]['by_slot'].values(), key=lambda e: e['slot']):
+            if entry['token'] is None:
+                continue
+            if authored['platoons']:
+                require(entry['token'] in authored['platoons'], f'{label}: platoon {entry["token"]} is not authored')
+            platoons.append({'token': entry['token'], 'slot': entry['slot']})
+    spawn_family = loaded[FAMILY['spawn']]
+    point_index = {row['token']: row['index'] for row in spawns['points']}
+    aircraft = []
+    for number in (FAMILY['helo'], FAMILY['ground']):
+        phase = phase_with(census, number)
+        if phase is None:
+            continue
+        for entry in sorted(phase['families'][number]['by_slot'].values(), key=lambda e: e['slot']):
+            spawn_value = entry.get('links', {}).get('spawn_packed_id')
+            if spawn_value is None:
+                continue
+            spawn = spawn_family['by_packed'].get(spawn_value)
+            require(spawn is not None and spawn['token'] in point_index,
+                    f'{label}: vehicle {entry["packed_id"]} links an unbound spawn point')
+            vehicle_type = entry.get('links', {}).get('vehicle_type_token')
+            authored_type = authored['spawns'][spawn['token']]['vehicle_type_token']
+            if vehicle_type is not None and authored_type is not None:
+                require(vehicle_type == authored_type,
+                        f'{label}: vehicle {entry["packed_id"]} type differs from its authored spawn point')
+            aircraft.append({'point_token': spawn['token'], 'spawn_point_index': spawn.get('point_index', spawn['slot']),
+                             'spawn_packed_id': spawn['packed_id'], 'family': number, 'slot': entry['slot'],
+                             'packed_id': entry['packed_id'], 'vehicle_type_token': vehicle_type or authored_type,
+                             'phase': phase['phase']})
+    layer = header('mag_v212_domination_core_bindings', census, authored)
+    layer.update({
+        'mission_start': [{'token': row['token'], 'client_network_index': row['object_index'],
+                           'active': row['authored_active'], 'level_loaded_state': row['level_loaded_state'],
+                           'mission_started_state': row['mission_started_state']}
+                          for row in objectives['startup']['observed']],
+        'sim_schedule': {'ordered_tokens': objectives['ordered_tokens']},
+        'platoons': platoons,
+        'aircraft': aircraft,
+        'poses': [{'token': row['token'], 'object_index': row['object_index'], 'triggers': row['triggers']}
+                  for row in objectives['objects']],
+    })
+    return layer
+
+
+def join(census, authored):
+    """All layers for one census. Domination rows also get the core layer."""
+    objectives = join_objectives(census, authored)
+    spawns = join_spawns(census, authored, objectives)
+    layers = {'objective-slot-bindings': objectives, 'spawn-pool-bindings': spawns,
+              'supply-bindings': join_supply(census, authored)}
+    if census['row']['mode'] == 'domination':
+        layers['domination-core-bindings'] = join_domination(census, authored, objectives, spawns)
+    return layers
+
+
+def compare_rows(joined):
+    """Slot differences between rows of the same map: {map: [differences]}."""
+    report = {}
+    by_map = {}
+    for (game_map, row), layers in joined.items():
+        by_map.setdefault(game_map, []).append((row, layers))
+    for game_map, rows in sorted(by_map.items()):
+        differences = []
+        first_row, first = rows[0]
+        for row, layers in rows[1:]:
+            for layer, key, index in (('objective-slot-bindings', 'objects', 'object_index'),
+                                      ('spawn-pool-bindings', 'points', 'index')):
+                left = {r['token']: r[index] for r in first[layer][key]}
+                right = {r['token']: r[index] for r in layers[layer][key]}
+                for token in sorted(set(left) | set(right)):
+                    if left.get(token) != right.get(token):
+                        differences.append({'layer': layer, 'token': token, first_row: left.get(token),
+                                            row: right.get(token)})
+        report[game_map] = {'rows': [row for row, _ in rows], 'differences': differences}
+    return report
+
+
+def encode(value):
+    return (json.dumps(value, indent=1, sort_keys=True) + '\n').encode()
+
+
+def write_new(path, raw):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('xb') as stream:
+        stream.write(raw)
+    return sha(raw)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
+    parser.add_argument('--census', type=Path, action='append', required=True, help='pool census JSON (repeatable)')
+    parser.add_argument('--authored', type=Path, action='append', required=True,
+                        help='2.12 authored catalog JSON (repeatable; every one must name the census map)')
+    parser.add_argument('--output-dir', type=Path, required=True,
+                        help='new directory outside the checkout; one <map>/<row>/ folder per census')
+    args = parser.parse_args()
+    try:
+        require(args.source_set == source_sets.V212, 'the pool census join exists only for the 2.12 source set')
+        output = args.output_dir.resolve()
+        require(not output.is_relative_to(ROOT), 'output must be outside the public checkout')
+        require(not output.exists(), 'refusing an existing output directory')
+        authored_raw = [(str(path), path.read_bytes()) for path in args.authored]
+        joined, provenance = {}, {'format': 'mag_v212_pool_census_join_provenance', 'schema_version': 1,
+                                  'source_set': source_sets.V212, 'engine_sha256': ENGINE_SHA, 'outputs': {}}
+        for path in args.census:
+            census = load_census(path.read_bytes(), str(path))
+            inputs = [(label, raw) for label, raw in authored_raw]
+            authored = load_authored(inputs, census['map'])
+            key = (census['map'], row_id(census['row']))
+            require(key not in joined, f'two censuses for {key}')
+            joined[key] = join(census, authored)
+            for name, layer in joined[key].items():
+                relative = f'{key[0]}/{key[1]}/{name}.json'
+                provenance['outputs'][relative] = {
+                    'sha256': write_new(output / relative, encode(layer)),
+                    'census_sha256': census['sha256'], 'captured_at': census['captured_at'],
+                    'authored_sha256': layer['source']['authored_sha256']}
+        provenance['row_comparison'] = compare_rows(joined)
+        write_new(output / 'PROVENANCE.json', encode(provenance))
+        print(json.dumps({'output_dir': str(output), 'layers': len(provenance['outputs'])}))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.exit(1, f'{parser.prog}: {type(error).__name__}: {error}\n')
+
+
+if __name__ == '__main__':
+    main()
