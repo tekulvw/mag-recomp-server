@@ -47,10 +47,17 @@ impl ObjectiveSource {
             "native_source_gameplay" => {
                 matches!(game_type, 1 | 2) && self.initial_load_scope.is_none()
             }
+            // Census bindings for gameplay (any of the three modes), or for an Acquisition or
+            // Domination initial-load catalog (the census taken before mission start).
             V212_POOL_CENSUS => {
-                matches!(game_type, 0..=2)
-                    && self.initial_load_scope.is_none()
-                    && self.source_image_sha256 == RETAIL_V212_ENGINE_SHA256
+                self.source_image_sha256 == RETAIL_V212_ENGINE_SHA256
+                    && match self.initial_load_scope.as_deref() {
+                        None => matches!(game_type, 0..=2),
+                        Some(scope) => {
+                            matches!(game_type, 1 | 2)
+                                && scope == "pre_mission_start_before_dynamic_creation"
+                        }
+                    }
             }
             _ => false,
         }
@@ -279,9 +286,20 @@ impl ObjectiveCatalog {
     pub fn is_source_gameplay(&self) -> bool {
         match self.source.capture_qualification.as_str() {
             "native_source_gameplay" => true,
-            V212_POOL_CENSUS => matches!(self.game_type, 1 | 2),
+            V212_POOL_CENSUS => {
+                matches!(self.game_type, 1 | 2) && self.source.initial_load_scope.is_none()
+            }
             _ => false,
         }
+    }
+
+    /// An initial-load catalog: network state before mission start only, never
+    /// gameplay (v1.0 `native_initial_load`, or 2.12 census bindings with the
+    /// initial-load scope).
+    fn is_initial_load(&self) -> bool {
+        self.source.capture_qualification == "native_initial_load"
+            || (self.source.capture_qualification == V212_POOL_CENSUS
+                && self.source.initial_load_scope.is_some())
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -312,7 +330,7 @@ impl ObjectiveCatalog {
         }
         // Initial-load network state is not post-script startup or interactive
         // gameplay. A distinct proof is required before applying those effects.
-        if self.source.capture_qualification == "native_initial_load"
+        if self.is_initial_load()
             && (self.objects.iter().any(|o| {
                 o.initial_state != 0
                     || o.interaction.is_some()
@@ -476,7 +494,7 @@ impl ObjectiveCatalog {
         if let Some(rules) = &self.frago {
             // Acquisition/Domination source-gameplay and Sabotage token/slot
             // captures bind playable objectives; an initial-load receipt does not.
-            if self.source.capture_qualification == "native_initial_load" {
+            if self.is_initial_load() {
                 return Err("frago_source_gameplay_required");
             }
             rules.validate(&self.source, &indices, &self.map_name, self.game_type)?;
@@ -979,10 +997,36 @@ mod configuration_tests {
                 "invalid_objective_catalog_identity"
             );
         }
-        // Census bindings are never an initial-load receipt.
+        // Census bindings with the initial-load scope are an Acquisition or Domination
+        // initial-load catalog: never gameplay, and refused for Sabotage.
         let mut input = sabotage_with_frago(V212_POOL_CENSUS, 1);
         input["source"]["source_image_sha256"] = RETAIL_V212_ENGINE_SHA256.into();
         input["source"]["initial_load_scope"] = "pre_mission_start_before_dynamic_creation".into();
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "initial_objective_load_is_not_gameplay_qualification"
+        );
+        for object in input["objects"].as_array_mut().unwrap() {
+            object["initial_state"] = 0.into();
+        }
+        // Past the identity checks it is held to the initial-load rules, like v1.0's receipt.
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "frago_source_gameplay_required"
+        );
+        input["game_type"] = 0.into();
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "invalid_objective_catalog_identity"
+        );
+        input["game_type"] = 1.into();
+        input["source"]["initial_load_scope"] = "some_other_scope".into();
         assert_eq!(
             ObjectiveCatalog::from_json(&input.to_string())
                 .unwrap_err()
