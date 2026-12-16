@@ -28,8 +28,10 @@ SECURE = 'ObjectiveSecureAndHoldProperties'
 DEMOLITION = 'ObjectiveDemolitionStructuralProperties'
 ARRIVAL = 'ObjectiveArrivalProperties'
 TRIGGER = 'ObjectiveTriggerProperties'
-MODE_CLASSES = {1: ('GameType128', {SECURE, DEMOLITION, ARRIVAL}),
+MODE_CLASSES = {0: ('GameType64', {SECURE, DEMOLITION}),
+                1: ('GameType128', {SECURE, DEMOLITION, ARRIVAL}),
                 2: ('GameType256', {SECURE, DEMOLITION})}
+SABOTAGE_FORMAT = 'mag_retail_sabotage_objective_metadata'
 
 
 def require(condition, message):
@@ -129,9 +131,18 @@ def elf_load_f32(image, address):
     return struct.unpack_from('>f', image, matches[0])[0]
 
 
+def authored_maps(authored):
+    """Return (source archive, map rows) for a multi-map or Sabotage catalog."""
+    if authored.get('format') == SABOTAGE_FORMAT:
+        # Sabotage metadata describes one map and names its archive in `source`.
+        return (authored['source']['game_archive_sha256'],
+                [{'map': authored['map'], 'objectives': authored['objectives']}])
+    return authored.get('source_archive_sha256'), authored['maps']
+
+
 def source_instances(authored, mode, name):
     mode_enum, target_classes = MODE_CLASSES[mode]
-    maps = [row for row in authored['maps'] if row['map']['map'] == name]
+    maps = [row for row in authored_maps(authored)[1] if row['map']['map'] == name]
     require(len(maps) == 1, f'Expected one authored map for {name}')
     selected = maps[0]
     require(selected['map']['mode_enum'] == mode_enum, 'Wrong authored map mode')
@@ -189,17 +200,22 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
             and objective['format'] == 'mag_retail_objective_catalog'
             and objective['schema_version'] == 1 and objective['application_id'] == 20231
             and objective['protocol'] == 0x6cc and objective['entity_family'] == objective['network_type'] == 12,
-            'Expected a retail Acquisition or Domination objective catalog')
+            'Expected a retail Acquisition, Domination or Sabotage objective catalog')
+    qualification = source.get('capture_qualification')
+    require(qualification == ('bounded_concurrent_token_slot_capture' if mode == 0
+                              else 'native_source_gameplay'),
+            'Expected a gameplay-qualified objective catalog')
     name = objective['map_name']
     require(isinstance(name, str) and name, 'Invalid objective catalog map name')
 
     require(authored['schema_version'] == 1 and (authored.get('application_id') == 20231
-            or (mode == 2 and authored.get('format') == 'mag_retail_domination_map_metadata')),
+            or (mode == 2 and authored.get('format') == 'mag_retail_domination_map_metadata'))
+            and (mode == 0) == (authored.get('format') == SABOTAGE_FORMAT),
             'Wrong authored catalog identity')
     progression = parse_document(progression_raw, CATALOG_LIMIT, 'progression catalog')
     require(progression['schema_version'] == 1 and progression['application_id'] == 20231,
             'Wrong retail progression catalog identity')
-    archive = digest(authored['source_archive_sha256'], 'authored source archive')
+    archive = digest(authored_maps(authored)[0], 'authored source archive')
     xp_sources = progression['source_sha256']
     require(xp_sources['game.psarc'] == archive, 'Wrong progression source archive')
     digest(xp_sources['experience.zpr'], 'progression experience member')

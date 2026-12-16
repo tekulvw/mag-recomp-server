@@ -247,6 +247,11 @@ impl ObjectiveCatalog {
         value.validate().map_err(io::Error::other)?;
         Ok(value)
     }
+    /// Whether contextual FRAGO rewards can qualify: without geometry every
+    /// reward keeps base XP.
+    pub fn has_frago_geometry(&self) -> bool {
+        self.frago.is_some()
+    }
     pub(crate) fn is_sabotage(&self) -> bool {
         self.game_type == 0
     }
@@ -447,9 +452,9 @@ impl ObjectiveCatalog {
             previous = Some(object.object_index);
         }
         if let Some(rules) = &self.frago {
-            if !matches!(self.game_type, 1 | 2)
-                || self.source.capture_qualification != "native_source_gameplay"
-            {
+            // Acquisition/Domination source-gameplay and Sabotage token/slot
+            // captures bind playable objectives; an initial-load receipt does not.
+            if self.source.capture_qualification == "native_initial_load" {
                 return Err("frago_source_gameplay_required");
             }
             rules.validate(&self.source, &indices, &self.map_name, self.game_type)?;
@@ -835,6 +840,87 @@ mod configuration_tests {
         assert_eq!(catalog.initial_assignment(0), Ok(117));
         assert_eq!(catalog.initial_assignment(19), Ok(117));
         assert!(snapshot.encode_with_profile(profile).is_ok());
+    }
+
+    fn sabotage_with_frago(qualification: &str, game_type: i8) -> serde_json::Value {
+        // Schema-authored values; placeholder hashes are not provenance claims.
+        let per_team = if game_type == 0 { 4 } else { 8 };
+        let squads: Vec<_> = (0..2)
+            .flat_map(|team| {
+                (0..per_team).map(move |slot| {
+                    serde_json::json!({
+                        "team": team, "squad_index": team * 16 + slot, "initial_objective_index": 1,
+                        "authored_objectives": [{"object_index": 1, "order": 1}]
+                    })
+                })
+            })
+            .collect();
+        let mut source = serde_json::json!({
+            "authored_catalog_sha256": "0".repeat(64), "binding_capture_sha256": "1".repeat(64),
+            "startup_proof_sha256": "2".repeat(64), "source_image_sha256": "3".repeat(64),
+            "capture_qualification": qualification
+        });
+        let initial_load = qualification == "native_initial_load";
+        if initial_load {
+            source["initial_load_scope"] = "pre_mission_start_before_dynamic_creation".into();
+        }
+        let state = if initial_load { 0 } else { 1 };
+        serde_json::json!({
+            "schema_version": 1, "format": "mag_retail_objective_catalog",
+            "application_id": 20231, "protocol": protocol::ProtocolInfo::RETAIL_PROTOCOL,
+            "game_type": game_type, "map_name": "synthetic_arena", "entity_family": 12,
+            "network_type": 12, "source": source,
+            "objects": [
+                {"token": "0x01234567", "object_index": 0, "initial_state": state},
+                {"token": "0x76543210", "object_index": 1, "initial_state": state}
+            ],
+            "squads": squads,
+            "frago": {
+                "schema_version": 1, "map_name": "synthetic_arena", "game_type": game_type,
+                "source": {"authored_catalog_sha256": "0".repeat(64),
+                    "progression_catalog_sha256": "4".repeat(64),
+                    "source_image_sha256": "3".repeat(64)},
+                "vehicle_range": 30.0,
+                "objectives": [
+                    {"object_index": 0, "position": [1.0, 2.0, 3.0], "radius": 20.0},
+                    {"object_index": 1, "position": [4.0, 5.0, 6.0], "radius": 0.0}
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn sabotage_catalogs_accept_frago_geometry() {
+        let input = sabotage_with_frago("bounded_concurrent_token_slot_capture", 0);
+        let catalog = ObjectiveCatalog::from_json(&input.to_string()).unwrap();
+        assert!(catalog.has_frago_geometry());
+        // The geometry still binds this map, mode and slot inventory.
+        let mut wrong_mode = input.clone();
+        wrong_mode["frago"]["game_type"] = 1.into();
+        let mut missing_slot = input;
+        missing_slot["frago"]["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        for input in [wrong_mode, missing_slot] {
+            assert_eq!(
+                ObjectiveCatalog::from_json(&input.to_string())
+                    .unwrap_err()
+                    .to_string(),
+                "invalid_frago_geometry"
+            );
+        }
+    }
+
+    #[test]
+    fn initial_load_catalogs_cannot_carry_frago_geometry() {
+        let input = sabotage_with_frago("native_initial_load", 1);
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "frago_source_gameplay_required"
+        );
     }
 
     #[test]
