@@ -229,8 +229,17 @@ private `{role: path}` manifest that `source_sets.py --source-set NAME --manifes
 A tool that adopts the source sets takes `--source-set retail-v1.0|retail-v2.12`. The option is
 required (there is no default), and the tool then accepts only that set's identity for each role
 it reads. A crossed input fails and names the build it belongs to; a missing role is an error,
-never a fallback to the other build. Older `--build v1|v212` switches (movement profile,
-character damage, Domination round) still default to v1 and are to move to `--source-set`.
+never a fallback to the other build.
+
+The worker-wide tools that take it: `extract-item-catalog.py` (retail mode), `extract-retail-rules.py`,
+`extract-retail-maps.py`, `extract-retail-catalogs.py` (2.12 writes only the skill catalog; the
+structure catalog's native rules have no 2.12 source), `extract-retail-incapacitation-rules.py`,
+`project-retail-squad-orders.py`, `project-retail-leadership-role-policy.py`,
+`project-retail-character-damage-rules.py`, `project-retail-domination-round.py`,
+`project-retail-combat.py` and `tools/navmesh/project-retail-movement-profile.py` (2.12 reads the
+`hdd_scripts` archive). They read the set's `game_archive` (and, for 2.12, its pinned `items`
+catalog); the level archives `extract-retail-maps.py` reads under `--disc` are not yet pinned by
+the sets.
 
 ## v1.0 to 2.12 native function map
 

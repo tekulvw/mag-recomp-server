@@ -12,10 +12,13 @@ from pathlib import Path
 import re
 import runpy
 import struct
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = Path(__file__).resolve().parent
-GAME_SHA = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+GAME_SHA = source_sets.identity(source_sets.V1, 'game_archive')
 
 
 def sha(raw):
@@ -74,12 +77,12 @@ def objective_graph(data, helpers):
             'scope': 'All version7 Objective*Properties records and directly linked InstanceProperties records; script-created objects and runtime IDs unresolved'}
 
 
-def extract(disc, game_archive, *, mode=None):
+def extract(disc, game_archive, *, mode=None, source_set=source_sets.V1):
+    """Read the source set's own game archive and the level archives under `disc`."""
     x = runpy.run_path(str(TOOLS / 'extract-retail-spawns.py'))
     h = runpy.run_path(str(TOOLS / 'retail_map_helpers.py'))
     game = game_archive.read_bytes()
-    if sha(game) != GAME_SHA:
-        raise ValueError('Wrong original retail game.psarc')
+    game_sha = source_sets.check(source_set, 'game_archive', game)
     arc = x['Psarc'](game)
     def member(name):
         return arc.extract(arc.names.index('/run/mag/ps3/' + name) + 1)
@@ -127,7 +130,7 @@ def extract(disc, game_archive, *, mode=None):
         row['bunkers'] = bunkers
         row['objectives'] = graph
         maps.append(row)
-    return {'schema_version': 1, 'application_id': 20231, 'source_archive_sha256': GAME_SHA,
+    return {'schema_version': 1, 'application_id': 20231, 'source_archive_sha256': game_sha,
             'property_sources': sources, 'maps': maps,
             'configured_but_not_packaged': sorted(set(by_name) - {p.stem for p in paths}),
             'counts': {'maps': len(maps), 'spawns': sum(len(m['points']) for m in maps),
@@ -143,6 +146,7 @@ def extract(disc, game_archive, *, mode=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--disc', type=Path, required=True)
     parser.add_argument('--game-archive', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -150,7 +154,7 @@ def main():
     args = parser.parse_args()
     if args.output.resolve() == args.game_archive.resolve() or args.output.resolve().is_relative_to(args.disc.resolve()):
         raise ValueError('Output must be outside the original disc and cannot replace the archive')
-    data = extract(args.disc, args.game_archive)
+    data = extract(args.disc, args.game_archive, source_set=args.source_set)
     raw = (json.dumps(data, indent=2, allow_nan=False) + '\n').encode()
     if args.check:
         if args.output.read_bytes() != raw:

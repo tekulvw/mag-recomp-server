@@ -14,6 +14,8 @@ import runpy
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/extraction'))
+import source_sets  # noqa: E402
 PREFIX = '/run/mag/ps3/'
 REQUIRED = {
     'scripts/character.zpr', 'scripts/character_class.zpr', 'scripts/character_gameplay.zpr',
@@ -59,13 +61,15 @@ def token_overrides(raw):
     return result
 
 
-def extract(archive_path, items_path):
+def extract(archive_path, items_path, source_set=source_sets.V1):
+    """Read the source set's own game archive; for a set with a pinned item catalog, that catalog."""
     api = runpy.run_path(str(ROOT / 'tools/extraction/extract-item-catalog.py'))
     sys.path.insert(0, str(ROOT / 'tools/collision'))
     from archive import Psarc
     raw = archive_path.read_bytes()
-    if sha(raw) != api['RETAIL_ARCHIVE_HASH']:
-        raise ValueError('Wrong retail game.psarc')
+    source_sets.check(source_set, 'game_archive', raw)
+    if 'items' in source_sets.get(source_set)['roles']:
+        source_sets.check(source_set, 'items', items_path.read_bytes())
     arc = Psarc(raw)
     available = {name.removeprefix(PREFIX): i for i, name in enumerate(arc.names, 1)
                  if name.startswith(PREFIX)}
@@ -160,6 +164,7 @@ def extract(archive_path, items_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--game-archive', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--coverage-output', type=Path, required=True)
@@ -169,7 +174,7 @@ def main():
     targets = [args.output.resolve(), args.coverage_output.resolve()]
     if len(set(targets)) != 2 or any(p.resolve() in targets for p in (args.game_archive, args.items)):
         raise ValueError('Outputs must be distinct and cannot replace the original archive')
-    rules, coverage = extract(args.game_archive, args.items)
+    rules, coverage = extract(args.game_archive, args.items, args.source_set)
     for path, value in ((args.output, rules), (args.coverage_output, coverage)):
         data = encode(value)
         if args.check:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Project the authored squad order cooldown from the supported retail game archive."""
+"""Project the authored squad order cooldown from the selected source set's retail game archive."""
 import argparse
 import hashlib
 import json
@@ -8,9 +8,10 @@ import runpy
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'collision'))
-from archive import Psarc
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive import Psarc  # noqa: E402
+import source_sets  # noqa: E402
 
-ARCHIVE_SHA256 = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 MEMBER = '/run/mag/ps3/scripts/character_gameplay.zpr'
 PROPERTY = 'SquadLeaderOrderCooldown_ms'
 
@@ -45,16 +46,18 @@ def project(member, archive_sha256):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--archive', type=Path, required=True)
+    source_sets.add_argument(parser)
+    parser.add_argument('--archive', type=Path, required=True, help="the source set's game_archive")
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     if args.output.resolve() == args.archive.resolve():
         parser.error('output must not replace the source archive')
     raw = args.archive.read_bytes()
-    archive_sha256 = sha(raw)
-    if archive_sha256 != ARCHIVE_SHA256:
-        parser.error('unsupported retail game archive SHA-256')
+    try:
+        archive_sha256 = source_sets.check(args.source_set, 'game_archive', raw)
+    except ValueError as error:
+        parser.error(str(error))
     archive = Psarc(raw)
     if archive.names.count(MEMBER) != 1:
         parser.error('require one character gameplay member')
