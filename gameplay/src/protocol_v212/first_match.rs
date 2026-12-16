@@ -1012,17 +1012,17 @@ mod tests {
     fn repair_carries_two_vectors_after_the_target() {
         let opt_in = opt_in();
         let repair = Repair {
-            target_object_id: 0x0c80_0005,
+            target_object_id: 0x0e80_0005,
             unnamed_first_vector: [1.0, -2.5, 0.0],
             unnamed_second_vector: [0.0, 1.0, 0.0],
         };
         let wire = repair.encode(opt_in);
         assert_eq!(wire.len(), 30);
-        assert_eq!(&wire[..6], &[0x02, 0x2f, 0x0c, 0x80, 0x00, 0x05]);
+        assert_eq!(&wire[..6], &[0x02, 0x2f, 0x0e, 0x80, 0x00, 0x05]);
         assert_eq!(Repair::decode(opt_in, &wire).unwrap(), repair);
         // The v1.0 four-byte body is refused, as is any other length.
         assert_eq!(
-            Repair::decode(opt_in, &[0x02, 0x2f, 0x0c, 0x80, 0x00, 0x05]),
+            Repair::decode(opt_in, &[0x02, 0x2f, 0x0e, 0x80, 0x00, 0x05]),
             Err("invalid_v212_repair_length")
         );
         let mut nan = wire.clone();

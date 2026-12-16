@@ -13,7 +13,9 @@
 //! - **Inbound** ([`Dialect::inbound`]): IDs are renumbered from the 2.12 table.
 //!   Packed handles in bodies (Hit, Repair, Mount/Dismount, `03EA`,
 //!   TaggedObject, Resupply, Heal, Resuscitate, FireGrenade, rocket lock,
-//!   command ability) move back to v1.0 numbering. The claim is rewritten to
+//!   command ability) move back to v1.0 numbering, including the entity
+//!   families past the replication types that 2.12 renumbered (spawn point
+//!   39 → 35, supply provider 45 → 42). The claim is rewritten to
 //!   the v1.0 shape with a zero local IP, so the console OpenPSID and the voice
 //!   flag are dropped before anything can decode or log them. Repair's two
 //!   2.12 vectors are dropped. ObjectUpdate and CorrectionAck are transcoded.

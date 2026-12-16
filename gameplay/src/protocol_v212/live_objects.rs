@@ -157,28 +157,62 @@ pub(crate) fn type_to_v1(v212: u8) -> Option<u8> {
     }
 }
 
-/// Renumbers a packed handle (`type << 24 | 0x800000 | index`) for 2.12.
-/// Values without the flag bit, the all-ones sentinel and unknown types are
-/// passed unchanged: these fields also carry "none" values.
+/// Entity families past the replication types that 2.12 renumbered, as
+/// `(v1.0, 2.12)` pairs: spawn points (35 → 39) and static supply providers
+/// (42 → 45). They are never in an ObjectUpdate type mask, but their packed
+/// IDs reach message bodies: a StaticResupply target, a tagged object. The
+/// engine and its catalogs keep the v1.0 numbers; only the wire changes.
+pub(crate) const RENUMBERED_FAMILIES: [(u8, u8); 2] = [(35, 39), (42, 45)];
+
+/// A v1.0 entity family's 2.12 number: a replication type or one of
+/// [`RENUMBERED_FAMILIES`]; `None` for any other family.
+pub(crate) fn family_to_v212(v1: u8) -> Option<u8> {
+    type_to_v212(v1).or_else(|| {
+        RENUMBERED_FAMILIES
+            .iter()
+            .find(|(from, _)| *from == v1)
+            .map(|(_, to)| *to)
+    })
+}
+/// A 2.12 entity family's v1.0 number: a replication type or one of
+/// [`RENUMBERED_FAMILIES`]; `None` for any other family.
+pub(crate) fn family_to_v1(v212: u8) -> Option<u8> {
+    type_to_v1(v212).or_else(|| {
+        RENUMBERED_FAMILIES
+            .iter()
+            .find(|(_, to)| *to == v212)
+            .map(|(from, _)| *from)
+    })
+}
+
+/// Renumbers a packed handle (`family << 24 | 0x800000 | index`) for 2.12.
+/// Values without the flag bit, the all-ones sentinel and families not known
+/// to be renumbered are passed unchanged: these fields also carry "none"
+/// values.
 pub(crate) fn handle_to_v212(handle: u32) -> u32 {
     if handle & HANDLE_FLAG == 0 || handle == u32::MAX {
         return handle;
     }
-    match type_to_v212((handle >> 24) as u8) {
+    match family_to_v212((handle >> 24) as u8) {
         Some(t) => u32::from(t) << 24 | (handle & 0x00ff_ffff),
         None => handle,
     }
 }
 /// Renumbers a 2.12 packed handle for the engine. A handle to a type v1.0 does
-/// not have (Deployable, Turret, GroundDrone) is refused.
+/// not have (Deployable, Turret, GroundDrone) is refused, as is one whose
+/// 2.12 family number is a renumbered v1.0 family's old number (35, 42): the
+/// engine would read it as a spawn point or a supply provider.
 pub(crate) fn handle_to_v1(handle: u32) -> Result<u32, &'static str> {
     if handle & HANDLE_FLAG == 0 || handle == u32::MAX {
         return Ok(handle);
     }
     let t = (handle >> 24) as u8;
-    match type_to_v1(t) {
+    match family_to_v1(t) {
         Some(v1) => Ok(u32::from(v1) << 24 | (handle & 0x00ff_ffff)),
         None if matches!(t, 7 | 21 | 22) => Err("v212_handle_type_without_v1"),
+        None if RENUMBERED_FAMILIES.iter().any(|(from, _)| *from == t) => {
+            Err("v212_handle_family_without_v1")
+        }
         None => Ok(handle),
     }
 }

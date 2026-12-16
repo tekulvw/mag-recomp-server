@@ -301,7 +301,13 @@ ProtocolInfo check then expects 1793, and a 1740 client is refused.
   Resuscitate, FireGrenade, rocket lock and command ability bodies move back
   to v1.0 numbering; a handle to a Deployable, Turret or GroundDrone is
   refused, except that a Repair or Hit aimed at a Turret goes to its parent
-  vehicle (see the ground vehicles below). The claim is rewritten to the v1.0 layout with a zero local IP, so
+  vehicle (see the ground vehicles below). Two entity families past the
+  replication types were renumbered too and move back the same way: spawn
+  points (2.12 family 39, v1.0 35) and static supply providers (2.12 45,
+  v1.0 42), so a Resupply target reaches the engine as `0x2A80_0000 | slot`.
+  A 2.12 handle whose family is 35 or 42 names some other 2.12 entity and is
+  refused (`v212_handle_family_without_v1`); other families pass unchanged.
+  The engine and its catalogs keep the v1.0 family numbers. The claim is rewritten to the v1.0 layout with a zero local IP, so
   the voice flag and the console OpenPSID are dropped before anything can
   decode or record them. Repair's two vectors are dropped. Client
   ObjectUpdates (Character owner fields, projectiles 17..20) are transcoded
