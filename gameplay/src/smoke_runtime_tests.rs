@@ -479,6 +479,8 @@ fn gas_grenade_native_terminal_builds_one_volume_and_a_due_poison_pulse() {
     let request = rocket_fixture::launch_wire(&engine, 3, 4);
     dispatch(&mut engine, &request, 1000).unwrap();
     assert_eq!(engine.active.as_ref().unwrap().grenade_remaining, 2);
+    // The refused throw handed slot 3 back; deliver that before reuse.
+    drain_shared(&mut engine, 1000);
 
     engine.active.as_mut().unwrap().reservation.character.skills = Some([0, 1 << 18, 0, 0, 0]);
     dispatch(&mut engine, &request, 1001).unwrap();

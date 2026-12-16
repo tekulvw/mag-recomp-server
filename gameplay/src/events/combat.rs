@@ -664,6 +664,7 @@ pub(super) fn fire_grenade<W: Write>(
         && active.life.is_alive()
         && owned;
     let mut created = false;
+    let mut over_budget = false;
     // Either equipment gear can hold the throwable; the request names it.
     let gear = request.ammo_index;
     let grenade_gear = crate::GRENADE_GEARS.contains(&gear);
@@ -740,9 +741,6 @@ pub(super) fn fire_grenade<W: Write>(
             ctx.engine.wire_profile,
         ) {
             Ok(projectile::LaunchDisposition::Duplicate { .. }) => (),
-            Ok(projectile::LaunchDisposition::Created { .. }) if remaining == 0 => {
-                plan.gameplay_denial = Some("grenade_ammo_empty")
-            }
             Ok(projectile::LaunchDisposition::Created {
                 generation: flight_generation,
             }) => {
@@ -805,7 +803,15 @@ pub(super) fn fire_grenade<W: Write>(
                             )?;
                         }
                         plan.combat.new_projectiles = Some(flights);
-                        plan.combat.new_grenade_remaining = Some((gear, remaining - 1));
+                        // The client refills its own stock at a supply point,
+                        // and the server cannot witness every refill: a pulse
+                        // lands only after a full interval inside the box,
+                        // and a world without a supply catalog sees none. An
+                        // empty count is therefore no reason to refuse a
+                        // throw the client could make; record it instead.
+                        plan.combat.new_grenade_remaining =
+                            Some((gear, remaining.saturating_sub(1)));
+                        over_budget = remaining == 0;
                         created = true;
                     }
                     Err(code) => plan.gameplay_denial = Some(code),
@@ -814,15 +820,59 @@ pub(super) fn fire_grenade<W: Write>(
             Err(code) => plan.gameplay_denial = Some(code),
         }
     }
-    Ok(
-        json!({"type":"fire_grenade","eligible":eligible,"owned":owned,
+    if plan.gameplay_denial.is_some() {
+        plan.combat.released_projectile_slot = refused_projectile_slot(ctx, &request);
+    }
+    let mut audit = json!({"type":"fire_grenade","eligible":eligible,"owned":owned,
         "position":request.position,"rotation_xyzw":request.rotation_xyzw,
         "initial_velocity":request.initial_velocity,"ammo_index":request.ammo_index,
         "throw_power":request.throw_power,"target_id":request.target_id,
         "shooter_id":request.shooter_id,"shooter_client_index":request.shooter_client_index,
         "projectile_index":request.projectile_index,"projectile_created":created,"damage_applied":false,
-        "ammo_remaining":plan.combat.new_grenade_remaining.map_or(remaining, |(_, left)| left)}),
-    )
+        "ammo_remaining":plan.combat.new_grenade_remaining.map_or(remaining, |(_, left)| left)});
+    let fields = audit.as_object_mut().unwrap();
+    if over_budget {
+        fields.insert("ammo_over_budget".into(), json!(true));
+    }
+    if let Some(slot) = plan.combat.released_projectile_slot {
+        fields.insert("released_projectile_slot".into(), json!(slot));
+    }
+    Ok(audit)
+}
+
+/// The slot to hand back to the owner after a refused throw or launch.
+///
+/// The owner's client gives each throw or launch one of its few projectile
+/// slots and frees it only when the server removes that projectile. A refused
+/// request creates nothing, so without a removal its slot stays taken for the
+/// rest of the session, across respawns. A handful of refusals then leave the
+/// client unable to throw or fire a launcher again. Release the slot unless
+/// the server still holds an object in it, which gets its own removal.
+fn refused_projectile_slot<W: Write>(
+    ctx: &PlanningContext<'_, W>,
+    request: &protocol::FireGrenade,
+) -> Option<u8> {
+    let active = ctx.active;
+    let player = active.reservation.player;
+    if !ctx.accepted_client_route
+        || active.initial_objects.is_none()
+        || request.shooter_id != 0x0380_0000 | u32::from(player)
+        || request.shooter_client_index != player
+    {
+        return None;
+    }
+    let slot = u8::try_from(request.projectile_index)
+        .ok()
+        .filter(|slot| *slot < projectile::projectile_slot_count(ctx.engine.wire_profile))?;
+    let held = active
+        .projectiles
+        .get(slot)
+        .is_some_and(|flight| !flight.completed)
+        || active.projectile_replicas.holds(slot)
+        || active.hospital_rocket_flights.occupies(slot)
+        || active.infantry_rocket_state.occupies(slot)
+        || ctx.engine.projectile_cleanup_pending(active, slot);
+    (!held).then_some(slot)
 }
 
 fn fire_infantry_rocket<W: Write>(
@@ -859,8 +909,10 @@ fn fire_infantry_rocket<W: Write>(
         }
         Err(reason) => {
             plan.gameplay_denial = Some(reason);
+            plan.combat.released_projectile_slot = refused_projectile_slot(ctx, &request);
             json!({"type":"infantry_rocket_launch","disposition":"denied",
-                "slot":request.projectile_index,"reason":reason})
+                "slot":request.projectile_index,"reason":reason,
+                "released_projectile_slot":plan.combat.released_projectile_slot})
         }
     }
 }

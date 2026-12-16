@@ -68,6 +68,10 @@ fn wire(engine: &Engine<Vec<u8>>, gear: u8, slot: u16, power: u32) -> Vec<u8> {
     }
     bits.finish()
 }
+/// Deliver queued shared frames, such as the slot a refused launch hands back.
+fn deliver(engine: &mut Engine<Vec<u8>>) {
+    engine.drain_shared(Vec::new(), 1).unwrap();
+}
 fn state(engine: &Engine<Vec<u8>>) -> &State {
     &engine.active.as_ref().unwrap().infantry_rocket_state
 }
@@ -111,6 +115,7 @@ fn underbarrel_switch_back_preserves_refire_and_spent_rounds() {
     let too_soon = wire(&engine, 17, 3, 511);
     assert!(dispatch(&mut engine, &too_soon, 1499).unwrap().is_empty());
     assert!(!state(&engine).occupies(3));
+    deliver(&mut engine);
     launch(&mut engine, 17, 3, 511, 1500);
     assert_eq!(rounds(&engine), 1);
 
@@ -118,6 +123,7 @@ fn underbarrel_switch_back_preserves_refire_and_spent_rounds() {
     equip_launcher(&mut engine, 1);
     let too_soon = wire(&engine, 17, 2, 511);
     assert!(dispatch(&mut engine, &too_soon, 1849).unwrap().is_empty());
+    deliver(&mut engine);
     launch(&mut engine, 17, 2, 511, 1850);
     assert_eq!(rounds(&engine), 1);
 
@@ -125,6 +131,7 @@ fn underbarrel_switch_back_preserves_refire_and_spent_rounds() {
     equip_launcher(&mut engine, 2);
     let too_soon = wire(&engine, 17, 0, 511);
     assert!(dispatch(&mut engine, &too_soon, 2199).unwrap().is_empty());
+    deliver(&mut engine);
     launch(&mut engine, 17, 0, 511, 2200);
     assert_eq!(rounds(&engine), 1);
 }
@@ -169,6 +176,7 @@ fn underbarrel_refill_targets_only_the_equipped_life_budget() {
     engine.active.as_mut().unwrap().infantry_rocket_state = staged;
     let too_soon = wire(&engine, 17, 3, 511);
     assert!(dispatch(&mut engine, &too_soon, 2199).unwrap().is_empty());
+    deliver(&mut engine);
 
     engine.active.as_mut().unwrap().life = CharacterLife::Alive {
         generation: generation + 1,
@@ -236,6 +244,7 @@ fn underbarrel_ammo_is_independent_of_rockets_and_refills_merge_atomically() {
     let too_soon = wire(&engine, 17, 2, 510);
     assert!(dispatch(&mut engine, &too_soon, 1499).unwrap().is_empty());
     assert!(!state(&engine).occupies(2));
+    deliver(&mut engine);
     launch(&mut engine, 17, 2, 510, 1500);
     let rocket_slot = wire(&engine, 17, 1, 509);
     assert!(
@@ -247,8 +256,9 @@ fn underbarrel_ammo_is_independent_of_rockets_and_refills_merge_atomically() {
     launch(&mut engine, 17, 3, 509, 2000);
     assert_eq!(rounds(&engine), 0);
     engine.active.as_mut().unwrap().infantry_rocket_state.slots[0] = None;
-    let empty = wire(&engine, 17, 0, 508);
-    assert!(dispatch(&mut engine, &empty, 2500).unwrap().is_empty());
+    // A spent budget still admits the shot, since the client may have
+    // refilled unseen; it stays at zero.
+    launch(&mut engine, 17, 0, 508, 2500);
     assert_eq!(rounds(&engine), 0);
     let actor = engine.active.as_ref().unwrap();
     let rocket = State::refill_for(actor, engine.infantry_rockets.as_deref().unwrap()).unwrap();
