@@ -233,3 +233,233 @@ class HumanStaticSupplyProjectorTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 write(output, b"two", check=False)
             self.assertEqual(output.read_bytes(), b"one")
+
+
+# ---- retail-v2.12 (SYNTHETIC: invented engine, invented map, invented census) -------------------
+import importlib.util  # noqa: E402
+import sys  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tools/extraction"))
+sys.path.insert(0, str(ROOT / "tests"))
+import source_sets  # noqa: E402
+import test_native_matcher as synthetic  # noqa: E402
+
+FAMILY, CAPACITY, TOLERANCE, HALF = 0x33, 24, 1.25, 0.75
+CLASSES = (("zWorldObjects", "SupplyPointObjectProperties"), ("zWorldObjects", "SupplyPointLevelObject"),
+           ("zWorldObjects", "SimLevelSupplyPoint"), ("zEntity", "SimTriggerVolumeBox"))
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("synthetic_human_resupply", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def lis(register, value):
+    return 0x3C000000 | register << 21 | value
+
+
+def ori_ffff(register):
+    return 0x60000000 | register << 21 | register << 16 | 0xFFFF
+
+
+def lwz(register, displacement, base):
+    return 0x80000000 | register << 21 | base << 16 | (displacement & 0xFFFF)
+
+
+def invented_engine(extra_request=False):
+    """Invented level-loaded, registration, participation, membership and Start range functions,
+    invented class tables and type names, and invented constants."""
+    toc = synthetic.DATA + 0x8000
+    s = synthetic
+    functions = [
+        (0x10100, [s.stdu(0x40), s.MFLR, lis(4, FAMILY << 8 | 0x80), s.add(3, 31, 31), ori_ffff(4), s.BLR]),
+        (0x10200, [s.stdu(0x40), s.MFLR, s.add(3, 31, 31), lis(4, FAMILY << 8 | 0x80), s.add(5, 3, 3),
+                   ori_ffff(4), s.BLR]),
+        (0x10300, [s.stdu(0x40), s.MFLR, s.li(5, CAPACITY), s.li(6, FAMILY), s.BLR]),
+        (0x10400, [s.stdu(0x40), s.add(3, 4, 4), s.li(5, CAPACITY), s.li(6, FAMILY), s.BLR]),
+        (0x10500, [s.li(3, 6), s.BLR]),
+        (0x10600, [s.stdu(0x40), s.add(3, 4, 4), s.lfs(12, -0x7ff0), s.BLR]),
+        (0x10700, [s.stdu(0x40), s.MFLR, lwz(9, 0x60, 3), s.lfs(1, -0x7fe8), lwz(11, 0, 9), lwz(9, 0x2C, 11),
+                   lwz(0, 0, 9), 0x7C0903A6, 0x4E800421, s.BLR]),
+        (0x10800, [s.stdu(0x40), s.MFLR, s.bl(0x10808, 0x10700), s.BLR]),
+    ]
+    if extra_request:
+        functions.append((0x10900, [s.stdu(0x40), lis(4, FAMILY << 8 | 0x80), s.NOP, ori_ffff(4), s.BLR]))
+    descriptor = {address: toc + 8 * index for index, (address, _) in enumerate(functions)}
+    cells = {toc - 0x7FF0: struct.pack(">f", HALF), toc - 0x7FE8: struct.pack(">f", TOLERANCE)}
+    slots = {  # class index -> {slot: function}
+        0: {0x40: 0x10500}, 1: {0x10: 0x10100}, 2: {0x10: 0x10200}, 3: {0x2C: 0x10600},
+    }
+    for index, (namespace, name) in enumerate(CLASSES):
+        name_at = synthetic.DATA + 0x1000 + 0x80 * index
+        cells[name_at - 1] = b"\0" + f"N{len(namespace)}{namespace}{len(name)}{name}E".encode() + b"\0"
+        info = synthetic.DATA + 0x2000 + 0x10 * index
+        cells[info] = struct.pack(">II", 0x55AA0000 + index, name_at)
+        table = synthetic.DATA + 0x3000 + 0x100 * index
+        words = [info] + [descriptor.get(slots[index].get(slot), 0x00FFFFF0) for slot in range(0, 0x60, 4)]
+        cells[table - 4] = struct.pack(f">{len(words)}I", *words)
+    return synthetic.elf(functions, cells, toc)
+
+
+def invented_map(engine, **changes):
+    def function(name, start, confidence="exact"):
+        return {"name": name, "confidence": confidence, "v212": {"start": f"{start:08x}"}}
+
+    def reference(name, instruction, kind, value, confidence="exact"):
+        return {"name": name, "kind": kind, "mapped": True, "method": "function_equal", "confidence": confidence,
+                "v212_instruction": f"{instruction:08x}", "v212_value": value}
+
+    mapping = {"format": "mag_native_function_map", "schema_version": 1,
+               "v1_elf_sha256": source_sets.identity(source_sets.V1, "engine"),
+               "v212_elf_sha256": hashlib.sha256(engine).hexdigest(), "targets_sha256": "e" * 64,
+               "functions": [function("supply.client_level_loaded", 0x10100, "low"),
+                             function("supply.sim_level_loaded", 0x10200, "high"),
+                             function("supply.client_pool_registration", 0x10300, "medium"),
+                             function("supply.sim_pool_registration", 0x10400, "low"),
+                             function("supply.participation", 0x10500),
+                             function("supply.sim_interaction_lookup", 0x10800, "low"),
+                             function("supply.sim_box_membership", 0x10600)],
+               "references": [reference("supply.sim_request_family", 0x1020C, "uimm", FAMILY << 8 | 0x80, "high"),
+                              reference("supply.client_pool_capacity", 0x10308, "simm", CAPACITY, "medium"),
+                              reference("supply.client_pool_family", 0x1030C, "simm", FAMILY, "medium"),
+                              reference("supply.participation_mask", 0x10500, "simm", 6),
+                              reference("supply.unit_half_extent", 0x10608, "toc_f32", HALF)]}
+    for name, update in changes.items():
+        for row in mapping["functions"] + mapping["references"]:
+            if row["name"] == name:
+                row.update(update)
+    return json.dumps(mapping).encode()
+
+
+def invented_placement(name, offset, centre):
+    return {"path": (offset, 0), "name": name, "fields": {},
+            "row": {"offset": f"{offset:x}", "source_sha256": f"{name:064x}"},
+            "parent": {"source_sha256": "c" * 64},
+            "box": {"centre": list(centre), "axes": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                    "rotate_degrees": [0, 0, 0], "scale": [4, 4, 4]}}
+
+
+class HumanStaticSupplyV212Tests(unittest.TestCase):
+    MAP = "mag_canal_final"
+
+    def setUp(self):
+        self.saved = copy.deepcopy(source_sets.SOURCE_SETS)
+        self.tool = load_module()
+        self.engine = invented_engine()
+        source_sets.SOURCE_SETS[source_sets.V212]["roles"]["engine"]["sha256"] = hashlib.sha256(self.engine).hexdigest()
+
+    def tearDown(self):
+        source_sets.SOURCE_SETS.clear()
+        source_sets.SOURCE_SETS.update(self.saved)
+
+    def test_engine_facts_are_read_from_the_2_12_engine(self):
+        facts = self.tool.native_data_v212(self.engine, invented_map(self.engine), source_sets.V212)
+        self.assertEqual((facts["family"], facts["pool_capacity"]), (FAMILY, CAPACITY))
+        self.assertEqual((facts["start_tolerance_m"], facts["unit_half_extent"]), (TOLERANCE, HALF))
+        places = facts["places"]
+        self.assertEqual(places["supply.client_level_loaded"]["method"], "class_table_slot")
+        self.assertTrue(places["supply.client_level_loaded"]["native_map_candidate_agrees"])
+        self.assertEqual(places["supply.sim_pool_registration"]["v212_instruction"], "00010408")
+        self.assertEqual(places["supply.start_tolerance"]["v212_instruction"], "0001070c")
+        self.assertTrue(places["supply.start_tolerance"]["called_from_native_map_lookup_candidate"])
+
+    def test_engine_facts_refuse_weak_or_ambiguous_places(self):
+        for changes, error in (
+            ({"supply.sim_level_loaded": {"confidence": "low"}}, "No confident 2.12 counterpart for supply.sim_level_loaded"),
+            ({"supply.unit_half_extent": {"mapped": False}}, "No confident 2.12 counterpart for supply.unit_half_extent"),
+            ({"supply.sim_level_loaded": {"v212": {"start": "00010100"}}}, "Sim level-loaded class entry"),
+            ({"supply.client_pool_family": {"v212_value": 42}}, "engine value differs from the map"),
+        ):
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.tool.native_data_v212(self.engine, invented_map(self.engine, **changes), source_sets.V212)
+        extra = invented_engine(extra_request=True)
+        source_sets.SOURCE_SETS[source_sets.V212]["roles"]["engine"]["sha256"] = hashlib.sha256(extra).hexdigest()
+        with self.assertRaisesRegex(ValueError, "requested outside the supply level-loaded entries"):
+            self.tool.native_data_v212(extra, invented_map(extra), source_sets.V212)
+        with self.assertRaisesRegex(ValueError, "engine: input is not the retail-v2.12 source"):
+            self.tool.native_data_v212(self.engine, invented_map(self.engine), source_sets.V212)
+        with self.assertRaisesRegex(ValueError, "2.12 source set"):
+            self.tool.native_data_v212(self.engine, invented_map(self.engine), source_sets.V1)
+
+    def profile_inputs(self, attacker=0, defender=2, **source_changes):
+        clv = "d" * 64
+        archive = source_sets.identity(source_sets.V212, "level:" + self.MAP)
+        source = {"map": self.MAP, "level_archive_sha256": archive, "level_clv_sha256": clv,
+                  "game_archive_sha256": source_sets.identity(source_sets.V212, "game_archive"), **source_changes}
+        spawn = {"format": "mag_spawn_catalog", "schema_version": 1, "active": {"map_name": self.MAP},
+                 "match_profile": {"game_type": 2, "attacking_faction": attacker},
+                 "maps": [{"name": self.MAP, "owner_faction": defender}], "source": json.dumps(source)}
+        world = {"format": "mag_collision_world", "schema_version": 1, "coordinate_space": "world",
+                 "metadata": {"map_name": self.MAP, "build": "retail-bcus98110-02.12",
+                              "provenance": ["Original CLV SHA256 " + clv]}}
+        return spawn, world, archive, clv
+
+    def census(self, slots, family=FAMILY, engine=None, row=None, tokens=(0xA1, 0xB2)):
+        return json.dumps({
+            "format": "mag_v212_supply_bindings", "schema_version": 1, "map_name": self.MAP,
+            "row": row or {"mode": "domination", "attacking_faction": 0, "defending_faction": 2},
+            "source": {"engine_sha256": engine or hashlib.sha256(self.engine).hexdigest(),
+                       "census_sha256": ["f" * 64], "authored_sha256": {}, "qualification": "v212_pool_census",
+                       "joiner": "tools/extraction/join-v212-pool-census.py"},
+            "supply": {"client_entity_family": family, "providers": [
+                {"token": f"0x{token:08x}", "slot": slot, "packed_id": f"0x{family << 24 | 0x800000 | slot:08x}",
+                 "allocation_ordinal": slot, "authored_order": None} for token, slot in zip(tokens, slots)]},
+            "emplacements": {"client_entity_family": 14, "entries": []}}).encode()
+
+    def project(self, census, **profile):
+        spawn, world, archive, clv = self.profile_inputs(**profile)
+        placements = [invented_placement(0xA1, 0x100, (1, 2, 3)), invented_placement(0xB2, 0x200, (4, 5, 6))]
+        definition = {"token": 7, "offset": 9, "sha256": "a" * 64, "tick_rate_seconds": 1.0,
+                      "percent_refresh_rate": 10.0}
+        authored = {"source": {"level_archive_sha256": archive, "clv_sha256": clv,
+                               "clv_member": f"/run/mag/ps3/levels/{self.MAP}/{self.MAP}.clv",
+                               "definition": {"token": 7, "offset": 9, "sha256": "a" * 64}}}
+        self.tool.authored_layer = lambda *_: (authored, placements, definition)
+        encode = lambda value: json.dumps(value).encode()
+        return self.tool.project_v212(source_sets.V212, self.engine, invented_map(self.engine), b"", self.MAP,
+                                      census, encode(spawn), encode(world))
+
+    def test_catalog_takes_slots_from_the_census_and_keeps_the_worker_family(self):
+        catalog, receipt, _ = self.project(self.census([1, 0]))
+        self.assertEqual(catalog["entity_family"], 42)
+        self.assertEqual([p["source"]["instance_name_token"] for p in catalog["providers"]], [0xB2, 0xA1])
+        self.assertEqual([p["packed_target"] for p in catalog["providers"]], [0x2A800000, 0x2A800001])
+        self.assertEqual([p["box"]["start_tolerance_m"] for p in catalog["providers"]], [TOLERANCE] * 2)
+        self.assertEqual(catalog["source"]["allocation_pool_capacity"], CAPACITY)
+        self.assertEqual(catalog["source"]["retail_elf_sha256"], hashlib.sha256(self.engine).hexdigest())
+        self.assertEqual(receipt["client_entity_family"], FAMILY)
+        self.assertEqual(receipt["client_packed_targets"], ["0x33800000", "0x33800001"])
+        self.assertFalse(receipt["slots_equal_authored_order"])
+        self.assertTrue(self.project(self.census([0, 1]))[1]["slots_equal_authored_order"])
+
+    def test_catalog_refuses_census_and_profiles_that_do_not_fit(self):
+        v1_engine = source_sets.identity(source_sets.V1, "engine")
+        for census, profile, error in (
+            (self.census([0, 1], family=42), {}, "census supply family differs"),
+            (self.census([0]), {}, "does not bind authored providers 0x000000b2"),
+            (self.census([0, 2]), {}, "not dense from zero"),
+            (self.census([0, 0]), {}, "repeats a supply slot"),
+            (self.census([0, 1], tokens=(0xA1, 0xC3)), {}, "unknown or repeated token 0x000000c3"),
+            (self.census([0, 1], engine="1" * 64), {}, "2.12 pool census of this engine"),
+            (self.census([0, 1], row={"mode": "domination", "attacking_faction": 1, "defending_faction": 2}), {},
+             "another mode or faction row"),
+            (self.census([0, 1]), {"native_spawn_bindings_sha256": "7ef4dd3e" + "0" * 56}, "names a v1.0 identity"),
+            (self.census([0, 1]), {"native_elf_sha256": v1_engine}, "native_elf_sha256 is not the retail-v2.12"),
+            (self.census([0, 1]), {"level_clv_sha256": "e" * 64}, "spawn catalog source must be"),
+        ):
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.project(census, **profile)
+
+    def test_collision_world_must_be_the_2_12_build(self):
+        spawn, world, archive, clv = self.profile_inputs()
+        encode = lambda value: json.dumps(value).encode()
+        validate = self.tool.validate_profile_v212
+        _, defender = validate(source_sets.V212, encode(spawn), encode(world), self.MAP, archive, clv)
+        self.assertEqual(defender, 2)
+        world["metadata"]["build"] = "retail-bcus98110-01.00"
+        with self.assertRaisesRegex(ValueError, "collision world source"):
+            validate(source_sets.V212, encode(spawn), encode(world), self.MAP, archive, clv)
