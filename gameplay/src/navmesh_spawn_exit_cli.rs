@@ -93,7 +93,7 @@ struct Group {
     #[serde(default)]
     seed: Option<Point>,
 }
-fn supported(t: &WorldTerrain<'_>, probe: Point, b: Body) -> Result<Point, String> {
+pub(crate) fn supported(t: &WorldTerrain<'_>, probe: Point, b: Body) -> Result<Point, String> {
     t.require_horizontal_coverage(probe, probe, b)
         .map_err(|e| e.code().to_owned())?;
     let mut p = t
@@ -111,7 +111,7 @@ fn supported(t: &WorldTerrain<'_>, probe: Point, b: Body) -> Result<Point, Strin
     }
     Ok(m.position)
 }
-fn xz(a: Point, b: Point) -> f64 {
+pub(crate) fn xz(a: Point, b: Point) -> f64 {
     (a[0] - b[0]).hypot(a[2] - b[2])
 }
 fn protected_bounds(l: &navmesh::DropLink, body: Body) -> (Point, Point) {
@@ -135,7 +135,7 @@ fn swept_overlaps(a: Point, b: Point, l: &navmesh::DropLink, body: Body) -> bool
     let (lo, hi) = protected_bounds(l, body);
     (0..3).all(|k| a[k].min(b[k]) - [r, 0.0, r][k] < hi[k] && a[k].max(b[k]) + [r, h, r][k] > lo[k])
 }
-fn replay(
+pub(crate) fn replay(
     t: &WorldTerrain,
     mesh: &NavMesh,
     from: Point,

@@ -1,3 +1,4 @@
+mod navmesh_drop_discovery_cli;
 mod navmesh_spawn_exit_cli;
 use mag_gameplay::navmesh::{
     self, Artifact, BakeInput, BodyShape, Layout, MovementProfile, NavMesh, ReferenceManifest,
@@ -302,6 +303,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 get("--output")?,
                 get("--fall-damage-rules")?,
                 get("--health")?.parse()?,
+                movement_profile()?.as_ref(),
+                body_shape()?,
+            )?;
+        }
+        "discover-drops" => {
+            if flags.keys().any(|k| {
+                ![
+                    "--mesh",
+                    "--collision-world",
+                    "--collision-coverage",
+                    "--parameters",
+                    "--output",
+                    "--movement-profile",
+                    "--body-profile",
+                ]
+                .contains(&k.as_str())
+            }) {
+                return Err("unknown discover-drops flag".into());
+            }
+            navmesh_drop_discovery_cli::run(
+                get("--collision-world")?,
+                coverage,
+                get("--mesh")?,
+                get("--parameters")?,
+                get("--output")?,
                 movement_profile()?.as_ref(),
                 body_shape()?,
             )?;
