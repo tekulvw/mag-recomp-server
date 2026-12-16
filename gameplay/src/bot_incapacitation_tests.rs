@@ -207,10 +207,7 @@ fn with_no_medic_in_range_a_bot_bleeds_out_at_the_check_and_requeues() {
     engine.bot_registry.bots.remove(&medic);
     let patient = medic + PATIENT;
     let side = usize::from(engine.bot_registry.bots[&patient].target.squad.team());
-    engine.team_waves[side] = Some(TeamWaveClock {
-        first_deadline: at(2000),
-        period: at(5000),
-    });
+    engine.team_waves[side] = Some(TeamWaveClock::starting(at(2000), at(5000)));
     hit(&mut engine, patient, 40., false, at(1000));
     engine.tick_bot_incapacitation(at(10_999), 1).unwrap();
     assert!(

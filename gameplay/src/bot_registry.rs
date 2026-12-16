@@ -3746,6 +3746,10 @@ impl<W: Write> Engine<W> {
     /// another side's first human did (the earliest such side), so each side
     /// keeps its authored initial spawn delay: retail defenders come in
     /// before attackers.
+    ///
+    /// Both count from the schedule's first wave, never from the wave the
+    /// clock is renewed to: with strategics a clock's next wave is always
+    /// ahead, so a lone defender's attackers counting from it never came in.
     pub(crate) fn bot_team_first_wave(&self, team: u8) -> Option<Duration> {
         let humans = |side: usize| {
             self.peers
@@ -3758,7 +3762,7 @@ impl<W: Write> Engine<W> {
             return None;
         }
         if let Some(clock) = self.team_waves[team] {
-            return humans(team).next().map(|_| clock.first_deadline);
+            return humans(team).next().map(|_| clock.first_wave);
         }
         let delays = self.match_profile().initial_spawn_delay_ms;
         // When each other side's first human confirmed, from its clock.
@@ -3769,7 +3773,7 @@ impl<W: Write> Engine<W> {
                 humans(other).next()?;
                 clock
                     .as_ref()?
-                    .first_deadline
+                    .first_wave
                     .checked_sub(Duration::from_millis(u64::from(delays[other])))
             })
             .min()?
@@ -4090,13 +4094,13 @@ impl<W: Write> Engine<W> {
                         )))
                         .ok_or("wave_clock_overflow")?,
                 };
-                Some(TeamWaveClock {
+                Some(TeamWaveClock::starting(
                     first_deadline,
-                    period: Duration::from_millis(u64::from(self.strategic_spawn_interval(
+                    Duration::from_millis(u64::from(self.strategic_spawn_interval(
                         team,
                         policy.spawn_wave_ms[usize::from(team)],
                     )?)),
-                })
+                ))
             } else {
                 None
             };
