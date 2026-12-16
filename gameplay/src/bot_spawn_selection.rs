@@ -67,6 +67,15 @@ const HOSPITAL_RING_RADIUS_STEPS: i32 = 1;
 /// Field hospitals have no exit data; bots stand within this many 1 m rings
 /// of the authored point, on ground the navmesh routes to the lane from.
 const FIELD_HOSPITAL_RING_RADIUS_STEPS: i32 = 6;
+/// A human spawning at an on-foot point (insertion, alternate or on-foot
+/// kind) stands exactly on its authored position, and its client does not
+/// step aside from a body already there. While a side has a human, its bots
+/// start at least this far (horizontally) from every such point: one body
+/// width and a little more, so a bot and a human never start inside each
+/// other and stay stuck there.
+pub(crate) const HUMAN_SPAWN_CLEARANCE_M: f64 = 0.75;
+/// A point on another floor (more than this above or below) is clear.
+const HUMAN_SPAWN_CLEARANCE_HEIGHT_M: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrival {
@@ -598,6 +607,84 @@ impl<W: Write> Engine<W> {
         (Some(current) != authored).then_some(current)
     }
 
+    /// Whether a bot of `team` starting at `at` would stand on a point
+    /// where a human of its side spawns (see `HUMAN_SPAWN_CLEARANCE_M`).
+    /// A side without a human keeps every spot.
+    pub(crate) fn on_human_spawn_point(
+        &self,
+        team: u8,
+        at: replication::CharacterPosition,
+    ) -> bool {
+        if !self
+            .active
+            .iter()
+            .chain(self.peers.values())
+            .any(|human| human.team() == team)
+        {
+            return false;
+        }
+        self.spawn_catalog.as_ref().is_some_and(|catalog| {
+            catalog.map_pool().locations.iter().any(|point| {
+                matches!(
+                    point.kind,
+                    spawn_catalog::SpawnKind::Insertion
+                        | spawn_catalog::SpawnKind::Alternate
+                        | spawn_catalog::SpawnKind::OnFoot
+                ) && f64::from(point.position.x - at.x).hypot(f64::from(point.position.z - at.z))
+                    < HUMAN_SPAWN_CLEARANCE_M
+                    && f64::from(point.position.y - at.y).abs() < HUMAN_SPAWN_CLEARANCE_HEIGHT_M
+            })
+        })
+    }
+
+    /// A bot's own population slot, or Wait while a body stands on it. A
+    /// slot on a human spawn point gives way to the nearest free supported
+    /// spot beside it, if any. A fixed-region population keeps its slot,
+    /// which is bound to its source point by design.
+    fn bot_slot_choice(
+        &self,
+        actor: u16,
+        team: u8,
+        bound: &crate::bot_registry::BotSlot,
+        actors: &crate::actor_collision::ActorGrid,
+    ) -> Result<LifeSpawnChoice, &'static str> {
+        if actors.occupied(actor, point(bound.position), actors.probe())? {
+            return Ok(LifeSpawnChoice::Wait);
+        }
+        let mut position = bound.position;
+        if self.bot_population_follows_active_spawns() && self.on_human_spawn_point(team, position)
+        {
+            let body = self.bot_movement_body();
+            let beside: Vec<_> = ring(RING_RADIUS_STEPS)
+                .filter_map(|[dx, dz]| {
+                    let raw = replication::CharacterPosition {
+                        x: (f64::from(bound.position.x) + dx) as f32,
+                        y: bound.position.y,
+                        z: (f64::from(bound.position.z) + dz) as f32,
+                    };
+                    crate::bot_objectives::supported_interval(
+                        self.collision_world.as_ref(),
+                        self.map_name(),
+                        raw,
+                        1.5,
+                        AUTHORED_GROUND_SEARCH_M,
+                        body,
+                    )
+                    .ok()
+                })
+                .collect();
+            if let Some(free) = self.free_bot_placement(actor, team, &beside, actors)? {
+                position = free;
+            }
+        }
+        Ok(LifeSpawnChoice::Spawn(LifeSpawn {
+            position,
+            spawn_point: bound.source_spawn,
+            arrival: Arrival::PopulationSlot,
+            objective: None,
+        }))
+    }
+
     /// Where a bot life in `squad`, bound to population `slot`, starts now.
     /// `actor` is the bot's own object index (excluded from occupancy).
     pub(crate) fn choose_bot_life_spawn(
@@ -617,25 +704,12 @@ impl<W: Write> Engine<W> {
             .get(slot)
             .cloned()
             .ok_or("bot_population_slot")?;
-        let slot_choice = |actors: &crate::actor_collision::ActorGrid| {
-            Ok::<_, &'static str>(
-                if actors.occupied(actor, point(bound.position), actors.probe())? {
-                    LifeSpawnChoice::Wait
-                } else {
-                    LifeSpawnChoice::Spawn(LifeSpawn {
-                        position: bound.position,
-                        spawn_point: bound.source_spawn,
-                        arrival: Arrival::PopulationSlot,
-                        objective: None,
-                    })
-                },
-            )
-        };
+        let team = self.bot_squad_team(squad).ok_or("invalid_squad_index")?;
         let Some(home) = bound
             .source_spawn
             .filter(|_| self.bot_population_follows_active_spawns())
         else {
-            return slot_choice(actors);
+            return self.bot_slot_choice(actor, team, &bound, actors);
         };
         self.refresh_spawn_route_caches();
         self.collect_bot_spawn_routes(receipts);
@@ -651,12 +725,16 @@ impl<W: Write> Engine<W> {
                 for (index, positions, arrival, route_m) in order {
                     let objective = route_m.map(|m| (goal.0, m));
                     if index == home {
-                        if let LifeSpawnChoice::Spawn(spawn) = slot_choice(actors)? {
+                        if let LifeSpawnChoice::Spawn(spawn) =
+                            self.bot_slot_choice(actor, team, &bound, actors)?
+                        {
                             return Ok(LifeSpawnChoice::Spawn(LifeSpawn { objective, ..spawn }));
                         }
                         continue;
                     }
-                    if let Some(position) = self.free_bot_placement(actor, &positions, actors)? {
+                    if let Some(position) =
+                        self.free_bot_placement(actor, team, &positions, actors)?
+                    {
                         return Ok(LifeSpawnChoice::Spawn(LifeSpawn {
                             position,
                             spawn_point: Some(index),
@@ -665,18 +743,20 @@ impl<W: Write> Engine<W> {
                         }));
                     }
                 }
-                return slot_choice(actors);
+                return self.bot_slot_choice(actor, team, &bound, actors);
             }
         }
         for index in self.bot_spawn_order(squad, home) {
             if index == home {
-                return slot_choice(actors);
+                return self.bot_slot_choice(actor, team, &bound, actors);
             }
             let Ok(qualified) = self.qualify_bot_spawn(index, home, bound.position, receipts)
             else {
                 continue;
             };
-            if let Some(position) = self.free_bot_placement(actor, &qualified.positions, actors)? {
+            if let Some(position) =
+                self.free_bot_placement(actor, team, &qualified.positions, actors)?
+            {
                 return Ok(LifeSpawnChoice::Spawn(LifeSpawn {
                     position,
                     spawn_point: Some(index),
@@ -685,14 +765,16 @@ impl<W: Write> Engine<W> {
                 }));
             }
         }
-        slot_choice(actors)
+        self.bot_slot_choice(actor, team, &bound, actors)
     }
 
-    /// The first placement no body occupies and the static world still
-    /// supports; a later blocker skips the spot.
+    /// The first placement no body occupies, off the points where humans of
+    /// `team` spawn, that the static world still supports; a later blocker
+    /// skips the spot.
     fn free_bot_placement(
         &self,
         actor: u16,
+        team: u8,
         positions: &[replication::CharacterPosition],
         actors: &crate::actor_collision::ActorGrid,
     ) -> Result<Option<replication::CharacterPosition>, &'static str> {
@@ -705,6 +787,7 @@ impl<W: Write> Engine<W> {
         let movement_body = self.bot_movement_body();
         for &position in positions {
             if !actors.occupied(actor, point(position), actors.probe())?
+                && !self.on_human_spawn_point(team, position)
                 && terrain.start_motion(point(position), movement_body).is_ok()
             {
                 return Ok(Some(position));
