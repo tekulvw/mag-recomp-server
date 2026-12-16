@@ -17,6 +17,17 @@
 //! A bot still in place `REPLAN_AFTER` (a queued drop waiter:
 //! `QUEUED_REPLAN_AFTER`) after it started passing has its task planned
 //! again from where it stands, at most once per `REPLAN_EVERY`.
+//!
+//! Passing other bots does not help a bot lodged in a placed structure: a
+//! body that already overlaps a bunker or gate mesh (a structure placed where
+//! its data says it is not, or one that appeared on the bot outside an
+//! enclosed room) is held by the faces around the overlap, and every re-plan
+//! starts from the same spot. When the watchdog starts or renews passing for
+//! a bot whose standing body overlaps a placed structure, that bot also
+//! passes through placed structures (`ActorGrid::set_structure_passing`) for
+//! the same `PASS_FOR`, so it can walk out. A bot that only stands against a
+//! structure does not overlap it and stays held: a closed gate still stops
+//! everyone, and structure floors and roofs still carry every bot.
 use super::*;
 use crate::development_target::BotPhase;
 use std::time::Duration;
@@ -51,6 +62,7 @@ pub(crate) struct Watch {
     anchor: Option<[f64; 3]>,
     since: Duration,
     passing_until: Duration,
+    leaving_structures_until: Duration,
     replanned_at: Option<Duration>,
     generation: u32,
 }
@@ -59,6 +71,17 @@ impl Watch {
     /// Whether the bot passes through other bots' bodies at `now`.
     pub(crate) fn passing(&self, now: Duration) -> bool {
         now < self.passing_until
+    }
+
+    /// Whether the bot passes through placed structures at `now`.
+    pub(crate) fn leaving_structures(&self, now: Duration) -> bool {
+        now < self.leaving_structures_until
+    }
+
+    /// Let the bot pass through placed structures for as long as its current
+    /// passing grant lasts.
+    fn leave_structures(&mut self) {
+        self.leaving_structures_until = self.passing_until;
     }
 
     /// Observe the bot at `position`; `expects` says it has somewhere to go,
@@ -131,6 +154,11 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let covered = self.bot_cover.controlled_ids();
         let held = self.bot_perception.held_ids();
+        let structures = self
+            .collision_world
+            .as_ref()
+            .and_then(|w| w.bot_structures_arc().cloned());
+        let body = self.bot_movement_body();
         let mut receipts = Vec::new();
         for (&id, bot) in &mut self.bot_registry.bots {
             let Some(r) = bot.target.runtime else {
@@ -164,6 +192,17 @@ impl<W: Write> Engine<W> {
                     "action":"pass_through_bots","stuck_ms":decision.stuck.as_millis() as u64,
                     "position":position,"objective":bot.task.objective,"queued_drop":bot.drop_waiting,
                     "walking":walking,"navigation_aborted":r.navmesh_state.navigation_aborted}));
+                // A body lodged in a placed structure walks out through it.
+                if let Some(structures) = structures.as_deref()
+                    && !structures.enclosed(position)
+                    && structures.body_penetrates(position, body).unwrap_or(false)
+                {
+                    bot.progress.leave_structures();
+                    receipts.push(json!({"op":"bot_progress_recovery","timestamp_ms":now.as_millis() as u64,
+                        "object_index":id,"generation":r.generation,"squad_index":bot.target.squad.squad_index(),
+                        "action":"pass_through_structures","stuck_ms":decision.stuck.as_millis() as u64,
+                        "position":position,"objective":bot.task.objective}));
+                }
             }
             if decision.replan {
                 if queued {

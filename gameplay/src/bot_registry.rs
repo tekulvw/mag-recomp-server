@@ -1484,6 +1484,9 @@ impl<W: Write> Engine<W> {
             if bot.health > 0 && bot.progress.passing(now) {
                 grid.set_passing(id);
             }
+            if bot.health > 0 && bot.progress.leaving_structures(now) {
+                grid.set_structure_passing(id);
+            }
         }
         Ok(grid)
     }
