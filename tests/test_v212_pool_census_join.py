@@ -132,6 +132,36 @@ def census(mode='domination', phases=None, **row):
     }
 
 
+CLIENT_KINDS = {1: 'ground_vehicle', 2: 'helo_vehicle', 13: 'objective', 14: 'defensive_emplacement',
+                39: 'spawn_point', 45: 'supply_point'}
+
+
+def client_doc(trigger, families):
+    """A file as the client normaliser (mag-recomp tools/v212_pool_census.py) writes it."""
+    body = {}
+    for number, rows in families.items():
+        rows = sorted(rows)
+        contiguous = [slot for slot, _ in rows] == list(range(len(rows)))
+        body[str(number)] = {
+            'family': number, 'kind': CLIENT_KINDS.get(number), 'consistent': True, 'observations': 3,
+            'rows': [{'family': number, 'slot': slot, 'packed_id': packed(number, slot), 'token': h(token),
+                      'allocation_ordinal': index if contiguous else None}
+                     for index, (slot, token) in enumerate(rows)],
+            'allocation': {'rule': 'lowest clear slot', 'contiguous_from_zero': contiguous,
+                           'order': 'ascending_slot' if contiguous else 'not_derivable_from_one_snapshot'},
+            'variants': []}
+    label = f'dom/{MAP}/{MAP}-Valor'
+    return {'format': 'mag_v212_pool_census_bindings', 'schema_version': 1, 'label': label,
+            'source_image_sha256': J['ENGINE_SHA'], 'trigger': trigger,
+            'snapshots': [{'file': 'pool-census-001.json', 'sha256': '0' * 64, 'sequence': 1,
+                           'utc': '2026-12-17T00:00:00Z', 'trigger': trigger}],
+            'families': body, 'consistent': True, 'excluded': [], 'token_semantics': 'synthetic',
+            'row': {'mode': 'dom', 'mode_enum': 2, 'map': MAP, 'profile_id': MAP + '-Valor',
+                    'attack_faction': 0, 'attack_faction_name': 'Valor',
+                    'defend_faction': 2, 'defend_faction_name': 'SVER'},
+            'row_error': None}
+
+
 def raw(doc):
     return json.dumps(doc).encode()
 
@@ -216,8 +246,10 @@ class PoolCensusJoinTests(unittest.TestCase):
         layers = joined(census('sabotage', phases=[loaded_phase()]))
         self.assertNotIn('domination-core-bindings', layers)
         self.assertIsNone(layers['objective-slot-bindings']['startup'])
-        with self.assertRaisesRegex(ValueError, 'needs the mission_started phase'):
-            joined(census('domination', phases=[loaded_phase()]))
+        core = joined(census('domination', phases=[loaded_phase()]))['domination-core-bindings']
+        self.assertIsNone(core['mission_start'])
+        self.assertEqual(core['sim_schedule'], {'ordered_tokens': [h(OBJ['c']), h(OBJ['a']), h(OBJ['b'])]})
+        self.assertEqual(core['missing'], ['mission_start: no mission_started phase with objective network states'])
 
     def test_census_identity_refusals(self):
         cases = []
@@ -248,7 +280,7 @@ class PoolCensusJoinTests(unittest.TestCase):
         mutate(lambda f: f['13']['entries'][0].update(token=None), 'has no token')
         mutate(lambda f: f['13']['entries'][1].update(token=h(OBJ['a'])), 'duplicate token')
         mutate(lambda f: f['13'].update(registration_order=[packed(13, 0)]), 'not a permutation')
-        mutate(lambda f: f.pop('45'), 'no supply family')
+        mutate(lambda f: f.pop('39'), 'no spawn family')
         doc = census()
         doc['phases'][0]['spawn_pool_order'] = doc['phases'][0]['spawn_pool_order'][:2]
         with self.assertRaisesRegex(ValueError, 'spawn_pool_order'):
@@ -356,6 +388,88 @@ class PoolCensusJoinTests(unittest.TestCase):
         conflict['maps'][0]['locations'].append({'index': 1, 'token': SPAWN['fwd'], 'kind': 'insertion'})
         with self.assertRaisesRegex(ValueError, 'conflicting authored kind'):
             J['load_authored']([('b', raw(conflict))], MAP)
+
+    def test_client_normaliser_files_join(self):
+        settled = client_doc('settled', {
+            13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c']), (3, 0x12340000)],
+            39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']), (4, SPAWN['helo'])],
+            45: [(0, SUPPLY['p1']), (1, SUPPLY['p0'])],
+            14: [(0, SPAWN['hosp'])]})
+        request = client_doc('request', {2: [(0, SPAWN['helo'])]})
+        census_doc = J['load_census_group']([('settled', raw(settled)), ('request', raw(request))])
+        self.assertEqual(sorted(census_doc['phases']), ['first_spawn_wave', 'level_loaded'])
+        self.assertEqual(census_doc['row'], {'mode': 'domination', 'attacking_faction': 0, 'defending_faction': 2,
+                                             'profile_id': MAP + '-Valor', 'label': 'dom/' + MAP + '/' + MAP + '-Valor'})
+        self.assertEqual(len(census_doc['sha256']), 2)
+        layers = J['join'](census_doc, J['load_authored']([('authored', raw(neutral()))], MAP))
+        objectives = layers['objective-slot-bindings']
+        self.assertEqual([(row['token'], row['object_index']) for row in objectives['objects']],
+                         [(h(OBJ['b']), 0), (h(OBJ['c']), 1), (h(OBJ['a']), 2)])
+        self.assertEqual(objectives['trigger_index_basis'], 'authored_order')
+        # A token the authored data does not name is reported, not bound or refused.
+        self.assertEqual(objectives['unauthored_entries'], [{
+            'index': 3, 'packed_id': packed(13, 3), 'class': 'objective', 'created_by': 'unknown',
+            'token': h(0x12340000)}])
+        self.assertIsNone(objectives['startup'])
+        spawns = layers['spawn-pool-bindings']
+        self.assertEqual(spawns['squad_basis'], 'authored_formula')
+        self.assertIsNone(spawns['pool_order_equals_index'])
+        self.assertEqual(spawns['squads'][0]['available'], [1, 2])
+        self.assertEqual(spawns['forward_spawns'][0]['squad_indices'], [0])
+        supply = layers['supply-bindings']
+        self.assertEqual([(row['token'], row['slot'], row['allocation_ordinal'])
+                          for row in supply['supply']['providers']], [(h(SUPPLY['p1']), 0, 0), (h(SUPPLY['p0']), 1, 1)])
+        self.assertEqual(supply['supply']['allocation_order'], 'ascending_slot')
+        self.assertEqual(supply['emplacements']['entries'][0]['spawn_token'], h(SPAWN['hosp']))
+        self.assertEqual(supply['emplacements']['entries'][0]['spawn_point_index'], 3)
+        core = layers['domination-core-bindings']
+        self.assertEqual([(row['point_token'], row['family'], row['phase']) for row in core['aircraft']],
+                         [(h(SPAWN['helo']), 2, 'first_spawn_wave')])
+        self.assertIsNone(core['sim_schedule'])
+        self.assertEqual(len(core['missing']), 3)
+        # The CLI groups a row's settled and request files into one census.
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            args = []
+            for name, doc in (('settled', settled), ('request', request), ('authored', neutral())):
+                (work / name).write_bytes(raw(doc))
+                args += ['--authored' if name == 'authored' else '--census', str(work / name)]
+            result = subprocess.run([sys.executable, '-B', str(TOOL), '--source-set', V212, *args,
+                                     '--output-dir', str(work / 'out')], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            provenance = json.loads((work / 'out' / 'PROVENANCE.json').read_text())
+            self.assertEqual(sorted(provenance['outputs']),
+                             [f'{MAP}/{MAP}-Valor/{name}.json' for name in (
+                                 'domination-core-bindings', 'objective-slot-bindings', 'spawn-pool-bindings',
+                                 'supply-bindings')])
+
+    def test_client_normaliser_refusals(self):
+        base = {13: [(0, OBJ['a'])], 39: [(0, SPAWN['s0'])]}
+        cases = []
+        doc = client_doc('settled', base)
+        doc['source_image_sha256'] = J['source_sets'].identity('retail-v1.0', 'engine')
+        cases.append((doc, 'v1.0 engine'))
+        doc = client_doc('settled', base)
+        doc['consistent'] = False
+        cases.append((doc, 'joins of this row disagree'))
+        doc = client_doc('settled', base)
+        doc['families']['13'].update(consistent=False, rows=None)
+        cases.append((doc, 'family 13 differs between joins'))
+        doc = client_doc('settled', base)
+        doc.update(row=None, row_error='label is not <mode>/<map>/<profile_id>')
+        cases.append((doc, 'label did not parse'))
+        doc = client_doc('settled', base)
+        doc['families']['39']['kind'] = 'objective'
+        cases.append((doc, "family 39 is not 'objective'"))
+        doc = client_doc('settled', base)
+        doc['families']['13']['rows'][0]['packed_id'] = packed(12, 0)
+        cases.append((doc, 'is not family 13 slot 0'))
+        cases.append((client_doc('request', base), 'level_loaded phase is required'))
+        for doc, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                J['load_census'](raw(doc))
+        with self.assertRaisesRegex(ValueError, 'duplicate phase'):
+            J['load_census_group']([('a', raw(client_doc('settled', base))), ('b', raw(client_doc('settled', base)))])
 
     def test_cli_writes_layers_provenance_and_row_comparison(self):
         with tempfile.TemporaryDirectory() as directory:
