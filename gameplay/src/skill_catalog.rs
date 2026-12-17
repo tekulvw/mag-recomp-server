@@ -2,17 +2,27 @@
 //! Native Reset/ChangeModifier (003bf8d0/003bf8f8) zero slots and add f32
 //! values in ascending skill order. Faction type/value fallback is independent
 //! (008742a0/00874304); zero selects the corresponding Default field.
+//!
+//! The 2.12 table lists each skill's effects as a `Modifiers` array on its
+//! Default row (one skill may change several values). Those rows are summed
+//! the same way; 2.12 modifier kinds this worker does not model are kept
+//! visible through `unmodelled_modifiers` instead of failing or being guessed.
 use serde_json::Value;
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+};
 #[derive(Clone, Debug)]
 struct Skill {
     available: [bool; 3],
-    modifier: [Option<(usize, f32)>; 3],
+    modifier: [Vec<(usize, f32)>; 3],
 }
 #[derive(Clone, Debug)]
 pub struct SkillCatalog {
     application_id: u32,
     skills: BTreeMap<usize, Skill>,
+    unmodelled_modifiers: BTreeSet<String>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedModifiers {
@@ -94,6 +104,36 @@ fn modifier_value(row: &Value) -> io::Result<f32> {
     }
     Ok(number)
 }
+/// A Default row's `Modifiers` list. Kinds outside `MODIFIER_TYPES` are
+/// recorded in `unmodelled` and contribute nothing.
+fn modifier_list(list: &Value, unmodelled: &mut BTreeSet<String>) -> io::Result<Vec<(usize, f32)>> {
+    let entries = list
+        .as_array()
+        .ok_or_else(|| invalid("invalid skill modifier list"))?;
+    let mut result = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if !entry.is_object() || entry.get("Modifier").is_none() {
+            return Err(invalid("invalid skill modifier list entry"));
+        }
+        let value = modifier_value(entry)?;
+        match entry.get("Modifier") {
+            Some(Value::String(name))
+                if name.len() > "kCharMod".len()
+                    && name.starts_with("kCharMod")
+                    && name[8..].bytes().all(|b| b.is_ascii_alphanumeric())
+                    && !MODIFIER_TYPES.contains(&name.as_str()) =>
+            {
+                unmodelled.insert(name.clone());
+            }
+            _ => {
+                if let Some(kind) = modifier_type(entry)? {
+                    result.push((kind, value));
+                }
+            }
+        }
+    }
+    Ok(result)
+}
 impl SkillCatalog {
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let raw = serde_json::from_reader(io::BufReader::new(std::fs::File::open(path)?))
@@ -116,6 +156,7 @@ impl SkillCatalog {
             .filter(|v| !v.is_empty())
             .ok_or_else(|| invalid("missing skill table"))?;
         let mut skills = BTreeMap::new();
+        let mut unmodelled_modifiers = BTreeSet::new();
         for (key, row) in rows {
             let id = key
                 .strip_prefix("MagCharacterSkill")
@@ -136,11 +177,27 @@ impl SkillCatalog {
                 return Err(invalid("invalid skill faction/default row"));
             }
             let default = row.get("Default").unwrap_or(&Value::Null);
+            if ["Green", "Black", "Red"]
+                .iter()
+                .any(|name| row.get(*name).is_some_and(|f| f.get("Modifiers").is_some()))
+            {
+                return Err(invalid("unsupported faction skill modifier list"));
+            }
+            let default_list = match default.get("Modifiers") {
+                None => None,
+                Some(_)
+                    if default.get("Modifier").is_some()
+                        || default.get("ModifierValue").is_some() =>
+                {
+                    return Err(invalid("mixed skill modifier forms"));
+                }
+                Some(list) => Some(modifier_list(list, &mut unmodelled_modifiers)?),
+            };
             let default_type = modifier_type(default)?;
             let default_value = modifier_value(default)?;
             let mut skill = Skill {
                 available: [false; 3],
-                modifier: std::array::from_fn(|_| None),
+                modifier: std::array::from_fn(|_| Vec::new()),
             };
             for (f, name) in ["Green", "Black", "Red"].into_iter().enumerate() {
                 let faction = row.get(name).unwrap_or(&Value::Null);
@@ -149,10 +206,17 @@ impl SkillCatalog {
                     Some(Value::Bool(v)) => *v,
                     _ => return Err(invalid("invalid skill availability")),
                 };
+                if let Some(list) = &default_list {
+                    if faction.get("Modifier").is_some() || faction.get("ModifierValue").is_some() {
+                        return Err(invalid("mixed skill modifier forms"));
+                    }
+                    skill.modifier[f] = list.clone();
+                    continue;
+                }
                 let kind = modifier_type(faction)?.or(default_type);
                 let value = modifier_value(faction)?;
                 let value = if value == 0.0 { default_value } else { value };
-                skill.modifier[f] = kind.map(|kind| (kind, value));
+                skill.modifier[f] = kind.map(|kind| (kind, value)).into_iter().collect();
             }
             if skills.insert(id, skill).is_some() {
                 return Err(invalid("duplicate skill ordinal"));
@@ -161,10 +225,15 @@ impl SkillCatalog {
         Ok(Self {
             application_id: raw["application_id"].as_u64().unwrap() as u32,
             skills,
+            unmodelled_modifiers,
         })
     }
     pub fn application_id(&self) -> u32 {
         self.application_id
+    }
+    /// Authored modifier kinds this worker loads but does not apply.
+    pub fn unmodelled_modifiers(&self) -> impl Iterator<Item = &str> {
+        self.unmodelled_modifiers.iter().map(String::as_str)
     }
     pub fn resolve(&self, faction: u8, owned: &[u32; 5]) -> Result<OwnedModifiers, &'static str> {
         let faction = usize::from(faction);
@@ -180,7 +249,7 @@ impl SkillCatalog {
             if !skill.available[faction] {
                 return Err("unavailable_owned_skill");
             }
-            if let Some((kind, value)) = &skill.modifier[faction] {
+            for (kind, value) in &skill.modifier[faction] {
                 let total = &mut result.values[*kind];
                 *total += value;
                 if !total.is_finite() {
@@ -262,5 +331,124 @@ mod application_tests {
             raw["application_id"] = json!(if application == 20230 { 20231 } else { 20230 });
             assert!(SkillCatalog::from_value(raw).is_err());
         }
+    }
+
+    // SYNTHETIC: shaped like the 2.12 table, where a Default row lists its
+    // effects in a `Modifiers` array. Ordinals and amounts are invented.
+    fn listed(rows: serde_json::Value) -> io::Result<SkillCatalog> {
+        SkillCatalog::from_value(json!({"schema_version":2,"application_id":20231,
+            "table":{"Skills":rows}}))
+    }
+    fn listed_row(modifiers: serde_json::Value) -> serde_json::Value {
+        json!({"MagCharacterSkill":{"Default":{"Name":"synthetic","Modifiers":modifiers},
+            "Green":{"Available":true},"Black":{"Available":true},"Red":{"Available":true}}})
+    }
+
+    #[test]
+    fn modifier_lists_sum_every_entry_in_ascending_skill_order() {
+        let catalog = listed(json!({
+            "MagCharacterSkill40":listed_row(json!([
+                {"Modifier":"kCharModHealth","ModifierValue":0.0625}])),
+            "MagCharacterSkill41":listed_row(json!([
+                {"Modifier":"kCharModHealth","ModifierValue":0.0625}])),
+            "MagCharacterSkill42":listed_row(json!([
+                {"Modifier":"kCharModHealth","ModifierValue":0.125},
+                {"Modifier":"kCharModRepairAmount","ModifierValue":0.25},
+                {"Modifier":"kCharModNone","ModifierValue":9.0}]))
+        }))
+        .unwrap();
+        assert_eq!(catalog.unmodelled_modifiers().count(), 0);
+        let none = catalog.resolve(2, &[0; 5]).unwrap();
+        assert_eq!(none.max_health_quarter_points(), Ok(400));
+        let first = catalog.resolve(2, &[0, 1 << 8, 0, 0, 0]).unwrap();
+        assert_eq!(first.max_health_quarter_points(), Ok(425));
+        let all = catalog.resolve(2, &[0, 7 << 8, 0, 0, 0]).unwrap();
+        let sum = 0.0625_f32 + 0.0625 + 0.125;
+        assert_eq!(all.value("kCharModHealth"), sum);
+        assert_eq!(all.max_health_hp(), 100.0_f32.mul_add(sum, 100.0));
+        assert_eq!(all.max_health_quarter_points(), Ok(500));
+        assert_eq!(all.value("kCharModRepairAmount"), 0.25);
+        for faction in 0..3 {
+            assert_eq!(
+                catalog
+                    .resolve(faction, &[0, 7 << 8, 0, 0, 0])
+                    .unwrap()
+                    .max_health_hp(),
+                all.max_health_hp()
+            );
+        }
+    }
+
+    #[test]
+    fn listed_kinds_the_worker_does_not_model_are_reported_not_applied() {
+        let catalog = listed(json!({
+            "MagCharacterSkill3":listed_row(json!([
+                {"Modifier":"kCharModSyntheticSwapTime","ModifierValue":-0.5},
+                {"Modifier":"kCharModHealth","ModifierValue":0.125}])),
+            "MagCharacterSkill4":listed_row(json!([
+                {"Modifier":"kCharModSyntheticSwapTime","ModifierValue":-0.5}]))
+        }))
+        .unwrap();
+        assert_eq!(
+            catalog.unmodelled_modifiers().collect::<Vec<_>>(),
+            ["kCharModSyntheticSwapTime"]
+        );
+        let owned = catalog.resolve(0, &[0b11000, 0, 0, 0, 0]).unwrap();
+        assert_eq!(owned.max_health_quarter_points(), Ok(450));
+        assert_eq!(owned.value("kCharModSyntheticSwapTime"), 0.0);
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_modifier_lists_are_rejected() {
+        for rows in [
+            json!({"MagCharacterSkill1":listed_row(json!({"Modifier":"kCharModHealth"}))}),
+            json!({"MagCharacterSkill1":listed_row(json!([7]))}),
+            json!({"MagCharacterSkill1":listed_row(json!([{"ModifierValue":0.1}]))}),
+            json!({"MagCharacterSkill1":listed_row(json!([{"Modifier":"Health","ModifierValue":0.1}]))}),
+            json!({"MagCharacterSkill1":listed_row(json!([{"Modifier":"kCharMod","ModifierValue":0.1}]))}),
+            json!({"MagCharacterSkill1":listed_row(json!([{"Modifier":"kCharModHealth","ModifierValue":"0.1"}]))}),
+            json!({"MagCharacterSkill1":{"MagCharacterSkill":{"Default":{
+                "Modifier":"kCharModHealth","ModifierValue":0.1,
+                "Modifiers":[{"Modifier":"kCharModHealth","ModifierValue":0.1}]},
+                "Green":{"Available":true}}}}),
+            json!({"MagCharacterSkill1":{"MagCharacterSkill":{"Default":{
+                "Modifiers":[{"Modifier":"kCharModHealth","ModifierValue":0.1}]},
+                "Green":{"Available":true,"ModifierValue":0.2}}}}),
+            json!({"MagCharacterSkill1":{"MagCharacterSkill":{"Default":{},
+                "Green":{"Available":true,
+                    "Modifiers":[{"Modifier":"kCharModHealth","ModifierValue":0.1}]}}}}),
+        ] {
+            assert!(listed(rows.clone()).is_err(), "{rows}");
+        }
+    }
+
+    #[test]
+    fn single_modifier_rows_keep_their_faction_fallback_and_strict_kinds() {
+        let catalog = listed(json!({"MagCharacterSkill0":{"MagCharacterSkill":{
+            "Default":{"Modifier":"kCharModHealth","ModifierValue":0.5},
+            "Green":{"Available":true},
+            "Black":{"Available":true,"ModifierValue":0.25},
+            "Red":{"Available":true,"Modifier":"kCharModRepairAmount"}}}}))
+        .unwrap();
+        let hp = |faction| {
+            catalog
+                .resolve(faction, &[1, 0, 0, 0, 0])
+                .unwrap()
+                .max_health_quarter_points()
+        };
+        assert_eq!((hp(0), hp(1), hp(2)), (Ok(600), Ok(500), Ok(400)));
+        assert_eq!(
+            catalog
+                .resolve(2, &[1, 0, 0, 0, 0])
+                .unwrap()
+                .value("kCharModRepairAmount"),
+            0.5
+        );
+        assert!(
+            listed(json!({"MagCharacterSkill0":{"MagCharacterSkill":{
+            "Default":{"Modifier":"kCharModSyntheticSwapTime","ModifierValue":0.5},
+            "Green":{"Available":true}}}}))
+            .is_err()
+        );
     }
 }
