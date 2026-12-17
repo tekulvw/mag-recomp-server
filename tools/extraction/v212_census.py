@@ -157,7 +157,7 @@ def objective_slots(raw, map_name):
     layer = parse(raw, 'objective binding layer')
     source = check_source(layer, OBJECTIVE_LAYER, map_name)
     require(layer.get('client_entity_family') == OBJECTIVE_FAMILY, 'Objective layer is not family 13')
-    objects, slots, triggers = {}, set(), set()
+    objects, slots, triggers, holders = {}, set(), set(), {}
     for row in sorted_by(layer['objects'], 'object_index', 'objective'):
         name = token(row['token'], 'objective')
         slot = index(row['object_index'], 'objective slot')
@@ -165,15 +165,26 @@ def objective_slots(raw, map_name):
         packed(row['packed_id'], OBJECTIVE_FAMILY, slot, 'Objective')
         require(isinstance(row.get('class'), str) and row['class'], 'Objective class missing')
         ordered = []
+        # A trigger 2.12 links to more than one objective is listed under each, and named in
+        # `shared_triggers` by every objective but the one it is authored under.
+        shared = {token(item['token'], 'shared trigger'): token(item['authored_owner'], 'trigger owner')
+                  for item in row.get('shared_triggers') or []}
         for position, trigger in enumerate(row.get('triggers', [])):
             trigger_token = token(trigger['token'], 'trigger')
             require(index(trigger['trigger_index'], 'trigger index', 255) == position
-                    and trigger_token not in triggers, 'Trigger indices must be unique and contiguous per objective')
+                    and trigger_token not in ordered, 'Trigger indices must be unique and contiguous per objective')
             triggers.add(trigger_token)
+            holders.setdefault(trigger_token, []).append((name, shared.get(trigger_token)))
             ordered.append(trigger_token)
-        objects[name] = {'token': name, 'object_index': slot, 'class': row['class'], 'triggers': ordered}
+        require(set(shared) <= set(ordered), 'A shared trigger is not in its objective\'s trigger list')
+        objects[name] = {'token': name, 'object_index': slot, 'class': row['class'], 'triggers': ordered,
+                         'shared_triggers': shared}
         slots.add(slot)
     require(objects, 'Objective layer binds no objectives')
+    for trigger_token, rows in holders.items():
+        owners = [holder for holder, owner in rows if owner is None]
+        require(len(owners) == 1 and all(owner in (None, owners[0]) for _, owner in rows),
+                f'Trigger 0x{trigger_token:08x} is listed by several objectives without a single authored owner')
     require(not (triggers & set(objects)), 'A trigger token is bound as an objective')
     unbound = {token(value, 'unbound objective') for value in layer.get('unbound_authored_tokens', [])}
     require(not (unbound & set(objects)), 'An objective is both bound and unbound')
@@ -197,7 +208,12 @@ def startup(block, objects):
     if block is None:
         return None
     mapping = block['desired_mapping']
-    require(isinstance(mapping, dict) and mapping
+    # Authored starts the mode's scripts moved to more than one state are listed, not mapped; an
+    # objective with such a start has no expected state here, and a consumer that needs one refuses.
+    conflicts = block.get('conflicting_initial_states') or {}
+    require(isinstance(conflicts, dict) and all(re.fullmatch('[0-9]+|inactive', key) for key in conflicts),
+            'Invalid conflicting startup states')
+    require(isinstance(mapping, dict) and (mapping or conflicts)
             and all(re.fullmatch('[0-9]+', key) for key in mapping), 'Invalid startup desired mapping')
     desired = {int(key): state(value, 'desired') for key, value in mapping.items()}
     inactive = block['initializer_network_state_request']
@@ -218,7 +234,8 @@ def startup(block, objects):
                 f'Startup mapping contradicts the observed state of {row["token"]}')
         observed[name] = row
     require(set(observed) == set(objects), 'Startup rows do not cover every bound objective')
-    return {'desired': desired, 'inactive': inactive, 'observed': observed}
+    return {'desired': desired, 'inactive': inactive, 'observed': observed,
+            'conflicts': {key: list(value) for key, value in conflicts.items()}}
 
 
 def spawn_pool(raw, map_name):

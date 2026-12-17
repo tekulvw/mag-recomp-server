@@ -358,8 +358,10 @@ class PoolCensusJoinTests(unittest.TestCase):
             joined(doc)
         doc = census()
         doc['phases'][1]['families']['13']['entries'][1]['network_state'] = 5
-        with self.assertRaisesRegex(ValueError, 'two network states'):
-            joined(doc)
+        # Objectives a and b share the authored start 1 but start in 3 and 5: listed, never mapped.
+        startup = joined(doc)['objective-slot-bindings']['startup']
+        self.assertEqual(startup['conflicting_initial_states'], {'1': [3, 5]})
+        self.assertEqual(startup['desired_mapping'], {})
         doc = census()
         doc['phases'][0]['families']['45']['entries'][0].pop('allocation_ordinal')
         with self.assertRaisesRegex(ValueError, 'no allocation ordinal'):
@@ -712,6 +714,61 @@ class PoolCensusJoinTests(unittest.TestCase):
         doc['families']['13']['rows'][0].update(decoded=None, decoded_observations=[{'file': 'a'}, {'file': 'b'}])
         census_doc = J['load_census'](raw(doc))
         self.assertTrue(any('differ between joins' in note for note in census_doc['unresolved']))
+
+    def test_subpen_f3c_shapes(self):
+        """Sub Pen F3c: shared triggers, generic turret tokens, replicated IDs, spawn fields."""
+        authored = neutral()
+        authored['supply'] = [{'token': h(SUPPLY['p0']), 'authored_order': 0, 'position': [10.0, 5.0, 20.0]},
+                              {'token': h(SUPPLY['p1']), 'authored_order': 1, 'position': [40.0, 5.0, 20.0]}]
+        authored['spawns'][1]['active'] = True  # s1
+        families = {13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c'])],
+                    39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']),
+                         (4, SPAWN['helo'])],
+                    45: [(0, 0), (1, 0)], 21: [(0, 0x25ed4cb7), (1, 0x25ed4cb7), (2, 0x25ed4cb7)]}
+        # Objective b decodes a's second trigger after its own (none authored): shared.
+        decoded = {(13, 2): {'triggers': [h(TRIG['a0']), h(TRIG['a1'])]},
+                   (13, 0): {'triggers': [h(TRIG['a1'])]}, (13, 1): {'triggers': []},
+                   (45, 0): {'position': [10.0, 5.0, 20.0]}, (45, 1): {'position': [40.0, 5.0, 20.0]},
+                   (39, 0): {'enabled': 0, 'active': 0, 'team': 1, 'spawn_type': 0, 'user_class': 0, 'category': 0}}
+
+        def run(doc):
+            return J['join'](J['load_census'](raw(doc)), J['load_authored']([('a', raw(authored))], MAP))
+
+        doc = client_doc('settled', families, decoded)
+        layers = run(doc)
+        objects = {row['token']: row for row in layers['objective-slot-bindings']['objects']}
+        self.assertEqual(objects[h(OBJ['b'])]['triggers'], [{'token': h(TRIG['a1']), 'trigger_index': 0}])
+        self.assertEqual(objects[h(OBJ['b'])]['shared_triggers'],
+                         [{'token': h(TRIG['a1']), 'authored_owner': h(OBJ['a'])}])
+        self.assertEqual(objects[h(OBJ['a'])]['shared_triggers'], [])
+        census = J['load_census'](raw(doc))
+        self.assertTrue(any('share the generic token 0x25ed4cb7' in note for note in census['unresolved']))
+        turrets = census['phases']['level_loaded']['families'][21]
+        self.assertEqual([(e['slot'], e['token'], e['generic_token'], e['source']) for e in turrets['by_slot'].values()],
+                         [(slot, None, '0x25ed4cb7', 'level') for slot in range(3)])
+        spawn = {row['token']: row for row in layers['spawn-pool-bindings']['points']}[h(SPAWN['s1'])]
+        self.assertEqual((spawn['enabled'], spawn['census_active'], spawn['census_team'], spawn['active']),
+                         (False, False, 1, None))
+        check = layers['spawn-pool-bindings']['field_check']
+        self.assertEqual(check['active_mismatches'], [{'token': h(SPAWN['s1']), 'census': False, 'authored': True}])
+        self.assertEqual(check['team_mismatches'], [])
+        supply = layers['supply-bindings']['supply']
+        self.assertEqual([(row['slot'], row['position_distance_m']) for row in supply['providers']], [(0, 0.0), (1, 0.0)])
+        self.assertTrue(supply['authored_order_equals_slot'])
+        # A trigger authored under no objective of the map is refused.
+        bad = copy.deepcopy(doc)
+        bad['families']['13']['rows'][0]['decoded']['triggers'] = [h(0x22229999)]
+        with self.assertRaisesRegex(ValueError, 'authored under no objective of this map'):
+            run(bad)
+        # A replicated entry (0x800000 clear) is read as such; a source tag that disagrees is refused.
+        replicated = client_doc('settled', {**families, 2: [(0, SPAWN['helo'])]}, decoded)
+        row = replicated['families']['2']['rows'][0]
+        row['packed_id'] = h(2 << 24)
+        entry = J['load_census'](raw(replicated))['phases']['level_loaded']['families'][2]['by_slot'][0]
+        self.assertEqual(entry['source'], 'replicated')
+        row['source'] = 'level'
+        with self.assertRaisesRegex(ValueError, 'source tag'):
+            J['load_census'](raw(replicated))
 
     def test_client_normaliser_refusals(self):
         base = {13: [(0, OBJ['a'])], 39: [(0, SPAWN['s0'])]}
