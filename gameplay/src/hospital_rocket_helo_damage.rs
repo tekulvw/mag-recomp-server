@@ -807,6 +807,7 @@ pub(crate) mod tests {
                             vehicle_type_token,
                             faction,
                             template: "invented-vehicle".to_owned(),
+                            hulk_template: None,
                         })
                         .into(),
                 },

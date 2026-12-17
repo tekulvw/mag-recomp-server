@@ -242,6 +242,7 @@ fn acquisition_setup_fixture(
                     vehicle_type_token: 12345,
                     faction: 1,
                     template: "invented-vehicle".into(),
+                    hulk_template: None,
                 }],
             },
         )

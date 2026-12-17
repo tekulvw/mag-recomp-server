@@ -42,6 +42,7 @@ fn fixture_with_drivers(
                             vehicle_type_token,
                             faction,
                             template: "invented-vehicle".into(),
+                            hulk_template: None,
                         }
                     })
                     .collect(),

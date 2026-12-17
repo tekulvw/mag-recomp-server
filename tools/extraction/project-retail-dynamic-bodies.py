@@ -20,10 +20,13 @@ words; the worker schema is `gameplay/src/dynamic_collision.rs`):
   root built the same way from `DestroyedHulkPhysicsModel` (same stem), on the hulk layer
   (`bodies_hulk`). Variants sharing a hulk share its template.
 * Mines: every projectile ammo entry whose persistence is a mine kind, as a sphere or rounded
-  box from its authored collision shape, on the mine layer (`bodies_mine`).
-* Runtime bindings: (registry type token, faction) -> template for each projected variant; the
-  engine's old vehicle type alias (`bodies_vehicle_alias`), which it resolves to Truck before the
-  registry lookup, binds every Truck variant a second time.
+  box from its authored collision shape, on the mine layer (`bodies_mine`). EMP is out of scope:
+  a mine whose explosion strategy is the EMP shock (`kWepExplosionStrategyShock`) gets no body
+  and is listed in the source document's `excluded_mines`.
+* Runtime bindings: (registry type token, faction) -> template and destroyed-hulk template for
+  each projected variant; the engine's old vehicle type alias (`bodies_vehicle_alias`), which it
+  resolves to Truck before the registry lookup, binds every Truck variant a second time. The
+  worker checks every gameplay configuration's hulk for a vehicle against this binding.
 
 Physics resources are read from the `main_archive` overlay (2.12 vehicle and hulk models are
 content-patch members); authored data from `game_archive`. A companion source document (its
@@ -62,6 +65,8 @@ FACTIONS = (('Faction_Green', 'Valor', 0), ('Faction_Red', 'SVER', 2), ('Faction
 PHYSICS_CLASS = '2a8bdf5a'
 CHASSIS_TAGS = (0, 9)
 MINE_PERSISTENCE = ('kWepPersistanceMines', 'kWepPersistanceMinesRemote')
+# EMP is out of scope: mines that explode with the EMP shock get no body.
+EMP_EXPLOSION = 'kWepExplosionStrategyShock'
 MINE_SHAPES = {'kWepProjCollisionShapeSphere': 'sphere', 'kWepProjCollisionShapeBox': 'box'}
 # Witness sections this projector reads, with how each value is read at its 2.12 place.
 SECTIONS = {
@@ -220,10 +225,13 @@ def authored(game):
     other_wheeled = sorted(data['Type'] for data in (w['VehicleTypeData'] for w in types.values())
                            if data['Type'] not in GROUND_TYPES and WHEELED in variant_classes(data))
     ammo_raw, ammo_source = member(game, AMMO)
-    mines = []
+    mines, excluded = [], []
     for key, row in parse_script(ammo_raw, AMMO)['ProjectileAmmoDataTable']['ProjectileAmmoDataList'].items():
         data = row['ProjectileAmmoData']
         if data.get('m_eAmmoPersistance') not in MINE_PERSISTENCE:
+            continue
+        if data.get('explosion_strategy') == EMP_EXPLOSION:
+            excluded.append({'entry': key, 'id': data['id'], 'reason': 'EMP (out of scope)'})
             continue
         shape = MINE_SHAPES.get(data.get('collisionType'))
         require(shape is not None, f'unsupported mine collision shape {data.get("collisionType")}')
@@ -232,7 +240,8 @@ def authored(game):
         mines.append({'entry': key, 'id': data['id'], 'persistence': data['m_eAmmoPersistance'], 'shape': body})
     require(mines, 'no mine ammo entries')
     return {'registry': registry, 'registry_source': registry_source, 'variants': variants,
-            'other_wheeled_types': other_wheeled, 'mines': mines, 'ammo_source': ammo_source}
+            'other_wheeled_types': other_wheeled, 'mines': mines, 'excluded_mines': excluded,
+            'ammo_source': ammo_source}
 
 
 # -- physics resources -------------------------------------------------------------------------
@@ -332,7 +341,8 @@ def project(engine, data, main):
         require(hulks.setdefault(hulk_template, hulk_body) == hulk_body, f'different hulks named {hulk_template}')
         tokens = [variant['vehicle_type_token']] + ([alias_token] if variant['type_name'] == 'Truck' else [])
         for vehicle_token in tokens:
-            bindings.append({'vehicle_type_token': vehicle_token, 'faction': variant['faction_index'], 'template': template})
+            bindings.append({'vehicle_type_token': vehicle_token, 'faction': variant['faction_index'], 'template': template,
+                             'hulk_template': hulk_template})
         row = {key: variant[key] for key in ('vehicle_type', 'type_name', 'faction', 'faction_index', 'Class',
                                              'PropertiesFileName', 'PhysicsFileName', 'properties_source')}
         row.update(vehicle_type_token=f'{variant["vehicle_type_token"]:08x}', template=template,
@@ -360,12 +370,14 @@ def project(engine, data, main):
         'vehicle_type_alias': {'input': f'{alias_token:08x}', 'output': f'{truck_token:08x}'},
         'vehicles': rows,
         'mines': data['mines'],
+        'excluded_mines': data['excluded_mines'],
         'unprojected_wheeled_types': data['other_wheeled_types'],
         'unreadable_main_archive_members': unreadable,
         'rules': {'factions': {name: index for _, name, index in FACTIONS},
                   'physics_pack': 'the one pack whose collision tag is 0 or 9; every copy yields the same points',
                   'hull_points': 'every stored-mesh vertex of the pack, in mesh order, as float32',
-                  'mines': 'projectile ammo whose persistence is ' + ' or '.join(MINE_PERSISTENCE)},
+                  'mines': 'projectile ammo whose persistence is ' + ' or '.join(MINE_PERSISTENCE)
+                           + ', except EMP (explosion strategy ' + EMP_EXPLOSION + ')'},
     }
     sources_raw = encode(sources)
     bodies = {'format': FORMAT, 'schema_version': 1,

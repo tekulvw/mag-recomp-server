@@ -1247,7 +1247,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 "acquisition_gameplay_requires_nonempty_collision_world",
             ));
         }
-        let (body_catalog, _) = dynamic_bodies
+        let (body_catalog, body_bindings) = dynamic_bodies
             .as_ref()
             .ok_or_else(|| io::Error::other("acquisition_gameplay_requires_dynamic_bodies"))?;
         let vehicles = ground_vehicles
@@ -1270,6 +1270,9 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             .map_err(io::Error::other)?;
         setup
             .validate_ground_hulk_templates(body_catalog)
+            .map_err(io::Error::other)?;
+        body_bindings
+            .validate_ground_hulks(vehicles, &setup.ground_capabilities)
             .map_err(io::Error::other)?;
         (Some(config), Some(setup))
     } else {

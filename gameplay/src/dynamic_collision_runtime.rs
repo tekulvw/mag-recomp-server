@@ -19,6 +19,11 @@ pub struct VehicleBinding {
     pub vehicle_type_token: u32,
     pub faction: u8,
     pub template: String,
+    /// The variant's destroyed-hulk template. 2.12 catalogs bind it from the
+    /// variant's authored `DestroyedHulk`; v1.0 catalogs leave the hulk to the
+    /// gameplay configuration alone.
+    #[serde(default)]
+    pub hulk_template: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +47,10 @@ impl RuntimeBindings {
             if b.faction > 2
                 || !seen.insert((b.vehicle_type_token, b.faction))
                 || catalog.template_kind(&b.template) != Some(TargetKind::GroundVehicle)
+                || b.hulk_template.as_ref().is_some_and(|hulk| {
+                    *hulk == b.template
+                        || catalog.template_kind(hulk) != Some(TargetKind::GroundVehicle)
+                })
             {
                 return Err("invalid_dynamic_body_bindings");
             }
@@ -55,6 +64,38 @@ impl RuntimeBindings {
                 {
                     return Err("missing_dynamic_ground_template");
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every hulk a gameplay configuration names for a ground vehicle must be
+    /// the one the catalog binds to that vehicle's variant, when the catalog
+    /// binds one (2.12). A v1.0 catalog binds none and checks nothing here.
+    pub fn validate_ground_hulks(
+        &self,
+        vehicles: &ground_vehicles::Catalog,
+        capabilities: &[(u16, acquisition_ground_runtime::Capabilities)],
+    ) -> Result<(), &'static str> {
+        if self.vehicles.iter().all(|b| b.hulk_template.is_none()) {
+            return Ok(());
+        }
+        for (index, capability) in capabilities {
+            let vehicle = vehicles
+                .vehicle(*index)
+                .ok_or("ground_hulk_vehicle_missing")?;
+            let bound = self
+                .vehicles
+                .iter()
+                .find(|b| {
+                    b.vehicle_type_token == vehicle.vehicle_type_token
+                        && b.faction == vehicle.faction
+                })
+                .and_then(|b| b.hulk_template.as_deref());
+            if let Some(bound) = bound
+                && capability.hulk_template.as_deref() != Some(bound)
+            {
+                return Err("ground_hulk_template_source_mismatch");
             }
         }
         Ok(())

@@ -713,8 +713,14 @@ are the `bodies_*` witness sections of `native-targets/v212-wave3-ground-bodies.
 from the engine. The registry APC, Escort and Truck variants give a chassis hull (every vertex of
 the one collision tag 0/9 pack of their physics resource in the main archive overlay; copies in
 several blocks must agree) and a wheel box (`WheelPhantomRadiusDimensions`, `WheelPhantomOffset`);
-hulk templates take the `DestroyedHulk` stem, as the ground lifecycle does; mines are the
-projectile ammo entries with a mine persistence. Factions use the worker numbering (0 Valor,
+hulk templates take the `DestroyedHulk` stem, as the ground lifecycle does, and each runtime
+binding names its variant's hulk (`hulk_template`); mines are the projectile ammo entries with a
+mine persistence, except EMP mines (explosion strategy `kWepExplosionStrategyShock`, listed in
+the source document's `excluded_mines`; EMP is out of scope). The worker checks every hulk an
+Acquisition or Domination configuration names for a ground vehicle against the binding of that
+vehicle's variant (`ground_hulk_template_source_mismatch`), so a configuration that still names
+a v1.0 hulk (for example `cougar_hmg_hulk`, 2.12 `cougar_hulk`) is refused at startup; v1.0
+catalogs bind no hulk and keep their checks. Factions use the worker numbering (0 Valor,
 1 Raven, 2 SVER). The companion source document names every member, resource, pack and copy; its
 hash is `source.shape_data_sha256`, and `source.native_binding_sha256` is the witness document's.
 `--source-set retail-v1.0` is refused (no v1.0 projector exists); crossed inputs name their build.
