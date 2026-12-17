@@ -136,6 +136,7 @@ fn retail_ground_vehicle_batches_preserve_separate_network_indices_and_budget() 
     let world = Catalog {
         turret_policies: Default::default(),
         raw_sha256: String::new(),
+        v212: false,
         format: "mag_ground_vehicles".into(),
         schema_version: 1,
         source: Source {
@@ -144,6 +145,7 @@ fn retail_ground_vehicle_batches_preserve_separate_network_indices_and_budget() 
             native_binding_sha256: "b".repeat(64),
             vehicle_properties_sha256: "c".repeat(64),
             creation_scope: None,
+            source_set: None,
         },
         vehicles: (0..32).map(vehicle).collect(),
         passenger_spawns: Vec::new(),

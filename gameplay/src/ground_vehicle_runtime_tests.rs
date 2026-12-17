@@ -1607,6 +1607,9 @@ pub(crate) mod domination_ground_driver;
 #[path = "ground_redeploy_tests.rs"]
 mod ground_redeploy;
 
+#[path = "ground_vehicle_v212_tests.rs"]
+mod v212;
+
 #[test]
 fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
     let mut spawn = acquisition_entry::acquisition_spawns();
