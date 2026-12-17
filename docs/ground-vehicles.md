@@ -50,7 +50,7 @@ deployment and a release require their own review.
 `project-retail-ground-seat-visibility.py` reads the original vehicle registry and the exact faction/modifier property member for each admitted seat. It expands authored physical seat counts and requires the runtime passenger/operator role to match the authored slot. The projection stores the original archive, registry and per-property member digests alongside an explicit `occupant_visible` boolean. It accepts the qualified Acquisition and Domination creation scopes; arbitrary scope names remain rejected.
 
 ```sh
-python3 tools/extraction/project-retail-ground-seat-visibility.py \
+python3 tools/extraction/project-retail-ground-seat-visibility.py --source-set retail-v1.0 \
   --ground-catalog /absolute/GROUND.json \
   --game-archive /absolute/game.psarc \
   --output /absolute/UPGRADED-GROUND.json
@@ -67,7 +67,7 @@ Updating a Domination ground catalog changes its bytes. Regenerate the paired gr
 The Domination ground projector can explicitly enable manual driver and passenger entry for the eight source-type3 attacker APCs. Vehicle indices are source allocations: select by kind rather than assuming that APCs occupy the lowest indices. Type7 motor-pool sources receive no new seating or control authority, and turret seat1 remains excluded.
 
 ```sh
-python3 tools/extraction/project-retail-domination-ground.py \
+python3 tools/extraction/project-retail-domination-ground.py --source-set retail-v1.0 \
   --spawn-catalog /absolute/POST-HOSPITAL-SPAWNS.json \
   --ground-sources /absolute/GROUND-SOURCES.json \
   --exits /absolute/QUALIFIED-EXITS.json \
@@ -77,6 +77,9 @@ python3 tools/extraction/project-retail-domination-ground.py \
 ```
 
 The explicit flag requires the original game archive. The projector verifies its digest, original registry, unique faction/modifier wheeled-class variant, exact property member, passenger layout, health and occupancy. It emits driver seat0 and immediately verifies original physical roles and visibility for every admitted driver/passenger slot. Outputs must be outside the public source checkout. Without the flag, the existing projection stays byte-identical and does not take an archive argument. Repeat with `--check` to verify reproduction. The enabled projection preserves the final spawn bytes, while ground/lifecycle/config hashes change.
+
+Both tools take a required `--source-set`; `retail-v2.12` is described in
+[native projectors](native-projectors.md#212-ground-vehicle-sources).
 
 The generated limits are conservative replacement policy:8m manual mount distance,750ms position age and25m/s reported driver speed. They are not extracted retail constants. Every original APC variant has an authored occupancy cap8; the Engine conservatively counts all occupants against it. The original can transfer ownership to passengers. This implementation grants motion only to the authenticated operator in seat0 and revokes that grant to server owner0x105 when the driver leaves or loses authority.
 
