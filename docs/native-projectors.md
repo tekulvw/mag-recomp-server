@@ -556,3 +556,36 @@ the document records the 2.12 client families.
 `--source-set`. Their 2.12 paths accept only that bound source, a 2.12 spawn catalog bound to the
 same census spawn layer and exits naming no v1.0 evidence; the APC driver opt-in compares the
 source variants with the 2.12 archive and reads 2.12 seat visibility.
+
+## 2.12 hospital turrets and rockets (two stages)
+
+```sh
+python3 tools/extraction/project-retail-hospital-turrets.py --source-set retail-v2.12 --stage variants \
+  --elf ENGINE --game-archive GAME_OVERLAY --main-archive MAIN_OVERLAY --item-catalog ITEMS \
+  --armory ARMORY --native-witnesses WITNESSES --output TURRET_VARIANTS
+python3 tools/extraction/project-retail-hospital-turrets.py --source-set retail-v2.12 --stage bind \
+  --mode domination|acquisition --variants TURRET_VARIANTS --structures STRUCTURES \
+  --profile SPAWNS PLACEMENTS (x6) --output TURRET_RULES --proof-output TURRET_PROOF
+python3 tools/extraction/project-retail-hospital-rockets.py --source-set retail-v2.12 --stage variants \
+  --turret-variants TURRET_VARIANTS --item-catalog ITEMS --game-archive GAME_OVERLAY \
+  --main-archive MAIN_OVERLAY --elf ENGINE --native-witnesses WITNESSES --output ROCKET_VARIANTS
+python3 tools/extraction/project-retail-hospital-rockets.py --source-set retail-v2.12 --stage bind \
+  --mode domination|acquisition --rocket-variants ROCKET_VARIANTS --hospital-turrets TURRET_RULES \
+  --hospital-turret-proof TURRET_PROOF --output ROCKET_RULES --proof-output ROCKET_PROOF
+```
+
+The `variants` stages need no census: the three `DefensiveEmplacement` faction variants of the 2.12
+registry (the IFV emplacement types beside it are listed, not projected), their properties, the
+2.12 models (fallback seat, muzzle chain), wire IDs from the 2.12 Armory and the turret weapons and
+rocket ballistics of the 2.12 catalog. Engine facts come from the `hosp_turret_pose`,
+`hosp_turret_wire` and `rocket_launch` witness sections (`native-targets/v212-wave3-hosp.json`):
+the fallback seat name, the projectile age grace, contact layer and family table, plus code
+witnesses. Some are located by name inside a matched 2.12 function rather than by alignment: the
+emplacement pool registration (family 14, capacity 16), the turret angle markups, the default token
+override loader and the reflected `alternate_firepoint`/`use_turret_mesh` fields. Replication
+layout facts not re-derived from 2.12 are listed in the proof (`not_rederived_from_2_12_engine`).
+
+The `bind` stages take census-bound 2.12 spawn catalogs (`pool_census` qualification, 2.12 level
+identities) and hospital placements, and a 2.12 structure catalog; they write the unchanged
+runtime schemas. Any v1.0 identity or capture evidence in an input is refused. The v1.0 path now
+takes `--source-set retail-v1.0` and is otherwise unchanged.
