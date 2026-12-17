@@ -339,6 +339,29 @@ catalog. An objective trigger the census does not order, or a census Sim order t
 the catalog, stops the run. A hook naming a ScriptObject that the level never places is skipped
 (Subpen has four such Deactivated hooks).
 
+## 2.12 field-hospital placer sources
+
+`project-retail-v212-hospital-placer.py --source-set retail-v2.12` writes three documents from the
+2.12 `retail_maps` catalog, `game_archive`, `main_archive` and each map's 2.12 compiled static
+collision world (`--world MAP=PATH`):
+
+- placer inputs: every type-8 field-hospital point (token, team, squad link, vehicle type, authored
+  transform) and, per owner faction, the emplacement properties (mounts, seats, dismount offsets,
+  `Placement_Y_Offset`), its render hierarchy and body collision members in `main_archive`;
+- static clearance: the emplacement origin (authored translation raised by `Placement_Y_Offset` along
+  world Y, Rz*Ry*Rx Euler orientation; recorded as `engine_verified: false`, because the 2.12
+  level-load emplacement creation has no confident counterpart yet, see the `placer_engine`
+  witness section) and each dismount offset settled on the highest static floor below it (within
+  `Placement_Y_Offset` plus one standing height); an exit is clear when the 2.12 standing capsule
+  (`scripts/character.zpr`) on those feet touches neither static collision nor a placed hospital
+  body (bodies are never floors);
+- passenger pose: node zero of each 2.12 hospital model (the passenger seat names no node).
+
+`project-retail-domination-hospitals.py --source-set retail-v2.12` (Domination, or Acquisition with
+`--authored-hospitals`) joins them with the census supply layer (emplacement slots) and a
+census-bound spawn catalog: it writes the census allocation, the promoted spawn catalog and the
+`mag_domination_hospital_placements_v1` placements.
+
 ## 2.12 pool census consumers
 
 A 2.12 catalog never takes its runtime indices from a v1.0 capture. The objective and spawn

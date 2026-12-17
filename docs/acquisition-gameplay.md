@@ -354,8 +354,11 @@ The tool needs `--source-set`.
 - The census must name the 2.12 engine and the spawn profile's row.
 - The census must link every type-8 point of the 2.12 spawn catalog, with the
   same spawn index.
-- The 2.12 Domination placement mode is refused until 2.12 placer, clearance and
-  passenger-pose proofs exist.
+- The 2.12 Domination mode (and the 2.12 Acquisition mode, when given them
+  instead of `--field-hospitals` / `--seat-reference`) takes the 2.12 placer
+  sources of `project-retail-v212-hospital-placer.py`: placer inputs, static
+  exit clearance and passenger pose. See "2.12 field-hospital placer sources" in
+  `docs/native-projectors.md`.
 
 ### Field-hospital turrets
 
