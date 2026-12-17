@@ -359,6 +359,14 @@ impl Registry {
     ) -> Result<(), &'static str> {
         for profile in self.profiles.values() {
             bindings.validate_for(catalog, profile.vehicles.as_ref())?;
+            if let Some(vehicles) = profile.vehicles.as_ref() {
+                if let Some(setup) = &profile.acquisition {
+                    bindings.validate_ground_hulks(vehicles, &setup.ground_capabilities)?;
+                }
+                if let Some(world) = &profile.domination {
+                    bindings.validate_ground_hulks(vehicles, &world.state.ground_capabilities)?;
+                }
+            }
             if let Some(world) = &profile.domination
                 && world.has_frag_ground_areas()
             {

@@ -272,6 +272,7 @@ fn with_vehicle(hidden: bool) -> Engine<Vec<u8>> {
             vehicle_type_token: 12345,
             faction: 1,
             template: "invented-vehicle".into(),
+            hulk_template: None,
         }],
     };
     e.with_dynamic_collision_bodies(bodies, bindings)
@@ -645,4 +646,82 @@ fn engine_root_exclusion_is_map_bound_and_stages_real_respawn_without_fake_geome
             .with_acquisition_static_partitions(vec![static_partition("wrong-map")])
             .is_err()
     );
+}
+
+#[test]
+fn catalog_bound_hulks_check_the_configured_ground_hulks() {
+    // SYNTHETIC: one invented vehicle variant and a hulk template for it.
+    let mut fixture = support::fixture();
+    let mut hulk = fixture["templates"][0].clone();
+    hulk["id"] = json!("invented-hulk");
+    fixture["templates"].as_array_mut().unwrap().push(hulk);
+    let bodies = Catalog::from_json(&fixture.to_string()).unwrap();
+    let spawns = super::spawns(acquisition_entry::acquisition_spawns()).unwrap();
+    let vehicles = crate::ground_vehicles::Catalog::from_json(
+        &json!({"format":"mag_ground_vehicles","schema_version":1,
+            "source":{"spawn_catalog_sha256":spawns.source_sha256().unwrap(),
+                "native_elf_sha256":"a".repeat(64),"native_binding_sha256":"b".repeat(64),
+                "vehicle_properties_sha256":"c".repeat(64)},
+            "vehicles":[{"index":0,"spawn_point_index":0,"spawn_point_token":1000,
+                "vehicle_type_token":12345,"faction":1,"team":0,"modifier":0,"initial_state":2,
+                "position":{"x":100.,"y":3.,"z":100.},"rotation":[0.,0.,0.,1.],
+                "health_quarter_points":600}]})
+        .to_string(),
+        &spawns,
+    )
+    .unwrap();
+    let binding = |hulk: Option<&str>| RuntimeBindings {
+        character_template: "invented-character".into(),
+        vehicles: vec![crate::dynamic_collision_runtime::VehicleBinding {
+            vehicle_type_token: 12345,
+            faction: 1,
+            template: "invented-vehicle".into(),
+            hulk_template: hulk.map(Into::into),
+        }],
+    };
+    let configured = |hulk: Option<&str>| {
+        vec![(
+            0_u16,
+            crate::acquisition_ground_runtime::Capabilities {
+                hulk_template: hulk.map(Into::into),
+                ..Default::default()
+            },
+        )]
+    };
+    // A v1.0 catalog binds no hulk and leaves the configuration's to it.
+    let v1 = binding(None);
+    v1.validate_for(&bodies, Some(&vehicles)).unwrap();
+    assert_eq!(
+        v1.validate_ground_hulks(&vehicles, &configured(Some("renamed_hulk"))),
+        Ok(())
+    );
+    assert_eq!(
+        v1.validate_ground_hulks(&vehicles, &[(9, Default::default())]),
+        Ok(())
+    );
+    // A 2.12 catalog binds the variant's hulk; the configuration must name it.
+    let v212 = binding(Some("invented-hulk"));
+    v212.validate_for(&bodies, Some(&vehicles)).unwrap();
+    assert_eq!(
+        v212.validate_ground_hulks(&vehicles, &configured(Some("invented-hulk"))),
+        Ok(())
+    );
+    for hulk in [Some("renamed_hulk"), None] {
+        assert_eq!(
+            v212.validate_ground_hulks(&vehicles, &configured(hulk)),
+            Err("ground_hulk_template_source_mismatch")
+        );
+    }
+    assert_eq!(
+        v212.validate_ground_hulks(&vehicles, &[(9, Default::default())]),
+        Err("ground_hulk_vehicle_missing")
+    );
+    // The bound hulk is its own ground-vehicle template.
+    for hulk in ["invented-mine", "missing", "invented-vehicle"] {
+        assert_eq!(
+            binding(Some(hulk)).validate_for(&bodies, None),
+            Err("invalid_dynamic_body_bindings"),
+            "{hulk}"
+        );
+    }
 }

@@ -314,11 +314,13 @@ pub(crate) mod tests {
                             vehicle_type_token: 110,
                             faction: 0,
                             template: "synthetic-vehicle".into(),
+                            hulk_template: None,
                         },
                         crate::dynamic_collision_runtime::VehicleBinding {
                             vehicle_type_token: 111,
                             faction: 1,
                             template: "synthetic-vehicle".into(),
+                            hulk_template: None,
                         },
                     ],
                 },

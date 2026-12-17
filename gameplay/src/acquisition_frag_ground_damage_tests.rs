@@ -334,6 +334,7 @@ fn acquisition_frag_ground_accepts_wheel_only_overlap() {
                     vehicle_type_token: 12345,
                     faction: 1,
                     template: "invented-vehicle".to_owned(),
+                    hulk_template: None,
                 }],
             },
         )

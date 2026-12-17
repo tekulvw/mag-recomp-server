@@ -800,6 +800,7 @@ mod tests {
                     vehicle_type_token,
                     faction,
                     template: "vehicle".to_owned(),
+                    hulk_template: None,
                 },
             )
             .collect();

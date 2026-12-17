@@ -153,9 +153,11 @@ class Fixture:
         members[bodies.REGISTRY] = ('VehicleTable = { Vehicle_Types = { ' + ', '.join(lines) + ' } }').encode()
         ammo = [('mine_box', 'kWepPersistanceMines', 'kWepProjCollisionShapeBox', '0.01', '0.15 0.05 0.04'),
                 ('mine_ball', 'kWepPersistanceMinesRemote', 'kWepProjCollisionShapeSphere', '0.02', '0 0 0'),
-                ('grenade', 'kWepPersistanceGrenadeSmoke', 'kWepProjCollisionShapeCapsule', '0.1', '0 0 0')]
+                ('grenade', 'kWepPersistanceGrenadeSmoke', 'kWepProjCollisionShapeCapsule', '0.1', '0 0 0'),
+                ('mine_shock', 'kWepPersistanceMines', 'kWepProjCollisionShapeBox', '0.01', '0.15 0.05 0.04')]
         entries = [f'ProjectileAmmoData{i} = {{ ProjectileAmmoData = {{ id = "{name}", m_eAmmoPersistance = "{kind}", '
-                   f'collisionType = "{shape}", radius = {radius}, boxExtents = "{box}" }} }}'
+                   f'collisionType = "{shape}", radius = {radius}, boxExtents = "{box}", explosion_strategy = '
+                   f'"{"kWepExplosionStrategyShock" if name == "mine_shock" else "kWepExplosionStrategyDebris"}" }} }}'
                    for i, (name, kind, shape, radius, box) in enumerate(ammo)]
         members[bodies.AMMO] = ('ProjectileAmmoDataTable = { ProjectileAmmoDataList = { ' + ', '.join(entries)
                                 + ' } }').encode()
@@ -302,6 +304,13 @@ class DynamicBodiesTests(unittest.TestCase):
         bindings = document['runtime_bindings']
         self.assertEqual(bindings['character_template'], 'character')
         pairs = [(b['vehicle_type_token'], b['faction'], b['template']) for b in bindings['vehicles']]
+        hulks_by_template = {row['template']: row['hulk_template'] for row in sources['vehicles']}
+        self.assertTrue(all(b['hulk_template'] == hulks_by_template[b['template']] for b in bindings['vehicles']))
+        self.assertEqual([b['hulk_template'] for b in bindings['vehicles']][6:8], ['truck_green_wreck'] * 2)
+        # EMP mines (EMP shock explosion) are out of scope: no body, listed as excluded.
+        self.assertNotIn('mine_shock', ids)
+        self.assertEqual(sources['excluded_mines'],
+                         [{'entry': 'ProjectileAmmoData3', 'id': 'mine_shock', 'reason': 'EMP (out of scope)'}])
         self.assertEqual(pairs[:3], [(token('apc'), 0, 'apc_green'), (token('apc'), 2, 'apc_red'),
                                      (token('apc'), 1, 'apc_black')])
         self.assertEqual(pairs[6:8], [(token('truck'), 0, 'truck_green'), (0xed07900a, 0, 'truck_green')])

@@ -37,7 +37,9 @@ assumed to remain current forever.
 resource from the 2.12 engine (native witnesses), script archive and main archive overlay; see
 [native projectors](native-projectors.md#212-dynamic-bodies). It keeps this schema. Its runtime
 bindings use the worker's faction numbering and bind the engine's old Truck type alias for every
-Truck variant; hulk templates are named after the destroyed hulk model.
+Truck variant; hulk templates are named after the destroyed hulk model, and each binding names
+its variant's hulk, which every gameplay configuration's hulk for that vehicle must equal. EMP
+mines get no body (out of scope).
 
 ## Actual Engine collection
 
