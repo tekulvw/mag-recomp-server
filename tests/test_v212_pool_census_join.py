@@ -311,8 +311,13 @@ class PoolCensusJoinTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no allocation ordinal'):
             joined(doc)
         doc = census()
-        doc['phases'][0]['families']['13']['entries'][0]['triggers'] = [{'token': h(TRIG['a0']), 'index': 0}]
+        for phase in doc['phases'][:2]:
+            phase['families']['13']['entries'][0]['triggers'] = [{'token': h(TRIG['a0']), 'index': 0}]
         with self.assertRaisesRegex(ValueError, 'differ from the authored'):
+            joined(doc)
+        doc = census()
+        doc['phases'][1]['families']['13']['entries'][0]['triggers'] = [{'token': h(TRIG['a0']), 'index': 0}]
+        with self.assertRaisesRegex(ValueError, 'trigger list changed at mission_started'):
             joined(doc)
         authored = neutral()
         authored['forward_spawns'][0]['spawn_token'] = h(0x33339999)
@@ -592,6 +597,64 @@ class PoolCensusJoinTests(unittest.TestCase):
         for files_in, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 self.join_files(files_in)
+
+    def test_decoded_trigger_arrays_and_supply_positions(self):
+        """First-capture shape: decoded trigger arrays, supply points without tokens, positions."""
+        authored = neutral()
+        authored['supply'] = [{'token': h(SUPPLY['p0']), 'authored_order': 0, 'position': [10.0, 5.0, 20.0]},
+                              {'token': h(SUPPLY['p1']), 'authored_order': 1, 'position': [40.0, 5.0, 20.0]}]
+        authored['spawns'][0]['position'] = [1.0, 2.0, 3.0]
+        families = {13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c'])],
+                    39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']),
+                         (4, SPAWN['helo'])],
+                    45: [(0, 0), (1, 0)]}
+
+        def decoded(triggers=(TRIG['a1'], TRIG['a0']), supply=((40.01, 5.0, 20.0), (10.0, 5.0, 19.98)),
+                    spawn=(1.0, 2.0, 3.0)):
+            rows = {(13, 2): {'triggers': [h(t) for t in triggers]}, (13, 0): {'triggers': []},
+                    (13, 1): {'triggers': []}}
+            for slot, position in enumerate(supply):
+                rows[(45, slot)] = {'position': list(position)}
+            rows[(39, 1)] = {'position': list(spawn)}
+            return rows
+
+        def run(**changes):
+            doc = client_doc('settled', families, decoded(**changes))
+            return J['join'](J['load_census'](raw(doc)), J['load_authored']([('a', raw(authored))], MAP))
+
+        layers = run()
+        objectives = layers['objective-slot-bindings']
+        # The objective's own array order wins over the authored order (a0, a1).
+        self.assertEqual(objectives['trigger_index_basis'], 'census_decoded_array')
+        self.assertEqual(objectives['objects'][2]['triggers'], [{'token': h(TRIG['a1']), 'trigger_index': 0},
+                                                                {'token': h(TRIG['a0']), 'trigger_index': 1}])
+        supply = layers['supply-bindings']['supply']
+        self.assertEqual([(row['slot'], row['token'], row['join'], row['position_distance_m'])
+                          for row in supply['providers']],
+                         [(0, h(SUPPLY['p1']), 'position', 0.01), (1, h(SUPPLY['p0']), 'position', 0.02)])
+        self.assertEqual(supply['unjoined_slots'], [])
+        check = layers['spawn-pool-bindings']['position_check']
+        self.assertEqual((check['checked'], check['over_tolerance']), (1, []))
+        # A token-joined spawn far from its authored position is reported, not refused.
+        check = run(spawn=(1.0, 2.5, 3.0))['spawn-pool-bindings']['position_check']
+        self.assertEqual(check['over_tolerance'], [{'token': h(SPAWN['s0']), 'distance_m': 0.5}])
+        for changes, message in (
+                ({'triggers': (TRIG['a0'],)}, 'differ from the authored'),
+                ({'triggers': (TRIG['a0'], TRIG['a1'], 0x22229999)},
+                 'differ from the authored'),
+                ({'supply': ((40.2, 5.0, 20.0), (10.0, 5.0, 20.0))}, 'm from the nearest authored placement'),
+                ({'supply': ((40.0, 5.0, 20.0), (40.0, 5.0, 20.01))}, 'two census supply points join')):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                run(**changes)
+        # Two authored placements within the ambiguity margin: refused.
+        authored['supply'][1]['position'] = [10.5, 5.0, 20.0]
+        with self.assertRaisesRegex(ValueError, 'more than one authored placement'):
+            run(supply=((10.0, 5.0, 20.0), (40.0, 5.0, 20.0)))
+        # Joins that disagree on decoded fields: the client nulls them; the joiner notes it.
+        doc = client_doc('settled', families)
+        doc['families']['13']['rows'][0].update(decoded=None, decoded_observations=[{'file': 'a'}, {'file': 'b'}])
+        census_doc = J['load_census'](raw(doc))
+        self.assertTrue(any('differ between joins' in note for note in census_doc['unresolved']))
 
     def test_client_normaliser_refusals(self):
         base = {13: [(0, OBJ['a'])], 39: [(0, SPAWN['s0'])]}

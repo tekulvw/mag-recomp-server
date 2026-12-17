@@ -139,7 +139,7 @@ class TriggerDecoderTests(unittest.TestCase):
         census = J['load_census'](raw(client))
         model = J['load_authored']([('authored', raw(authored()))], MAP)
         layer = J['join'](census, model, orders)['objective-slot-bindings']
-        self.assertEqual(layer['trigger_index_basis'], 'census')
+        self.assertEqual(layer['trigger_index_basis'], 'census_handle_scan')
         self.assertEqual(layer['objects'][0]['triggers'], [{'token': h(TRIG['a1']), 'trigger_index': 0},
                                                            {'token': h(TRIG['a0']), 'trigger_index': 1}])
         without = J['join'](census, model)['objective-slot-bindings']

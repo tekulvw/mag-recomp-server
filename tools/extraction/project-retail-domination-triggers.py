@@ -4,7 +4,7 @@
 `--source-set` (required): retail-v1.0 reads the v1.0 trigger binding proof
 (`--bindings`). retail-v2.12 reads the trigger order each objective has in the 2.12
 pool-census objective layer (`--census-bindings`; it must be the census's own order,
-`trigger_index_basis: census`, never authored order), against the 2.12 Domination
+a census `trigger_index_basis`, never authored order), against the 2.12 Domination
 metadata and a 2.12 census-bound objective catalog.
 """
 import argparse
@@ -26,6 +26,10 @@ require, sha, encode, integer, token = (
 MAPS = {'mag_baku_final': 95, 'mag_canal_final': 108, 'mag_unalaska_final': 96}
 STATUS = 'ORIGINAL_RETAIL_CLIENT_AND_SIM_INITIAL_TRIGGER_VECTOR_ORDER_BOUND'
 
+
+# Trigger orders the client census gives: a decoded trigger array (primary), the raw-body handle scan
+# (fallback) or the draft census form. Authored order is never accepted.
+CENSUS_TRIGGER_BASES = ('census_decoded_array', 'census_handle_scan', 'census')
 
 def unique(rows, index):
     result = {index(row): row for row in rows}
@@ -105,8 +109,8 @@ def project_v212(metadata_raw, census_raw, objective_raw):
     source = catalog['source']
     name = catalog['map_name']
     census = v212_census.objective_slots(census_raw, name)
-    require(census['layer'].get('trigger_index_basis') == 'census',
-            'Census layer does not carry the client trigger order (trigger_index_basis is not census)')
+    require(census['layer'].get('trigger_index_basis') in CENSUS_TRIGGER_BASES,
+            'Census layer does not carry the client trigger order (trigger_index_basis is not a census basis)')
     require(source['source_image_sha256'] == census['source']['engine_sha256']
             and source['authored_catalog_sha256'] == sha(metadata_raw)
             and source['binding_capture_sha256'] == census['sha256']

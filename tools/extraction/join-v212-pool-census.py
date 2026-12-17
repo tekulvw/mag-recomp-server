@@ -28,6 +28,7 @@ Only identities, slots, tokens and states are handled; no game file is read.
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -166,6 +167,7 @@ def census_family(number, body, label):
             require(len({t for _, t in triggers}) == len(triggers) == len({i for i, _ in triggers}),
                     f'{label}: duplicate trigger in family {number} slot {slot}')
             entry['triggers'] = [token for _, token in sorted(triggers)]
+            entry['triggers_basis'] = row.get('triggers_basis') or 'census'
         links = row.get('links') or {}
         require(isinstance(links, dict), f'{label}: invalid links')
         for key in ('spawn_packed_id', 'vehicle_type_token', 'parent_packed_id', 'forward_spawn_packed_id',
@@ -177,6 +179,12 @@ def census_family(number, body, label):
                 entry.setdefault('links', {})[key] = True
         if row.get('decoded_fields'):
             entry['decoded_fields'] = True
+        if row.get('position') is not None:
+            position = row['position']
+            require(isinstance(position, list) and len(position) == 3
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in position),
+                    f'{label}: invalid position in family {number} slot {slot}')
+            entry['position'] = [float(v) for v in position]
         by_slot[slot] = entry
         by_packed[packed_id] = entry
         if token is not None:
@@ -245,6 +253,15 @@ TICK_WALK_PROOF = ('2.12 engine 705a6ec6: per-frame update GameObjectManager vsl
                    'walks pools by type then slots 0..capacity-1 by bitmap (0x2a34b0-0x2a3544, element vslot 12 '
                    'at 0x2a352c), no objective list or sort; net bind 0x501a88 uses ObjectID +0x18 = slot; '
                    'automatic-ID create 0x25ed84 takes the lowest clear bit (0x25ef64-0x25efc0)')
+# Supply points carry no name token on 2.12 (0x00000000), so they join their authored placement by
+# position. The engine places them at their authored transform, so a match is float32 rounding of
+# world coordinates (well under a millimetre at map scale); 5 cm leaves room for that and for
+# authored-layer rounding while staying far below the metres between supply placements. The nearest
+# placement must also be unique: the next one must be at least SUPPLY_AMBIGUITY_M further away.
+SUPPLY_POSITION_TOLERANCE_M = 0.05
+SUPPLY_AMBIGUITY_M = 1.0
+# Secondary check on token joins (spawn points may be snapped to terrain at load): reported only.
+POSITION_CHECK_TOLERANCE_M = 0.05
 # A decoded reference the normaliser could not resolve: reported, never used as a link.
 UNRESOLVED = 'unresolved'
 
@@ -263,13 +280,15 @@ def decoded(number, item, label):
     """Decoded element fields of a client row (in `decoded` or on the row), as census entry keys."""
     fields = dict(item.get('decoded') or {})
     for key in ('state', 'owner_team', 'fsp_type', 'forward_spawn', 'enabled', 'spawn_type', 'linked', 'team',
-                'net_index', 'handle'):
+                'net_index', 'handle', 'triggers', 'position'):
         if key in item and key not in fields:
             fields[key] = item[key]
     if not fields:
         return {}
     label = f'{label} family {number} slot {item.get("slot")}'
     entry, links = {'decoded_fields': True}, {}
+    if fields.get('position') is not None:
+        entry['position'] = fields['position']
     # Identity is slot + token. `handle` indexes the engine handle table, varies per process and
     # only lets the normaliser resolve references; it is checked for shape, never used.
     if fields.get('handle') is not None:
@@ -287,6 +306,12 @@ def decoded(number, item, label):
         for key in ('owner_team', 'fsp_type'):
             if fields.get(key) is not None:
                 entry[key] = uint(fields[key], 255, f'{label} {key}')
+        if fields.get('triggers') is not None:
+            # The objective's own trigger array, in array order, as the triggers' name tokens.
+            require(isinstance(fields['triggers'], list), f'{label}: invalid decoded triggers')
+            entry['triggers'] = [{'token': hex32(value, f'{label} trigger'), 'index': index}
+                                 for index, value in enumerate(fields['triggers'])]
+            entry['triggers_basis'] = 'census_decoded_array'
         if fields.get('forward_spawn') == UNRESOLVED:
             links['forward_spawn_unresolved'] = True
         else:
@@ -324,7 +349,7 @@ def client_document(doc, label):
     row = doc.get('row')
     require(isinstance(row, dict), f'{label}: census label did not parse: {doc.get("row_error")}')
     require(row.get('mode') in CLIENT_MODES, f'{label}: invalid row mode')
-    families = {}
+    families, notes_decoded = {}, []
     for key, body in (doc.get('families') or {}).items():
         require(re.fullmatch(r'[0-9]{1,2}', key) and body.get('family') == int(key),
                 f'{label}: invalid family {key!r}')
@@ -336,8 +361,14 @@ def client_document(doc, label):
         entries = []
         for item in body['rows']:
             require(item.get('family') == number, f'{label}: row of family {item.get("family")} under {number}')
-            entry = {'slot': item.get('slot'), 'packed_id': item.get('packed_id'), 'token': item.get('token'),
+            token = item.get('token')
+            if token is not None and hex32(token, label) == '0x00000000':
+                token = None  # no name token (2.12 supply points): joined by position instead
+            entry = {'slot': item.get('slot'), 'packed_id': item.get('packed_id'), 'token': token,
                      'class': body.get('kind') or f'family_{number}', 'created_by': 'unknown'}
+            if item.get('decoded') is None and item.get('decoded_observations'):
+                notes_decoded.append(f'family {number} slot {item.get("slot")}: decoded fields differ between '
+                                     'joins; not used')
             if item.get('allocation_ordinal') is not None:
                 entry['allocation_ordinal'] = item['allocation_ordinal']
             entry.update(decoded(number, item, label))
@@ -346,7 +377,7 @@ def client_document(doc, label):
         families[key] = {'count': len(entries), 'entries': entries, 'allocation_order': allocation.get('order'),
                          'contiguous_from_zero': allocation.get('contiguous_from_zero')}
     notes = [f'excluded snapshot {item.get("file")} family {item.get("type")}: {item.get("reason")}'
-             for item in doc.get('excluded') or []]
+             for item in doc.get('excluded') or []] + notes_decoded
     if doc.get('token_semantics'):
         notes.append('token_semantics: ' + str(doc['token_semantics']))
     return {
@@ -446,6 +477,9 @@ def validate_census(doc, label):
                 if token in first['by_token']:
                     require(first['by_token'][token]['slot'] == entry['slot'],
                             f'{label}: token {token} moved slot in family {number} at {later["phase"]}')
+                    before = first['by_token'][token].get('triggers')
+                    require(before is None or entry.get('triggers') is None or before == entry['triggers'],
+                            f'{label}: objective {token} trigger list changed at {later["phase"]}')
     unresolved = doc.get('unresolved') or []
     require(isinstance(unresolved, list) and all(isinstance(note, str) for note in unresolved),
             f'{label}: unresolved must be a list of strings')
@@ -480,6 +514,8 @@ def put(table, key, value, label):
         for field, new in value.items():
             if old[field] is None:
                 old[field] = new
+            elif field == 'position':
+                pass  # positions are cross-checks only; the first authored source is kept
             else:
                 require(new is None or new == old[field], f'{label}: conflicting authored {field} for {key}')
         return
@@ -541,12 +577,36 @@ def add_triggers(model, objective, triggers, label):
     entry['triggers'].extend(t for t in triggers if t not in entry['triggers'])
 
 
+def authored_position(value):
+    """[x, y, z] from an authored `position_xyz` list or `position` {x, y, z}; None when absent."""
+    if isinstance(value, dict):
+        value = [value.get(axis) for axis in 'xyz']
+    if isinstance(value, list) and len(value) == 3 and all(type(v) in (int, float) for v in value):
+        return [float(v) for v in value]
+    return None
+
+
+def distance(left, right):
+    return math.dist(left, right)
+
+
+def position_check(pairs):
+    """Secondary check of token joins: {checked, max_distance_m, over_tolerance} (reported only)."""
+    rows = [(token, distance(census, authored)) for token, census, authored in pairs
+            if census is not None and authored is not None]
+    return {'checked': len(rows), 'tolerance_m': POSITION_CHECK_TOLERANCE_M,
+            'max_distance_m': round(max((d for _, d in rows), default=0.0), 4),
+            'over_tolerance': [{'token': token, 'distance_m': round(d, 4)}
+                               for token, d in rows if d > POSITION_CHECK_TOLERANCE_M]}
+
+
 def add_spawn(model, row, label):
     name = hex32(row['name_token'] if 'name_token' in row else row['token'], label)
     entry = {'kind': row.get('kind'), 'spawn_type_name': row.get('spawn_type_name'),
              'spawn_type': row.get('spawn_type'), 'team': row.get('team'), 'vehicle_type_token': None}
     if row.get('vehicle_type_token') not in (None, ''):
         entry['vehicle_type_token'] = hex32(row['vehicle_type_token'], label)
+    entry['position'] = authored_position(row.get('position_xyz', row.get('position')))
     put(model['spawns'], name, entry, label)
     return name
 
@@ -617,7 +677,8 @@ def adapt_supply(model, doc, game_map, label):
             f'{label}: supply placements are not from the 2.12 level overlay')
     for row in doc['placements']:
         put(model['supply'], hex32(row['instance_name_token'], label),
-            {'authored_order': uint(row['authored_order'], 0xffff, label)}, label)
+            {'authored_order': uint(row['authored_order'], 0xffff, label),
+             'position': authored_position((row.get('box') or {}).get('center'))}, label)
 
 
 def adapt_neutral(model, doc, game_map, label):
@@ -639,7 +700,8 @@ def adapt_neutral(model, doc, game_map, label):
         add_forward(model, hex32(row['objective_token'], label), hex32(row['spawn_token'], label),
                     row.get('fsp_type'), label)
     for row in doc.get('supply', []):
-        put(model['supply'], hex32(row['token'], label), {'authored_order': row.get('authored_order')}, label)
+        put(model['supply'], hex32(row['token'], label),
+            {'authored_order': row.get('authored_order'), 'position': authored_position(row.get('position'))}, label)
     for row in doc.get('emplacements', []):
         model['emplacement_spawns'].add(hex32(row['spawn_token'], label))
     for row in doc.get('platoons', []):
@@ -726,14 +788,14 @@ def join_objectives(census, authored, trigger_orders=None):
     basis = None
     for token, entry in bound.items():
         authored_triggers = authored['objectives'][token]['triggers']
-        if decoded_order is not None:
+        if 'triggers' not in entry and decoded_order is not None:
+            # Fallback: the order the raw-body handle scan found (decode-v212-census-triggers.py).
             require(token in decoded_order, f'{label}: decoded trigger order lacks objective {token}')
-            entry = dict(entry, triggers=decoded_order[token])
+            entry = dict(entry, triggers=decoded_order[token], triggers_basis='census_handle_scan')
         if 'triggers' in entry:
-            if authored_triggers is not None:
-                require(sorted(entry['triggers']) == sorted(authored_triggers),
-                        f'{label}: census triggers of {token} differ from the authored ones')
-            triggers, kind = entry['triggers'], 'census'
+            require(sorted(entry['triggers']) == sorted(authored_triggers or []),
+                    f'{label}: census triggers of {token} differ from the authored ones')
+            triggers, kind = entry['triggers'], entry.get('triggers_basis', 'census')
         elif authored_triggers:
             triggers, kind = authored_triggers, 'authored_order'
         else:
@@ -938,6 +1000,9 @@ def join_spawns(census, authored, objectives):
     layer = header('mag_v212_spawn_pool_bindings', census, authored)
     layer.update({'client_entity_family': FAMILY['spawn'], 'index_basis': basis, 'squad_basis': squad_basis,
                   'forward_spawn_basis': forward_basis, 'forward_spawn_comparison': compare,
+                  'position_check': position_check([(token, entry.get('position'),
+                                                     authored['spawns'][token]['position'])
+                                                    for token, entry in bound.items()]),
                   'unresolved_links': sorted(entry['token'] for entry in family['by_slot'].values()
                                              if entry['token'] and entry.get('links', {}).get('linked_unresolved')),
                   'pool_order_equals_index': None if not position else
@@ -974,18 +1039,34 @@ def join_supply(census, authored):
     empty = {'by_slot': {}, 'allocation_order': None}
     supply = loaded.get(FAMILY['supply'], empty)
     placements = loaded.get(FAMILY['emplacement'], empty)
-    providers = []
+    providers, unjoined = [], []
+    by_position = {token: row['position'] for token, row in authored['supply'].items() if row['position']}
     for entry in sorted(supply['by_slot'].values(), key=lambda e: e['slot']):
-        if entry['token'] is None:
+        token, join_kind, gap = entry['token'], 'token', None
+        if token is None:
+            # No name token: the authored placement at this position, within the tolerance, and
+            # unambiguously nearer than any other.
+            if entry.get('position') is None or not by_position:
+                unjoined.append(entry['slot'])
+                continue
+            ranked = sorted((distance(entry['position'], position), name) for name, position in by_position.items())
+            gap, token = ranked[0]
+            require(gap <= SUPPLY_POSITION_TOLERANCE_M,
+                    f'{label}: supply slot {entry["slot"]} is {gap:.3f} m from the nearest authored placement')
+            require(len(ranked) == 1 or ranked[1][0] - gap >= SUPPLY_AMBIGUITY_M,
+                    f'{label}: supply slot {entry["slot"]} matches more than one authored placement')
+            join_kind, gap = 'position', round(gap, 4)
+        elif token not in authored['supply'] and entry['created_by'] == 'unknown':
             continue
-        if entry['token'] not in authored['supply'] and entry['created_by'] == 'unknown':
-            continue
-        require(entry['token'] in authored['supply'], f'{label}: census supply token {entry["token"]} is not authored')
+        require(token in authored['supply'], f'{label}: census supply token {token} is not authored')
+        require(token not in {row['token'] for row in providers},
+                f'{label}: two census supply points join the authored placement {token}')
         require('allocation_ordinal' in entry or entry['created_by'] == 'unknown',
-                f'{label}: supply {entry["token"]} has no allocation ordinal')
-        providers.append({'token': entry['token'], 'slot': entry['slot'], 'packed_id': entry['packed_id'],
+                f'{label}: supply {token} has no allocation ordinal')
+        providers.append({'token': token, 'slot': entry['slot'], 'packed_id': entry['packed_id'],
                           'allocation_ordinal': entry.get('allocation_ordinal'),
-                          'authored_order': authored['supply'][entry['token']]['authored_order']})
+                          'authored_order': authored['supply'][token]['authored_order'],
+                          'join': join_kind, 'position_distance_m': gap})
     ordinals = [row['allocation_ordinal'] for row in providers if row['allocation_ordinal'] is not None]
     require(len(set(ordinals)) == len(ordinals), f'{label}: duplicate supply allocation ordinal')
     emplacements = []
@@ -1011,6 +1092,12 @@ def join_supply(census, authored):
     require(len(set(ordinals)) == len(ordinals), f'{label}: duplicate emplacement allocation ordinal')
     layer = header('mag_v212_supply_bindings', census, authored)
     layer.update({'supply': {'client_entity_family': FAMILY['supply'], 'providers': providers,
+                             'unjoined_slots': unjoined,
+                             'position_tolerance_m': SUPPLY_POSITION_TOLERANCE_M,
+                             'position_check': position_check(
+                                 [(row['token'], supply['by_slot'][row['slot']].get('position'),
+                                   authored['supply'][row['token']]['position'])
+                                  for row in providers if row['join'] == 'token']),
                              'allocation_order': supply['allocation_order'],
                              'unbound_authored_tokens': sorted(set(authored['supply'])
                                                                - {row['token'] for row in providers})},
