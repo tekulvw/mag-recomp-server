@@ -598,3 +598,24 @@ The `bind` stages take census-bound 2.12 spawn catalogs (`pool_census` qualifica
 identities) and hospital placements, and a 2.12 structure catalog; they write the unchanged
 runtime schemas. Any v1.0 identity or capture evidence in an input is refused. The v1.0 path now
 takes `--source-set retail-v1.0` and is otherwise unchanged.
+
+## 2.12 infantry and underbarrel launchers
+
+```sh
+python3 tools/extraction/project-retail-infantry-rockets.py --source-set retail-v2.12 \
+  --item-catalog ITEMS --armory ARMORY --game-archive GAME_OVERLAY --elf ENGINE \
+  --native-witnesses WITNESSES --output RULES [--proof-output PROOF]
+python3 tools/extraction/project-retail-underbarrel-launchers.py --source-set retail-v2.12 \
+  --item-catalog ITEMS --armory ARMORY --depot DEPOT --game-archive GAME_OVERLAY --elf ENGINE \
+  --native-witnesses WITNESSES [--hosts stock|depot] --output RULES --proof-output PROOF
+```
+
+Infantry launchers are the Heavy launcher and HeavySight of the 2.12 Armory class default kit with an
+equipped Heavy slot; the age grace and projectile facts come from the `rocket_launch` section, the
+launcher code witnesses from `rocket_infantry`. 2.12 no longer grants launchers through skills (its
+skill table holds modifiers): rifle underbarrel launchers and their rifles are 2.12 Supply Depot
+purchases (`extract-retail-v212-depot.py`, checked against the Armory). `stock` hosts are the default
+kits' Primary rifles; `depot` adds every Depot rifle whose only launcher the Depot sells, and is
+refused while that exceeds the runtime's three variants per faction. The attachment slot is the
+`rocket_underbarrel` section's three agreeing slot places. In the rules, the Armory stands for the
+v1.0 item bindings and bootstrap and the Depot for the v1.0 skill purchases.
