@@ -177,3 +177,9 @@ class SeatVisibilityV212Test(unittest.TestCase):
         bad = dict(ground, vehicles=[dict(ground['vehicles'][0], passenger_seats=[1, 2, 3])])
         with self.assertRaises(ValueError):
             VISIBILITY['project_v212'](bad, GAME, members.__getitem__)
+
+
+class CanonicalQuaternionTest(unittest.TestCase):
+    def test_w_is_never_negative(self):
+        self.assertEqual(TOOL['canonical_quaternion']([0.1, 0.2, 0.3, -0.9]), [-0.1, -0.2, -0.3, 0.9])
+        self.assertEqual(TOOL['canonical_quaternion']([0.0, 1.0, 0.0, 0.0]), [0.0, 1.0, 0.0, 0.0])
