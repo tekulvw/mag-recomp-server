@@ -786,6 +786,61 @@ fn seat_messages_name_the_engine_emplacement() {
     );
 }
 
+/// 2.12 APCs seat passengers in 5..=15 (behind the driver, the turret and
+/// three gunports) at whatever ground slot the census names (below the
+/// client's 32). Seat bytes and ground indices pass unchanged both ways: the
+/// transcoder holds no v1.0 seat count or APC slot.
+#[test]
+fn v212_apc_seats_and_census_slots_pass_unchanged() {
+    use super::super::live::{Dialect, Inbound, LiveConfig};
+    let opt_in = super::super::OptIn::from_value(Some("1")).unwrap();
+    let dialect = Dialect::new(opt_in, LiveConfig::default());
+    let message = |id: [u8; 2], vehicle: u32, seat: u32| {
+        let mut out = id.to_vec();
+        out.extend(vehicle.to_be_bytes());
+        out.extend(seat.to_be_bytes());
+        out.extend(0x0380_0001u32.to_be_bytes());
+        out
+    };
+    for (slot, seat) in [(20u32, 15u32), (31, 5), (9, 11)] {
+        assert_eq!(
+            dialect.inbound(&message([0x02, 0x28], 0x0100_0000 | slot, seat)),
+            Ok(Inbound::Forward(message(
+                [0x02, 0x16],
+                0x0100_0000 | slot,
+                seat
+            )))
+        );
+        // A seated character's state names ground type 1, the slot and seat.
+        let state = 0x0e01_0000 | slot << 8 | seat;
+        let mut out = BitOut::new();
+        out.write(0x0008, 16).unwrap();
+        out.write(41, 32).unwrap();
+        out.write(0, 32 + 16).unwrap();
+        out.write(1 << 3, V212_TYPE_BITS).unwrap();
+        out.write(500, 32).unwrap();
+        out.write(1, 1).unwrap();
+        out.write(7, 16).unwrap();
+        out.write(0, 4).unwrap();
+        out.write(1, 1).unwrap();
+        out.write(state.into(), 32).unwrap();
+        out.write(0, 18).unwrap();
+        out.write(0, 1).unwrap();
+        let back = to_v1(&out.finish(), 1, &IndexMap::default()).unwrap();
+        let mut b = BitIn::new(&back.bytes);
+        skip(&mut b, 16 + 32 + 32 + 16 + V1_TYPE_BITS + 32 + 1 + 16 + 4);
+        assert_eq!(b.read(1).unwrap(), 1);
+        assert_eq!(b.read(32).unwrap(), u64::from(state));
+    }
+    // Every census ground slot has its turret-0 Turret; turret 1 (the 2.12
+    // APC gunports, which the worker does not admit) only below slot 8.
+    use super::super::live_vehicles::{Parent, turret_slot};
+    for slot in 0..32 {
+        assert_eq!(turret_slot(Parent::Ground, slot, 0), Some(32 + slot));
+    }
+    assert_eq!(turret_slot(Parent::Ground, 8, 1), None);
+}
+
 /// Objective interactions (03EA) carry flagged handles both ways; the
 /// flag-agnostic conversion leaves them exactly as the handle conversion did.
 #[test]

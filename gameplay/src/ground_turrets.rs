@@ -89,12 +89,19 @@ impl PolicyKind {
         }
     }
 
-    fn placements(self, game_type: i8) -> usize {
-        match self {
+    /// v1.0 placements per profile (engine-proven rosters: eight Domination
+    /// APCs, four Acquisition APCs and four Escorts). 2.12 rules have no fixed
+    /// count: each profile names its map's vehicles, and the active profile
+    /// must cover every source of its kind in the loaded Ground catalog.
+    fn placements(self, game_type: i8, v212: bool) -> Option<usize> {
+        if v212 {
+            return None;
+        }
+        Some(match self {
             Self::Apc if game_type == 2 => 8,
             Self::Apc => 4,
             Self::Escort => 4,
-        }
+        })
     }
 }
 
@@ -205,7 +212,8 @@ impl Rules {
         if game_type == 1 && kind == PolicyKind::Apc && !grounds.has_acquisition_apc_crew() {
             return Err("acquisition_apc_crew_catalog_required");
         }
-        let expected_placements = kind.placements(game_type);
+        let v212 = source.retail_elf_sha256 == crate::retail_build::V212.engine;
+        let expected_placements = kind.placements(game_type, v212);
         if [
             &source.item_catalog_sha256,
             &source.retail_elf_sha256,
@@ -270,7 +278,9 @@ impl Rules {
                 || !valid_hash(&profile.ground_catalog_sha256)
                 || !spawn_hashes.insert(&profile.spawn_catalog_sha256)
                 || !ground_hashes.insert(&profile.ground_catalog_sha256)
-                || profile.vehicles.len() != expected_placements
+                || expected_placements.map_or(profile.vehicles.is_empty(), |expected| {
+                    profile.vehicles.len() != expected
+                })
                 || profile.vehicles.iter().any(|vehicle| {
                     vehicle.vehicle_index >= 32
                         || vehicle.spawn_point_index >= 128
@@ -293,12 +303,12 @@ impl Rules {
             return Err("invalid_ground_turret_profile");
         }
         let active = active.ok_or("ground_turret_profile_required")?;
-        if game_type == 1
+        if (game_type == 1 || v212)
             && grounds
                 .creations()
                 .filter(|vehicle| grounds.source_spawn_type(vehicle) == Some(kind.spawn_type()))
                 .count()
-                != expected_placements
+                != expected_placements.unwrap_or(active.vehicles.len())
         {
             return Err("ground_turret_placement_mismatch");
         }
@@ -309,6 +319,8 @@ impl Rules {
                 let vehicle = grounds
                     .vehicle(row.vehicle_index)
                     .ok_or("ground_turret_placement_mismatch")?;
+                // 2.12 Escorts author the v1.0 layout too (MaxOccupancy 8,
+                // passenger seats 2..=9 on cougar, maultier and bushmaster).
                 if grounds.source_spawn_type(vehicle) != Some(kind.spawn_type())
                     || (kind == PolicyKind::Escort
                         && (vehicle.maximum_occupancy != Some(8)
@@ -573,5 +585,17 @@ mod crew_scope_tests {
             Err("ground_turret_source_mismatch")
         );
         assert_eq!(PolicyKind::for_schema(schema, 1), Ok(PolicyKind::Apc));
+    }
+
+    #[test]
+    fn v1_rosters_stay_fixed_and_2_12_profiles_name_their_own() {
+        assert_eq!(PolicyKind::Apc.placements(2, false), Some(8));
+        assert_eq!(PolicyKind::Apc.placements(1, false), Some(4));
+        assert_eq!(PolicyKind::Escort.placements(1, false), Some(4));
+        for game_type in [1, 2] {
+            for kind in [PolicyKind::Apc, PolicyKind::Escort] {
+                assert_eq!(kind.placements(game_type, true), None);
+            }
+        }
     }
 }
