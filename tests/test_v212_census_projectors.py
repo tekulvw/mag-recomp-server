@@ -290,6 +290,40 @@ class SpawnPoolBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'pool-census objective catalog'):
             self.builder.bind_pool(self.catalog(0), self.layer, {'points': [point]}, objectives, b'objectives')
 
+    def test_census_without_active_keeps_authored_active_and_sabotage_drop_radius(self):
+        # The client's decoded `enabled` byte is not the Active flag: a layer from client files has
+        # no Active, so the authored 2.12 flag stands and the provenance says so.
+        doc = JT['census']()
+        for phase in doc['phases'][:2]:
+            for row in phase['families']['39']['entries']:
+                row.pop('active', None)
+        layer = v212_census.spawn_pool(spawn_raw(doc), MAP)
+        result = self.builder.bind_pool(self.catalog(2), layer)
+        self.assertEqual(json.loads(result['source'])['pool_census']['active_basis'], 'authored')
+        self.assertEqual([row['active'] for row in result['maps'][0]['locations']],
+                         [True, True, False, False, False])
+        self.assertEqual(json.loads(self.builder.bind_pool(self.catalog(2), self.layer)['source'])
+                         ['pool_census']['active_basis'], 'census')
+        doc['phases'][0]['families']['39']['entries'][0]['active'] = True
+        with self.assertRaisesRegex(SystemExit, 'for some spawn points only'):
+            self.builder.bind_pool(self.catalog(2), v212_census.spawn_pool(spawn_raw(doc), MAP))
+        # 2.12 Sabotage drop zones author radius 0 or 20; the pose does not use it, the provenance keeps it.
+        objectives = {'format': 'mag_retail_objective_catalog', 'map_name': MAP,
+                      'source': {'source_image_sha256': ENGINE, 'capture_qualification': 'v212_pool_census',
+                                 'binding_capture_sha256': 'c' * 64},
+                      'objects': [{'token': h(OBJ['a']), 'object_index': 2}]}
+        for radius in (0.0, 20.0):
+            point = {'name_token': h(SPAWN['fwd']), 'spawn_type': 5, 'category': 2, 'active': False,
+                     'user_class': 0, 'snap_to_terrain': False, 'radius': radius, 'position_xyz': [3.0, 2.0, 3.0],
+                     'rotation_xyz': [0, 90, 0]}
+            result = self.builder.bind_pool(self.catalog(0), self.layer, {'points': [point]}, objectives, b'o')
+            self.assertEqual(json.loads(result['source'])['forward_spawn_projection']['authored_radius_m'],
+                             {'2': radius})
+            self.assertEqual(result['maps'][0]['locations'][2]['parachute']['spacing_m'], 10.0)
+        point['radius'] = -1.0
+        with self.assertRaisesRegex(SystemExit, 'invalid drop radius'):
+            self.builder.bind_pool(self.catalog(0), self.layer, {'points': [point]}, objectives, b'o')
+
     def test_refuses_a_catalog_or_census_that_disagrees(self):
         catalog = self.catalog(2)
         catalog['maps'][0]['locations'][0]['active'] = False

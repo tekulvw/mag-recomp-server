@@ -156,6 +156,7 @@ def census_family(number, body, label):
         entry = {'slot': slot, 'packed_id': packed_id, 'token': token, 'class': row['class'],
                  'created_by': creator}
         for key, kind in (('allocation_ordinal', int), ('network_state', int), ('team', int), ('active', bool),
+                          ('enabled', bool),
                           ('point_index', int), ('owner_team', int), ('fsp_type', int), ('spawn_type', int),
                           ('net_index', int)):
             if row.get(key) is not None:
@@ -179,6 +180,12 @@ def census_family(number, body, label):
         for key in ('forward_spawn_unresolved', 'linked_unresolved'):
             if links.get(key):
                 entry.setdefault('links', {})[key] = True
+        other = links.get('linked_other')
+        if other is not None:
+            require(isinstance(other, dict) and type(other.get('family')) is int, f'{label}: invalid linked_other')
+            entry.setdefault('links', {})['linked_other'] = {
+                'family': other['family'], 'packed_id': hex32(other['packed_id'], f'{label} linked_other'),
+                'token': hex32(other['token'], f'{label} linked_other')}
         if row.get('decoded_fields'):
             entry['decoded_fields'] = True
         if row.get('position') is not None:
@@ -266,6 +273,8 @@ SUPPLY_AMBIGUITY_M = 1.0
 POSITION_CHECK_TOLERANCE_M = 0.05
 # A decoded reference the normaliser could not resolve: reported, never used as a link.
 UNRESOLVED = 'unresolved'
+# Spawn-point links the joins use: ground, helo, emplacement, turret.
+LINKED_FAMILIES = (1, 2, 14, 21)
 
 
 def reference(value, family, label):
@@ -322,8 +331,13 @@ def decoded(number, item, label):
                 links['forward_spawn_packed_id'], links['forward_spawn_token'] = target
     elif number == FAMILY['spawn']:
         if fields.get('enabled') is not None:
-            require(type(fields['enabled']) is bool, f'{label}: invalid enabled')
-            entry['active'] = fields['enabled']
+            # The client decodes the spawn point's enabled byte (+125) as a number (0/1). It is not the
+            # authored Active flag: on the 2.12 Sabotage maps it is 0 on every point, the authored
+            # insertion points included, at load and 15 s and 60 s into the match. Kept as `enabled`.
+            enabled = fields['enabled']
+            require(type(enabled) is bool or (type(enabled) is int and enabled in (0, 1)),
+                    f'{label}: invalid enabled')
+            entry['enabled'] = bool(enabled)
         if fields.get('spawn_type') is not None:
             entry['spawn_type'] = uint(fields['spawn_type'], 255, f'{label} spawn_type')
         if fields.get('team') is not None:
@@ -332,9 +346,15 @@ def decoded(number, item, label):
         if linked == UNRESOLVED:
             links['linked_unresolved'] = True
         elif linked is not None:
-            require(isinstance(linked, dict) and linked.get('family') in (1, 2, 14, 21),
-                    f'{label}: linked entity is not a vehicle, emplacement or turret')
-            links['linked_packed_id'], links['linked_token'] = reference(linked, linked['family'], label)
+            require(isinstance(linked, dict) and type(linked.get('family')) is int and 0 <= linked['family'] <= 0x7f,
+                    f'{label}: invalid linked entity')
+            target = reference(linked, linked['family'], label)
+            if linked['family'] in LINKED_FAMILIES:
+                links['linked_packed_id'], links['linked_token'] = target
+            else:
+                # Another kind of entity (the Sabotage maps link one spawn point to a family-37 entity):
+                # reported, never used as a vehicle, emplacement or turret link.
+                links['linked_other'] = {'family': linked['family'], 'packed_id': target[0], 'token': target[1]}
     if links:
         entry['links'] = links
     return entry
@@ -347,15 +367,19 @@ def client_document(doc, label):
             f'{label}: census engine is not the {source_sets.V212} engine'
             + (' (it is the v1.0 engine)' if doc.get('source_image_sha256') == v1 else ''))
     phase = client_phase(doc, label)
-    require(doc.get('consistent') is True, f'{label}: the joins of this row disagree (inconsistent families)')
     row = doc.get('row')
     require(isinstance(row, dict), f'{label}: census label did not parse: {doc.get("row_error")}')
     require(row.get('mode') in CLIENT_MODES, f'{label}: invalid row mode')
-    families, notes_decoded = {}, []
+    families, notes_decoded, notes_skipped = {}, [], []
     for key, body in (doc.get('families') or {}).items():
         require(re.fullmatch(r'[0-9]{1,2}', key) and body.get('family') == int(key),
                 f'{label}: invalid family {key!r}')
         number = int(key)
+        if number not in FAMILY_NAME:
+            # A family no layer reads (characters, effects, ...; `--families all`) is not checked or
+            # kept: its entries may differ between joins or repeat a creator's name token.
+            notes_skipped.append(number)
+            continue
         require(body.get('consistent') is True and isinstance(body.get('rows'), list),
                 f'{label}: family {number} differs between joins')
         if body.get('kind') is not None and number in CLIENT_KINDS:
@@ -380,6 +404,8 @@ def client_document(doc, label):
                          'contiguous_from_zero': allocation.get('contiguous_from_zero')}
     notes = [f'excluded snapshot {item.get("file")} family {item.get("type")}: {item.get("reason")}'
              for item in doc.get('excluded') or []] + notes_decoded
+    if notes_skipped:
+        notes.append('families not read by any layer, skipped: ' + ', '.join(map(str, sorted(notes_skipped))))
     if doc.get('token_semantics'):
         notes.append('token_semantics: ' + str(doc['token_semantics']))
     return {
@@ -423,7 +449,8 @@ def load_census_group(raws, label='census'):
     for doc in docs[1:]:
         require(doc['map'] == merged['map'] and doc['row'] == merged['row'], f'{label}: files of different rows')
         merged = dict(merged, phases=merged['phases'] + doc['phases'],
-                      unresolved=merged.get('unresolved', []) + doc.get('unresolved', []))
+                      unresolved=merged.get('unresolved', []) + [note for note in doc.get('unresolved', [])
+                                                                 if note not in merged.get('unresolved', [])])
     census = validate_census(merged, label)
     census['sha256'] = sorted(sha(raw) for _, raw in raws)
     return census
@@ -672,6 +699,37 @@ def adapt_spawn_catalog(model, doc, game_map, label):
         add_spawn(model, location, label)
 
 
+SQUAD_NAMES = {'Alpha': 0, 'Bravo': 1, 'Charlie': 2, 'Delta': 3}
+
+
+def adapt_spawn_extraction(model, doc, game_map, label):
+    """One map of extract-retail-spawns.py: authored points and their structured squad links
+    (PlatoonProperties.SquadProps_*.SpawnPoints, each with its list slot). Gives the squads'
+    authored point lists, drop zones included, which a built spawn catalog leaves out."""
+    require((doc.get('map') or {}).get('map') == game_map, f'{label}: authored map is {(doc.get("map") or {}).get("map")}')
+    source = doc.get('source') or {}
+    require(source.get('archive_sha256') == source_sets.identity(source_sets.V212, source_sets.level_role(game_map))
+            and source.get('clv_sha256') == source_sets.level_clv(source_sets.V212, game_map),
+            f'{label}: spawn extraction is not the 2.12 level of {game_map}')
+    require(not doc.get('unresolved_squad_references'), f'{label}: unresolved authored squad references')
+    lists = {}
+    for row in doc['points']:
+        name = add_spawn(model, row, label)
+        for link in row.get('squad_links') or []:
+            require(link.get('squad') in SQUAD_NAMES, f'{label}: unknown squad {link.get("squad")!r}')
+            key = (uint(link['team'], 2, label), uint(link['platoon_id'], 15, label), SQUAD_NAMES[link['squad']])
+            lists.setdefault(key, []).append((uint(link['slot'], 255, label), name))
+    for (team, platoon, squad), members in lists.items():
+        require(len({slot for slot, _ in members}) == len(members), f'{label}: duplicate squad list slot')
+        add_squad(model, {'team': team, 'platoon': platoon, 'squad': squad,
+                          'spawns': [name for _, name in sorted(members)]}, label)
+
+
+def is_spawn_extraction(doc):
+    return (isinstance(doc, dict) and 'format' not in doc
+            and {'map', 'source', 'points', 'parser_audit'} <= set(doc))
+
+
 def adapt_supply(model, doc, game_map, label):
     require(doc['map'] == game_map, f'{label}: authored map is {doc["map"]}')
     level = doc['source']['level_archive_sha256']
@@ -728,8 +786,11 @@ def load_authored(inputs, game_map):
         for identity in refused:
             require(identity not in text, f'{label}: authored input carries the v1.0 identity {identity[:8]}')
         doc = parse(raw, label)
-        require(isinstance(doc, dict) and doc.get('format') in ADAPTERS, f'{label}: unsupported authored format')
-        role, adapt = ADAPTERS[doc['format']]
+        if is_spawn_extraction(doc):
+            role, adapt = 'spawn_extraction', adapt_spawn_extraction
+        else:
+            require(isinstance(doc, dict) and doc.get('format') in ADAPTERS, f'{label}: unsupported authored format')
+            role, adapt = ADAPTERS[doc['format']]
         adapt(model, doc, game_map, label)
         model['roles'].setdefault(role, []).append(sha(raw))
     for key, entry in model['objectives'].items():
@@ -921,7 +982,8 @@ def join_spawns(census, authored, objectives):
             f'{label}: duplicate spawn point index')
     points = [{'token': token, 'index': index_of(entry), 'slot': entry['slot'],
                'pool_position': position.get(entry['packed_id']), 'packed_id': entry['packed_id'],
-               'class': entry['class'], 'active': entry.get('active'), 'spawn_type': entry.get('spawn_type'),
+               'class': entry['class'], 'active': entry.get('active'), 'enabled': entry.get('enabled'),
+               'spawn_type': entry.get('spawn_type'),
                'team': entry.get('team')}
               for token, entry in bound.items()]
     points.sort(key=lambda row: row['index'])
@@ -1007,6 +1069,10 @@ def join_spawns(census, authored, objectives):
                                                     for token, entry in bound.items()]),
                   'unresolved_links': sorted(entry['token'] for entry in family['by_slot'].values()
                                              if entry['token'] and entry.get('links', {}).get('linked_unresolved')),
+                  'other_links': [{'token': entry['token'], 'slot': entry['slot'],
+                                   **{f'linked_{key}': value for key, value in entry['links']['linked_other'].items()}}
+                                  for entry in sorted(family['by_slot'].values(), key=lambda e: e['slot'])
+                                  if entry.get('links', {}).get('linked_other')],
                   'pool_order_equals_index': None if not position else
                   all(row['index'] == row['pool_position'] for row in points) and not extra,
                   'points': points, 'unbound_authored_tokens': sorted(set(authored['spawns']) - set(bound)),

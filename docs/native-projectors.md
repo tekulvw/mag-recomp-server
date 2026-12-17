@@ -627,6 +627,28 @@ fills:
 Anything still undecoded (trigger order, squad contents) stays null and is listed under the
 Domination core layer's `missing`.
 
+What the first real Sabotage captures showed, and how the joiner reads it:
+
+- The spawn point's decoded `enabled` byte is 0 on every point of the three Sabotage maps, the
+  authored insertion points included, at load and 15 s and 60 s into the match. It is not the
+  authored Active flag, so the layer keeps it as `enabled` and leaves `active` null.
+  `build-retail-spawn-catalog.py` then keeps the authored 2.12 Active flag
+  (`pool_census.active_basis: authored`); a census that does give Active must match it.
+- A spawn point may be linked to an entity of a family no join reads (each Sabotage map links one
+  drop zone to a family-37 entity). It is reported under `other_links`, never used as a vehicle,
+  emplacement or turret link.
+- With `--families all` the client files carry families no layer reads (characters, effects).
+  They are skipped and named once in `unresolved`; they may differ between joins or repeat a
+  creator's token.
+- Sabotage squads: the census does not list squad contents, and a built spawn catalog leaves the
+  drop zones out of its squads. The per-map `extract-retail-spawns.py` output, given as another
+  `--authored` input (2.12 level and CLV checked), supplies each squad's authored point list in
+  list-slot order, drop zones included (`squad_basis: authored_formula`), so the forward-spawn
+  contract names the squads whose list holds the drop zone.
+- The 2.12 Sabotage drop zones author radius 0 (Cosmodrome, Kennicott) or 20 (Remote Comms), not
+  the Acquisition default 1. The parachute pose does not use the radius; the Sabotage forward
+  projection records it (`authored_radius_m`) instead of refusing it.
+
 Trigger order comes first from the objective's own trigger array, decoded by the client
 (`decoded.triggers`, the triggers' name tokens in array order; `trigger_index_basis:
 census_decoded_array`). It must name exactly the objective's authored 2.12 triggers and stay the
