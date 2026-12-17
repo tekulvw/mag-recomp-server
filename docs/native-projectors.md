@@ -280,6 +280,14 @@ against the engine). Besides `simm`, `uimm`, `toc_<scalar>` and `tocptr_f32x4`, 
 data places can read `tocptr_cstring` / `tocptr2_cstring` (a C string behind one or two
 pointers from the TOC cell) and `tocptr_u32x2|4|8` (a table of words behind the cell).
 
+`native-targets/v212-wave3-ground.json` holds the ground-vehicle places: the destruction material
+penetration cell the vehicle property factories load (sections `ground_lifecycle` and
+`helo_damage`, with the two 2.12 ground property factories as code witnesses that must load the
+same cell), the Helo inherited maximum health, the named-seat lookup the APC and Escort seat
+poses rely on (`apc_seat_pose`) and the APC turret field-registration, allocation and inventory
+code (`apc_wire_code`, informational: several of those functions have no confident 2.12
+counterpart, and the worker encodes its own wire layout and converts it at the 2.12 boundary).
+
 The 2.12 source set also pins `main_archive`, the effective global resources: the disc main
 archive with the content patches over it (`tools/collision/overlay_levels.py --global-resources`).
 2.12 hospital, hulk and vehicle models are patch members, so model readers take this overlay,
