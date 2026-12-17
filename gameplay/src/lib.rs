@@ -266,6 +266,7 @@ pub mod protocol_v212;
 pub mod replication;
 pub mod reply_budget;
 pub mod retail_armory;
+mod retail_build;
 pub mod retail_combat;
 #[cfg(test)]
 mod retail_firearm_coverage_tests;

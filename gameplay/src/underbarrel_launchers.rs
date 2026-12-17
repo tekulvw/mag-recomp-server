@@ -8,8 +8,6 @@ pub const ATTACHMENT_SLOT: usize = 17;
 pub(crate) const MAX_VARIANTS_PER_FACTION: usize = 3;
 const FACTION_COUNT: usize = 3;
 const APPLICATION: u32 = 20231;
-const ELF: &str = "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c";
-const ARCHIVE: &str = "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f";
 
 #[derive(Clone, Debug)]
 pub struct Catalog {
@@ -223,16 +221,20 @@ impl Catalog {
 }
 
 impl Source {
+    /// Every identity names one build. On 2.12 the Armory binds the wire IDs,
+    /// so the item-bindings input is the Armory itself.
     fn matches(&self, items: &ItemCatalog, native_elf: &str) -> bool {
         let Ok(combat) = items.retail_combat() else {
             return false;
         };
+        let Some(build) = crate::retail_build::by_engine(&self.retail_elf_sha256) else {
+            return false;
+        };
         let values = &self.input_sha256;
-        let provenance = combat.provenance();
-        native_elf == ELF
-            && self.retail_elf_sha256 == ELF
-            && self.retail_archive_sha256 == ARCHIVE
-            && items.raw()["build"]["source_archive_sha256"].as_str() == Some(ARCHIVE)
+        native_elf == build.engine
+            && self.retail_archive_sha256 == build.game_archive
+            && items.raw()["build"]["source_archive_sha256"].as_str() == Some(build.game_archive)
+            && (!build.is_v212() || values.item_bindings == values.armory)
             && [
                 &self.native_proof_sha256,
                 &values.skill_purchases,
@@ -240,15 +242,13 @@ impl Source {
             ]
             .into_iter()
             .all(|value| digest(value))
-            && [
-                ("original_retail_elf_sha256", &self.retail_elf_sha256),
-                ("source_archive_sha256", &self.retail_archive_sha256),
-                ("catalog_sha256", &values.items),
-                ("binding_report_sha256", &values.item_bindings),
-                ("bootstrap_sha256", &values.all_factions_bootstrap_loadouts),
-            ]
-            .into_iter()
-            .all(|(key, value)| digest(value) && provenance[key].as_str() == Some(value))
+            && build.combat_binds(
+                combat.provenance(),
+                &self.retail_archive_sha256,
+                &values.items,
+                &values.item_bindings,
+                &values.all_factions_bootstrap_loadouts,
+            )
     }
 }
 
@@ -436,6 +436,9 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
+    const ELF: &str = crate::retail_build::V1.engine;
+    const ARCHIVE: &str = crate::retail_build::V1.game_archive;
+
     pub(crate) fn synthetic_upgraded_catalog() -> Catalog {
         let mut catalog = synthetic_catalog();
         let stock = catalog.variants.clone();
@@ -613,8 +616,8 @@ pub(crate) mod tests {
             .unwrap()
             .remove(&absent_host_id);
         let incomplete_items = bind_items(&combat);
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(rules_path).unwrap();
+        std::fs::remove_file(path.clone()).unwrap();
+        std::fs::remove_file(rules_path.clone()).unwrap();
         let mut rules = json!({"schema":"mag_retail_underbarrel_launchers_v1","application_id":APPLICATION,
             "attachment_slot":ATTACHMENT_SLOT,"source":{"retail_elf_sha256":ELF,"retail_archive_sha256":ARCHIVE,
                 "native_proof_sha256":marker,"input_sha256":{"items":source,"item-bindings":marker,
@@ -684,6 +687,59 @@ pub(crate) mod tests {
         truncated["variants"].as_array_mut().unwrap().pop();
         assert!(load(&truncated, &full_items).is_err());
         assert!(load(&rules, &incomplete_items).is_err());
+
+        // The same rules as a complete 2.12 identity set: the 2.12 engine and
+        // game archive, 2.12 combat metadata, and the Armory as item bindings.
+        use crate::retail_build::{V1, V212};
+        items["build"]["source_archive_sha256"] = json!(V212.game_archive);
+        let item_bytes = serde_json::to_vec(&items).unwrap();
+        let v212_source = format!("{:x}", Sha256::digest(&item_bytes));
+        let v212_path = path.with_extension("v212.json");
+        std::fs::write(&v212_path, item_bytes).unwrap();
+        std::fs::write(
+            &rules_path,
+            json!({"schema_version":1,"applications":[20230,APPLICATION],
+            "character_damage":{"armor_rating_reduction":0,"armor_prevention_reduction":0,
+                "hit_location":0,"damage_type":10}})
+            .to_string(),
+        )
+        .unwrap();
+        let armory = "f".repeat(64);
+        combat["provenance"] = json!({"source_set":"retail-v2.12","engine_sha256":V212.engine,
+            "source_archive_sha256":V212.game_archive,"catalog_sha256":v212_source,
+            "armory_sha256":armory});
+        let v212_items = ItemCatalog::load_for_application(&v212_path, &rules_path, APPLICATION)
+            .unwrap()
+            .with_retail_combat(
+                crate::retail_combat::RetailCombatCatalog::from_json(&combat.to_string()).unwrap(),
+            );
+        std::fs::remove_file(v212_path).unwrap();
+        std::fs::remove_file(rules_path).unwrap();
+        let mut v212 = rules.clone();
+        v212["schema"] = json!("mag_retail_underbarrel_launchers_v2");
+        v212["variants"] = json!(&variants[..6]);
+        v212["source"] = json!({"retail_elf_sha256":V212.engine,
+            "retail_archive_sha256":V212.game_archive,"native_proof_sha256":marker,
+            "input_sha256":{"items":v212_source,"item-bindings":armory,
+                "all-factions-bootstrap-loadouts":marker,"skill-purchases":marker,"armory":armory}});
+        let load_on = |rules: &Value, engine: &str| {
+            Catalog::from_bytes(&serde_json::to_vec(rules).unwrap(), &v212_items, engine)
+        };
+        assert_eq!(load_on(&v212, V212.engine).unwrap().variants().len(), 6);
+        assert!(load_on(&v212, V1.engine).is_err());
+        for (pointer, value) in [
+            ("/source/retail_elf_sha256", V1.engine),
+            ("/source/retail_archive_sha256", V1.game_archive),
+            ("/source/input_sha256/item-bindings", marker.as_str()),
+        ] {
+            let mut mixed = v212.clone();
+            *mixed.pointer_mut(pointer).unwrap() = json!(value);
+            assert!(load_on(&mixed, V212.engine).is_err(), "{pointer}");
+        }
+        // v1.0 rules never bind 2.12 items and combat metadata.
+        let mut v1_rules = rules.clone();
+        v1_rules["source"]["input_sha256"]["items"] = json!(v212_source);
+        assert!(load_on(&v1_rules, V1.engine).is_err());
     }
 
     #[test]

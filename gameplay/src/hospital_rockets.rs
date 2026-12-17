@@ -10,16 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-const RETAIL_ELF_SHA256: &str = "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c";
-const RETAIL_GAME_SHA256: &str = "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f";
-/// The 2.12 install's game archive. Its weapon and ammo definitions are the
-/// v1.0 ones; 2.12 worlds bind the v1.0-derived rocket rules to it (with the
-/// same retail ELF, main archive and token overrides as v1.0).
-const RETAIL_V212_GAME_SHA256: &str =
-    "be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40";
-const RETAIL_MAIN_SHA256: &str = "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad";
-const TOKEN_OVERRIDE_SHA256: &str =
-    "2ef0ffb844d509ced081e1a181659b5c8b5b73c97ce766a8541e846ddff7e8bf";
+use crate::retail_build::{self, Build};
 const MAX_RULE_BYTES: usize = 1 << 20;
 const FACTION_COUNT: usize = 3;
 
@@ -325,23 +316,39 @@ impl Source {
         ]
         .into_iter()
         .all(|digest| valid_sha256(digest))
-            && self.retail_elf_sha256 == RETAIL_ELF_SHA256
+            && retail_build::by_engine(&self.retail_elf_sha256)
+                .is_some_and(|build| self.names_build(build, provenance))
             && self.retail_elf_sha256 == native_elf
             && self.retail_elf_sha256 == hospital.retail_elf_sha256
-            && [RETAIL_GAME_SHA256, RETAIL_V212_GAME_SHA256]
-                .contains(&self.retail_archive_sha256.as_str())
             && self.retail_archive_sha256 == hospital.retail_archive_sha256
             && items.raw()["build"]["source_archive_sha256"].as_str()
                 == Some(self.retail_archive_sha256.as_str())
             && provenance["source_archive_sha256"].as_str()
                 == Some(self.retail_archive_sha256.as_str())
-            && self.retail_main_sha256 == RETAIL_MAIN_SHA256
-            && self.token_override_sha256 == TOKEN_OVERRIDE_SHA256
             && self.item_catalog_sha256 == hospital.item_catalog_sha256
             && provenance["catalog_sha256"].as_str() == Some(self.item_catalog_sha256.as_str())
             && self.hospital_turrets_sha256 == format!("{:x}", Sha256::digest(hospital_rules))
             && self.vehicle_type_token != 0
             && self.vehicle_type_token == hospital.vehicle_type_token
+    }
+
+    /// The archives and token-override table belong to the engine's build.
+    /// 2.12 rules name the 2.12 game archive, main archive overlay and token
+    /// overrides, and 2.12 combat metadata. v1.0 rules keep the v1.0 main
+    /// archive and token overrides; they may still name the 2.12 game archive,
+    /// as worlds that bind the v1.0-derived rules on 2.12 do until 2.12 rules
+    /// replace them.
+    fn names_build(&self, build: &Build, provenance: &Value) -> bool {
+        let archive = self.retail_archive_sha256.as_str();
+        self.retail_main_sha256 == build.main_archive
+            && self.token_override_sha256 == build.token_override
+            && if build.is_v212() {
+                archive == build.game_archive
+                    && provenance["source_set"].as_str() == Some("retail-v2.12")
+                    && provenance["engine_sha256"].as_str() == Some(build.engine)
+            } else {
+                [build.game_archive, retail_build::V212.game_archive].contains(&archive)
+            }
     }
 }
 
@@ -520,10 +527,12 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
-    const ELF: &str = "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c";
-    const GAME: &str = "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f";
-    const MAIN: &str = "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad";
-    const OVERRIDES: &str = "2ef0ffb844d509ced081e1a181659b5c8b5b73c97ce766a8541e846ddff7e8bf";
+    use crate::retail_build::{V1, V212};
+    const ELF: &str = V1.engine;
+    const GAME: &str = V1.game_archive;
+    const MAIN: &str = V1.main_archive;
+    const OVERRIDES: &str = V1.token_override;
+    const RETAIL_V212_GAME_SHA256: &str = V212.game_archive;
 
     struct Fixture {
         rules: Value,
@@ -531,6 +540,9 @@ pub(crate) mod tests {
         hospital: Value,
         catalog_sha: String,
         archive: String,
+        /// The objective catalog's engine and any extra combat provenance.
+        elf: String,
+        provenance: Value,
     }
 
     impl Fixture {
@@ -623,6 +635,8 @@ pub(crate) mod tests {
                 hospital,
                 catalog_sha,
                 archive: GAME.into(),
+                elf: ELF.into(),
+                provenance: json!({}),
             }
         }
 
@@ -633,10 +647,13 @@ pub(crate) mod tests {
                 hit_location: 0,
                 damage_type: 10,
             };
+            let mut provenance = self.provenance.clone();
+            provenance["catalog_sha256"] = json!(self.catalog_sha);
+            provenance["source_archive_sha256"] = json!(self.archive);
             let combat = json!({"schema_version":2,"application_id":20231,"status":"synthetic",
                 "authority":{"bullet_damage":true,"armor_reduction":true,"body_damage":true,
                     "grenade_damage":false,"grenade_physics":false,"healing_schedule":false,"ammo_tokens":false},
-                "provenance":{"catalog_sha256":self.catalog_sha,"source_archive_sha256":self.archive},
+                "provenance":provenance,
                 "bullets":{},"armor":{},"grenades":{},"healing":{},"unsupported":{},
                 "body":(0..16).map(|location| json!({"location":location,"armor_area":0,
                     "multiplier":1.0,"source":{}})).collect::<Vec<_>>(),"limitations":[]});
@@ -650,8 +667,23 @@ pub(crate) mod tests {
                 &encode(&self.rules),
                 &self.items(),
                 &encode(&self.hospital),
-                ELF,
+                &self.elf,
             )
+        }
+
+        /// A complete 2.12 identity set: engine, game archive, main archive
+        /// overlay, token overrides and 2.12 combat metadata.
+        fn v212() -> Self {
+            let mut fixture = Self::new().with_archive(V212.game_archive);
+            fixture.elf = V212.engine.into();
+            fixture.provenance = json!({"source_set":"retail-v2.12","engine_sha256":V212.engine});
+            let source = &mut fixture.rules["source"];
+            source["retail_elf_sha256"] = json!(V212.engine);
+            source["retail_main_sha256"] = json!(V212.main_archive);
+            source["token_override_sha256"] = json!(V212.token_override);
+            fixture.hospital["source"]["retail_elf_sha256"] = json!(V212.engine);
+            fixture.bind_changed_hospital();
+            fixture
         }
 
         /// Every source names `archive` as the game archive.
@@ -723,6 +755,48 @@ pub(crate) mod tests {
         let mut mixed = Fixture::new().with_archive(RETAIL_V212_GAME_SHA256);
         mixed.rules["source"]["retail_archive_sha256"] = json!(GAME);
         assert_eq!(mixed.load().unwrap_err(), "hospital_rocket_source_mismatch");
+    }
+
+    #[test]
+    fn catalog_accepts_a_complete_v212_identity_set_and_never_a_mixed_one() {
+        assert_eq!(Fixture::v212().load().unwrap().variants().len(), 3);
+        for (pointer, value) in [
+            ("/source/retail_elf_sha256", V1.engine),
+            ("/source/retail_archive_sha256", V1.game_archive),
+            ("/source/retail_main_sha256", V1.main_archive),
+            ("/source/token_override_sha256", V1.token_override),
+        ] {
+            let mut mixed = Fixture::v212();
+            *mixed.rules.pointer_mut(pointer).unwrap() = json!(value);
+            assert_eq!(
+                mixed.load().unwrap_err(),
+                "hospital_rocket_source_mismatch",
+                "{pointer}"
+            );
+        }
+        // The objective catalog and hospital turret rules name the same engine.
+        let mut v1_world = Fixture::v212();
+        v1_world.elf = ELF.into();
+        assert!(v1_world.load().is_err());
+        let mut v1_hospital = Fixture::v212();
+        v1_hospital.hospital["source"]["retail_elf_sha256"] = json!(ELF);
+        v1_hospital.bind_changed_hospital();
+        assert!(v1_hospital.load().is_err());
+        // 2.12 rules need 2.12 combat metadata.
+        for key in ["source_set", "engine_sha256"] {
+            let mut v1_combat = Fixture::v212();
+            v1_combat.provenance[key] = json!(ELF);
+            assert!(v1_combat.load().is_err(), "{key}");
+        }
+        // v1.0 rules never take the 2.12 main archive or token overrides.
+        for (pointer, value) in [
+            ("/source/retail_main_sha256", V212.main_archive),
+            ("/source/token_override_sha256", V212.token_override),
+        ] {
+            let mut mixed = Fixture::new();
+            *mixed.rules.pointer_mut(pointer).unwrap() = json!(value);
+            assert!(mixed.load().is_err(), "{pointer}");
+        }
     }
 
     #[test]

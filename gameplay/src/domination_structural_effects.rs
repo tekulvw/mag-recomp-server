@@ -373,17 +373,12 @@ impl Catalog {
                 return Err("ambiguous_domination_structural_collision_resource");
             }
         }
-        const ORIGINAL_SHARED: [&str; 2] = [
-            "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad",
-            "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f",
-        ];
-        if !self.confirmed_absent_collision_tokens.is_empty()
-            && self.collision_lookup_archives != ORIGINAL_SHARED
-        {
+        let qualified_lookup = self.lookup_build().is_some();
+        if !self.confirmed_absent_collision_tokens.is_empty() && !qualified_lookup {
             return Err("unproved_domination_structural_collision_absence");
         }
         if !self.material_penetration_costs.is_empty()
-            && (self.collision_lookup_archives != ORIGINAL_SHARED
+            && (!qualified_lookup
                 || !self
                     .material_penetration_costs
                     .keys()
@@ -405,6 +400,24 @@ impl Catalog {
             return Err("incomplete_domination_structural_collision_references");
         }
         self.validate_published(objective_tokens)
+    }
+
+    /// The build whose shared archives (main, then game) the catalog searched
+    /// to confirm absent collision resources and read material penetration
+    /// costs: the v1.0 pair, or the 2.12 pair (main archive overlay and
+    /// script overlay) for a catalog of a pinned 2.12 level and CLV. A 2.12
+    /// pair on any other level, or a mixed pair, names no build.
+    fn lookup_build(&self) -> Option<&'static crate::retail_build::Build> {
+        use crate::retail_build::{V1, V212};
+        [&V1, &V212].into_iter().find(|build| {
+            self.collision_lookup_archives == [build.main_archive, build.game_archive]
+                && (!build.is_v212()
+                    || build.names_level(
+                        &self.map,
+                        &self.level_archive_sha256,
+                        &self.level_clv_sha256,
+                    ))
+        })
     }
 
     /// A published row names a distinct objective outside the placements, one
@@ -797,6 +810,69 @@ pub(crate) mod tests {
                 "00000023":{"source_sha256":digest,"events":[creation(0,"00000007","00000000")]}
             }
         })
+    }
+
+    #[test]
+    fn collision_absence_and_material_costs_need_one_build_s_shared_archives() {
+        use crate::retail_build::{V1, V212};
+        // Baku on 2.12: the clean level overlay and its CLV.
+        let (map, level, clv) = (
+            "mag_baku_final",
+            "d65df6f53bc824f574de5cd6be8abebe4bd552547ab2b3b8d0206fcaeead55d8",
+            "be77631333ceb10beb67c8a8145b8cc902cbece3a75a35ef1ce68b502dd3247a",
+        );
+        let costs: BTreeMap<String, f32> = (0..27)
+            .chain([255])
+            .map(|index| (index.to_string(), if index == 255 { -1. } else { 0.5 }))
+            .collect();
+        let catalog = |pair: [&str; 2], level: &str, clv: &str| {
+            let mut value = profile();
+            value["map"] = json!(map);
+            value["level_archive_sha256"] = json!(level);
+            value["level_clv_sha256"] = json!(clv);
+            value["unresolved_collision_tokens"] = json!([]);
+            value["confirmed_absent_collision_tokens"] = json!(["00000008"]);
+            value["collision_lookup_archives"] = json!(pair);
+            value["material_penetration_costs"] = json!(costs);
+            Catalog::from_json(&value.to_string())
+        };
+        let v1 = [V1.main_archive, V1.game_archive];
+        let v212 = [V212.main_archive, V212.game_archive];
+        assert!(catalog(v212, level, clv).is_ok());
+        // The v1.0 pair keeps its behaviour on any level.
+        assert!(catalog(v1, level, clv).is_ok());
+        assert!(catalog(v1, &"a".repeat(64), &"a".repeat(64)).is_ok());
+        // A 2.12 pair needs a pinned 2.12 level and CLV of the catalog's map;
+        // a mixed pair names no build.
+        for (pair, level, clv) in [
+            (v212, "a".repeat(64), clv.to_owned()),
+            (v212, level.to_owned(), "a".repeat(64)),
+            (
+                [V212.main_archive, V1.game_archive],
+                level.to_owned(),
+                clv.to_owned(),
+            ),
+            (
+                [V1.main_archive, V212.game_archive],
+                level.to_owned(),
+                clv.to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                catalog(pair, &level, &clv).unwrap_err(),
+                "unproved_domination_structural_collision_absence"
+            );
+        }
+        let mut other_map = profile();
+        other_map["map"] = json!("mag_canal_final");
+        other_map["level_archive_sha256"] = json!(level);
+        other_map["level_clv_sha256"] = json!(clv);
+        other_map["collision_lookup_archives"] = json!(v212);
+        other_map["material_penetration_costs"] = json!(costs);
+        assert_eq!(
+            Catalog::from_json(&other_map.to_string()).unwrap_err(),
+            "invalid_domination_material_penetration_costs"
+        );
     }
 
     #[test]
