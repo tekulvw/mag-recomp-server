@@ -181,7 +181,9 @@ def project_variants(source, catalog, ids, read_game, read_main, decode_model,
 # source family stays the worker's internal number (the worker renumbers at the 2.12 boundary).
 V1_CONTEXT = {'game_archive': GAME_ARCHIVE_SHA256, 'engine': RETAIL_ELF_SHA256, 'source_family': 35,
               'passenger_seats': {faction: PASSENGER_SEATS for faction in range(3)},
-              'maximum_occupancy': {faction: 8 for faction in range(3)}}
+              'maximum_occupancy': {faction: 8 for faction in range(3)},
+              'spawn_bound': lambda provenance, source:
+                  provenance['native_spawn_bindings_sha256'] == source['spawn_bindings_sha256']}
 
 
 def project_profiles(source, source_hash, pairs, vehicle_type, context=V1_CONTEXT):
@@ -209,7 +211,7 @@ def project_profiles(source, source_hash, pairs, vehicle_type, context=V1_CONTEX
                 and policy['has_bunkers'] is True and owner == FACTIONS.index(level['owner_faction'])
                 and pool['name'] == provenance['map'] == name and pool['runtime_indices_verified'] is True
                 and provenance['game_archive_sha256'] == context['game_archive']
-                and provenance['native_spawn_bindings_sha256'] == source['spawn_bindings_sha256']
+                and context['spawn_bound'](provenance, source)
                 and provenance['domination_ground_sources_sha256'] == source_hash
                 and provenance['level_archive_sha256'] == level['source']['archive_sha256']
                 and provenance['level_clv_sha256'] == level['source']['clv_sha256'],
@@ -497,7 +499,10 @@ def informational_code(witnesses_raw, engine_raw, section):
 def v212_context(facts):
     return {'game_archive': V212_GAME, 'engine': V212_ENGINE, 'source_family': 35,
             'passenger_seats': {faction: row['passenger_seats'] for faction, row in facts.items()},
-            'maximum_occupancy': {faction: row['maximum_occupancy'] for faction, row in facts.items()}}
+            'maximum_occupancy': {faction: row['maximum_occupancy'] for faction, row in facts.items()},
+            # A 2.12 spawn catalog names the census spawn layer it was bound with.
+            'spawn_bound': lambda provenance, source:
+                (provenance.get('pool_census') or {}).get('layer_sha256') in source.get('spawn_layer_sha256', [])}
 
 
 def check_v212_ground_source(source_raw):

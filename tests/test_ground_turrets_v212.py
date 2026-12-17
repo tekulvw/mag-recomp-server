@@ -137,12 +137,13 @@ class V212TurretVariantTests(unittest.TestCase):
                     vehicle.update(passenger_seats=seats, maximum_occupancy=11)
             for row in ground['seat_visibility']['vehicles']:
                 row['seats'] = [{'seat': s, 'occupant_visible': False} for s in [0, *seats]]
+        fixture.sources['spawn_layer_sha256'] = ['8' * 64]
         source_hash = sha(encode(fixture.sources))
         pairs = []
         for spawns, ground, level in fixture.profile_pairs:
             spawns['source'] = encode({
                 'map': spawns['active']['map_name'], 'game_archive_sha256': APC.V212_GAME,
-                'native_spawn_bindings_sha256': fixture.sources['spawn_bindings_sha256'],
+                'pool_census': {'layer_sha256': '8' * 64},
                 'domination_ground_sources_sha256': source_hash,
                 'level_archive_sha256': level['archive_sha256'], 'level_clv_sha256': level['clv_sha256']}).decode()
             spawn_raw = encode(spawns)

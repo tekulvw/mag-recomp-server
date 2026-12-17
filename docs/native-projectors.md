@@ -530,3 +530,29 @@ keeps one rule table per level). Nothing is padded: 2.12 authors 11 directional 
 authored 16 body areas), so a 2.12 policy has 11 rows and needs a worker that accepts them. The
 policy document has no provenance field (the worker refuses unknown fields); the tool prints the
 input identities.
+
+## 2.12 ground vehicle sources
+
+```sh
+python3 tools/extraction/project-retail-v212-ground-sources.py --source-set retail-v2.12 authored \
+  --game-archive GAME_ARCHIVE --main-archive MAIN_ARCHIVE \
+  --authored-spawns SPAWN_EXTRACTION.json [...] --output AUTHORED.json
+python3 tools/extraction/project-retail-v212-ground-sources.py --source-set retail-v2.12 bind \
+  --authored AUTHORED.json --core-bindings MAP=CORE.json --spawn-bindings MAP=SPAWNS.json [...] \
+  --output GROUND_SOURCES.json
+```
+
+`authored` needs no census: the ground vehicle source points (spawn types 3, 7, 9) of each map's
+2.12 authored spawn extraction, with the quaternion of the authored Euler rotation, and every
+variant those points name (2.12 properties: placement offset, health, physical and passenger seats,
+authored and worker maximum occupancy, wheel phantom, destruction blast and hulk names; the 2.12
+render model member). A vehicle type the registry does not define is listed, not aliased. `bind`
+joins the Domination APC and motor-pool points to a census core layer (ground family 1 slots) and
+the map's census spawn layer into the `mag_domination_ground_sources_v1` document the Domination
+ground, APC turret and lifecycle projectors read. Rows keep the worker's internal spawn family;
+the document records the 2.12 client families.
+
+`project-retail-domination-ground.py` and `project-retail-ground-seat-visibility.py` take a required
+`--source-set`. Their 2.12 paths accept only that bound source, a 2.12 spawn catalog bound to the
+same census spawn layer and exits naming no v1.0 evidence; the APC driver opt-in compares the
+source variants with the 2.12 archive and reads 2.12 seat visibility.

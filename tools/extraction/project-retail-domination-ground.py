@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Project the source-bound APC and motor-pool ground world for one Domination profile."""
+"""Project the source-bound APC and motor-pool ground world for one Domination profile.
+
+`--source-set` is required. retail-v2.12 takes a census-bound 2.12 ground source
+(`project-retail-v212-ground-sources.py bind`), a 2.12 spawn catalog bound to the same pool census
+and 2.12 exits; every identity must be 2.12 and the driver opt-in reads the 2.12 game archive.
+"""
 import argparse
 import json
 from pathlib import Path
 import runpy
+import sys
 
 APC = runpy.run_path(str(Path(__file__).with_name('project-retail-apc-insertion.py')))
 SCHEMA = 'native_domination_vehicle_source_points'
@@ -16,6 +22,67 @@ position = APC['position']
 quaternion = APC['quaternion']
 f32 = APC['f32']
 token = APC['token']
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_sets  # noqa: E402
+V212 = source_sets.V212
+V212_SCOPE = 'v212_pool_census_level_load_ground_family'
+
+
+def refuse_v1(raw, what):
+    hospital = runpy.run_path(str(Path(__file__).with_name('project-retail-hospital-turrets.py')))
+    hospital['refuse_v1'](raw, what)
+
+
+def check_v212_sources(source, provenance, ground_raw, exits_raw):
+    """A 2.12 profile: census-bound 2.12 ground source, spawn catalog on the same census, no v1 evidence."""
+    refuse_v1(ground_raw, '2.12 ground source')
+    refuse_v1(exits_raw, '2.12 ground exits')
+    census = provenance.get('pool_census') or {}
+    require(source.get('source_set') == V212 and source['allocation_scope'] == V212_SCOPE
+            and source['native_elf_sha256'] == source_sets.identity(V212, 'engine')
+            and source['original_game_sha256'] == provenance['game_archive_sha256']
+            == source_sets.identity(V212, 'game_archive')
+            and census.get('layer_sha256') in source['spawn_layer_sha256']
+            and census.get('engine_sha256') == source['native_elf_sha256'],
+            'Require a census-bound 2.12 ground source and spawn profile')
+
+
+def apply_apc_driver_policy_v212(ground, source_raw, game_raw):
+    """2.12 driver opt-in: the source variants must equal the 2.12 archive's authored facts."""
+    archive_sha256 = source_sets.check(V212, 'game_archive', game_raw)
+    visibility = runpy.run_path(str(Path(__file__).with_name('project-retail-ground-seat-visibility.py')))
+    sources = runpy.run_path(str(Path(__file__).with_name('project-retail-v212-ground-sources.py')))
+    psarc = runpy.run_path(str(Path(__file__).with_name('extract-retail-spawns.py')))['Psarc'](game_raw)
+
+    def read_member(name):
+        require(psarc.names.count(name) == 1, 'Missing or ambiguous 2.12 vehicle member ' + name)
+        return psarc.extract(psarc.names.index(name) + 1)
+
+    source = json.loads(source_raw)
+    require(ground['source']['creation_scope'] == SCHEMA and ground['source']['native_binding_sha256'] == sha(source_raw)
+            and sha(read_member(visibility['REGISTRY'])) == source['original_registry_sha256']
+            and 'driver_seats' not in ground and 'seat_visibility' not in ground, 'Unbound 2.12 APC driver source')
+    output, drivers = [], []
+    for vehicle in ground['vehicles']:
+        binding = [row for row in ground['vehicle_sources'] if row['vehicle_index'] == vehicle['index']]
+        if binding[0]['spawn_type'] != 3:
+            require(not vehicle.get('passenger_seats'), 'Motor pool has admitted seats')
+            output.append(dict(vehicle))
+            continue
+        variant = source['variants'][f"3:{FACTIONS[APC['integer'](vehicle['faction'], 'APC faction', 0, 3)]}"]
+        raw = read_member(variant['source_member'])
+        require(sha(raw) == variant['source_sha256'], 'Wrong 2.12 APC property digest')
+        name = Path(variant['source_member']).name
+        facts = sources['variant_facts'](sources['literal'](raw, name)['GroundVehicleProperties'],
+                                         variant['source_member'], raw)
+        require(all(facts[key] == variant[key] == vehicle.get(key, variant[key]) for key in (
+            'passenger_seats', 'maximum_occupancy', 'health_quarter_points'))
+                and facts['placement_y_offset'] == variant['placement_y_offset'] and vehicle['modifier'] == 0,
+                '2.12 APC properties differ from the ground source')
+        # Explicit conservative replacement limits, not extracted retail constants.
+        output.append(dict(vehicle, maximum_mount_distance_m=8., maximum_mount_position_age_ms=750))
+        drivers.append(dict(vehicle_index=vehicle['index'], seat=0, maximum_speed_mps=25.))
+    return visibility['project_v212'](dict(ground, vehicles=output, driver_seats=drivers), archive_sha256, read_member)
 
 
 def unique(values, key):
@@ -99,7 +166,8 @@ def driver_catalog(ground, source_raw, game_raw):
     return apply_apc_driver_policy(ground, source_raw, digest, read_member)
 
 
-def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_raw=None):
+def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_raw=None,
+            source_set=source_sets.V1):
     require(enable_apc_driver == (game_raw is not None), 'APC driver opt-in requires exactly one game archive')
     spawns, source, exits = map(json.loads, (spawn_raw, ground_raw, exits_raw))
     policy = spawns['match_profile']
@@ -110,10 +178,14 @@ def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_r
             and pool['runtime_indices_verified'] is True and name == spawns['active']['map_name'],
             'Require native Domination spawn profile')
     provenance = json.loads(spawns['source'])
+    if source_set == V212:
+        check_v212_sources(source, provenance, ground_raw, exits_raw)
+    else:
+        require(source['allocation_scope'] == 'successful_production_fresh_level_load_type1'
+                and source['spawn_bindings_sha256'] == provenance['native_spawn_bindings_sha256']
+                and source['original_game_sha256'] == provenance['game_archive_sha256'],
+                'Unbound native ground allocation or exit source')
     require(source['format'] == 'mag_domination_ground_sources_v1'
-            and source['allocation_scope'] == 'successful_production_fresh_level_load_type1'
-            and source['spawn_bindings_sha256'] == provenance['native_spawn_bindings_sha256']
-            and source['original_game_sha256'] == provenance['game_archive_sha256']
             and exits['format'] == 'mag_domination_ground_exits_v1'
             and exits['ground_source_sha256'] == sha(ground_raw),
             'Unbound native ground allocation or exit source')
@@ -205,13 +277,16 @@ def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_r
                               native_binding_sha256=sha(ground_raw), vehicle_properties_sha256=sha(encode(properties)),
                               creation_scope=SCHEMA),
                   vehicles=vehicles, passenger_spawns=passenger, vehicle_sources=bindings)
-    if enable_apc_driver:
+    if enable_apc_driver and source_set == V212:
+        ground = apply_apc_driver_policy_v212(ground, ground_raw, game_raw)
+    elif enable_apc_driver:
         ground = driver_catalog(ground, ground_raw, game_raw)
     return spawn, encode(ground)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     for name in ('spawn-catalog', 'ground-sources', 'exits', 'spawn-output', 'ground-output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--check', action='store_true')
@@ -231,7 +306,8 @@ def main():
                 'APC driver output must be outside the source checkout')
     spawn, ground = project(*(path.read_bytes() for path in inputs),
                            enable_apc_driver=args.enable_apc_driver,
-                           game_raw=args.game_archive.read_bytes() if args.game_archive else None)
+                           game_raw=args.game_archive.read_bytes() if args.game_archive else None,
+                           source_set=args.source_set)
     for path, data in zip(outputs, (spawn, ground), strict=True):
         if args.check:
             require(path.read_bytes() == data, 'Domination ground output differs')
