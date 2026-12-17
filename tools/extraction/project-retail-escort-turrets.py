@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Project source-qualified retail Acquisition Escort gunner rules offline."""
+"""Project source-qualified retail Acquisition Escort gunner rules offline.
+
+`--source-set` is required: retail-v1.0 keeps the original path, retail-v2.12 the 2.12 one below.
+"""
 import argparse
 import math
 from pathlib import Path
@@ -325,16 +328,79 @@ def project(source_raw, catalog_raw, binding_raw, pairs, read_game, load_models,
     return rules, proof
 
 
+# 2.12 path (`--source-set retail-v2.12`): the three Escort gunner variants from 2.12 sources only
+# (registry and properties from the game_archive overlay, `turret_01` seat poses from the 2.12
+# render models in the main_archive overlay, wire IDs from the 2.12 Armory), with the same rules as
+# the APC turret projector's 2.12 path. Profiles bind 2.12 Acquisition spawn/Ground pairs, which need
+# a census-bound 2.12 Acquisition ground source; until it exists the output has no profiles.
+def project_v212(engine_raw, witnesses_raw, catalog_raw, armory_raw, read_game, load_models):
+    catalog, ids, item_members = COMMON['require_armory_binding'](catalog_raw, armory_raw, read_game)
+    seat_lookup = COMMON['native_values'](witnesses_raw, engine_raw, 'apc_seat_pose', APC['SEAT_POSE_KINDS'])
+    variants, models, equipment, facts, registry_hash = APC['v212_variants'](
+        'Escort', read_game, load_models, catalog, ids, named_pose)
+    pose = {'scope': 'retail_named_escort_seat_reference', 'source_set': APC['V212'], 'models': models,
+            'ground_source_sha256': None, 'retail_main_sha256': APC['V212_MAIN'], 'seat_lookup': seat_lookup}
+    wire = {'source_set': APC['V212'], 'client_entity_family': APC['V212_GROUND_FAMILY'],
+            'encoding': 'worker wire layout (code configuration, converted at the 2.12 protocol boundary)',
+            'code_witnesses': APC['informational_code'](witnesses_raw, engine_raw, 'apc_wire_code'),
+            'mounted_primary': {'gear': 0, 'pool': 0, 'mode': 0, 'variants': equipment},
+            'item_members_sha256': item_members, 'armory_sha256': sha(armory_raw)}
+    rules = {'schema': 'mag_acquisition_escort_turrets_v1',
+             'source': {'item_catalog_sha256': sha(catalog_raw), 'retail_elf_sha256': APC['V212_ENGINE'],
+                        'retail_archive_sha256': APC['V212_GAME'], 'retail_main_sha256': APC['V212_MAIN'],
+                        'pose_proof_sha256': sha(encode(pose)), 'wire_proof_sha256': sha(encode(wire)),
+                        'vehicle_type_token': ESCORT_TYPE},
+             'variants': variants, 'profiles': []}
+    proof = {'format': 'mag_retail_acquisition_escort_turret_proof_v1', 'source_set': APC['V212'],
+             'vehicle_registry_sha256': registry_hash, 'pose': pose, 'wire': wire, 'variant_facts': facts,
+             'profiles': []}
+    COMMON['refuse_v1'](encode(rules) + encode(proof), '2.12 Escort turret output')
+    return rules, proof
+
+
+def main_v212(args, parser):
+    if args.item_bindings is not None or args.ground_sources is not None or args.profile:
+        parser.error('retail-v2.12 takes --armory and --native-witnesses; Escort profiles need a census-bound '
+                     '2.12 Acquisition ground source, which is not available yet')
+    for name in ('armory', 'native_witnesses'):
+        if getattr(args, name) is None:
+            parser.error(f'retail-v2.12 requires --{name.replace("_", "-")}')
+    inputs = [args.elf, args.game_archive, args.main_archive, args.item_catalog, args.armory, args.native_witnesses]
+    outputs = [args.output] + ([args.proof_output] if args.proof_output else [])
+    COMMON['output_paths'](inputs, outputs)
+    read_game, _, archive = COMMON['open_v212_archives'](args.game_archive.read_bytes(), args.main_archive.read_bytes())
+    rules, proof = project_v212(args.elf.read_bytes(), args.native_witnesses.read_bytes(),
+                                args.item_catalog.read_bytes(), args.armory.read_bytes(), read_game,
+                                lambda tokens: APC['v212_models'](archive, tokens))
+    rendered = [(args.output, encode(rules))]
+    if args.proof_output:
+        rendered.append((args.proof_output, encode(proof)))
+    COMMON['write_outputs'](inputs, rendered, check=args.check)
+    print('Verified 3 authored 2.12 Escort gunner variants (profiles after the census)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('elf', 'game-archive', 'main-archive', 'ground-sources', 'item-catalog',
-                 'item-bindings', 'output'):
+    APC['source_sets'].add_argument(parser)
+    for name in ('elf', 'game-archive', 'main-archive', 'item-catalog', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    for name in ('ground-sources', 'item-bindings', 'armory', 'native-witnesses'):
+        parser.add_argument('--' + name, type=Path)
     parser.add_argument('--profile', metavar=('SPAWNS', 'GROUND'), type=Path, nargs=2,
-                        action='append', required=True, help='repeat once per Acquisition profile')
+                        action='append', help='repeat once per Acquisition profile')
     parser.add_argument('--proof-output', type=Path)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.source_set == APC['V212']:
+        try:
+            main_v212(args, parser)
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            parser.exit(1, f'{parser.prog}: {error}\n')
+        return
+    if args.armory is not None or args.native_witnesses is not None:
+        parser.error('--armory and --native-witnesses are for the retail-v2.12 source set')
+    if args.ground_sources is None or args.item_bindings is None or not args.profile:
+        parser.error('retail-v1.0 requires --ground-sources, --item-bindings and --profile')
     inputs = [args.elf, args.game_archive, args.main_archive, args.ground_sources,
               args.item_catalog, args.item_bindings, *(path for pair in args.profile for path in pair)]
     outputs = [args.output] + ([args.proof_output] if args.proof_output else [])
