@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-"""Project source-qualified retail Domination APC gunner rules offline."""
+"""Project source-qualified retail Domination APC gunner rules offline.
+
+`--source-set` is required. retail-v1.0 keeps the original path; retail-v2.12 reads 2.12 sources
+only (see the 2.12 section below) and may run before the census, writing the gunner variants
+with no profiles.
+"""
 import argparse
 from pathlib import Path
+import re
 import runpy
+import sys
 
 
 HERE = Path(__file__).resolve().parent
@@ -16,6 +23,8 @@ RETAIL_ELF_SHA256 = COMMON['RETAIL_ELF_SHA256']
 GAME_ARCHIVE_SHA256 = COMMON['GAME_ARCHIVE_SHA256']
 MAIN_ARCHIVE_SHA256 = COMMON['MAIN_ARCHIVE_SHA256']
 APC_TYPE = name_token('APC')
+sys.path.insert(0, str(HERE))
+import source_sets  # noqa: E402
 PASSENGER_SEATS = list(range(2, 10))
 
 
@@ -168,7 +177,14 @@ def project_variants(source, catalog, ids, read_game, read_main, decode_model,
     return variants, poses, equipment, APC_TYPE
 
 
-def project_profiles(source, source_hash, pairs, vehicle_type):
+# Identities a profile must name, by build. A 2.12 context replaces every identity; the spawn
+# source family stays the worker's internal number (the worker renumbers at the 2.12 boundary).
+V1_CONTEXT = {'game_archive': GAME_ARCHIVE_SHA256, 'engine': RETAIL_ELF_SHA256, 'source_family': 35,
+              'passenger_seats': {faction: PASSENGER_SEATS for faction in range(3)},
+              'maximum_occupancy': {faction: 8 for faction in range(3)}}
+
+
+def project_profiles(source, source_hash, pairs, vehicle_type, context=V1_CONTEXT):
     levels = indexed(source['maps'], 'map')
     require(len(levels) == 3 and {level['owner_faction'] for level in levels.values()} == set(FACTIONS),
             'expected three original Domination level sources')
@@ -192,7 +208,7 @@ def project_profiles(source, source_hash, pairs, vehicle_type):
                 and policy['game_type'] == 2 and policy['auto_assign_teams'] is True
                 and policy['has_bunkers'] is True and owner == FACTIONS.index(level['owner_faction'])
                 and pool['name'] == provenance['map'] == name and pool['runtime_indices_verified'] is True
-                and provenance['game_archive_sha256'] == GAME_ARCHIVE_SHA256
+                and provenance['game_archive_sha256'] == context['game_archive']
                 and provenance['native_spawn_bindings_sha256'] == source['spawn_bindings_sha256']
                 and provenance['domination_ground_sources_sha256'] == source_hash
                 and provenance['level_archive_sha256'] == level['source']['archive_sha256']
@@ -204,9 +220,9 @@ def project_profiles(source, source_hash, pairs, vehicle_type):
         require(ground['format'] == 'mag_ground_vehicles' and ground['schema_version'] == 1
                 and ground_source['creation_scope'] == GROUND['SCHEMA']
                 and ground_source['spawn_catalog_sha256'] == spawn_hash
-                and ground_source['native_elf_sha256'] == RETAIL_ELF_SHA256
+                and ground_source['native_elf_sha256'] == context['engine']
                 and ground_source['native_binding_sha256'] == source_hash
-                and visibility['archive_sha256'] == GAME_ARCHIVE_SHA256
+                and visibility['archive_sha256'] == context['game_archive']
                 and visibility['registry_member_sha256'] == source['original_registry_sha256'],
                 f'unbound original APC Ground profile for {name}')
         original = indexed(level['rows'], 'object_index')
@@ -223,6 +239,7 @@ def project_profiles(source, source_hash, pairs, vehicle_type):
         points = indexed(pool['locations'], 'index')
         squads = indexed(pool['squads'], 'index')
         variant = source['variants'][f'3:{FACTIONS[attacker]}']
+        seats, occupancy = context['passenger_seats'][attacker], context['maximum_occupancy'][attacker]
         rows = []
         for index, authored in sorted(original.items()):
             point_index = authored['spawn_point_index']
@@ -231,7 +248,7 @@ def project_profiles(source, source_hash, pairs, vehicle_type):
             type_token = token(authored['vehicle_type_token'])
             binding = bindings[index]
             vehicle = vehicles[index]
-            require(source_type in (3, 7) and authored['source_family'] == 35
+            require(source_type in (3, 7) and authored['source_family'] == context['source_family']
                     and authored['authored_active'] is True and binding == {
                         key: authored[key] for key in ('spawn_type', 'team', 'user_class',
                                                       'source_family', 'authored_active')
@@ -256,11 +273,11 @@ def project_profiles(source, source_hash, pairs, vehicle_type):
                     and vehicle['team'] == authored['team'] == link['team'] == link['slot'] == 0
                     and vehicle['position'] == GROUND['position'](origin) and vehicle['rotation'] == rotation
                     and vehicle['modifier'] == 0 and drivers[index]['seat'] == 0
-                    and vehicle['passenger_seats'] == PASSENGER_SEATS and vehicle['maximum_occupancy'] == 8
+                    and vehicle['passenger_seats'] == seats and vehicle['maximum_occupancy'] == occupancy
                     and passenger_spawns[index] == {
                         'vehicle_index': index, 'spawn_point_index': point_index, 'spawn_point_token': point_token}
                     and visibility_row['properties_member_sha256'] == variant['source_sha256']
-                    and [row['seat'] for row in visibility_row['seats']] == [0, *PASSENGER_SEATS]
+                    and [row['seat'] for row in visibility_row['seats']] == [0, *seats]
                     and point['kind'] == 'vehicle_passenger' and point['active'] is True
                     and point['token'] == point_token and squad['team'] == 0
                     and squad['default_spawn'] == point_index and squad['available'][0] == point_index,
@@ -315,16 +332,274 @@ def project(source_raw, catalog_raw, binding_raw, pairs, read_game, read_main, d
     return rules, proof
 
 
+# ---------------------------------------------------------------------------------------------
+# 2.12 path (`--source-set retail-v2.12`). Behaviour, in our own words:
+# - Variants come from the 2.12 registry and vehicle properties (game_archive overlay), read with
+#   the literal parser that understands 2.12's keyless seat lists. The gunner is the physical seat
+#   named `turret_01` with TurretIndex 0; its primary is that turret's Weapon1, bound to a wire ID
+#   through the 2.12 Armory. 2.12 APCs also author gunport seats on a second turret; they are
+#   recorded (seat, weapon) but are not gunner rules.
+# - The seat pose is the `turret_01` reference offset of the variant's 2.12 render model, found by
+#   model token in the vehicle members of the main_archive overlay (test-vehicle members excluded),
+#   under the same parent-chain rule as v1.0, plus the 2.12 named-seat lookup code witness.
+# - Passenger seats are the authored PassengerSeat slots. The worker's maximum occupancy is the
+#   authored MaxOccupancy capped at the passenger seat count (2.12 APCs author 16, the vehicle's
+#   physical seat total).
+# - Profiles (after the census): a 2.12 ground source document and 2.12 spawn/Ground pairs, checked
+#   like v1.0 with every identity replaced by its 2.12 counterpart.
+# - The wire proof names the 2.12 client family and the APC turret code witnesses the matcher could
+#   place (informational); the worker's own wire layout is code configuration converted at the
+#   2.12 protocol boundary, not a 2.12 engine fact.
+V212 = COMMON['V212']
+V212_ENGINE = COMMON['V212_ENGINE_SHA256']
+V212_GAME = COMMON['V212_GAME_ARCHIVE_SHA256']
+V212_MAIN = COMMON['V212_MAIN_ARCHIVE_SHA256']
+V212_ALLOCATION_SCOPE = 'v212_pool_census_level_load_ground_family'
+V212_GROUND_FAMILY = 1  # the 2.12 client's ground vehicle family (also 1 in v1.0)
+VEHICLE_MEMBER = re.compile(r'/run/mag/ps3/global_resources/vehicles_(shared_[0-9]+|vehicle_[a-z0-9_]+)\.zrb')
+SEAT_POSE_KINDS = {'named_seat_lookup': 'code'}
+
+
+def literal_tree(raw, name):
+    """2.12 authored Lua/ZPR literal tree (typed values; keyless tables become lists)."""
+    literal = runpy.run_path(str(HERE / 'extract-item-catalog.py'))
+    return literal['normalize'](literal['Parser'](raw.decode('utf-8-sig'), name).parse())
+
+
+def physical_seats(props):
+    """Every physical seat in authored order: (name, type, occupant visible, turret index)."""
+    listed = props['Seats']['SeatPropertiesList']
+    if isinstance(listed, dict):
+        require(list(listed) == [f'SeatProperties{i}' for i in range(len(listed))], 'invalid seat order')
+        listed = list(listed.values())
+    require(isinstance(listed, list) and listed, 'missing authored seats')
+    seats = []
+    for wrapper in listed:
+        require(isinstance(wrapper, dict) and list(wrapper) == ['SeatProperties'], 'invalid seat row')
+        row = wrapper['SeatProperties']
+        count = row.get('SeatCount', 1)
+        require(type(count) is int and 1 <= count <= 16 and len(seats) + count <= 16, 'invalid seat count')
+        visible = row.get('occupantIsVisible')
+        require(type(visible) is bool and row.get('SeatType') in (
+            'VehicleOperatorSeat', 'TurretOperatorSeat', 'PassengerSeat'), 'invalid authored seat')
+        turret = row.get('TurretIndex')
+        require(turret is None or type(turret) is int, 'invalid turret index')
+        seats.extend([{'name': row.get('Name', ''), 'type': row['SeatType'], 'visible': visible,
+                       'turret': turret}] * count)
+    return seats
+
+
+def turret_weapons(props):
+    listed = props['Turrets']['TurretProps']
+    if isinstance(listed, dict):
+        require(list(listed) == [f'TurretProperties{i}' for i in range(len(listed))], 'invalid turret order')
+        listed = list(listed.values())
+    return [row['TurretProperties'] for row in listed]
+
+
+def v212_models(archive, tokens):
+    """{model token: (member, member sha256, rigid model)} from the 2.12 vehicle members."""
+    sys.path.insert(0, str(HERE.parent / 'collision'))
+    from rigid_hierarchy import parse_rigid_resource
+    from zrb_records import parse as parse_zrb
+
+    wanted = {f'{value:08x}': value for value in tokens}
+    models = {}
+    for member in archive.names:
+        if not VEHICLE_MEMBER.fullmatch(member):
+            continue
+        raw = COMMON['archive_member'](archive, member)
+        if not any(bytes.fromhex(key) in raw for key in wanted):
+            continue
+        for record in parse_zrb(raw, retail13_compat=True)['records']:
+            if record['class_token'] == 'a4f4d23c' and record['name_token'] in wanted:
+                value = wanted[record['name_token']]
+                require(value not in models, f'ambiguous 2.12 vehicle model {value:08x}')
+                models[value] = (member, sha(raw), parse_rigid_resource(raw, record))
+    require(models.keys() == set(tokens), 'missing 2.12 vehicle render model')
+    return models
+
+
+def v212_variants(type_name, read_game, load_models, catalog, ids, pose, bind_weapon=weapon_binding):
+    """Gunner variants of one registry type from 2.12 sources; returns (variants, poses, equipment, facts)."""
+    registry_raw = read_game(MAP['VEHICLES_MEMBER'])
+    registry = literal_tree(registry_raw, 'vehicles.zpr')['VehicleTable']['Vehicle_Types']
+    rows = [wrapper['VehicleTypeData'] for wrapper in registry.values()
+            if wrapper['VehicleTypeData']['Type'] == type_name]
+    require(len(rows) == 1, f'expected one 2.12 {type_name} registry type')
+    groups = {'Valor': 'Faction_Green', 'Raven': 'Faction_Black', 'SVER': 'Faction_Red'}
+    selected = {}
+    for label in FACTIONS:
+        listed = [row['VehicleData'] for row in rows[0].get(groups[label], {}).get('Vehicle_Data', {}).values()
+                  if str(row['VehicleData']['ModifierLevel']) == '0']
+        require(len(listed) == 1 and listed[0]['Class'] == 'VehicleClass_Wheeled',
+                f'expected a unique 2.12 wheeled {type_name} variant for {label}')
+        selected[label] = listed[0]
+    model_tokens = {label: name_token(row['ModelFileName']) for label, row in selected.items()}
+    models = load_models(sorted(set(model_tokens.values())))
+    variants, poses, equipment, facts = [], [], [], {}
+    for faction, label in enumerate(FACTIONS):
+        row = selected[label]
+        filename = row['PropertiesFileName']
+        require(Path(filename).name == filename and filename.endswith('.zpr'), 'invalid property member')
+        member = f'/run/mag/ps3/scripts/vehicle/{filename}'
+        raw = read_game(member)
+        props = literal_tree(raw, filename)['GroundVehicleProperties']
+        seats = physical_seats(props)
+        gunner = [index for index, seat in enumerate(seats) if seat['name'] == 'turret_01']
+        require(seats[0]['type'] == 'VehicleOperatorSeat' and gunner == [1]
+                and seats[1] == {'name': 'turret_01', 'type': 'TurretOperatorSeat', 'visible': False, 'turret': 0},
+                f'2.12 {type_name} {label}: expected the driver at seat 0 and the turret_01 gunner at seat 1')
+        passengers = [index for index, seat in enumerate(seats) if seat['type'] == 'PassengerSeat']
+        authored_occupancy = props['Seats']['MaxOccupancy']
+        require(passengers and type(authored_occupancy) is int and authored_occupancy >= 1,
+                f'2.12 {type_name} {label}: invalid passenger capacity')
+        turrets = turret_weapons(props)
+        require(turrets and turrets[0]['Weapon1'] and not turrets[0].get('Weapon2'),
+                f'2.12 {type_name} {label}: expected a gunner primary and no secondary')
+        weapon = bind_weapon(catalog, ids, faction, turrets[0]['Weapon1'], vehicle=type_name)
+        gunports = [{'seat': index, 'name': seat['name'], 'turret_index': seat['turret'],
+                     'weapon': turrets[seat['turret']]['Weapon1']}
+                    for index, seat in enumerate(seats)
+                    if seat['type'] == 'TurretOperatorSeat' and index != 1]
+        model_member, model_hash, model = models[model_tokens[label]]
+        local_position, pose_row = pose(model, model_tokens[label])
+        variants.append({'faction': faction, 'primary_item_id': weapon['wire_id'], 'seat_node': 'turret_01',
+                         'seat_index': 1, 'turret_index': 0, 'occupant_visible': False,
+                         'local_position_xyz': local_position})
+        poses.append(dict(pose_row, faction=faction, model_member=model_member, model_member_sha256=model_hash,
+                          properties_member=member, properties_sha256=sha(raw)))
+        equipment.append(weapon)
+        facts[faction] = {'properties_member': member, 'properties_sha256': sha(raw),
+                          'passenger_seats': passengers,
+                          'maximum_occupancy': min(authored_occupancy, len(passengers)),
+                          'authored_max_occupancy': authored_occupancy, 'physical_seats': len(seats),
+                          'unsupported_gunports': gunports}
+    return variants, poses, equipment, facts, sha(registry_raw)
+
+
+def informational_code(witnesses_raw, engine_raw, section):
+    """The mapped code witnesses of a section (complete or not), each re-checked in the 2.12 engine."""
+    document = parse(witnesses_raw)
+    row = document['sections'][section]
+    complete = {field for field in row['values']}
+    checked = {}
+    for field in sorted(complete):
+        kinds = {field: 'code'}
+        single = dict(document, sections={section: dict(row, status='complete', unmapped=[],
+                                                         values={field: row['values'][field]},
+                                                         places={field: row['places'][field]})})
+        checked[field] = COMMON['native_values'](encode(single), engine_raw, section, kinds)['values'][field]
+    return {'section': section, 'mapped': checked, 'unmapped': sorted(row['unmapped']),
+            'confidence': {field: row['places'][field]['confidence'] for field in sorted(complete)}}
+
+
+def v212_context(facts):
+    return {'game_archive': V212_GAME, 'engine': V212_ENGINE, 'source_family': 35,
+            'passenger_seats': {faction: row['passenger_seats'] for faction, row in facts.items()},
+            'maximum_occupancy': {faction: row['maximum_occupancy'] for faction, row in facts.items()}}
+
+
+def check_v212_ground_source(source_raw):
+    source = parse(source_raw)
+    COMMON['refuse_v1'](source_raw, '2.12 ground source')
+    require(source['format'] == 'mag_domination_ground_sources_v1' and source.get('source_set') == V212
+            and source['allocation_scope'] == V212_ALLOCATION_SCOPE
+            and source['native_elf_sha256'] == V212_ENGINE and source['original_game_sha256'] == V212_GAME
+            and source['original_main_sha256'] == V212_MAIN and digest(source['spawn_bindings_sha256']),
+            'expected a 2.12 census-bound Domination ground source')
+    return source
+
+
+def project_v212(engine_raw, witnesses_raw, catalog_raw, armory_raw, read_game, load_models,
+                 source_raw=None, pairs=()):
+    catalog, ids, item_members = COMMON['require_armory_binding'](catalog_raw, armory_raw, read_game)
+    seat_lookup = COMMON['native_values'](witnesses_raw, engine_raw, 'apc_seat_pose', SEAT_POSE_KINDS)
+
+    def pose(model, model_token):
+        return named_pose(None, model_token, lambda _raw, _token: model)
+
+    variants, models, equipment, facts, registry_hash = v212_variants('APC', read_game, load_models,
+                                                                      catalog, ids, pose)
+    profiles, source_hash = [], None
+    if source_raw is not None:
+        source = check_v212_ground_source(source_raw)
+        require(source['original_registry_sha256'] == registry_hash, '2.12 ground source names another registry')
+        source_hash = sha(source_raw)
+        profiles = project_profiles(source, source_hash, list(pairs), APC_TYPE, v212_context(facts))
+    else:
+        require(not pairs, 'profiles need the 2.12 ground source')
+    pose_proof = {'scope': 'retail_named_apc_seat_reference', 'source_set': V212, 'models': models,
+                  'ground_source_sha256': source_hash, 'retail_main_sha256': V212_MAIN,
+                  'seat_lookup': seat_lookup}
+    wire = {'source_set': V212, 'client_entity_family': V212_GROUND_FAMILY,
+            'encoding': 'worker wire layout (code configuration, converted at the 2.12 protocol boundary)',
+            'code_witnesses': informational_code(witnesses_raw, engine_raw, 'apc_wire_code'),
+            'mounted_primary': {'gear': 0, 'pool': 0, 'mode': 0, 'variants': equipment},
+            'item_members_sha256': item_members, 'armory_sha256': sha(armory_raw)}
+    rules = {'schema': 'mag_domination_apc_turrets_v1',
+             'source': {'item_catalog_sha256': sha(catalog_raw), 'retail_elf_sha256': V212_ENGINE,
+                        'retail_archive_sha256': V212_GAME, 'retail_main_sha256': V212_MAIN,
+                        'pose_proof_sha256': sha(encode(pose_proof)), 'wire_proof_sha256': sha(encode(wire)),
+                        'vehicle_type_token': APC_TYPE},
+             'variants': variants, 'profiles': profiles}
+    proof = {'format': 'mag_retail_domination_apc_turret_proof_v1', 'source_set': V212,
+             'ground_sources_sha256': source_hash, 'vehicle_registry_sha256': registry_hash,
+             'pose': pose_proof, 'wire': wire, 'variant_facts': facts, 'profiles': profiles}
+    COMMON['refuse_v1'](encode(rules) + encode(proof), '2.12 APC turret output')
+    return rules, proof
+
+
+def main_v212(args, parser):
+    if args.item_bindings is not None:
+        parser.error('--item-bindings is the v1.0 binding report; 2.12 takes --armory')
+    for name in ('armory', 'native_witnesses'):
+        if getattr(args, name) is None:
+            parser.error(f'retail-v2.12 requires --{name.replace("_", "-")}')
+    if args.profile and args.ground_sources is None:
+        parser.error('2.12 profiles require --ground-sources')
+    pairs = args.profile or []
+    inputs = [args.elf, args.game_archive, args.main_archive, args.item_catalog, args.armory,
+              args.native_witnesses, *([args.ground_sources] if args.ground_sources else []),
+              *(path for pair in pairs for path in pair)]
+    outputs = [args.output] + ([args.proof_output] if args.proof_output else [])
+    COMMON['output_paths'](inputs, outputs)
+    require(len(pairs) in (0, 6), 'expected six Domination spawn/Ground profile pairs (or none before the census)')
+    read_game, _, archive = COMMON['open_v212_archives'](args.game_archive.read_bytes(), args.main_archive.read_bytes())
+    rules, proof = project_v212(
+        args.elf.read_bytes(), args.native_witnesses.read_bytes(), args.item_catalog.read_bytes(),
+        args.armory.read_bytes(), read_game, lambda tokens: v212_models(archive, tokens),
+        args.ground_sources.read_bytes() if args.ground_sources else None,
+        [(spawns.read_bytes(), ground.read_bytes()) for spawns, ground in pairs])
+    rendered = [(args.output, encode(rules))]
+    if args.proof_output:
+        rendered.append((args.proof_output, encode(proof)))
+    COMMON['write_outputs'](inputs, rendered, check=args.check)
+    print(f'Verified {len(rules["profiles"])} 2.12 Domination profiles and 3 authored 2.12 APC gunner variants')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('elf', 'game-archive', 'main-archive', 'ground-sources', 'item-catalog',
-                 'item-bindings', 'output'):
+    source_sets.add_argument(parser)
+    for name in ('elf', 'game-archive', 'main-archive', 'item-catalog', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    for name in ('ground-sources', 'item-bindings', 'armory', 'native-witnesses'):
+        parser.add_argument('--' + name, type=Path)
     parser.add_argument('--profile', metavar=('SPAWNS', 'GROUND'), type=Path, nargs=2,
-                        action='append', required=True, help='repeat once per Domination profile')
+                        action='append', help='repeat once per Domination profile')
     parser.add_argument('--proof-output', type=Path)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.source_set == V212:
+        try:
+            main_v212(args, parser)
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            parser.exit(1, f'{parser.prog}: {error}\n')
+        return
+    if args.armory is not None or args.native_witnesses is not None:
+        parser.error('--armory and --native-witnesses are for the retail-v2.12 source set')
+    if args.ground_sources is None or args.item_bindings is None or not args.profile:
+        parser.error('retail-v1.0 requires --ground-sources, --item-bindings and --profile')
     inputs = [args.elf, args.game_archive, args.main_archive, args.ground_sources,
               args.item_catalog, args.item_bindings, *(path for pair in args.profile for path in pair)]
     outputs = [args.output] + ([args.proof_output] if args.proof_output else [])
