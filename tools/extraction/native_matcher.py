@@ -10,7 +10,9 @@ sizes, hashes, scores and the scalar values read at the mapped places.
 Library use: `Image(raw)`, `Matcher(v1, v212)`, `Matcher.run(targets)`.
 CLI use: `native_matcher.py --targets T [--targets T2 ...] --old-elf A --new-elf B --output OUT`.
 Target files may carry `sections` ({section: {field: target name}}); the map keeps them for
-`project-retail-native-witnesses.py`.
+`project-retail-native-witnesses.py`. `v212_references` name places a restructured 2.12 function
+added (no v1.0 instruction to align): a semantic role inside an established 2.12 scope, or a
+virtual slot of a class the 2.12 run-time type names identify (see `Matcher.v212_reference`).
 """
 
 import argparse
@@ -795,6 +797,76 @@ class Matcher:
                         hits.append(address)
         return hits
 
+    # -- 2.12-side places ----------------------------------------------------------------
+
+    def v212_reference(self, spec, functions):
+        """Read one place a restructured 2.12 function added, with no v1.0 instruction to align.
+
+        Two forms. A role form names a 2.12 scope (`v212_scope`: a function target of the same
+        run, mapped at medium or better, or {"loads_string": S, "indirection": I}: the 2.12
+        function holding the image's one load of S) and a `v212_role` (see `v212_role_holds`)
+        that exactly one instruction of the scope satisfies; its confidence is the scope's, capped
+        at high. A `virtual_const` form names a class by its run-time type name (`rtti_class`) and
+        a vtable `displacement`, and reads the constant the slot function returns (exact when the
+        name has one typeinfo and one primary vtable). v1.0 values are recorded where v1.0 has
+        the same class; nothing is read from v1.0 for the role form.
+        """
+        kind = spec['kind']
+        result = {'name': spec['name'], 'kind': kind, 'v212_only': True}
+        if kind == 'virtual_const':
+            result.update(rtti_class=spec['rtti_class'], displacement=int(spec['displacement']))
+            try:
+                result['v1_value'] = virtual_const(self.old, spec['rtti_class'], int(spec['displacement']))[0]
+            except ValueError:
+                result['v1_value'] = None
+            try:
+                value, vtable, slot = virtual_const(self.new, spec['rtti_class'], int(spec['displacement']))
+            except ValueError as error:
+                result.update(mapped=False, reason=str(error))
+                return result
+            result.update(mapped=True, method='rtti_vtable', confidence='exact', v212_value=value,
+                          v212_vtable=hexa(vtable), v212_slot_function=hexa(slot), changed=value != result['v1_value'])
+            return result
+        scope_spec, role = spec['v212_scope'], spec['v212_role']
+        result.update(v1_value=None, v212_scope=scope_spec, v212_role=role)
+        if isinstance(scope_spec, str):
+            record = next((row for row in functions if row['name'] == scope_spec), None)
+            require(record is not None, f"{spec['name']}: unknown 2.12 scope {scope_spec}")
+            if not record.get('v212') or CONFIDENCE.index(record['confidence']) > CONFIDENCE.index('medium'):
+                result.update(mapped=False, reason='scope_without_confident_counterpart')
+                return result
+            bounds = (int(record['v212']['start'], 16), int(record['v212']['end_exclusive'], 16))
+            confidence = record['confidence'] if record['confidence'] != 'exact' else 'high'
+        elif 'rtti_class' in scope_spec:
+            # A virtual function of a class the run-time type name identifies; the slot is chosen
+            # by the target file (its position, not its code), so the scope is at most medium.
+            try:
+                bounds = self.new.function(virtual_slot(self.new, scope_spec['rtti_class'],
+                                                        int(scope_spec['displacement']))[1])
+            except ValueError as error:
+                result.update(mapped=False, reason=str(error))
+                return result
+            confidence = 'medium'
+        else:
+            bounds = string_scope(self.new, scope_spec)
+            if bounds is None:
+                result.update(mapped=False, reason='scope_string_not_unique')
+                return result
+            confidence = 'high'
+        result['v212_scope_function'] = hexa(bounds[0])
+        found = [address for address in range(bounds[0], bounds[1], 4)
+                 if v212_role_holds(self.new, address, role, bounds)]
+        result['role_candidates'] = [hexa(address) for address in found]
+        if len(found) != 1:
+            result.update(mapped=False, reason='role_not_unique' if found else 'role_not_found')
+            return result
+        value, target = self.value(self.new, found[0], kind, spec)
+        result.update(mapped=True, method='v212_role', confidence=confidence, v212_instruction=hexa(found[0]),
+                      v212_value=value, changed=True)
+        if target is not None:
+            result['v212_address'] = hexa(target)
+        return result
+
     def run(self, targets):
         functions, references = [], []
         for spec in targets.get('functions', []):
@@ -818,6 +890,8 @@ class Matcher:
                                    row.get('confidence') in ('exact', 'high') for row in rows) else
                                    'medium' if len(mapped) == 1 and len(values) == 1 else 'low'),
                                'v212_value': json.loads(values[0]) if len(values) == 1 else None})
+        for spec in targets.get('v212_references', []):
+            references.append(self.v212_reference(spec, functions))
         result = {'schema_version': 1, 'format': 'mag_native_function_map',
                   'v1_elf_sha256': self.old.sha256, 'v212_elf_sha256': self.new.sha256,
                 'method': 'relocation-masked instruction anchoring; register-masked aligned similarity with '
@@ -853,17 +927,215 @@ def data_value(image, address, kind):
     return raw[:end].decode('latin-1')
 
 
+BCTRL = 0x4e800421
+
+
+def _follow(image, address, limit=4):
+    """Follow unconditional branches (b, no link) from `address`."""
+    for _ in range(limit):
+        word = image.word(address)
+        if word >> 26 != 18 or word & 3:
+            return address
+        address = branch_target(word, address)
+    return address
+
+
+def predicate_successors(image, bounds, displacement):
+    """(true, false) successors of each virtual predicate called through vtable `displacement`.
+
+    Shape: a word load `lwz rT, D(rV)` (rV not r1/r2) of the slot, an indirect call (bctrl)
+    within the next six instructions, then within six more a compare of r3 with zero
+    (`cmpwi crF, r3, 0`, optionally after masking r3) and a conditional branch on crF's eq bit,
+    with no other branch or call in between. Unconditional branches are followed.
+    """
+    start, end = bounds
+    rows = []
+    for site in range(start, end, 4):
+        word = image.word(site)
+        if word >> 26 != 32 or signed16(word & 0xffff) != displacement or (word >> 16) & 31 in (0, 1, 2):
+            continue
+        call = next((a for a in range(site + 4, min(site + 28, end), 4) if image.word(a) == BCTRL), None)
+        if call is None:
+            continue
+        field = None
+        for address in range(call + 4, min(call + 28, end), 4):
+            other = image.word(address)
+            op = other >> 26
+            if op == 11 and (other >> 16) & 31 == 3 and other & 0xffff == 0:
+                field = (other >> 23) & 7
+                continue
+            if op == 16 and field is not None:
+                bo, bi = (other >> 21) & 31, (other >> 16) & 31
+                if bi != 4 * field + 2 or bo & 0x14 != 0x04:
+                    break
+                taken, fallthrough = branch_target_conditional(other, address), address + 4
+                when_equal = bool(bo & 0x08)  # branch taken when r3 == 0 (the predicate is false)
+                true, false = (fallthrough, taken) if when_equal else (taken, fallthrough)
+                rows.append((_follow(image, true), _follow(image, false)))
+                break
+            if op in (16, 18, 19) or other == BCTRL:
+                break
+    return rows
+
+
+def string_scope(image, spec):
+    """2.12 bounds of the one function holding a TOC load reaching the C string `loads_string`."""
+    sites = []
+    for start, values in image.text_words():
+        for index, word in enumerate(values):
+            if word >> 26 == 32 and (word >> 16) & 31 == 2:
+                address = start + 4 * index
+                if string_at(image, address, int(spec.get('indirection', 1))) == spec['loads_string']:
+                    sites.append(address)
+    functions = {image.function(address) for address in sites}
+    return functions.pop() if len(functions) == 1 else None
+
+
+def _writes(word, register):
+    """Whether an instruction may define general register `register` (conservative)."""
+    op = word >> 26
+    if op in (24, 25, 26, 27, 28, 29, 21, 20, 23, 30):
+        return (word >> 16) & 31 == register
+    if op == 31:
+        return (word >> 21) & 31 == register or (word >> 16) & 31 == register
+    if op in (7, 8, 10, 11, 12, 13, 14, 15, 32, 33, 34, 35, 40, 41, 42, 43, 46, 58):
+        return op not in (10, 11) and (word >> 21) & 31 == register
+    return False
+
+
+def v212_role_holds(image, address, role, bounds):
+    """Evaluate a 2.12-side role at `address` inside the scope `bounds`.
+
+    Any role may add "opcode": OP (the instruction's primary opcode must be OP); roles not
+    listed here are the v1.0-style roles of `guard`.
+    role = {"after_predicate": D, "result": true|false}: the first instruction on the path a
+    virtual predicate called through vtable displacement D takes when it returns `result`
+    (see `predicate_successors`).
+    role = {"heap_float_load": true}: a single-precision load whose base is neither the stack
+    pointer nor the TOC (a field of an object reached through a pointer).
+    role = {"registers_string": S, "indirection": I, "register": R, "within": N}: `li R, value`
+    that is the last definition of R before the load of S on the path that reaches it: the
+    load's block (back to a terminating instruction) holds no definition of R, the block is
+    entered by exactly one branch of the scope (or by falling through), and scanning back at
+    most N instructions from that entry, with no call in between, meets this instruction first.
+    """
+    word = image.word(address)
+    if 'opcode' in role and word >> 26 != int(role['opcode']):
+        return False
+    role = {key: value for key, value in role.items() if key != 'opcode'}
+    if 'after_predicate' in role:
+        wanted = 0 if role.get('result', True) else 1
+        return any(row[wanted] == address for row in predicate_successors(image, bounds, int(role['after_predicate'])))
+    if role.get('heap_float_load'):
+        return word >> 26 == 48 and (word >> 16) & 31 not in (0, 1, 2)
+    if 'registers_string' in role:
+        register, within = int(role['register']), int(role.get('within', 16))
+        if word >> 26 != 14 or (word >> 16) & 31 != 0 or (word >> 21) & 31 != register:
+            return False
+        loads = [a for a in range(bounds[0], bounds[1], 4)
+                 if string_at(image, a, int(role.get('indirection', 1))) == role['registers_string']]
+        if len(loads) != 1:
+            return False
+        block = loads[0]
+        while block > bounds[0] and not Image._terminator(image.word(block - 4)) and \
+                image.word(block - 4) >> 26 != 16:
+            if _writes(image.word(block - 4), register):
+                return False
+            block -= 4
+        entries = [a for a in range(bounds[0], bounds[1], 4)
+                   if image.word(a) >> 26 == 16 and branch_target_conditional(image.word(a), a) == block
+                   or image.word(a) >> 26 == 18 and not image.word(a) & 3 and branch_target(image.word(a), a) == block]
+        falls = block > bounds[0] and not Image._terminator(image.word(block - 4))
+        if len(entries) + int(falls) != 1:
+            return False
+        cursor = entries[0] if entries else block
+        for _ in range(within):
+            cursor -= 4
+            other = image.word(cursor)
+            if other >> 26 == 18 and other & 1 or other == BCTRL:
+                return False
+            if _writes(other, register):
+                return cursor == address
+        return False
+    return guard(image, address, role)  # the v1.0-style roles (struct_field, stores_to, ...)
+
+
+def rtti_typeinfo(image, name):
+    """Address of the one typeinfo object whose name pointer reaches the C string `name`."""
+    encoded = name.encode('ascii') + b'\0'
+    strings, offset = [], image.raw.find(encoded)
+    while offset >= 0 and len(strings) <= 4:
+        strings.append(offset)
+        offset = image.raw.find(encoded, offset + 1)
+    addresses = set()
+    for offset in strings:
+        for file_offset, address, size, _ in image.segments:
+            if file_offset <= offset < file_offset + size:
+                addresses.add(address + offset - file_offset)
+    found = []
+    for file_offset, address, size, flags in image.segments:
+        if flags & 1:
+            continue
+        for pointer in addresses:
+            pattern = struct.pack('>I', pointer)
+            cursor = image.raw.find(pattern, file_offset, file_offset + size)
+            while cursor >= 0:
+                if (cursor - file_offset) % 4 == 0 and cursor - 4 >= file_offset:
+                    found.append(address + cursor - file_offset - 4)
+                cursor = image.raw.find(pattern, cursor + 1, file_offset + size)
+    require(len(found) == 1, f'expected one typeinfo for {name}')
+    return found[0]
+
+
+def virtual_const(image, name, displacement):
+    """(constant, vtable, slot function) of the class's primary vtable slot at `displacement`.
+
+    The slot function's code must be `li r3, C; blr`.
+    """
+    vtable, function = virtual_slot(image, name, displacement)
+    first, second = image.words(function, function + 8)
+    require(second == 0x4e800020 and first >> 16 == 0x3860, f'{name} slot {displacement} is not a constant')
+    return signed16(first & 0xffff), vtable, function
+
+
+def virtual_slot(image, name, displacement):
+    """(vtable, function) of the class's primary vtable slot at `displacement`.
+
+    The primary vtable is the one address point preceded by the typeinfo pointer and a zero
+    offset-to-top; the slot holds a function descriptor.
+    """
+    typeinfo = rtti_typeinfo(image, name)
+    points = []
+    for file_offset, address, size, flags in image.segments:
+        if flags & 1:
+            continue
+        pattern = struct.pack('>I', typeinfo)
+        cursor = image.raw.find(pattern, file_offset, file_offset + size)
+        while cursor >= 0:
+            at = address + cursor - file_offset
+            if (cursor - file_offset) % 4 == 0 and at != typeinfo and cursor - 4 >= file_offset \
+                    and image.raw[cursor - 4:cursor] == bytes(4):
+                points.append(at + 4)
+            cursor = image.raw.find(pattern, cursor + 1, file_offset + size)
+    require(len(points) == 1, f'expected one primary vtable for {name}')
+    descriptor = image.word(points[0] + displacement)
+    function = image.word(descriptor)
+    require(function in image.descriptors and image.descriptors[function] == image.word(descriptor + 4),
+            f'{name} slot {displacement} is not a function descriptor')
+    return points[0], function
+
+
 def merge_targets(documents):
     """One target specification from several files: names and sections must not collide."""
     require(documents, 'Expected at least one target file')
-    merged = {'functions': [], 'references': [], 'data': [], 'sections': {}}
+    merged = {'functions': [], 'references': [], 'data': [], 'v212_references': [], 'sections': {}}
     engines = {(row.get('old_elf_sha256'), row.get('new_elf_sha256')) for row in documents}
     require(len(engines) == 1, 'Target files name different engines')
     seen = set()
     for document in documents:
         require(document.get('format', 'mag_native_match_targets') == 'mag_native_match_targets'
                 and document.get('schema_version', 1) == 1, 'Expected a native match target file')
-        for key in ('functions', 'references', 'data'):
+        for key in ('functions', 'references', 'data', 'v212_references'):
             for spec in document.get(key, []):
                 require(spec['name'] not in seen, f"Duplicate target {spec['name']}")
                 seen.add(spec['name'])
@@ -876,6 +1148,8 @@ def merge_targets(documents):
                 f'Witness section {section} names an unknown target')
     if not merged['sections']:
         del merged['sections']
+    if not merged['v212_references']:
+        del merged['v212_references']
     return merged
 
 

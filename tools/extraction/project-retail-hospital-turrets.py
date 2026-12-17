@@ -216,7 +216,12 @@ def native_values(witnesses_raw, engine_raw, section, kinds, image=None):
                     and sha(image.read(start, end - start)) == value['sha256'],
                     f'native code witness differs in the 2.12 engine: {section}.{field}')
             continue
-        if 'v212_instruction' in place:
+        if kind == 'virtual_const':  # a class's vtable slot constant (run-time type name)
+            actual, vtable, slot = native_matcher.virtual_const(image, place['rtti_class'], place['displacement'])
+            require(native_matcher.hexa(vtable) == place['v212_vtable']
+                    and native_matcher.hexa(slot) == place['v212_slot_function'],
+                    f'native witness place differs in the 2.12 engine: {section}.{field}')
+        elif 'v212_instruction' in place:
             actual, target = native_matcher.Matcher.value(image, int(place['v212_instruction'], 16), kind, {})
             require(target is None or native_matcher.hexa(target) == place.get('v212_address'),
                     f'native witness place differs in the 2.12 engine: {section}.{field}')

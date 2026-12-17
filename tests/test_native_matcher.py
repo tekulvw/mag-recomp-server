@@ -192,6 +192,129 @@ def frame_images():
     return old, new
 
 
+MTCTR, BCTRL = 0x7c0903a6, 0x4e800421
+
+
+def cmpwi(field, register, value):
+    return (11 << 26) | field << 23 | register << 16 | (value & 0xffff)
+
+
+def v212_images():
+    """An invented restructured classifier (two virtual predicates, a vector constant on each
+    predicate's true path, an area code on the second's false path and a float field read through a
+    pointer), a registration that loads a string through two pointers after setting r6, and an
+    invented class (typeinfo name, primary vtable) whose slots return constants. v1.0 has the
+    classifier unchanged and no class."""
+    toc = DATA + 0x8000
+    classifier = [stdu(0x80), MFLR, lwz(9, 0, 3), lwz(11, 100, 9), lwz(0, 0, 11), MTCTR, BCTRL, cmpwi(7, 3, 0),
+                  bc(12, 2, 4 * 3), lwz(9, -0x7ff8), BLR,
+                  lwz(9, 0, 3), lwz(11, 92, 9), lwz(0, 0, 11), MTCTR, BCTRL, cmpwi(7, 3, 0),
+                  bc(4, 2, 4 * 3), li(3, 4), BLR, lwz(9, -0x7ff4), lfs(0, 52, 9), BLR]
+    registration = [stdu(0x40), li(6, 52), cmpwi(7, 0, 0), bc(12, 2, 4 * 3), li(6, 40), BLR,
+                    lwz(9, -0x7ff0), lwz(4, 0, 9), BLR]
+    yes, no = [li(3, 1), BLR], [li(3, 0), BLR]
+
+    def cells(with_class):
+        rows = {toc - 0x7ff8: struct.pack('>I', DATA + 0x400), DATA + 0x400: struct.pack('>4f', 0.25, 0, 0, 0),
+                toc - 0x7ff4: struct.pack('>I', DATA + 0x410), DATA + 0x410: struct.pack('>4f', 0.75, 0, 0, 0),
+                toc - 0x7ff0: struct.pack('>I', DATA + 0x500), DATA + 0x500: struct.pack('>I', DATA + 0x520),
+                DATA + 0x520: b'InventedDistance\0'}
+        if with_class:
+            opd = DATA + 0x8000  # descriptors of functions 2 (yes) and 3 (no)
+            rows.update({DATA + 0x600: b'N8Invented4KindE\0', DATA + 0x700: struct.pack('>II', 0, DATA + 0x600),
+                         DATA + 0x800: struct.pack('>IIII', 0, DATA + 0x700, opd + 16, opd + 24)})
+        return rows
+
+    old = elf([(0x10100, classifier), (0x10200, registration)], cells(False), toc)
+    new = elf([(0x10400, classifier), (0x10600, registration), (0x10700, yes), (0x10740, no)], cells(True), toc)
+    return old, new
+
+
+class V212ReferenceTests(unittest.TestCase):
+    def setUp(self):
+        old, new = v212_images()
+        self.matcher = nm.Matcher(nm.Image(old), nm.Image(new))
+        self.targets = {'functions': [{'name': 'cls', 'v1_address': '00010100'}], 'v212_references': [
+            {'name': 'first', 'kind': 'tocptr_f32x4', 'v212_scope': 'cls', 'v212_role': {'after_predicate': 100}},
+            {'name': 'second', 'kind': 'tocptr_f32x4', 'v212_scope': 'cls',
+             'v212_role': {'after_predicate': 92, 'result': True}},
+            {'name': 'other', 'kind': 'simm', 'v212_scope': 'cls', 'v212_role': {'after_predicate': 92, 'result': False}},
+            {'name': 'field', 'kind': 'simm', 'v212_scope': 'cls', 'v212_role': {'heap_float_load': True}},
+            {'name': 'registered', 'kind': 'simm', 'v212_scope': {'loads_string': 'InventedDistance', 'indirection': 2},
+             'v212_role': {'registers_string': 'InventedDistance', 'indirection': 2, 'register': 6}},
+            {'name': 'yes', 'kind': 'virtual_const', 'rtti_class': 'N8Invented4KindE', 'displacement': 0},
+            {'name': 'no', 'kind': 'virtual_const', 'rtti_class': 'N8Invented4KindE', 'displacement': 4},
+            {'name': 'missing', 'kind': 'virtual_const', 'rtti_class': 'N8Invented5OtherE', 'displacement': 0},
+            {'name': 'ambiguous', 'kind': 'simm', 'v212_scope': 'cls', 'v212_role': {'opcode': 14, 'stores_to': 8}}]}
+
+    def test_roles_name_added_places_inside_the_matched_scope(self):
+        rows = {row['name']: row for row in self.matcher.run(self.targets)['references']}
+        self.assertEqual(rows['first']['v212_value'], [0.25, 0.0, 0.0, 0.0])
+        self.assertEqual(rows['first']['v212_instruction'], f'{0x10400 + 4 * 9:08x}')
+        self.assertEqual(rows['second']['v212_value'], [0.75, 0.0, 0.0, 0.0])
+        self.assertEqual((rows['other']['v212_value'], rows['field']['v212_value']), (4, 52))
+        self.assertEqual((rows['registered']['v212_value'], rows['registered']['confidence']), (52, 'high'))
+        for name in ('first', 'second', 'other', 'field'):
+            self.assertEqual((rows[name]['method'], rows[name]['v1_value'], rows[name]['confidence']),
+                             ('v212_role', None, 'high'))
+        self.assertEqual((rows['yes']['v212_value'], rows['no']['v212_value'], rows['yes']['v1_value']), (1, 0, None))
+        self.assertEqual(rows['yes']['confidence'], 'exact')
+        self.assertFalse(rows['missing']['mapped'])
+        self.assertEqual(rows['ambiguous']['reason'], 'role_not_found')
+
+    def test_scope_without_a_confident_function_maps_nothing(self):
+        targets = {'functions': [{'name': 'cls', 'v1_address': '00010200'}],
+                   'v212_references': [self.targets['v212_references'][0]]}
+        row = self.matcher.run(targets)['references'][0]
+        self.assertFalse(row['mapped'])
+
+    def test_predicate_successors_follow_the_branch_sense(self):
+        image = self.matcher.new
+        rows = nm.predicate_successors(image, image.function(0x10400), 100)
+        self.assertEqual(rows, [(0x10400 + 4 * 9, 0x10400 + 4 * 11)])
+        rows = nm.predicate_successors(image, image.function(0x10400), 92)
+        self.assertEqual(rows, [(0x10400 + 4 * 20, 0x10400 + 4 * 18)])
+        self.assertEqual(nm.predicate_successors(image, image.function(0x10400), 96), [])
+
+    def test_witnesses_reread_2_12_places_and_refuse_a_moved_role(self):
+        old, new = v212_images()
+        saved = copy.deepcopy(source_sets.SOURCE_SETS)
+        try:
+            source_sets.SOURCE_SETS['retail-v1.0']['roles']['engine']['sha256'] = sha(old)
+            source_sets.SOURCE_SETS['retail-v2.12']['roles']['engine']['sha256'] = sha(new)
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('synthetic_witnesses_v212',
+                                                          TOOLS / 'project-retail-native-witnesses.py')
+            tool = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(tool)
+            targets = dict(self.targets, v212_references=self.targets['v212_references'][:7],
+                           sections={'demo': {'code': 'cls', 'first': 'first', 'other': 'other',
+                                              'registered': 'registered', 'yes': 'yes', 'no': 'no'}})
+            mapping = self.matcher.run(targets)
+            row = tool.project(new, json.dumps(mapping).encode(), 'retail-v2.12')['sections']['demo']
+            self.assertEqual(row['status'], 'complete')
+            self.assertEqual((row['values']['first'], row['values']['yes'], row['values']['no']),
+                             ([0.25, 0.0, 0.0, 0.0], 1, 0))
+            self.assertEqual(row['places']['yes']['rtti_class'], 'N8Invented4KindE')
+            self.assertIn({'field': 'first', 'v1_value': None, 'v212_value': [0.25, 0.0, 0.0, 0.0]},
+                          row['changed_from_v1'])
+            moved = copy.deepcopy(mapping)
+            entry = next(r for r in moved['references'] if r['name'] == 'other')
+            entry['v212_instruction'] = f'{0x10400 + 4 * 19:08x}'
+            with self.assertRaises(ValueError):
+                tool.project(new, json.dumps(moved).encode(), 'retail-v2.12')
+        finally:
+            source_sets.SOURCE_SETS.clear()
+            source_sets.SOURCE_SETS.update(saved)
+
+    def test_merge_targets_keeps_v212_references(self):
+        merged = nm.merge_targets([{'functions': [], 'v212_references': [{'name': 'a'}]},
+                                   {'references': [{'name': 'b'}], 'sections': {'s': {'x': 'a', 'y': 'b'}}}])
+        self.assertEqual([row['name'] for row in merged['v212_references']], ['a'])
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            nm.merge_targets([{'v212_references': [{'name': 'a'}]}, {'functions': [{'name': 'a'}]}])
+
+
 class TargetFileTests(unittest.TestCase):
     def test_merge_refuses_collisions_and_unknown_section_targets(self):
         one = {'format': 'mag_native_match_targets', 'schema_version': 1,
