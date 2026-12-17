@@ -60,6 +60,12 @@ def sha(raw):
 def reread(image, entry):
     """Re-read one mapped reference from the engine and check it against the map."""
     kind = entry['kind']
+    if entry.get('v212_only') and kind == 'virtual_const':  # a class's vtable slot constant
+        value, vtable, slot = native_matcher.virtual_const(image, entry['rtti_class'], entry['displacement'])
+        require(native_matcher.hexa(vtable) == entry['v212_vtable'] and native_matcher.hexa(slot) == entry[
+            'v212_slot_function'], f"{entry['name']}: vtable place differs")
+        return value, {'rtti_class': entry['rtti_class'], 'displacement': entry['displacement'],
+                       'v212_vtable': entry['v212_vtable'], 'v212_slot_function': entry['v212_slot_function']}
     if 'users' in entry:  # a data place reached through several instructions
         require(entry.get('consensus') is True and len(entry['v212_addresses']) == 1,
                 f"{entry['name']}: no single 2.12 place")
@@ -79,6 +85,12 @@ def reread(image, entry):
         where['v212_address'] = entry['v212_address']
     if entry.get('role'):
         require(native_matcher.guard(image, instruction, entry['role']), f"{entry['name']}: role does not hold")
+    if entry.get('v212_only'):  # a 2.12-side role inside its scope, still the scope's only match
+        scope = image.function(instruction)
+        require(native_matcher.hexa(scope[0]) == entry['v212_scope_function']
+                and [a for a in range(*scope, 4) if native_matcher.v212_role_holds(image, a, entry['v212_role'], scope)]
+                == [instruction], f"{entry['name']}: 2.12 role does not hold")
+        where.update(v212_scope_function=entry['v212_scope_function'], v212_role=entry['v212_role'])
     return value, where
 
 
@@ -132,7 +144,7 @@ def project(engine_raw, map_raw, set_name):
             values[field] = value
             places[field] = dict(where, method=entry.get('method', 'data_consensus'),
                                  confidence=entry['confidence'])
-            if value != entry['v1_value']:
+            if value != entry['v1_value']:  # a 2.12-only place has no v1.0 value (None)
                 changed.append({'field': field, 'v1_value': entry['v1_value'], 'v212_value': value})
         sections[section] = {'status': 'complete' if not unmapped else 'incomplete', 'values': values,
                              'unmapped': unmapped, 'changed_from_v1': changed, 'places': places}
