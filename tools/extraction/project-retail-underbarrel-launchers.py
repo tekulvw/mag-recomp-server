@@ -239,7 +239,7 @@ UNDERBARREL_KINDS = {'bind_slot': 'simm', 'bind_slot_b': 'simm', 'select_slot': 
                      **{name: 'code' for name in ('role_reflection', 'bind_function', 'request_constructor',
                                                   'client_launch')}}
 LAUNCHER_ROLE, LAUNCHER_SLOT = 'kAttachTypeLauncher', 'kItemSlotPrimaryUnderbarrel'
-MAX_VARIANTS_PER_FACTION = 3  # gameplay/src/underbarrel_launchers.rs
+MAX_VARIANTS_PER_FACTION = 4  # gameplay/src/underbarrel_launchers.rs (schemas _v1.._v4)
 
 
 def native_v212(witnesses_raw, engine_raw):

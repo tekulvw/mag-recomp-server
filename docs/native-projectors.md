@@ -714,8 +714,10 @@ equipped Heavy slot; the age grace and projectile facts come from the `rocket_la
 launcher code witnesses from `rocket_infantry`. 2.12 no longer grants launchers through skills (its
 skill table holds modifiers): rifle underbarrel launchers and their rifles are 2.12 Supply Depot
 purchases (`extract-retail-v212-depot.py`, checked against the Armory). `stock` hosts are the default
-kits' Primary rifles; `depot` adds every Depot rifle whose only launcher the Depot sells, and is
-refused while that exceeds the runtime's three variants per faction. The attachment slot is the
+kits' Primary rifles; `depot` adds every Depot rifle whose only launcher the Depot sells (2.12: the
+stock rifle and three Depot rifles per faction, `mag_retail_underbarrel_launchers_v4`, twelve
+pairs), and is refused past the runtime's four variants per faction (`MAX_VARIANTS_PER_FACTION`;
+the worker reads `_v1` to `_v4`, the schema naming the count per faction). The attachment slot is the
 `rocket_underbarrel` section's three agreeing slot places. In the rules, the Armory stands for the
 v1.0 item bindings and bootstrap and the Depot for the v1.0 skill purchases.
 
