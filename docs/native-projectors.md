@@ -473,3 +473,20 @@ counterparts alongside them:
 - `native_values(witnesses, engine, section, kinds)`: one complete witness section, every value and
   code witness re-read from the 2.12 engine; an incomplete section is refused.
 - `V212_EMPLACEMENT_FAMILY` (14): the 2.12 client's emplacement family.
+
+## Ground vehicle damage policy
+
+```sh
+python3 tools/extraction/project-retail-ground-damage.py --source-set retail-v2.12 \
+  --game-archive GAME_ARCHIVE --map MAP --mode acquisition|domination --output OUTPUT
+```
+
+Writes the worker's ground damage policy (`core.ground_damage`, Acquisition `ground_damage`) from
+the set's game archive alone: one profile per faction for every wheeled registry type with one
+modifier-0 variant per faction (the variant's `MaxHitpoints`, `DamageCriticalHealthLossRate` and the
+armor row its 1-based `ArmorType` selects in `vehicle_damagemodel.lua`), every authored hit-area
+row of `vehicle_collision_info.lua` in order, and the map's `FriendlyFireDamageMultiplier` (2.12
+keeps one rule table per level). Nothing is padded: 2.12 authors 11 directional hit areas (v1.0
+authored 16 body areas), so a 2.12 policy has 11 rows and needs a worker that accepts them. The
+policy document has no provenance field (the worker refuses unknown fields); the tool prints the
+input identities.
