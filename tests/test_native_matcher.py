@@ -216,6 +216,23 @@ class TargetFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown data kind'):
             nm.data_value(image, DATA, 'tocptr_bogus')
 
+    def test_f32_const_reads_direct_and_pointer_forms(self):
+        toc = DATA + 0x8000
+        pointer = DATA + 0x300
+        words = [stdu(0x40), lfs(0, -0x7ff8), lwz(11, -0x7ff4), li(0, 3), lfs(1, 4, base=11),
+                 lwz(9, -0x7ff4), li(9, 1), lfs(2, 0, base=9), lfs(3, 0, base=12), BLR]
+        image = nm.Image(elf([(0x10100, words)], {toc - 0x7ff8: struct.pack('>f', 2.5),
+                                                  toc - 0x7ff4: struct.pack('>I', pointer),
+                                                  pointer + 4: struct.pack('>f', 0.75)}, toc))
+        self.assertEqual(nm.Matcher.value(image, 0x10104, 'f32_const', {}), (2.5, toc - 0x7ff8))
+        self.assertEqual(nm.Matcher.value(image, 0x10110, 'f32_const', {}), (0.75, pointer + 4))
+        with self.assertRaisesRegex(ValueError, 'not a TOC pointer'):
+            nm.Matcher.value(image, 0x1011c, 'f32_const', {})
+        with self.assertRaisesRegex(ValueError, 'No TOC pointer load'):
+            nm.Matcher.value(image, 0x10120, 'f32_const', {})
+        with self.assertRaisesRegex(ValueError, 'not a f32 load'):
+            nm.Matcher.value(image, 0x1010c, 'f32_const', {})
+
     def test_every_published_target_file_pins_both_engines_and_merges(self):
         files = sorted((TOOLS / 'native-targets').glob('*.json'))
         documents = [json.loads(path.read_text()) for path in files]

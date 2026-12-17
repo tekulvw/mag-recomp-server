@@ -278,7 +278,10 @@ adds to its built-in ones. A field may name a matched function instead of a refe
 witness then records the function's 2.12 bounds and code hashes (a code witness, re-checked
 against the engine). Besides `simm`, `uimm`, `toc_<scalar>` and `tocptr_f32x4`, references and
 data places can read `tocptr_cstring` / `tocptr2_cstring` (a C string behind one or two
-pointers from the TOC cell) and `tocptr_u32x2|4|8` (a table of words behind the cell).
+pointers from the TOC cell) and `tocptr_u32x2|4|8` (a table of words behind the cell). References
+can also read `f32_const`: a float constant loaded either straight from a TOC cell or through a
+pointer a TOC cell holds (the pointer load must closely precede the float load with nothing else
+naming its register), for constants a later compile moved behind a pointer.
 
 Two role kinds place code the 2.12 compiler reordered or moved. `{"struct_field": K,
 "store_opcode": OP}` holds at an immediate (`li` or `ori`) whose register is stored to a stack
@@ -609,6 +612,28 @@ archive member holding that hulk model (`--bodies-output`). The destruction mate
 the `ground_lifecycle` witness (`--native-witnesses`), and both 2.12 ground property factories must
 load its cell. With six census-bound profiles it also writes the lifecycle (`--output`); the team
 wave interval comes from each profile's own 2.12 level rules and must agree.
+
+## 2.12 dynamic bodies
+
+```sh
+python3 tools/extraction/project-retail-dynamic-bodies.py --source-set retail-v2.12 --elf ENGINE \
+  --native-witnesses WITNESSES --game-archive GAME_OVERLAY --main-archive MAIN_OVERLAY \
+  --output DYNAMIC_BODIES --sources-output BODY_SOURCES
+```
+
+Writes the worker's `--dynamic-bodies` catalog (`mag_dynamic_bodies`, schema 1) from 2.12 inputs
+only; no census is needed. Character capsule, layers (live, dead, respawn), ground chassis and
+wheel layers, hull and wheel convex radii, the convex-hull construction selector, the hulk and
+mine layers and the engine's old vehicle type alias (resolved to Truck before the registry lookup)
+are the `bodies_*` witness sections of `native-targets/v212-wave3-ground-bodies.json`, re-read
+from the engine. The registry APC, Escort and Truck variants give a chassis hull (every vertex of
+the one collision tag 0/9 pack of their physics resource in the main archive overlay; copies in
+several blocks must agree) and a wheel box (`WheelPhantomRadiusDimensions`, `WheelPhantomOffset`);
+hulk templates take the `DestroyedHulk` stem, as the ground lifecycle does; mines are the
+projectile ammo entries with a mine persistence. Factions use the worker numbering (0 Valor,
+1 Raven, 2 SVER). The companion source document names every member, resource, pack and copy; its
+hash is `source.shape_data_sha256`, and `source.native_binding_sha256` is the witness document's.
+`--source-set retail-v1.0` is refused (no v1.0 projector exists); crossed inputs name their build.
 
 ## 2.12 hospital turrets and rockets (two stages)
 

@@ -1,0 +1,80 @@
+{
+ "schema_version": 1,
+ "format": "mag_native_match_targets",
+ "description": "Wave 3 ground lane, dynamic bodies: v1.0 retail engine places whose 2.12 counterparts the dynamic body projector needs (character capsule and layers, ground vehicle chassis/wheel/hulk layers and convex radii, mine layer, the old vehicle type alias). Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+ "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+ "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+ "functions": [
+  {"name": "bodies.character_initialize", "v1_address": "007cfee0"},
+  {"name": "bodies.character_death", "v1_address": "007d29a4"},
+  {"name": "bodies.ground_create_physics", "v1_address": "007efc30"},
+  {"name": "bodies.wheel_box_shape", "v1_address": "0046ccd0"},
+  {"name": "bodies.wheel_phantom", "v1_address": "007f122c"},
+  {"name": "bodies.convex_hull_shape", "v1_address": "004753c4"},
+  {"name": "bodies.hulk_create_physics", "v1_address": "0047b2d4"},
+  {"name": "bodies.mine_spawn_character", "v1_address": "007b2030"},
+  {"name": "bodies.mine_spawn_vehicle", "v1_address": "007b27cc"},
+  {"name": "bodies.vehicle_type_resolve", "v1_address": "004626c4"}
+ ],
+ "references": [
+  {"name": "bodies.ground_anchor", "v1_instruction": "007efd8c", "kind": "toc_f32"},
+  {"name": "bodies.hulk_anchor", "v1_instruction": "0047a1b4", "kind": "simm"},
+  {"name": "bodies.capsule_top_y", "v1_instruction": "007d06e4", "kind": "toc_f32"},
+  {"name": "bodies.capsule_bottom_y", "v1_instruction": "007d06ec", "kind": "toc_f32"},
+  {"name": "bodies.capsule_radius", "v1_instruction": "007d075c", "kind": "f32_const"},
+  {"name": "bodies.character_layer", "v1_instruction": "007d07ac", "kind": "uimm"},
+  {"name": "bodies.character_respawn_layer", "v1_instruction": "007cfcfc", "kind": "uimm"},
+  {"name": "bodies.character_dead_layer", "v1_instruction": "007d2cc0", "kind": "uimm"},
+  {"name": "bodies.chassis_layer", "v1_instruction": "007eff58", "kind": "uimm", "scope": "bodies.ground_anchor", "block": ["007eff38", "007eff7c"]},
+  {"name": "bodies.wheel_layer", "v1_instruction": "007f1460", "kind": "simm", "scope": "bodies.ground_anchor", "scope_offset": -2, "block": ["007f1440", "007f1488"]},
+  {"name": "bodies.chassis_convex_arg0", "v1_instruction": "007f0050", "kind": "simm", "scope": "bodies.ground_anchor", "block": ["007f0040", "007f0064"]},
+  {"name": "bodies.chassis_convex_arg1", "v1_instruction": "007f0054", "kind": "simm", "scope": "bodies.ground_anchor", "block": ["007f0040", "007f0064"]},
+  {"name": "bodies.chassis_convex_arg2", "v1_instruction": "007f0058", "kind": "simm", "scope": "bodies.ground_anchor", "block": ["007f0040", "007f0064"]},
+  {"name": "bodies.wheel_radius", "v1_instruction": "0046cdc4", "kind": "f32_const"},
+  {"name": "bodies.hull_radius", "v1_instruction": "00475798", "kind": "f32_const"},
+  {"name": "bodies.hulk_layer", "v1_instruction": "0047b4c0", "kind": "uimm", "scope": "bodies.hulk_anchor", "scope_offset": 2, "block": ["0047b4b0", "0047b4d0"]},
+  {"name": "bodies.mine_layer_character", "v1_instruction": "007b2368", "kind": "simm"},
+  {"name": "bodies.mine_layer_vehicle", "v1_instruction": "007b2a18", "kind": "simm"},
+  {"name": "bodies.truck_token_high", "v1_instruction": "0046275c", "kind": "uimm"},
+  {"name": "bodies.truck_token_low", "v1_instruction": "00462764", "kind": "uimm"},
+  {"name": "bodies.alias_token_high", "v1_instruction": "00462974", "kind": "uimm"},
+  {"name": "bodies.alias_token_low", "v1_instruction": "004629ac", "kind": "uimm"}
+ ],
+ "sections": {
+  "bodies_character": {
+   "capsule_top_y": "bodies.capsule_top_y",
+   "capsule_bottom_y": "bodies.capsule_bottom_y",
+   "capsule_radius": "bodies.capsule_radius",
+   "layer": "bodies.character_layer",
+   "respawn_layer": "bodies.character_respawn_layer",
+   "dead_layer": "bodies.character_dead_layer",
+   "initialize_code": "bodies.character_initialize"
+  },
+  "bodies_ground": {
+   "chassis_layer": "bodies.chassis_layer",
+   "wheel_layer": "bodies.wheel_layer",
+   "chassis_convex_arg0": "bodies.chassis_convex_arg0",
+   "chassis_convex_arg1": "bodies.chassis_convex_arg1",
+   "chassis_convex_arg2": "bodies.chassis_convex_arg2",
+   "wheel_radius": "bodies.wheel_radius",
+   "hull_radius": "bodies.hull_radius",
+   "wheel_box_code": "bodies.wheel_box_shape"
+  },
+  "bodies_hulk": {
+   "layer": "bodies.hulk_layer"
+  },
+  "bodies_mine": {
+   "layer_character": "bodies.mine_layer_character",
+   "layer_vehicle": "bodies.mine_layer_vehicle",
+   "spawn_character_code": "bodies.mine_spawn_character",
+   "spawn_vehicle_code": "bodies.mine_spawn_vehicle"
+  },
+  "bodies_vehicle_alias": {
+   "truck_token_high": "bodies.truck_token_high",
+   "truck_token_low": "bodies.truck_token_low",
+   "alias_token_high": "bodies.alias_token_high",
+   "alias_token_low": "bodies.alias_token_low",
+   "resolve_code": "bodies.vehicle_type_resolve"
+  }
+ }
+}
