@@ -331,7 +331,7 @@ impl<W: Write> Engine<W> {
                 };
                 changed.insert(index);
                 candidate.audit.push(json!({
-                    "vehicle_index":index,"target":packed_target,"location":location,
+                    "vehicle_index":index,"target":packed_target,"location":location.area(),
                     "projectile_id":blast.projectile_id,"attacker":credit.attacker,
                     "friendly":target.team == credit.team,"radial_scale":scale,"amount_hp":hit.amount_hp,
                     "last_source_object":u32::MAX,"user_data":user_data,

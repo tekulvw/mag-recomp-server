@@ -44,3 +44,7 @@ blocked-ray fallback. No generic logical-objective damage receiver is inferred.
 Original-input and scripted Engine checks establish source behavior; native
 client and live-match acceptance remain separate. Releases are manual after
 the maintainer's live-match review.
+
+On 2.12, `mag_domination_hospital_blast_areas_v2` classifies a Hospital hit as Front 0 or
+NonImpact 10 against the 11-row 2.12 body table. A direct hit takes the unscaled dose. See
+[native projectors](native-projectors.md#worker-212-hit-areas).

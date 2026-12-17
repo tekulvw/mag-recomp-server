@@ -370,6 +370,16 @@ impl StructureCatalog {
             .copied()
             .ok_or("unsupported_vehicle_armor_type")
     }
+    /// Keep the first `rows` body rows (a 2.12-width table in tests).
+    #[cfg(test)]
+    pub(crate) fn truncate_body_rows(&mut self, rows: usize) {
+        self.body.truncate(rows);
+    }
+
+    /// Rows of the vehicle body table (v1.0 16, 2.12 11).
+    pub(crate) fn body_rows(&self) -> usize {
+        self.body.len()
+    }
     pub fn body(&self, hit_location: u8) -> Result<BodyParameters, &'static str> {
         self.body
             .get(usize::from(hit_location))

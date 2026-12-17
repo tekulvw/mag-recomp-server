@@ -222,7 +222,7 @@ impl<'a> GroundBlastPlan<'a> {
             self.changes.insert(index, 1 << 18);
             let mut row = json!({
                 "vehicle_index":index,
-                "vehicle_generation":key.generation, "location":location, "root":body.root,
+                "vehicle_generation":key.generation, "location":location.area(), "root":body.root,
                 "projectile_id":dose.projectile_id, "source_object":u32::MAX,
                 "attacker":self.source.attacker,
                 "friendly":friendly, "radial_scale":scale, "amount_hp":amount,

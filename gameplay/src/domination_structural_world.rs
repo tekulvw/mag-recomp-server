@@ -1606,6 +1606,16 @@ fn shared_archives(retail_elf_sha256: &str) -> (&'static str, &'static str) {
     (build.main_archive, build.game_archive)
 }
 
+/// The collision-world build label of the world's engine (the labels of
+/// `tools/collision`): 2.12 for the 2.12 engine, otherwise v1.0.
+fn build_label(retail_elf_sha256: &str) -> &'static str {
+    if retail_elf_sha256 == crate::retail_build::V212.engine {
+        "retail-bcus98110-02.12"
+    } else {
+        "retail-bcus98110-01.00"
+    }
+}
+
 impl HospitalHulkAssets {
     pub fn from_json(
         raw: &[u8],
@@ -1695,7 +1705,7 @@ impl HospitalHulkAssets {
                 "schema_version": 1,
                 "coordinate_space": "world",
                 "metadata": {
-                    "map_name": map, "build": "retail-bcus98110-01.00",
+                    "map_name": map, "build": build_label(retail_elf_sha256),
                     "coverage": "provisional",
                     "provenance": [row.packfile_sha256, row.source_member_sha256],
                     "unknowns": [],
@@ -1729,7 +1739,7 @@ impl HospitalHulkAssets {
                 let document = json!({
                     "format": "mag_collision_world", "schema_version": 1, "coordinate_space": "world",
                     "metadata": {
-                        "map_name": map, "build": "retail-bcus98110-01.00",
+                        "map_name": map, "build": build_label(retail_elf_sha256),
                         "coverage": "provisional",
                         "provenance": [body.packfile_sha256, body.source_member_sha256],
                         "unknowns": [],
@@ -1868,7 +1878,7 @@ impl HeloCollisionAssets {
                 "schema_version": 1,
                 "coordinate_space": "world",
                 "metadata": {
-                    "map_name": map, "build": "retail-bcus98110-01.00",
+                    "map_name": map, "build": build_label(retail_elf_sha256),
                     "coverage": "provisional",
                     "provenance": [row.packfile_sha256, row.physics_member_sha256],
                     "unknowns": [],

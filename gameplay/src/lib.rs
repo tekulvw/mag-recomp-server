@@ -187,6 +187,7 @@ mod objective_counters;
 mod objective_rewards;
 mod repair_rewards;
 mod resources;
+mod vehicle_hit_areas;
 mod verified_read;
 mod world_tick;
 pub use resources::EngineResources;

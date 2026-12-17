@@ -1,9 +1,16 @@
 //! Source-bound retail Ground frag damage areas and overlap roots.
+//!
+//! `mag_<mode>_frag_ground_areas_v1` carries v1.0 thresholds and the v1.0
+//! wheel overlap proof; `_v2` carries the 2.12 hit-area rule, each variant's
+//! areas (`vehicle_hit_areas`) and the 2.12 overlap-roots proof.
 use crate::{
     acquisition_volume_damage::{Target, TargetKey, TargetKind},
     dynamic_collision::{self, Geometry, Pose},
     dynamic_collision_runtime::RuntimeBindings,
     ground_vehicles::{self, Creation},
+    vehicle_hit_areas::{
+        self, AreaFields, Areas, Class, Exact, HitArea, Rule, RuleDocument, Zones,
+    },
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -32,19 +39,52 @@ impl Scope {
             Self::Domination => [8, 8, 0],
         }
     }
+
+    fn v212_schema(self) -> &'static str {
+        match self {
+            Self::Acquisition => "mag_acquisition_frag_ground_areas_v2",
+            Self::Domination => "mag_domination_frag_ground_areas_v2",
+        }
+    }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub(crate) struct Catalog {
     schema: Scope,
+    rule: Rule,
     source: Source,
     variants: Vec<Variant>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 struct Source {
+    retail_elf_sha256: String,
+    retail_main_sha256: String,
+    dynamic_catalog_sha256: String,
+}
+
+#[derive(Clone, Debug)]
+struct Variant {
+    spawn_type: u8,
+    vehicle_type_token: u32,
+    faction: u8,
+    template: String,
+    chassis_root: String,
+    wheel_root: String,
+    zones: Zones,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V1Catalog {
+    schema: Scope,
+    source: V1Source,
+    variants: Vec<V1Variant>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V1Source {
     retail_elf_sha256: String,
     retail_main_sha256: String,
     dynamic_catalog_sha256: String,
@@ -52,9 +92,9 @@ struct Source {
     wheel_overlap_proof_sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Variant {
+struct V1Variant {
     spawn_type: u8,
     vehicle_type_token: u32,
     faction: u8,
@@ -66,11 +106,83 @@ struct Variant {
     wheel_root: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V2Catalog {
+    #[serde(rename = "schema")]
+    _schema: String,
+    source_set: String,
+    source: V2Source,
+    hit_area_rule: RuleDocument,
+    variants: Vec<V2Variant>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V2Source {
+    retail_elf_sha256: String,
+    retail_main_sha256: String,
+    retail_game_sha256: String,
+    dynamic_catalog_sha256: String,
+    dynamic_sources_sha256: String,
+    chassis_bounds_sha256: String,
+    native_witnesses_sha256: String,
+    overlap_roots_proof_sha256: String,
+}
+
+#[derive(Deserialize)]
+struct V2Variant {
+    spawn_type: u8,
+    vehicle_type_token: u32,
+    faction: u8,
+    template: String,
+    packfile_sha256: String,
+    chassis_root: String,
+    wheel_root: String,
+    #[serde(flatten)]
+    areas: Exact<AreaFields>,
+}
+
 fn digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Every role of the scope once per faction, in (role, faction) order, with
+/// valid rows and one distinct token per role.
+fn check_rows<'a>(
+    scope: Scope,
+    rows: impl Iterator<Item = (u8, u32, u8, &'a str, &'a str, &'a str, bool)> + Clone,
+) -> Result<(), &'static str> {
+    let mut templates = BTreeSet::new();
+    if !rows.clone().map(|row| (row.0, row.2)).eq(scope
+        .roles()
+        .iter()
+        .copied()
+        .flat_map(|role| (0..3).map(move |faction| (role, faction))))
+        || rows
+            .clone()
+            .any(|(_, token, _, template, chassis, wheel, valid)| {
+                token == 0
+                    || !templates.insert(template)
+                    || !vehicle_hit_areas::valid_template(template)
+                    || !valid
+                    || chassis != "chassis"
+                    || wheel != "wheel"
+            })
+    {
+        return Err("invalid_acquisition_frag_ground_areas");
+    }
+    let tokens: Vec<u32> = rows.map(|row| row.1).collect();
+    let mut seen = BTreeSet::new();
+    for chunk in tokens.as_chunks::<3>().0 {
+        if !seen.insert(chunk[0]) || chunk.iter().any(|token| *token != chunk[0]) {
+            return Err("invalid_acquisition_frag_ground_role");
+        }
+    }
+    Ok(())
 }
 
 impl Catalog {
@@ -82,13 +194,22 @@ impl Catalog {
         if raw.len() > 16 * 1024 {
             return Err("acquisition_frag_ground_areas_limit");
         }
-        let mut catalog: Self =
-            serde_json::from_slice(raw).map_err(|_| "invalid_acquisition_frag_ground_areas")?;
+        let invalid = "invalid_acquisition_frag_ground_areas";
+        let value: serde_json::Value = serde_json::from_slice(raw).map_err(|_| invalid)?;
+        if [Scope::Acquisition, Scope::Domination]
+            .iter()
+            .any(|scope| value["schema"] == scope.v212_schema())
+        {
+            if value["schema"] != scope.v212_schema() {
+                return Err(invalid);
+            }
+            return Self::from_v2(value, scope);
+        }
+        let mut catalog: V1Catalog = serde_json::from_value(value).map_err(|_| invalid)?;
         catalog
             .variants
             .sort_by_key(|row| (row.spawn_type, row.faction));
         let source = &catalog.source;
-        let mut templates = BTreeSet::new();
         if catalog.schema != scope
             || ![
                 &source.retail_elf_sha256,
@@ -99,42 +220,116 @@ impl Catalog {
             ]
             .into_iter()
             .all(|value| digest(value))
-            || !catalog
-                .variants
-                .iter()
-                .map(|row| (row.spawn_type, row.faction))
-                .eq(scope
-                    .roles()
-                    .iter()
-                    .copied()
-                    .flat_map(|role| (0..3).map(move |faction| (role, faction))))
-            || catalog.variants.iter().any(|row| {
-                row.vehicle_type_token == 0
-                    || !templates.insert(row.template.as_str())
-                    || row.template.is_empty()
-                    || row.template.len() > 128
-                    || !row
-                        .template
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                    || !digest(&row.packfile_sha256)
-                    || !(-1000. ..=1000.).contains(&row.rear_threshold_z)
-                    || !(-1000. ..=1000.).contains(&row.front_threshold_z)
-                    || row.rear_threshold_z >= row.front_threshold_z
-                    || row.chassis_root != "chassis"
-                    || row.wheel_root != "wheel"
-            })
         {
-            return Err("invalid_acquisition_frag_ground_areas");
+            return Err(invalid);
         }
-        let mut tokens = BTreeSet::new();
-        for rows in catalog.variants.as_chunks::<3>().0 {
-            let token = rows[0].vehicle_type_token;
-            if !tokens.insert(token) || rows.iter().any(|row| row.vehicle_type_token != token) {
-                return Err("invalid_acquisition_frag_ground_role");
-            }
-        }
-        Ok(catalog)
+        check_rows(
+            scope,
+            catalog.variants.iter().map(|row| {
+                (
+                    row.spawn_type,
+                    row.vehicle_type_token,
+                    row.faction,
+                    row.template.as_str(),
+                    row.chassis_root.as_str(),
+                    row.wheel_root.as_str(),
+                    digest(&row.packfile_sha256)
+                        && Zones::v1(row.rear_threshold_z, row.front_threshold_z).is_ok(),
+                )
+            }),
+        )?;
+        let variants = catalog
+            .variants
+            .into_iter()
+            .map(|row| {
+                Ok(Variant {
+                    spawn_type: row.spawn_type,
+                    vehicle_type_token: row.vehicle_type_token,
+                    faction: row.faction,
+                    zones: Zones::v1(row.rear_threshold_z, row.front_threshold_z)
+                        .map_err(|()| invalid)?,
+                    template: row.template,
+                    chassis_root: row.chassis_root,
+                    wheel_root: row.wheel_root,
+                })
+            })
+            .collect::<Result<_, &'static str>>()?;
+        let source = catalog.source;
+        Ok(Self {
+            schema: scope,
+            rule: Rule::V1,
+            source: Source {
+                retail_elf_sha256: source.retail_elf_sha256,
+                retail_main_sha256: source.retail_main_sha256,
+                dynamic_catalog_sha256: source.dynamic_catalog_sha256,
+            },
+            variants,
+        })
+    }
+
+    /// The 2.12 form: every variant is a Ground vehicle under the rule.
+    fn from_v2(value: serde_json::Value, scope: Scope) -> Result<Self, &'static str> {
+        let invalid = "invalid_acquisition_frag_ground_areas";
+        let mut catalog: V2Catalog = serde_json::from_value(value).map_err(|_| invalid)?;
+        let source = &catalog.source;
+        vehicle_hit_areas::validate_v212_catalog(
+            &catalog.source_set,
+            &source.retail_elf_sha256,
+            &source.retail_main_sha256,
+            &source.retail_game_sha256,
+            &[
+                &source.dynamic_catalog_sha256,
+                &source.dynamic_sources_sha256,
+                &source.chassis_bounds_sha256,
+                &source.native_witnesses_sha256,
+                &source.overlap_roots_proof_sha256,
+            ],
+            &catalog.hit_area_rule,
+        )?;
+        catalog
+            .variants
+            .sort_by_key(|row| (row.spawn_type, row.faction));
+        check_rows(
+            scope,
+            catalog.variants.iter().map(|row| {
+                (
+                    row.spawn_type,
+                    row.vehicle_type_token,
+                    row.faction,
+                    row.template.as_str(),
+                    row.chassis_root.as_str(),
+                    row.wheel_root.as_str(),
+                    digest(&row.packfile_sha256),
+                )
+            }),
+        )?;
+        let rule = &catalog.hit_area_rule;
+        let variants = catalog
+            .variants
+            .iter()
+            .map(|row| {
+                Ok(Variant {
+                    spawn_type: row.spawn_type,
+                    vehicle_type_token: row.vehicle_type_token,
+                    faction: row.faction,
+                    template: row.template.clone(),
+                    chassis_root: row.chassis_root.clone(),
+                    wheel_root: row.wheel_root.clone(),
+                    zones: Zones::V212(Areas::new(row.areas.exact()?, rule, Class::Ground)?),
+                })
+            })
+            .collect::<Result<_, &'static str>>()?;
+        let source = catalog.source;
+        Ok(Self {
+            schema: scope,
+            rule: Rule::V212,
+            source: Source {
+                retail_elf_sha256: source.retail_elf_sha256,
+                retail_main_sha256: source.retail_main_sha256,
+                dynamic_catalog_sha256: source.dynamic_catalog_sha256,
+            },
+            variants,
+        })
     }
 
     pub(crate) fn validate_main(&self, main: &str) -> Result<(), &'static str> {
@@ -169,7 +364,9 @@ impl Catalog {
                 .ok_or("acquisition_frag_ground_area_role_unbound")?;
             counts[role] += 1;
         }
-        if counts != self.schema.placement_counts() {
+        // v1.0 places a fixed roster; 2.12 counts come from the census-bound
+        // ground sources, so every vehicle only has to bind.
+        if self.rule == Rule::V1 && counts != self.schema.placement_counts() {
             return Err("acquisition_frag_ground_area_role_unbound");
         }
         Ok(())
@@ -249,7 +446,7 @@ impl Catalog {
         creation: &Creation,
         pose: Pose,
         origin: [f64; 3],
-    ) -> Result<u8, &'static str> {
+    ) -> Result<HitArea, &'static str> {
         pose.validate()?;
         if !origin
             .into_iter()
@@ -258,12 +455,7 @@ impl Catalog {
             return Err("invalid_acquisition_frag_ground_origin");
         }
         let row = self.variant(creation)?;
-        Ok(crate::hospital_rockets::vehicle_blast_location(
-            pose,
-            origin,
-            row.rear_threshold_z,
-            row.front_threshold_z,
-        ))
+        Ok(row.zones.locate(pose, origin))
     }
 
     #[cfg(test)]
@@ -379,8 +571,109 @@ mod tests {
             translation: [10., 2., 20.],
             rotation: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
         };
-        assert_eq!(catalog.location(&creation, pose, [11.1, 2., 19.]), Ok(1));
-        assert_eq!(catalog.location(&creation, pose, [11., 2., 19.]), Ok(2));
-        assert_eq!(catalog.location(&creation, pose, [8.5, 2., 21.]), Ok(6));
+        assert_eq!(
+            catalog.location(&creation, pose, [11.1, 2., 19.]),
+            Ok(HitArea::v1(1))
+        );
+        assert_eq!(
+            catalog.location(&creation, pose, [11., 2., 19.]),
+            Ok(HitArea::v1(2))
+        );
+        assert_eq!(
+            catalog.location(&creation, pose, [8.5, 2., 21.]),
+            Ok(HitArea::v1(6))
+        );
+    }
+
+    /// A `_v2` catalog shaped like the 2.12 projector's output, with an
+    /// invented Ground box x -1..1, y 0..2, z -4..4 (thresholds -3 and 3).
+    pub(crate) fn fixture_v212(scope: Scope, tokens: [u32; 3]) -> Value {
+        use crate::retail_build::V212;
+        let hash = "a".repeat(64);
+        let variants: Vec<_> = scope
+            .roles()
+            .iter()
+            .copied()
+            .zip(tokens)
+            .flat_map(|(role, token)| {
+                let hash = hash.clone();
+                (0..3).map(move |faction| {
+                    let mut row = crate::vehicle_hit_areas::tests::area_fields(
+                        "ground",
+                        [-1., 0., -4.],
+                        [1., 2., 4.],
+                    );
+                    for (key, value) in [
+                        ("spawn_type", json!(role)),
+                        ("vehicle_type_token", json!(token)),
+                        ("faction", json!(faction)),
+                        ("template", json!(format!("source-{role}-{faction}"))),
+                        ("packfile_sha256", json!(hash)),
+                        ("chassis_root", json!("chassis")),
+                        ("wheel_root", json!("wheel")),
+                    ] {
+                        row[key] = value;
+                    }
+                    row
+                })
+            })
+            .collect();
+        json!({
+            "schema":scope.v212_schema(),"source_set":"retail-v2.12",
+            "source":{"retail_elf_sha256":V212.engine,"retail_main_sha256":V212.main_archive,
+                "retail_game_sha256":V212.game_archive,"dynamic_catalog_sha256":hash,
+                "dynamic_sources_sha256":hash,"chassis_bounds_sha256":hash,
+                "native_witnesses_sha256":hash,"overlap_roots_proof_sha256":hash},
+            "hit_area_rule":crate::vehicle_hit_areas::tests::rule(),
+            "variants":variants,
+        })
+    }
+
+    #[test]
+    fn v212_frag_ground_areas_classify_ground_areas_per_mode() {
+        let read = |value: &Value, scope| {
+            Catalog::from_bytes_for(&serde_json::to_vec(value).unwrap(), scope)
+        };
+        let acquisition = fixture_v212(Scope::Acquisition, [3, 7, 9]);
+        let domination = fixture_v212(Scope::Domination, [3, 7, 0]);
+        let catalog = read(&acquisition, Scope::Acquisition).unwrap();
+        assert_eq!(catalog.rule, Rule::V212);
+        assert!(read(&domination, Scope::Domination).is_ok());
+        assert!(read(&acquisition, Scope::Domination).is_err());
+        assert!(read(&domination, Scope::Acquisition).is_err());
+        let creation: Creation = serde_json::from_value(json!({
+            "index":0,"spawn_point_index":1,"spawn_point_token":2,"vehicle_type_token":9,
+            "faction":1,"team":0,"modifier":0,"position":{"x":0.,"y":0.,"z":0.},
+            "rotation":[0.,0.,0.,1.],"health_quarter_points":600,
+        }))
+        .unwrap();
+        assert_eq!(catalog.accepts_root(&creation, "wheel"), Ok(true));
+        let pose = Pose::at([0., 0., 0.]);
+        for (point, area) in [
+            ([0.5, 1., 3.5], 0),
+            ([0.5, 1., 0.], 6),
+            ([-0.5, 1., 0.], 2),
+            ([-0.5, 1., -3.5], 4),
+            ([0., 1., -4.5], 10),
+        ] {
+            assert_eq!(
+                catalog.location(&creation, pose, point),
+                Ok(HitArea::v212(area))
+            );
+        }
+        for (path, value) in [
+            ("/variants/0/class", json!("helo")),
+            ("/variants/0/wheel_root", json!("hulk")),
+            ("/variants/8/vehicle_type_token", json!(7)),
+            ("/source/overlap_roots_proof_sha256", json!("wrong")),
+            ("/source/retail_elf_sha256", json!("a".repeat(64))),
+        ] {
+            let mut changed = acquisition.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(read(&changed, Scope::Acquisition).is_err(), "{path}");
+        }
+        let mut v1_proof = acquisition.clone();
+        v1_proof["source"]["wheel_overlap_proof_sha256"] = json!("a".repeat(64));
+        assert!(read(&v1_proof, Scope::Acquisition).is_err());
     }
 }

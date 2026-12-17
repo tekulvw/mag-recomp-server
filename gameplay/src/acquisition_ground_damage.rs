@@ -1,6 +1,7 @@
 //! Source-bound vehicle armor, hit areas, and equipped weapon admission.
 use crate::{
-    acquisition_ground_runtime as ground, ground_vehicles, item_catalog::TargetDamageParameters, *,
+    acquisition_ground_runtime as ground, ground_vehicles, item_catalog::TargetDamageParameters,
+    vehicle_hit_areas::HitArea, *,
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -15,8 +16,9 @@ pub struct Policy {
     friendly_fire_multiplier: f32,
     profiles: Vec<Profile>,
     /// Vehicle hit areas by hit location. v1.0 projections carry 16 rows;
-    /// 2.12 authors 11. Classified blasts use areas 0 to 6, and a bullet hit
-    /// at a location past the last row is refused.
+    /// 2.12 authors 11. Classified blasts use v1.0 areas 1 to 6 or the 2.12
+    /// areas 0 to 7 and 10 (`vehicle_hit_areas`), and a bullet hit at a
+    /// location past the last row is refused.
     areas: Vec<Area>,
 }
 
@@ -139,7 +141,7 @@ impl Policy {
         creation: &ground_vehicles::Creation,
         raw_hp: f32,
         radial_scale: f32,
-        location: u8,
+        location: HitArea,
         friendly: bool,
     ) -> Result<f32, &'static str> {
         self.classified_equipment_blast_amount(
@@ -160,18 +162,20 @@ impl Policy {
         creation: &ground_vehicles::Creation,
         damage: TargetDamageParameters,
         radial_scale: f32,
-        location: u8,
+        location: HitArea,
         friendly: bool,
     ) -> Result<f32, &'static str> {
-        if !(1..=6).contains(&location) {
-            return Err("unsupported_vehicle_hit_location");
-        }
+        // A v1.0 area indexes only the 16-row v1.0 policy and a 2.12 area
+        // only the 11-row 2.12 policy.
+        let row = location
+            .row(self.areas.len())
+            .ok_or("unsupported_vehicle_hit_location")?;
         self.bullet_amount(
             creation.vehicle_type_token,
             creation.faction,
             damage,
-            radial_scale,
-            location,
+            location.falloff(radial_scale),
+            row,
             friendly,
         )
     }
@@ -492,16 +496,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            policy.classified_vehicle_blast_amount(&creation, 100.0, 0.5, 5, false),
+            policy.classified_vehicle_blast_amount(&creation, 100.0, 0.5, HitArea::v1(5), false),
             Ok(60.0)
         );
         assert_eq!(
-            policy.classified_vehicle_blast_amount(&creation, 100.0, 0.5, 5, true),
+            policy.classified_vehicle_blast_amount(&creation, 100.0, 0.5, HitArea::v1(5), true),
             Ok(22.5)
         );
         assert!(
             policy
-                .classified_vehicle_blast_amount(&creation, 100.0, 0.5, 0, false)
+                .classified_vehicle_blast_amount(&creation, 100.0, 0.5, HitArea::v1(0), false)
                 .is_err()
         );
         assert_eq!(
@@ -513,7 +517,7 @@ mod tests {
                     armor_redux: 0.1,
                 },
                 0.5,
-                5,
+                HitArea::v1(5),
                 false,
             ),
             Ok(64.)
@@ -527,7 +531,7 @@ mod tests {
                     armor_redux: 0.25,
                 },
                 0.5,
-                5,
+                HitArea::v1(5),
                 true,
             ),
             Ok(43.75)
@@ -596,5 +600,48 @@ mod tests {
         for count in [0, 6, 10, 12, 15, 17] {
             assert!(policy(count).validate().is_err(), "{count}");
         }
+    }
+
+    #[test]
+    fn v212_classified_blasts_index_the_eleven_rows_and_scale_only_non_impact() {
+        let policy = |count: usize| -> Policy {
+            let mut areas = vec![serde_json::json!({"armor_area": 0, "multiplier": 1.0}); count];
+            areas[4] = serde_json::json!({"armor_area": 2, "multiplier": 2.0});
+            serde_json::from_value(serde_json::json!({
+                "friendly_fire_multiplier": 0.5,
+                "profiles": [{
+                    "vehicle_type_token": 19, "faction": 1, "max_health": 200.0,
+                    "critical_loss_percent_per_second": 3.0,
+                    "armor": {"rating": 10.0, "prevention": 0.5, "coverage": [0.0, 0.0, 0.5, 0.0]}
+                }],
+                "areas": areas
+            }))
+            .unwrap()
+        };
+        let creation: ground_vehicles::Creation = serde_json::from_value(serde_json::json!({
+            "index": 4, "spawn_point_index": 12, "spawn_point_token": 99,
+            "vehicle_type_token": 19, "faction": 1, "team": 0, "modifier": 0,
+            "position": {"x": 2.0, "y": 4.0, "z": 8.0},
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "health_quarter_points": 800, "initial_state": 2,
+        }))
+        .unwrap();
+        let v212 = policy(11);
+        let amount = |policy: &Policy, area| {
+            policy.classified_vehicle_blast_amount(&creation, 100.0, 0.5, area, false)
+        };
+        // A direct hit takes the full damage: (100 - 10) * 2 * (1 - 0.25).
+        assert_eq!(amount(&v212, HitArea::v212(4)), Ok(135.0));
+        // Front 0 and NonImpact 10 use their own rows; only NonImpact falls off.
+        assert_eq!(amount(&v212, HitArea::v212(0)), Ok(90.0));
+        assert_eq!(amount(&v212, HitArea::v212(10)), Ok(40.0));
+        for area in [0, 1, 2, 3, 5, 6, 7] {
+            assert_eq!(amount(&v212, HitArea::v212(area)), Ok(90.0), "{area}");
+        }
+        assert!(amount(&v212, HitArea::v212(8)).is_err());
+        // Neither rule indexes the other build's table.
+        assert!(amount(&v212, HitArea::v1(4)).is_err());
+        assert!(amount(&policy(16), HitArea::v212(4)).is_err());
+        assert_eq!(amount(&policy(16), HitArea::v1(4)), Ok(60.0));
     }
 }

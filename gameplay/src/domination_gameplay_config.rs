@@ -856,7 +856,7 @@ impl Configuration {
                 .as_deref()
                 .map(|path| load_areas(path, "frag_helo_main_source_missing"))
                 .transpose()?;
-            if frag_areas.is_some() {
+            if let Some(frag_areas) = &frag_areas {
                 let catalog = bunkers.damage_catalog();
                 for faction in 0..3 {
                     let profile = damage.profile(faction).map_err(io::Error::other)?;
@@ -864,7 +864,8 @@ impl Configuration {
                         .armor(profile.armor_type)
                         .map_err(io::Error::other)?;
                 }
-                for area in 1..=6 {
+                // v1.0 areas 1 to 6, or every 2.12 area.
+                for &area in frag_areas.classified_areas() {
                     catalog.body(area).map_err(io::Error::other)?;
                 }
             }
@@ -921,8 +922,10 @@ impl Configuration {
             .hospital_rocket_ground
             .as_ref()
             .map(|path| {
+                // v1.0 rules stay within 16 KiB; the 2.12 chassis bounds
+                // document is larger (`hospital_rocket_ground`).
                 let rules =
-                    crate::hospital_rocket_ground::Catalog::from_bytes(&read(path, 16 * 1024)?)
+                    crate::hospital_rocket_ground::Catalog::from_bytes(&read(path, 128 * 1024)?)
                         .map_err(io::Error::other)?;
                 rules
                     .validate(
