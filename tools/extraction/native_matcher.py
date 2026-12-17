@@ -741,6 +741,31 @@ class Matcher:
             require(target is not None, f'Instruction at {hexa(address)} is not TOC-relative')
             value = image.scalar(target, scalar)
             return (value if scalar not in ('f32', 'f64') else float(value)), target
+        if kind == 'f32_const':
+            # A float constant behind the TOC, read either straight from a TOC cell or through a
+            # pointer a TOC cell holds (a later compile may switch one form for the other). The
+            # pointer load must be among the eight instructions just before, with no branch and no
+            # other instruction naming the base register in between.
+            require(word >> 26 == 48, f'Instruction at {hexa(address)} is not a f32 load')
+            base, displacement = (word >> 16) & 31, signed16(word & 0xffff)
+            if base == 2:
+                target = image.toc_reference(address)
+                require(target is not None, f'Instruction at {hexa(address)} is not TOC-relative')
+                return float(image.scalar(target, 'f32')), target
+            require(base != 0, f'Instruction at {hexa(address)} has no base register')
+            for back in range(1, 9):
+                site = address - 4 * back
+                prior = image.word(site)
+                require(prior >> 26 not in (16, 18, 19), f'Branch before the f32 load at {hexa(address)}')
+                if (prior >> 21) & 31 != base and (prior >> 16) & 31 != base:
+                    continue
+                require(prior >> 26 == 32 and (prior >> 21) & 31 == base and (prior >> 16) & 31 == 2,
+                        f'Base of the f32 load at {hexa(address)} is not a TOC pointer')
+                cell = image.toc_reference(site)
+                require(cell is not None, f'Instruction at {hexa(site)} is not TOC-relative')
+                target = image.scalar(cell, 'u32') + displacement
+                return float(image.scalar(target, 'f32')), target
+            raise ValueError(f'No TOC pointer load before the f32 load at {hexa(address)}')
         if kind == 'tocptr_f32x4':
             # The TOC cell holds a pointer to four floats (a vector constant).
             require(word >> 26 == 32, f'Instruction at {hexa(address)} is not a word load')
