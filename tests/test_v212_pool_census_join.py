@@ -776,6 +776,51 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual(layers['supply-bindings']['emplacements']['entries'], [])
         CENSUS['spawn_pool'](raw(spawns), MAP)
 
+    def test_ground_and_emplacement_families_suspected_server_replicated(self):
+        families = {13: [(0, OBJ['a']), (1, OBJ['b']), (2, OBJ['c'])],
+                    39: [(0, SPAWN['s0']), (1, SPAWN['fwd']), (2, SPAWN['s1']), (3, SPAWN['hosp']),
+                         (4, SPAWN['helo'])],
+                    1: [(0, 0x77770001)], 14: [(0, SPAWN['hosp'])]}
+        authored = neutral()
+
+        def layers(doc):
+            return J['join'](J['load_census'](raw(doc)), J['load_authored']([('a', raw(authored))], MAP))
+
+        # Domination with IDs that encode the slot: both families are used, nothing is flagged.
+        result = layers(client_doc('settled', families))
+        self.assertEqual(result['supply-bindings']['server_replicated_suspect'], [])
+        self.assertEqual(len(result['supply-bindings']['emplacements']['entries']), 1)
+        # An emplacement whose object ID does not encode its slot: the family is set aside and flagged.
+        doc = client_doc('settled', families)
+        doc['families']['14']['rows'][0]['packed_id'] = h(0x0e000123)
+        result = layers(doc)
+        flagged = [{'family': 14, 'reason': 'object IDs do not encode family/slot'}]
+        for layer in result.values():
+            self.assertEqual(layer['server_replicated_suspect'], flagged)
+        self.assertEqual(result['supply-bindings']['emplacements']['entries'], [])
+        self.assertIn('family 14 server_replicated_suspect, not used: object IDs do not encode family/slot',
+                      result['supply-bindings']['source']['unresolved'])
+        # The normaliser set the family aside itself.
+        doc = client_doc('settled', {k: v for k, v in families.items() if k != 14})
+        doc['excluded'] = [{'file': 'pool-census-001.json', 'type': 14,
+                            'reason': 'server_replicated_suspect: object IDs do not encode family/slot'}]
+        self.assertEqual([item['family'] for item in layers(doc)['objective-slot-bindings']
+                          ['server_replicated_suspect']], [14])
+        # Acquisition rows: families 1 and 14 are never used from client files.
+        doc = client_doc('settled', families)
+        doc['row'].update(mode='acq', mode_enum=1, profile_id='mode1-attack0-defend2')
+        doc['label'] = f'acq/{MAP}/mode1-attack0-defend2'
+        result = layers(doc)
+        self.assertEqual([item['family'] for item in result['spawn-pool-bindings']['server_replicated_suspect']],
+                         [1, 14])
+        self.assertEqual(result['acquisition-vehicle-bindings']['server_replicated_suspect'],
+                         result['spawn-pool-bindings']['server_replicated_suspect'])
+        # A census that flags a family must not carry it.
+        draft = census()
+        draft['server_replicated_suspect'] = [{'family': 14, 'reason': 'synthetic'}]
+        with self.assertRaisesRegex(ValueError, 'server_replicated_suspect but present'):
+            J['load_census'](raw(draft))
+
     def test_spawn_extraction_gives_authored_squad_lists_with_drop_zones(self):
         sets = J['source_sets']
         saved = copy.deepcopy(sets.SOURCE_SETS), copy.deepcopy(sets.LEVEL_CLVS)

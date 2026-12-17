@@ -648,6 +648,12 @@ What the first real Sabotage captures showed, and how the joiner reads it:
 - The 2.12 Sabotage drop zones author radius 0 (Cosmodrome, Kennicott) or 20 (Remote Comms), not
   the Acquisition default 1. The parachute pose does not use the radius; the Sabotage forward
   projection records it (`authored_radius_m`) instead of refusing it.
+- Ground vehicles (family 1) and emplacements (14) on Acquisition snapshots have object IDs that do
+  not encode `family << 24 | 0x800000 | slot`: probably server-replicated entities carrying our
+  own server's handles. Until a capture shows otherwise, the joiner never uses them from client
+  files of an Acquisition row, nor from any row whose rows (or the normaliser's exclusions) show
+  such IDs; every layer lists them under `server_replicated_suspect`, so the vehicle, emplacement
+  and hospital projectors get no census slots for them.
 
 Trigger order comes first from the objective's own trigger array, decoded by the client
 (`decoded.triggers`, the triggers' name tokens in array order; `trigger_index_basis:

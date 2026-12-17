@@ -71,6 +71,12 @@ V1_CAPTURES = (
 )
 OBJECTIVE_CLASSES = ('ObjectiveSecureAndHoldProperties', 'ObjectiveDemolitionStructuralProperties')
 TRIGGER_CLASS = 'ObjectiveTriggerProperties'
+# Ground vehicles (1) and emplacements (14): on Acquisition snapshots their object IDs do not encode
+# family << 24 | 0x800000 | slot, so they are probably server-replicated entities carrying our own
+# server's handles (and our Acquisition server data is partly v1-derived). Until a capture shows
+# otherwise, client files never feed these families to a layer from an Acquisition row, or from any
+# row whose rows (or the normaliser's exclusions) show IDs that do not encode the slot.
+SERVER_REPLICATED_SUSPECTS = (1, 14)
 
 
 def require(condition, message):
@@ -371,10 +377,24 @@ def client_document(doc, label):
     require(isinstance(row, dict), f'{label}: census label did not parse: {doc.get("row_error")}')
     require(row.get('mode') in CLIENT_MODES, f'{label}: invalid row mode')
     families, notes_decoded, notes_skipped = {}, [], []
+    suspects = {}
+    for item in doc.get('excluded') or []:
+        if item.get('type') in SERVER_REPLICATED_SUSPECTS and 'server_replicated_suspect' in str(item.get('reason')):
+            suspects[item['type']] = 'the normaliser excluded it: object IDs do not encode family/slot'
     for key, body in (doc.get('families') or {}).items():
         require(re.fullmatch(r'[0-9]{1,2}', key) and body.get('family') == int(key),
                 f'{label}: invalid family {key!r}')
         number = int(key)
+        if number in SERVER_REPLICATED_SUSPECTS:
+            mismatched = [item for item in body.get('rows') or []
+                          if type(item.get('slot')) is not int or not 0 <= item['slot'] <= 0x7fffff
+                          or str(item.get('packed_id')).lower() != packed(number, item['slot'])]
+            if mismatched:
+                suspects[number] = 'object IDs do not encode family/slot'
+            elif row['mode'] == 'acq':
+                suspects.setdefault(number, 'Acquisition row: families 1 and 14 are suspected server-replicated')
+            if number in suspects:
+                continue
         if number not in FAMILY_NAME:
             # A family no layer reads (characters, effects, ...; `--families all`) is not checked or
             # kept: its entries may differ between joins or repeat a creator's name token.
@@ -406,6 +426,8 @@ def client_document(doc, label):
              for item in doc.get('excluded') or []] + notes_decoded
     if notes_skipped:
         notes.append('families not read by any layer, skipped: ' + ', '.join(map(str, sorted(notes_skipped))))
+    for number, reason in sorted(suspects.items()):
+        notes.append(f'family {number} server_replicated_suspect, not used: {reason}')
     if doc.get('token_semantics'):
         notes.append('token_semantics: ' + str(doc['token_semantics']))
     return {
@@ -418,6 +440,7 @@ def client_document(doc, label):
                 'label': doc.get('label')},
         'phases': [{'phase': phase, 'families': families, 'spawn_pool_order': None}],
         'unresolved': notes,
+        'server_replicated_suspect': [{'family': number, 'reason': reason} for number, reason in sorted(suspects.items())],
     }
 
 
@@ -449,6 +472,9 @@ def load_census_group(raws, label='census'):
     for doc in docs[1:]:
         require(doc['map'] == merged['map'] and doc['row'] == merged['row'], f'{label}: files of different rows')
         merged = dict(merged, phases=merged['phases'] + doc['phases'],
+                      server_replicated_suspect=merged.get('server_replicated_suspect', []) + [
+                          item for item in doc.get('server_replicated_suspect', [])
+                          if item['family'] not in {seen['family'] for seen in merged.get('server_replicated_suspect', [])}],
                       unresolved=merged.get('unresolved', []) + [note for note in doc.get('unresolved', [])
                                                                  if note not in merged.get('unresolved', [])])
     census = validate_census(merged, label)
@@ -512,8 +538,16 @@ def validate_census(doc, label):
     unresolved = doc.get('unresolved') or []
     require(isinstance(unresolved, list) and all(isinstance(note, str) for note in unresolved),
             f'{label}: unresolved must be a list of strings')
+    suspects = doc.get('server_replicated_suspect') or []
+    require(isinstance(suspects, list) and all(isinstance(item, dict) and item.get('family') in SERVER_REPLICATED_SUSPECTS
+                                               for item in suspects), f'{label}: invalid server_replicated_suspect')
+    for item in suspects:
+        for phase in phases.values():
+            require(item['family'] not in phase['families'],
+                    f'{label}: family {item["family"]} is server_replicated_suspect but present')
     return {'map': game_map['name'], 'row': row, 'phases': phases,
-            'unresolved': unresolved, 'captured_at': doc.get('captured_at')}
+            'unresolved': unresolved, 'captured_at': doc.get('captured_at'),
+            'server_replicated_suspect': sorted(suspects, key=lambda item: item['family'])}
 
 
 def row_id(row):
@@ -831,7 +865,8 @@ def source_block(census, authored):
 
 def header(layer, census, authored):
     return {'format': layer, 'schema_version': 1, 'map_name': census['map'], 'row': census['row'],
-            'source': source_block(census, authored)}
+            'source': source_block(census, authored),
+            'server_replicated_suspect': list(census.get('server_replicated_suspect', []))}
 
 
 def join_objectives(census, authored, trigger_orders=None):

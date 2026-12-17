@@ -52,12 +52,16 @@ def project_rules(rules, source, spawn, spawn_sha256, game_sha256, level_name=No
                 provenance=provenance)
 
 
+def settings_sha256(builder, source_set):
+    """The pinned gameproperties.zpr member of the set's game archive (the spawn builder's pins)."""
+    return builder['V212_SETTINGS_SHA256' if source_set == source_sets.V212 else 'SETTINGS_SHA256']
+
+
 def project(game_path, spawn_raw, source_set):
     """v1.0 reads the mode's table; 2.12 reads the spawn map's own level table (2.12 keeps one
     copy per level, and each row must name its own). The game archive must be the set's own."""
     builder = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
     build = BUILDER_SETS[source_set]
-    sources = builder['SOURCE_SETS'][build]
     original = game_path.read_bytes()
     source_sets.check(source_set, 'game_archive', original)
     archive = builder['extractor']().Psarc(original)
@@ -68,7 +72,7 @@ def project(game_path, spawn_raw, source_set):
     modes = {value: key for key, value in builder['MODES'].items()}
     require(type(mode) is int and mode in modes, 'Unsupported selected mode')
     level = spawn['maps'][0]['name'] if build == 'v212' else None
-    _, source = builder['original_rules'](raw, modes[mode], level, sources['settings'])
+    _, source = builder['original_rules'](raw, modes[mode], level, settings_sha256(builder, source_set))
     literal = runpy.run_path(str(TOOLS / 'extract-item-catalog.py'))
     rules = literal['normalize'](literal['Parser'](raw.decode(), member).parse())
     for key in source['rules_json_pointer'].split('/')[1:]:
