@@ -281,6 +281,9 @@ It writes six new Ground documents, a new APC turret document and an Escort
 document rebound to those new Ground bytes. Keep the inputs and prior output
 directories for reproduction. The projector consumes qualified external
 evidence and does not extract retail vehicle properties itself.
+It takes a required `--source-set`; `retail-v2.12` also requires the 2.12 APC
+turret proof (`--apc-turret-proof`) and takes each faction's passenger seats and
+capacity from its authored facts instead of seats 2–9 and capacity 8.
 
 Seat 0 uses the existing Ground driver authority and bounded motion policy.
 Seat 1 uses turret-zero primary authority. Reinforcement still selects from

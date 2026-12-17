@@ -1,10 +1,22 @@
 #!/usr/bin/env python3
-"""Compose opted-in Acquisition APC crew inputs from owner-qualified projections."""
+"""Compose opted-in Acquisition APC crew inputs from owner-qualified projections.
+
+`--source-set` is required. retail-v2.12 takes the APC seat layout from the 2.12 APC turret proof
+(`--apc-turret-proof`, its per-faction authored facts: 2.12 APCs author 11 passenger seats behind
+three gunport seats) instead of the v1.0 seats 2-9 / capacity 8, and requires every turret input to
+name the 2.12 engine.
+"""
 import argparse
 import copy
 import hashlib
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_sets  # noqa: E402
+
+V1_SEATS = {faction: (list(range(2, 10)), 8) for faction in range(3)}
 
 
 def require(condition, message):
@@ -20,7 +32,7 @@ def encode(value):
     return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
 
 
-def upgrade_ground(ground, indices):
+def upgrade_ground(ground, indices, seats=V1_SEATS):
     sources = {r["vehicle_index"]: r["spawn_type"] for r in ground["vehicle_sources"]}
     require(ground["schema_version"] == 1 and len(indices) == 4
             and indices == {i for i, role in sources.items() if role == 3},
@@ -35,9 +47,10 @@ def upgrade_ground(ground, indices):
     visibility = {r["vehicle_index"]: r for r in result["seat_visibility"]["vehicles"]}
     for index in sorted(indices):
         vehicle = by_index[index]
-        require(vehicle["passenger_seats"] == list(range(2, 10)) and vehicle["maximum_occupancy"] == 8
+        passenger, occupancy = V1_SEATS[0] if seats is V1_SEATS else seats[vehicle["faction"]]
+        require(vehicle["passenger_seats"] == passenger and vehicle["maximum_occupancy"] == occupancy
                 and bool(vehicle["passenger_exit_candidates"]) and visibility[index]["seats"] == [
-                    {"seat": seat, "occupant_visible": False} for seat in range(2, 10)],
+                    {"seat": seat, "occupant_visible": False} for seat in passenger],
                 "Acquisition APC seats or exit qualification mismatch")
         # Reuse the established replacement moving APC admission policy.
         vehicle.update(maximum_mount_distance_m=8., maximum_mount_position_age_ms=750)
@@ -46,7 +59,22 @@ def upgrade_ground(ground, indices):
     return result
 
 
-def compose(registry_path, receipt_path, apc_path, escort_path):
+def v212_seats(proof_raw, apc):
+    """Per-faction (passenger seats, capacity) from a 2.12 APC turret proof bound to the rules."""
+    proof = json.loads(proof_raw)
+    engine = source_sets.identity(source_sets.V212, "engine")
+    require(proof.get("source_set") == source_sets.V212 and apc["source"]["retail_elf_sha256"] == engine
+            and apc["source"]["wire_proof_sha256"] == sha(encode_proof(proof["wire"])),
+            "APC turret proof is not the 2.12 proof of these rules")
+    return {int(faction): (row["passenger_seats"], row["maximum_occupancy"])
+            for faction, row in proof["variant_facts"].items()}
+
+
+def encode_proof(value):
+    return (json.dumps(value, indent=2, allow_nan=False) + "\n").encode()
+
+
+def compose(registry_path, receipt_path, apc_path, escort_path, seat_layout=None):
     registry_raw = registry_path.read_bytes()
     receipt = json.loads(receipt_path.read_bytes())
     pins = receipt["source_inputs_sha256"]
@@ -83,7 +111,8 @@ def compose(registry_path, receipt_path, apc_path, escort_path):
                     "APC placement or qualified mounted weapon differs")
             placement.append({"vehicle_index": vehicle["index"], "spawn_point_index": vehicle["spawn_point_index"],
                               "spawn_point_token": vehicle["spawn_point_token"], "faction": faction})
-        updated = encode(upgrade_ground(ground, {p["vehicle_index"] for p in placement}))
+        updated = encode(upgrade_ground(ground, {p["vehicle_index"] for p in placement},
+                                        seat_layout(apc) if seat_layout else V1_SEATS))
         name = paths["ground_vehicles"].name
         require(name not in output, "duplicate Ground output name")
         output[name] = updated
@@ -109,12 +138,21 @@ def compose(registry_path, receipt_path, apc_path, escort_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     for name in ("registry", "qualification", "apc-turrets", "escort-turrets", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--apc-turret-proof", type=Path, help="2.12 only: the APC turret proof (seat layout)")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if (args.source_set == source_sets.V212) != (args.apc_turret_proof is not None):
+        parser.error("--apc-turret-proof is required for retail-v2.12 and refused for retail-v1.0")
     try:
-        result = compose(args.registry.resolve(), args.qualification, args.apc_turrets, args.escort_turrets)
+        layout = None
+        if args.apc_turret_proof is not None:
+            proof_raw = args.apc_turret_proof.read_bytes()
+            layout = lambda apc: v212_seats(proof_raw, apc)  # noqa: E731
+        result = compose(args.registry.resolve(), args.qualification, args.apc_turrets, args.escort_turrets,
+                         layout)
         if args.check:
             require(all((args.output / name).read_bytes() == value for name, value in result.items()),
                     "APC crew projection differs")
