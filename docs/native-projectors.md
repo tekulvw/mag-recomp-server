@@ -595,6 +595,19 @@ fills:
 Anything still undecoded (trigger order, squad contents) stays null and is listed under the
 Domination core layer's `missing`.
 
+Trigger order comes first from the objective's own trigger array, decoded by the client
+(`decoded.triggers`, the triggers' name tokens in array order; `trigger_index_basis:
+census_decoded_array`). It must name exactly the objective's authored 2.12 triggers and stay the
+same across phases (the client nulls decoded fields its joins disagree on, which the joiner notes).
+On 2.12 triggers are not pooled entities, so a raw-body handle scan only applies where they are.
+
+Supply points (family 45) carry no name token on 2.12 (`0x00000000`). They join their authored
+2.12 placement by `decoded.position`: the nearest placement within 0.05 m (the engine places them
+at the authored transform, so only float rounding separates the two), refused when the next
+placement is less than 1 m further or two points join one placement (`join: position`,
+`position_distance_m`). Positions on token-joined spawn and supply entries are a reported
+cross-check (`position_check`), never a refusal (spawn points may snap to terrain).
+
 `tools/extraction/decode-v212-census-triggers.py` looks for the per-objective trigger order in raw
 census snapshots (`prefix_hex`, recorded with `MAG_V212_POOL_CENSUS_RAW_BYTES`). It finds the
 census family holding the authored 2.12 trigger tokens, then scans each objective body for the
