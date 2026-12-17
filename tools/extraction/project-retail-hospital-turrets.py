@@ -193,7 +193,7 @@ def require_armory_binding(catalog_raw, armory_raw, read_game):
     return catalog, ids, members
 
 
-def native_values(witnesses_raw, engine_raw, section, kinds):
+def native_values(witnesses_raw, engine_raw, section, kinds, image=None):
     """One complete section of the 2.12 native witnesses, every value re-read from the 2.12 engine.
 
     `kinds` maps each field to its matcher kind (`simm`, `uimm`, `toc_f32`, `tocptr_cstring`, ...) or
@@ -205,7 +205,7 @@ def native_values(witnesses_raw, engine_raw, section, kinds):
     require(document.get('source_set') == V212, 'native witnesses are not for ' + V212)
     row = native_matcher.witness_section(document, engine, section)
     require(set(row['values']) == set(kinds), f'native witness section {section} has different fields')
-    image = native_matcher.Image(engine_raw)
+    image = image or native_matcher.Image(engine_raw)
     for field, kind in kinds.items():
         place, value = row['places'][field], row['values'][field]
         if kind == 'code':
@@ -226,6 +226,354 @@ def native_values(witnesses_raw, engine_raw, section, kinds):
     return {'section': section, 'retail_elf_sha256': engine, 'native_witnesses_sha256': sha(witnesses_raw),
             'native_map_sha256': document.get('native_map_sha256'), 'values': row['values'],
             'places': row['places']}
+
+
+# 2.12 native witness sections (tools/extraction/native-targets/v212-wave3-hosp.json).
+POSE_KINDS = {'gunner_seat_name': 'tocptr_cstring', 'seat_lookup_and_fallback': 'code',
+              'seat_world_transform': 'code', 'hulk_refresh_heading': 'code'}
+WIRE_KINDS = {name: 'code' for name in ('client_pool_registration', 'inventory_item_width',
+                                        'primary_and_secondary_version_gates', 'hit_gear_and_mode', 'mounted_hit_kit')}
+# v1.0 places whose 2.12 counterpart the matcher found only with low confidence (or not at all):
+# their code is not witnessed for 2.12 and nothing they established is claimed for 2.12.
+POSE_UNMAPPED = ('hulk_activate_heading',)
+WIRE_UNMAPPED = ('vehicle_field_registration', 'angle_markup_widths', 'three_slot_inventory_initialization')
+# The runtime's hospital turret replication layout (gameplay/src/hospital_turret_wire.rs). The 2.12
+# engine values re-read here must agree with it; the remaining layout facts were not re-derived
+# from the 2.12 engine and are listed as such in the 2.12 wire proof.
+RUNTIME_ANGLES = {'yaw': {'integer_bits': 3, 'fraction_bits': 7}, 'pitch': {'integer_bits': 1, 'fraction_bits': 8}}
+ANGLE_MARKUPS = {'yaw': 'NetVehicle6to6', 'pitch': 'NetVehicle1to1'}
+EMPLACEMENT_POOL = 'DefensiveEmplacement'
+WIRE_NOT_REDERIVED = (
+    'vehicle field count and field numbers (yaw 8, pitch 9, definition 10, equipment 11/12, overheat 21), '
+    'including which angle markup each turret field uses',
+    'owner field widths, angle sign bits, definition/equipment version, id, gear, pool, count and reload widths',
+    'initial populated definition version and the primary gear/pool/hit mode')
+V212_VARIANTS_FORMAT = 'mag_v212_hospital_turret_variants'
+
+
+def named_loads(image, name, bounds=None):
+    """2.12 instructions loading a TOC cell that names `name` (the cell points at the C string, or at a
+    pointer to it), inside `bounds` (a matched function) or anywhere in the engine's text."""
+    ranges = [bounds] if bounds else [(start, start + 4 * len(words)) for start, words in image.text_words()]
+    found = []
+    for start, end in ranges:
+        for index, word in enumerate(image.words(start, end)):
+            if word >> 26 != 32 or (word >> 16) & 31 != 2:
+                continue
+            address = start + 4 * index
+            cell = image.toc_reference(address)
+            if cell is None:
+                continue
+            for kind in ('tocptr_cstring', 'tocptr2_cstring'):
+                try:
+                    value = native_matcher.data_value(image, cell, kind)
+                except (ValueError, IndexError, native_matcher.struct.error):
+                    continue
+                if value == name:
+                    found.append((address, kind))
+                    break
+    return found
+
+
+def load_immediate(word):
+    """(register, value) of `li rD, value` (addi rD, 0, value), else None."""
+    if word >> 26 == 14 and (word >> 16) & 31 == 0:
+        return (word >> 21) & 31, native_matcher.signed16(word & 0xffff)
+    return None
+
+
+def call_arguments(image, address, limit=32):
+    """The `li` argument registers set for the second call after a name load (the first call turns
+    the name into its key; the second registers it)."""
+    values, calls = {}, 0
+    for step in range(1, limit):
+        word = image.word(address + 4 * step)
+        if word & 0xfc000003 == 0x48000001:
+            calls += 1
+            if calls == 2:
+                return values, address + 4 * step
+            values = {}
+            continue
+        loaded = load_immediate(word)
+        if loaded:
+            values[loaded[0]] = loaded[1]
+    raise ValueError('no registration call after the named load')
+
+
+def markup_widths(image, address, limit=48):
+    """The words a named markup stores at offsets 20 and 24 of the markup it builds."""
+    known, stored = {}, {}
+    for step in range(1, limit):
+        word = image.word(address + 4 * step)
+        loaded = load_immediate(word)
+        if loaded:
+            known[loaded[0]] = loaded[1]
+        elif word >> 26 == 36 and native_matcher.signed16(word & 0xffff) in (20, 24) \
+                and (word >> 21) & 31 in known and (word >> 16) & 31 != 1:
+            stored.setdefault(native_matcher.signed16(word & 0xffff), known[(word >> 21) & 31])
+        if len(stored) == 2:
+            return stored[20], stored[24]
+    raise ValueError('named markup stores no widths')
+
+
+def native_pose_v212(witnesses_raw, engine_raw, image=None):
+    """The 2.12 seat fallback: the engine's fallback seat name and its code witnesses."""
+    pose = native_values(witnesses_raw, engine_raw, 'hosp_turret_pose', POSE_KINDS, image)
+    name = pose['values']['gunner_seat_name']
+    require(isinstance(name, str) and name.isascii() and name, 'invalid 2.12 seat fallback name')
+    return dict(pose, unmapped=list(POSE_UNMAPPED))
+
+
+def native_wire_v212(witnesses_raw, engine_raw, image=None):
+    """The 2.12 emplacement pool (family and capacity) and turret angle widths, read from the engine.
+
+    The pool is the registration named `DefensiveEmplacement` inside the matched 2.12 client pool
+    registration (its capacity and family arguments); the angle widths are the stores of the two
+    uniquely named angle markups. The v1.0 engine only says which names to look for.
+    """
+    image = image or native_matcher.Image(engine_raw)
+    wire = native_values(witnesses_raw, engine_raw, 'hosp_turret_wire', WIRE_KINDS, image)
+    code = wire['values']['client_pool_registration']
+    bounds = (int(code['start'], 16), int(code['end_exclusive'], 16))
+    sites = named_loads(image, EMPLACEMENT_POOL, bounds)
+    require(len(sites) == 1, f'expected one {EMPLACEMENT_POOL} pool registration in the 2.12 engine')
+    arguments, call = call_arguments(image, sites[0][0])
+    require(5 in arguments and 6 in arguments, '2.12 emplacement pool registration has no capacity/family')
+    pool = {'name': EMPLACEMENT_POOL, 'capacity': arguments[5], 'family': arguments[6],
+            'name_load': native_matcher.hexa(sites[0][0]), 'call': native_matcher.hexa(call),
+            'method': 'named registration inside the matched 2.12 client pool registration'}
+    require(pool['family'] == V212_EMPLACEMENT_FAMILY,
+            f"2.12 emplacement pool family is {pool['family']}, not {V212_EMPLACEMENT_FAMILY}")
+    require(pool['capacity'] == 16, '2.12 emplacement pool capacity differs from 16')
+    angles, markups = {}, {}
+    for axis, name in ANGLE_MARKUPS.items():
+        built = {}
+        for address, _ in named_loads(image, name):
+            try:
+                built[native_matcher.hexa(address)] = markup_widths(image, address)
+            except ValueError:
+                continue  # a lookup of the markup by name, not its construction
+        require(built and len(set(built.values())) == 1,
+                f'expected every 2.12 construction of the {name} markup to store the same widths')
+        integer, fraction = next(iter(built.values()))
+        angles[axis] = {'integer_bits': integer, 'fraction_bits': fraction}
+        markups[name] = {'constructions': sorted(built), 'integer_bits': integer, 'fraction_bits': fraction,
+                         'method': 'every construction of the named markup in the 2.12 engine'}
+    require(angles == RUNTIME_ANGLES, '2.12 turret angle widths differ from the runtime layout')
+    return dict(wire, pool=pool, markups=markups, unmapped=list(WIRE_UNMAPPED)), angles
+
+
+def project_v212_variants(read_game, read_main, decode_model, locate_body, catalog, ids, pose_native):
+    """The three 2.12 faction emplacement variants: registry, properties, models and turret weapons.
+
+    Domination hospitals and Acquisition field hospitals are the `DefensiveEmplacement` registry type
+    in the 2.12 levels; the IFV emplacement types registered beside it are reported, not projected.
+    """
+    fallback_name = pose_native['values']['gunner_seat_name']
+    parse_zpr = MAP['parse_zpr']
+    registry_raw = read_game(MAP['VEHICLES_MEMBER'])
+    registry = MAP['vehicle_registry'](parse_zpr(registry_raw.decode()))
+    vehicle_type = name_token('DefensiveEmplacement')
+    definitions = registry[f'0x{vehicle_type:08x}']['variants']
+    others = sorted({row['type'] for row in registry.values() if row['type'] != 'DefensiveEmplacement'
+                     and any(v.get('Class') == 'VehicleClass_DefensiveEmplacement' for v in row['variants'])})
+    variants, models, equipment, properties_sha = [], [], [], {}
+    for faction, name in enumerate(FACTIONS):
+        matching = [row for row in definitions if row['faction'] == name and row['ModifierLevel'] == '0']
+        require(len(matching) == 1, f'expected one 2.12 hospital registry variant for {name}')
+        variant = matching[0]
+        filename = variant['PropertiesFileName']
+        require(variant['Class'] == 'VehicleClass_DefensiveEmplacement'
+                and Path(filename).name == filename and filename.endswith('.zpr'),
+                f'invalid 2.12 hospital vehicle properties selector for {name}')
+        script = f'vehicle/{filename}'
+        member = SCRIPT_ROOT + script
+        raw = read_game(member)
+        properties_sha[script] = sha(raw)
+        properties = parse_zpr(raw.decode())['DefensiveEmplacementProperties']
+        seat = properties['Seats']['SeatPropertiesList']['SeatProperties0']['SeatProperties']
+        require(seat['SeatType'] == 'TurretOperatorSeat' and seat['TurretIndex'] == '0'
+                and seat['occupantIsVisible'] == 'false', f'unqualified 2.12 hospital seat 0 for {name}')
+        body_member, body = locate_body(name_token(variant['ModelFileName']))
+        pose = model_pose(body, variant, seat, decode_model, fallback_name)
+        models.append(dict(pose, faction=faction, model_file=variant['ModelFileName'], property_member=member,
+                           property_sha256=sha(raw), body_member=body_member, body_member_sha256=sha(body)))
+        turret = properties['Turrets']['TurretProps']['TurretProperties0']['TurretProperties']
+        primary = weapon_binding(catalog, ids, faction, turret['Weapon1'], 0)
+        secondary = weapon_binding(catalog, ids, faction, turret['Weapon2'], 1)
+        require(primary['wire_id'] != secondary['wire_id'], f'duplicate 2.12 hospital equipment for {name}')
+        equipment.append({'faction': faction, 'primary': primary, 'secondary': secondary,
+                          'definition_slots': [primary['wire_id'], secondary['wire_id'], None]})
+        variants.append({'faction': faction, 'primary_item_id': primary['wire_id'],
+                         'secondary_item_id': secondary['wire_id'], 'properties_source': script,
+                         'seat_node': fallback_name, 'seat_index': 0, 'turret_index': 0,
+                         'seat_pose_scope': POSE_SCOPE, 'occupant_visible': False})
+    registry_info = {'member': MAP['VEHICLES_MEMBER'], 'sha256': sha(registry_raw), 'vehicle_type': 'DefensiveEmplacement',
+                     'vehicle_type_token': vehicle_type, 'properties_sha256': properties_sha,
+                     'other_emplacement_types_not_projected': others}
+    return variants, models, equipment, registry_info
+
+
+def project_v212_stage(engine_raw, game_raw, main_raw, catalog_raw, armory_raw, witnesses_raw,
+                       decode_model=None, locate=None):
+    """Stage 1 (2.12): the per-faction variant rules and their proof, without any census input."""
+    engine = source_sets.check(V212, 'engine', engine_raw)
+    read_game, read_main, main_archive = open_v212_archives(game_raw, main_raw)
+    catalog, ids, item_members = require_armory_binding(catalog_raw, armory_raw, read_game)
+    image = native_matcher.Image(engine_raw)
+    pose_native = native_pose_v212(witnesses_raw, engine_raw, image)
+    wire_native, angles = native_wire_v212(witnesses_raw, engine_raw, image)
+    locate_body = (locate or body_locator)(main_archive)
+    variants, models, equipment, registry = project_v212_variants(
+        read_game, read_main, decode_model or read_model, locate_body, catalog, ids, pose_native)
+    identities = {'retail_elf_sha256': engine, 'retail_game_sha256': V212_GAME_ARCHIVE_SHA256,
+                  'retail_main_sha256': V212_MAIN_ARCHIVE_SHA256}
+    pose = {'scope': POSE_SCOPE, **identities, 'vehicle_registry_sha256': registry['sha256'], 'models': models,
+            'native': {key: pose_native[key] for key in ('native_witnesses_sha256', 'values', 'places', 'unmapped')}}
+    wire = {**identities, 'client_entity_family': wire_native['pool']['family'],
+            'allocations': wire_native['pool']['capacity'], **angles,
+            'not_rederived_from_2_12_engine': list(WIRE_NOT_REDERIVED),
+            'item_members_sha256': item_members, 'item_catalog_sha256': sha(catalog_raw),
+            'armory_sha256': sha(armory_raw), 'equipment_by_faction': equipment,
+            'native': {key: wire_native[key] for key in ('native_witnesses_sha256', 'values', 'places', 'pool',
+                                                         'markups', 'unmapped')}}
+    document = {'format': V212_VARIANTS_FORMAT, 'schema_version': 1, 'source_set': V212,
+                'sources': {**identities, 'items_sha256': sha(catalog_raw), 'armory_sha256': sha(armory_raw),
+                            'native_witnesses_sha256': sha(witnesses_raw),
+                            'native_map_sha256': wire_native['native_map_sha256']},
+                'registry': registry, 'variants': variants, 'pose': pose, 'wire': wire,
+                'seat_pose_sha256': sha(encode(pose)), 'wire_proof_sha256': sha(encode(wire)),
+                'limitations': [
+                    'Profile placements (which emplacement slot each hospital spawn point takes) are bound in a '
+                    'second step from census-bound 2.12 spawn catalogs and hospital placements.',
+                    'The emplacement pool family/capacity and turret angle widths are re-read from the 2.12 engine; '
+                    'the other replication layout facts are listed under wire.not_rederived_from_2_12_engine.']}
+    refuse_v1(encode(document), '2.12 hospital turret variants')
+    return document
+
+
+V212_SCHEMAS = {
+    'domination': ('mag_domination_hospital_turrets_v1', 'mag_retail_v212_domination_hospital_turret_proof_v1', 2),
+    'acquisition': ('mag_acquisition_hospital_turrets_v1', 'mag_retail_v212_acquisition_hospital_turret_proof_v1', 1),
+}
+
+
+def require_v212_variants(raw):
+    document = parse(raw)
+    require(document.get('format') == V212_VARIANTS_FORMAT and document.get('schema_version') == 1
+            and document.get('source_set') == V212
+            and document['sources']['retail_elf_sha256'] == V212_ENGINE_SHA256
+            and document['sources']['retail_game_sha256'] == V212_GAME_ARCHIVE_SHA256
+            and document['sources']['retail_main_sha256'] == V212_MAIN_ARCHIVE_SHA256
+            and document['seat_pose_sha256'] == sha(encode(document['pose']))
+            and document['wire_proof_sha256'] == sha(encode(document['wire'])),
+            'expected 2.12 hospital turret variants')
+    refuse_v1(raw, '2.12 hospital turret variants')
+    return document
+
+
+def require_v212_structures(structures, structure_raw, variants):
+    """A 2.12 structure catalog whose emplacement members are the variants' own."""
+    refuse_v1(structure_raw, '2.12 structure catalog')
+    native = structures.get('native_rules', {})
+    engine = native.get('original_elf_sha256', native.get('retail_elf_sha256'))
+    registry = variants['registry']
+    require(structures['schema_version'] == 1 and structures['application_id'] == 20231
+            and structures['source_archive_sha256'] == V212_GAME_ARCHIVE_SHA256 and engine == V212_ENGINE_SHA256
+            and structures['item_catalog_sha256'] == variants['sources']['items_sha256']
+            and structures['source_sha256']['vehicles.zpr'] == registry['sha256']
+            and all(structures['source_sha256'][script] == digest
+                    for script, digest in registry['properties_sha256'].items()),
+            'structure catalog is not the 2.12 one these variants come from')
+    for model in variants['pose']['models']:
+        script = model['property_member'].removeprefix(SCRIPT_ROOT)
+        rows = [row for row in structures['profiles'] if row['properties_source'] == script
+                and row['vehicle_type'] == 'DefensiveEmplacement' and row['faction'] == model['faction']]
+        require(len(rows) == 1 and rows[0]['model'] == model['model_file'],
+                f"2.12 defensive emplacement structure row differs for faction {model['faction']}")
+
+
+def require_v212_profile(spawn_raw, hospital_raw, structure_hash, vehicle_type, game_type):
+    """One census-bound 2.12 profile: its spawn catalog and hospital placements."""
+    spawns, hospitals = map(parse, (spawn_raw, hospital_raw))
+    refuse_v1(spawn_raw, '2.12 spawn catalog')
+    refuse_v1(hospital_raw, '2.12 hospital placements')
+    name = spawns['active']['map_name']
+    pool, = spawns['maps']
+    policy = spawns['match_profile']
+    provenance = parse(spawns['source'])
+    census = provenance.get('pool_census', {})
+    require(spawns['format'] == 'mag_spawn_catalog' and spawns['schema_version'] == 1
+            and policy['game_type'] == game_type and policy['auto_assign_teams'] is True
+            and policy['has_bunkers'] is True and pool['name'] == name and provenance['map'] == name
+            and pool['runtime_indices_verified'] is True
+            and str(pool.get('runtime_indices_basis', '')).startswith('v212_pool_census')
+            and census.get('qualification') == source_sets.V212_POOL_CENSUS
+            and census.get('engine_sha256') == V212_ENGINE_SHA256
+            and provenance['game_archive_sha256'] == V212_GAME_ARCHIVE_SHA256
+            and provenance['level_archive_sha256'] == source_sets.identity(V212, source_sets.level_role(name))
+            and provenance['level_clv_sha256'] == source_sets.level_clv(V212, name),
+            f'spawn catalog for {name} is not a census-bound 2.12 catalog')
+    require(hospitals['format'] == 'mag_domination_hospital_placements_v1'
+            and hospitals['map_name'] == name and hospitals['allocation_scope'] == ALLOCATION_SCOPE
+            and hospitals['passenger_pose_scope'] == PASSENGER_SCOPE
+            and digest(hospitals['passenger_pose_sha256'])
+            and hospitals['spawn_catalog_sha256'] == sha(spawn_raw)
+            and hospitals['structure_catalog_sha256'] == structure_hash
+            and digest(hospitals['source_proof_sha256'])
+            and hospitals['source_proof_sha256'] == provenance['hospital_allocation_sha256']
+            and token(hospitals['vehicle_type_token']) == vehicle_type,
+            f'unbound 2.12 hospital placement catalog for {name}')
+    return spawns, hospitals, pool, name
+
+
+def bind_v212(variants_raw, structure_raw, profiles, mode):
+    """Stage 2 (2.12): bind the variants to six census-bound profiles of one mode."""
+    schema, proof_format, game_type = V212_SCHEMAS[mode]
+    variants = require_v212_variants(variants_raw)
+    structures = parse(structure_raw)
+    require_v212_structures(structures, structure_raw, variants)
+    structure_hash = sha(structure_raw)
+    vehicle_type = variants['registry']['vehicle_type_token']
+    by_faction = indexed(variants['variants'], 'faction')
+    require(len(profiles) == 6, f'expected six {mode.capitalize()} profile pairs')
+    maps, seen, hashes, rules, evidence = {}, set(), set(), [], []
+    for spawn_raw, hospital_raw in profiles:
+        spawns, hospitals, pool, name = require_v212_profile(
+            spawn_raw, hospital_raw, structure_hash, vehicle_type, game_type)
+        spawn_hash = sha(spawn_raw)
+        attacker, owner = spawns['match_profile']['attacking_faction'], pool['owner_faction']
+        require(type(attacker) is int and type(owner) is int and attacker in range(3) and owner in range(3)
+                and attacker != owner and (name, attacker) not in seen and spawn_hash not in hashes
+                and maps.setdefault(name, owner) == owner,
+                f'incomplete or duplicate {mode.capitalize()} profile coverage')
+        placements = project_acquisition_placements(pool, hospitals, by_faction[owner], owner)
+        if mode == 'domination':
+            require(len(placements) == 16 and {row['object_index'] for row in placements} == set(range(16)),
+                    f'expected 16 Domination hospitals for {name}')
+        rules.append({'map_name': name, 'spawn_catalog_sha256': spawn_hash, 'placements': placements})
+        evidence.append({'map_name': name, 'attacking_faction': attacker, 'defending_faction': owner,
+                         'spawn_catalog_sha256': spawn_hash, 'hospital_placements_sha256': sha(hospital_raw),
+                         'allocation_sha256': hospitals['source_proof_sha256'],
+                         'pool_census': parse(spawns['source'])['pool_census']})
+        seen.add((name, attacker))
+        hashes.add(spawn_hash)
+    expected = {(name, attacker) for name, owner in maps.items() for attacker in range(3) if attacker != owner}
+    require(len(maps) == 3 and set(maps.values()) == {0, 1, 2} and seen == expected,
+            f'incomplete {mode.capitalize()} profile coverage')
+    sources = variants['sources']
+    result = {'schema': schema,
+              'source': {'structure_sha256': structure_hash, 'item_catalog_sha256': sources['items_sha256'],
+                         'retail_elf_sha256': sources['retail_elf_sha256'],
+                         'retail_archive_sha256': sources['retail_game_sha256'],
+                         'seat_pose_sha256': variants['seat_pose_sha256'],
+                         'wire_proof_sha256': variants['wire_proof_sha256'], 'vehicle_type_token': vehicle_type},
+              'variants': variants['variants'],
+              'profiles': sorted(rules, key=lambda row: (row['map_name'], row['spawn_catalog_sha256']))}
+    proof = {'format': proof_format, 'source_set': V212, 'variants_sha256': sha(variants_raw),
+             'structure_sha256': structure_hash, 'pose': variants['pose'], 'wire': variants['wire'],
+             'profiles': sorted(evidence, key=lambda row: (row['map_name'], row['attacking_faction']))}
+    return result, proof
 
 
 def weapon_binding(catalog, ids, faction, name, slot):
@@ -254,17 +602,17 @@ def weapon_binding(catalog, ids, faction, name, slot):
             'ammo_group': ammo_group, 'ammo_name': ammo_name}
 
 
-def model_pose(body, variant, seat, decode_model):
+def model_pose(body, variant, seat, decode_model, fallback_name='gunner_seat'):
     model_token = name_token(variant['ModelFileName'])
     model = decode_model(body, model_token)
     nodes = model['nodes']
     authored_name = seat['Name']
     authored_token = name_token(authored_name)
-    fallback_token = name_token('gunner_seat')
+    fallback_token = name_token(fallback_name)
     require(authored_name and all(node.name_token != authored_token for node in nodes),
             'authored seat already resolves in the original hospital model')
     fallback = [node for node in nodes if node.name_token == fallback_token]
-    require(len(fallback) == 1, 'original gunner_seat fallback is missing or ambiguous')
+    require(len(fallback) == 1, f'original {fallback_name} fallback is missing or ambiguous')
     root = fallback[0]
     require((root.node_id, root.transform_index, root.parent_node_id) == (0, 0, 0xffff),
             'original gunner_seat fallback must use identity root 0')
@@ -279,7 +627,7 @@ def model_pose(body, variant, seat, decode_model):
     return {
         'model_token': model_token, 'model_record_sha256': model['source_sha256'],
         'authored_seat_name': authored_name, 'authored_seat_token': authored_token,
-        'fallback_node': {'name': 'gunner_seat', 'name_token': root.name_token,
+        'fallback_node': {'name': fallback_name, 'name_token': root.name_token,
                           'node_id': root.node_id, 'transform_index': root.transform_index,
                           'parent_node_id': root.parent_node_id, 'translation_xyz': local.translation_xyz,
                           'rotation_xyzw': local.quaternion_xyzw, 'uniform_scale': local.uniform_scale},
@@ -666,18 +1014,72 @@ def write_outputs(inputs, outputs, *, check):
             stream.write(data)
 
 
+V212_VARIANT_INPUTS = ('elf', 'game-archive', 'main-archive', 'item-catalog', 'armory', 'native-witnesses')
+
+
+def main_v212(parser, args):
+    """2.12: `--stage variants` (now, from 2.12 files) or `--stage bind` (census-bound profiles)."""
+    if args.stage == 'variants':
+        names = V212_VARIANT_INPUTS
+        refused = ('item-bindings', 'structures', 'hospital-sources', 'variants')
+    else:
+        names = ('variants', 'structures')
+        refused = ('elf', 'game-archive', 'main-archive', 'item-catalog', 'armory', 'native-witnesses',
+                   'item-bindings', 'hospital-sources')
+    missing = [name for name in names if getattr(args, name.replace('-', '_')) is None]
+    extra = [name for name in refused if getattr(args, name.replace('-', '_')) is not None]
+    if missing or extra or args.stage is None:
+        parser.error(f'retail-v2.12 --stage {args.stage}: needs ' + ', '.join('--' + n for n in names)
+                     + (('; does not take ' + ', '.join('--' + n for n in extra)) if extra else ''))
+    if args.stage == 'variants' and (args.profile or args.proof_output):
+        parser.error('the variants stage takes no profiles and writes one document')
+    if args.stage == 'bind' and (not args.profile or args.proof_output is None):
+        parser.error('the bind stage needs six --profile pairs and --proof-output')
+    inputs = [getattr(args, name.replace('-', '_')) for name in names] + \
+        [path for pair in (args.profile or []) for path in pair]
+    outputs = [args.output] + ([args.proof_output] if args.proof_output else [])
+    output_paths(inputs, outputs)
+    if args.stage == 'variants':
+        document = project_v212_stage(*(path.read_bytes() for path in inputs))
+        write_outputs(inputs, [(args.output, encode(document))], check=args.check)
+        print('Verified 3 retail 2.12 hospital turret variants from 2.12 sources')
+        return
+    rules, proof = bind_v212(args.variants.read_bytes(), args.structures.read_bytes(),
+                             [(a.read_bytes(), b.read_bytes()) for a, b in args.profile], args.mode)
+    write_outputs(inputs, [(args.output, encode(rules)), (args.proof_output, encode(proof))], check=args.check)
+    placements = sum(len(row['placements']) for row in rules['profiles'])
+    print(f'Bound 6 retail 2.12 {args.mode.capitalize()} profiles and {placements} hospital placements')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--mode', choices=('domination', 'acquisition'), default='domination')
-    for name in ('elf', 'game-archive', 'main-archive', 'item-catalog', 'item-bindings', 'structures', 'output'):
-        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--stage', choices=('variants', 'bind'),
+                        help='retail-v2.12 only: project the faction variants, or bind them to census-bound profiles')
+    for name in ('elf', 'game-archive', 'main-archive', 'item-catalog', 'item-bindings', 'structures', 'output',
+                 'armory', 'native-witnesses', 'variants'):
+        parser.add_argument('--' + name, type=Path)
     parser.add_argument('--hospital-sources', type=Path, help='Domination hospital placer inputs')
-    parser.add_argument('--profile', metavar=('SPAWNS', 'HOSPITALS'), type=Path, nargs=2,
-                        action='append', required=True,
+    parser.add_argument('--profile', metavar=('SPAWNS', 'HOSPITALS'), type=Path, nargs=2, action='append',
                         help='repeat once per profile: its spawn catalog and hospital placements')
     parser.add_argument('--proof-output', type=Path)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.output is None:
+        parser.error('--output is required')
+    if args.source_set == V212:
+        try:
+            return main_v212(parser, args)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            parser.exit(1, f'{parser.prog}: {error}\n')
+    v1_only = [name for name in ('stage', 'armory', 'native_witnesses', 'variants') if getattr(args, name) is not None]
+    if v1_only:
+        parser.error('retail-v1.0 does not take --' + ', --'.join(name.replace('_', '-') for name in v1_only))
+    missing = [name for name in ('elf', 'game_archive', 'main_archive', 'item_catalog', 'item_bindings', 'structures')
+               if getattr(args, name) is None]
+    if missing or not args.profile:
+        parser.error('retail-v1.0 needs --' + ', --'.join(name.replace('_', '-') for name in missing or ['profile']))
     domination = args.mode == 'domination'
     if domination and args.hospital_sources is None:
         parser.error('domination mode requires --hospital-sources')
