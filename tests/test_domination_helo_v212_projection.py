@@ -1,0 +1,392 @@
+"""SYNTHETIC 2.12 Helo paths, models, damage, aircraft links and fleet contracts.
+
+Every level, archive, property file, census layer and document here is invented in the test;
+real source-set identities are compared as strings only. No game files are needed.
+"""
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / 'tools/extraction'
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+
+V1, V212 = source_sets.V1, source_sets.V212
+PATHS = runpy.run_path(str(TOOLS / 'project-retail-domination-helo-paths.py'))
+MODELS = runpy.run_path(str(TOOLS / 'project-retail-domination-helo-models.py'))
+DAMAGE = runpy.run_path(str(TOOLS / 'project-retail-domination-helo-damage.py'))
+FLEET = runpy.run_path(str(TOOLS / 'project-retail-domination-helo.py'))
+ENGINE = source_sets.identity(V212, 'engine')
+CANAL = 'mag_canal_final'
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def text(value):
+    raw = value.encode() + b'\0'
+    return struct.pack('>I', len(raw)) + raw
+
+
+def field(name, kind, raw):
+    return b'\x01' + text(name) + text(kind) + struct.pack('>I', len(raw) + 4) + raw
+
+
+def enum(value):
+    return bytes.fromhex('deadbeef0000000100000000') + struct.pack('>b', value)
+
+
+class Level:
+    """An invented CLV: property records in the retail layout, then a path table."""
+
+    def __init__(self):
+        self.raw = bytearray(b'\0' * 16)
+        self.tokens = {'SpawnPointProperties': 0x51000001, 'InstanceProperties': 0x51000002}
+
+    def record(self, cls, name_token, preceding, fields):
+        start = len(self.raw) + 8
+        body = b''.join(fields) + b'\0'
+        head = struct.pack('>II', preceding, 7)
+        rest = struct.pack('>I', name_token) + bytes.fromhex('deadbeef00000003') + text(cls)
+        end = start + 8 + len(rest) + len(body)
+        self.raw += head + struct.pack('>II', self.tokens[cls], end) + rest + body + b'\0' * 7
+
+    def helo(self, point, path, drop=1, team=0, kind=4, times=(15.0, 20.0)):
+        definition = 0x52000000 | (point >> 12) & 0xff00 | point & 0xff
+        self.record('SpawnPointProperties', definition, 0x5f000000, [
+            field('SPType', 'enum', enum(kind)), field('Team', 'int32', struct.pack('>i', team)),
+            field('VehicleType', 'util::Token', struct.pack('>I', 0x5e000001)),
+            field('AircraftPath', 'util::Token', struct.pack('>I', path)),
+            field('DropPointIndex', 'uint32', struct.pack('>I', drop)),
+            field('InboundFlightTime', 'float', struct.pack('>f', times[0])),
+            field('OutboundFlightTime', 'float', struct.pack('>f', times[1]))])
+        self.record('InstanceProperties', 0x53000000 | definition & 0xffff, definition,
+                    [field('Name', 'util::Token', struct.pack('>I', point))])
+
+    def table(self, paths, skew=None):
+        self.raw += struct.pack('>I', len(paths))
+        for token, count in paths:
+            parameters = [index / (count - 1) for index in range(count)]
+            self.raw += struct.pack('>IIf', token, count, 1.0) + struct.pack(f'>{count}f', *parameters)
+            for index, parameter in enumerate(parameters):
+                if skew == token and index == 1:
+                    parameter += 0.125
+                self.raw += struct.pack('>8f', 10.0 * index, 50.0, float(token & 0xff), parameter,
+                                        1.0, 0.0, 2.0, -9999.9)
+            self.raw += struct.pack('>I', 0)
+        self.raw += b'\0' * 8
+        return bytes(self.raw)
+
+
+def level(skew=None, extra_table=False, missing=False):
+    clv = Level()
+    for index in range(4):
+        clv.helo(0x60000000 + index, 0x70000000 + index)
+    clv.helo(0x61000000, 0x71000000, kind=0)  # a basic spawn point naming a path is no Helo point
+    paths = [(0x70000000 + index, 4) for index in range(3 if missing else 4)] + [(0x71000000, 3)]
+    raw = clv.table(paths, skew)
+    if extra_table:
+        clv.raw = bytearray(raw)
+        raw = clv.table([(0x72000000, 3)])
+    return raw
+
+
+class HeloPathTests(unittest.TestCase):
+    def test_projects_each_helo_point_to_its_authored_path(self):
+        row = PATHS['project_level'](CANAL, level())
+        self.assertEqual(row['path_table_records'], 5)
+        self.assertEqual([path['point_token'] for path in row['paths']], [0x60000000 + i for i in range(4)])
+        path = row['paths'][2]
+        self.assertEqual((path['path_token'], path['authored_drop_point_index'], path['inbound_flight_seconds'],
+                          path['outbound_flight_seconds'], path['vehicle_type_token']),
+                         (0x70000002, 1, 15.0, 20.0, 0x5e000001))
+        self.assertEqual([knot['normalized_parameter'] for knot in path['knots']],
+                         [struct.unpack('>f', struct.pack('>f', i / 3))[0] for i in range(4)])
+        self.assertEqual(path['knots'][2]['position_xyz'], [20.0, 50.0, 2.0])
+        self.assertEqual(path['knots'][0]['tangent_xyz'], [1.0, 0.0, 2.0])
+        self.assertEqual(path['source_record_bytes'], 12 + 4 * 4 + 32 * 4)
+
+    def test_refuses_missing_paths_ambiguous_tables_and_skewed_knots(self):
+        for kwargs, message in (({'missing': True}, 'missing path'), ({'extra_table': True}, 'one Helo path table'),
+                                ({'skew': 0x70000001}, 'parameter list|one Helo path table')):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, message):
+                PATHS['project_level'](CANAL, level(**kwargs))
+
+    def test_requires_the_2_12_source_set_and_its_pinned_levels(self):
+        with self.assertRaisesRegex(ValueError, 'no public producer'):
+            PATHS['project'](V1, {})
+        with self.assertRaisesRegex(ValueError, 'Baku, Canal and Unalaska'):
+            PATHS['project'](V212, {CANAL: b''})
+        with self.assertRaisesRegex(ValueError, 'level:mag_canal_final'):
+            PATHS['level_clv'](V212, CANAL, b'invented level')
+
+
+HELO_PROPERTIES = '''HeloVehicleProperties = {
+  AccelerationSpeedUpPathTime = "1.5", DestinationSlowDownPathTime = "0.5",
+  FlightStartDelayMax = "4.0", HoverPosDelayTime = "0.25", Placement_Y_Offset = "1.0",
+  Seats = {
+    MaxOccupancy = "16",
+    SeatPropertiesList = {
+      { SeatProperties = { Name = "gun", SeatType = "TurretOperatorSeat", TurretIndex = "0", } },
+      { SeatProperties = { Name = "", SeatType = "PassengerSeat", occupantIsVisible = "false", SeatCount = "15", } },
+    },
+  },
+  DamageProperties = { ArmorType = "2", MaxHitpoints = "250", DestroyedHulk = "", },
+}
+'''
+REGISTRY = '''VehicleTable = {
+  Vehicle_Types = {
+    VehicleTypeData0 = { VehicleTypeData = { Type = "APC", Faction_Green = { Vehicle_Data = {} } } },
+    VehicleTypeData1 = { VehicleTypeData = { Type = "Helo",
+      Faction_Green = { Vehicle_Data = { VehicleData0 = { VehicleData = {
+        ZRBFileName = "vehicle_green", PropertiesFileName = "green.zpr" } } } },
+      Faction_Black = { Vehicle_Data = { VehicleData0 = { VehicleData = {
+        ZRBFileName = "vehicle_black", PropertiesFileName = "black.zpr" } } } },
+      Faction_Red = { Vehicle_Data = { VehicleData0 = { VehicleData = {
+        ZRBFileName = "vehicle_red", PropertiesFileName = "red.zpr" } } } },
+    } },
+  },
+}
+'''
+
+
+def facts(**changes):
+    result = {'helo_body': {'collision_filter_layer': 21, 'motion_type': 5},
+              'helo_flight': {'initial_delay_random_scale': 2.0 ** -24},
+              'helo_properties': dict(MODELS['KEYS']),
+              'helo_damage': {'inherited_max_health': 90.0, 'destruction_material_penetration': 1.25}}
+    for section, values in changes.items():
+        result[section] = dict(result[section], **values)
+    return result
+
+
+class HeloModelTests(unittest.TestCase):
+    def test_reads_authored_strings_from_keyless_list_tables(self):
+        props = MODELS['parse_zpr'](HELO_PROPERTIES.encode(), 'invented.zpr')['HeloVehicleProperties']
+        self.assertEqual(props['Seats']['SeatPropertiesList'][1]['SeatProperties'],
+                         {'Name': '', 'SeatType': 'PassengerSeat', 'occupantIsVisible': 'false', 'SeatCount': '15'})
+        rows = MODELS['registry_rows'](MODELS['parse_zpr'](REGISTRY.encode(), 'vehicles.zpr'))
+        self.assertEqual({name: row['ZRBFileName'] for name, row in rows.items()},
+                         {'Valor': 'vehicle_green', 'Raven': 'vehicle_black', 'SVER': 'vehicle_red'})
+
+    def test_variant_prefers_authored_hit_points_over_the_inherited_default(self):
+        class Archive:
+            names = ['/run/mag/ps3/scripts/vehicle/green.zpr']
+
+            @staticmethod
+            def extract(index):
+                return HELO_PROPERTIES.encode()
+
+        run = MODELS['variant']
+        old = run.__globals__['body']
+        run.__globals__['body'] = lambda main, name: {'physics_member': name}
+        try:
+            row = run(Archive(), None, {'PropertiesFileName': 'green.zpr', 'ZRBFileName': 'vehicle_green'}, 90.0)
+            self.assertEqual((row['max_hitpoints'], row['max_hitpoints_source']), (250.0, 'authored_damage_properties'))
+            self.assertEqual((row['acceleration_seconds'], row['braking_seconds'], row['hover_delay_seconds'],
+                              row['flight_start_delay_max_seconds'], row['initial_placement_y_offset'],
+                              row['max_occupancy']), (1.5, 0.5, 0.25, 4.0, 1.0, 16))
+            Archive.extract = staticmethod(lambda index: HELO_PROPERTIES.replace('MaxHitpoints = "250",', '').encode())
+            row = run(Archive(), None, {'PropertiesFileName': 'green.zpr', 'ZRBFileName': 'vehicle_green'}, 90.0)
+            self.assertEqual((row['max_hitpoints'], row['max_hitpoints_source']), (90.0, 'inherited_engine_default'))
+        finally:
+            run.__globals__['body'] = old
+
+    def test_engine_facts_derive_random_bits_and_refuse_other_keys(self):
+        self.assertEqual(MODELS['derive'](facts()), 24)
+        for changed, message in (({'helo_properties': {'max_hitpoints_key': 'Other'}}, 'other property keys'),
+                                 ({'helo_flight': {'initial_delay_random_scale': 0.3}}, 'power of two'),
+                                 ({'helo_body': {'collision_filter_layer': 40}}, 'collision layer')):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, message):
+                MODELS['derive'](facts(**changed))
+
+    def test_requires_the_2_12_source_set(self):
+        with self.assertRaisesRegex(ValueError, 'no public producer'):
+            MODELS['project'](V1, b'', b'', b'', b'')
+
+
+def damage_resources(**damage):
+    base = {'ArmorType': '3', 'DamageCriticalHealthLossRate': '3', 'DestroyedHulk': '', 'DestroyDamageValue': '300',
+            'DestroyDamageHalfRadius': '7', 'DestroyDamageFullRadius': '8', 'DestroyFXTime': '1'}
+    return {name: {'HeloVehicleProperties': {'DamageProperties': dict(base, **damage),
+                                             'InBoundMinDamageFraction': '0.0', 'OutBoundMinDamageFraction': '0.0',
+                                             'RetreatDamageFraction': '0.40'}} for name in ('Valor', 'Raven', 'SVER')}
+
+
+class HeloDamageTests(unittest.TestCase):
+    def test_authored_health_only_where_the_engine_reads_the_key(self):
+        profiles = DAMAGE['project_profiles'](damage_resources(MaxHitpoints='275'), 90.0, 1.25, authored_health=True)
+        self.assertEqual({row['max_health'] for row in profiles.values()}, {275.0})
+        profiles = DAMAGE['project_profiles'](damage_resources(), 90.0, 1.25, authored_health=True)
+        self.assertEqual({row['max_health'] for row in profiles.values()}, {90.0})
+        with self.assertRaisesRegex(ValueError, 'Unqualified'):
+            DAMAGE['project_profiles'](damage_resources(MaxHitpoints='275'), 90.0, 1.25)
+
+    def test_grenade_penetration_skips_rows_without_damage_only_when_asked(self):
+        def row(penetration, vehicle):
+            return {'ProjectileAmmoData': {'MaterialPenetration': penetration,
+                                           'damage': {'character': '0', 'vehicle': vehicle}}}
+        resource = {'ProjectileAmmoDataTable': {'ProjectileAmmoDataList': {
+            'ProjectileAmmoData0': row('1.5', '40'), 'ProjectileAmmoData1': row('0.0', '0'),
+            'ProjectileAmmoData2': row('3.0', '0'), 'ProjectileAmmoData3': row('1.5', '12')}}}
+        self.assertEqual(DAMAGE['project_grenade_penetration'](resource, damaging_only=True), 1.5)
+        with self.assertRaisesRegex(ValueError, 'Nonuniform'):
+            DAMAGE['project_grenade_penetration'](resource)
+
+    def test_crossed_models_name_their_build(self):
+        v1_models = json.dumps({'schema': DAMAGE['MODELS_SCHEMA'],
+                                'retail_elf_sha256': source_sets.identity(V1, 'engine')}).encode()
+        with self.assertRaisesRegex(ValueError, 'retail-v1.0 receipt'):
+            DAMAGE['project_v212'](Path('/nonexistent'), Path('/nonexistent'), v1_models, b'{}')
+
+
+def h(value):
+    return f'0x{value:08x}'
+
+
+def packed(family, slot):
+    return h(family << 24 | 0x800000 | slot)
+
+
+CENSUS = ['c' * 64]
+SPAWN_LAYER = 'd' * 64
+HELO_POINTS = {12: 0x60000000, 18: 0x60000001, 30: 0x60000002, 40: 0x60000003}
+
+
+def census_catalog():
+    locations = [{'index': index, 'token': HELO_POINTS.get(index, 0x50000000 + index), 'active': index not in HELO_POINTS,
+                  'kind': 'unsupported' if index in HELO_POINTS else 'insertion'} for index in range(48)]
+    provenance = {'game_archive_sha256': source_sets.identity(V212, 'game_archive'),
+                  'level_clv_sha256': source_sets.level_clv(V212, CANAL), 'source_set': V212,
+                  'unsupported_spawn_links': [
+                      {'index': index, 'spawn_type': 4, 'category': 2, 'user_class': 0, 'active': False,
+                       'squad_links': [[0, n, 0, 2], [0, n, 1, 2]]} for n, index in enumerate(sorted(HELO_POINTS))],
+                  'pool_census': {'layer_sha256': SPAWN_LAYER, 'format': 'mag_v212_spawn_pool_bindings',
+                                  'engine_sha256': ENGINE, 'census_sha256': CENSUS,
+                                  'qualification': 'v212_pool_census',
+                                  'joiner': 'tools/extraction/join-v212-pool-census.py'}}
+    return {'format': 'mag_spawn_catalog', 'schema_version': 1,
+            'match_profile': {'game_type': 2, 'auto_assign_teams': True, 'attacking_faction': 2},
+            'active': {'map_name': CANAL},
+            'maps': [{'name': CANAL, 'runtime_indices_verified': True, 'runtime_indices_basis': 'v212_pool_census_slots',
+                      'locations': locations}],
+            'source': json.dumps(provenance)}
+
+
+def core_layer(slots=(1, 0, 3, 2), family=2, extra=()):
+    aircraft = [{'point_token': h(token), 'spawn_point_index': index, 'spawn_packed_id': packed(39, index),
+                 'family': family, 'slot': slot, 'packed_id': packed(family, slot), 'vehicle_type_token': h(0x5e000001),
+                 'phase': 'first_spawn_wave'} for slot, (index, token) in zip(slots, sorted(HELO_POINTS.items()))]
+    return {'format': 'mag_v212_domination_core_bindings', 'schema_version': 1, 'map_name': CANAL,
+            'row': {'mode': 'domination'},
+            'source': {'engine_sha256': ENGINE, 'census_sha256': CENSUS, 'authored_sha256': {'spawns': ['e' * 64]},
+                       'joiner': 'tools/extraction/join-v212-pool-census.py', 'qualification': 'v212_pool_census'},
+            'aircraft': aircraft + list(extra)}
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True).encode()
+
+
+def v212_paths():
+    return {'schema': 'mag_private_retail_domination_helo_paths_v1', 'source_set': V212, 'maps': [{
+        'map': CANAL, 'level_clv_sha256': source_sets.level_clv(V212, CANAL),
+        'paths': [{'point_token': token, 'vehicle_type_token': 0x5e000001, 'authored_drop_point_index': 1,
+                   'inbound_flight_seconds': 15.0, 'outbound_flight_seconds': 15.0,
+                   'knots': [{'position_xyz': [n, 100., k], 'normalized_parameter': k / 2, 'tangent_xyz': [0., 0., 1.],
+                              'tangent_time_wire': -1.} for k in range(3)]}
+                  for n, token in enumerate(HELO_POINTS.values())]}]}
+
+
+def v212_models():
+    variant = {'max_occupancy': 16, 'max_hitpoints': 250.0, 'acceleration_seconds': 1.5, 'braking_seconds': 0.5,
+               'flight_start_delay_max_seconds': 4.0, 'hover_delay_seconds': 0.25,
+               'seat_groups': [{'SeatType': 'TurretOperatorSeat'},
+                               {'SeatType': 'PassengerSeat', 'Name': '', 'occupantIsVisible': 'false',
+                                'SeatCount': '15'}]}
+    return {'schema': 'mag_private_retail_domination_helo_models_v1', 'source_set': V212,
+            'retail_elf_sha256': ENGINE, 'game_archive_sha256': source_sets.identity(V212, 'game_archive'),
+            'variants': {name: variant for name in ('Valor', 'Raven', 'SVER')}}
+
+
+class HeloCensusTests(unittest.TestCase):
+    def test_aircraft_links_keep_2_12_families_and_slots(self):
+        links = json.loads(FLEET['aircraft_links_v212'](encode(census_catalog()), encode(core_layer())))
+        self.assertEqual((links['spawn_client_entity_family'], links['helo']['client_entity_family']), (39, 2))
+        self.assertEqual([(row['slot'], row['spawn_point_index'], row['packed_id']) for row in links['helo']['points']],
+                         [(0, 18, packed(2, 0)), (1, 12, packed(2, 1)), (2, 40, packed(2, 2)), (3, 30, packed(2, 3))])
+        self.assertEqual(links['spawn_pool_bindings_sha256'], SPAWN_LAYER)
+        self.assertNotIn('packed_family35_id', json.dumps(links))
+
+    def test_aircraft_links_refuse_partial_or_inconsistent_censuses(self):
+        layer = core_layer()
+        del layer['aircraft'][0]
+        layer2 = core_layer()
+        layer2['aircraft'][1]['spawn_point_index'] = 13
+        layer3 = core_layer()
+        layer3['source']['census_sha256'] = ['f' * 64]
+        layer4 = core_layer()
+        layer4['source']['engine_sha256'] = source_sets.identity(V1, 'engine')
+        for value, message in ((layer, 'no Helo for authored'), (layer2, 'index'), (layer3, 'different censuses'),
+                               (layer4, 'not from the 2.12 engine')):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                FLEET['aircraft_links_v212'](encode(census_catalog()), encode(value))
+        catalog = census_catalog()
+        catalog['maps'][0]['runtime_indices_verified'] = False
+        with self.assertRaisesRegex(ValueError, 'pool census'):
+            FLEET['aircraft_links_v212'](encode(catalog), encode(core_layer()))
+
+    def test_fleet_orders_carriers_by_helo_slot(self):
+        spawns = encode(census_catalog())
+        links = FLEET['aircraft_links_v212'](spawns, encode(core_layer()))
+        paths, models = encode(v212_paths()), encode(v212_models())
+        fleet = json.loads(FLEET['project_v212'](spawns, links, paths, models))
+        self.assertEqual(fleet['source_receipt_sha256'], [sha(links), sha(paths), sha(models)])
+        self.assertEqual([(row['object_index'], row['spawn_index']) for row in fleet['carriers']],
+                         [(0, 18), (1, 12), (2, 40), (3, 30)])
+        carrier = fleet['carriers'][1]
+        self.assertEqual((carrier['health_quarter_points'], carrier['passenger_start'], carrier['faction'],
+                          carrier['squads'], carrier['braking_seconds']), (1000, 1, 2, [0, 1], 0.5))
+        self.assertEqual(set(fleet), {'schema', 'map', 'spawn_catalog_sha256', 'source_receipt_sha256', 'carriers'})
+
+    def test_crossed_receipts_name_their_build(self):
+        spawns = encode(census_catalog())
+        links = FLEET['aircraft_links_v212'](spawns, encode(core_layer()))
+        v1_links = encode({'schema': 'mag_private_retail_domination_aircraft_links_v1',
+                           'retail_elf_sha256': source_sets.identity(V1, 'engine'), 'maps': []})
+        with self.assertRaisesRegex(ValueError, 'retail-v1.0 receipt'):
+            FLEET['project_v212'](spawns, v1_links, encode(v212_paths()), encode(v212_models()))
+        with self.assertRaisesRegex(ValueError, 'retail-v2.12 input'):
+            FLEET['project_v1'](spawns, links, encode(v212_paths()), encode(v212_models()))
+
+    def test_fleet_cli_requires_a_source_set_and_mode_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            spawns, core = base / 'spawns.json', base / 'core.json'
+            spawns.write_bytes(encode(census_catalog()))
+            core.write_bytes(encode(core_layer()))
+            def run(*args):
+                return subprocess.run([sys.executable, str(TOOLS / 'project-retail-domination-helo.py'), *args],
+                                      capture_output=True, text=True)
+            self.assertIn('--source-set', run('--spawn-catalog', str(spawns)).stderr)
+            self.assertIn('census step', run('--source-set', V1, '--mode', 'aircraft-links', '--spawn-catalog',
+                                             str(spawns), '--core-bindings', str(core),
+                                             '--output', str(base / 'x.json')).stderr)
+            done = run('--source-set', V212, '--mode', 'aircraft-links', '--spawn-catalog', str(spawns),
+                       '--core-bindings', str(core), '--output', str(base / 'links.json'))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            again = run('--source-set', V212, '--mode', 'aircraft-links', '--spawn-catalog', str(spawns),
+                        '--core-bindings', str(core), '--output', str(base / 'links.json'), '--check')
+            self.assertEqual(again.returncode, 0, again.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

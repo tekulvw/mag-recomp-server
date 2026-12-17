@@ -309,6 +309,34 @@ random source and flight update code (`helo_flight`), and the property keys the 
 Helo and path-controller registrations read, with the field offset `MaxHitpoints` is registered at
 (`helo_properties`).
 
+### 2.12 Domination Helo
+
+The Helo chain takes a required `--source-set`; retail-v1.0 reproduces its private receipts
+exactly as before, and a crossed input stops a run, naming its build. For 2.12:
+
+```sh
+python3 tools/extraction/project-retail-domination-helo-paths.py --source-set retail-v2.12 \
+  --level mag_baku_final=BAKU --level mag_canal_final=CANAL --level mag_unalaska_final=UNALASKA --output PATHS
+python3 tools/extraction/project-retail-domination-helo-models.py --source-set retail-v2.12 \
+  --elf ENGINE_2_12 --game-archive GAME_ARCHIVE --main-archive MAIN_ARCHIVE --native-witnesses WITNESSES --output MODELS
+python3 tools/extraction/project-retail-domination-helo-damage.py --source-set retail-v2.12 \
+  --elf ENGINE_2_12 --game-archive GAME_ARCHIVE --models MODELS --native-witnesses WITNESSES --output DAMAGE
+# after the census: one map's links, then its fleet
+python3 tools/extraction/project-retail-domination-helo.py --source-set retail-v2.12 --mode aircraft-links \
+  --spawn-catalog CENSUS_BOUND_SPAWNS --core-bindings CORE_LAYER --output LINKS
+python3 tools/extraction/project-retail-domination-helo.py --source-set retail-v2.12 \
+  --spawn-catalog CENSUS_BOUND_SPAWNS --aircraft-links LINKS --paths PATHS --models MODELS --output FLEET
+```
+
+The paths come from the level CLVs alone: each Helo spawn point names its path, drop knot and
+flight times, and the CLV's one path table holds the knots. The models read the properties and
+the single physics resource of each faction's Helo; the collision layer, motion type, random bit
+count and the `MaxHitpoints` registration come from the witnesses. 2.12 Helos author
+`DamageProperties.MaxHitpoints` (the inherited engine default applies only where it is absent),
+and the grenade material penetration is the value every damaging projectile ammo row shares.
+The aircraft links keep the 2.12 client families (Helo 2, spawn 39) and packed IDs as the census
+records them; the fleet orders carriers by Helo slot and needs slots 0..3.
+
 The 2.12 source set also pins `main_archive`, the effective global resources: the disc main
 archive with the content patches over it (`tools/collision/overlay_levels.py --global-resources`).
 2.12 hospital, hulk and vehicle models are patch members, so model readers take this overlay,
