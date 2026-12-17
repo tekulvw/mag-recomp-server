@@ -4,6 +4,11 @@
 `--source-set` is required. retail-v2.12 takes a census-bound 2.12 ground source
 (`project-retail-v212-ground-sources.py bind`), a 2.12 spawn catalog bound to the same pool census
 and 2.12 exits; every identity must be 2.12 and the driver opt-in reads the 2.12 game archive.
+
+v1.0 proves sixteen vehicles in native first-free spawn order (eight APCs). On 2.12 each vehicle
+index is the census ground slot the bound source names, in whatever order the client allocated
+them, and the counts are the authored ones: one vehicle per authored APC and motor-pool point of the
+census-bound spawn catalog, one passenger spawn per APC.
 """
 import argparse
 import json
@@ -83,6 +88,18 @@ def apply_apc_driver_policy_v212(ground, source_raw, game_raw):
         output.append(dict(vehicle, maximum_mount_distance_m=8., maximum_mount_position_age_ms=750))
         drivers.append(dict(vehicle_index=vehicle['index'], seat=0, maximum_speed_mps=25.))
     return visibility['project_v212'](dict(ground, vehicles=output, driver_seats=drivers), archive_sha256, read_member)
+
+
+def v212_roster(rows, unsupported):
+    """2.12: census slots as vehicle indices, one row per authored APC/motor-pool point."""
+    slots = [row['object_index'] for row in rows]
+    require(all(type(slot) is int and 0 <= slot < 32 for slot in slots),
+            'Census ground slot outside the worker ground index range (0..31)')
+    require(len(set(slots)) == len(slots), 'Duplicate census ground slot')
+    require(slots == sorted(slots), '2.12 ground rows must be sorted by census slot')
+    authored = {index for index, row in unsupported.items() if row['spawn_type'] in (3, 7)}
+    require(sorted(row['spawn_point_index'] for row in rows) == sorted(authored),
+            '2.12 ground rows differ from the authored APC and motor-pool points')
 
 
 def unique(values, key):
@@ -189,22 +206,27 @@ def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_r
             and exits['format'] == 'mag_domination_ground_exits_v1'
             and exits['ground_source_sha256'] == sha(ground_raw),
             'Unbound native ground allocation or exit source')
+    v212 = source_set == V212
     map_ground = unique(source['maps'], lambda row: row['map'])[name]
     require(map_ground['owner_faction'] == FACTIONS[pool['owner_faction']]
             and map_ground['source']['archive_sha256'] == provenance['level_archive_sha256']
             and map_ground['source']['clv_sha256'] == provenance['level_clv_sha256']
-            and len(map_ground['rows']) == 16, 'Domination ground level differs')
+            and (v212 or len(map_ground['rows']) == 16), 'Domination ground level differs')
     locations = unique(pool['locations'], lambda row: row['index'])
     squads = unique(pool['squads'], lambda row: row['index'])
     exit_table = unique(exits['rows'], lambda row: (row['map'], token(row['spawn_token']), row['faction']))
     unsupported = unique(provenance['unsupported_spawn_links'], lambda row: row['index'])
     fallbacks = unique(provenance['default_spawn_fallbacks'], lambda row: row['squad_index'])
+    if v212:
+        v212_roster(map_ground['rows'], unsupported)
     vehicles, passenger, bindings, restored, properties = [], [], [], set(), {}
     ground_points = set()
     previous_spawn_index = -1
-    for expected_vehicle_index, row in enumerate(map_ground['rows']):
+    for row_number, row in enumerate(map_ground['rows']):
         kind, point_index, point_token = row['spawn_type'], row['spawn_point_index'], token(row['spawn_point_token'])
-        require(row['object_index'] == expected_vehicle_index and point_index > previous_spawn_index
+        # v1.0: native first-free order (index = position, ascending spawn points); 2.12: census slot.
+        expected_vehicle_index = row['object_index'] if v212 else row_number
+        require((v212 or (row['object_index'] == expected_vehicle_index and point_index > previous_spawn_index))
                 and row['source_family'] == 35 and row['authored_active'] is True
                 and kind in (3, 7), 'Invalid native first-free ground order')
         previous_spawn_index = point_index
@@ -260,7 +282,7 @@ def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_r
                              spawn_point_token=point_token, vehicle_type_token=vehicle['vehicle_type_token'],
                              spawn_type=kind, user_class=user_class, source_family=35,
                              authored_active=True, team=team))
-    require(len(passenger) == 8 and restored == set(fallbacks),
+    require((bool(passenger) if v212 else len(passenger) == 8) and restored == set(fallbacks),
             'Expected every native APC fallback to be restored')
     active = squads[spawns['active']['squad_index']]
     spawns['active'].update(available=active['available'], default_spawn=active['default_spawn'])

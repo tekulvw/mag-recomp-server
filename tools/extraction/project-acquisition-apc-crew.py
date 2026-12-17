@@ -33,13 +33,19 @@ def encode(value):
 
 
 def upgrade_ground(ground, indices, seats=V1_SEATS):
+    """Drive every APC. v1.0 holds four APCs and four Escort drivers; a 2.12 layout (`seats` from the
+    2.12 turret proof) takes its counts from the catalog's own sources, at least one of each, as the
+    worker does for a 2.12 catalog (its APCs are census ground slots, not 0..4)."""
     sources = {r["vehicle_index"]: r["spawn_type"] for r in ground["vehicle_sources"]}
-    require(ground["schema_version"] == 1 and len(indices) == 4
-            and indices == {i for i, role in sources.items() if role == 3},
+    v1 = seats is V1_SEATS
+    apcs = {i for i, role in sources.items() if role == 3}
+    escorts = {i for i, role in sources.items() if role == 9}
+    require(ground["schema_version"] == 1 and (len(indices) == 4 if v1 else bool(indices))
+            and indices == apcs,
             "Acquisition APC roster mismatch")
-    require(len(ground["driver_seats"]) == 4
-            and {d["vehicle_index"] for d in ground["driver_seats"]}
-            == {i for i, role in sources.items() if role == 9},
+    drivers = len(ground["driver_seats"])
+    require((drivers == 4 if v1 else bool(escorts) and drivers == len(escorts))
+            and {d["vehicle_index"] for d in ground["driver_seats"]} == escorts,
             "Acquisition Escort driver roster mismatch")
     result = copy.deepcopy(ground)
     result["schema_version"] = 2

@@ -20,7 +20,11 @@ Two steps, 2.12 only (`--source-set retail-v2.12`; a v1.0 input fails and names 
 `bind` (after the census). For each Domination map, joins the authored points to a
 `mag_v212_domination_core_bindings` layer (ground family 1 entries linked to spawn points: the 2.12
 ground slot) and the map's `mag_v212_spawn_pool_bindings` layer (the 2.12 spawn index of each token)
-into a `mag_domination_ground_sources_v1` document with 2.12 identities. Rows keep the worker's
+into a `mag_domination_ground_sources_v1` document with 2.12 identities. The vehicle count is the
+authored count (every authored APC and motor-pool point has exactly one census ground vehicle) and
+each vehicle index is its census ground slot, whatever order the client allocated them in; a slot
+past the worker's 32 ground indices, a slot or point named twice, a census vehicle type other than
+the authored one, or layers from two different censuses are refused. Rows keep the worker's
 internal spawn source family (35, renumbered at the 2.12 boundary); the document names the 2.12
 client families it was observed in. A missing or extra census entry is refused, never filled.
 """
@@ -242,21 +246,15 @@ def authored(game_raw, main_raw, extractions):
 
 
 def core_aircraft(raw, map_name):
-    """Ground-family entries of a census core layer: {spawn token: (slot, spawn index, packed id)}."""
-    layer = v212_census.parse(raw, 'core bindings')
-    v212_census.check_source(layer, CORE_LAYER, map_name)
-    result = {}
-    for row in layer['aircraft']:
-        if row['family'] != GROUND_FAMILY:
-            require(row['family'] == HELO_FAMILY, 'unexpected aircraft family')
-            continue
-        slot = v212_census.index(row['slot'], 'ground slot', 64)
-        v212_census.packed(row['packed_id'], GROUND_FAMILY, slot, 'ground')
-        point = hex_token(row['point_token'])
-        require(point not in result and slot not in {v[0] for v in result.values()},
-                f'duplicate census ground entry for {point}')
-        result[point] = (slot, row['spawn_point_index'], row['packed_id'])
-    return layer, result
+    """Ground-family entries of a census core layer: {spawn token: (slot, spawn index, packed id, type)}.
+
+    The slot is the census ground slot, the vehicle's index in the worker (below 32); a duplicate slot
+    or spawn point is refused by `v212_census.ground_links`.
+    """
+    links = v212_census.vehicle_links(raw, map_name, CORE_LAYER)
+    result = {f'0x{point:08x}': (row['slot'], row['spawn_point_index'], row['packed_id'], row['vehicle_type_token'])
+              for point, row in links['ground'].items()}
+    return links['layer'], result
 
 
 def bind(authored_raw, layers):
@@ -270,15 +268,17 @@ def bind(authored_raw, layers):
         require(map_name in by_map, f'no authored ground sources for {map_name}')
         core, ground = core_aircraft(core_raw, map_name)
         spawns = v212_census.spawn_pool(spawn_raw, map_name)
-        require(core['row'].get('mode') == 'domination', 'census row is not Domination')
+        v212_census.same_census({'layer': core, 'source': core['source']}, spawns)
         index = {hex_token(value): point['index'] for value, point in spawns['points'].items()}
         authored = [p for p in by_map[map_name]['points'] if p['spawn_type'] in (3, 7)]
         require({p['token'] for p in authored} == set(ground),
                 f'{map_name}: census ground entries differ from the authored APC/motor-pool points')
         rows = []
         for point in authored:
-            slot, census_index, _ = ground[point['token']]
+            slot, census_index, _, census_type = ground[point['token']]
             require(census_index == index[point['token']], f'{map_name}: census spawn index disagrees')
+            require(census_type is None or f'0x{census_type:08x}' == point['vehicle_type_token'],
+                    f'{map_name}: census ground vehicle at {point["token"]} differs from its authored type')
             rows.append({'object_index': slot, 'spawn_point_index': index[point['token']],
                          'spawn_point_token': point['token'], 'vehicle_type_token': point['vehicle_type_token'],
                          'spawn_type': point['spawn_type'], 'user_class': point['user_class'],

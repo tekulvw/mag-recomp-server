@@ -10,6 +10,8 @@ fixed v1.0 engine cell). retail-v2.12, behaviour in our own words:
 - The destruction material penetration is the 2.12 witness `ground_lifecycle` (the cell the
   vehicle property factories load); both 2.12 ground property factories must load that same cell.
 - The team wave interval comes from each profile's own 2.12 level rules and must agree.
+- Profile rosters: vehicle indices are census ground slots (below 32, any order) and there is one
+  source per authored APC/motor-pool point of the map (v1.0: sixteen at 0..16, eight of each).
 - Without profiles (before the census) only the body document (`--bodies-output`) is written.
 """
 import argparse
@@ -49,7 +51,18 @@ def unique(rows, key):
     return indexed
 
 
-def project_profile(spawn_raw, ground_raw, elf_sha, archive_sha, rules_source, interval, source_family=35):
+def v212_roster(sources, authored_points):
+    """2.12: census ground slots (below 32, any order) and one source per authored APC/motor-pool point."""
+    require(all(type(index) is int and 0 <= index < 32 for index in sources),
+            'Census ground slot outside the worker ground index range (0..31)')
+    return ({row['spawn_point_token']: row['spawn_type'] for row in sources.values()} == authored_points
+            and 3 in authored_points.values())
+
+
+def project_profile(spawn_raw, ground_raw, elf_sha, archive_sha, rules_source, interval, source_family=35,
+                    authored_points=None):
+    """One profile. `authored_points` ({spawn token: spawn type} of the map's authored APC and motor-pool
+    points) selects the 2.12 roster; without it the v1.0 sixteen vehicles at 0..16 (8 APC + 8 motor pool)."""
     spawn, ground = map(json.loads, (spawn_raw, ground_raw))
     policy = spawn['match_profile']
     pool, = spawn['maps']
@@ -72,10 +85,14 @@ def project_profile(spawn_raw, ground_raw, elf_sha, archive_sha, rules_source, i
     vehicles = unique(ground['vehicles'], lambda row: row['index'])
     sources = unique(ground['vehicle_sources'], lambda row: row['vehicle_index'])
     points = unique(pool['locations'], lambda row: row['index'])
-    require(set(vehicles) == set(sources) == set(range(16))
-            and sorted(row['spawn_type'] for row in sources.values()) == [3] * 8 + [7] * 8,
-            'Unexpected ground roster')
-    require(len({row['spawn_point_index'] for row in sources.values()}) == 16,
+    if authored_points is None:
+        require(set(vehicles) == set(sources) == set(range(16))
+                and sorted(row['spawn_type'] for row in sources.values()) == [3] * 8 + [7] * 8,
+                'Unexpected ground roster')
+    else:
+        require(set(vehicles) == set(sources) and v212_roster(sources, authored_points),
+                'Unexpected ground roster')
+    require(len({row['spawn_point_index'] for row in sources.values()}) == len(sources),
             'Duplicate ground spawn point')
     attacker = policy['attacking_faction']
     defender = pool['owner_faction']
@@ -278,6 +295,10 @@ def project_v212(engine_raw, witnesses_raw, game_raw, main_raw, authored_raw, pa
     settings = game.extract(game.names.index(name) + 1)
     tree = literal['normalize'](literal['Parser'](settings.decode(), name).parse())
     profiles, observed, required_health, sources, intervals = [], {}, {}, {}, set()
+    # Counts come from the authored 2.12 sources: every APC (3) and motor-pool (7) point of the map.
+    authored_points = {row['map']: {int(point['token'], 16): point['spawn_type'] for point in row['points']
+                                    if point['spawn_type'] in (3, 7)}
+                       for row in json.loads(authored_raw)['maps']}
     for spawn_path, ground_path in pairs:
         spawn_raw, ground_raw = spawn_path.read_bytes(), ground_path.read_bytes()
         level = json.loads(json.loads(spawn_raw)['source'])['map']
@@ -291,8 +312,10 @@ def project_v212(engine_raw, witnesses_raw, game_raw, main_raw, authored_raw, pa
                 'Unsupported 2.12 team wave interval')
         intervals.add(tuple(interval))
         sources[level] = rules_source
+        require(level in authored_points, f'No authored 2.12 ground sources for {level}')
         (level, attacker, defender), types, health = project_profile(
-            spawn_raw, ground_raw, engine_sha, source_sets.identity(V212, 'game_archive'), None, interval)
+            spawn_raw, ground_raw, engine_sha, source_sets.identity(V212, 'game_archive'), None, interval,
+            authored_points=authored_points[level])
         attackers = observed.setdefault((level, defender), set())
         require(attacker not in attackers, 'Duplicate Domination profile')
         attackers.add(attacker)

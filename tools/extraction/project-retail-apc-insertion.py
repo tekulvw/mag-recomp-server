@@ -7,9 +7,12 @@ an explicit trusted external assertion, not inferred from a hash or coordinates.
 
 `--source-set` is required. retail-v1.0 keeps the native initial-load binding path. retail-v2.12
 binds spawn indices from a `mag_v212_spawn_pool_bindings` census layer (the catalog must already be
-bound to that layer), takes positions and rotations from the 2.12 authored spawn extraction, the
-APC variant facts from the 2.12 properties (2.12 APCs author 11 passenger seats behind three gunport
-seats) and refuses exits that name v1.0 evidence.
+bound to that layer), takes each APC's vehicle index from the census ground slot of the
+`mag_v212_acquisition_vehicle_bindings` layer of the same census (`--vehicle-bindings`; one census
+APC per authored active APC insertion point, not v1.0's local sequence in spawn order), positions and
+rotations from the 2.12 authored spawn extraction, the APC variant facts from the 2.12 properties
+(2.12 APCs author 11 passenger seats behind three gunport seats) and refuses exits that name v1.0
+evidence.
 """
 import argparse
 import copy
@@ -162,7 +165,7 @@ def exit_policy(row, map_name, point_token, faction, origin, rotation):
 
 def project(spawn_catalog, authored_map, bindings, registry, property_trees, exits,
             *, property_hashes, binding_proof, qualification='native_initial_load',
-            properties=vehicle_properties):
+            properties=vehicle_properties, vehicle_indices=None, index_provenance=None):
     """Return (remapped SpawnCatalog, ground catalog) without changing inputs.
 
     Registry is retail_map_helpers.vehicle_registry output. Property trees are
@@ -170,6 +173,9 @@ def project(spawn_catalog, authored_map, bindings, registry, property_trees, exi
     member-name -> raw-member SHA256 manifest (including vehicles.zpr). The
     caller supplies original extraction and independently qualified binding and
     exit evidence; this API validates their joins and does not certify provenance.
+
+    `vehicle_indices` ({APC point token: vehicle index}, 2.12) replaces the v1.0 local sequential
+    IDs in spawn-point order; `index_provenance` then records where those indices came from.
     """
     require(spawn_catalog.get('format') == 'mag_spawn_catalog'
             and spawn_catalog.get('schema_version') == 1, 'Unsupported SpawnCatalog')
@@ -287,7 +293,7 @@ def project(spawn_catalog, authored_map, bindings, registry, property_trees, exi
         row = exit_rows.get((map_name, t, faction))
         require(row is not None, 'Missing qualified APC exits')
         candidates = exit_policy(row, map_name, t, faction, origin, rotation)
-        vehicle_index = len(vehicles)
+        vehicle_index = len(vehicles) if vehicle_indices is None else vehicle_indices[t]
         require(vehicle_index < 32, 'Too many ground vehicles')
         vehicles.append(dict(index=vehicle_index, spawn_point_index=b['index'], spawn_point_token=t,
             vehicle_type_token=vehicle_token, faction=faction, team=p['team'], modifier=0,
@@ -303,6 +309,9 @@ def project(spawn_catalog, authored_map, bindings, registry, property_trees, exi
                   qualified_exits_sha256=sha(encode(used_exits)),
                   vehicle_network_index_policy='Local sequential type1 IDs in native spawn-point order; not original world-pool identity',
                   apc_exit_policy='External neutral static ground/clearance qualification; no dynamic or native live acceptance claim')
+    if vehicle_indices is not None:
+        require(set(vehicle_indices) == enabled and index_provenance, 'Vehicle indices differ from the APC points')
+        source.update(index_provenance)
     result['source'] = json.dumps(source, sort_keys=True, allow_nan=False)
     require(len(result['source'].encode()) <= 8192, 'Spawn provenance exceeds runtime source bound')
     ground = dict(format='mag_ground_vehicles', schema_version=1,
@@ -384,11 +393,46 @@ def v212_bindings(layer_raw, authored_map):
                 proof_sha256=sha(layer_raw), points=points)
 
 
-def render_v212(game_raw, spawn_catalog, layer_raw, authored_raw, exits_raw):
-    """2.12: census-bound catalog, census spawn layer, 2.12 authored poses and properties, 2.12 exits."""
+V212_INDEX_POLICY = ('Census ground family (1) slots of the APCs the 2.12 client created at these points '
+                     '(pool census vehicle layer); not a local sequence')
+
+
+def v212_vehicle_indices(vehicle_raw, layer_raw, authored_map):
+    """{APC point token: census ground slot} from an Acquisition vehicle layer of the spawn layer's census.
+
+    Every authored active player APC insertion point (spawn type 3, user class 0, category 0) must
+    have exactly one census ground vehicle and no other authored APC point may have one; a census
+    vehicle type other than the authored one, a spawn index other than the spawn layer's, or a census
+    ground vehicle at an unauthored point is refused. Slots are unique and below 32 (`ground_links`).
+    """
+    census = runpy.run_path(str(TOOLS / 'v212_census.py'))
+    name = authored_map['map']['map']
+    links = census['vehicle_links'](vehicle_raw, name, census['ACQUISITION_VEHICLE_LAYER'])
+    spawns = census['spawn_pool'](layer_raw, name)
+    census['same_census'](links, spawns)
+    authored = {int(row['name_token'], 16): row for row in authored_map['points']}
+    for point, row in links['ground'].items():
+        require(point in authored and point in spawns['points'],
+                f'Census ground vehicle at an unauthored spawn point 0x{point:08x}')
+        require(row['spawn_point_index'] == spawns['points'][point]['index'],
+                f'Census ground vehicle spawn index disagrees at 0x{point:08x}')
+        require(row['vehicle_type_token'] is None
+                or row['vehicle_type_token'] == token(authored[point]['vehicle_type_token']),
+                f'Census ground vehicle at 0x{point:08x} differs from its authored type')
+    enabled = {t for t, p in authored.items() if p['active'] is True and p['spawn_type'] == 3
+               and p['user_class'] == 0 and p['category'] == 0}
+    apcs = {t for t in links['ground'] if authored[t]['spawn_type'] == 3}
+    require(apcs == enabled, 'Census APCs differ from the authored active APC insertion points')
+    return ({t: links['ground'][t]['slot'] for t in enabled},
+            {'vehicle_network_index_policy': V212_INDEX_POLICY, 'v212_vehicle_bindings_sha256': links['sha256']})
+
+
+def render_v212(game_raw, spawn_catalog, layer_raw, authored_raw, exits_raw, vehicle_raw):
+    """2.12: census-bound catalog, census spawn and vehicle layers, 2.12 authored poses and properties, 2.12 exits."""
     archive_sha = source_sets.check(source_sets.V212, 'game_archive', game_raw)
     hospital = runpy.run_path(str(TOOLS / 'project-retail-hospital-turrets.py'))
-    for raw, what in ((layer_raw, 'spawn layer'), (authored_raw, 'authored spawns'), (exits_raw, 'exits')):
+    for raw, what in ((layer_raw, 'spawn layer'), (vehicle_raw, 'vehicle layer'), (authored_raw, 'authored spawns'),
+                      (exits_raw, 'exits')):
         hospital['refuse_v1'](raw, '2.12 APC ' + what)
     catalog, authored_map = json.loads(spawn_catalog), json.loads(authored_raw)
     name = authored_map['map']['map']
@@ -398,6 +442,7 @@ def render_v212(game_raw, spawn_catalog, layer_raw, authored_raw, exits_raw):
             and (source.get('pool_census') or {}).get('layer_sha256') == sha(layer_raw),
             'Spawn catalog is not bound to this 2.12 census layer')
     bindings = v212_bindings(layer_raw, authored_map)
+    indices, index_provenance = v212_vehicle_indices(vehicle_raw, layer_raw, authored_map)
     helpers = runpy.run_path(str(TOOLS / 'retail_map_helpers.py'))
     sources = runpy.run_path(str(TOOLS / 'project-retail-v212-ground-sources.py'))
     psarc = runpy.run_path(str(TOOLS / 'extract-retail-spawns.py'))['Psarc'](game_raw)
@@ -424,18 +469,19 @@ def render_v212(game_raw, spawn_catalog, layer_raw, authored_raw, exits_raw):
             trees[filename] = sources['literal'](raw, filename)
     spawn, ground = project(catalog, authored_map, bindings, registry, trees, json.loads(exits_raw),
                             property_hashes=hashes, binding_proof=layer_raw, qualification=V212_QUALIFICATION,
-                            properties=v212_properties)
+                            properties=v212_properties, vehicle_indices=indices, index_provenance=index_provenance)
     ground['source']['source_set'] = source_sets.V212
     return spawn, ground
 
 
 def main_v212(args, parser):
-    for name in ('pool_bindings', 'authored_spawns'):
+    for name in ('pool_bindings', 'vehicle_bindings', 'authored_spawns'):
         if getattr(args, name) is None:
             parser.error(f'retail-v2.12 requires --{name.replace("_", "-")}')
     if args.bindings or args.binding_proof or args.native_elf or args.disc:
         parser.error('--disc, --bindings, --binding-proof and --native-elf are the v1.0 native binding inputs')
-    inputs = [args.game_archive, args.spawn_catalog, args.pool_bindings, args.authored_spawns, args.exits]
+    inputs = [args.game_archive, args.spawn_catalog, args.pool_bindings, args.vehicle_bindings,
+              args.authored_spawns, args.exits]
     outputs = [args.spawn_output, args.ground_output]
     resolved = {p.resolve() for p in inputs}
     if len({p.resolve() for p in outputs}) != 2 or any(p.resolve() in resolved for p in outputs):
@@ -443,7 +489,7 @@ def main_v212(args, parser):
     try:
         values = render_v212(args.game_archive.read_bytes(), args.spawn_catalog.read_bytes(),
                              args.pool_bindings.read_bytes(), args.authored_spawns.read_bytes(),
-                             args.exits.read_bytes())
+                             args.exits.read_bytes(), args.vehicle_bindings.read_bytes())
         for path, value in zip(outputs, values):
             raw = encode(value)
             if args.check:
@@ -460,15 +506,16 @@ def main():
     source_sets.add_argument(parser)
     for name in ('game-archive', 'spawn-catalog', 'exits', 'spawn-output', 'ground-output'):
         parser.add_argument('--'+name, type=Path, required=True)
-    for name in ('disc', 'bindings', 'binding-proof', 'native-elf', 'pool-bindings', 'authored-spawns'):
+    for name in ('disc', 'bindings', 'binding-proof', 'native-elf', 'pool-bindings', 'vehicle-bindings',
+                 'authored-spawns'):
         parser.add_argument('--'+name, type=Path)
     parser.add_argument('--check', action='store_true', help='Require both outputs already reproduce byte-for-byte')
     args = parser.parse_args()
     if args.source_set == source_sets.V212:
         main_v212(args, parser)
         return
-    if args.pool_bindings or args.authored_spawns:
-        parser.error('--pool-bindings and --authored-spawns are for the retail-v2.12 source set')
+    if args.pool_bindings or args.vehicle_bindings or args.authored_spawns:
+        parser.error('--pool-bindings, --vehicle-bindings and --authored-spawns are for the retail-v2.12 source set')
     if not (args.disc and args.bindings and args.binding_proof and args.native_elf):
         parser.error('retail-v1.0 requires --disc, --bindings, --binding-proof and --native-elf')
     inputs = [args.game_archive, args.spawn_catalog, args.bindings, args.exits, args.binding_proof, args.native_elf]

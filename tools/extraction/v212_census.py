@@ -10,7 +10,10 @@ spawn point received. tools/extraction/join-v212-pool-census.py joins census doc
 - `mag_v212_spawn_pool_bindings`: spawn token -> 2.12 slot (family 39) and pool position,
   squads, and the authored forward-spawn links joined to both slots. A spawn `index` is the
   client's SpawnPoint index when the census reports one (`index_basis: point_index`), else
-  the family-39 slot.
+  the family-39 slot;
+- vehicle links (`aircraft` of `mag_v212_domination_core_bindings`, `vehicles` of
+  `mag_v212_acquisition_vehicle_bindings`): spawn token -> the census ground (family 1) slot of the
+  vehicle it created. That slot is the worker's vehicle index (below 32).
 
 Every layer must name the 2.12 engine and the census qualification. A v1.0 capture or proof is
 never a layer, and nothing missing is filled from v1.0 or from authored order: a projector
@@ -29,6 +32,8 @@ import source_sets  # noqa: E402
 
 OBJECTIVE_LAYER = 'mag_v212_objective_slot_bindings'
 SPAWN_LAYER = 'mag_v212_spawn_pool_bindings'
+CORE_LAYER = 'mag_v212_domination_core_bindings'
+ACQUISITION_VEHICLE_LAYER = 'mag_v212_acquisition_vehicle_bindings'
 JOINER = 'tools/extraction/join-v212-pool-census.py'
 QUALIFICATION = source_sets.V212_POOL_CENSUS
 SPAWN_INDEX_BASIS = source_sets.V212_SPAWN_INDEX_BASIS
@@ -36,6 +41,11 @@ SPAWN_INDEX_BASIS = source_sets.V212_SPAWN_INDEX_BASIS
 INDEX_BASES = {'slot': SPAWN_INDEX_BASIS, 'point_index': 'v212_pool_census_point_index'}
 OBJECTIVE_FAMILY = 13
 SPAWN_FAMILY = 39
+GROUND_FAMILY = 1
+HELO_FAMILY = 2
+# A ground vehicle index is its census ground slot; the worker keeps 32 ground indices
+# (`Creation::validate_common`), so a slot past them is refused, never renumbered.
+GROUND_SLOT_LIMIT = 32
 POOL_CAPACITY = 128
 LAYER_LIMIT = 8 * 1024**2
 TOKEN = re.compile('0x[0-9a-f]{8}')
@@ -292,6 +302,54 @@ def spawn_pool(raw, map_name):
             'squad_basis': layer.get('squad_basis'), 'points': points,
             'unbound': unbound, 'unauthored_slots': extra,
             'squads': {row['address']: row for row in squads.values()}, 'forward_spawns': forward}
+
+
+def ground_links(rows, label='vehicle link'):
+    """The ground (family 1) entries of a census vehicle link list, by spawn point token.
+
+    `rows` is a core layer's `aircraft` or an Acquisition vehicle layer's `vehicles`: one row per
+    vehicle the census linked to the spawn point that created it. Helo (family 2) rows are skipped.
+    Returns {spawn token: {'slot', 'spawn_point_index', 'packed_id', 'vehicle_type_token'}} where
+    the slot is the vehicle's census ground slot (its vehicle index) and the type is None when the
+    census did not record one. A census that names a slot or a spawn point twice, gives a slot past
+    the worker's ground index range, or a packed ID that is not family 1 at that slot is refused.
+    """
+    require(isinstance(rows, list), f'Expected a {label} list')
+    result, slots = {}, set()
+    for row in rows:
+        require(isinstance(row, dict) and row.get('family') in (GROUND_FAMILY, HELO_FAMILY),
+                f'Unexpected {label} family')
+        if row['family'] != GROUND_FAMILY:
+            continue
+        slot = index(row['slot'], 'census ground slot', GROUND_SLOT_LIMIT)
+        packed(row['packed_id'], GROUND_FAMILY, slot, 'Ground')
+        point = token(row['point_token'], 'ground spawn')
+        require(point not in result, f'Two census ground vehicles name the spawn point {row["point_token"]}')
+        require(slot not in slots, f'Two census ground vehicles hold the ground slot {slot}')
+        vehicle_type = row.get('vehicle_type_token')
+        result[point] = {'slot': slot, 'spawn_point_index': index(row['spawn_point_index'], 'ground spawn index'),
+                         'packed_id': row['packed_id'],
+                         'vehicle_type_token': None if vehicle_type is None else token(vehicle_type, 'vehicle type')}
+        slots.add(slot)
+    return result
+
+
+def vehicle_links(raw, map_name, layer_format):
+    """Read the vehicle links of a Domination core layer or an Acquisition vehicle layer."""
+    require(layer_format in (CORE_LAYER, ACQUISITION_VEHICLE_LAYER), 'Not a vehicle link layer')
+    layer = parse(raw, 'vehicle binding layer')
+    source = check_source(layer, layer_format, map_name)
+    mode = 'domination' if layer_format == CORE_LAYER else 'acquisition'
+    require(layer['row'].get('mode') == mode, f'Vehicle layer row is not {mode.capitalize()}')
+    rows = layer.get('aircraft' if layer_format == CORE_LAYER else 'vehicles')
+    return {'layer': layer, 'sha256': sha(raw), 'source': source, 'ground': ground_links(rows)}
+
+
+def same_census(left, right):
+    """Two layers joined from the same census documents of the same row."""
+    require(sorted(left['source']['census_sha256']) == sorted(right['source']['census_sha256'])
+            and left['layer']['row'] == right['layer']['row'],
+            'Vehicle and spawn layers come from different censuses')
 
 
 def spawn_index_basis(binding):

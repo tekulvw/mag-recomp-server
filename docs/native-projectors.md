@@ -467,6 +467,20 @@ engine, `qualification: v212_pool_census`, no v1.0 input, packed IDs matching fa
 | `project-retail-domination-spawns.py` | `--pool-bindings` | as above |
 | `project-retail-domination-fsp.py` | `--pool-bindings` (checked against the joined contract) | unchanged format |
 | `project-retail-domination-lalo.py`, `project-retail-acquisition-lalo.py` | `--source` (2.12 authored drop zones) | parachute poses from authored rotation |
+| `project-retail-v212-ground-sources.py bind` | `--core-bindings` (ground `aircraft` rows), `--spawn-bindings` | vehicle index = census ground slot |
+| `project-retail-apc-insertion.py` | `--pool-bindings` (spawn layer), `--vehicle-bindings` (Acquisition vehicle layer of the same census) | APC vehicle index = census ground slot |
+
+Ground vehicle indices are census ground slots (`v212_census.ground_links`), not v1.0's first-free
+order: Domination's sixteen at 0..16 in spawn order with eight APCs, Acquisition's local sequence in
+spawn order. Counts are the authored 2.12 ones (one census vehicle per authored APC and motor-pool
+point in Domination, per active player APC insertion point in Acquisition; the 2.12 Domination maps
+author eight of each). A census that names a ground slot or spawn point twice, a slot past the
+worker's 32 ground indices, a vehicle type other than the authored point's, a vehicle layer from
+another census than the spawn layer, or a vehicle count that differs from the authored points is
+refused. The Domination ground, APC turret and lifecycle projectors and the Acquisition APC crew
+compose take these slots and counts from the bound sources (`project-retail-domination-ground.py`
+also checks the rows against the spawn catalog's authored APC and motor-pool points; the lifecycle
+against the authored ground sources); their v1.0 paths keep the v1.0 rosters.
 
 `project-retail-frago-rules.py` and `project-retail-objective-rewards.py` accept a 2.12 map's
 catalog only with the 2.12 engine and `v212_pool_census`. Authored squad objective lists come
@@ -575,7 +589,11 @@ metadata, Sabotage objective metadata, spawn catalogs, static supply placements,
 - `mag_v212_supply_bindings`: static supply (family 45) and emplacement (family 14) slots with
   their allocation order;
 - `mag_v212_domination_core_bindings` (Domination rows): mission start, Sim schedule, platoon
-  slots, aircraft links and pose indexes.
+  slots, aircraft links and pose indexes;
+- `mag_v212_acquisition_vehicle_bindings` (Acquisition rows): the ground (family 1) and helo (2)
+  vehicles linked to the spawn points that created them, in the shape of the core layer's
+  `aircraft` (point token, spawn index, family, slot, packed ID, vehicle type), plus `missing`
+  when the census has no ground family.
 
 All indices are the 2.12 client's; family numbers in the layers are the 2.12 ones. The worker keeps
 its own v1.0 family numbering internally and renumbers handles at the protocol boundary. The

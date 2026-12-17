@@ -183,7 +183,9 @@ V1_CONTEXT = {'game_archive': GAME_ARCHIVE_SHA256, 'engine': RETAIL_ELF_SHA256, 
               'passenger_seats': {faction: PASSENGER_SEATS for faction in range(3)},
               'maximum_occupancy': {faction: 8 for faction in range(3)},
               'spawn_bound': lambda provenance, source:
-                  provenance['native_spawn_bindings_sha256'] == source['spawn_bindings_sha256']}
+                  provenance['native_spawn_bindings_sha256'] == source['spawn_bindings_sha256'],
+              # v1.0 native first-free order: sixteen vehicles at 0..16, eight APCs.
+              'roster': lambda indices, apcs: indices == set(range(16)) and len(apcs) == 8}
 
 
 def project_profiles(source, source_hash, pairs, vehicle_type, context=V1_CONTEXT):
@@ -234,8 +236,8 @@ def project_profiles(source, source_hash, pairs, vehicle_type, context=V1_CONTEX
         passenger_spawns = indexed(ground['passenger_spawns'], 'vehicle_index')
         occupant_visibility = indexed(visibility['vehicles'], 'vehicle_index')
         expected_apcs = {i for i, row in original.items() if row['spawn_type'] == 3}
-        require(vehicles.keys() == bindings.keys() == original.keys() == set(range(16))
-                and len(expected_apcs) == 8
+        require(vehicles.keys() == bindings.keys() == original.keys()
+                and context['roster'](set(original), expected_apcs)
                 and drivers.keys() == passenger_spawns.keys() == occupant_visibility.keys() == expected_apcs,
                 f'wrong original or admitted APC ground roster for {name}')
         points = indexed(pool['locations'], 'index')
@@ -348,7 +350,9 @@ def project(source_raw, catalog_raw, binding_raw, pairs, read_game, read_main, d
 #   authored MaxOccupancy capped at the passenger seat count (2.12 APCs author 16, the vehicle's
 #   physical seat total).
 # - Profiles (after the census): a 2.12 ground source document and 2.12 spawn/Ground pairs, checked
-#   like v1.0 with every identity replaced by its 2.12 counterpart.
+#   like v1.0 with every identity replaced by its 2.12 counterpart. Vehicle indices are the census
+#   ground slots the source names (any order, below 32) and the counts are the source's own (one row
+#   per authored APC and motor-pool point), not v1.0's sixteen vehicles with eight APCs at 0..16.
 # - The wire proof names the 2.12 client family and the APC turret code witnesses the matcher could
 #   place (informational); the worker's own wire layout is code configuration converted at the
 #   2.12 protocol boundary, not a 2.12 engine fact.
@@ -502,7 +506,10 @@ def v212_context(facts):
             'maximum_occupancy': {faction: row['maximum_occupancy'] for faction, row in facts.items()},
             # A 2.12 spawn catalog names the census spawn layer it was bound with.
             'spawn_bound': lambda provenance, source:
-                (provenance.get('pool_census') or {}).get('layer_sha256') in source.get('spawn_layer_sha256', [])}
+                (provenance.get('pool_census') or {}).get('layer_sha256') in source.get('spawn_layer_sha256', []),
+            # Census ground slots (the worker's 32 ground indices) in any allocation order; the count
+            # is the bound source's, one row per authored APC and motor-pool point, at least one APC.
+            'roster': lambda indices, apcs: bool(apcs) and all(type(i) is int and 0 <= i < 32 for i in indices)}
 
 
 def check_v212_ground_source(source_raw):
