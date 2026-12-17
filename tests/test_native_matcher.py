@@ -155,6 +155,43 @@ def string_images():
     return old, new
 
 
+def addi(rt, ra, value):
+    return 0x38000000 | rt << 21 | ra << 16 | (value & 0xffff)
+
+
+def ori(ra, rs, value):
+    return 0x60000000 | rs << 21 | ra << 16 | (value & 0xffff)
+
+
+def frame_images():
+    """An invented builder: a frame structure at a build-specific offset, an invented byte code at
+    field 9 and an invented word code at field 0; a key load through a pointer pair followed by
+    its invented field offset. 2.12 moves the frame, reorders the stores and moves the key code
+    into an unrelated function among look-alike key loads."""
+    toc = DATA + 0x8000
+
+    def keys(base, name_cells):
+        rows = {}
+        for index, (cell, label) in enumerate(name_cells):
+            rows[toc - 0x7ff8 + cell] = struct.pack('>I', DATA + 0x300 + base + 4 * index)
+            rows[DATA + 0x300 + base + 4 * index] = struct.pack('>I', DATA + 0x400 + base + 32 * index)
+            rows[DATA + 0x400 + base + 32 * index] = label + b'\0'
+        return rows
+
+    old_builder = [stdu(0x100), MFLR, addi(0, 1, 0x60), li(9, 1), li(0, 6), li(9, 32), stb(0, 0x60 + 9),
+                   li(11, 4), ori(0, 0, 22), stw(0, 0x60), BLR]
+    old_keys = [stdu(0x40), lwz(9, -0x7ff8), li(6, 12), lwz(9, -0x7ff4), li(6, 16), BLR]
+    new_builder = [stdu(0x120), MFLR, addi(0, 1, 0x80), li(0, 6), stb(9, 0x80 + 11), li(9, 32), stb(0, 0x80 + 9),
+                   ori(10, 10, 22), li(0, 1), stw(10, 0x80), BLR]
+    new_keys = [stdu(0x40), lwz(9, -0x7ff4), li(6, 20), lwz(9, -0x7ff8), li(6, 28), BLR]
+    constant = {toc - 0x7fe0: struct.pack('>f', 2.5)}
+    old = elf([(0x10100, old_builder), (0x10180, body(-0x7fe0, 5, 9)), (0x10200, old_keys)],
+              {**keys(0, [(0, b'InventedOther'), (4, b'InventedKey')]), **constant}, toc)
+    new = elf([(0x10400, [stdu(0x20), li(3, 1), BLR]), (0x10600, new_builder), (0x10680, body(-0x7fe0, 5, 11)),
+               (0x10800, new_keys)], {**keys(0x40, [(0, b'InventedKey'), (4, b'InventedOther')]), **constant}, toc)
+    return old, new
+
+
 class TargetFileTests(unittest.TestCase):
     def test_merge_refuses_collisions_and_unknown_section_targets(self):
         one = {'format': 'mag_native_match_targets', 'schema_version': 1,
@@ -246,6 +283,49 @@ class MatcherTests(unittest.TestCase):
         self.assertFalse(nm.guard(image, 0x10210, {'compare': 'gt', 'reaches_store': 161}))
         self.assertTrue(nm.guard(image, 0x10224, {'stores_to': 161, 'store_opcode': 38}))
         self.assertFalse(nm.guard(image, 0x10224, {'stores_to': 164, 'store_opcode': 38}))
+
+    def test_struct_field_and_string_roles(self):
+        old, new = (nm.Image(raw) for raw in frame_images())
+        byte = {'struct_field': 9, 'store_opcode': 38, 'within': 4}
+        word = {'struct_field': 0, 'store_opcode': 36, 'within': 4}
+        self.assertTrue(nm.guard(old, 0x10110, byte))
+        self.assertTrue(nm.guard(new, 0x1060c, byte))
+        self.assertFalse(nm.guard(old, 0x10110, dict(byte, struct_field=10)))
+        self.assertFalse(nm.guard(old, 0x10110, dict(byte, store_opcode=36)))
+        self.assertFalse(nm.guard(old, 0x1010c, byte))  # li 9,1 is redefined before any store
+        self.assertTrue(nm.guard(old, 0x10120, word))
+        self.assertTrue(nm.guard(new, 0x1061c, word))
+        self.assertFalse(nm.guard(new, 0x1061c, byte))
+        key = {'loads_string': 'InventedKey', 'indirection': 2}
+        self.assertTrue(nm.guard(old, 0x1020c, key))
+        self.assertFalse(nm.guard(old, 0x10204, key))
+        self.assertFalse(nm.guard(old, 0x1020c, dict(key, indirection=1)))
+        follows = {'follows_string': 'InventedKey', 'indirection': 2, 'within': 2}
+        self.assertTrue(nm.guard(old, 0x10210, follows))
+        self.assertFalse(nm.guard(old, 0x10208, follows))
+
+    def test_roles_place_reordered_fields_and_keys(self):
+        matcher = nm.Matcher(*(nm.Image(raw) for raw in frame_images()))
+        anchor = matcher.reference({'name': 'anchor', 'kind': 'toc_f32', 'v1_instruction': '00010194'})
+        self.assertEqual(anchor['v212_instruction'], '00010694')
+        scoped = {'scope': 'anchor', 'scope_offset': -1}
+        for spec, value, place in (
+                ({'kind': 'simm', 'v1_instruction': '00010110', **scoped,
+                  'role': {'struct_field': 9, 'store_opcode': 38, 'within': 4}}, 6, '0001060c'),
+                ({'kind': 'uimm', 'v1_instruction': '00010120', **scoped,
+                  'role': {'struct_field': 0, 'store_opcode': 36, 'within': 4}}, 22, '0001061c'),
+                ({'kind': 'tocptr2_cstring', 'v1_instruction': '0001020c',
+                  'role': {'loads_string': 'InventedKey', 'indirection': 2, 'search': 'image'}}, 'InventedKey',
+                 '0001080c'),
+                ({'kind': 'simm', 'v1_instruction': '00010210',
+                  'role': {'follows_string': 'InventedKey', 'indirection': 2, 'within': 2, 'search': 'image'}},
+                 28, '00010810')):
+            with self.subTest(spec=spec):
+                result = matcher.reference(dict(spec, name='x'))
+                self.assertTrue(result['mapped'], result)
+                self.assertEqual((result['v212_value'], result['v212_instruction']), (value, place))
+        with self.assertRaisesRegex(ValueError, 'string identity'):
+            matcher.role_search(None, 0x10110, {'struct_field': 9, 'store_opcode': 38, 'search': 'image'})
 
     def test_data_place_consensus(self):
         result = self.matcher.run({'data': [{'name': 'cell', 'v1_address': f'{DATA + 0x8000 - 0x7ff8:08x}',
