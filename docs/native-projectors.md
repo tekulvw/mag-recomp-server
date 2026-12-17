@@ -424,3 +424,18 @@ trigger elements' own handles; the order is emitted only when every objective's 
 offset with one stride in every snapshot and name exactly its authored triggers. Otherwise it
 reports trigger -> objective links found in the trigger bodies as evidence, with no order. The
 joiner takes a consistent result with `--trigger-order` (`trigger_index_basis: census`).
+
+## 2.12 hospital, turret and rocket helpers
+
+`project-retail-hospital-turrets.py` keeps its v1.0 helpers (`require_item_binding`,
+`native_witness`, `read_model`, ...) for the projectors that load it with `runpy`, and adds 2.12
+counterparts alongside them:
+
+- `require_armory_binding(catalog, armory, read_game)`: wire IDs from the 2.12 Armory
+  (`project-retail-combat.py` `armory_binding`) over the source set's `items` catalog, in place of
+  the v1.0 native binding report; a v1.0 Armory, catalog or evidence identity is refused.
+- `open_v212_archives(game, main)`: the `game_archive` and `main_archive` overlays (2.12 models are
+  patch members; the disc main archive alone is refused).
+- `native_values(witnesses, engine, section, kinds)`: one complete witness section, every value and
+  code witness re-read from the 2.12 engine; an incomplete section is refused.
+- `V212_EMPLACEMENT_FAMILY` (14): the 2.12 client's emplacement family.
