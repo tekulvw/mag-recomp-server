@@ -1038,3 +1038,12 @@ Sub Pen F3c findings the joiner now handles:
 - **Startup.** An authored start the mode's scripts move to more than one state is listed in
   `conflicting_initial_states` and left out of `desired_mapping` (Acquisition activates its first
   targets); a projector that needs it refuses.
+
+The client normaliser's `source` tag (mag-recomp #567: `level` for automatic slots, `replicated`
+for creator-named ones) decides which entries the layers join; only without a tag does the joiner
+read the object ID's 0x800000 bit. Replicated entries are never joined; every layer lists them under
+`replicated_entries`. From mag-recomp #569 the joiner also reads `canonical_label` (kept with the
+original as `raw_label`), per-offset timed files (top-level `offset_ms`), link targets' `source`,
+`raw_mismatch` and `superseded` (both noted), objective `triggers_error`, and the turret `parent`
+reference (`supply-bindings` `turrets`: slot, generic token and the parent's family, slot, token and
+source; never joined by token).

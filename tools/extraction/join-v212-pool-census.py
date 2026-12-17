@@ -151,9 +151,8 @@ def census_family(number, body, label):
         level_id, replicated_id = packed(number, slot), f'0x{number << 24 | slot:08x}'
         require(packed_id in (level_id, replicated_id),
                 f'{label}: packed ID {packed_id} is not family {number} slot {slot}')
-        source = 'level' if packed_id == level_id else 'replicated'
-        require(row.get('source') in (None, source), f'{label}: family {number} slot {slot} source tag '
-                f'{row.get("source")!r} differs from its object ID')
+        source = row.get('source') or ('level' if packed_id == level_id else 'replicated')
+        require(source in ('level', 'replicated'), f'{label}: family {number} slot {slot} has an unknown source')
         require(slot not in by_slot, f'{label}: duplicate slot {slot} in family {number}')
         creator = row.get('created_by')
         require(creator in CREATORS, f'{label}: invalid created_by in family {number} slot {slot}')
@@ -199,6 +198,8 @@ def census_family(number, body, label):
                 'family': other['family'], 'packed_id': hex32(other['packed_id'], f'{label} linked_other'),
                 'token': hex32(other['token'], f'{label} linked_other')}
         entry['source'] = source
+        if row.get('parent') is not None:
+            entry['parent'] = row['parent']
         if row.get('generic_token') is not None:
             entry['generic_token'] = hex32(row['generic_token'], f'{label} generic token')
         if row.get('decoded_fields'):
@@ -306,14 +307,17 @@ def reference(value, family, label):
     require(isinstance(value, dict) and value.get('family') == family,
             f'{label}: decoded reference is not to family {family}')
     slot = uint(value.get('slot'), 0x7fffff, f'{label} reference slot')
-    return packed(family, slot), hex32(value.get('token'), f'{label} reference token')
+    require(value.get('allocated') is not False, f'{label}: decoded reference names an unallocated slot')
+    target = f'0x{family << 24 | slot:08x}' if value.get('source') == 'replicated' else packed(family, slot)
+    return target, hex32(value.get('token'), f'{label} reference token')
 
 
 def decoded(number, item, label):
     """Decoded element fields of a client row (in `decoded` or on the row), as census entry keys."""
     fields = dict(item.get('decoded') or {})
     for key in ('state', 'owner_team', 'fsp_type', 'forward_spawn', 'enabled', 'spawn_type', 'linked', 'team',
-                'net_index', 'handle', 'triggers', 'position', 'active', 'fsp_enabled', 'user_class', 'category'):
+                'net_index', 'handle', 'triggers', 'position', 'active', 'fsp_enabled', 'user_class', 'category',
+                'parent'):
         if key in item and key not in fields:
             fields[key] = item[key]
     if not fields:
@@ -339,6 +343,8 @@ def decoded(number, item, label):
         for key in ('owner_team', 'fsp_type'):
             if fields.get(key) is not None:
                 entry[key] = uint(fields[key], 255, f'{label} {key}')
+        if fields.get('triggers_error'):
+            entry['triggers_error'] = str(fields['triggers_error'])
         if fields.get('triggers') is not None:
             # The objective's own trigger array, in array order, as the triggers' name tokens.
             require(isinstance(fields['triggers'], list), f'{label}: invalid decoded triggers')
@@ -386,6 +392,17 @@ def decoded(number, item, label):
                 # Another kind of entity (the Sabotage maps link one spawn point to a family-37 entity):
                 # reported, never used as a vehicle, emplacement or turret link.
                 links['linked_other'] = {'family': linked['family'], 'packed_id': target[0], 'token': target[1]}
+    if number == FAMILY['turret'] and 'parent' in fields:
+        # The vehicle or emplacement (or family-37 entity) the turret is mounted on, found in its body.
+        parent = fields['parent']
+        if parent is None:
+            entry['parent'] = None
+        else:
+            require(isinstance(parent, dict) and type(parent.get('family')) is int, f'{label}: invalid turret parent')
+            entry['parent'] = {'family': parent['family'],
+                               'slot': uint(parent.get('slot'), 0x7fffff, f'{label} parent slot'),
+                               'token': hex32(parent['token'], f'{label} parent token') if parent.get('token') else None,
+                               'source': parent.get('source'), 'allocated': parent.get('allocated', True)}
     if links:
         entry['links'] = links
     return entry
@@ -395,14 +412,15 @@ def census_source(item, number, label):
     """`level` (object ID carries 0x800000) or `replicated` (bit clear); the client's own tag wins
     only when it agrees with the ID."""
     tag = item.get('source')
+    require(tag in (None, 'level', 'replicated'), f'{label}: family {number} slot {item.get("slot")} '
+            f'has an unknown source tag {tag!r}')
+    if tag is not None:
+        return tag  # the normaliser's own classification (mag-recomp #567) wins over the ID bit
     try:
         bit = int(str(item.get('packed_id')), 16) & HANDLE_FLAG
     except ValueError:
-        return tag
-    derived = 'level' if bit else 'replicated'
-    require(tag in (None, derived), f'{label}: family {number} slot {item.get("slot")} source tag {tag!r} '
-            'differs from its object ID')
-    return derived
+        return None
+    return 'level' if bit else 'replicated'
 
 
 def client_document(doc, label):
@@ -473,6 +491,9 @@ def client_document(doc, label):
             if item.get('decoded') is None and item.get('decoded_observations'):
                 notes_decoded.append(f'family {number} slot {item.get("slot")}: decoded fields differ between '
                                      'joins; not used')
+            if item.get('raw_mismatch'):
+                notes_decoded.append(f'family {number} slot {item.get("slot")}: raw body and observer decode differ '
+                                     f'({len(item["raw_mismatch"])}); the observer value is used')
             if item.get('allocation_ordinal') is not None:
                 entry['allocation_ordinal'] = item['allocation_ordinal']
             entry.update(decoded(number, item, label))
@@ -482,6 +503,8 @@ def client_document(doc, label):
                          'contiguous_from_zero': allocation.get('contiguous_from_zero')}
     notes = [f'excluded snapshot {item.get("file")} family {item.get("type")}: {item.get("reason")}'
              for item in doc.get('excluded') or []] + notes_decoded
+    notes += [f'superseded snapshot {item.get("file")} (a paused map load) by {item.get("superseded_by")}'
+              for item in doc.get('superseded') or []]
     if notes_skipped:
         notes.append('families not read by any layer, skipped: ' + ', '.join(map(str, sorted(notes_skipped))))
     for number, reason in sorted(suspects.items()):
@@ -498,7 +521,7 @@ def client_document(doc, label):
         'map': {'name': row.get('map')},
         'row': {'mode': CLIENT_MODES[row['mode']], 'attacking_faction': row.get('attack_faction'),
                 'defending_faction': row.get('defend_faction'), 'profile_id': row.get('profile_id'),
-                'label': doc.get('label')},
+                'label': row.get('canonical_label') or doc.get('label'), 'raw_label': doc.get('label')},
         'phases': [{'phase': phase, 'families': families, 'spawn_pool_order': None}],
         'unresolved': notes,
         'server_replicated_suspect': [{'family': number, 'reason': reason} for number, reason in sorted(suspects.items())],
@@ -902,6 +925,8 @@ def placed(family, authored, label, excluded=()):
     bound, extra = {}, []
     for entry in sorted(family['by_slot'].values(), key=lambda e: e['slot']):
         token = entry['token']
+        if entry.get('source') == 'replicated':
+            continue  # a creator-named slot (server-replicated): not 2.12 client data; see replicated_entries
         if token is None:
             extra.append({'index': entry['slot'], 'packed_id': entry['packed_id'], 'class': entry['class'],
                           'created_by': entry['created_by']})
@@ -925,10 +950,22 @@ def source_block(census, authored):
             'unresolved': list(census['unresolved'])}
 
 
+def replicated_entries(census):
+    """Level-loaded entries with a creator-named slot (`source: replicated`): counted, never joined."""
+    rows = []
+    for number, family in sorted(census['phases']['level_loaded']['families'].items()):
+        for entry in sorted(family['by_slot'].values(), key=lambda e: e['slot']):
+            if entry.get('source') == 'replicated':
+                rows.append({'family': number, 'slot': entry['slot'], 'packed_id': entry['packed_id'],
+                             'token': entry['token']})
+    return rows
+
+
 def header(layer, census, authored):
     return {'format': layer, 'schema_version': 1, 'map_name': census['map'], 'row': census['row'],
             'source': source_block(census, authored),
-            'server_replicated_suspect': list(census.get('server_replicated_suspect', []))}
+            'server_replicated_suspect': list(census.get('server_replicated_suspect', [])),
+            'replicated_entries': replicated_entries(census)}
 
 
 def join_objectives(census, authored, trigger_orders=None):
@@ -943,7 +980,8 @@ def join_objectives(census, authored, trigger_orders=None):
     index_basis = 'net_index' if with_net else 'slot'
     index_of = (lambda entry: entry['net_index']) if with_net else (lambda entry: entry['slot'])
     require(len({index_of(entry) for entry in bound.values()}) == len(bound), f'{label}: duplicate objective index')
-    decoded_order = (trigger_orders or {}).get(census['row'].get('label'))
+    decoded_order = next((trigger_orders[key] for key in (census['row'].get('label'), census['row'].get('raw_label'))
+                          if trigger_orders and key in trigger_orders), None)
     trigger_owner = {trigger: owner for owner, row in authored['objectives'].items()
                      for trigger in row['triggers'] or []}
     objects = []
@@ -1248,6 +1286,8 @@ def join_supply(census, authored):
     providers, unjoined = [], []
     by_position = {token: row['position'] for token, row in authored['supply'].items() if row['position']}
     for entry in sorted(supply['by_slot'].values(), key=lambda e: e['slot']):
+        if entry.get('source') == 'replicated':
+            continue
         token, join_kind, gap = entry['token'], 'token', None
         if token is None:
             # No name token: the authored placement at this position, within the tolerance, and
@@ -1310,7 +1350,14 @@ def join_supply(census, authored):
                              'unbound_authored_tokens': sorted(set(authored['supply'])
                                                                - {row['token'] for row in providers})},
                   'emplacements': {'client_entity_family': FAMILY['emplacement'], 'entries': emplacements,
-                                   'allocation_order': placements['allocation_order']}})
+                                   'allocation_order': placements['allocation_order']},
+                  # Mounted turrets: generic name tokens, so recorded with the parent their body names
+                  # (a vehicle or emplacement the server replicates); never joined by token.
+                  'turrets': [{'slot': entry['slot'], 'packed_id': entry['packed_id'], 'source': entry.get('source'),
+                               'generic_token': entry.get('generic_token'), 'token': entry['token'],
+                               'parent': entry.get('parent')}
+                              for entry in sorted(loaded.get(FAMILY['turret'], empty)['by_slot'].values(),
+                                                  key=lambda e: e['slot'])]})
     return layer
 
 
