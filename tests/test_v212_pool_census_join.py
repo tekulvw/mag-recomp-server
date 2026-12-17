@@ -643,8 +643,11 @@ class PoolCensusJoinTests(unittest.TestCase):
         doc['families']['13']['rows'][0]['decoded']['state'] = 14
         cases.append(([('settled', raw(doc))], 'invalid .* state'))
         doc = copy.deepcopy(settled)
-        doc['families']['39']['rows'][3]['decoded']['linked'] = {'family': 13, 'slot': 0, 'token': h(OBJ['b'])}
-        cases.append(([('settled', raw(doc))], 'not a vehicle, emplacement or turret'))
+        doc['families']['39']['rows'][3]['decoded']['linked'] = 'elsewhere'
+        cases.append(([('settled', raw(doc))], 'invalid linked entity'))
+        doc = copy.deepcopy(settled)
+        doc['families']['39']['rows'][3]['decoded']['enabled'] = 2
+        cases.append(([('settled', raw(doc))], 'invalid enabled'))
         doc = copy.deepcopy(settled)
         doc['trigger'] = 'later'
         cases.append(([('settled', raw(doc))], 'settled, request or timed'))
@@ -717,9 +720,6 @@ class PoolCensusJoinTests(unittest.TestCase):
         doc['source_image_sha256'] = J['source_sets'].identity('retail-v1.0', 'engine')
         cases.append((doc, 'v1.0 engine'))
         doc = client_doc('settled', base)
-        doc['consistent'] = False
-        cases.append((doc, 'joins of this row disagree'))
-        doc = client_doc('settled', base)
         doc['families']['13'].update(consistent=False, rows=None)
         cases.append((doc, 'family 13 differs between joins'))
         doc = client_doc('settled', base)
@@ -737,6 +737,88 @@ class PoolCensusJoinTests(unittest.TestCase):
                 J['load_census'](raw(doc))
         with self.assertRaisesRegex(ValueError, 'duplicate phase'):
             J['load_census_group']([('a', raw(client_doc('settled', base))), ('b', raw(client_doc('settled', base)))])
+
+    def test_first_sabotage_capture_shapes(self):
+        """Shapes of the first real Sabotage captures (pre-F3c), on invented tokens."""
+        families = {13: [(0, OBJ['a']), (1, OBJ['b']), (2, OBJ['c'])],
+                    39: [(0, SPAWN['s0']), (1, SPAWN['fwd']), (2, SPAWN['s1']), (3, SPAWN['hosp']),
+                         (4, SPAWN['helo'])]}
+        decoded = {(39, slot): {'enabled': 0, 'spawn_type': 0, 'linked': None, 'handle': None} for slot in range(5)}
+        decoded.update({(13, slot): {'state': 0, 'net_index': slot} for slot in range(3)})
+        decoded[(39, 2)]['enabled'] = 1
+        # A drop zone gated by an entity of a family no join reads (family 37 on the Sabotage maps).
+        decoded[(39, 1)].update(spawn_type=5, linked={'family': 37, 'slot': 0, 'token': h(0x77770037)})
+        settled = client_doc('settled', families, decoded)
+        timed = client_doc('timed', families, {**decoded, **{(13, slot): {'state': 1, 'net_index': slot}
+                                                             for slot in range(3)}})
+        timed['offset_ms'] = 15000
+        for doc in (settled, timed):
+            # `--families all`: families no layer reads may differ between joins or repeat a token.
+            doc['families']['44'] = {'family': 44, 'kind': None, 'consistent': False, 'rows': None,
+                                     'variants': [{'rows': []}, {'rows': []}]}
+            doc['families']['3'] = {'family': 3, 'kind': 'character', 'consistent': True, 'rows': [
+                {'family': 3, 'slot': slot, 'packed_id': packed(3, slot), 'token': h(0x77770003)}
+                for slot in range(2)]}
+            doc['consistent'] = False
+        census_doc = J['load_census_group']([('settled', raw(settled)), ('timed', raw(timed))])
+        skipped = [note for note in census_doc['unresolved'] if note.startswith('families not read')]
+        self.assertEqual(skipped, ['families not read by any layer, skipped: 3, 44'])
+        layers = J['join'](census_doc, J['load_authored']([('a', raw(neutral()))], MAP))
+        spawns = layers['spawn-pool-bindings']
+        # The decoded enabled byte is kept as `enabled`; it is not the authored Active flag.
+        self.assertEqual([(row['index'], row['enabled'], row['active']) for row in spawns['points']],
+                         [(0, False, None), (1, False, None), (2, True, None), (3, False, None),
+                          (4, False, None)])
+        self.assertEqual(spawns['other_links'], [{'token': h(SPAWN['fwd']), 'slot': 1, 'linked_family': 37,
+                                                  'linked_packed_id': packed(37, 0),
+                                                  'linked_token': h(0x77770037)}])
+        self.assertEqual(spawns['unresolved_links'], [])
+        self.assertEqual(layers['supply-bindings']['emplacements']['entries'], [])
+        CENSUS['spawn_pool'](raw(spawns), MAP)
+
+    def test_spawn_extraction_gives_authored_squad_lists_with_drop_zones(self):
+        sets = J['source_sets']
+        saved = copy.deepcopy(sets.SOURCE_SETS), copy.deepcopy(sets.LEVEL_CLVS)
+        try:
+            sets.SOURCE_SETS[V212]['roles']['level:' + MAP] = sets.role('e' * 64, 'derived', 'x')
+            sets.LEVEL_CLVS[V212][MAP] = 'f' * 64
+
+            def point(name, team, squad, slot, spawn_type=0):
+                return {'name_token': h(SPAWN[name]), 'team': team, 'spawn_type': spawn_type,
+                        'position_xyz': [1.0, 2.0, 3.0],
+                        'squad_links': [{'team': team, 'platoon_id': 0, 'squad': squad, 'slot': slot}]}
+            extraction = {'map': {'map': MAP}, 'parser_audit': {}, 'unresolved_squad_references': [],
+                          'source': {'archive_sha256': 'e' * 64, 'clv_sha256': 'f' * 64},
+                          'points': [point('s0', 0, 'Alpha', 0), point('fwd', 0, 'Alpha', 2, 5),
+                                     point('helo', 0, 'Alpha', 1), point('s1', 1, 'Bravo', 0)]}
+            authored = neutral()
+            authored.pop('squads')
+            inputs = [('neutral', raw(authored)), ('extraction', raw(extraction))]
+            model = J['load_authored'](inputs, MAP)
+            self.assertEqual(model['squads'], {(0, 0, 0): (h(SPAWN['s0']), h(SPAWN['helo']), h(SPAWN['fwd'])),
+                                               (1, 0, 1): (h(SPAWN['s1']),)})
+            self.assertIn('spawn_extraction', model['roles'])
+            doc = census(mode='sabotage')
+            for phase in doc['phases']:
+                phase.pop('squads', None)
+            spawns = J['join'](J['load_census'](raw(doc)), model)['spawn-pool-bindings']
+            self.assertEqual(spawns['squad_basis'], 'authored_formula')
+            self.assertEqual([(row['squad_index'], row['available']) for row in spawns['squads']],
+                             [(0, [1, 4, 2]), (17, [0])])
+            self.assertEqual([(row['spawn_point_index'], row['squad_indices']) for row in spawns['forward_spawns']],
+                             [(2, [0])])
+            extraction['source']['clv_sha256'] = '0' * 64
+            with self.assertRaisesRegex(ValueError, 'not the 2.12 level'):
+                J['load_authored']([('extraction', raw(extraction))], MAP)
+            extraction['source']['clv_sha256'] = 'f' * 64
+            extraction['points'][1]['squad_links'][0]['slot'] = 0
+            with self.assertRaisesRegex(ValueError, 'duplicate squad list slot'):
+                J['load_authored']([('extraction', raw(extraction))], MAP)
+        finally:
+            sets.SOURCE_SETS.clear()
+            sets.SOURCE_SETS.update(saved[0])
+            sets.LEVEL_CLVS.clear()
+            sets.LEVEL_CLVS.update(saved[1])
 
     def test_cli_writes_layers_provenance_and_row_comparison(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import runpy
 from pathlib import Path
 import sys
@@ -372,14 +373,19 @@ def promote_drop_zone(location, point):
             and [location['position'][axis] for axis in 'xyz'] == point['position_xyz']):
         raise SystemExit(f"Forward spawn {location['index']} is not an authored inactive LALO drop zone")
     lalo = runpy.run_path(str(TOOLS / 'project-retail-acquisition-lalo.py'))
-    if point['radius'] != lalo['DEFAULT_RADIUS']:
-        raise SystemExit(f"Forward spawn {location['index']} has a non-default drop radius")
+    # The 2.12 Sabotage drop zones author radius 0 (Cosmodrome, Kennicott) or 20 (Remote Comms), not
+    # the Acquisition default 1. The pose below does not use it (authored rotation, fixed wave
+    # spacing), so it is kept in the provenance rather than refused.
+    radius = point['radius']
+    if type(radius) not in (int, float) or not math.isfinite(radius) or radius < 0:
+        raise SystemExit(f"Forward spawn {location['index']} has an invalid drop radius")
     try:
         pose = lalo['drop_pose'](point['rotation_xyz'])
     except SystemExit as error:
         raise SystemExit(f"Forward spawn {location['index']}: {error}") from error
     location['kind'] = 'parachute'
     location['parachute'] = pose
+    return float(radius)
 
 
 def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b''):
@@ -411,12 +417,16 @@ def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b
         raise SystemExit('Census binds spawn points this catalog does not author')
     if sorted(row['index'] for row in pool.values()) != list(range(len(tokens))):
         raise SystemExit('Authored 2.12 spawn indices are not the dense range 0..n-1 a catalog indexes')
+    # The census observes a point's Active flag for every point or for none (the client's decoded
+    # `enabled` byte is not it); without it the authored 2.12 Active flag stands, and the
+    # provenance says so.
+    observed = [row['active'] is not None for row in pool.values()]
+    if any(observed) and not all(observed):
+        raise SystemExit('Census gives the Active flag for some spawn points only')
     remap = {}
     for location in world['locations']:
         row = pool[location['token']]
-        if row['active'] is None:
-            raise SystemExit(f"Spawn 0x{location['token']:08x}: census has no Active flag")
-        if row['active'] is not location['active']:
+        if row['active'] is not None and row['active'] is not location['active']:
             raise SystemExit(f"Spawn 0x{location['token']:08x}: census Active differs from authored Active")
         remap[location['index']] = row['index']
         location['index'] = row['index']
@@ -443,6 +453,7 @@ def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b
         row['default_spawn'] = remap[row['default_spawn']]
     source['pool_census'] = v212_census.provenance(binding)
     source['pool_census']['index_basis'] = binding['basis']
+    source['pool_census']['active_basis'] = 'census' if any(observed) else 'authored'
     source['pool_census']['squad_order'] = (binding['squad_basis'] or 'authored') if binding['squads'] else 'authored'
     source['note'] = 'Authored pre-terrain-snap coordinates; 2.12 client slots from the pool census'
     world['runtime_indices_verified'] = True
@@ -453,7 +464,7 @@ def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b
             raise SystemExit('Sabotage forward spawns need --objective-catalog')
         slots = check_objectives(objectives, name)
         points = {int(p['name_token'], 16): p for p in (authored or {}).get('points', [])}
-        rules, promoted = [], []
+        rules, promoted, radii = [], [], {}
         for link in links:
             if slots.get(link['objective_index']) != link['objective_token']:
                 raise SystemExit(f"Forward objective {link['objective_index']} differs from the objective catalog")
@@ -461,7 +472,7 @@ def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b
             if location['kind'] == 'unsupported':
                 if location['token'] not in points:
                     raise SystemExit('Forward drop zones need the authored spawn extraction')
-                promote_drop_zone(location, points[location['token']])
+                radii[location['index']] = promote_drop_zone(location, points[location['token']])
                 promoted.append(location['index'])
             for squad in link['squads']:
                 rules.append({'objective_index': link['objective_index'], 'squad_index': squad,
@@ -473,6 +484,7 @@ def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b
             'binding_capture_sha256': objectives['source']['binding_capture_sha256']}
         source['forward_spawn_projection'] = {
             'points': sorted(set(promoted)), 'contract': 'census forward links',
+            'authored_radius_m': {str(index): radii[index] for index in sorted(radii)},
             'pose': 'authored drop zone: rotation applied to +z, 10 m wave spacing (project-retail-acquisition-lalo.py)'}
     elif links:
         source['pool_census']['forward_links_for_mode_projectors'] = len(links)
