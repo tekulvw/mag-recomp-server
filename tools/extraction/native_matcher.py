@@ -608,7 +608,8 @@ class Matcher:
     def role_search(self, bounds, old_address, role):
         """Unique 2.12 instruction in `bounds` with the v1 instruction's shape and role.
 
-        A role with `"search": "image"` (identity roles only: `loads_string`, `follows_string`)
+        A role with `"search": "image"` (identity roles only: `loads_string`, `follows_string`,
+        `near_string`)
         is searched over the whole 2.12 text when `bounds` is unknown or holds no match, so a string identity
         can place code whose function the code similarity cannot single out.
         """
@@ -617,7 +618,7 @@ class Matcher:
             address for address in range(bounds[0], bounds[1], 4)
             if mask_offsets(self.new.word(address)) == shape and guard(self.new, address, role)]
         if not found and role.get('search') == 'image':
-            require('loads_string' in role or 'follows_string' in role,
+            require('loads_string' in role or 'follows_string' in role or 'near_string' in role,
                     'Only string identity roles may search the whole image')
             for start, values in self.new.text_words():
                 for index, word in enumerate(values):
@@ -1188,6 +1189,8 @@ def guard(image, address, role):
     role = {"loads_string": S, "indirection": 1|2}: a TOC word load whose cell holds a pointer
     (or a pointer to a pointer) to the C string S. role = {"follows_string": S, "indirection": I,
     "within": N}: an immediate (li or ori) with such a load among the N instructions before it.
+    role = {"near_string": S, "indirection": I, "within": N}: the same with the load among the N
+    instructions before or after it (a later compile may schedule the immediate first).
 
     role = {"compare": "gt"|"le"|"lt"|"ge", "reaches_displacement": D, "within": N} at a TOC
     float load:
@@ -1200,6 +1203,12 @@ def guard(image, address, role):
     within = int(role.get('within', 8))
     if 'loads_string' in role:
         return string_at(image, address, int(role.get('indirection', 1))) == role['loads_string']
+    if 'near_string' in role:
+        if image.word(address) >> 26 not in (14, 24):
+            return False
+        indirection = int(role.get('indirection', 1))
+        return any(string_at(image, address + 4 * step, indirection) == role['near_string']
+                   for step in range(-within, within + 1) if step)
     if 'follows_string' in role:
         if image.word(address) >> 26 not in (14, 24):
             return False

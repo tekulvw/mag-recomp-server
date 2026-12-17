@@ -290,7 +290,8 @@ structure on the frame, wherever each build's frame puts it (stack offsets diffe
 builds, so `stores_to` cannot follow them). `{"loads_string": S, "indirection": 1|2}` holds at a
 TOC word load that reaches the C string S, and `{"follows_string": S, ...}` at an immediate with
 such a load among the instructions before it (a property key and the field offset registered with
-it). With `"search": "image"`, a string identity role that finds no match inside the matched
+it); `{"near_string": S, ...}` accepts the load before or after the immediate (2.12 schedules some
+registration immediates ahead of their key). With `"search": "image"`, a string identity role that finds no match inside the matched
 function is searched over the whole 2.12 text and must match exactly once: property registrations
 are long runs of look-alike blocks that code similarity cannot tell apart, but their keys can.
 
@@ -405,6 +406,32 @@ collision world (`--world MAP=PATH`):
   (`scripts/character.zpr`) on those feet touches neither static collision nor a placed hospital
   body (bodies are never floors);
 - passenger pose: node zero of each 2.12 hospital model (the passenger seat names no node).
+
+With `--native-witnesses` (the `w4placer_*` sections of `native-targets/v212-wave4-exit.json`) the
+height offset part of the placement is checked against the 2.12 engine: the registered
+`Placement_Y_Offset` field is the one read at initial vehicle creation and at respawn
+(`placement_rule.height_offset.engine_verified: true`). The Euler convention (the 2.12 instance
+transform's composition is restructured and has no confident counterpart) and terrain snap (the
+property is registered, but no reader that moves a vehicle was matched) stay rules we chose; each
+placement records how much they could matter on the 2.12 data (`placement_checks`: the authored
+translation's height over the static floor, and how far the exits move between the catalog Euler
+order and the reverse order).
+
+## 2.12 ground-vehicle passenger exits
+
+`project-retail-v212-ground-exits.py --source-set retail-v2.12 project` reads the native witnesses
+of `native-targets/v212-wave4-exit.json` (sections `w4exit_*`: the ground exit candidate generator,
+the shared exit test, the class dispatcher, the vehicle class registration, all matched high or
+exact), the 2.12 authored ground vehicle sources, the 2.12 chassis bounds, the 2.12 `game_archive`
+(standing capsule) and each map's 2.12 static world. It writes the exit rule (per 2.12 ground model:
+inflated physics box, side distance, longitudinal step and every candidate in engine search order)
+and the qualified exits: for every authored APC, motor-pool and Escort point and faction, the
+candidates that pass the engine's exit test at the stationary source placement, in engine order,
+as the rows `project-retail-apc-insertion.py --exits` reads. The clearance shape (the 2.12
+standing capsule), the static-only world and the worker wire check are rules we chose and are
+marked `engine_verified: false`. `bind-domination --exits E --ground-sources BOUND --map M` wraps
+one map's APC rows for a census-bound Domination ground source (`mag_domination_ground_exits_v1`,
+the `--exits` input of `project-retail-domination-ground.py`).
 
 `project-retail-domination-hospitals.py --source-set retail-v2.12` (Domination, or Acquisition with
 `--authored-hospitals`) joins them with the census supply layer (emplacement slots) and a

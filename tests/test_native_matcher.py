@@ -443,6 +443,12 @@ class MatcherTests(unittest.TestCase):
         follows = {'follows_string': 'InventedKey', 'indirection': 2, 'within': 2}
         self.assertTrue(nm.guard(old, 0x10210, follows))
         self.assertFalse(nm.guard(old, 0x10208, follows))
+        near = {'near_string': 'InventedKey', 'indirection': 2, 'within': 1}
+        self.assertTrue(nm.guard(old, 0x10210, near))
+        self.assertTrue(nm.guard(old, 0x10208, near))  # the immediate may also come first
+        self.assertFalse(nm.guard(old, 0x10204, near))  # not an immediate
+        self.assertTrue(nm.guard(new, 0x10808, near))
+        self.assertFalse(nm.guard(new, 0x10808, dict(near, near_string='InventedNone')))
 
     def test_roles_place_reordered_fields_and_keys(self):
         matcher = nm.Matcher(*(nm.Image(raw) for raw in frame_images()))
@@ -459,6 +465,9 @@ class MatcherTests(unittest.TestCase):
                  '0001080c'),
                 ({'kind': 'simm', 'v1_instruction': '00010210',
                   'role': {'follows_string': 'InventedKey', 'indirection': 2, 'within': 2, 'search': 'image'}},
+                 28, '00010810'),
+                ({'kind': 'simm', 'v1_instruction': '00010210',
+                  'role': {'near_string': 'InventedKey', 'indirection': 2, 'within': 1, 'search': 'image'}},
                  28, '00010810')):
             with self.subTest(spec=spec):
                 result = matcher.reference(dict(spec, name='x'))
