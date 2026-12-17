@@ -11,6 +11,7 @@ TOOLS = {
     'extraction/project-retail-squad-orders.py': ['--archive', 'A', '--output', 'O'],
     'extraction/project-retail-leadership-role-policy.py': ['--rules', 'A', '--default-record', 'A', '--output', 'O'],
     'extraction/extract-retail-catalogs.py': ['--game-archive', 'A', '--items', 'A', '--skills-output', 'O'],
+    'extraction/extract-structure-catalog.py': ['--game-archive', 'A', '--items', 'A', '--output', 'O'],
     'extraction/extract-retail-rules.py': ['--game-archive', 'A', '--items', 'A', '--output', 'O',
                                            '--coverage-output', 'P'],
     'extraction/extract-retail-maps.py': ['--disc', 'D', '--game-archive', 'A', '--output', 'O'],
@@ -48,11 +49,11 @@ class SourceSetCliTests(unittest.TestCase):
             self.assertEqual(missing.returncode, 2)
             self.assertIn('--game-archive requires --source-set', missing.stderr)
 
-    def test_2_12_catalogs_write_only_skills(self):
+    def test_2_12_catalogs_refuse_external_native_rules(self):
         result = run('extraction/extract-retail-catalogs.py', ['--source-set', 'retail-v2.12', '--game-archive', 'A',
                      '--items', 'A', '--skills-output', 'O', '--structures-output', 'P', '--native-rules', 'R'])
         self.assertEqual(result.returncode, 2)
-        self.assertIn('writes only the skill catalog', result.stderr)
+        self.assertIn('takes no --native-rules', result.stderr)
         v1 = run('extraction/extract-retail-catalogs.py', ['--source-set', 'retail-v1.0', '--game-archive', 'A',
                  '--items', 'A', '--skills-output', 'O'])
         self.assertEqual(v1.returncode, 2)

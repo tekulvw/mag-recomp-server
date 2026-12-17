@@ -232,8 +232,8 @@ it reads. A crossed input fails and names the build it belongs to; a missing rol
 never a fallback to the other build.
 
 The worker-wide tools that take it: `extract-item-catalog.py` (retail mode), `extract-retail-rules.py`,
-`extract-retail-maps.py`, `extract-retail-catalogs.py` (2.12 writes only the skill catalog; the
-structure catalog's native rules have no 2.12 source), `extract-retail-incapacitation-rules.py`,
+`extract-retail-maps.py`, `extract-retail-catalogs.py` (2.12 structures take their native rules
+from the 2.12 witnesses; see "2.12 structure catalogs"), `extract-retail-incapacitation-rules.py`,
 `project-retail-squad-orders.py`, `project-retail-leadership-role-policy.py`,
 `project-retail-character-damage-rules.py`, `project-retail-domination-round.py`,
 `project-retail-combat.py` and `tools/navmesh/project-retail-movement-profile.py` (2.12 reads the
@@ -284,6 +284,32 @@ The 2.12 source set also pins `main_archive`, the effective global resources: th
 archive with the content patches over it (`tools/collision/overlay_levels.py --global-resources`).
 2.12 hospital, hulk and vehicle models are patch members, so model readers take this overlay,
 not `disc_main_archive`.
+
+## 2.12 structure catalogs
+
+The structure catalog's native rules are engine constants: a vehicle's light, heavy and critical
+condition bits are set below three percentages of its maximum health, health below a small floor
+becomes zero, and a destroyed vehicle recovers at the larger of its authored `RepairedHealthPct`
+and a minimum percentage. The targets in `native-targets/v212-wave3-struct.json` locate the 2.12
+health setter, the state refresh (a second consumer of the floor and the three percentages) and
+the damage-properties initialisation; their witness section is `struct_health`.
+
+```sh
+python3 tools/extraction/extract-structure-catalog.py --source-set retail-v2.12 \
+  --game-archive GAME_ARCHIVE --items ITEMS --armory ARMORY_2_12 \
+  --elf ENGINE_2_12 --native-witnesses WITNESSES --output STRUCTURES
+python3 tools/extraction/extract-retail-catalogs.py --source-set retail-v2.12 \
+  --game-archive GAME_ARCHIVE --items ITEMS --skills-output SKILLS \
+  --structures-output STRUCTURES_SCHEMA2 --elf ENGINE_2_12 --native-witnesses WITNESSES
+```
+
+`extract-structure-catalog.py` writes the worker's catalog (schema 1, `bunker_structure` /
+`repair_catalog`); `extract-retail-catalogs.py` the combined schema-2 one. Both re-read every rule
+from the 2.12 engine (`structure_rules.py`), require the two consumers to agree, and project every
+`vehicles.zpr` emplacement row: `DefensiveEmplacement`, `IFV_Spawn` and `IFV_DefensiveEmplacement`
+(2.12 has no `DefensiveEmplacementNoTurret` row). Another emplacement type, or a properties file
+missing from the archive, stops the run. The repair kit's wire ID comes from the 2.12 Armory. The
+worker builds structures from the `DefensiveEmplacement` profiles only.
 
 ## 2.12 pool census consumers
 

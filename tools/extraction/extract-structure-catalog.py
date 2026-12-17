@@ -3,7 +3,12 @@
 """Extract authored structure durability, repair and armor configuration without executing Lua.
 
 --check reconstructs the catalog in memory and requires exact byte identity.
-Native interpretation requires explicit external rules; absent authored properties stay absent.
+`--source-set retail-v1.0` (prototype `--assets` or the v1.0 `--game-archive`) needs explicit external
+native rules; absent authored properties stay absent.
+`--source-set retail-v2.12` reads the 2.12 game archive, takes the native health rules from the 2.12
+native witnesses (section `struct_health`, re-read from the 2.12 `--elf`) and the repair kit's wire ID
+from the 2.12 Armory; every emplacement row (`DefensiveEmplacement`, `IFV_Spawn`,
+`IFV_DefensiveEmplacement`) is projected and an unknown one stops the run. No v1.0 input is accepted.
 """
 import argparse
 import hashlib
@@ -13,6 +18,9 @@ import runpy
 import sys
 
 PARSER = Path(__file__).with_name('extract-item-catalog.py')
+sys.path.insert(0, str(PARSER.parent))
+import source_sets  # noqa: E402
+import structure_rules  # noqa: E402
 SOURCES = (
     'vehicles.zpr', 'vehicle_damagemodel.lua', 'vehicle_collision_info.lua',
     'vehicle/green_defensive_emplacement.zpr', 'vehicle/black_defensive_emplacement.zpr',
@@ -164,17 +172,116 @@ def render(assets, items_path, native_rules_path, *, game_archive=None, retail_b
 
 
 
+def v212_key(member):
+    """Catalog key of a 2.12 archive member, in the v1.0 catalog's naming."""
+    return member if member.startswith('settings/') else member.split('/', 1)[1]
+
+
+def render_v212(game_archive, items_path, armory_path, elf_path, witnesses_path):
+    """The 2.12 structure catalog: 2.12 archive, items, Armory and engine witnesses only."""
+    parser = runpy.run_path(str(PARSER))
+    archive_raw = game_archive.read_bytes()
+    archive_digest = source_sets.check(source_sets.V212, 'game_archive', archive_raw)
+    item_bytes = items_path.read_bytes()
+    source_sets.check(source_sets.V212, 'items', item_bytes)
+    items = json.loads(item_bytes)
+    if (items.get('schema_version') != 2 or items.get('application_id') != 20231
+            or items.get('build', {}).get('source_archive_sha256') != archive_digest):
+        raise ValueError('item catalog is not extracted from the 2.12 game archive')
+    armory_raw = armory_path.read_bytes()
+    witnesses_raw = witnesses_path.read_bytes()
+    native = structure_rules.native_rules(elf_path.read_bytes(), witnesses_raw)
+    sys.path.insert(0, str(PARSER.parent.parent / 'collision'))
+    from archive import Psarc
+    archive = Psarc(archive_raw)
+
+    def member(name):
+        path = '/run/mag/ps3/' + name
+        if archive.names.count(path) != 1:
+            raise ValueError('missing or ambiguous 2.12 member ' + path)
+        return archive.extract(archive.names.index(path) + 1)
+
+    def parse(name, raw, literals=None):
+        node = parser['Parser'](raw.decode('utf-8-sig'), name).parse()
+        return node, parser['normalize'](node, literals=literals)
+
+    vehicles = parse('vehicles.zpr', member('scripts/vehicles.zpr'))[1]
+    names = list(structure_rules.SHARED_MEMBERS[:3]) + structure_rules.properties_members(vehicles) \
+        + list(structure_rules.SHARED_MEMBERS[3:])
+    source_bytes = {v212_key(name): member(name) for name in names}
+    resources, literals = {}, {}
+    for name, raw in source_bytes.items():
+        literals[name] = {}
+        resources[name] = parse(name, raw, literals[name])[1]
+    repair_id, repair_ref = structure_rules.repair_wire_id(items, armory_raw)
+    globals_ = resources['active_items.lua']['ActiveItemDataTable']
+    skills = resources['character_skills.zpr']['MagCharacterSkillTable']['Skills']
+    repair_skills = {key: row for key, row in skills.items()
+                     if row['MagCharacterSkill'].get('Default', {}).get('Modifier') == 'kCharModRepairAmount'}
+    profiles = structure_rules.profiles(resources['vehicles.zpr'], resources, v212_key)
+    damage = {group: {name: {'native_token_u32': row['native_token_u32'], 'damage': row['parameters']['damage']}
+                      for name, row in items['definitions'][group].items() if 'damage' in row['parameters']}
+              for group in ('hitscan_ammo', 'projectile_ammo')}
+    catalog = {
+        'schema_version': 1, 'application_id': 20231, 'source_set': source_sets.V212,
+        'source_sha256': {name: sha(raw) for name, raw in source_bytes.items()},
+        'item_catalog_sha256': sha(item_bytes),
+        'native_rules': native,
+        'profiles': profiles,
+        'repair': {'item_id': repair_id, 'authored_item_ref': repair_ref,
+                   'parameters': items['definitions']['active_items']['repairkit']['parameters'],
+                   'globals': {key: value for key, value in globals_.items() if key.startswith('repairkit_')},
+                   'skill_modifiers': repair_skills},
+        'ammo_damage': damage,
+        'resources': {name: value for name, value in resources.items()
+                      if name not in ('active_items.lua', 'character_skills.zpr')},
+        'source_literals': literals,
+        'limitations': ['Every emplacement row is projected; the 2.12 worker builds structures from '
+                        'DefensiveEmplacement profiles only (IFV_Spawn and IFV_DefensiveEmplacement rows are '
+                        'listed for consumers that support them).',
+                        'Demolition objectives and vehicle emplacement bodies have separate runtime objects.',
+                        'Hit-location enum meaning, team gates, collision and wire behavior require native/runtime evidence.'],
+        'source_archive_sha256': archive_digest,
+        'armory_sha256': sha(armory_raw),
+        'native_witnesses_sha256': sha(witnesses_raw),
+    }
+    return encode(catalog)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(p)
     source_group = p.add_mutually_exclusive_group(required=True)
     source_group.add_argument('--assets', type=Path, help='prototype scripts directory with sibling settings')
     source_group.add_argument('--game-archive', type=Path, help='original retail game.psarc')
     p.add_argument('--retail-item-bindings', type=Path)
     p.add_argument('--items', type=Path, required=True)
-    p.add_argument('--native-rules', type=Path, required=True, help='externally qualified native_rules object; no durability constants are bundled')
+    p.add_argument('--native-rules', type=Path, help='retail-v1.0: externally qualified native_rules object; no durability constants are bundled')
+    p.add_argument('--armory', type=Path, help='retail-v2.12: the 2.12 Armory (repair kit wire ID)')
+    p.add_argument('--elf', type=Path, help='retail-v2.12: the 2.12 engine')
+    p.add_argument('--native-witnesses', type=Path, help='retail-v2.12: project-retail-native-witnesses.py output')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--check', action='store_true')
     a = p.parse_args()
+    v212_inputs = (a.armory, a.elf, a.native_witnesses)
+    if a.source_set == source_sets.V212:
+        if a.game_archive is None or None in v212_inputs:
+            p.error('retail-v2.12 requires --game-archive, --armory, --elf and --native-witnesses')
+        if a.native_rules is not None or a.retail_item_bindings is not None:
+            p.error('retail-v2.12 takes no --native-rules or --retail-item-bindings (v1.0 inputs)')
+        sources = {path.resolve() for path in (a.game_archive, a.items, *v212_inputs)}
+        if a.output.resolve() in sources:
+            raise ValueError('input_output_collision')
+        try:
+            payload = render_v212(a.game_archive, a.items, a.armory, a.elf, a.native_witnesses)
+        except ValueError as error:
+            p.exit(1, f'{p.prog}: {error}\n')
+        write(a.output, payload, a.check)
+        return
+    if a.native_rules is None:
+        p.error('retail-v1.0 requires --native-rules')
+    if any(path is not None for path in v212_inputs):
+        p.error('--armory, --elf and --native-witnesses are retail-v2.12 inputs')
     sources = {a.items.resolve(), a.native_rules.resolve()}
     if a.game_archive is not None:
         if a.retail_item_bindings is None:
@@ -188,13 +295,17 @@ def main():
         raise ValueError('input_output_collision')
     payload = render(a.assets, a.items, a.native_rules, game_archive=a.game_archive,
                      retail_bindings=a.retail_item_bindings)
-    if a.check:
-        if a.output.read_bytes() != payload:
+    write(a.output, payload, a.check)
+
+
+def write(output, payload, check):
+    if check:
+        if output.read_bytes() != payload:
             raise ValueError('structure_catalog_differs')
     else:
-        with a.output.open('xb') as stream:
+        with output.open('xb') as stream:
             stream.write(payload)
-    print(json.dumps({'projected': True, 'check': a.check}))
+    print(json.dumps({'projected': True, 'check': check}))
 
 
 
