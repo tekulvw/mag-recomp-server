@@ -390,3 +390,93 @@ class HeloCensusTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+TYPE_TOKEN = runpy.run_path(str(TOOLS / 'project-retail-ground-damage.py'))['type_token']
+LALO_POINTS = {20: 0x70000000, 21: 0x70000001, 22: 0x70000002}
+
+
+def lalo_catalog():
+    catalog = census_catalog()
+    provenance = json.loads(catalog['source'])
+    for index, token in LALO_POINTS.items():
+        catalog['maps'][0]['locations'][index].update(token=token, active=False, kind='unsupported')
+        provenance['unsupported_spawn_links'].append(
+            {'index': index, 'spawn_type': 5, 'category': 2, 'user_class': 0, 'active': False,
+             'squad_links': [[0, 0, 0, 2]]})
+    catalog['source'] = json.dumps(provenance)
+    return catalog
+
+
+def lalo_witnesses(**factory):
+    values = {'class_gate': 4, 'class_field': 36, 'null_data_gate': 0, 'fixed_wing_class': 4, **factory}
+    section = lambda values: {'status': 'complete', 'values': values, 'unmapped': [], 'places': {}}
+    return encode({'format': 'mag_retail_native_witnesses', 'schema_version': 1, 'retail_elf_sha256': ENGINE,
+                   'sections': {'w4wdom_lalo_factory': section(values),
+                                'w4wdom_lalo_create_link': section({'token_offset': 100, 'lookup_null_gate': 0,
+                                                                    'vehicle_slot': 84}),
+                                'w4wdom_lalo_registry_lookup': section({'types_vector': 48, 'type_token_field': 4,
+                                                                        'type_stride': 104})}})
+
+
+def lalo_registry(classes=('VehicleClass_FixedWing',) * 3):
+    groups = ', '.join(f'Faction_{name} = {{ Vehicle_Data = {{ VehicleData0 = {{ VehicleData = {{ '
+                       f'Class = "{cls}", ModifierLevel = 0 }} }} }} }}'
+                       for name, cls in zip(('Green', 'Black', 'Red'), classes))
+    return ('VehicleTable = { Vehicle_Types = { VehicleTypeData0 = { VehicleTypeData = { Type = "Glider", '
+            + groups + ' } }, VehicleTypeData1 = { VehicleTypeData = { Type = "Truck" } } } }').encode()
+
+
+def lalo_authored(vehicle=None):
+    points = [{'name_token': h(token), 'spawn_type': 5,
+               'vehicle_type_token': h(vehicle or (TYPE_TOKEN('Glider') if index == 20 else 0x5b000000))}
+              for index, token in LALO_POINTS.items()]
+    return encode({'map': {'map': CANAL}, 'points': points + [{'name_token': h(0x60000000), 'spawn_type': 4}],
+                   'source': {'clv_sha256': source_sets.level_clv(V212, CANAL),
+                              'archive_sha256': source_sets.identity(V212, 'level:' + CANAL)}})
+
+
+class LaloVerdictTests(unittest.TestCase):
+    def links(self, witnesses=None, registry=None, authored=None):
+        lalo = (witnesses or lalo_witnesses(), registry or lalo_registry(), authored or lalo_authored())
+        return json.loads(FLEET['aircraft_links_v212'](encode(lalo_catalog()), encode(core_layer()), lalo))['lalo']
+
+    def test_each_lalo_drop_zone_gets_its_2_12_engine_verdict(self):
+        lalo = self.links()
+        self.assertEqual([(row['spawn_point_index'], row['server_link'], row['engine_verified'])
+                          for row in lalo['points']],
+                         [(20, 'v212_factory_class_returns_null', True),
+                          (21, 'v212_absent_registry_returns_null', True),
+                          (22, 'v212_absent_registry_returns_null', True)])
+        self.assertEqual(lalo['points'][0]['registered_classes'], ['VehicleClass_FixedWing'])
+        self.assertIsNone(lalo['points'][1]['registered_classes'])
+        self.assertEqual(lalo['native_witnesses_sha256'], sha(lalo_witnesses()))
+        self.assertNotIn('class3_factory_returns_null', json.dumps(lalo))
+
+    def test_no_verdict_without_the_engine_facts_or_a_gated_class(self):
+        # The gate no longer names the FixedWing value (v1.0 had the gate at 3).
+        unproven = self.links(witnesses=lalo_witnesses(class_gate=3))['points'][0]
+        self.assertEqual((unproven['server_link'], unproven['engine_verified']), (None, False))
+        # A registered LALO type with a creatable class has no null verdict.
+        mixed = self.links(registry=lalo_registry(('VehicleClass_FixedWing', 'VehicleClass_Wheeled',
+                                                    'VehicleClass_FixedWing')))['points'][0]
+        self.assertEqual(mixed['server_link'], None)
+        incomplete = json.loads(lalo_witnesses())
+        incomplete['sections']['w4wdom_lalo_create_link'].update(status='incomplete', unmapped=['lookup_null_gate'])
+        with self.assertRaisesRegex(ValueError, 'No confident 2.12 counterpart'):
+            self.links(witnesses=encode(incomplete))
+        other = json.loads(lalo_witnesses())
+        other['retail_elf_sha256'] = source_sets.identity(V1, 'engine')
+        with self.assertRaisesRegex(ValueError, 'different engine'):
+            self.links(witnesses=encode(other))
+
+    def test_authored_spawns_must_be_the_2_12_level(self):
+        wrong = json.loads(lalo_authored())
+        wrong['source']['clv_sha256'] = 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'not the 2.12'):
+            self.links(authored=encode(wrong))
+        missing = json.loads(lalo_authored())
+        missing['points'] = missing['points'][1:]
+        with self.assertRaisesRegex(ValueError, 'not an authored 2.12 LALO'):
+            self.links(authored=encode(missing))
+

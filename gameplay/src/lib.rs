@@ -100,6 +100,7 @@ mod death_notifications;
 mod development_bot_movement;
 pub mod development_hospital_health;
 pub mod development_spawn_correction;
+mod domination_aircraft_links;
 pub mod domination_callbacks;
 pub mod domination_control;
 pub mod domination_fsp;
