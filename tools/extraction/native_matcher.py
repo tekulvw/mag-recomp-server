@@ -604,10 +604,23 @@ class Matcher:
         return guard(image, address, role)
 
     def role_search(self, bounds, old_address, role):
-        """Unique 2.12 instruction in `bounds` with the v1 instruction's shape and role."""
+        """Unique 2.12 instruction in `bounds` with the v1 instruction's shape and role.
+
+        A role with `"search": "image"` (identity roles only: `loads_string`, `follows_string`)
+        is searched over the whole 2.12 text when `bounds` is unknown or holds no match, so a string identity
+        can place code whose function the code similarity cannot single out.
+        """
         shape = mask_offsets(self.old.word(old_address))
-        found = [address for address in range(bounds[0], bounds[1], 4)
-                 if mask_offsets(self.new.word(address)) == shape and guard(self.new, address, role)]
+        found = [] if bounds is None else [
+            address for address in range(bounds[0], bounds[1], 4)
+            if mask_offsets(self.new.word(address)) == shape and guard(self.new, address, role)]
+        if not found and role.get('search') == 'image':
+            require('loads_string' in role or 'follows_string' in role,
+                    'Only string identity roles may search the whole image')
+            for start, values in self.new.text_words():
+                for index, word in enumerate(values):
+                    if mask_offsets(word) == shape and guard(self.new, start + 4 * index, role):
+                        found.append(start + 4 * index)
         return found
 
     def reference(self, spec):
@@ -675,7 +688,8 @@ class Matcher:
                 if len(places) == 1 and None not in places:
                     mapped, how = mapping[address], 'block_twins_agree'
                     bounds = self.new.function(mapped)
-        if role is not None and (mapped is None or not guard(self.new, mapped, role)) and bounds is not None:
+        if role is not None and (mapped is None or not guard(self.new, mapped, role)) and (
+                bounds is not None or role.get('search') == 'image'):
             found = self.role_search(bounds, address, role)
             result['role_candidates'] = [hexa(x) for x in found]
             if role.get('select') == 'last' and found:
@@ -867,6 +881,15 @@ def guard(image, address, role):
     within N instructions and before being redefined, to displacement D off the stack
     pointer with the same store width as in v1 (`store_opcode`).
 
+    role = {"struct_field": K, "store_opcode": OP, "within": N}: an immediate (li or ori) whose
+    result register is stored, within N instructions and before being redefined, to D off the
+    stack pointer, where the function also takes the address of a frame structure at D - K
+    (addi r, r1, D - K): field K of a structure on the frame, wherever the frame puts it.
+
+    role = {"loads_string": S, "indirection": 1|2}: a TOC word load whose cell holds a pointer
+    (or a pointer to a pointer) to the C string S. role = {"follows_string": S, "indirection": I,
+    "within": N}: an immediate (li or ori) with such a load among the N instructions before it.
+
     role = {"compare": "gt"|"le"|"lt"|"ge", "reaches_displacement": D, "within": N} at a TOC
     float load:
     the next fcmpu (within `compare_within` instructions, default 3, with no branch between)
@@ -876,6 +899,16 @@ def guard(image, address, role):
     a store to D off the stack pointer.
     """
     within = int(role.get('within', 8))
+    if 'loads_string' in role:
+        return string_at(image, address, int(role.get('indirection', 1))) == role['loads_string']
+    if 'follows_string' in role:
+        if image.word(address) >> 26 not in (14, 24):
+            return False
+        indirection = int(role.get('indirection', 1))
+        return any(string_at(image, address - 4 * step, indirection) == role['follows_string']
+                   for step in range(1, within + 1))
+    if 'struct_field' in role:
+        return struct_field(image, address, int(role['struct_field']), int(role['store_opcode']), within)
     if 'stores_to' in role:
         register = (image.word(address) >> 21) & 31
         for step in range(1, within + 1):
@@ -942,6 +975,46 @@ def guard(image, address, role):
         if op in (16, 19) or (op == 18 and word & 1):
             return False  # the decision must be immediate: no further test or call on the path
         cursor += 4
+    return False
+
+
+def string_at(image, address, indirection):
+    """The C string a TOC word load at `address` reaches through `indirection` pointers, else None."""
+    try:
+        word = image.word(address)
+        if word >> 26 != 32 or (word >> 16) & 31 != 2:
+            return None
+        cell = image.toc_reference(address)
+        return data_value(image, cell, 'tocptr2_cstring' if indirection == 2 else 'tocptr_cstring')
+    except (ValueError, struct.error):
+        return None
+
+
+def struct_field(image, address, field, store_opcode, within):
+    """See `guard`: an immediate stored to field `field` of a frame structure."""
+    word = image.word(address)
+    op = word >> 26
+    if op == 14 and (word >> 16) & 31 == 0:      # li rD, value
+        register = (word >> 21) & 31
+    elif op == 24:                               # ori rA, rS, value
+        register = (word >> 16) & 31
+    else:
+        return False
+    for step in range(1, within + 1):
+        other = image.word(address + 4 * step)
+        code = other >> 26
+        if code in (36, 38, 44) and (other >> 21) & 31 == register and (other >> 16) & 31 == 1:
+            if code != store_opcode:
+                return False
+            base = signed16(other & 0xffff) - field
+            start, end = image.function(address)
+            return any(w >> 26 == 14 and (w >> 16) & 31 == 1 and signed16(w & 0xffff) == base
+                       for w in image.words(start, end))
+        writes = (other >> 16) & 31 if code in (24, 25, 26, 27, 28, 29, 21, 30, 31) else (other >> 21) & 31
+        if code in (14, 15, 24, 25, 26, 27, 28, 29, 21, 30, 32, 34, 40, 42) and writes == register:
+            return False
+        if code == 31 and (other >> 21) & 31 == register:   # X-form: conservatively a redefinition
+            return False
     return False
 
 

@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "format": "mag_native_match_targets",
+  "description": "Wave 3 ground lane, Helo sub-lane: v1.0 retail engine places whose 2.12 counterparts the Helo models and damage projectors read: the Helo rigid body's collision filter layer and motion type (fields of the body construction info on the frame), the initial flight delay scale, the random source and flight update code, and the property keys the Helo, path-controller and damage-property registrations read. Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+  "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+  "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "functions": [
+    {
+      "name": "helo_models.random_30bit_source",
+      "v1_address": "00cd75ec"
+    },
+    {
+      "name": "helo_models.flight_update",
+      "v1_address": "007f7238"
+    }
+  ],
+  "references": [
+    {
+      "name": "helo_models.flight_update_anchor",
+      "v1_instruction": "007f7634",
+      "kind": "toc_f32"
+    },
+    {
+      "name": "helo_models.body_motion_type",
+      "v1_instruction": "007f62e4",
+      "kind": "simm",
+      "scope": "helo_models.flight_update_anchor",
+      "scope_offset": -7,
+      "role": {
+        "struct_field": 180,
+        "store_opcode": 38,
+        "within": 6
+      }
+    },
+    {
+      "name": "helo_models.body_collision_filter_layer",
+      "v1_instruction": "007f6470",
+      "kind": "uimm",
+      "scope": "helo_models.flight_update_anchor",
+      "scope_offset": -7,
+      "role": {
+        "struct_field": 0,
+        "store_opcode": 36,
+        "within": 6
+      }
+    },
+    {
+      "name": "helo_models.initial_delay_random_scale",
+      "v1_instruction": "007f7084",
+      "kind": "toc_f32",
+      "scope": "helo_models.flight_update_anchor",
+      "scope_offset": -2
+    },
+    {
+      "name": "helo_models.max_hitpoints_key",
+      "v1_instruction": "00467630",
+      "kind": "tocptr2_cstring",
+      "role": {
+        "loads_string": "MaxHitpoints",
+        "indirection": 2,
+        "search": "image"
+      }
+    },
+    {
+      "name": "helo_models.max_hitpoints_field_offset",
+      "v1_instruction": "0046763c",
+      "kind": "simm",
+      "role": {
+        "follows_string": "MaxHitpoints",
+        "indirection": 2,
+        "within": 4,
+        "search": "image"
+      }
+    },
+    {
+      "name": "helo_models.acceleration_key",
+      "v1_instruction": "0046b1f0",
+      "kind": "tocptr2_cstring",
+      "role": {
+        "loads_string": "AccelerationSpeedUpPathTime",
+        "indirection": 2,
+        "search": "image"
+      }
+    },
+    {
+      "name": "helo_models.braking_key",
+      "v1_instruction": "0046b2b0",
+      "kind": "tocptr2_cstring",
+      "role": {
+        "loads_string": "DestinationSlowDownPathTime",
+        "indirection": 2,
+        "search": "image"
+      }
+    },
+    {
+      "name": "helo_models.hover_delay_key",
+      "v1_instruction": "0046ba5c",
+      "kind": "tocptr2_cstring",
+      "role": {
+        "loads_string": "HoverPosDelayTime",
+        "indirection": 2,
+        "search": "image"
+      }
+    },
+    {
+      "name": "helo_models.flight_start_delay_key",
+      "v1_instruction": "0046bc30",
+      "kind": "tocptr2_cstring",
+      "role": {
+        "loads_string": "FlightStartDelayMax",
+        "indirection": 2,
+        "search": "image"
+      }
+    },
+    {
+      "name": "helo_models.placement_offset_key",
+      "v1_instruction": "00466f20",
+      "kind": "tocptr2_cstring",
+      "role": {
+        "loads_string": "Placement_Y_Offset",
+        "indirection": 2,
+        "search": "image"
+      }
+    }
+  ],
+  "sections": {
+    "helo_body": {
+      "collision_filter_layer": "helo_models.body_collision_filter_layer",
+      "motion_type": "helo_models.body_motion_type"
+    },
+    "helo_flight": {
+      "initial_delay_random_scale": "helo_models.initial_delay_random_scale",
+      "random_30bit_source": "helo_models.random_30bit_source",
+      "flight_update": "helo_models.flight_update"
+    },
+    "helo_properties": {
+      "max_hitpoints_key": "helo_models.max_hitpoints_key",
+      "max_hitpoints_field_offset": "helo_models.max_hitpoints_field_offset",
+      "acceleration_key": "helo_models.acceleration_key",
+      "braking_key": "helo_models.braking_key",
+      "hover_delay_key": "helo_models.hover_delay_key",
+      "flight_start_delay_key": "helo_models.flight_start_delay_key",
+      "placement_offset_key": "helo_models.placement_offset_key"
+    }
+  }
+}

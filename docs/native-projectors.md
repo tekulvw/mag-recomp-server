@@ -280,6 +280,17 @@ against the engine). Besides `simm`, `uimm`, `toc_<scalar>` and `tocptr_f32x4`, 
 data places can read `tocptr_cstring` / `tocptr2_cstring` (a C string behind one or two
 pointers from the TOC cell) and `tocptr_u32x2|4|8` (a table of words behind the cell).
 
+Two role kinds place code the 2.12 compiler reordered or moved. `{"struct_field": K,
+"store_opcode": OP}` holds at an immediate (`li` or `ori`) whose register is stored to a stack
+slot D such that the same function takes the address of a frame structure at D - K: field K of a
+structure on the frame, wherever each build's frame puts it (stack offsets differ between the
+builds, so `stores_to` cannot follow them). `{"loads_string": S, "indirection": 1|2}` holds at a
+TOC word load that reaches the C string S, and `{"follows_string": S, ...}` at an immediate with
+such a load among the instructions before it (a property key and the field offset registered with
+it). With `"search": "image"`, a string identity role that finds no match inside the matched
+function is searched over the whole 2.12 text and must match exactly once: property registrations
+are long runs of look-alike blocks that code similarity cannot tell apart, but their keys can.
+
 `native-targets/v212-wave3-ground.json` holds the ground-vehicle places: the destruction material
 penetration cell the vehicle property factories load (sections `ground_lifecycle` and
 `helo_damage`, with the two 2.12 ground property factories as code witnesses that must load the
@@ -287,6 +298,13 @@ same cell), the Helo inherited maximum health, the named-seat lookup the APC and
 poses rely on (`apc_seat_pose`) and the APC turret field-registration, allocation and inventory
 code (`apc_wire_code`, informational: several of those functions have no confident 2.12
 counterpart, and the worker encodes its own wire layout and converts it at the 2.12 boundary).
+
+`native-targets/v212-wave3-ground-helo.json` holds the Helo places: the collision filter layer
+and motion type the Helo rigid body is built with (`helo_body`, `struct_field` roles inside the
+Helo body builder, scoped from the matched flight update), the initial flight delay scale, the
+random source and flight update code (`helo_flight`), and the property keys the 2.12 damage-property,
+Helo and path-controller registrations read, with the field offset `MaxHitpoints` is registered at
+(`helo_properties`).
 
 The 2.12 source set also pins `main_archive`, the effective global resources: the disc main
 archive with the content patches over it (`tools/collision/overlay_levels.py --global-resources`).
