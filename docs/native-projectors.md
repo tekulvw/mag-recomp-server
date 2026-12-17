@@ -1018,3 +1018,23 @@ this repository).
   pool walk and the networked-object lookup are code witnesses; the first-free allocator's full-word
   test, slot bound and handle flag must sit in one 2.12 function and agree with the census packed-ID
   form.
+
+Sub Pen F3c findings the joiner now handles:
+
+- **Shared triggers.** 2.12 links one trigger to two demolition objectives. A decoded trigger array
+  may hold, besides all of the objective's authored triggers, triggers authored under another
+  objective of the same map; they keep their array position and are named in
+  `shared_triggers: [{token, authored_owner}]`. A token authored nowhere is refused. The Domination
+  trigger projector gives a shared trigger one `(object_index, trigger_index)` row under each
+  holder; every holder but the authored owner must name it.
+- **Generic tokens.** When many entries of a family share one name token (the 36 mounted turrets,
+  family 21, all `0x25ed4cb7`), they are counted (`generic_token`, slots in the notes) and never
+  joined by token.
+- **Level or replicated.** The object ID's 0x800000 bit says which (`source`); a client `source` tag
+  must agree.
+- **Spawn census fields** `active` (+124), `team` (+128), `user_class`, `category` and `fsp_enabled`
+  (+125) are kept as census values and compared with the authored ones in `field_check`; they never
+  replace them.
+- **Startup.** An authored start the mode's scripts move to more than one state is listed in
+  `conflicting_initial_states` and left out of `desired_mapping` (Acquisition activates its first
+  targets); a projector that needs it refuses.
