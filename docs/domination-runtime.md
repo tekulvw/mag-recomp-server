@@ -173,7 +173,9 @@ schema version 1, and these explicit source paths:
   authored-inactive one gets no request and must not have moved. A layer
   without a mission-start phase, an unobserved Active flag, or any other
   observed state is refused. The `sim_schedule` keeps its format and names
-  the 2.12 engine and the census layer as `client_source_bindings_sha256`.
+  the 2.12 engine and the census layer as `client_source_bindings_sha256`;
+  `tools/extraction/project-retail-v212-domination-sim-schedule.py` writes it
+  per census row (see docs/native-projectors.md).
 - `structural_effects` and `sequence_assets` bind both Structural and SecureHold
   sequence collision, explosions and area damage.
 - `initial_assignments` binds initial manual-tag and FRAGO state.

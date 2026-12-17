@@ -933,3 +933,32 @@ reported, not used). The Ground constructor also stores 0.8 at field 172 of an e
 object at +180; that is not the anchor. Later native writes are not claimed. The v1.0 motion,
 ordered-motion and network receipts qualified v1.0 captures; the 2.12 path takes none, and the 2.12
 client's steering and network behaviour is not re-qualified.
+
+## 2.12 Domination Sim schedule
+
+```sh
+python3 tools/extraction/project-retail-v212-domination-sim-schedule.py --source-set retail-v2.12 \
+  --retail-elf ENGINE --native-witnesses WITNESSES --metadata DOMINATION_METADATA \
+  --census-objectives OBJECTIVE_LAYER --census-core CORE_LAYER --output SIM_SCHEDULE
+```
+
+Writes the worker's `sim_schedule` (`mag_domination_structural_sim_schedule_v1`) for one Domination
+map and census row: `retail_elf_sha256` is the 2.12 engine, `metadata_sha256` the 2.12 Domination
+metadata, `client_source_bindings_sha256` the census objective layer the row's catalog is bound by,
+and `maps` holds that one map. Only retail-v2.12 has a producer (the v1.0 schedule was made outside
+this repository).
+
+- Order: the objective layer's `ordered_tokens` with `ordered_tokens_basis:
+  v212_tick_walk_ascending_slot` (automatic ObjectIDs, family 13 filled from slot 0). Any other
+  basis, an objective the census did not bind to slots 0..n-1 in that order, a script-created or
+  dynamic objective in the walked slots, a token outside the authored 2.12 objective inventory or an
+  authored objective neither ordered nor reported unbound is refused. The Domination core layer of
+  the same census join must carry the same `sim_schedule.ordered_tokens`, and the layer's proof note
+  must name the 2.12 update, pool-walk and allocator code the witnesses matched.
+- Engine facts: the `w4simsched_*` sections of `native-targets/v212-wave4-simsched.json`, re-read from
+  the 2.12 engine. `completed_predicate` is the pair of states the base objective completion
+  predicate accepts; the 2.12 Sim SecureAndHold and Structural vtables (found by their run-time type
+  names) must hold that predicate at the slot the base objective vtable uses. The update walk, the
+  pool walk and the networked-object lookup are code witnesses; the first-free allocator's full-word
+  test, slot bound and handle flag must sit in one 2.12 function and agree with the census packed-ID
+  form.

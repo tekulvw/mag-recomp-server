@@ -1217,6 +1217,15 @@ fn census_layer(metadata: &str) -> Value {
 /// Domination setup from a census-bound 2.12 catalog whose binding capture
 /// and startup proof are `layer`, on the level `(archive, clv)`.
 fn census_setup(layer: &Value, level: (&str, &str)) -> Result<Setup, &'static str> {
+    census_setup_with_schedule(layer, level, |_| {})
+}
+
+/// As [`census_setup`], with the Sim schedule changed by `edit` first.
+fn census_setup_with_schedule(
+    layer: &Value,
+    level: (&str, &str),
+    edit: impl Fn(&mut Value),
+) -> Result<Setup, &'static str> {
     let engine = crate::retail_build::V212.engine;
     let metadata = "1".repeat(64);
     let layer_raw = layer.to_string().into_bytes();
@@ -1282,14 +1291,15 @@ fn census_setup(layer: &Value, level: (&str, &str)) -> Result<Setup, &'static st
     })
     .to_string()
     .into_bytes();
-    let schedule = json!({
+    let mut schedule = json!({
         "schema":"mag_domination_structural_sim_schedule_v1",
         "status":"RETAIL_SIM_SOURCE_ORDER_AND_COMPLETION_PREDICATE_BOUND",
         "retail_elf_sha256":engine,"metadata_sha256":metadata,"client_source_bindings_sha256":census,
         "completed_predicate":[5,7],
         "maps":[{"map":BAKU,"ordered_tokens":["0x0000000a","0x0000000b"]}],
-    })
-    .to_string();
+    });
+    edit(&mut schedule);
+    let schedule = schedule.to_string();
     Setup::from_sources(
         catalog,
         &spawns,
@@ -1298,6 +1308,51 @@ fn census_setup(layer: &Value, level: (&str, &str)) -> Result<Setup, &'static st
         schedule.as_bytes(),
         &fsp_raw,
     )
+}
+
+/// The 2.12 Sim schedule producer
+/// (`tools/extraction/project-retail-v212-domination-sim-schedule.py`) writes
+/// one schedule per census row: the 2.12 engine, the 2.12 metadata and the
+/// census objective layer the catalog is bound by, with its own provenance
+/// blocks beside the fields the worker reads.
+#[test]
+fn census_bound_setup_takes_the_sim_order_from_a_v212_schedule_of_the_same_layer() {
+    let metadata = "1".repeat(64);
+    let level = (BAKU_LEVEL, BAKU_CLV);
+    let setup = census_setup_with_schedule(&census_layer(&metadata), level, |schedule| {
+        schedule["source_set"] = json!("retail-v2.12");
+        schedule["order"] = json!({"basis":"v212_tick_walk_ascending_slot"});
+        schedule["engine"] = json!({"completed_predicate":{"states":[5,7]}});
+    })
+    .unwrap();
+    assert_eq!(setup.update_order, vec![0, 1]);
+    let refused = |field: &str, value: Value| {
+        census_setup_with_schedule(&census_layer(&metadata), level, |schedule| {
+            schedule[field] = value.clone();
+        })
+        .err()
+        .unwrap()
+    };
+    // Another engine (the v1.0 one), metadata or census layer is not this catalog's source.
+    for (field, value) in [
+        ("retail_elf_sha256", json!(crate::retail_build::V1.engine)),
+        ("metadata_sha256", json!("2".repeat(64))),
+        ("client_source_bindings_sha256", json!("e".repeat(64))),
+        ("completed_predicate", json!([5, 8])),
+    ] {
+        assert_eq!(
+            refused(field, value),
+            "domination_gameplay_sim_source_mismatch",
+            "{field}"
+        );
+    }
+    assert_eq!(
+        refused(
+            "maps",
+            json!([{"map":BAKU,"ordered_tokens":["0x0000000b","0x0000000a"]}])
+        ),
+        "domination_gameplay_sim_client_slot_mismatch"
+    );
 }
 
 #[test]
