@@ -463,7 +463,8 @@ class PoolCensusJoinTests(unittest.TestCase):
         census_doc = J['load_census_group']([('settled', raw(settled)), ('request', raw(request))])
         self.assertEqual(sorted(census_doc['phases']), ['first_spawn_wave', 'level_loaded'])
         self.assertEqual(census_doc['row'], {'mode': 'domination', 'attacking_faction': 0, 'defending_faction': 2,
-                                             'profile_id': MAP + '-Valor', 'label': 'dom/' + MAP + '/' + MAP + '-Valor'})
+                                             'profile_id': MAP + '-Valor', 'label': 'dom/' + MAP + '/' + MAP + '-Valor',
+                                             'raw_label': 'dom/' + MAP + '/' + MAP + '-Valor'})
         self.assertEqual(len(census_doc['sha256']), 2)
         layers = J['join'](census_doc, J['load_authored']([('authored', raw(neutral()))], MAP))
         objectives = layers['objective-slot-bindings']
@@ -760,15 +761,66 @@ class PoolCensusJoinTests(unittest.TestCase):
         bad['families']['13']['rows'][0]['decoded']['triggers'] = [h(0x22229999)]
         with self.assertRaisesRegex(ValueError, 'authored under no objective of this map'):
             run(bad)
-        # A replicated entry (0x800000 clear) is read as such; a source tag that disagrees is refused.
+        # Without a tag the 0x800000 bit decides; the normaliser's source tag wins when present.
         replicated = client_doc('settled', {**families, 2: [(0, SPAWN['helo'])]}, decoded)
         row = replicated['families']['2']['rows'][0]
         row['packed_id'] = h(2 << 24)
         entry = J['load_census'](raw(replicated))['phases']['level_loaded']['families'][2]['by_slot'][0]
         self.assertEqual(entry['source'], 'replicated')
         row['source'] = 'level'
-        with self.assertRaisesRegex(ValueError, 'source tag'):
+        entry = J['load_census'](raw(replicated))['phases']['level_loaded']['families'][2]['by_slot'][0]
+        self.assertEqual(entry['source'], 'level')
+        row['source'] = 'server'
+        with self.assertRaisesRegex(ValueError, 'unknown source tag'):
             J['load_census'](raw(replicated))
+
+    def test_client_569_fields(self):
+        """mag-recomp #569: source tags, replicated rows, turret parents, raw mismatch, supersession,
+        canonical labels and per-offset timed files."""
+        families = {13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c'])],
+                    39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']),
+                         (4, SPAWN['helo']), (5, 0x33339999)],
+                    21: [(0, 0x25ed4cb7), (1, 0x25ed4cb7)]}
+        decoded = {(21, 0): {'parent': {'offset': 64, 'family': 37, 'slot': 0, 'packed_id': h(37 << 24 | 0x800000),
+                                        'token': h(0x44445555), 'source': 'level'}},
+                   (21, 1): {'parent': {'family': 14, 'slot': 3, 'allocated': False}},
+                   (13, 2): {'state': 0, 'forward_spawn': {'family': 39, 'slot': 2, 'token': h(SPAWN['fwd']),
+                                                           'source': 'level'}},
+                   (13, 0): {'state': 0}, (13, 1): {'state': 0}}
+        doc = client_doc('settled', families, decoded)
+        for item in doc['families']['39']['rows']:
+            item['source'] = 'level'
+        # A creator-named spawn slot (no 0x800000): never joined, even with a token no catalog knows.
+        extra = doc['families']['39']['rows'][5]
+        extra.update(packed_id=h(39 << 24 | 5), source='replicated')
+        doc['families']['39']['rows'][1]['raw_mismatch'] = [{'file': 'a', 'field': 'team', 'raw': 1, 'observer': 0}]
+        doc['superseded'] = [{'file': 'pool-census-001.json', 'superseded_by': 'pool-census-002.json'}]
+        doc['label'] = 'dom/test/' + MAP + '-Valor'
+        doc['row']['canonical_label'] = f'dom/{MAP}/{MAP}-Valor'
+        timed = client_doc('timed', {13: families[13]}, {(13, s): {'state': 0} for s in range(3)})
+        timed.update(offset_ms=15000, label=doc['label'])
+        timed['row']['canonical_label'] = doc['row']['canonical_label']
+        census = J['load_census_group']([('s', raw(doc)), ('t', raw(timed))])
+        self.assertEqual(census['row']['label'], f'dom/{MAP}/{MAP}-Valor')
+        self.assertEqual(census['row']['raw_label'], 'dom/test/' + MAP + '-Valor')
+        self.assertIn('mission_started', census['phases'])
+        self.assertTrue(any('raw body and observer decode differ' in note for note in census['unresolved']))
+        self.assertTrue(any('superseded snapshot pool-census-001.json' in note for note in census['unresolved']))
+        layers = J['join'](census, J['load_authored']([('a', raw(neutral()))], MAP))
+        spawns = layers['spawn-pool-bindings']
+        self.assertEqual(len(spawns['points']), 5)
+        self.assertEqual(spawns['replicated_entries'], [{'family': 39, 'slot': 5, 'packed_id': h(39 << 24 | 5),
+                                                         'token': h(0x33339999)}])
+        self.assertEqual(spawns['forward_spawns'][0]['spawn_token'], h(SPAWN['fwd']))
+        turrets = layers['supply-bindings']['turrets']
+        self.assertEqual([(row['slot'], row['generic_token'], row['parent']) for row in turrets], [
+            (0, '0x25ed4cb7', {'family': 37, 'slot': 0, 'token': h(0x44445555), 'source': 'level', 'allocated': True}),
+            (1, '0x25ed4cb7', {'family': 14, 'slot': 3, 'token': None, 'source': None, 'allocated': False})])
+        # A link to an unallocated slot is refused.
+        bad = copy.deepcopy(doc)
+        bad['families']['13']['rows'][2]['decoded']['forward_spawn']['allocated'] = False
+        with self.assertRaisesRegex(ValueError, 'unallocated slot'):
+            J['load_census_group']([('s', raw(bad))])
 
     def test_client_normaliser_refusals(self):
         base = {13: [(0, OBJ['a'])], 39: [(0, SPAWN['s0'])]}
