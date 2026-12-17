@@ -424,6 +424,7 @@ must be that build's, so a v1.0 file never completes a 2.12 set or the reverse:
 | `mag_domination_structural_effect_inputs_v1` | `collision_lookup_archives` [2.12 `main_archive`, 2.12 `game_archive`] only with the catalog's `map`, `level_archive_sha256` and `level_clv_sha256` a pinned 2.12 level |
 | `mag_private_retail_hospital_hulks_v1`, `mag_private_retail_domination_helo_models_v1` | with the 2.12 engine: the 2.12 `main_archive` (and `game_archive` for helo models); a v1.0 archive with the 2.12 engine is refused |
 | Domination `mission_start` (census-bound catalog) | the census objective layer named as binding capture and startup proof, see [domination-runtime.md](domination-runtime.md) |
+| `mag_domination_hospital_allocation_v1` (census allocation) | `qualification: v212_pool_census`, `source_set: retail-v2.12`, the 2.12 engine, `client_entity_family: 14`, `supply_bindings_sha256` and `census_sha256` digests, and the map row's pinned 2.12 level and CLV, equal to the spawn catalog's; none of the three v1.0 premise flags. A v1.0 allocation keeps its premises and may carry no 2.12 identity |
 | active ability map bindings | `source.retail_elf_sha256` the 2.12 engine only with the map's pinned 2.12 level and CLV |
 | ground damage policy (`acquisition_ground_damage`, Domination `core.ground_damage`) | 11 hit-area rows (2.12) or 16 (v1.0); a hit location past the last row is refused |
 
