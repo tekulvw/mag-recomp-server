@@ -17,6 +17,9 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import native_matcher  # noqa: E402
+import source_sets  # noqa: E402
 COMBAT = runpy.run_path(str(HERE / 'project-retail-combat.py'))
 MAP = runpy.run_path(str(HERE / 'retail_map_helpers.py'))
 NATIVE = runpy.run_path(str(HERE / 'extract-retail-falling-damage.py'))
@@ -32,6 +35,23 @@ SCRIPT_ROOT = '/run/mag/ps3/scripts/'
 POSE_SCOPE = 'retail_root0_identity_fallback'
 PASSENGER_SCOPE = 'retail_unresolved_passenger_node_zero_local_pose'
 ALLOCATION_SCOPE = 'successful_production_fresh_level_load'
+
+# 2.12 identities. Every 2.12 input is checked against the retail-v2.12 source set; the 2.12
+# hospital, hulk and vehicle models are content-patch members, so they come from `main_archive`
+# (the disc main archive with the patches over it), never from the disc main archive alone.
+V212 = source_sets.V212
+V212_ENGINE_SHA256 = source_sets.identity(V212, 'engine')
+V212_GAME_ARCHIVE_SHA256 = source_sets.identity(V212, 'game_archive')
+V212_MAIN_ARCHIVE_SHA256 = source_sets.identity(V212, 'main_archive')
+V212_ITEMS_SHA256 = source_sets.identity(V212, 'items')
+V212_EMPLACEMENT_FAMILY = 14  # the 2.12 client's emplacement/hospital entity family (v1.0: 13)
+ARMORY_PROFILES = COMBAT['ARMORY_PROFILES']
+# Leading digits of v1.0 native capture and binding evidence a 2.12 document may never name, besides
+# every v1.0 source-set role (the v1.0 engine is allowed only as a matcher reference inside native maps
+# and witness documents, which these projectors never copy into their outputs).
+V1_EVIDENCE_PREFIXES = ('b49c9435', '41c2a44a', '38703201', 'f6d0c674', '966d7baa', 'b6c620d5', '7ef4dd3e',
+                        'feb5f988', '81795b79', 'fe65e513', 'b357122a', 'a079de3c', 'bec8db0f', '4deaeb25',
+                        '0089f0d6', '232cbc05', '35380d1f', 'bad8cab1')
 
 
 def name_token(name):
@@ -128,6 +148,84 @@ def require_item_binding(catalog_raw, binding_raw, read_game):
         require(members[member] == catalog['sources'][filename]['sha256'],
                 f'original item catalog source member differs for {filename}')
     return catalog, ids, members
+
+
+def refuse_v1(raw, what):
+    """Refuse a 2.12 input that names a v1.0 source-set identity or v1.0 capture evidence."""
+    text = raw.decode('utf-8', 'replace') if isinstance(raw, (bytes, bytearray)) else str(raw)
+    v1 = {row['sha256'] for row in source_sets.get(source_sets.V1)['roles'].values()}
+    found = sorted({value for value in re.findall('[0-9a-f]{64}', text)
+                    if value in v1 or value.startswith(V1_EVIDENCE_PREFIXES)})
+    require(not found, f'{what} names v1.0 evidence {found[0][:8] if found else ""}')
+
+
+def open_v212_archives(game_raw, main_raw):
+    """The 2.12 script overlay and global-resources overlay, each checked against the source set."""
+    source_sets.check(V212, 'game_archive', game_raw)
+    source_sets.check(V212, 'main_archive', main_raw)
+    game, main_archive = map(NATIVE['Psarc'], (game_raw, main_raw))
+    return (lambda name: archive_member(game, name), lambda name: archive_member(main_archive, name),
+            main_archive)
+
+
+def require_armory_binding(catalog_raw, armory_raw, read_game):
+    """2.12 counterpart of `require_item_binding`: wire IDs from the 2.12 Armory.
+
+    The catalog must be the 2.12 source set's `items`, extracted from its `game_archive`; the
+    Armory must be bound to the 2.12 engine. Returns (catalog, authored ref -> wire ID, members).
+    """
+    source_sets.check(V212, 'items', catalog_raw)
+    catalog, armory = map(parse, (catalog_raw, armory_raw))
+    require(catalog['schema_version'] == 2 and catalog['application_id'] == 20231
+            and catalog['build']['source_archive_sha256'] == V212_GAME_ARCHIVE_SHA256,
+            'item catalog is not extracted from the 2.12 game archive')
+    require(armory.get('schema_version') == 1 and armory.get('application_id') == 20231
+            and armory.get('profile') in ARMORY_PROFILES and armory.get('engine_sha256') == V212_ENGINE_SHA256,
+            'Armory is not the 2.12 Armory')
+    refuse_v1(armory_raw, '2.12 Armory')
+    ids = COMBAT['armory_binding'](catalog, armory)
+    members = {}
+    for filename in ('item_list.zpr', 'weapons.lua', 'hitscanammo.lua', 'projectileammo.lua'):
+        member = SCRIPT_ROOT + filename
+        members[member] = sha(read_game(member))
+        require(members[member] == catalog['sources'][filename]['sha256'],
+                f'2.12 item catalog source member differs for {filename}')
+    return catalog, ids, members
+
+
+def native_values(witnesses_raw, engine_raw, section, kinds):
+    """One complete section of the 2.12 native witnesses, every value re-read from the 2.12 engine.
+
+    `kinds` maps each field to its matcher kind (`simm`, `uimm`, `toc_f32`, `tocptr_cstring`, ...) or
+    to `code` for a code witness (a matched function: its 2.12 bounds and code hashes). A section
+    without a confident 2.12 counterpart for every field is refused; nothing is filled from v1.0.
+    """
+    engine = source_sets.check(V212, 'engine', engine_raw)
+    document = parse(witnesses_raw)
+    require(document.get('source_set') == V212, 'native witnesses are not for ' + V212)
+    row = native_matcher.witness_section(document, engine, section)
+    require(set(row['values']) == set(kinds), f'native witness section {section} has different fields')
+    image = native_matcher.Image(engine_raw)
+    for field, kind in kinds.items():
+        place, value = row['places'][field], row['values'][field]
+        if kind == 'code':
+            start, end = int(value['start'], 16), int(value['end_exclusive'], 16)
+            masked = sha(b''.join(native_matcher.struct.pack('>I', native_matcher.mask_relocations(word))
+                                  for word in image.words(start, end)))
+            require(image.function(start) == (start, end) and masked == value['masked_sha256']
+                    and sha(image.read(start, end - start)) == value['sha256'],
+                    f'native code witness differs in the 2.12 engine: {section}.{field}')
+            continue
+        if 'v212_instruction' in place:
+            actual, target = native_matcher.Matcher.value(image, int(place['v212_instruction'], 16), kind, {})
+            require(target is None or native_matcher.hexa(target) == place.get('v212_address'),
+                    f'native witness place differs in the 2.12 engine: {section}.{field}')
+        else:  # a data place several instructions agree on
+            actual = native_matcher.data_value(image, int(place['v212_address'], 16), kind)
+        require(actual == value, f'native witness disagrees with the 2.12 engine: {section}.{field}')
+    return {'section': section, 'retail_elf_sha256': engine, 'native_witnesses_sha256': sha(witnesses_raw),
+            'native_map_sha256': document.get('native_map_sha256'), 'values': row['values'],
+            'places': row['places']}
 
 
 def weapon_binding(catalog, ids, faction, name, slot):
