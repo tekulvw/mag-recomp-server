@@ -8,7 +8,7 @@ Two steps, 2.12 only (`--source-set retail-v2.12`; a v1.0 input fails and names 
   insertion, 7 motor pool, 9 Escort) is listed from the 2.12 authored spawn extraction
   (`extract-retail-spawns.py --source-set retail-v2.12`, whose CLV must be the set's pinned CLV):
   token, spawn type, user class, category, team, authored active flag, vehicle type token, squad
-  links, position and the rotation quaternion of the authored Euler angles.
+  links, position and the rotation quaternion of the authored Euler angles (canonical sign, w >= 0).
 - For each wheeled registry type those points name and each faction, the modifier-0 variant's facts
   are read from the 2.12 game archive overlay: properties member and hash, placement offset, health
   (quarter points), physical seats, passenger seats, authored and worker maximum occupancy, wheel
@@ -83,6 +83,11 @@ def vector(text, label):
     values = [float(v) for v in str(text).split()] if isinstance(text, str) else list(text)
     require(len(values) == 3 and all(math.isfinite(v) for v in values), f'invalid {label}')
     return values
+
+
+def canonical_quaternion(value):
+    """The unit quaternion of an orientation with a non-negative w (q and -q are the same rotation)."""
+    return [-v for v in value] if value[3] < 0 else list(value)
 
 
 def literal(raw, name):
@@ -199,7 +204,8 @@ def authored(game_raw, main_raw, extractions):
                                 for link in point['squad_links']],
                 'source_transform': {'position_xyz': point['position_xyz'],
                                      'rotation_euler_degrees': point['rotation_xyz'],
-                                     'rotation_xyzw': helpers['euler_quaternion'](point['rotation_xyz'])}})
+                                     'rotation_xyzw': canonical_quaternion(
+                                         helpers['euler_quaternion'](point['rotation_xyz']))}})
         points.sort(key=lambda row: row['token'])
         maps.append({'map': name, 'level_archive_sha256': source['archive_sha256'],
                      'level_clv_sha256': source['clv_sha256'], 'authored_spawns_sha256': sha(raw),

@@ -374,7 +374,8 @@ def v212_bindings(layer_raw, authored_map):
     authored = {int(row['name_token'], 16): row for row in authored_map['points']}
     require(set(layer['points']) == set(authored), 'Census spawn layer differs from the authored 2.12 points')
     points = [dict(token=value, index=row['index'], position=authored[value]['position_xyz'],
-                   rotation_xyzw=helpers['euler_quaternion'](authored[value]['rotation_xyz']))
+                   rotation_xyzw=runpy.run_path(str(TOOLS / 'project-retail-v212-ground-sources.py'))[
+                       'canonical_quaternion'](helpers['euler_quaternion'](authored[value]['rotation_xyz'])))
               for value, row in sorted(layer['points'].items(), key=lambda item: item[1]['index'])]
     return dict(format='mag_spawn_bindings', schema_version=1, qualification=V212_QUALIFICATION, map_name=name,
                 level_archive_sha256=authored_map['source']['archive_sha256'],
