@@ -699,10 +699,40 @@
       "limitations": "Opt-in bounded core policy keeps Helo human insertion unavailable until the independent carrier backend is qualified. Initial catalogs alone do not enable gameplay."
     },
     {
+      "output": "domination-helo-aircraft-links.json",
+      "status": "external-proof",
+      "command": "project-retail-domination-helo.py --source-set retail-v2.12 --mode aircraft-links --spawn-catalog SPAWNS --core-bindings CORE --output OUTPUT",
+      "inputs": "A census-bound 2.12 Domination spawn catalog and the same census's mag_v212_domination_core_bindings layer",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. Records the 2.12 client families (Helo 2, spawn 39) and packed IDs as the census has them; no census, no links."
+    },
+    {
+      "output": "domination-helo-paths.json",
+      "status": "direct",
+      "command": "project-retail-domination-helo-paths.py --source-set retail-v2.12 --level MAP=LEVEL_ARCHIVE ... --output OUTPUT",
+      "inputs": "The 2.12 clean level overlays of Baku, Canal and Unalaska",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. Authored spline per Helo spawn point from the level path table; runtime flight evaluation is the worker's."
+    },
+    {
+      "output": "domination-helo-models.json",
+      "status": "direct",
+      "command": "project-retail-domination-helo-models.py --source-set retail-v2.12 --elf ELF --game-archive GAME --main-archive MAIN --native-witnesses WITNESSES --output OUTPUT",
+      "inputs": "2.12 engine, game archive, main archive overlay and native witnesses",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. Properties, seats, flight timing and the single physics resource per faction; engine facts from the native witnesses."
+    },
+    {
       "output": "domination-helo-fleet.json",
       "status": "external-proof",
-      "command": "project-retail-domination-helo.py --spawn-catalog SPAWNS --aircraft-links LINKS --paths PATHS --models MODELS --output OUTPUT",
-      "inputs": "Exact Domination spawn bytes and independently qualified original aircraft allocation, spline, model, seat and body receipts",
+      "command": "project-retail-domination-helo.py --source-set SET --spawn-catalog SPAWNS --aircraft-links LINKS --paths PATHS --models MODELS --output OUTPUT",
+      "inputs": "Exact Domination spawn bytes and qualified aircraft link, spline, model, seat and body receipts of the same source set (2.12: the census aircraft links, project-retail-domination-helo-paths.py and project-retail-domination-helo-models.py outputs)",
       "dependencies": [
         "Python 3.11+ standard library"
       ],
@@ -731,8 +761,8 @@
     {
       "output": "domination-helo-damage.json",
       "status": "direct",
-      "command": "project-retail-domination-helo-damage.py --elf ELF --game-archive GAME --models MODELS --output OUTPUT",
-      "inputs": "Supported original retail ELF/game archive and qualified matching Helo model receipt",
+      "command": "project-retail-domination-helo-damage.py --source-set SET --elf ELF --game-archive GAME --models MODELS [--native-witnesses WITNESSES] --output OUTPUT",
+      "inputs": "Supported retail ELF/game archive and the matching Helo model receipt; 2.12 adds the native witnesses",
       "dependencies": [
         "Python 3.11+ standard library"
       ],
