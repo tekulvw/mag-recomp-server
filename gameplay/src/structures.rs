@@ -130,21 +130,48 @@ struct Placement {
 struct Source {
     properties_zip_member: String,
 }
+/// A hospital allocation: the v1.0 conditional source model (three premises
+/// of an ordinary fresh production level load), or a 2.12 allocation observed
+/// by a client pool census (`project-retail-domination-hospitals.py`
+/// `census_allocation`), which carries the 2.12 identity in place of the
+/// premises.
 #[derive(Deserialize)]
 struct HospitalAllocation {
     format: String,
     allocation_scope: String,
-    fresh_family13_pool: bool,
-    all_initial_class4_creations_succeed: bool,
-    production_without_early_other_class4_creations: bool,
+    #[serde(default)]
+    fresh_family13_pool: Option<bool>,
+    #[serde(default)]
+    all_initial_class4_creations_succeed: Option<bool>,
+    #[serde(default)]
+    production_without_early_other_class4_creations: Option<bool>,
+    #[serde(default)]
+    qualification: Option<String>,
+    #[serde(default)]
+    source_set: Option<String>,
+    #[serde(default)]
+    retail_elf_sha256: Option<String>,
+    #[serde(default)]
+    client_entity_family: Option<u8>,
+    #[serde(default)]
+    supply_bindings_sha256: Option<String>,
+    #[serde(default)]
+    census_sha256: Option<Vec<String>>,
     maps: Vec<HospitalAllocationMap>,
 }
 
 #[derive(Deserialize)]
 struct HospitalAllocationMap {
     map: String,
+    #[serde(default)]
+    level_archive_sha256: Option<String>,
+    #[serde(default)]
+    level_clv_sha256: Option<String>,
     objects: Vec<HospitalIdentity>,
 }
+
+/// The 2.12 client's emplacement (field hospital) family in a census.
+const CENSUS_EMPLACEMENT_FAMILY: u8 = 14;
 
 #[derive(Deserialize)]
 struct HospitalIdentity {
@@ -154,22 +181,14 @@ struct HospitalIdentity {
 }
 
 impl HospitalAllocation {
-    fn validate(&self, placements: &HospitalPlacements) -> io::Result<()> {
-        let mut maps = self
-            .maps
-            .iter()
-            .filter(|map| map.map == placements.map_name);
-        let map = maps
-            .next()
-            .ok_or_else(|| invalid("missing qualified hospital allocation"))?;
-        if self.format != "mag_domination_hospital_allocation_v1"
-            || self.allocation_scope != placements.allocation_scope
-            || !self.fresh_family13_pool
-            || !self.all_initial_class4_creations_succeed
-            || !self.production_without_early_other_class4_creations
-            || maps.next().is_some()
-            || map.objects.len() != placements.placements.len()
-        {
+    /// `level`: the spawn catalog's authored (level archive, CLV).
+    fn validate(
+        &self,
+        placements: &HospitalPlacements,
+        level: (Option<&str>, Option<&str>),
+    ) -> io::Result<()> {
+        let map = self.qualified_map(&placements.map_name, &placements.allocation_scope, level)?;
+        if map.objects.len() != placements.placements.len() {
             return Err(invalid("hospital allocation scope mismatch"));
         }
         let mut observed = BTreeMap::new();
@@ -194,6 +213,72 @@ impl HospitalAllocation {
             return Err(invalid("hospital allocation identity mismatch"));
         }
         Ok(())
+    }
+
+    /// The allocation's single row for `map_name`, once its premise holds:
+    /// the three v1.0 premises with no 2.12 identity, or a complete 2.12
+    /// census identity (2.12 engine, family 14, supply layer and census
+    /// digests, the map's pinned 2.12 level, equal to the spawn catalog's)
+    /// with none of the v1.0 premises.
+    fn qualified_map(
+        &self,
+        map_name: &str,
+        scope: &str,
+        level: (Option<&str>, Option<&str>),
+    ) -> io::Result<&HospitalAllocationMap> {
+        use crate::retail_build::{V212, digest};
+        let mut maps = self.maps.iter().filter(|map| map.map == map_name);
+        let map = maps
+            .next()
+            .ok_or_else(|| invalid("missing qualified hospital allocation"))?;
+        if self.format != "mag_domination_hospital_allocation_v1"
+            || self.allocation_scope != scope
+            || maps.next().is_some()
+        {
+            return Err(invalid("hospital allocation scope mismatch"));
+        }
+        let premises = [
+            self.fresh_family13_pool,
+            self.all_initial_class4_creations_succeed,
+            self.production_without_early_other_class4_creations,
+        ];
+        let census_fields = self.source_set.is_some()
+            || self.client_entity_family.is_some()
+            || self.supply_bindings_sha256.is_some()
+            || self.census_sha256.is_some();
+        match self.qualification.as_deref() {
+            None => {
+                if premises != [Some(true); 3]
+                    || census_fields
+                    || self.retail_elf_sha256.as_deref() == Some(V212.engine)
+                {
+                    return Err(invalid("hospital allocation scope mismatch"));
+                }
+            }
+            Some(crate::objective_catalog::V212_POOL_CENSUS) => {
+                let (archive, clv) = (
+                    map.level_archive_sha256.as_deref(),
+                    map.level_clv_sha256.as_deref(),
+                );
+                if premises != [None; 3]
+                    || self.source_set.as_deref() != Some("retail-v2.12")
+                    || self.retail_elf_sha256.as_deref() != Some(V212.engine)
+                    || self.client_entity_family != Some(CENSUS_EMPLACEMENT_FAMILY)
+                    || !self.supply_bindings_sha256.as_deref().is_some_and(digest)
+                    || !self.census_sha256.as_ref().is_some_and(|census| {
+                        !census.is_empty() && census.iter().all(|value| digest(value))
+                    })
+                    || !archive
+                        .zip(clv)
+                        .is_some_and(|(archive, clv)| V212.names_level(map_name, archive, clv))
+                    || (archive, clv) != level
+                {
+                    return Err(invalid("hospital census allocation source mismatch"));
+                }
+            }
+            Some(_) => return Err(invalid("hospital allocation scope mismatch")),
+        }
+        Ok(map)
     }
 }
 
@@ -752,7 +837,15 @@ impl BunkerWorld {
             return Err(invalid("hospital prerequisite digest mismatch"));
         }
         let allocation: HospitalAllocation = serde_json::from_slice(&source)?;
-        allocation.validate(&raw)?;
+        let level: serde_json::Value =
+            serde_json::from_str(spawns.authored_source()).unwrap_or_default();
+        allocation.validate(
+            &raw,
+            (
+                level["level_archive_sha256"].as_str(),
+                level["level_clv_sha256"].as_str(),
+            ),
+        )?;
         let catalog = StructureCatalog::from_value_for_application(
             serde_json::from_slice(&structures)?,
             20231,
@@ -2510,5 +2603,110 @@ impl BunkerWorld {
         hospital.exit.as_mut().unwrap().transform.position = position;
         world.bunkers.insert(5, hospital);
         world
+    }
+}
+
+#[cfg(test)]
+mod hospital_allocation_tests {
+    use super::*;
+    use crate::retail_build::{V1, V212};
+    use serde_json::{Value, json};
+
+    const BAKU: &str = "mag_baku_final";
+    const LEVEL: &str = "d65df6f53bc824f574de5cd6be8abebe4bd552547ab2b3b8d0206fcaeead55d8";
+    const CLV: &str = "be77631333ceb10beb67c8a8145b8cc902cbece3a75a35ef1ce68b502dd3247a";
+    const SCOPE: &str = "successful_production_fresh_level_load";
+
+    fn v1() -> Value {
+        json!({"format":"mag_domination_hospital_allocation_v1","allocation_scope":SCOPE,
+            "fresh_family13_pool":true,"all_initial_class4_creations_succeed":true,
+            "production_without_early_other_class4_creations":true,"retail_elf_sha256":V1.engine,
+            "maps":[{"map":BAKU,"level_archive_sha256":"a".repeat(64),
+                "level_clv_sha256":"a".repeat(64),"objects":[]}]})
+    }
+
+    fn census() -> Value {
+        json!({"format":"mag_domination_hospital_allocation_v1","allocation_scope":SCOPE,
+            "qualification":"v212_pool_census","source_set":"retail-v2.12",
+            "retail_elf_sha256":V212.engine,"client_entity_family":14,
+            "supply_bindings_sha256":"b".repeat(64),"census_sha256":["c".repeat(64)],
+            "allocation_order":null,"description":"synthetic",
+            "maps":[{"map":BAKU,"level_archive_sha256":LEVEL,"level_clv_sha256":CLV,"objects":[]}]})
+    }
+
+    fn check(value: &Value, level: (Option<&str>, Option<&str>)) -> Result<(), String> {
+        let allocation: HospitalAllocation = serde_json::from_value(value.clone()).unwrap();
+        allocation
+            .qualified_map(BAKU, SCOPE, level)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn census_allocation_needs_the_complete_v212_identity_and_no_v1_premise() {
+        let spawn_level = (Some(LEVEL), Some(CLV));
+        assert_eq!(check(&census(), spawn_level), Ok(()));
+        let mismatch = Err("hospital census allocation source mismatch".to_owned());
+        for (pointer, value) in [
+            ("/source_set", json!("retail-v1.0")),
+            ("/retail_elf_sha256", json!(V1.engine)),
+            ("/client_entity_family", json!(13)),
+            ("/supply_bindings_sha256", json!("B")),
+            ("/census_sha256", json!([])),
+            ("/maps/0/level_archive_sha256", json!("a".repeat(64))),
+            ("/maps/0/level_clv_sha256", Value::Null),
+        ] {
+            let mut value_ = census();
+            *value_.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(check(&value_, spawn_level), mismatch, "{pointer}");
+        }
+        for key in [
+            "fresh_family13_pool",
+            "all_initial_class4_creations_succeed",
+            "production_without_early_other_class4_creations",
+        ] {
+            let mut mixed = census();
+            mixed[key] = json!(true);
+            assert_eq!(check(&mixed, spawn_level), mismatch, "{key}");
+        }
+        // The spawn catalog must be on the same 2.12 level.
+        assert_eq!(
+            check(&census(), (Some(&"a".repeat(64)), Some(CLV))),
+            mismatch
+        );
+        assert_eq!(check(&census(), (None, None)), mismatch);
+        let mut other = census();
+        other["qualification"] = json!("native_capture");
+        assert!(check(&other, spawn_level).is_err());
+    }
+
+    #[test]
+    fn v1_allocation_keeps_its_premises_and_takes_no_v212_identity() {
+        assert_eq!(check(&v1(), (None, None)), Ok(()));
+        assert_eq!(check(&v1(), (Some(LEVEL), Some(CLV))), Ok(()));
+        let scope = Err("hospital allocation scope mismatch".to_owned());
+        for key in [
+            "fresh_family13_pool",
+            "all_initial_class4_creations_succeed",
+            "production_without_early_other_class4_creations",
+        ] {
+            let mut missing = v1();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(check(&missing, (None, None)), scope, "{key}");
+            let mut false_ = v1();
+            false_[key] = json!(false);
+            assert_eq!(check(&false_, (None, None)), scope, "{key}");
+        }
+        for (key, value) in [
+            ("retail_elf_sha256", json!(V212.engine)),
+            ("source_set", json!("retail-v2.12")),
+            ("client_entity_family", json!(14)),
+            ("supply_bindings_sha256", json!("b".repeat(64))),
+            ("census_sha256", json!(["c".repeat(64)])),
+        ] {
+            let mut mixed = v1();
+            mixed[key] = value;
+            assert_eq!(check(&mixed, (None, None)), scope, "{key}");
+        }
     }
 }
