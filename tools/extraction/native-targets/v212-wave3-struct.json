@@ -1,0 +1,39 @@
+{
+ "schema_version": 1,
+ "format": "mag_native_match_targets",
+ "description": "Wave 3 structure lane: v1.0 retail engine places whose 2.12 counterparts the structure, bunker and hospital projectors need. Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+ "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+ "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+ "functions": [
+  {"name": "struct.vehicle_set_health", "v1_address": "0046697c"},
+  {"name": "struct.vehicle_state_refresh", "v1_address": "00474d30"},
+  {"name": "struct.vehicle_damage_properties", "v1_address": "00464380"}
+ ],
+ "references": [
+  {"name": "struct.dead_below_health", "v1_instruction": "0046697c", "kind": "toc_f32"},
+  {"name": "struct.light_condition_percent", "v1_instruction": "00466a14", "kind": "toc_f32"},
+  {"name": "struct.heavy_condition_percent", "v1_instruction": "00466a2c", "kind": "toc_f32"},
+  {"name": "struct.critical_condition_percent", "v1_instruction": "00466a48", "kind": "toc_f32"},
+  {"name": "struct.minimum_rebuilt_health_percent", "v1_instruction": "004643d0", "kind": "toc_f32"},
+  {"name": "struct.refresh_dead_below_health", "v1_instruction": "00474d9c", "kind": "toc_f32"},
+  {"name": "struct.refresh_light_condition_percent", "v1_instruction": "004750b4", "kind": "toc_f32"},
+  {"name": "struct.refresh_heavy_condition_percent", "v1_instruction": "004750d0", "kind": "toc_f32"},
+  {"name": "struct.refresh_critical_condition_percent", "v1_instruction": "004750f4", "kind": "toc_f32"}
+ ],
+ "sections": {
+  "struct_health": {
+   "dead_below_health": "struct.dead_below_health",
+   "light_condition_percent": "struct.light_condition_percent",
+   "heavy_condition_percent": "struct.heavy_condition_percent",
+   "critical_condition_percent": "struct.critical_condition_percent",
+   "minimum_rebuilt_health_percent": "struct.minimum_rebuilt_health_percent",
+   "refresh_dead_below_health": "struct.refresh_dead_below_health",
+   "refresh_light_condition_percent": "struct.refresh_light_condition_percent",
+   "refresh_heavy_condition_percent": "struct.refresh_heavy_condition_percent",
+   "refresh_critical_condition_percent": "struct.refresh_critical_condition_percent",
+   "set_health_code": "struct.vehicle_set_health",
+   "state_refresh_code": "struct.vehicle_state_refresh",
+   "damage_properties_code": "struct.vehicle_damage_properties"
+  }
+ }
+}

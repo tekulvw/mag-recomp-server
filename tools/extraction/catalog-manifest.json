@@ -421,7 +421,7 @@
     {
       "output": "retail-skills.json",
       "status": "external-proof",
-      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS [--native-rules NATIVE_RULES --structures-output STRUCTURES (retail-v1.0 only)]",
+      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS --structures-output STRUCTURES [--native-rules NATIVE_RULES (retail-v1.0) | --elf ENGINE --native-witnesses WITNESSES (retail-v2.12)]",
       "inputs": "Original retail archive, regenerated item catalog and external structure native_rules object",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -431,7 +431,7 @@
     {
       "output": "retail-structures.json",
       "status": "external-proof",
-      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS [--native-rules NATIVE_RULES --structures-output STRUCTURES (retail-v1.0 only)]",
+      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS --structures-output STRUCTURES [--native-rules NATIVE_RULES (retail-v1.0) | --elf ENGINE --native-witnesses WITNESSES (retail-v2.12)]",
       "inputs": "Original retail archive, regenerated item catalog and external structure native_rules object",
       "dependencies": [
         "Python 3.11+ standard library"
