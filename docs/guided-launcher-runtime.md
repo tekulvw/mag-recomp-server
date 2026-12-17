@@ -10,7 +10,8 @@ its native proof pin binds motion, ordered-update and network qualification.
 The companion projector documentation describes the external inputs.
 
 The launch path reuses authenticated current living on-foot ownership, gear 3,
-required sight slot 21, owned Skill 25, native0x0210 bytes, four common projectile slots,
+required sight slot 21, owned Skill 25 (v1.0 rules; 2.12 `acquisition: supply_depot` rules
+need no skill, since Horizon admits only kits whose items the character owns), native0x0210 bytes, four common projectile slots,
 refire fencing, duplicate detection, source collision and existing typed blast
 receivers. Three guided rounds have their own current-life budget, independent
 of stock and underbarrel reserves. Static resupply refills that same budget.
@@ -29,8 +30,9 @@ existing entity generation, which ordinary respawn does not increment. Helo and
 Hospital retain their authored allocation across flight cycles and rebuilds.
 
 With `anchor_policy=retail_constructor_seed`, the current vehicle root receives
-world-Y offsets Ground +0.8 m, Helo −2 m and Hospital +1 m, before the separate guidance
-bias. The reflected placement offset is not the guidance member. Later native
+world-Y offsets Ground +0.8 m, Helo −2 m and Hospital +1 m (v1.0 rules; 2.12 rules:
+Ground −1 m, Helo −2 m, Hospital +1 m, see [native-projectors.md](native-projectors.md)),
+before the separate guidance bias. The reflected placement offset is not the guidance member. Later native
 writes to these constructor seeds remain a fidelity boundary. Missing current
 allocation/pose or a strictly rearward target permanently latches steering loss.
 Loss keeps heading and does not switch propulsion, reacquire, or release the
