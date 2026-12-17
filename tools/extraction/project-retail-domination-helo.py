@@ -9,6 +9,22 @@ receipts exactly as before. retail-v2.12 has two steps:
   catalog: every authored Helo spawn point gets its family-2 slot. The document records the
   2.12 client families (`client_entity_family: 2`, spawn family 39) and packed IDs as the
   census has them; nothing is renumbered here.
+  With `--native-witnesses`, `--game-archive` and `--authored-spawns` it also states, for every
+  authored LALO drop zone (spawn type 5), why its vehicle request creates nothing on the server
+  (`lalo`). The rule, in our own words, from the 2.12 engine places the wave-4 Domination targets
+  (`native-targets/v212-wave4-wdom.json`, sections `w4wdom_lalo_*`) locate:
+  * the spawn point's create step looks the point's vehicle type up in the vehicle registry
+    (`vehicles.zpr` of the 2.12 game archive) and goes no further on a null result
+    (`w4wdom_lalo_create_link.lookup_null_gate` is 0); the registry walk compares each type's
+    token and yields null when none matches (`w4wdom_lalo_registry_lookup`). A type the 2.12
+    registry does not define is `v212_absent_registry_returns_null`;
+  * the vehicle factory returns null for null data and for one vehicle class
+    (`w4wdom_lalo_factory.class_gate`); a registered type every variant of which has the class
+    whose 2.12 enum value is that gate (`fixed_wing_class`, the value the engine gives
+    `VehicleClass_FixedWing`) is `v212_factory_class_returns_null`;
+  * anything else has no verdict (`server_link: null`, `engine_verified: false`); the worker
+    refuses it.
+  Every section must be complete (exact, high or medium matches) for the 2.12 engine.
 - `--mode fleet` (the default): the fleet from that document, the 2.12 Helo paths
   (`project-retail-domination-helo-paths.py`) and the 2.12 Helo models
   (`project-retail-domination-helo-models.py`). The carrier order is the family-2 slot order.
@@ -27,6 +43,7 @@ require, sha, encode = (HELPERS[key] for key in ('require', 'sha', 'encode'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_sets  # noqa: E402
 import v212_census  # noqa: E402
+HELPERS_NATIVE = runpy.run_path(str(Path(__file__).with_name('native_matcher.py')))
 
 V212_LINKS = 'mag_v212_domination_aircraft_links'
 CORE_LAYER = 'mag_v212_domination_core_bindings'
@@ -155,7 +172,7 @@ def helo_spawn_points(pool, provenance):
     return locations, authored
 
 
-def aircraft_links_v212(spawns_raw, core_raw):
+def aircraft_links_v212(spawns_raw, core_raw, lalo=None):
     """The 2.12 census Helo links of one map (2.12 families and packed IDs)."""
     spawns, pool, provenance = census_spawn_catalog(spawns_raw)
     map_name = pool['name']
@@ -188,15 +205,79 @@ def aircraft_links_v212(spawns_raw, core_raw):
     require(sorted(row['point_token'] for row in points) == sorted(by_token),
             'census has no Helo for authored Helo spawn points '
             + ', '.join(f'0x{t:08x}' for t in sorted(set(by_token) - {row['point_token'] for row in points})))
-    return encode({'format': V212_LINKS, 'schema_version': 1, 'source_set': source_sets.V212,
-                   'retail_elf_sha256': source_sets.identity(source_sets.V212, 'engine'),
-                   'map': map_name, 'level_clv_sha256': provenance['level_clv_sha256'],
-                   'qualification': v212_census.QUALIFICATION, 'core_bindings_sha256': sha(core_raw),
-                   'spawn_pool_bindings_sha256': census['layer_sha256'],
-                   'census_sha256': sorted(source['census_sha256']),
-                   'spawn_client_entity_family': v212_census.SPAWN_FAMILY,
-                   'helo': {'client_entity_family': HELO_FAMILY,
-                            'points': sorted(points, key=lambda row: row['slot'])}})
+    document = {'format': V212_LINKS, 'schema_version': 1, 'source_set': source_sets.V212,
+                'retail_elf_sha256': source_sets.identity(source_sets.V212, 'engine'),
+                'map': map_name, 'level_clv_sha256': provenance['level_clv_sha256'],
+                'qualification': v212_census.QUALIFICATION, 'core_bindings_sha256': sha(core_raw),
+                'spawn_pool_bindings_sha256': census['layer_sha256'],
+                'census_sha256': sorted(source['census_sha256']),
+                'spawn_client_entity_family': v212_census.SPAWN_FAMILY,
+                'helo': {'client_entity_family': HELO_FAMILY,
+                         'points': sorted(points, key=lambda row: row['slot'])}}
+    if lalo is not None:
+        document['lalo'] = lalo_links(locations, provenance, map_name, *lalo)
+    return encode(document)
+
+
+LALO_SPAWN_TYPE = 5
+LALO_SECTIONS = ('w4wdom_lalo_factory', 'w4wdom_lalo_create_link', 'w4wdom_lalo_registry_lookup')
+FIXED_WING = 'VehicleClass_FixedWing'
+REGISTRY_MEMBER = '/run/mag/ps3/scripts/vehicles.zpr'
+
+
+def registry_classes(registry_raw):
+    """{type token: sorted variant classes} of the 2.12 `vehicles.zpr`."""
+    parser = runpy.run_path(str(Path(__file__).with_name('extract-item-catalog.py')))
+    table = parser['normalize'](parser['Parser'](registry_raw.decode('utf-8-sig'), 'vehicles.zpr').parse())
+    type_token = runpy.run_path(str(Path(__file__).with_name('project-retail-ground-damage.py')))['type_token']
+    result = {}
+    for wrapper in table['VehicleTable']['Vehicle_Types'].values():
+        data = wrapper['VehicleTypeData']
+        token = type_token(data['Type'])
+        require(token not in result, f'ambiguous 2.12 vehicle registry token 0x{token:08x}')
+        classes = {row['VehicleData']['Class'] for group in data.values() if isinstance(group, dict)
+                   for row in (group.get('Vehicle_Data') or {}).values()}
+        result[token] = sorted(classes)
+    return result
+
+
+def lalo_links(locations, provenance, map_name, witnesses_raw, registry_raw, authored_raw):
+    """The `lalo` block: each authored LALO drop zone and the 2.12 engine path that yields no vehicle."""
+    native = HELPERS_NATIVE['witness_section']
+    document = json.loads(witnesses_raw)
+    engine = source_sets.identity(source_sets.V212, 'engine')
+    facts = {section: native(document, engine, section)['values'] for section in LALO_SECTIONS}
+    factory, link = facts['w4wdom_lalo_factory'], facts['w4wdom_lalo_create_link']
+    authored = json.loads(authored_raw)
+    require(authored['map']['map'] == map_name
+            and authored['source']['clv_sha256'] == source_sets.level_clv(source_sets.V212, map_name)
+            and authored['source']['archive_sha256'] == source_sets.identity(source_sets.V212, 'level:' + map_name),
+            f'authored spawns are not the 2.12 {map_name} level')
+    types = {v212_census.token(point['name_token'], 'authored spawn'): point for point in authored['points']}
+    registry = registry_classes(registry_raw)
+    lookup_null = link['lookup_null_gate'] == 0
+    class_null = factory['null_data_gate'] == 0 and factory['class_gate'] == factory['fixed_wing_class']
+    points = []
+    for row in sorted(provenance['unsupported_spawn_links'], key=lambda row: row['index']):
+        if row['spawn_type'] != LALO_SPAWN_TYPE:
+            continue
+        token = locations[row['index']]['token']
+        point = types.get(token)
+        require(point is not None and point['spawn_type'] == LALO_SPAWN_TYPE,
+                f'LALO spawn 0x{token:08x} is not an authored 2.12 LALO drop zone')
+        vehicle = v212_census.token(point['vehicle_type_token'], 'LALO vehicle type')
+        classes = registry.get(vehicle)
+        link_name = None
+        if classes is None and lookup_null:
+            link_name = 'v212_absent_registry_returns_null'
+        elif classes == [FIXED_WING] and lookup_null and class_null:
+            link_name = 'v212_factory_class_returns_null'
+        points.append({'point_token': token, 'spawn_point_index': row['index'], 'vehicle_type_token': vehicle,
+                       'registered_classes': classes, 'server_link': link_name,
+                       'engine_verified': link_name is not None})
+    return {'native_witnesses_sha256': sha(witnesses_raw), 'registry_sha256': sha(registry_raw),
+            'authored_spawns_sha256': sha(authored_raw), 'factory_class_gate': factory['class_gate'],
+            'points': points}
 
 
 def foreign(document, label):
@@ -305,7 +386,8 @@ def main():
     source_sets.add_argument(parser)
     parser.add_argument('--mode', choices=('fleet', 'aircraft-links'), default='fleet',
                         help='aircraft-links is the 2.12 census step')
-    for name in ('spawn-catalog', 'aircraft-links', 'paths', 'models', 'core-bindings', 'output'):
+    for name in ('spawn-catalog', 'aircraft-links', 'paths', 'models', 'core-bindings', 'output',
+                 'native-witnesses', 'game-archive', 'authored-spawns'):
         parser.add_argument('--' + name, type=Path)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
@@ -319,13 +401,24 @@ def main():
         parser.error(f'{args.mode} takes only ' + ', '.join('--' + n.replace('_', '-') for n in names))
     if args.mode == 'aircraft-links' and not v212:
         parser.error('aircraft-links is the retail-v2.12 census step')
-    inputs = [getattr(args, name) for name in names]
+    lalo_names = ('native_witnesses', 'game_archive', 'authored_spawns')
+    given = [getattr(args, name) is not None for name in lalo_names]
+    if any(given) and (args.mode != 'aircraft-links' or not all(given)):
+        parser.error('LALO verdicts need aircraft-links with --native-witnesses, --game-archive and --authored-spawns')
+    inputs = [getattr(args, name) for name in names] + ([getattr(args, n) for n in lalo_names] if all(given) else [])
     try:
         require(len({path.resolve() for path in [*inputs, args.output]}) == len(inputs) + 1,
                 'Require distinct Domination Helo inputs and output')
         raws = [path.read_bytes() for path in inputs]
         if args.mode == 'aircraft-links':
-            output = aircraft_links_v212(*raws)
+            lalo = None
+            if all(given):
+                witnesses, game, authored = raws[2:]
+                source_sets.check(source_sets.V212, 'game_archive', game)
+                psarc = runpy.run_path(str(Path(__file__).with_name('extract-retail-spawns.py')))['Psarc'](game)
+                require(psarc.names.count(REGISTRY_MEMBER) == 1, 'missing or ambiguous 2.12 vehicles.zpr')
+                lalo = (witnesses, psarc.extract(psarc.names.index(REGISTRY_MEMBER) + 1), authored)
+            output = aircraft_links_v212(*raws[:2], lalo)
         else:
             output = (project_v212 if v212 else project_v1)(*raws)
         if args.check:

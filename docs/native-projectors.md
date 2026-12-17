@@ -324,7 +324,8 @@ python3 tools/extraction/project-retail-domination-helo-damage.py --source-set r
   --elf ENGINE_2_12 --game-archive GAME_ARCHIVE --models MODELS --native-witnesses WITNESSES --output DAMAGE
 # after the census: one map's links, then its fleet
 python3 tools/extraction/project-retail-domination-helo.py --source-set retail-v2.12 --mode aircraft-links \
-  --spawn-catalog CENSUS_BOUND_SPAWNS --core-bindings CORE_LAYER --output LINKS
+  --spawn-catalog CENSUS_BOUND_SPAWNS --core-bindings CORE_LAYER \
+  --native-witnesses WDOM_WITNESSES --game-archive GAME_ARCHIVE --authored-spawns AUTHORED_SPAWNS --output LINKS
 python3 tools/extraction/project-retail-domination-helo.py --source-set retail-v2.12 \
   --spawn-catalog CENSUS_BOUND_SPAWNS --aircraft-links LINKS --paths PATHS --models MODELS --output FLEET
 ```
@@ -337,6 +338,16 @@ count and the `MaxHitpoints` registration come from the witnesses. 2.12 Helos au
 and the grenade material penetration is the value every damaging projectile ammo row shares.
 The aircraft links keep the 2.12 client families (Helo 2, spawn 39) and packed IDs as the census
 records them; the fleet orders carriers by Helo slot and needs slots 0..3.
+
+The links' `lalo` block states why each authored LALO drop zone (spawn type 5) creates no server
+vehicle on 2.12, from the engine places `native-targets/v212-wave4-wdom.json` locates (witness
+sections `w4wdom_lalo_*`; the witnesses come from the matcher run over that target file alone):
+the spawn point's create step stops on a null registry lookup, the registry walk yields null for
+a type `vehicles.zpr` does not define (`v212_absent_registry_returns_null`), and the factory
+returns null for the one class its gate names, which on 2.12 is the `VehicleClass_FixedWing`
+enum value (`v212_factory_class_returns_null`). 2.12 inserts a new class (`GroundDrone` 3)
+before `FixedWing`, so the gate moved from 3 (v1.0) to 4; the v1.0 proof labels are never 2.12
+evidence. A point without a verdict is written with `server_link: null` and the worker refuses it.
 
 The 2.12 source set also pins `main_archive`, the effective global resources: the disc main
 archive with the content patches over it (`tools/collision/overlay_levels.py --global-resources`).
@@ -481,6 +492,7 @@ must be that build's, so a v1.0 file never completes a 2.12 set or the reverse:
 | Domination `mission_start` (census-bound catalog) | the census objective layer named as binding capture and startup proof, see [domination-runtime.md](domination-runtime.md) |
 | `mag_domination_hospital_allocation_v1` (census allocation) | `qualification: v212_pool_census`, `source_set: retail-v2.12`, the 2.12 engine, `client_entity_family: 14`, `supply_bindings_sha256` and `census_sha256` digests, and the map row's pinned 2.12 level and CLV, equal to the spawn catalog's; none of the three v1.0 premise flags. A v1.0 allocation keeps its premises and may carry no 2.12 identity |
 | `mag_domination_hospital_placements_v1` (on a census allocation) | the hospital count is the census allocation's (one per authored field-hospital point, each at its census family-14 slot), not the v1.0 16 at 0..16; a slot past the worker's emplacement index range (16) is refused by name. Domination startup walks the placed hospitals' own slots |
+| Domination `core.aircraft_links` (`mag_v212_domination_aircraft_links`) | `source_set: retail-v2.12`, the 2.12 engine (also the objective catalog's), `qualification: v212_pool_census`, spawn family 39 and Helo family 2, the spawn catalog's own census layer, census digests, CLV and pinned 2.12 level. Helo and LALO counts are the catalog's authored spawn type 4 and 5 points (v1.0: 4 and 8). Each LALO point needs an engine-verified 2.12 verdict consistent with its registry classes; the v1.0 `class3_factory_returns_null` / `absent_registry_returns_null` proofs are refused |
 | active ability map bindings | `source.retail_elf_sha256` the 2.12 engine only with the map's pinned 2.12 level and CLV |
 | ground damage policy (`acquisition_ground_damage`, Domination `core.ground_damage`) | 11 hit-area rows (2.12) or 16 (v1.0); a hit location past the last row is refused |
 
