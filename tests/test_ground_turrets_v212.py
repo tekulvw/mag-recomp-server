@@ -157,6 +157,61 @@ class V212TurretVariantTests(unittest.TestCase):
         with self.assertRaises(ValueError):  # a v1.0 context refuses the same 2.12 pairs
             fixture.tool.project_profiles(fixture.sources, source_hash, pairs, token('APC'))
 
+    def v212_profiles(self, slot, drop=()):
+        """The v1.0 fixture moved to 2.12: census slot `slot(old)`, rows whose old index is in `drop` removed."""
+        fixture = V1Fixture()
+        seats = list(range(5, 16))
+        for level in fixture.sources['maps']:
+            level['rows'] = sorted(({**row, 'object_index': slot(row['object_index'])}
+                                    for row in level['rows'] if row['object_index'] not in drop),
+                                   key=lambda row: row['object_index'])
+        for spawns, ground, _ in fixture.profile_pairs:
+            ground['seat_visibility']['archive_sha256'] = APC.V212_GAME
+            for key, field in (('vehicles', 'index'), ('vehicle_sources', 'vehicle_index'),
+                               ('passenger_spawns', 'vehicle_index'), ('driver_seats', 'vehicle_index')):
+                ground[key] = [{**row, field: slot(row[field])} for row in ground[key] if row[field] not in drop]
+            visibility = ground['seat_visibility']
+            visibility['vehicles'] = [{**row, 'vehicle_index': slot(row['vehicle_index']),
+                                       'seats': [{'seat': s, 'occupant_visible': False} for s in [0, *seats]]}
+                                      for row in visibility['vehicles'] if row['vehicle_index'] not in drop]
+            for vehicle in ground['vehicles']:
+                if vehicle.get('passenger_seats'):
+                    vehicle.update(passenger_seats=seats, maximum_occupancy=11)
+        fixture.sources['spawn_layer_sha256'] = ['8' * 64]
+        source_hash = sha(encode(fixture.sources))
+        pairs = []
+        for spawns, ground, level in fixture.profile_pairs:
+            spawns['source'] = encode({
+                'map': spawns['active']['map_name'], 'game_archive_sha256': APC.V212_GAME,
+                'pool_census': {'layer_sha256': '8' * 64}, 'domination_ground_sources_sha256': source_hash,
+                'level_archive_sha256': level['archive_sha256'], 'level_clv_sha256': level['clv_sha256']}).decode()
+            spawn_raw = encode(spawns)
+            ground['source'] = {'creation_scope': APC.GROUND['SCHEMA'], 'spawn_catalog_sha256': sha(spawn_raw),
+                                'native_elf_sha256': APC.V212_ENGINE, 'native_binding_sha256': source_hash}
+            pairs.append((spawn_raw, encode(ground)))
+        facts = {f: {'passenger_seats': seats, 'maximum_occupancy': 11} for f in range(3)}
+        return fixture, source_hash, pairs, APC.v212_context(facts)
+
+    def test_profiles_take_census_slots_and_the_source_counts(self):
+        # Census slots in another allocation order than spawn order, spread over the 32 ground indices.
+        slot = lambda old: 31 - 2 * old if old < 8 else 2 * (old - 8)  # noqa: E731
+        fixture, source_hash, pairs, context = self.v212_profiles(slot)
+        profiles = fixture.tool.project_profiles(fixture.sources, source_hash, pairs, token('APC'), context)
+        self.assertEqual(sum(len(p['vehicles']) for p in profiles), 48)
+        owner_valor = [p for p in profiles if p['map_name'] == 'invented_apc_map_0']
+        self.assertEqual(sorted(row['vehicle_index'] for row in owner_valor[0]['vehicles']), list(range(17, 32, 2)))
+        with self.assertRaises(ValueError):  # the v1.0 roster (sixteen at 0..16) refuses census slots
+            fixture.tool.project_profiles(fixture.sources, source_hash, pairs, token('APC'))
+        # Fewer APCs in the source: the profile covers the source's own count.
+        fixture, source_hash, pairs, context = self.v212_profiles(slot, drop={1, 9})
+        profiles = fixture.tool.project_profiles(fixture.sources, source_hash, pairs, token('APC'), context)
+        self.assertEqual(sum(len(p['vehicles']) for p in profiles), 42)
+
+    def test_profiles_refuse_a_slot_past_the_worker_ground_range(self):
+        fixture, source_hash, pairs, context = self.v212_profiles(lambda old: old + 17)  # old 15 -> slot 32
+        with self.assertRaisesRegex(ValueError, 'ground roster'):
+            fixture.tool.project_profiles(fixture.sources, source_hash, pairs, token('APC'), context)
+
 
 if __name__ == '__main__':
     unittest.main()

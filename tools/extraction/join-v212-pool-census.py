@@ -17,7 +17,9 @@ of the v1.0 native binding captures:
   forward-spawn contract;
 - `mag_v212_supply_bindings`: static supply and emplacement slots with their allocation order;
 - `mag_v212_domination_core_bindings`: mission start, Sim schedule, platoon slots, aircraft links
-  and pose indexes (Domination rows only).
+  and pose indexes (Domination rows only);
+- `mag_v212_acquisition_vehicle_bindings`: the ground and helo vehicles linked to their source
+  spawn points, with their census slots (Acquisition rows only).
 
 Every input must come from the 2.12 source set: the census names the 2.12 engine, and an authored
 input that carries a v1.0 identity is refused. Nothing is inferred: a missing census field leaves
@@ -1106,6 +1108,48 @@ def join_supply(census, authored):
     return layer
 
 
+def vehicle_links(census, authored, spawns, label):
+    """Helo (2) and ground (1) entries linked to the spawn point that created them.
+
+    The link is the vehicle's recorded spawn packed ID, the spawn point whose decoded link names the
+    vehicle, or the element's own token (a vehicle carries its creator's name: the spawn point's
+    token). Entries with none of these are not vehicle-source vehicles and are left out.
+    """
+    spawn_family = census['phases']['level_loaded']['families'][FAMILY['spawn']]
+    point_index = {row['token']: row['index'] for row in spawns['points']}
+    links = []
+    for number in (FAMILY['helo'], FAMILY['ground']):
+        phase = phase_with(census, number)
+        if phase is None:
+            continue
+        for entry in sorted(phase['families'][number]['by_slot'].values(), key=lambda e: e['slot']):
+            spawn_value = entry.get('links', {}).get('spawn_packed_id')
+            gating = linked_by_target(spawn_family, label)
+            if spawn_value is not None:
+                spawn = spawn_family['by_packed'].get(spawn_value)
+            elif entry['packed_id'] in gating:
+                spawn = gating[entry['packed_id']]
+                require(spawn['links']['linked_token'] == entry['token'],
+                        f'{label}: spawn link to {entry["packed_id"]} names another token')
+            elif entry['token'] in point_index:
+                # A vehicle element carries its creator's name: the spawn point's token.
+                spawn = spawn_family['by_token'][entry['token']]
+            else:
+                continue
+            require(spawn is not None and spawn['token'] in point_index,
+                    f'{label}: vehicle {entry["packed_id"]} links an unbound spawn point')
+            vehicle_type = entry.get('links', {}).get('vehicle_type_token')
+            authored_type = authored['spawns'][spawn['token']]['vehicle_type_token']
+            if vehicle_type is not None and authored_type is not None:
+                require(vehicle_type == authored_type,
+                        f'{label}: vehicle {entry["packed_id"]} type differs from its authored spawn point')
+            links.append({'point_token': spawn['token'], 'spawn_point_index': spawn.get('point_index', spawn['slot']),
+                          'spawn_packed_id': spawn['packed_id'], 'family': number, 'slot': entry['slot'],
+                          'packed_id': entry['packed_id'], 'vehicle_type_token': vehicle_type or authored_type,
+                          'phase': phase['phase']})
+    return links
+
+
 def join_domination(census, authored, objectives, spawns):
     label = f'{census["map"]} domination core'
     loaded = census['phases']['level_loaded']['families']
@@ -1138,38 +1182,7 @@ def join_domination(census, authored, objectives, spawns):
             if authored['platoons']:
                 require(entry['token'] in authored['platoons'], f'{label}: platoon {entry["token"]} is not authored')
             platoons.append({'token': entry['token'], 'slot': entry['slot']})
-    spawn_family = loaded[FAMILY['spawn']]
-    point_index = {row['token']: row['index'] for row in spawns['points']}
-    aircraft = []
-    for number in (FAMILY['helo'], FAMILY['ground']):
-        phase = phase_with(census, number)
-        if phase is None:
-            continue
-        for entry in sorted(phase['families'][number]['by_slot'].values(), key=lambda e: e['slot']):
-            spawn_value = entry.get('links', {}).get('spawn_packed_id')
-            gating = linked_by_target(spawn_family, label)
-            if spawn_value is not None:
-                spawn = spawn_family['by_packed'].get(spawn_value)
-            elif entry['packed_id'] in gating:
-                spawn = gating[entry['packed_id']]
-                require(spawn['links']['linked_token'] == entry['token'],
-                        f'{label}: spawn link to {entry["packed_id"]} names another token')
-            elif entry['token'] in point_index:
-                # A vehicle element carries its creator's name: the spawn point's token.
-                spawn = spawn_family['by_token'][entry['token']]
-            else:
-                continue
-            require(spawn is not None and spawn['token'] in point_index,
-                    f'{label}: vehicle {entry["packed_id"]} links an unbound spawn point')
-            vehicle_type = entry.get('links', {}).get('vehicle_type_token')
-            authored_type = authored['spawns'][spawn['token']]['vehicle_type_token']
-            if vehicle_type is not None and authored_type is not None:
-                require(vehicle_type == authored_type,
-                        f'{label}: vehicle {entry["packed_id"]} type differs from its authored spawn point')
-            aircraft.append({'point_token': spawn['token'], 'spawn_point_index': spawn.get('point_index', spawn['slot']),
-                             'spawn_packed_id': spawn['packed_id'], 'family': number, 'slot': entry['slot'],
-                             'packed_id': entry['packed_id'], 'vehicle_type_token': vehicle_type or authored_type,
-                             'phase': phase['phase']})
+    aircraft = vehicle_links(census, authored, spawns, label)
     layer = header('mag_v212_domination_core_bindings', census, authored)
     layer.update({
         'mission_start': None if objectives['startup'] is None else [
@@ -1192,6 +1205,22 @@ def join_domination(census, authored, objectives, spawns):
     return layer
 
 
+def join_acquisition_vehicles(census, authored, spawns):
+    """Acquisition ground (1) and helo (2) vehicles linked to their source spawn points.
+
+    Same rows as the Domination core layer's `aircraft`: the census ground slot of each vehicle is
+    its vehicle index (APC insertion, Escort and motor-pool sources), joined to its spawn point.
+    """
+    label = f'{census["map"]} acquisition vehicles'
+    missing = [] if phase_with(census, FAMILY['ground']) is not None else [
+        'ground: no ground family (1) in the census']
+    layer = header('mag_v212_acquisition_vehicle_bindings', census, authored)
+    layer.update({'client_entity_families': {'ground': FAMILY['ground'], 'helo': FAMILY['helo'],
+                                             'spawn': FAMILY['spawn']},
+                  'missing': missing, 'vehicles': vehicle_links(census, authored, spawns, label)})
+    return layer
+
+
 def load_trigger_orders(raws):
     """{label: {objective token: [trigger tokens]}} from consistent decode-v212-census-triggers.py outputs."""
     orders = {}
@@ -1208,13 +1237,16 @@ def load_trigger_orders(raws):
 
 
 def join(census, authored, trigger_orders=None):
-    """All layers for one census. Domination rows also get the core layer."""
+    """All layers for one census. Domination rows also get the core layer, Acquisition rows the
+    vehicle layer."""
     objectives = join_objectives(census, authored, trigger_orders)
     spawns = join_spawns(census, authored, objectives)
     layers = {'objective-slot-bindings': objectives, 'spawn-pool-bindings': spawns,
               'supply-bindings': join_supply(census, authored)}
     if census['row']['mode'] == 'domination':
         layers['domination-core-bindings'] = join_domination(census, authored, objectives, spawns)
+    if census['row']['mode'] == 'acquisition':
+        layers['acquisition-vehicle-bindings'] = join_acquisition_vehicles(census, authored, spawns)
     return layers
 
 

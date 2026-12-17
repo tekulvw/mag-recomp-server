@@ -98,6 +98,31 @@ class GroundSourcesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bound(dup)
 
+    def test_bind_takes_sparse_census_slots_in_any_allocation_order(self):
+        # Census slots need not be 0..n or follow spawn order (v1.0's first-free order).
+        entries = [(token, index, slot) for (index, token), slot in zip(enumerate(self.tokens), (17, 3, 31, 0))]
+        rows = self.bound(entries)['maps'][0]['rows']
+        self.assertEqual([(row['object_index'], row['spawn_point_token'], row['spawn_type']) for row in rows],
+                         [(0, self.tokens[3], 7), (3, self.tokens[1], 7), (17, self.tokens[0], 3),
+                          (31, self.tokens[2], 3)])
+
+    def test_bind_refuses_inconsistent_census_vehicles(self):
+        entries = [(token, index, index) for index, token in enumerate(self.tokens)]
+        with self.assertRaisesRegex(ValueError, 'census ground slot'):  # past the worker's 32 ground indices
+            self.bound(entries[:-1] + [(self.tokens[3], 3, 32)])
+        with self.assertRaisesRegex(ValueError, 'ground slot 1'):
+            self.bound(entries[:-1] + [(self.tokens[3], 3, 1)])
+        core = core_layer(entries)
+        core['aircraft'][0]['vehicle_type_token'] = '0xcdccf30a'  # the motor-pool type at an APC point
+        spawns = spawn_layer(self.document, self.tokens)
+        with self.assertRaisesRegex(ValueError, 'authored type'):
+            TOOL['bind'](raw(self.document), {MAP: (raw(core), raw(spawns))})
+        core['aircraft'][0]['vehicle_type_token'] = '0x4dd03111'
+        TOOL['bind'](raw(self.document), {MAP: (raw(core), raw(spawns))})
+        spawns['source']['census_sha256'] = ['e' * 64]
+        with self.assertRaisesRegex(ValueError, 'different censuses'):
+            TOOL['bind'](raw(self.document), {MAP: (raw(core), raw(spawns))})
+
     def test_bind_refuses_a_v1_engine_layer(self):
         core = core_layer([(token, index, index) for index, token in enumerate(self.tokens)])
         core['source']['engine_sha256'] = SETS['identity']('retail-v1.0', 'engine')
@@ -183,3 +208,109 @@ class CanonicalQuaternionTest(unittest.TestCase):
     def test_w_is_never_negative(self):
         self.assertEqual(TOOL['canonical_quaternion']([0.1, 0.2, 0.3, -0.9]), [-0.1, -0.2, -0.3, 0.9])
         self.assertEqual(TOOL['canonical_quaternion']([0.0, 1.0, 0.0, 0.0]), [0.0, 1.0, 0.0, 0.0])
+
+
+SQUAD_NAMES = ('Alpha', 'Bravo', 'Charlie', 'Delta')
+
+
+def domination_profile(apc_slots=(12, 2, 30), motor_slots=(0, 7), layer='9' * 64):
+    """A census-bound 2.12 Domination spawn catalog, ground source and exits for one profile.
+
+    Spawn index i holds ground point i; APCs first in spawn order, motor pools after, but the census
+    slots follow neither (the client allocated them in another order). Each APC restores the
+    category-0 default of squad i, whose Basic fallback point is 40 + i.
+    """
+    rows, locations, unsupported, squads, fallbacks, exits = [], [], [], [], [], []
+    kinds = [(3, slot) for slot in apc_slots] + [(7, slot) for slot in motor_slots]
+    for spawn_index, (kind, slot) in enumerate(kinds):
+        apc = kind == 3
+        point = f'0x{0x7000 + spawn_index:08x}'
+        platoon, squad = divmod(spawn_index, 4)
+        links = [{'team': 0, 'platoon_id': platoon, 'squad': SQUAD_NAMES[squad], 'slot': 0}] if apc else []
+        rows.append({'object_index': slot, 'spawn_point_index': spawn_index, 'spawn_point_token': point,
+                     'vehicle_type_token': '0x4dd03111' if apc else '0xcdccf30a', 'spawn_type': kind,
+                     'user_class': 0 if apc else 1, 'team': 0 if apc else 1, 'source_family': 35,
+                     'authored_active': True, 'squad_links': links,
+                     'source_transform': {'position_xyz': [10. + spawn_index, 2., 4.], 'rotation_xyzw': [0., 0., 0., 1.]}})
+        locations.append({'index': spawn_index, 'token': int(point, 16), 'kind': 'unsupported', 'active': True,
+                          'position': {'x': 10. + spawn_index, 'y': 2., 'z': 4.}})
+        unsupported.append({'index': spawn_index, 'spawn_type': kind, 'category': 0, 'user_class': 0 if apc else 1,
+                            'active': True, 'squad_links': [[0, platoon, squad, 0]] if apc else []})
+        if apc:
+            fallback = 40 + spawn_index
+            locations.append({'index': fallback, 'token': 0x7100 + spawn_index, 'kind': 'alternate', 'active': True,
+                              'position': {'x': 1., 'y': 2., 'z': 3.}})
+            squads.append({'index': spawn_index, 'team': 0, 'platoon': platoon, 'squad': squad,
+                           'available': [fallback], 'default_spawn': fallback})
+            fallbacks.append({'squad_index': spawn_index, 'default_spawn': fallback, 'policy': 'synthetic'})
+            exits.append({'map': MAP, 'spawn_token': point, 'faction': 0,
+                          'qualification': 'neutral_static_ground_and_clearance', 'provenance': {'synthetic': True},
+                          'vehicle_world_position': [10. + spawn_index, 2.5, 4.], 'rotation_xyzw': [0., 0., 0., 1.],
+                          'candidates': [{'position_world': [12. + spawn_index, 2., 4.],
+                                          'ranking_offset_model': [1., 0., 0.]}]})
+    rows.sort(key=lambda row: row['object_index'])
+    variant = {'source_member': 'm', 'source_sha256': 'e' * 64, 'placement_y_offset': 0.5,
+               'health_quarter_points': 800}
+    source = {'format': 'mag_domination_ground_sources_v1', 'source_set': 'retail-v2.12',
+              'allocation_scope': GROUND['V212_SCOPE'], 'native_elf_sha256': ENGINE, 'original_game_sha256': GAME,
+              'spawn_layer_sha256': [layer], 'spawn_bindings_sha256': '8' * 64,
+              'maps': [{'map': MAP, 'owner_faction': 'Raven', 'source': {'archive_sha256': '1' * 64,
+                                                                          'clv_sha256': '2' * 64}, 'rows': rows}],
+              'variants': {'3:Valor': dict(variant, faction=0, type=3, passenger_seats=list(range(5, 16)),
+                                           maximum_occupancy=11),
+                           '7:Raven': dict(variant, faction=1, type=7, passenger_seats=list(range(2, 10)),
+                                           maximum_occupancy=4)}}
+    provenance = {'map': MAP, 'game_archive_sha256': GAME, 'level_archive_sha256': '1' * 64,
+                  'level_clv_sha256': '2' * 64, 'pool_census': {'layer_sha256': layer, 'engine_sha256': ENGINE},
+                  'unsupported_spawn_links': unsupported, 'default_spawn_fallbacks': fallbacks}
+    spawns = {'format': 'mag_spawn_catalog', 'schema_version': 1, 'source': json.dumps(provenance),
+              'match_profile': {'game_type': 2, 'auto_assign_teams': True, 'attacking_faction': 0},
+              'active': {'map_name': MAP, 'squad_index': 0, 'available': [40], 'default_spawn': 40},
+              'maps': [{'name': MAP, 'owner_faction': 1, 'runtime_indices_verified': True,
+                        'locations': locations, 'squads': squads}]}
+    ground_raw = raw(source)
+    exits_doc = {'format': 'mag_domination_ground_exits_v1', 'ground_source_sha256': GROUND['sha'](ground_raw),
+                 'rows': exits}
+    return raw(spawns), ground_raw, raw(exits_doc)
+
+
+class DominationGroundCensusSlotsTest(unittest.TestCase):
+    def project(self, *args, **kwargs):
+        spawn, ground = GROUND['project'](*domination_profile(*args, **kwargs), source_set='retail-v2.12')
+        return json.loads(spawn), json.loads(ground)
+
+    def test_vehicle_indices_are_census_slots_and_counts_are_authored(self):
+        spawn, ground = self.project()
+        self.assertEqual([(v['index'], v['spawn_point_index']) for v in ground['vehicles']],
+                         [(0, 3), (2, 1), (7, 4), (12, 0), (30, 2)])
+        self.assertEqual([(p['vehicle_index'], p['spawn_point_index']) for p in ground['passenger_spawns']],
+                         [(2, 1), (12, 0), (30, 2)])
+        self.assertEqual(sorted(s['vehicle_index'] for s in ground['vehicle_sources']), [0, 2, 7, 12, 30])
+        apc = next(v for v in ground['vehicles'] if v['index'] == 12)
+        self.assertEqual((apc['passenger_seats'], apc['maximum_occupancy']), (list(range(5, 16)), 11))
+        self.assertEqual(spawn['maps'][0]['squads'][0]['default_spawn'], 0)
+        self.assertEqual(ground['source']['native_elf_sha256'], ENGINE)
+        provenance = json.loads(spawn['source'])
+        self.assertEqual(provenance['domination_ground_sources_sha256'], ground['source']['native_binding_sha256'])
+        # The same census slots under the v1.0 premise are refused (not sixteen in first-free order).
+        with self.assertRaises(ValueError):
+            GROUND['project'](*domination_profile(), source_set='retail-v1.0')
+
+    def test_eight_apcs_and_eight_trucks_at_any_census_slots(self):
+        # The 2.12 Domination maps author 8 APC + 8 Truck points; slots interleave the two kinds.
+        _, ground = self.project(apc_slots=(15, 1, 9, 3, 13, 5, 11, 7), motor_slots=(14, 0, 8, 2, 6, 10, 4, 12))
+        self.assertEqual([v['index'] for v in ground['vehicles']], list(range(16)))
+        self.assertEqual(sorted(p['vehicle_index'] for p in ground['passenger_spawns']), list(range(1, 16, 2)))
+
+    def test_inconsistent_census_rosters_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'ground index range'):
+            self.project(apc_slots=(12, 2, 32))
+        with self.assertRaisesRegex(ValueError, 'Duplicate census ground slot'):
+            self.project(apc_slots=(12, 2, 0))
+        spawn, ground, exits = domination_profile()
+        source = json.loads(ground)
+        source['maps'][0]['rows'].pop()  # an authored motor-pool point without its census vehicle
+        ground = raw(source)
+        exits = raw(dict(json.loads(exits), ground_source_sha256=GROUND['sha'](ground)))
+        with self.assertRaisesRegex(ValueError, 'authored APC and motor-pool points'):
+            GROUND['project'](spawn, ground, exits, source_set='retail-v2.12')

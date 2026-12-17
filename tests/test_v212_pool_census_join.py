@@ -38,6 +38,9 @@ SPAWN = {'s0': 0x33330001, 's1': 0x33330002, 'fwd': 0x33330003, 'hosp': 0x333300
 SUPPLY = {'p0': 0x44440001, 'p1': 0x44440002}
 PLATOON = 0x55550001
 HELO_TYPE = 0x66660001
+APC = {'a': 0x33330011, 'b': 0x33330012}
+APC_TYPE = 0x66660003
+CENSUS = runpy.run_path(str(ROOT / 'tools/extraction/v212_census.py'))
 
 
 def neutral():
@@ -252,6 +255,57 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual(core['sim_schedule'], {'ordered_tokens': [h(OBJ['c']), h(OBJ['a']), h(OBJ['b'])]})
         self.assertEqual([note.split(':')[0] for note in core['missing']],
                          ['mission_start', 'owners', 'fsp_contracts', 'squads', 'squad contents'])
+        self.assertNotIn('acquisition-vehicle-bindings', layers)
+        self.assertNotIn('acquisition-vehicle-bindings', joined())
+
+    def acquisition_ground(self, ground_entries, apc_type=APC_TYPE):
+        """An Acquisition row with two authored APC points (spawn slots 5, 6) and census ground entries."""
+        authored = neutral()
+        authored['spawns'] += [{'token': h(APC[name]), 'team': 0, 'spawn_type': 3, 'vehicle_type_token': h(apc_type)}
+                               for name in ('a', 'b')]
+        phase = loaded_phase()
+        spawns = phase['families']['39']['entries']
+        spawns += [entry(39, 5, APC['a'], 'SpawnPoint', active=True), entry(39, 6, APC['b'], 'SpawnPoint', active=True)]
+        phase['families']['39']['count'] = len(spawns)
+        phase['spawn_pool_order'] += [packed(39, 5), packed(39, 6)]
+        if ground_entries is not None:
+            phase['families']['1'] = family('ground', ground_entries)
+        return joined(census('acquisition', phases=[phase]), authored)
+
+    def test_acquisition_rows_get_a_ground_vehicle_layer_with_census_slots(self):
+        # Allocation order differs from spawn order: the later spawn point holds the lower slot.
+        layers = self.acquisition_ground([
+            entry(1, 9, APC['a'], 'GroundVehicle'),
+            entry(1, 4, None, 'GroundVehicle', creator='dynamic',
+                  links={'spawn_packed_id': packed(39, 6), 'vehicle_type_token': h(APC_TYPE)})])
+        self.assertNotIn('domination-core-bindings', layers)
+        layer = layers['acquisition-vehicle-bindings']
+        self.assertEqual(layer['format'], 'mag_v212_acquisition_vehicle_bindings')
+        self.assertEqual(layer['client_entity_families'], {'ground': 1, 'helo': 2, 'spawn': 39})
+        self.assertEqual(layer['missing'], [])
+        self.assertEqual([(row['point_token'], row['spawn_point_index'], row['family'], row['slot'], row['packed_id'],
+                           row['vehicle_type_token']) for row in layer['vehicles']],
+                         [(h(APC['b']), 6, 1, 4, packed(1, 4), h(APC_TYPE)),
+                          (h(APC['a']), 5, 1, 9, packed(1, 9), h(APC_TYPE))])
+        links = CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['ACQUISITION_VEHICLE_LAYER'])
+        self.assertEqual({point: row['slot'] for point, row in links['ground'].items()}, {APC['a']: 9, APC['b']: 4})
+
+    def test_acquisition_vehicle_layer_refusals_and_missing_ground(self):
+        layer = self.acquisition_ground(None)['acquisition-vehicle-bindings']
+        self.assertEqual((layer['vehicles'], layer['missing']), ([], ['ground: no ground family (1) in the census']))
+        with self.assertRaisesRegex(ValueError, 'type differs'):
+            self.acquisition_ground([entry(1, 0, None, 'GroundVehicle', creator='dynamic',
+                                           links={'spawn_packed_id': packed(39, 5), 'vehicle_type_token': h(0x1234)})])
+        layer = self.acquisition_ground([entry(1, 40, APC['a'], 'GroundVehicle')])['acquisition-vehicle-bindings']
+        with self.assertRaisesRegex(ValueError, 'census ground slot'):  # past the worker's 32 ground indices
+            CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['ACQUISITION_VEHICLE_LAYER'])
+        layer = self.acquisition_ground([entry(1, 3, APC['a'], 'GroundVehicle'),
+                                         entry(1, 7, None, 'GroundVehicle', creator='dynamic',
+                                               links={'spawn_packed_id': packed(39, 5)})])['acquisition-vehicle-bindings']
+        with self.assertRaisesRegex(ValueError, 'name the spawn point'):
+            CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['ACQUISITION_VEHICLE_LAYER'])
+        with self.assertRaisesRegex(ValueError, 'Expected a mag_v212_domination_core_bindings'):
+            CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['CORE_LAYER'])
 
     def test_census_identity_refusals(self):
         cases = []
