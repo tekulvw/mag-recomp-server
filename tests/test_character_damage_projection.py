@@ -46,3 +46,12 @@ class CharacterDamageProjectionTests(unittest.TestCase):
         for value in (True, float('nan'), float('inf'), -1):
             with self.assertRaises(ValueError):
                 self.project({'FriendlyFireDamageMultiplier': value}, self.source, self.spawn, 'a'*64, 'c'*64)
+
+    def test_the_settings_pin_comes_from_the_spawn_builder_for_each_set(self):
+        tools = Path(__file__).resolve().parents[1] / 'tools/extraction'
+        damage = runpy.run_path(str(tools / 'project-retail-character-damage-rules.py'))
+        builder = runpy.run_path(str(tools / 'build-retail-spawn-catalog.py'))
+        sets = damage['source_sets']
+        self.assertEqual(damage['settings_sha256'](builder, sets.V212), builder['V212_SETTINGS_SHA256'])
+        self.assertEqual(damage['settings_sha256'](builder, sets.V1), builder['SETTINGS_SHA256'])
+        self.assertNotEqual(builder['V212_SETTINGS_SHA256'], builder['SETTINGS_SHA256'])
