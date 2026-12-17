@@ -195,6 +195,23 @@ fn underbarrel_refill_targets_only_the_equipped_life_budget() {
 }
 
 #[test]
+fn four_underbarrel_rifles_keep_four_budgets_in_one_life() {
+    let mut engine = fixture();
+    engine.underbarrel_launchers = Some(Arc::new(
+        underbarrel_launchers::tests::synthetic_four_rifle_catalog(),
+    ));
+    for (group, slot, now) in [(0, 0, 1000), (1, 1, 1100), (2, 2, 1200), (3, 3, 1300)] {
+        equip_launcher(&mut engine, group);
+        launch(&mut engine, 17, slot, 511, now);
+        assert_eq!(rounds(&engine), 2, "{group}");
+    }
+    assert_eq!(
+        state(&engine).underbarrel_budgets.iter().flatten().count(),
+        4
+    );
+}
+
+#[test]
 fn underbarrel_third_budget_is_not_installed_on_record_failure() {
     let mut engine = fixture();
     engine.underbarrel_launchers = Some(Arc::new(

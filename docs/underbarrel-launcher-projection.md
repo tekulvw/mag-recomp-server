@@ -30,4 +30,8 @@ requires ordinary firearm projections for all nine hosts. Choose one selector
 when generating or checking a catalog. With no selector, the tool produces
 the three-pair version-one files.
 
+The schema version is the number of pairs per faction. The worker reads
+versions one to four; version four (twelve pairs) is the 2.12 `--hosts depot`
+catalog (see `docs/native-projectors.md`).
+
 The shared ammo record preserves authored collision, weapon strategy, physical, timing and damage fields. In particular, the impact damage and detonation timer fields are authored values. Their presence alone does not define runtime contact, bounce, damage or timeout semantics. This tool performs offline extraction and adds no gameplay admission.

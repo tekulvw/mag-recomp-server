@@ -119,6 +119,16 @@ class UnderbarrelProjectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "names v1.0 evidence"):
             PROJECTOR["depot_rows"](json.dumps(stale).encode(), armory)
 
+    def test_depot_host_limit_is_the_worker_limit_and_each_count_has_a_worker_schema(self):
+        import re
+        worker = (TOOL.parents[2] / "gameplay/src/underbarrel_launchers.rs").read_text()
+        limit = int(re.search(r"MAX_VARIANTS_PER_FACTION: usize = (\d+);", worker).group(1))
+        # 2.12 sells four launcher rifles per faction (the stock rifle and three Depot rifles).
+        self.assertEqual(PROJECTOR["MAX_VARIANTS_PER_FACTION"], limit)
+        self.assertGreaterEqual(limit, 4)
+        for count in range(1, limit + 1):
+            self.assertIn(f'"mag_retail_underbarrel_launchers_v{count}"', worker)
+
     def test_2_12_path_refuses_the_v1_game_archive(self):
         with self.assertRaisesRegex(ValueError, "game_archive: input is not the retail-v2.12 source"):
             PROJECTOR["project_v212"](b"{}", b"{}", b"{}", b"v1 archive", b"", b"", native={})
