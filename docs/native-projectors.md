@@ -319,6 +319,26 @@ from the 2.12 engine (`structure_rules.py`), require the two consumers to agree,
 missing from the archive, stops the run. The repair kit's wire ID comes from the 2.12 Armory. The
 worker builds structures from the `DefensiveEmplacement` profiles only.
 
+## 2.12 Structural effects and Acquisition Structural bindings
+
+`project-retail-domination-structural-effects.py --source-set retail-v2.12` reads the map's clean
+level overlay (`level:<map>`), the 2.12 Domination map metadata (Domination) or the set's
+`retail_maps` catalog (Acquisition, `--mode GameType128`) and requires the set's `main_archive`
+and `game_archive`. The material penetration costs (the `global_common.zrb` physics records named
+by `materialproperties.zpr`) and the absent-resource lookups come from those 2.12 archives, so
+`collision_lookup_archives` names `[main_archive, game_archive]` of 2.12. Exported collision packs
+are labelled `retail-bcus98110-02.12`.
+
+`project-retail-acquisition-structural.py --source-set retail-v2.12` binds the Structural rows from
+the 2.12 authored level (`--level-archive`), the 2.12 server scripts (`--game`) and census indices:
+`--objective-catalog` is the pool-census objective catalog of `project-retail-acquisition-initial-objectives.py`
+and `--spawn-catalog` a census-bound spawn catalog. With `--native-elf` (the 2.12 engine),
+`--objective-layer` (the census objective layer: per-objective trigger order and Sim order) and
+`--trigger-volumes` (the 2.12 authored trigger volumes) it also writes the ordinary interaction
+catalog. An objective trigger the census does not order, or a census Sim order that differs from
+the catalog, stops the run. A hook naming a ScriptObject that the level never places is skipped
+(Subpen has four such Deactivated hooks).
+
 ## 2.12 pool census consumers
 
 A 2.12 catalog never takes its runtime indices from a v1.0 capture. The objective and spawn

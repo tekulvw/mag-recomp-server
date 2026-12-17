@@ -1,4 +1,5 @@
 import runpy
+import sys
 import struct
 import unittest
 from pathlib import Path
@@ -151,6 +152,78 @@ class PublishedSequenceTests(unittest.TestCase):
         for row, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 publish(self.graph(row), self.records())
+
+
+class SourceSetTests(unittest.TestCase):
+    """SYNTHETIC: the 2.12 path takes only 2.12 identities (repinned locally to invented bytes)."""
+
+    def setUp(self):
+        import copy
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/extraction'))
+        import source_sets
+        self.sets = source_sets
+        self.saved = copy.deepcopy(source_sets.SOURCE_SETS)
+        self.saved_clvs = copy.deepcopy(source_sets.LEVEL_CLVS)
+
+    def tearDown(self):
+        self.sets.SOURCE_SETS.clear()
+        self.sets.SOURCE_SETS.update(self.saved)
+        self.sets.LEVEL_CLVS.clear()
+        self.sets.LEVEL_CLVS.update(self.saved_clvs)
+
+    def pin(self, role, raw):
+        import hashlib
+        digest = hashlib.sha256(raw).hexdigest()
+        self.sets.SOURCE_SETS['retail-v2.12']['roles'][role]['sha256'] = digest
+        return digest
+
+    def test_2_12_row_comes_from_the_pinned_overlay_and_catalog(self):
+        import json
+        v212_row = PROJECTOR['v212_row']
+        level = self.pin('level:mag_canal_final', b'invented level overlay')
+        self.sets.LEVEL_CLVS['retail-v2.12']['mag_canal_final'] = 'c' * 64
+        row = {'map': {'map': 'mag_canal_final', 'mode_enum': 'GameType256'},
+               'source': {'archive_sha256': 'd' * 64, 'clv_sha256': 'c' * 64, 'clv_member': 'x'}}
+        maps = {'schema_version': 1, 'maps': [row]}
+        raw = json.dumps(maps).encode()
+        with self.assertRaisesRegex(ValueError, 'retail_maps: input is not the retail-v2.12 source'):
+            v212_row(raw, maps, level)
+        self.pin('retail_maps', raw)
+        selected = v212_row(raw, maps, level)
+        self.assertEqual(selected['source']['archive_sha256'], level)
+        self.assertEqual(row['source']['archive_sha256'], 'd' * 64)
+        with self.assertRaisesRegex(ValueError, 'not a retail-v2.12 level overlay'):
+            v212_row(raw, maps, 'e' * 64)
+        self.sets.LEVEL_CLVS['retail-v2.12']['mag_canal_final'] = 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'no 2.12 row for mag_canal_final'):
+            v212_row(raw, maps, level)
+        domination = {'format': 'mag_retail_domination_map_metadata', 'schema_version': 1,
+                      'source_set': 'retail-v2.12', 'source_archive_sha256': '0' * 64, 'maps': [row]}
+        with self.assertRaisesRegex(ValueError, 'Domination metadata is not the 2.12 one'):
+            v212_row(json.dumps(domination).encode(), domination, level)
+
+    def test_2_12_shared_archives_are_the_set_overlays(self):
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_combat_source_sets import archive_bytes
+        builder = runpy.run_path(str(Path(__file__).resolve().parents[1]
+                                     / 'tools/extraction/build-retail-spawn-catalog.py'))
+        main = archive_bytes({'/run/mag/ps3/global_resources/invented.zrb': b'main'})
+        game = archive_bytes({'/run/mag/ps3/scripts/invented.zpr': b'game'})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'main').write_bytes(main)
+            (root / 'game').write_bytes(game)
+            shared = PROJECTOR['shared_archives']
+            with self.assertRaisesRegex(ValueError, 'main_archive: input is not the retail-v2.12 source'):
+                shared(root / 'main', root / 'game', 'retail-v2.12', builder)
+            digests = [self.pin('main_archive', main), self.pin('game_archive', game)]
+            pairs, archives = shared(root / 'main', root / 'game', 'retail-v2.12', builder)
+            self.assertEqual([digest for _, digest in pairs], digests)
+            self.assertEqual(len(archives), 2)
+            with self.assertRaisesRegex(ValueError, 'Wrong original supplemental PSARC'):
+                shared(root / 'main', root / 'game', 'retail-v1.0', builder)
 
 
 if __name__ == '__main__':
