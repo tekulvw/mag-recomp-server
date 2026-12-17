@@ -364,6 +364,26 @@ from the map's 2.12 CLV. A census without a mission-start phase leaves the start
 unobserved and the projectors refuse rather than derive it. `project-retail-objective-observer.py`
 is a v1.0-only capture aid and refuses 2.12.
 
+## Worker identity sets for 2.12 catalogs
+
+The worker (`gameplay/src/retail_build.rs`) pins both builds' engine, `game_archive`,
+`main_archive` and default `scripts/tokenoverride.zpr` digest, and the 2.12 clean level overlays
+with their CLVs. A catalog names its build through its engine; every other identity it carries
+must be that build's, so a v1.0 file never completes a 2.12 set or the reverse:
+
+| catalog | 2.12 set the worker accepts |
+|---|---|
+| `mag_retail_infantry_rockets_v1`, `mag_retail_guided_launchers_v1` | `retail_elf_sha256` 2.12 engine (also the objective catalog's source image), `retail_archive_sha256` and the item catalog's `build.source_archive_sha256` the 2.12 `game_archive`; the loaded combat metadata is a 2.12 one (`source_set: retail-v2.12`, `engine_sha256`, `source_archive_sha256`, `catalog_sha256` = `item_catalog_sha256`, `armory_sha256` = `item_bindings_sha256`: the 2.12 Armory takes the binding report's place); `bootstrap_sha256` is checked for syntax only (2.12 combat metadata records no bootstrap) |
+| `mag_retail_underbarrel_launchers_v*` | as above, with `input_sha256.item-bindings` = `input_sha256.armory` = the combat metadata's `armory_sha256` |
+| guided launchers, in addition | a 2.12 native proof is checked for syntax and may not be the v1.0 proof; the per-build damage pins are 2.12's authored 200 Character and 1300 vehicle and objective (v1.0: 175 and 1200) |
+| `mag_*_hospital_rockets_v1` | 2.12 engine (= hospital turret rules' and objective catalog's), 2.12 `game_archive`, `retail_main_sha256` 2.12 `main_archive`, `token_override_sha256` b06e79ab… (the 2.12 `scripts/tokenoverride.zpr`), 2.12 combat metadata (`source_set`, `engine_sha256`) |
+| `mag_domination_structural_effect_inputs_v1` | `collision_lookup_archives` [2.12 `main_archive`, 2.12 `game_archive`] only with the catalog's `map`, `level_archive_sha256` and `level_clv_sha256` a pinned 2.12 level |
+| `mag_private_retail_hospital_hulks_v1`, `mag_private_retail_domination_helo_models_v1` | with the 2.12 engine: the 2.12 `main_archive` (and `game_archive` for helo models); a v1.0 archive with the 2.12 engine is refused |
+
+v1.0 catalogs keep their v1.0 checks unchanged. Two v1.0 compatibility paths remain for worlds
+that still bind v1.0-derived rules on 2.12 data: hospital rockets on the v1.0 engine may name the
+2.12 `game_archive`, and structural effects with the v1.0 lookup pair are accepted on any level.
+
 ## 2.12 Interdiction preparation
 
 ```sh

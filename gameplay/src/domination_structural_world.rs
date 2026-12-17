@@ -1592,6 +1592,20 @@ struct HospitalDestruction {
     hulk_fade_seconds: f32,
 }
 
+/// The (main, game) archives a model document must name for the world's
+/// engine: the 2.12 main archive overlay (2.12 hospital, hulk and vehicle
+/// models are patch members there) and script overlay for the 2.12 engine,
+/// otherwise the v1.0 archives.
+fn shared_archives(retail_elf_sha256: &str) -> (&'static str, &'static str) {
+    use crate::retail_build::{V1, V212};
+    let build = if retail_elf_sha256 == V212.engine {
+        &V212
+    } else {
+        &V1
+    };
+    (build.main_archive, build.game_archive)
+}
+
 impl HospitalHulkAssets {
     pub fn from_json(
         raw: &[u8],
@@ -1633,8 +1647,7 @@ impl HospitalHulkAssets {
                     .all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase())
         };
         if doc.schema != "mag_private_retail_hospital_hulks_v1"
-            || doc.main_archive_sha256
-                != "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad"
+            || doc.main_archive_sha256 != shared_archives(retail_elf_sha256).0
             || !digest(retail_elf_sha256)
             || !digest(structures_sha256)
             || doc.retail_elf_sha256 != retail_elf_sha256
@@ -1815,10 +1828,10 @@ impl HeloCollisionAssets {
         let doc: Document =
             serde_json::from_slice(raw).map_err(|_| "invalid_domination_helo_mesh_assets")?;
         if doc.schema != "mag_private_retail_domination_helo_models_v1"
-            || doc.main_archive_sha256
-                != "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad"
-            || doc.game_archive_sha256
-                != "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f"
+            || (
+                doc.main_archive_sha256.as_str(),
+                doc.game_archive_sha256.as_str(),
+            ) != shared_archives(retail_elf_sha256)
             || doc.retail_elf_sha256 != retail_elf_sha256
             || doc.collision_layer != 22
             || doc.motion_type != 6
@@ -3420,5 +3433,91 @@ mod flash_cover_tests {
             context.flash_clear_path(&static_world, &snapshot, ray, &contacts, &mut 100),
             Err("flash_sequence_binding_required")
         );
+    }
+}
+
+#[cfg(test)]
+mod model_archive_tests {
+    use super::*;
+    use crate::retail_build::{V1, V212};
+    use sha2::Digest;
+
+    fn hulks(main: &str, elf: &str) -> Vec<u8> {
+        let faction = json!({"body_local":{},"destruction_damage":{"raw_hp":1.0,"half_radius":1.0,
+            "outer_radius":2.0,"material_penetration":0.0,"hulk_fade_seconds":1.0},
+            "collision_tag":0,"material_indices":[0],"initial_rigid_body_filter":17,"motion_type":6,
+            "collision_margin":0.0,"extrusion_xyz":[0.0,0.0,0.0],"packfile_sha256":"a".repeat(64),
+            "source_member_sha256":"a".repeat(64),"operational":null});
+        serde_json::to_vec(&json!({"schema":"mag_private_retail_hospital_hulks_v1",
+            "main_archive_sha256":main,"retail_elf_sha256":elf,"structures_sha256":"b".repeat(64),
+            "factions":{"0":faction,"1":faction,"2":faction}}))
+        .unwrap()
+    }
+
+    fn helo_models(main: &str, game: &str, elf: &str) -> Vec<u8> {
+        let variant = json!({"body_local":[],"collision_tag":9,"material_indices":[],
+            "packfile_sha256":"a".repeat(64),"physics_member_sha256":"a".repeat(64)});
+        serde_json::to_vec(
+            &json!({"schema":"mag_private_retail_domination_helo_models_v1",
+            "main_archive_sha256":main,"game_archive_sha256":game,"retail_elf_sha256":elf,
+            "collision_layer":22,"motion_type":6,
+            "variants":{"A":variant,"B":variant,"C":variant}}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn hulk_models_name_the_main_archive_of_the_world_s_engine() {
+        let load = |main: &str, elf: &str| {
+            HospitalHulkAssets::from_json(&hulks(main, elf), "map", elf, &"b".repeat(64))
+                .err()
+                .unwrap()
+        };
+        // A matching source reaches the shape checks (the synthetic rows are unqualified).
+        assert_eq!(
+            load(V1.main_archive, V1.engine),
+            "unqualified_domination_hulk_shape"
+        );
+        assert_eq!(
+            load(V1.main_archive, &"c".repeat(64)),
+            "unqualified_domination_hulk_shape"
+        );
+        assert_eq!(
+            load(V212.main_archive, V212.engine),
+            "unqualified_domination_hulk_shape"
+        );
+        for (main, elf) in [
+            (V212.main_archive, V1.engine),
+            (V1.main_archive, V212.engine),
+            (V212.main_archive, &"c".repeat(64) as &str),
+        ] {
+            assert_eq!(load(main, elf), "domination_hulk_asset_source_mismatch");
+        }
+    }
+
+    #[test]
+    fn helo_models_name_the_archives_of_the_world_s_engine() {
+        let load = |main: &str, game: &str, elf: &str| {
+            let raw = helo_models(main, game, elf);
+            let receipt = format!("{:x}", sha2::Sha256::digest(&raw));
+            HeloCollisionAssets::from_json(&raw, "map", elf, &receipt)
+                .err()
+                .unwrap()
+        };
+        let unbound = "unbound_domination_helo_faction_mesh";
+        let mismatch = "domination_helo_mesh_source_mismatch";
+        assert_eq!(load(V1.main_archive, V1.game_archive, V1.engine), unbound);
+        assert_eq!(
+            load(V212.main_archive, V212.game_archive, V212.engine),
+            unbound
+        );
+        for (main, game, elf) in [
+            (V212.main_archive, V212.game_archive, V1.engine),
+            (V1.main_archive, V1.game_archive, V212.engine),
+            (V212.main_archive, V1.game_archive, V212.engine),
+            (V1.main_archive, V212.game_archive, V212.engine),
+        ] {
+            assert_eq!(load(main, game, elf), mismatch);
+        }
     }
 }
