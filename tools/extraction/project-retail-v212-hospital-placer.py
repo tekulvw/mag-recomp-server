@@ -17,6 +17,12 @@ Static clearance (`mag_retail_domination_hospital_static_clearance`):
   properties' `Placement_Y_Offset`, and its orientation the authored Euler angles under the
   catalog's convention (Rz*Ry*Rx, degrees). This is the catalog's provisional rule; the 2.12 engine
   placer is not re-derived here and the document says so (`placement_rule.engine_verified: false`).
+  With `--native-witnesses` (sections `w4placer_*` of `native-targets/v212-wave4-exit.json`) the
+  height offset part is checked against the 2.12 engine: the placement offset property's field is the
+  one read at initial creation and at respawn (`placement_rule.height_offset.engine_verified: true`);
+  the rotation convention and terrain snap stay rules we chose, and each placement records how much
+  they could matter on 2.12 data: the authored translation's height over the static floor (snap
+  points) and how far its exits move between the catalog Euler order and the reverse order.
   Exits: each dismount offset is rotated into the world from the origin. The floor under it is the
   highest static collision surface (the map's 2.12 compiled static world) directly below that point,
   no further under it than the placement height offset plus one standing-character height. The feet stand the capsule keep distance above
@@ -45,6 +51,7 @@ ROOT = TOOLS.parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(ROOT / 'tools/collision'))
 import source_sets  # noqa: E402
+import native_matcher  # noqa: E402
 
 V212 = source_sets.V212
 FACTIONS = {'Valor': 0, 'Raven': 1, 'SVER': 2}
@@ -68,6 +75,58 @@ PLACEMENT_RULE = {
                             'snap-to-terrain handling) has no confident 2.12 counterpart to the v1.0 functions; '
                             'see native-targets/v212-wave3-struct.json placer targets'),
 }
+
+
+def verified_placement_rule(witnesses_raw):
+    """The placement rule with its height offset part checked against the 2.12 engine witnesses."""
+    document = json.loads(witnesses_raw)
+    engine = source_sets.identity(V212, 'engine')
+    height = native_matcher.witness_section(document, engine, 'w4placer_height_offset')
+    transform = native_matcher.witness_section(document, engine, 'w4placer_transform')
+    values = height['values']
+    require(values['placement_offset_field'] == values['initial_offset_read'] == values['respawn_offset_read'],
+            'the 2.12 creation and respawn reads are not the Placement_Y_Offset field')
+    rule = dict(PLACEMENT_RULE)
+    rule['missing_engine_fact'] = ('the 2.12 instance transform composition (Euler convention) and any snap-to-terrain '
+                                   'reader have no confident 2.12 counterpart; the height offset is engine-verified')
+    rule['native_witnesses_sha256'] = sha(witnesses_raw)
+    rule['height_offset'] = {
+        'engine_verified': True,
+        'rule': ('the Placement_Y_Offset property (its registered field) is added once to the authored translation at '
+                 'initial creation and at respawn; respawn then sets the operational state'),
+        'values': values, 'places': height['places']}
+    rule['rotation'] = {
+        'engine_verified': False, 'rule': PLACEMENT_RULE['rotation'],
+        'missing_engine_fact': ('the 2.12 instance transform keeps the v1.0 set-up and degrees-to-radians windows '
+                                '(instance_degrees_to_radians) but its rotation composition is restructured: no '
+                                'confident 2.12 counterpart for the composition windows'),
+        'values': transform['values'], 'places': transform['places']}
+    rule['terrain_snap'] = {
+        'engine_verified': False, 'rule': 'none: the authored translation is used as is',
+        'missing_engine_fact': ('the snap property is registered (snap_to_terrain_field) but no 2.12 reader that moves '
+                                'a vehicle placement was matched')}
+    return rule
+
+
+def floor_gap(world, point):
+    """Height of `point` over the highest static surface under it (None without one)."""
+    below = [row[0] for row in world.surfaces(point[0], point[2]) if point[1] - 50 <= row[0] <= point[1] + 0.5]
+    return point[1] - max(below) if below else None
+
+
+def reverse_order_displacement(degrees, offsets):
+    """Largest move of a local offset between the catalog Euler order (Rz*Ry*Rx) and the reverse one."""
+    reverse = [0.0, 0.0, 0.0, 1.0]
+    for index in (0, 1, 2):
+        half = math.radians(degrees[index]) / 2
+        axis = [0.0, 0.0, 0.0, math.cos(half)]
+        axis[index] = math.sin(half)
+        ax, ay, az, aw = reverse
+        bx, by, bz, bw = axis
+        reverse = [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+                   aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]
+    catalog = euler_quaternion(degrees)
+    return max((math.dist(rotate(catalog, v), rotate(reverse, v)) for v in offsets), default=0.0)
 
 
 def require(condition, message):
@@ -421,8 +480,9 @@ def collision_locator(main_archive):
 
 
 def project(retail_maps_raw, game_raw, main_raw, worlds, maps, read_main_body=None, decode_model=None,
-            read_body_collision=None):
+            read_body_collision=None, witnesses_raw=None):
     """The three 2.12 placer documents for `maps` (names); `worlds` maps a map to its static world bytes."""
+    placement_rule = PLACEMENT_RULE if witnesses_raw is None else verified_placement_rule(witnesses_raw)
     retail_maps = source_sets.check(V212, 'retail_maps', retail_maps_raw)
     game_sha = source_sets.check(V212, 'game_archive', game_raw)
     main_sha = source_sets.check(V212, 'main_archive', main_raw)
@@ -510,13 +570,21 @@ def project(retail_maps_raw, game_raw, main_raw, worlds, maps, read_main_body=No
                 else:
                     rejected.append(dict(entry, reason=reason))
             require(exits, f'hospital {hospital["spawn_token"]} on {name} has no clear exit')
-            placements.append({'spawn_token': hospital['spawn_token'], 'placement_xyz': origin,
-                               'rotation_xyzw': rotation, 'neutral_exits': exits, 'rejected_exits': rejected})
+            placement = {'spawn_token': hospital['spawn_token'], 'placement_xyz': origin,
+                         'rotation_xyzw': rotation, 'neutral_exits': exits, 'rejected_exits': rejected}
+            if witnesses_raw is not None:
+                placement['placement_checks'] = {
+                    'authored_snap_to_terrain': hospital['authored_snap_to_terrain'],
+                    'authored_floor_gap_m': floor_gap(world, hospital['authored_translation_xyz']),
+                    'reverse_euler_order_exit_displacement_m': reverse_order_displacement(
+                        hospital['authored_rotation_degrees_xyz'],
+                        [row['local_xyz'] for row in source['dismount_offsets']])}
+            placements.append(placement)
         clearance_maps.append({'map': name, 'collision_world_sha256': sha(world_raw), 'placements': placements})
     clearance = {'format': CLEARANCE, 'schema_version': 2, 'source_set': V212,
                  'retail_elf_sha256': placer['retail_elf_sha256'], 'placer_inputs_sha256': sha(placer_raw),
                  'character_properties_sha256': sha(capsule_raw), 'standing_capsule': capsule,
-                 'placement_rule': PLACEMENT_RULE,
+                 'placement_rule': placement_rule,
                  'exit_rule': ('floor = highest static surface directly below the rotated dismount point, at most '
                                'Placement_Y_Offset + one standing height under it; feet = floor + keep distance; '
                                'clear when the standing capsule on the feet touches no static triangle and no '
@@ -552,6 +620,8 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--world', action='append', required=True, metavar='MAP=PATH',
                         help="a map's 2.12 compiled static collision world (repeatable)")
+    parser.add_argument('--native-witnesses', type=Path,
+                        help='2.12 native witnesses with the w4placer sections (checks the height offset part)')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     if args.source_set != V212:
@@ -570,7 +640,8 @@ def main():
                 'outputs must be distinct, outside the checkout and not inputs')
         documents = project(args.retail_maps.read_bytes(), args.game_archive.read_bytes(),
                             args.main_archive.read_bytes(), {k: v.read_bytes() for k, v in worlds.items()},
-                            list(worlds))
+                            list(worlds),
+                            witnesses_raw=args.native_witnesses.read_bytes() if args.native_witnesses else None)
         for path, raw in zip(outputs, documents):
             if args.check:
                 require(path.read_bytes() == raw, f'placer output differs at {path}')
