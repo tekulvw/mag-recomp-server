@@ -163,5 +163,83 @@ class AcquisitionStructuralProjectionTests(unittest.TestCase):
             self.project(*data)
 
 
+class V212Tests(unittest.TestCase):
+    """SYNTHETIC: the 2.12 path binds census slots and trigger order to 2.12 authored volumes.
+
+    The 2.12 identities (engine, retail maps catalog, level CLV) are repinned to invented values."""
+
+    def setUp(self):
+        import copy
+        self.sets = API.source_sets
+        self.saved = copy.deepcopy(self.sets.SOURCE_SETS)
+        self.saved_clvs = copy.deepcopy(self.sets.LEVEL_CLVS)
+
+    def tearDown(self):
+        self.sets.SOURCE_SETS.clear()
+        self.sets.SOURCE_SETS.update(self.saved)
+        self.sets.LEVEL_CLVS.clear()
+        self.sets.LEVEL_CLVS.update(self.saved_clvs)
+
+    def fixture(self, layer_triggers=None, ordered=None):
+        metadata, objective, bindings, trigger, _ = fixture()
+        name = metadata['maps'][0]['map']['map']
+        roles = self.sets.SOURCE_SETS['retail-v2.12']['roles']
+        roles['engine']['sha256'] = 'e' * 64
+        self.sets.LEVEL_CLVS['retail-v2.12'][name] = 'b' * 64
+        metadata_raw = encode(metadata)
+        roles['retail_maps']['sha256'] = hashlib.sha256(metadata_raw).hexdigest()
+        key, secure, first, second = 0x11, 0x12, 0x31, 0x32
+        census = lambda value: f'0x{value:08x}'  # noqa: E731
+        triggers = layer_triggers if layer_triggers is not None else [second, first]
+        layer = dict(format='mag_v212_objective_slot_bindings', schema_version=1, map_name=name,
+                     row=dict(mode='acquisition'), client_entity_family=13,
+                     source=dict(engine_sha256='e' * 64, qualification='v212_pool_census',
+                                 joiner='tools/extraction/join-v212-pool-census.py',
+                                 census_sha256=['f' * 64], authored_sha256={'retail_maps': ['1' * 64]}),
+                     objects=[dict(token=census(key), object_index=0, packed_id='0x0d800000', **{'class': 'S'},
+                                   triggers=[dict(token=census(t), trigger_index=i) for i, t in enumerate(triggers)]),
+                              dict(token=census(secure), object_index=1, packed_id='0x0d800001', **{'class': 'H'})],
+                     ordered_tokens=ordered if ordered is not None else [census(key), census(secure)])
+        layer_raw = encode(layer)
+        objective['source'] = dict(capture_qualification='v212_pool_census', source_image_sha256='e' * 64,
+                                   authored_catalog_sha256=roles['retail_maps']['sha256'],
+                                   binding_capture_sha256=hashlib.sha256(layer_raw).hexdigest(),
+                                   startup_proof_sha256=hashlib.sha256(layer_raw).hexdigest())
+        bindings.update(metadata_sha256=roles['retail_maps']['sha256'],
+                        initial_objective_sha256=objective['source']['binding_capture_sha256'])
+        volumes = dict(format='mag_retail_objective_trigger_volumes', source_set='retail-v2.12', maps=[dict(
+            map=name, source=dict(clv_sha256='b' * 64), objectives=[dict(
+                objective_token=census(key), triggers=[row['authored_volume'] for row in trigger['maps'][0]['triggers']])])])
+        return metadata_raw, encode(objective), bindings, layer_raw, encode(volumes)
+
+    def test_census_trigger_order_and_2_12_volumes_drive_the_vector(self):
+        metadata, objective, bindings, layer, volumes = self.fixture()
+        catalog, structural = API.project_interactions_v212(metadata, objective, bindings, layer, volumes)
+        self.assertEqual(structural['rows'][0]['trigger_positions'], [[22, 29, 38], [19, 31, 40]])
+        self.assertEqual([box['centre'] for box in catalog['objects'][0]['demolition']['trigger_volumes']],
+                         [[22, 30, 38], [19, 32, 40]])
+        swapped = API.project_interactions_v212(*self.fixture(layer_triggers=[0x31, 0x32])[:5])[1]
+        self.assertEqual(swapped['rows'][0]['trigger_positions'], [[19, 31, 40], [22, 29, 38]])
+
+    def test_missing_census_order_or_disagreeing_sim_order_stops(self):
+        with self.assertRaisesRegex(ValueError, 'census gives no trigger order for 0x00000031'):
+            API.project_interactions_v212(*self.fixture(layer_triggers=[0x32]))
+        with self.assertRaisesRegex(ValueError, 'Sim order and the objective catalog order disagree'):
+            API.project_interactions_v212(*self.fixture(ordered=['0x00000012', '0x00000011']))
+
+    def test_v1_inputs_are_refused(self):
+        metadata, objective, bindings, layer, volumes = self.fixture()
+        v1_catalog = json.loads(objective)
+        v1_catalog['source'].update(capture_qualification='native_source_gameplay', source_image_sha256=API.RETAIL)
+        with self.assertRaisesRegex(ValueError, 'not the 2.12 pool-census catalog'):
+            API.project_interactions_v212(metadata, encode(v1_catalog), bindings, layer, volumes)
+        with self.assertRaisesRegex(ValueError, 'retail_maps: input is not the retail-v2.12 source'):
+            API.project_interactions_v212(metadata + b' ', objective, bindings, layer, volumes)
+        spawn = dict(format='mag_spawn_catalog', match_profile=dict(game_type=1), source=json.dumps({}),
+                     maps=[dict(name='invented_acquisition', runtime_indices_verified=False, locations=[])])
+        with self.assertRaisesRegex(ValueError, 'not bound by the 2.12 pool census'):
+            API.project_v212(metadata, objective, encode(spawn), b'', b'')
+
+
 if __name__ == '__main__':
     unittest.main()
