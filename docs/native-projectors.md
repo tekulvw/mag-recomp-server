@@ -721,21 +721,96 @@ the worker reads `_v1` to `_v4`, the schema naming the count per faction). The a
 `rocket_underbarrel` section's three agreeing slot places. In the rules, the Armory stands for the
 v1.0 item bindings and bootstrap and the Depot for the v1.0 skill purchases.
 
-## 2.12 vehicle chassis bounds (area thresholds pending)
+## 2.12 vehicle chassis bounds and hit areas
 
 ```sh
 python3 tools/extraction/project-retail-hospital-rocket-ground-bounds.py --source-set retail-v2.12 \
   --ground-sources GROUND_SOURCES --game-archive GAME_OVERLAY --main-archive MAIN_OVERLAY \
-  --elf ENGINE --native-witnesses WITNESSES --output CHASSIS_BOUNDS
+  --elf ENGINE --native-witnesses WITNESSES [--hit-areas] --output CHASSIS_BOUNDS
 ```
 
 Writes the cached chassis bounds of the nine 2.12 Ground variants (APC, Truck and Escort roles of
 the census-free `project-retail-v212-ground-sources.py authored` document), the three Helo and the
 three `DefensiveEmplacement` registry variants: each variant's `PhysicsFileName` resource in its own
-render model's `main_archive` member, with the 2.12 bounds inflation (`hosp_vehicle_bounds`). The
-rear/front thresholds are not projected: the matched 2.12 classifier was restructured and splats two
-vector constants where v1.0 had one, so the v1.0 coefficient has no confident 2.12 counterpart.
-`project-retail-hospital-blast-areas.py`, `project-retail-hospital-rocket-helo-areas.py` and
-`project-retail-acquisition-frag-ground-areas.py` take `--source-set` and refuse retail-v2.12 for that
-reason; `project-retail-guided-launchers.py` refuses it because 2.12 sells guided launchers in the
+render model's `main_archive` member, with the 2.12 bounds inflation (`hosp_vehicle_bounds`).
+Without `--hit-areas` the rear/front thresholds stay unprojected (the wave-3 form). With it the
+document (schema 2) carries the 2.12 hit-area rule (`hit_area_rule`) and each variant's
+`hit_areas`; the witnesses must then hold the `w4areas_classifier` section.
+
+### The 2.12 hit-area rule
+
+The v1.0 classifier scaled the chassis box's z extent by one coefficient and returned six areas
+(1..6). The matched 2.12 classifier (medium) was restructured; `tools/extraction/v212_hit_areas.py`
+specifies it in our own words:
+
+- The hit point is taken into the vehicle frame; the box is the cached chassis bounds widened by
+  the bounds inflation on every axis.
+- The outside distance is the largest, over x, y and z, of how far the point lies past the nearer
+  face. Above `MaxImpactErrorDistance` (`vehicle_collision_info.lua`, 0.2) the hit is NonImpact.
+- A Helo splits front, middle and rear at the box's max and min z times the Helo coefficient
+  (0.33, the v1.0 value), and each band into a left (local x > 0) and a right column: FrontLeft 7,
+  FrontRight 1, Left 6, Right 2, RearLeft 5, RearRight 3. A Ground vehicle splits at its own
+  coefficient (0.8, new in 2.12) into Front 0, Rear 4 and, between, Left 6 or Right 2. Any other
+  vehicle (the hospital emplacement) is Front 0.
+- Area numbers are the authored names at the top of `vehicle_collision_info.lua`; the 2.12 ground
+  damage policy authors 11 rows for them.
+
+The engine places are `native-targets/v212-wave4-areas.json` section `w4areas_classifier`. Because
+the coefficient per vehicle kind, the class predicates and the NonImpact field have no v1.0
+instruction to align, they are `v212_references`: a 2.12 role (`after_predicate`, `heap_float_load`,
+`registers_string`, or a v1.0-style role) that exactly one instruction of an established 2.12
+scope satisfies (a matched function target, the function holding a named string, or a virtual slot
+of a class named by its run-time type name), or `virtual_const`, the constant a class's vtable slot
+returns, found through the 2.12 run-time type names (`N7zEntity14SimHeloVehicleE`,
+`N7zEntity16SimGroundVehicleE`, `N7zEntity23SimDefensiveEmplacementE`). A role place takes its
+scope's confidence, capped at high; a virtual-slot scope is at most medium.
+
+### 2.12 area catalogs
+
+```sh
+python3 tools/extraction/project-retail-hospital-blast-areas.py --source-set retail-v2.12 --elf ENGINE \
+  --game-archive GAME_OVERLAY --native-witnesses WITNESSES --chassis-bounds CHASSIS_BOUNDS \
+  --hospital-collision HOSPITAL_HULKS --output BLAST_AREAS --proof-output BLAST_PROOF
+python3 tools/extraction/project-retail-hospital-rocket-helo-areas.py --source-set retail-v2.12 --elf ENGINE \
+  --game-archive GAME_OVERLAY --native-witnesses WITNESSES --chassis-bounds CHASSIS_BOUNDS \
+  --helo-models HELO_MODELS --helo-damage HELO_DAMAGE --output HELO_AREAS --proof-output HELO_PROOF
+python3 tools/extraction/project-retail-acquisition-frag-ground-areas.py --source-set retail-v2.12 \
+  --mode acquisition|domination --elf ENGINE --game-archive GAME_OVERLAY --native-witnesses WITNESSES \
+  --chassis-bounds CHASSIS_BOUNDS --dynamic-catalog DYNAMIC_BODIES --dynamic-sources BODY_SOURCES \
+  --output FRAG_AREAS --proof-output OVERLAP_ROOTS
+```
+
+Each takes the hit-area chassis bounds, re-derives the rule from the witnesses and the game archive
+and every row's areas from its cached bounds, and writes a `_v2` schema
+(`mag_domination_hospital_blast_areas_v2`, `mag_domination_hospital_rocket_helo_areas_v2`,
+`mag_<mode>_frag_ground_areas_v2`) with `hit_area_rule` and per-variant `hit_areas` (`class`, box,
+thresholds or null, `bands` of [left, right] areas, NonImpact area and distance). Blast areas bind
+each hospital to the operational body of the 2.12 hospital hulk document; Helo areas to the 2.12
+Helo models (and damage naming them); frag areas to the 2.12 dynamic body templates (runtime
+binding, `chassis` hull and `wheel` box on the witnessed `bodies_ground` layer, the chassis pack of
+the body sources). The frag overlap-roots proof replaces the v1.0 wheel overlap proof and lists
+what it does not re-derive (the v1.0 reading that a frag overlap tests both roots). The worker does
+not read these `_v2` schemas yet: it needs a 2.12 classification path selected by them.
+`project-retail-guided-launchers.py` still refuses retail-v2.12: 2.12 sells guided launchers in the
 Supply Depot (no skill grant) and its Ground aim anchor seed is unresolved.
+
+### 2.12 hospital hulks
+
+```sh
+python3 tools/extraction/project-retail-hospital-hulks.py --source-set retail-v2.12 --elf ENGINE \
+  --game-archive GAME_OVERLAY --main-archive MAIN_OVERLAY --native-witnesses WITNESSES \
+  --structures STRUCTURES --output HOSPITAL_HULKS
+```
+
+Writes `mag_private_retail_hospital_hulks_v1` (the worker's `core.hospital_hulks`, also the
+Domination projectile contacts' `--hospital-hulks`) from 2.12 inputs: per faction the
+`DestroyedHulkPhysicsModel` tag 9 body in the `DestroyedHulk` model's `main_archive` member, the
+variant's destruction blast (`DestroyDamageValue`, half and full radius, fade), and the operational
+body (the variant's `PhysicsFileName` tag 9 body). Engine facts are the `w4areas_hospital_hulk`
+section: the emplacement factories' destruction material penetration, the hulk construction info's
+initial filter and motion type, and the hospital body builder's layer and motion type (a
+virtual-slot scope). The initial turret yaw is zero because every 2.12 hospital turret authors
+`YawLimits = "0 0"`: a rule we chose from 2.12 data (`engine_verified: false`), since the turret yaw
+seed has no confident 2.12 counterpart. Only retail-v2.12 is projected; the v1.0 document was made
+outside this repository. `structures_sha256` names the structure catalog given, which must be the
+one the census-bound Domination hospital placements use.

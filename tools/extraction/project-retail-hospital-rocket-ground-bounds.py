@@ -11,6 +11,8 @@ import zlib
 
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import v212_hit_areas  # noqa: E402
 HOSPITAL = runpy.run_path(str(HERE / 'project-retail-hospital-turrets.py'))
 NATIVE = HOSPITAL['NATIVE']
 sha, encode, require = (HOSPITAL[name] for name in ('sha', 'encode', 'require'))
@@ -210,8 +212,22 @@ def chassis_record(read_main, member, physics_file):
             'packfile_sha256': packs[0]['sha256']}
 
 
-def project_v212_chassis(sources_raw, game_raw, main_raw, engine_raw, witnesses_raw):
-    """Chassis bounds of the 2.12 Ground, Helo and hospital variants (no rear/front thresholds)."""
+def v212_hit_area_rule(witnesses_raw, engine_raw, read_game, image=None):
+    """The 2.12 hit-area rule: the `w4areas_classifier` witnesses and the authored area table."""
+    native = HOSPITAL['native_values'](witnesses_raw, engine_raw, v212_hit_areas.CLASSIFIER_SECTION,
+                                       v212_hit_areas.CLASSIFIER_KINDS, image)
+    raw = read_game(v212_hit_areas.COLLISION_INFO)
+    hit_rule = v212_hit_areas.rule(native, raw)
+    return hit_rule, {'values': native['values'], 'places': native['places'],
+                      'collision_info_sha256': sha(raw)}
+
+
+def project_v212_chassis(sources_raw, game_raw, main_raw, engine_raw, witnesses_raw, hit_areas=False):
+    """Chassis bounds of the 2.12 Ground, Helo and hospital variants.
+
+    With `hit_areas`, also the 2.12 hit-area rule and each variant's hit areas (box, z thresholds
+    and areas; `v212_hit_areas`); without, the rear/front thresholds stay unprojected.
+    """
     V212 = HOSPITAL['V212']
     sources = json.loads(sources_raw)
     HOSPITAL['refuse_v1'](sources_raw, '2.12 ground vehicle sources')
@@ -220,7 +236,8 @@ def project_v212_chassis(sources_raw, game_raw, main_raw, engine_raw, witnesses_
             and sources['main_archive_sha256'] == HOSPITAL['V212_MAIN_ARCHIVE_SHA256'],
             'expected the 2.12 ground vehicle sources')
     read_game, read_main, main_archive = HOSPITAL['open_v212_archives'](game_raw, main_raw)
-    native = HOSPITAL['native_values'](witnesses_raw, engine_raw, 'hosp_vehicle_bounds', BOUNDS_KINDS)
+    image = HOSPITAL['native_matcher'].Image(engine_raw)
+    native = HOSPITAL['native_values'](witnesses_raw, engine_raw, 'hosp_vehicle_bounds', BOUNDS_KINDS, image)
     MAP = HOSPITAL['MAP']
     registry_raw = read_game(MAP['VEHICLES_MEMBER'])
     require(sha(registry_raw) == sources['registry_sha256'], 'ground sources name a different 2.12 registry')
@@ -260,8 +277,53 @@ def project_v212_chassis(sources_raw, game_raw, main_raw, engine_raw, witnesses_
                             'native_witnesses_sha256': native['native_witnesses_sha256']},
                 'bounds_inflation': inflation, 'native': {key: native[key] for key in ('values', 'places')},
                 'thresholds': None, 'thresholds_blocked': THRESHOLDS_BLOCKED, 'variants': variants}
+    if hit_areas:
+        hit_rule, classifier = v212_hit_area_rule(witnesses_raw, engine_raw, read_game, image)
+        for row in variants:
+            row['hit_areas'] = v212_hit_areas.variant_areas(
+                row['kind'], row['cached_shape_center_xyz'], row['cached_shape_half_extents_xyz'], inflation, hit_rule)
+        del document['thresholds'], document['thresholds_blocked']
+        document.update(schema_version=2, hit_area_rule=hit_rule, classifier=classifier)
     HOSPITAL['refuse_v1'](encode(document), '2.12 chassis bounds')
     return document
+
+
+V212_BOUNDS_KINDS = ('ground', 'helo', 'defensiveemplacement')
+
+
+def v212_bounds_rows(bounds_raw, engine_raw, game_raw, witnesses_raw, kind):
+    """Re-derive a 2.12 chassis bounds document's hit areas and return its rows of one kind.
+
+    The document must carry hit areas (`--hit-areas`); the rule is rebuilt from the given witnesses
+    and game archive and every row's areas recomputed from its own cached bounds, so a consumer
+    depends only on 2.12 inputs it can name.
+    """
+    document = json.loads(bounds_raw)
+    HOSPITAL['refuse_v1'](bounds_raw, '2.12 chassis bounds')
+    require(document.get('format') == V212_BOUNDS_FORMAT and document.get('schema_version') == 2
+            and document.get('source_set') == HOSPITAL['V212'] and 'hit_area_rule' in document,
+            'expected 2.12 chassis bounds with hit areas (--hit-areas)')
+    engine = HOSPITAL['source_sets'].check(HOSPITAL['V212'], 'engine', engine_raw)
+    HOSPITAL['source_sets'].check(HOSPITAL['V212'], 'game_archive', game_raw)
+    sources = document['sources']
+    require(sources['retail_elf_sha256'] == engine and sources['retail_game_sha256'] == sha(game_raw)
+            and sources['retail_main_sha256'] == HOSPITAL['V212_MAIN_ARCHIVE_SHA256']
+            and sources['native_witnesses_sha256'] == sha(witnesses_raw),
+            'chassis bounds name other 2.12 inputs')
+    archive = NATIVE['Psarc'](game_raw)
+    hit_rule, classifier = v212_hit_area_rule(witnesses_raw, engine_raw,
+                                              lambda name: HOSPITAL['archive_member'](archive, name))
+    require(hit_rule == document['hit_area_rule'] and classifier == document['classifier'],
+            'chassis bounds hit-area rule differs from the 2.12 witnesses')
+    rows = [row for row in document['variants'] if row['kind'] == kind]
+    for row in rows:
+        require(row['hit_areas'] == v212_hit_areas.variant_areas(
+            row['kind'], row['cached_shape_center_xyz'], row['cached_shape_half_extents_xyz'],
+            document['bounds_inflation'], hit_rule), f"chassis bounds hit areas differ: {row['template']}")
+    require(len(rows) == {'ground': 9, 'helo': 3, 'defensiveemplacement': 3}[kind] and
+            sorted(row['faction'] for row in rows) == sorted(list(range(3)) * (len(rows) // 3)),
+            f'incomplete 2.12 {kind} chassis bounds')
+    return document, rows, hit_rule
 
 
 class main_archive_reader:
@@ -291,6 +353,9 @@ def main():
                  'output', 'proof-output', 'ground-sources', 'game-archive', 'native-witnesses'):
         parser.add_argument('--' + name, type=Path)
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--hit-areas', action='store_true',
+                        help='retail-v2.12: also project the 2.12 hit-area rule and each variant\'s hit areas '
+                             '(needs the w4areas_classifier witness section)')
     args = parser.parse_args()
     if args.source_set == HOSPITAL['V212']:
         # 2.12: write the chassis bounds of every classified variant; the rear/front thresholds
@@ -301,12 +366,15 @@ def main():
             parser.error('retail-v2.12 takes --' + ', --'.join(V212_CHASSIS_INPUTS) + ' and --output (chassis bounds)')
         try:
             HOSPITAL['output_paths'](inputs, [args.output])
-            document = project_v212_chassis(*(path.read_bytes() for path in inputs))
+            document = project_v212_chassis(*(path.read_bytes() for path in inputs), hit_areas=args.hit_areas)
             HOSPITAL['write_outputs'](inputs, [(args.output, encode(document))], check=args.check)
         except (KeyError, TypeError, ValueError, OSError) as error:
             parser.exit(1, f'{parser.prog}: {error}\n')
-        print(f"Verified {len(document['variants'])} retail 2.12 chassis bounds; thresholds not projected")
+        print(f"Verified {len(document['variants'])} retail 2.12 chassis bounds; "
+              + ('hit areas projected' if args.hit_areas else 'thresholds not projected'))
         return
+    if args.hit_areas:
+        parser.error('--hit-areas is a retail-v2.12 option')
     if None in (args.elf, args.main_archive, args.vehicle_sources, args.dynamic_catalog, args.ground_damage_policy,
                 args.output, args.proof_output) or args.ground_sources or args.game_archive or args.native_witnesses:
         parser.error('retail-v1.0 takes --elf, --main-archive, --vehicle-sources, --dynamic-catalog, '
