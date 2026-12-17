@@ -867,9 +867,37 @@ each hospital to the operational body of the 2.12 hospital hulk document; Helo a
 Helo models (and damage naming them); frag areas to the 2.12 dynamic body templates (runtime
 binding, `chassis` hull and `wheel` box on the witnessed `bodies_ground` layer, the chassis pack of
 the body sources). The frag overlap-roots proof replaces the v1.0 wheel overlap proof and lists
-what it does not re-derive (the v1.0 reading that a frag overlap tests both roots). The worker does
-not read these `_v2` schemas yet: it needs a 2.12 classification path selected by them.
+what it does not re-derive (the v1.0 reading that a frag overlap tests both roots).
 2.12 guided launchers are projected separately (see "2.12 guided launchers (Supply Depot)").
+
+### Worker 2.12 hit areas
+
+The worker (`gameplay/src/vehicle_hit_areas.rs`) selects the 2.12 path by schema; `_v1` inputs keep
+their v1.0 results and errors. It reads `mag_domination_hospital_blast_areas_v2` (class `other`),
+`mag_domination_hospital_rocket_helo_areas_v2` (`helo`, Domination rocket and frag Helo areas) and
+`mag_<mode>_frag_ground_areas_v2` (`ground`, the overlap-roots proof in place of the v1.0 wheel
+overlap proof). For hospital rocket Ground areas there is no separate 2.12 catalog: the worker reads
+the Ground rows (APC 3, Truck 7) of the chassis bounds document itself (`core.hospital_rocket_ground`
+names the `--hit-areas` output, read up to 128 KiB) and re-derives each box from the cached chassis
+bounds and inflation. That document names no dynamic catalog or ground damage policy, so on 2.12
+the templates are checked by name against the dynamic runtime bindings and the policy binding is
+the 11-row table width (below). Every `_v2` input must name the 2.12 engine and archives and the
+`retail-v2.12` source set, and carry a rule that matches the specification: the authored area
+numbers, NonImpact 10, the Helo and Ground band areas and the other-vehicle area. Each variant's
+thresholds must equal its box's z extent times its class coefficient.
+
+A classified area keeps its rule. A v1.0 area (1 to 6) indexes only a 16-row damage table and a
+2.12 area (0 to 7 or 10) only an 11-row one: the ground damage policy, or the structure catalog's
+vehicle body table for hospitals and Helos. A mixed pair is refused. The v1.0 fixed placement
+counts (16 Domination Ground vehicles, the Acquisition roster) are not required on 2.12, where the
+census-bound ground sources decide them. The vehicle must still bind to a variant of its role.
+
+Damage (2.12 engine, section `w4whit_debris_damage` of `native-targets/v212-wave4-whit.json`):
+the 2.12 blast damage function calls the classifier once per vehicle. A NonImpact hit keeps the
+radius falloff. A direct hit (areas 0 to 7) takes the unscaled damage. v1.0 scaled every area.
+Both still skip a vehicle whose falloff is not above zero. 2.12 also multiplies vehicle damage by
+one plus a field of the first seated occupant unless a projectile config field is 2 or 3. That
+step is not modelled, because neither field is identified yet.
 
 ### 2.12 hospital hulks
 

@@ -693,7 +693,7 @@ pub(crate) struct HospitalBlastDose {
     pub(crate) radial_scale: f32,
     pub(crate) source_team: u8,
     pub(crate) attacker: u32,
-    pub(crate) location: u8,
+    pub(crate) location: crate::vehicle_hit_areas::HitArea,
     pub(crate) user_data: u32,
 }
 
@@ -1045,6 +1045,11 @@ impl BunkerWorld {
         &self.catalog
     }
 
+    #[cfg(test)]
+    pub(crate) fn damage_catalog_mut(&mut self) -> &mut StructureCatalog {
+        &mut self.catalog
+    }
+
     /// Apply the inherited vehicle damage model while keeping the vehicle state
     /// and hulk transition for the following family-13 update pass.
     pub(crate) fn apply_domination_hospital_bullet(
@@ -1125,9 +1130,12 @@ impl BunkerWorld {
         if !bunker.domination_damageable() {
             return Ok(None);
         }
-        if !(1..=6).contains(&dose.location) {
-            return Err("invalid_domination_hospital_hit_location");
-        }
+        // A v1.0 area indexes only the v1.0 body table, a 2.12 area only the
+        // 2.12 table.
+        let location = dose
+            .location
+            .row(self.catalog.body_rows())
+            .ok_or("invalid_domination_hospital_hit_location")?;
         let friendly_factor = if bunker.team == dose.source_team {
             self.catalog.friendly_fire_multiplier()
         } else {
@@ -1135,17 +1143,17 @@ impl BunkerWorld {
         };
         let amount_hp = item_catalog::apply_vehicle_armor(
             dose.damage,
-            dose.radial_scale,
+            dose.location.falloff(dose.radial_scale),
             friendly_factor,
             self.catalog.armor(bunker.profile.armor_type)?,
-            self.catalog.body(dose.location)?,
+            self.catalog.body(location)?,
         )?;
         let before_quarters = bunker.health.wire_health();
         Ok(bunker
             .apply_vehicle_damage(
                 amount_hp,
                 dose.attacker,
-                0xa0 | dose.location,
+                0xa0 | location,
                 dose.user_data,
                 now,
             )?
