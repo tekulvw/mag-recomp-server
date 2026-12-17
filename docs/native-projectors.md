@@ -379,6 +379,9 @@ must be that build's, so a v1.0 file never completes a 2.12 set or the reverse:
 | `mag_*_hospital_rockets_v1` | 2.12 engine (= hospital turret rules' and objective catalog's), 2.12 `game_archive`, `retail_main_sha256` 2.12 `main_archive`, `token_override_sha256` b06e79ab… (the 2.12 `scripts/tokenoverride.zpr`), 2.12 combat metadata (`source_set`, `engine_sha256`) |
 | `mag_domination_structural_effect_inputs_v1` | `collision_lookup_archives` [2.12 `main_archive`, 2.12 `game_archive`] only with the catalog's `map`, `level_archive_sha256` and `level_clv_sha256` a pinned 2.12 level |
 | `mag_private_retail_hospital_hulks_v1`, `mag_private_retail_domination_helo_models_v1` | with the 2.12 engine: the 2.12 `main_archive` (and `game_archive` for helo models); a v1.0 archive with the 2.12 engine is refused |
+| Domination `mission_start` (census-bound catalog) | the census objective layer named as binding capture and startup proof, see [domination-runtime.md](domination-runtime.md) |
+| active ability map bindings | `source.retail_elf_sha256` the 2.12 engine only with the map's pinned 2.12 level and CLV |
+| ground damage policy (`acquisition_ground_damage`, Domination `core.ground_damage`) | 11 hit-area rows (2.12) or 16 (v1.0); a hit location past the last row is refused |
 
 v1.0 catalogs keep their v1.0 checks unchanged. Two v1.0 compatibility paths remain for worlds
 that still bind v1.0-derived rules on 2.12 data: hospital rockets on the v1.0 engine may name the
