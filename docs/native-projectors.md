@@ -557,6 +557,15 @@ the document records the 2.12 client families.
 same census spawn layer and exits naming no v1.0 evidence; the APC driver opt-in compares the
 source variants with the 2.12 archive and reads 2.12 seat visibility.
 
+`project-retail-domination-ground-lifecycle.py --source-set retail-v2.12` builds its vehicle bodies
+from 2.12 sources instead of a supplied body document: for every APC and motor-pool variant of the
+authored 2.12 ground sources (`--ground-sources-authored`), the 2.12 property member's health,
+destruction blast and fade quantities, the hulk template (the `DestroyedHulk` stem) and the main
+archive member holding that hulk model (`--bodies-output`). The destruction material penetration is
+the `ground_lifecycle` witness (`--native-witnesses`), and both 2.12 ground property factories must
+load its cell. With six census-bound profiles it also writes the lifecycle (`--output`); the team
+wave interval comes from each profile's own 2.12 level rules and must agree.
+
 ## 2.12 hospital turrets and rockets (two stages)
 
 ```sh
