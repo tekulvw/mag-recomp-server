@@ -645,3 +645,22 @@ kits' Primary rifles; `depot` adds every Depot rifle whose only launcher the Dep
 refused while that exceeds the runtime's three variants per faction. The attachment slot is the
 `rocket_underbarrel` section's three agreeing slot places. In the rules, the Armory stands for the
 v1.0 item bindings and bootstrap and the Depot for the v1.0 skill purchases.
+
+## 2.12 vehicle chassis bounds (area thresholds pending)
+
+```sh
+python3 tools/extraction/project-retail-hospital-rocket-ground-bounds.py --source-set retail-v2.12 \
+  --ground-sources GROUND_SOURCES --game-archive GAME_OVERLAY --main-archive MAIN_OVERLAY \
+  --elf ENGINE --native-witnesses WITNESSES --output CHASSIS_BOUNDS
+```
+
+Writes the cached chassis bounds of the nine 2.12 Ground variants (APC, Truck and Escort roles of
+the census-free `project-retail-v212-ground-sources.py authored` document), the three Helo and the
+three `DefensiveEmplacement` registry variants: each variant's `PhysicsFileName` resource in its own
+render model's `main_archive` member, with the 2.12 bounds inflation (`hosp_vehicle_bounds`). The
+rear/front thresholds are not projected: the matched 2.12 classifier was restructured and splats two
+vector constants where v1.0 had one, so the v1.0 coefficient has no confident 2.12 counterpart.
+`project-retail-hospital-blast-areas.py`, `project-retail-hospital-rocket-helo-areas.py` and
+`project-retail-acquisition-frag-ground-areas.py` take `--source-set` and refuse retail-v2.12 for that
+reason; `project-retail-guided-launchers.py` refuses it because 2.12 sells guided launchers in the
+Supply Depot (no skill grant) and its Ground aim anchor seed is unresolved.

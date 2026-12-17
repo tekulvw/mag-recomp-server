@@ -14,6 +14,13 @@ APPLICATION_ID = BASE['APPLICATION_ID']
 SKILL_FILE = 'character_skills.zpr'
 SKILL = 'MagCharacterSkill25'
 COLORS = ('Green', 'Black', 'Red')
+# 2.12 is refused until its own selection and anchors are derived: the 2.12 skill table grants no
+# equipment (Skill 25 is a marksman modifier; the guided launchers are Supply Depot purchases), and
+# the constructor aim anchors moved (Helo and hospital constructors store -2 and 1 at a new field in
+# 2.12, while the matched Ground constructor's final store to that field is not the 0.8 seed the
+# runtime assumes). The v1.0 qualification receipts are never 2.12 evidence.
+V212_REFUSAL = ('retail-v2.12 guided launchers are not projected: 2.12 sells them in the Supply Depot (no '
+                'skill grant) and the 2.12 Ground aim anchor seed is unresolved')
 RECEIPT_PINS = {
     'motion': '4d594e8c61334e4845df0d3341e976eaaa466259842d851c01f9d0c1a0be052d',
     'ordered_motion': '9b4a70ecec0fc21a2f72f093aff719b3700d8c3714c3735e245d8c871b6123b5',
@@ -233,12 +240,17 @@ def project(catalog_raw, binding_raw, bootstrap_raw, skills_raw, armory_raw, rea
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    SOURCE['source_sets'].add_argument(parser)
     names = ('elf', 'game-archive', 'item-catalog', 'item-bindings', 'bootstrap-loadouts',
              'skill-purchases', 'armory', 'motion-qualification', 'ordered-motion-qualification',
              'network-qualification')
     for name in (*names, 'output', 'proof-output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--check', action='store_true')
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument('--source-set')
+    if pre.parse_known_args()[0].source_set == SOURCE['V212']:
+        parser.exit(1, f'{parser.prog}: {V212_REFUSAL}\n')
     args = parser.parse_args()
     inputs = [getattr(args, name.replace('-', '_')) for name in names]
     try:
