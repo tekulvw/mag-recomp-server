@@ -838,7 +838,7 @@ impl Configuration {
             .transpose()?;
         let mut yaws = BTreeMap::new();
         let mut initial_collisions = SequenceCollisionState::default();
-        for index in 0..16 {
+        for index in bunkers.domination_hospital_indices() {
             let bunker = bunkers
                 .hospital(index)
                 .ok_or_else(|| io::Error::other("domination_hospital_index_missing"))?;

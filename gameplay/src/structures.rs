@@ -173,6 +173,47 @@ struct HospitalAllocationMap {
 /// The 2.12 client's emplacement (field hospital) family in a census.
 const CENSUS_EMPLACEMENT_FAMILY: u8 = 14;
 
+/// The v1.0 Domination hospital count: 16 emplacements at family-13
+/// indices 0..16 (the v1.0 allocation premises fix both).
+const V1_DOMINATION_HOSPITALS: usize = 16;
+
+/// Emplacement indices the worker's bunker wire encoders accept
+/// (`replication.rs`, `invalid_bunker_index`).
+const EMPLACEMENT_INDEX_LIMIT: u16 = 16;
+
+/// Where a placement document's hospital count and indices come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HospitalCount {
+    /// v1.0: a Domination profile holds exactly 16 hospitals.
+    V1,
+    /// 2.12: one hospital per authored field-hospital spawn point, at the
+    /// family-14 slot the client census observed. The count is the
+    /// census allocation's (checked against it in `HospitalAllocation::validate`).
+    Census,
+}
+
+impl HospitalCount {
+    /// Read only the allocation's qualification; anything else (or an
+    /// unreadable allocation) keeps the v1.0 rules, whose own checks follow.
+    fn of_allocation(source: &io::Result<Vec<u8>>) -> Self {
+        #[derive(Deserialize)]
+        struct Qualification {
+            #[serde(default)]
+            qualification: Option<String>,
+        }
+        match source
+            .as_ref()
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Qualification>(raw).ok())
+        {
+            Some(Qualification {
+                qualification: Some(value),
+            }) if value == crate::objective_catalog::V212_POOL_CENSUS => Self::Census,
+            _ => Self::V1,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct HospitalIdentity {
     object_index: u16,
@@ -383,7 +424,16 @@ impl IndexedHospital<'_> {
 }
 
 impl HospitalPlacements {
+    #[cfg(test)]
     fn validate(&self, spawns: &spawn_catalog::SpawnCatalog) -> io::Result<()> {
+        self.validate_for(spawns, HospitalCount::V1)
+    }
+
+    fn validate_for(
+        &self,
+        spawns: &spawn_catalog::SpawnCatalog,
+        count: HospitalCount,
+    ) -> io::Result<()> {
         let policy = spawns.match_profile();
         if self.format != "mag_domination_hospital_placements_v1"
             || self.allocation_scope != "successful_production_fresh_level_load"
@@ -401,14 +451,26 @@ impl HospitalPlacements {
             || !policy.has_bunkers
             || self.vehicle_type_token == 0
             || self.placements.is_empty()
-            || (policy.game_type == 2 && self.placements.len() != 16)
+            || (policy.game_type == 2
+                && count == HospitalCount::V1
+                && self.placements.len() != V1_DOMINATION_HOSPITALS)
         {
             return Err(invalid("invalid hospital source binding"));
+        }
+        if count == HospitalCount::Census
+            && self
+                .placements
+                .iter()
+                .any(|placement| placement.object_index >= EMPLACEMENT_INDEX_LIMIT)
+        {
+            return Err(invalid(
+                "hospital census slot outside the worker emplacement index range",
+            ));
         }
         let mut indices = BTreeSet::new();
         let mut spawn_indices = BTreeSet::new();
         for placement in &self.placements {
-            if placement.object_index >= 16
+            if placement.object_index >= EMPLACEMENT_INDEX_LIMIT
                 || !indices.insert(placement.object_index)
                 || !spawn_indices.insert(placement.spawn_index)
                 || !spawns.point(placement.spawn_index).is_some_and(|point| {
@@ -525,6 +587,9 @@ pub struct BunkerWorld {
     commands: BTreeMap<String, (u16, f32)>,
     /// How a 2.12 turret wreck goes on the wire (set by the damage pass).
     wreck_wire: WreckWire,
+    /// The hospitals were placed from a 2.12 census allocation: their count
+    /// and indices are the census's, not the v1.0 16 at 0..16.
+    census_hospitals: bool,
 }
 
 /// How a 2.12 hospital whose turret damage wrecked is sent to clients
@@ -815,6 +880,7 @@ impl BunkerWorld {
             pending_placements,
             commands: Default::default(),
             wreck_wire: WreckWire::default(),
+            census_hospitals: false,
         })
     }
     /// Load independently qualified hospital placements for this exact spawn
@@ -828,9 +894,13 @@ impl BunkerWorld {
     ) -> io::Result<Self> {
         let raw: HospitalPlacements =
             serde_json::from_reader(std::fs::File::open(placements)?).map_err(invalid)?;
-        raw.validate(spawns)?;
+        // The allocation names its own basis; an unreadable one fails below,
+        // in its usual place.
+        let source = std::fs::read(source_proof);
+        let count = HospitalCount::of_allocation(&source);
+        raw.validate_for(spawns, count)?;
         let structures = std::fs::read(structures)?;
-        let source = std::fs::read(source_proof)?;
+        let source = source?;
         if raw.structure_catalog_sha256 != format!("{:x}", Sha256::digest(&structures))
             || raw.source_proof_sha256 != format!("{:x}", Sha256::digest(&source))
         {
@@ -917,6 +987,7 @@ impl BunkerWorld {
             pending_placements: 0,
             wreck_wire: WreckWire::default(),
             commands: BTreeMap::new(),
+            census_hospitals: count == HospitalCount::Census,
         })
     }
     pub(crate) fn validate_hospital_profile(
@@ -937,6 +1008,21 @@ impl BunkerWorld {
         self.bunkers
             .values()
             .any(|bunker| bunker.hospital.is_some())
+    }
+
+    /// The emplacement indices a Domination world must hold hospitals at:
+    /// the v1.0 16 at 0..16, or every hospital a 2.12 census allocation
+    /// placed (its own family-14 slots).
+    pub(crate) fn domination_hospital_indices(&self) -> Vec<u16> {
+        if self.census_hospitals {
+            self.bunkers
+                .iter()
+                .filter(|(_, bunker)| bunker.hospital.is_some())
+                .map(|(&index, _)| index)
+                .collect()
+        } else {
+            (0..V1_DOMINATION_HOSPITALS as u16).collect()
+        }
     }
 
     /// The per-emplacement exit is addressed by the family-13 pool index.
@@ -1296,6 +1382,7 @@ impl BunkerWorld {
             pending_placements: 0,
             wreck_wire: WreckWire::default(),
             commands: Default::default(),
+            census_hospitals: false,
         })
     }
     pub fn load_default() -> io::Result<Self> {
@@ -2293,6 +2380,149 @@ mod domination_placement_tests {
         // Every hospital point still needs its own emplacement.
         raw.placements.pop();
         assert!(raw.validate(&catalog).is_err());
+    }
+
+    /// SYNTHETIC: a Domination profile with `count` field-hospital points
+    /// (spawn 1..=count) and one placement per point at `slots[i]`.
+    fn domination_hospitals(slots: &[u16]) -> (spawn_catalog::SpawnCatalog, HospitalPlacements) {
+        let count = slots.len() as u16;
+        let squads: Vec<_> = (0..32)
+            .map(|index| {
+                json!({
+                    "index":index,"team":index/16,"platoon":index%16/4,"squad":index%4,
+                    "faction":if index <16 {None} else {Some(0)},"available":[0],"default_spawn":0,
+                })
+            })
+            .collect();
+        let locations: Vec<_> = (0..=count).map(|index| json!({
+            "index":index,"token":100+index,"kind":if index == 0 { "insertion" } else { "bunker_passenger" },
+            "position":{"x":0.,"y":0.,"z":0.},
+        })).collect();
+        let catalog = spawn_catalog::SpawnCatalog::from_json(&json!({
+            "format":"mag_spawn_catalog","schema_version":1,"source":"synthetic",
+            "active":{"map_name":"hospital_test","squad_index":0,"default_spawn":0,"available":[0]},
+            "match_profile":{"game_type":2,"auto_assign_teams":true,"attacking_faction":1,
+                "has_bunkers":true,"has_objectives":false},
+            "maps":[{"name":"hospital_test","owner_faction":0,"spawn_count":count + 1,
+                "runtime_indices_verified":true,"runtime_indices_basis":"synthetic",
+                "squads":squads,"locations":locations}],
+        }).to_string()).unwrap();
+        let placements = slots
+            .iter()
+            .zip(1..)
+            .map(|(&object_index, spawn_index)| HospitalPlacement {
+                object_index,
+                spawn_index,
+                spawn_token: 100 + u32::from(spawn_index),
+                properties_source: "synthetic".into(),
+                mounts: vec![HospitalMount {
+                    local_offset: [0., 0., 0.],
+                    radius: 2.0,
+                }],
+                max_occupancy: 12,
+                passenger_seats: 12,
+                exit: vehicle_exit::BunkerExitPolicy {
+                    transform: vehicle_exit::BunkerTransform {
+                        position: replication::CharacterPosition {
+                            x: 1.,
+                            y: 0.,
+                            z: 1.,
+                        },
+                        rotation_xyzw: [0., 0., 0., 1.],
+                    },
+                    candidates: vec![vehicle_exit::ExitCandidate {
+                        ranking_offset: [1., 0., 0.],
+                        position_offset: [1., 0., 0.],
+                    }],
+                },
+            })
+            .collect();
+        let raw = HospitalPlacements {
+            format: "mag_domination_hospital_placements_v1".into(),
+            spawn_catalog_sha256: catalog.source_sha256().unwrap().into(),
+            map_name: catalog.map_name().into(),
+            structure_catalog_sha256: "a".repeat(64),
+            source_proof_sha256: "b".repeat(64),
+            passenger_pose_sha256: "c".repeat(64),
+            passenger_pose_scope: "retail_unresolved_passenger_node_zero_local_pose".into(),
+            allocation_scope: "successful_production_fresh_level_load".into(),
+            vehicle_type_token: 1,
+            placements,
+        };
+        (catalog, raw)
+    }
+
+    #[test]
+    fn census_domination_count_is_the_census_allocation_s_not_sixteen() {
+        // SYNTHETIC: 12 field hospitals at scattered census family-14 slots.
+        let slots = [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 14, 15];
+        let (catalog, raw) = domination_hospitals(&slots);
+        raw.validate_for(&catalog, HospitalCount::Census).unwrap();
+        // The v1.0 rule (exactly 16) still refuses the same document.
+        assert_eq!(
+            raw.validate_for(&catalog, HospitalCount::V1)
+                .unwrap_err()
+                .to_string(),
+            "invalid hospital source binding"
+        );
+        // 16 at 0..16 passes both ways.
+        let (catalog, raw) = domination_hospitals(&(0..16).collect::<Vec<_>>());
+        raw.validate_for(&catalog, HospitalCount::V1).unwrap();
+        raw.validate_for(&catalog, HospitalCount::Census).unwrap();
+        // A census slot past the worker's emplacement index range is named.
+        let (catalog, raw) = domination_hospitals(&[0, 1, 16]);
+        assert_eq!(
+            raw.validate_for(&catalog, HospitalCount::Census)
+                .unwrap_err()
+                .to_string(),
+            "hospital census slot outside the worker emplacement index range"
+        );
+        // Every authored hospital point still needs its emplacement.
+        let (catalog, mut raw) = domination_hospitals(&slots);
+        raw.placements.pop();
+        assert!(raw.validate_for(&catalog, HospitalCount::Census).is_err());
+    }
+
+    #[test]
+    fn hospital_count_basis_comes_from_the_allocation_qualification() {
+        let of = |value: serde_json::Value| {
+            HospitalCount::of_allocation(&Ok(serde_json::to_vec(&value).unwrap()))
+        };
+        assert_eq!(
+            of(json!({"qualification":"v212_pool_census","maps":[]})),
+            HospitalCount::Census
+        );
+        assert_eq!(of(json!({"fresh_family13_pool":true})), HospitalCount::V1);
+        assert_eq!(
+            of(json!({"qualification":"native_capture"})),
+            HospitalCount::V1
+        );
+        assert_eq!(
+            HospitalCount::of_allocation(&Ok(b"not json".to_vec())),
+            HospitalCount::V1
+        );
+        assert_eq!(
+            HospitalCount::of_allocation(&Err(io::Error::other("missing"))),
+            HospitalCount::V1
+        );
+    }
+
+    #[test]
+    fn domination_hospital_indices_follow_the_census_slots() {
+        let mut world = hospital_world();
+        assert_eq!(
+            world.domination_hospital_indices(),
+            (0..16).collect::<Vec<_>>()
+        );
+        world.census_hospitals = true;
+        let placed: Vec<_> = world
+            .bunkers
+            .iter()
+            .filter(|(_, bunker)| bunker.hospital.is_some())
+            .map(|(&index, _)| index)
+            .collect();
+        assert!(!placed.is_empty());
+        assert_eq!(world.domination_hospital_indices(), placed);
     }
 
     fn hospital_world() -> BunkerWorld {
