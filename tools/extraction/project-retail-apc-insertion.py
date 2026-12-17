@@ -4,6 +4,12 @@
 Original resources stay external. Initial-load proof is source evidence, not an
 observation of live occupancy or live-match compatibility. Exit qualification is
 an explicit trusted external assertion, not inferred from a hash or coordinates.
+
+`--source-set` is required. retail-v1.0 keeps the native initial-load binding path. retail-v2.12
+binds spawn indices from a `mag_v212_spawn_pool_bindings` census layer (the catalog must already be
+bound to that layer), takes positions and rotations from the 2.12 authored spawn extraction, the
+APC variant facts from the 2.12 properties (2.12 APCs author 11 passenger seats behind three gunport
+seats) and refuses exits that name v1.0 evidence.
 """
 import argparse
 import copy
@@ -14,8 +20,12 @@ from pathlib import Path
 import re
 import runpy
 import struct
+import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+V212_QUALIFICATION = 'v212_pool_census'
 GAME_ARCHIVE_SHA256 = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 SUPPORTED_NATIVE_ELF_SHA256 = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
 FACTIONS = ('Valor', 'Raven', 'SVER')
@@ -151,7 +161,8 @@ def exit_policy(row, map_name, point_token, faction, origin, rotation):
 
 
 def project(spawn_catalog, authored_map, bindings, registry, property_trees, exits,
-            *, property_hashes, binding_proof):
+            *, property_hashes, binding_proof, qualification='native_initial_load',
+            properties=vehicle_properties):
     """Return (remapped SpawnCatalog, ground catalog) without changing inputs.
 
     Registry is retail_map_helpers.vehicle_registry output. Property trees are
@@ -163,7 +174,7 @@ def project(spawn_catalog, authored_map, bindings, registry, property_trees, exi
     require(spawn_catalog.get('format') == 'mag_spawn_catalog'
             and spawn_catalog.get('schema_version') == 1, 'Unsupported SpawnCatalog')
     require(bindings.get('format') == 'mag_spawn_bindings' and bindings.get('schema_version') == 1
-            and bindings.get('qualification') == 'native_initial_load', 'Unqualified native bindings')
+            and bindings.get('qualification') == qualification, 'Unqualified native bindings')
     require(isinstance(binding_proof, bytes) and sha(binding_proof) == digest(bindings['proof_sha256'], 'proof'),
             'Binding proof SHA256 mismatch')
     digest(bindings['native_elf_sha256'], 'native ELF')
@@ -267,7 +278,7 @@ def project(spawn_catalog, authored_map, bindings, registry, property_trees, exi
         require(len(variants) == 1, 'Require unique selected-faction modifier-zero vehicle variant')
         variant = variants[0]; filename = variant['PropertiesFileName']
         require(isinstance(filename, str) and Path(filename).name == filename, 'Invalid vehicle property filename')
-        props, offset = vehicle_properties(property_trees[filename])
+        props, offset = properties(property_trees[filename])
         member = '/run/mag/ps3/scripts/vehicle/' + filename
         used_properties[member] = digest(property_hashes[member], 'vehicle properties member')
         base = [f32(v) for v in vector(b['position'], 3, 'bound position')]
@@ -345,12 +356,120 @@ def render(disc, game_archive, spawn_catalog, bindings, exits, binding_proof, na
                    property_hashes=hashes, binding_proof=binding_proof.read_bytes())
 
 
+def v212_properties(tree):
+    """2.12 APC facts from a literal property tree: passenger seats, worker occupancy, health."""
+    sources = runpy.run_path(str(TOOLS / 'project-retail-v212-ground-sources.py'))
+    facts = sources['variant_facts'](tree['GroundVehicleProperties'], 'APC properties', b'')
+    require(facts['passenger_seats'] and facts['maximum_occupancy'], 'Invalid 2.12 passenger capacity')
+    return dict(passenger_seats=facts['passenger_seats'], maximum_occupancy=facts['maximum_occupancy'],
+                health_quarter_points=facts['health_quarter_points']), facts['placement_y_offset']
+
+
+def v212_bindings(layer_raw, authored_map):
+    """Native-binding-shaped points from a 2.12 census spawn layer and the authored 2.12 poses."""
+    census = runpy.run_path(str(TOOLS / 'v212_census.py'))
+    helpers = runpy.run_path(str(TOOLS / 'retail_map_helpers.py'))
+    name = authored_map['map']['map']
+    layer = census['spawn_pool'](layer_raw, name)
+    authored = {int(row['name_token'], 16): row for row in authored_map['points']}
+    require(set(layer['points']) == set(authored), 'Census spawn layer differs from the authored 2.12 points')
+    points = [dict(token=value, index=row['index'], position=authored[value]['position_xyz'],
+                   rotation_xyzw=helpers['euler_quaternion'](authored[value]['rotation_xyz']))
+              for value, row in sorted(layer['points'].items(), key=lambda item: item[1]['index'])]
+    return dict(format='mag_spawn_bindings', schema_version=1, qualification=V212_QUALIFICATION, map_name=name,
+                level_archive_sha256=authored_map['source']['archive_sha256'],
+                level_clv_sha256=authored_map['source']['clv_sha256'],
+                native_elf_sha256=source_sets.identity(source_sets.V212, 'engine'),
+                proof_sha256=sha(layer_raw), points=points)
+
+
+def render_v212(game_raw, spawn_catalog, layer_raw, authored_raw, exits_raw):
+    """2.12: census-bound catalog, census spawn layer, 2.12 authored poses and properties, 2.12 exits."""
+    archive_sha = source_sets.check(source_sets.V212, 'game_archive', game_raw)
+    hospital = runpy.run_path(str(TOOLS / 'project-retail-hospital-turrets.py'))
+    for raw, what in ((layer_raw, 'spawn layer'), (authored_raw, 'authored spawns'), (exits_raw, 'exits')):
+        hospital['refuse_v1'](raw, '2.12 APC ' + what)
+    catalog, authored_map = json.loads(spawn_catalog), json.loads(authored_raw)
+    name = authored_map['map']['map']
+    source = json.loads(catalog['source'])
+    require(authored_map['source']['clv_sha256'] == source_sets.level_clv(source_sets.V212, name)
+            and source['game_archive_sha256'] == archive_sha
+            and (source.get('pool_census') or {}).get('layer_sha256') == sha(layer_raw),
+            'Spawn catalog is not bound to this 2.12 census layer')
+    bindings = v212_bindings(layer_raw, authored_map)
+    helpers = runpy.run_path(str(TOOLS / 'retail_map_helpers.py'))
+    sources = runpy.run_path(str(TOOLS / 'project-retail-v212-ground-sources.py'))
+    psarc = runpy.run_path(str(TOOLS / 'extract-retail-spawns.py'))['Psarc'](game_raw)
+
+    def member(item):
+        require(psarc.names.count(item) == 1, 'Missing/ambiguous 2.12 archive member: ' + item)
+        return psarc.extract(psarc.names.index(item) + 1)
+
+    registry_raw = member(helpers['VEHICLES_MEMBER'])
+    registry = helpers['vehicle_registry'](helpers['parse_zpr'](registry_raw.decode()))
+    faction = catalog['match_profile']['attacking_faction']
+    require(type(faction) is int and 0 <= faction < 3, 'Invalid attacking faction')
+    hashes, trees = {helpers['VEHICLES_MEMBER']: sha(registry_raw)}, {}
+    for p in authored_map['points']:
+        if p['active'] is True and (p['spawn_type'], p['user_class'], p['category']) == (3, 0, 0):
+            variants = [v for v in registry[p['vehicle_type_token']]['variants']
+                        if v['faction'] == FACTIONS[faction] and str(v['ModifierLevel']) == '0']
+            require(len(variants) == 1, 'Require unique selected-faction modifier-zero vehicle variant')
+            filename = variants[0]['PropertiesFileName']
+            require(Path(filename).name == filename, 'Invalid vehicle property filename')
+            item = '/run/mag/ps3/scripts/vehicle/' + filename
+            raw = member(item)
+            hashes[item] = sha(raw)
+            trees[filename] = sources['literal'](raw, filename)
+    spawn, ground = project(catalog, authored_map, bindings, registry, trees, json.loads(exits_raw),
+                            property_hashes=hashes, binding_proof=layer_raw, qualification=V212_QUALIFICATION,
+                            properties=v212_properties)
+    ground['source']['source_set'] = source_sets.V212
+    return spawn, ground
+
+
+def main_v212(args, parser):
+    for name in ('pool_bindings', 'authored_spawns'):
+        if getattr(args, name) is None:
+            parser.error(f'retail-v2.12 requires --{name.replace("_", "-")}')
+    if args.bindings or args.binding_proof or args.native_elf or args.disc:
+        parser.error('--disc, --bindings, --binding-proof and --native-elf are the v1.0 native binding inputs')
+    inputs = [args.game_archive, args.spawn_catalog, args.pool_bindings, args.authored_spawns, args.exits]
+    outputs = [args.spawn_output, args.ground_output]
+    resolved = {p.resolve() for p in inputs}
+    if len({p.resolve() for p in outputs}) != 2 or any(p.resolve() in resolved for p in outputs):
+        parser.error('Outputs must be distinct and separate from every input')
+    try:
+        values = render_v212(args.game_archive.read_bytes(), args.spawn_catalog.read_bytes(),
+                             args.pool_bindings.read_bytes(), args.authored_spawns.read_bytes(),
+                             args.exits.read_bytes())
+        for path, value in zip(outputs, values):
+            raw = encode(value)
+            if args.check:
+                require(path.is_file() and path.read_bytes() == raw, 'Catalog differs from reproduction: ' + str(path))
+            else:
+                with path.open('xb') as stream:
+                    stream.write(raw)
+    except (KeyError, TypeError, ValueError) as error:
+        parser.exit(1, str(error) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('disc', 'game-archive', 'spawn-catalog', 'bindings', 'exits', 'binding-proof', 'native-elf', 'spawn-output', 'ground-output'):
+    source_sets.add_argument(parser)
+    for name in ('game-archive', 'spawn-catalog', 'exits', 'spawn-output', 'ground-output'):
         parser.add_argument('--'+name, type=Path, required=True)
+    for name in ('disc', 'bindings', 'binding-proof', 'native-elf', 'pool-bindings', 'authored-spawns'):
+        parser.add_argument('--'+name, type=Path)
     parser.add_argument('--check', action='store_true', help='Require both outputs already reproduce byte-for-byte')
     args = parser.parse_args()
+    if args.source_set == source_sets.V212:
+        main_v212(args, parser)
+        return
+    if args.pool_bindings or args.authored_spawns:
+        parser.error('--pool-bindings and --authored-spawns are for the retail-v2.12 source set')
+    if not (args.disc and args.bindings and args.binding_proof and args.native_elf):
+        parser.error('retail-v1.0 requires --disc, --bindings, --binding-proof and --native-elf')
     inputs = [args.game_archive, args.spawn_catalog, args.bindings, args.exits, args.binding_proof, args.native_elf]
     outputs = [args.spawn_output, args.ground_output]
     resolved = {p.resolve() for p in inputs}

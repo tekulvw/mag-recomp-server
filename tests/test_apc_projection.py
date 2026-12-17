@@ -186,7 +186,7 @@ class ApcProjectionTests(unittest.TestCase):
             for name in ('game-archive','spawn-catalog','bindings','exits','binding-proof','native-elf'):
                 inputs[name]=base/name
                 inputs[name].write_bytes(b'invented input')
-            command=[sys.executable,SPEC.origin,'--disc',str(base/'disc')]
+            command=[sys.executable,SPEC.origin,'--source-set','retail-v1.0','--disc',str(base/'disc')]
             for name,path in inputs.items():command.extend(['--'+name,str(path)])
             command.extend(['--spawn-output',str(base/'spawns.json'),'--ground-output',str(base/'ground.json')])
             completed=subprocess.run(command,capture_output=True,text=True)
