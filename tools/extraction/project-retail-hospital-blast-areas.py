@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import runpy
+import sys
 import struct
 
 
@@ -137,9 +138,16 @@ def project(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    HOSPITAL['source_sets'].add_argument(parser)
     for name in ('elf', 'main-archive', 'hospital-collision', 'placement-inputs', 'output', 'proof-output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--check', action='store_true')
+    try:
+        # 2.12: the chassis bounds are projected (project-retail-hospital-rocket-ground-bounds.py
+        # --source-set retail-v2.12); the rear/front thresholds this catalog needs are not.
+        GROUND['refuse_v212_thresholds'](sys.argv[1:], 'hospital blast areas')
+    except ValueError as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
     args = parser.parse_args()
     try:
         HOSPITAL['output_paths'](

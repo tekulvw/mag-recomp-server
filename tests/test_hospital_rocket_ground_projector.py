@@ -42,3 +42,25 @@ class HospitalRocketGroundProjectorTests(unittest.TestCase):
             self.projector['verify_source_projection'](b'{"vehicles":[]}', {
                 'source': {'shape_data_sha256': 'f' * 64},
             })
+
+
+    def test_2_12_area_projectors_refuse_thresholds_without_a_2_12_coefficient(self):
+        refuse = self.projector['refuse_v212_thresholds']
+        refuse(['--source-set', 'retail-v1.0', '--elf', 'x'], 'demo')
+        for argv in (['--source-set', 'retail-v2.12'], ['--source-set=retail-v2.12', '--elf', 'x']):
+            with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, 'demo: no confident 2.12 counterpart'):
+                refuse(argv, 'demo')
+
+    def test_2_12_chassis_bounds_take_only_2_12_ground_sources(self):
+        import json
+        hospital = self.projector['HOSPITAL']
+        sources = {'format': 'mag_v212_ground_vehicle_sources', 'source_set': 'retail-v2.12',
+                   'game_archive_sha256': hospital['V212_GAME_ARCHIVE_SHA256'],
+                   'main_archive_sha256': hospital['V212_MAIN_ARCHIVE_SHA256'], 'variants': {}}
+        for changed, error in ((dict(sources, format='mag_ground_vehicle_sources'), 'expected the 2.12'),
+                               (dict(sources, main_archive_sha256=hospital['MAIN_ARCHIVE_SHA256']), 'expected the 2.12'),
+                               (dict(sources, game_archive_sha256=hospital['GAME_ARCHIVE_SHA256']), 'names v1.0 evidence')):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.projector['project_v212_chassis'](json.dumps(changed).encode(), b'', b'', b'', b'')
+        with self.assertRaisesRegex(ValueError, 'game_archive: input is not the retail-v2.12 source'):
+            self.projector['project_v212_chassis'](json.dumps(sources).encode(), b'v1', b'', b'', b'')
