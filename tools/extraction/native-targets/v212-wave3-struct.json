@@ -1,24 +1,93 @@
 {
  "schema_version": 1,
  "format": "mag_native_match_targets",
- "description": "Wave 3 structure lane: v1.0 retail engine places whose 2.12 counterparts the structure, bunker and hospital projectors need. Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+ "description": "Wave 3 structure lane: v1.0 retail engine places whose 2.12 counterparts the structure, bunker and hospital projectors need. Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here. The placer_engine section names the v1.0 level-load emplacement creation path; it has no confident 2.12 counterpart yet (reported incomplete), so the 2.12 hospital placement rule stays marked engine-unverified.",
  "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
  "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
  "functions": [
-  {"name": "struct.vehicle_set_health", "v1_address": "0046697c"},
-  {"name": "struct.vehicle_state_refresh", "v1_address": "00474d30"},
-  {"name": "struct.vehicle_damage_properties", "v1_address": "00464380"}
+  {
+   "name": "struct.vehicle_set_health",
+   "v1_address": "0046697c"
+  },
+  {
+   "name": "struct.vehicle_state_refresh",
+   "v1_address": "00474d30"
+  },
+  {
+   "name": "struct.vehicle_damage_properties",
+   "v1_address": "00464380"
+  },
+  {
+   "name": "placer.initial_spawnpoint_callback",
+   "v1_address": "0080b7fc"
+  },
+  {
+   "name": "placer.test_objects_startgame",
+   "v1_address": "007e7880"
+  },
+  {
+   "name": "placer.test_object_vehicle_creation",
+   "v1_address": "007999c4"
+  },
+  {
+   "name": "placer.player_vehicle_spawn_dispatch",
+   "v1_address": "007d3a48"
+  },
+  {
+   "name": "placer.level_loaded_vehicle_creation",
+   "v1_address": "0085c6a8"
+  },
+  {
+   "name": "placer.class4_allocation_dispatch",
+   "v1_address": "008825e8"
+  }
  ],
  "references": [
-  {"name": "struct.dead_below_health", "v1_instruction": "0046697c", "kind": "toc_f32"},
-  {"name": "struct.light_condition_percent", "v1_instruction": "00466a14", "kind": "toc_f32"},
-  {"name": "struct.heavy_condition_percent", "v1_instruction": "00466a2c", "kind": "toc_f32"},
-  {"name": "struct.critical_condition_percent", "v1_instruction": "00466a48", "kind": "toc_f32"},
-  {"name": "struct.minimum_rebuilt_health_percent", "v1_instruction": "004643d0", "kind": "toc_f32"},
-  {"name": "struct.refresh_dead_below_health", "v1_instruction": "00474d9c", "kind": "toc_f32"},
-  {"name": "struct.refresh_light_condition_percent", "v1_instruction": "004750b4", "kind": "toc_f32"},
-  {"name": "struct.refresh_heavy_condition_percent", "v1_instruction": "004750d0", "kind": "toc_f32"},
-  {"name": "struct.refresh_critical_condition_percent", "v1_instruction": "004750f4", "kind": "toc_f32"}
+  {
+   "name": "struct.dead_below_health",
+   "v1_instruction": "0046697c",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.light_condition_percent",
+   "v1_instruction": "00466a14",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.heavy_condition_percent",
+   "v1_instruction": "00466a2c",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.critical_condition_percent",
+   "v1_instruction": "00466a48",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.minimum_rebuilt_health_percent",
+   "v1_instruction": "004643d0",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.refresh_dead_below_health",
+   "v1_instruction": "00474d9c",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.refresh_light_condition_percent",
+   "v1_instruction": "004750b4",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.refresh_heavy_condition_percent",
+   "v1_instruction": "004750d0",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "struct.refresh_critical_condition_percent",
+   "v1_instruction": "004750f4",
+   "kind": "toc_f32"
+  }
  ],
  "sections": {
   "struct_health": {
@@ -34,6 +103,14 @@
    "set_health_code": "struct.vehicle_set_health",
    "state_refresh_code": "struct.vehicle_state_refresh",
    "damage_properties_code": "struct.vehicle_damage_properties"
+  },
+  "placer_engine": {
+   "initial_spawnpoint_callback": "placer.initial_spawnpoint_callback",
+   "test_objects_startgame": "placer.test_objects_startgame",
+   "test_object_vehicle_creation": "placer.test_object_vehicle_creation",
+   "player_vehicle_spawn_dispatch": "placer.player_vehicle_spawn_dispatch",
+   "level_loaded_vehicle_creation": "placer.level_loaded_vehicle_creation",
+   "class4_allocation_dispatch": "placer.class4_allocation_dispatch"
   }
  }
 }
