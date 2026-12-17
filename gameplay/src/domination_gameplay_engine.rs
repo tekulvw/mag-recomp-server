@@ -64,6 +64,69 @@ struct Active {
     value: bool,
 }
 
+/// The 2.12 pool-census objective layer (`mag_v212_objective_slot_bindings`,
+/// written by `tools/extraction/join-v212-pool-census.py`). A census-bound
+/// catalog names it as both its binding capture and its startup proof; its
+/// `startup` block stands in for the v1.0 MissionStart receipt.
+#[derive(Deserialize)]
+struct CensusLayer {
+    format: String,
+    schema_version: u32,
+    map_name: String,
+    client_entity_family: u8,
+    source: CensusSource,
+    objects: Vec<CensusObject>,
+    startup: Option<CensusStartup>,
+}
+
+#[derive(Deserialize)]
+struct CensusSource {
+    engine_sha256: String,
+    qualification: String,
+    joiner: String,
+    authored_sha256: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct CensusObject {
+    token: String,
+    object_index: u16,
+}
+
+#[derive(Deserialize)]
+struct CensusStartup {
+    desired_mapping: BTreeMap<String, u8>,
+    observed: Vec<CensusObserved>,
+}
+
+/// One objective's observed startup: its authored initial state and Active
+/// flag, and the network state the 2.12 client held after level load and
+/// right after mission start.
+#[derive(Deserialize)]
+struct CensusObserved {
+    token: String,
+    object_index: u16,
+    authored_initial_state: Option<u32>,
+    authored_active: Option<bool>,
+    level_loaded_state: u8,
+    mission_started_state: u8,
+}
+
+const CENSUS_OBJECTIVE_LAYER: &str = "mag_v212_objective_slot_bindings";
+const CENSUS_JOINER: &str = "tools/extraction/join-v212-pool-census.py";
+/// The 2.12 client's objective family in a census layer.
+const CENSUS_OBJECTIVE_FAMILY: u8 = 13;
+
+/// The startup source of a Domination source-gameplay catalog: the v1.0
+/// MissionStart receipt's rows for the map, or the census's observed rows.
+enum StartupRows {
+    MissionStart(Vec<StartupRow>),
+    Census {
+        observed: Vec<CensusObserved>,
+        desired_mapping: BTreeMap<String, u8>,
+    },
+}
+
 #[derive(Deserialize)]
 struct SpawnSource {
     level_archive_sha256: String,
@@ -127,34 +190,20 @@ impl Setup {
             .ok_or("domination_gameplay_missing_controller_map")?;
         let spawn_source: SpawnSource = serde_json::from_str(spawns.authored_source())
             .map_err(|_| "domination_gameplay_missing_level_source")?;
-        let startup: StartupFile = serde_json::from_slice(startup_raw)
-            .map_err(|_| "domination_gameplay_invalid_startup")?;
         let source = catalog.source();
-        if startup.schema != "mag_domination_mission_start_requests_v1"
-            || startup.status != "ORIGINAL_AUTHORED_AND_STATIC_NATIVE_STARTUP_REQUESTS_BOUND"
-            || source.startup_proof_sha256 != format!("{:x}", Sha256::digest(startup_raw))
-            || startup.source.native_program_sha256 != source.source_image_sha256
-            || startup.source.authored_metadata_sha256 != source.authored_catalog_sha256
+        if source.startup_proof_sha256 != format!("{:x}", Sha256::digest(startup_raw))
             || controller.metadata_sha256 != source.authored_catalog_sha256
             || map.level_archive_sha256 != spawn_source.level_archive_sha256
             || map.level_clv_sha256 != spawn_source.level_clv_sha256
         {
             return Err("domination_gameplay_source_mismatch");
         }
-        let mut rows = startup
-            .maps
-            .into_iter()
-            .filter(|row| row.map_name == spawns.map_name());
-        let level = rows
-            .next()
-            .ok_or("domination_gameplay_missing_startup_map")?;
-        if rows.next().is_some()
-            || level.source.archive_sha256 != map.level_archive_sha256
-            || level.source.clv_sha256 != map.level_clv_sha256
-            || level.objectives.len() != catalog.object_count()
+        let startup = if source.capture_qualification == crate::objective_catalog::V212_POOL_CENSUS
         {
-            return Err("domination_gameplay_startup_inventory_mismatch");
-        }
+            census_startup(&catalog, spawns.map_name(), &spawn_source, startup_raw)?
+        } else {
+            mission_start_rows(&catalog, spawns.map_name(), map, startup_raw)?
+        };
         let fsp = Bindings::from_json(fsp_raw, spawns, &catalog)?;
         let indices_by_token: BTreeMap<_, _> = catalog.bound_objects().collect();
         let tokens_by_index = indices_by_token
@@ -179,36 +228,73 @@ impl Setup {
             .collect();
         let update_order = sim_order(schedule_raw, &catalog, spawns.map_name(), &indices_by_token)?;
         let mut qualified_classes = BTreeMap::new();
-        let mut requests = Vec::with_capacity(level.objectives.len());
-        for row in level.objectives {
-            let objective_token = source_token(&row.token)?;
-            let index = row.client_network_index;
-            let class = match row.property_class.as_str() {
-                "ObjectiveSecureAndHoldProperties" => NativeClass::SecureHold,
-                "ObjectiveDemolitionStructuralProperties" => NativeClass::Structural,
-                _ => return Err("domination_gameplay_unknown_startup_class"),
-            };
-            if indices_by_token.get(&objective_token) != Some(&index)
-                || classes.remove(&index) != Some((Some(class), 0))
-                || row.current_network_state_after_mission_start.is_some()
-                || row.sim_network_index.is_some()
-                || row.transition_request
-                    != row.property_active.value.then_some(row.saved_desired_state)
-            {
-                return Err("domination_gameplay_startup_binding_mismatch");
+        let mut requests = Vec::with_capacity(catalog.object_count());
+        match startup {
+            StartupRows::MissionStart(rows) => {
+                for row in rows {
+                    let objective_token = source_token(&row.token)?;
+                    let index = row.client_network_index;
+                    let class = match row.property_class.as_str() {
+                        "ObjectiveSecureAndHoldProperties" => NativeClass::SecureHold,
+                        "ObjectiveDemolitionStructuralProperties" => NativeClass::Structural,
+                        _ => return Err("domination_gameplay_unknown_startup_class"),
+                    };
+                    if indices_by_token.get(&objective_token) != Some(&index)
+                        || classes.remove(&index) != Some((Some(class), 0))
+                        || row.current_network_state_after_mission_start.is_some()
+                        || row.sim_network_index.is_some()
+                        || row.transition_request
+                            != row.property_active.value.then_some(row.saved_desired_state)
+                    {
+                        return Err("domination_gameplay_startup_binding_mismatch");
+                    }
+                    qualified_classes.insert(index, class);
+                    if let Some(desired) = row.transition_request {
+                        requests.push((index, startup_state(desired)?));
+                    }
+                }
             }
-            qualified_classes.insert(index, class);
-            if let Some(desired) = row.transition_request {
-                requests.push((
-                    index,
-                    match desired {
-                        0 => ObjectiveState::Inactive,
-                        1 => ObjectiveState::Deactivated,
-                        7 => ObjectiveState::Completed,
-                        9 => ObjectiveState::Locked,
-                        _ => return Err("domination_gameplay_unsupported_startup_state"),
-                    },
-                ));
+            StartupRows::Census {
+                observed,
+                desired_mapping,
+            } => {
+                for row in observed {
+                    let objective_token = source_token(&row.token)?;
+                    let index = row.object_index;
+                    // The class is the catalog's, projected from the 2.12
+                    // authored definition; the census only observed states.
+                    let class = match classes.remove(&index) {
+                        Some((Some(class), 0)) => class,
+                        _ => return Err("domination_gameplay_startup_binding_mismatch"),
+                    };
+                    if indices_by_token.get(&objective_token) != Some(&index)
+                        || row.level_loaded_state != 0
+                    {
+                        return Err("domination_gameplay_startup_binding_mismatch");
+                    }
+                    qualified_classes.insert(index, class);
+                    match row.authored_active {
+                        // An active objective requests the state the 2.12
+                        // client holds right after mission start.
+                        Some(true) => {
+                            if row.authored_initial_state.is_some_and(|initial| {
+                                desired_mapping
+                                    .get(&initial.to_string())
+                                    .is_some_and(|&state| state != row.mission_started_state)
+                            }) {
+                                return Err("domination_gameplay_startup_binding_mismatch");
+                            }
+                            requests.push((index, startup_state(row.mission_started_state)?));
+                        }
+                        // An inactive objective gets no request; a state that
+                        // moved at mission start has no request to explain it.
+                        Some(false) if row.mission_started_state == row.level_loaded_state => {}
+                        Some(false) => {
+                            return Err("domination_gameplay_census_inactive_startup_moved");
+                        }
+                        None => return Err("domination_gameplay_census_startup_active_unobserved"),
+                    }
+                }
             }
         }
         Ok(Self {
@@ -235,6 +321,119 @@ fn source_token(token: &str) -> Result<u32, &'static str> {
         .and_then(|digits| u32::from_str_radix(digits, 16).ok())
         .filter(|token| *token != 0)
         .ok_or("domination_gameplay_invalid_source_token")
+}
+
+/// The startup request states the engine supports.
+fn startup_state(desired: u8) -> Result<ObjectiveState, &'static str> {
+    Ok(match desired {
+        0 => ObjectiveState::Inactive,
+        1 => ObjectiveState::Deactivated,
+        7 => ObjectiveState::Completed,
+        9 => ObjectiveState::Locked,
+        _ => return Err("domination_gameplay_unsupported_startup_state"),
+    })
+}
+
+/// The v1.0 MissionStart receipt's rows for `map_name`, bound to the
+/// catalog's native program, metadata and the controller map's level.
+fn mission_start_rows(
+    catalog: &ObjectiveCatalog,
+    map_name: &str,
+    map: &domination_control::Map,
+    startup_raw: &[u8],
+) -> Result<StartupRows, &'static str> {
+    let startup: StartupFile =
+        serde_json::from_slice(startup_raw).map_err(|_| "domination_gameplay_invalid_startup")?;
+    let source = catalog.source();
+    if startup.schema != "mag_domination_mission_start_requests_v1"
+        || startup.status != "ORIGINAL_AUTHORED_AND_STATIC_NATIVE_STARTUP_REQUESTS_BOUND"
+        || startup.source.native_program_sha256 != source.source_image_sha256
+        || startup.source.authored_metadata_sha256 != source.authored_catalog_sha256
+    {
+        return Err("domination_gameplay_source_mismatch");
+    }
+    let mut rows = startup
+        .maps
+        .into_iter()
+        .filter(|row| row.map_name == map_name);
+    let level = rows
+        .next()
+        .ok_or("domination_gameplay_missing_startup_map")?;
+    if rows.next().is_some()
+        || level.source.archive_sha256 != map.level_archive_sha256
+        || level.source.clv_sha256 != map.level_clv_sha256
+        || level.objectives.len() != catalog.object_count()
+    {
+        return Err("domination_gameplay_startup_inventory_mismatch");
+    }
+    Ok(StartupRows::MissionStart(level.objectives))
+}
+
+/// The 2.12 census objective layer's observed startup. The layer must be the
+/// catalog's own binding capture, from the 2.12 engine, joined over the
+/// catalog's authored metadata, for the map's pinned 2.12 level, and it must
+/// observe every bound objective at mission start.
+fn census_startup(
+    catalog: &ObjectiveCatalog,
+    map_name: &str,
+    level: &SpawnSource,
+    raw: &[u8],
+) -> Result<StartupRows, &'static str> {
+    let layer: CensusLayer =
+        serde_json::from_slice(raw).map_err(|_| "domination_gameplay_invalid_startup")?;
+    let source = catalog.source();
+    let v212 = &crate::retail_build::V212;
+    if layer.format != CENSUS_OBJECTIVE_LAYER
+        || layer.schema_version != 1
+        || layer.map_name != map_name
+        || layer.client_entity_family != CENSUS_OBJECTIVE_FAMILY
+        || layer.source.engine_sha256 != v212.engine
+        || source.source_image_sha256 != v212.engine
+        || layer.source.qualification != crate::objective_catalog::V212_POOL_CENSUS
+        || layer.source.joiner != CENSUS_JOINER
+        || source.binding_capture_sha256 != source.startup_proof_sha256
+        || !layer
+            .source
+            .authored_sha256
+            .get("domination_metadata")
+            .is_some_and(|digests| digests.contains(&source.authored_catalog_sha256))
+        || !v212.names_level(
+            map_name,
+            &level.level_archive_sha256,
+            &level.level_clv_sha256,
+        )
+    {
+        return Err("domination_gameplay_source_mismatch");
+    }
+    let startup = layer
+        .startup
+        .ok_or("domination_gameplay_census_startup_missing")?;
+    let mut bound: BTreeMap<u32, u16> = BTreeMap::new();
+    for object in &layer.objects {
+        if bound
+            .insert(source_token(&object.token)?, object.object_index)
+            .is_some()
+        {
+            return Err("domination_gameplay_startup_inventory_mismatch");
+        }
+    }
+    let mut observed = BTreeMap::new();
+    for row in &startup.observed {
+        let token = source_token(&row.token)?;
+        if bound.get(&token) != Some(&row.object_index) || observed.insert(token, ()).is_some() {
+            return Err("domination_gameplay_startup_inventory_mismatch");
+        }
+    }
+    if bound != catalog.bound_objects().collect::<BTreeMap<_, _>>()
+        || observed.len() != bound.len()
+        || startup.observed.len() != catalog.object_count()
+    {
+        return Err("domination_gameplay_startup_inventory_mismatch");
+    }
+    Ok(StartupRows::Census {
+        observed: startup.observed,
+        desired_mapping: startup.desired_mapping,
+    })
 }
 
 fn sim_order(

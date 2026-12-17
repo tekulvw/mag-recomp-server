@@ -161,6 +161,19 @@ schema version 1, and these explicit source paths:
 
 - `controller`, `mission_start`, `sim_schedule` and `forward_spawns` bind the
   ordered native update and authored callback graph.
+  For a 2.12 catalog bound by a pool census (`capture_qualification:
+  v212_pool_census`), `mission_start` is the census objective layer
+  (`mag_v212_objective_slot_bindings`) the catalog names as both its binding
+  capture and its startup proof. It must come from the 2.12 engine and the
+  census joiner, be joined over the catalog's authored metadata, bind exactly
+  the catalog's objectives, and observe every one at mission start; the spawn
+  catalog's level must be the map's pinned 2.12 overlay and CLV. Each
+  authored-active objective requests the state the client held right after
+  mission start (Inactive, Deactivated, Completed or Locked); an
+  authored-inactive one gets no request and must not have moved. A layer
+  without a mission-start phase, an unobserved Active flag, or any other
+  observed state is refused. The `sim_schedule` keeps its format and names
+  the 2.12 engine and the census layer as `client_source_bindings_sha256`.
 - `structural_effects` and `sequence_assets` bind both Structural and SecureHold
   sequence collision, explosions and area damage.
 - `initial_assignments` binds initial manual-tag and FRAGO state.

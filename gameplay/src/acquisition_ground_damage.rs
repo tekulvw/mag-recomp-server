@@ -14,8 +14,14 @@ mod mounted_primary_tests;
 pub struct Policy {
     friendly_fire_multiplier: f32,
     profiles: Vec<Profile>,
-    areas: [Area; 16],
+    /// Vehicle hit areas by hit location. v1.0 projections carry 16 rows;
+    /// 2.12 authors 11. Classified blasts use areas 0 to 6, and a bullet hit
+    /// at a location past the last row is refused.
+    areas: Vec<Area>,
 }
+
+/// Hit-area row counts of the supported builds: 2.12 (11) and v1.0 (16).
+const AREA_COUNTS: [usize; 2] = [11, 16];
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +69,7 @@ impl Policy {
                         .iter()
                         .any(|v| !(0.0..=1.0).contains(v))
             })
+            || !AREA_COUNTS.contains(&self.areas.len())
             || self.areas.iter().any(|area| {
                 area.armor_area >= 4 || !area.multiplier.is_finite() || area.multiplier < 0.0
             })
@@ -553,5 +560,41 @@ mod tests {
         );
         assert!(policy.bullet_amount(19, 2, damage, 0.5, 0, true).is_err());
         assert!(policy.bullet_amount(19, 1, damage, 0.5, 16, true).is_err());
+    }
+
+    #[test]
+    fn policy_admits_eleven_or_sixteen_hit_areas() {
+        let policy = |count: usize| -> Policy {
+            serde_json::from_value(serde_json::json!({
+                "friendly_fire_multiplier": 0.5,
+                "profiles": [{
+                    "vehicle_type_token": 19, "faction": 1, "max_health": 200.0,
+                    "critical_loss_percent_per_second": 3.0,
+                    "armor": {"rating": 10.0, "prevention": 0.5, "coverage": [0.5, 0.5, 0.5, 0.5]}
+                }],
+                "areas": vec![serde_json::json!({"armor_area": 2, "multiplier": 2.0}); count]
+            }))
+            .unwrap()
+        };
+        let damage = TargetDamageParameters {
+            amount: 100.0,
+            armor_pierce: 5.0,
+            armor_redux: 0.25,
+        };
+        for count in [11, 16] {
+            let policy = policy(count);
+            assert!(policy.validate().is_ok(), "{count}");
+            assert_eq!(
+                policy.bullet_amount(19, 1, damage, 0.5, 10, false),
+                Ok(78.75)
+            );
+            assert_eq!(
+                policy.bullet_amount(19, 1, damage, 0.5, count as u8, false),
+                Err("unsupported_vehicle_hit_location")
+            );
+        }
+        for count in [0, 6, 10, 12, 15, 17] {
+            assert!(policy(count).validate().is_err(), "{count}");
+        }
     }
 }
