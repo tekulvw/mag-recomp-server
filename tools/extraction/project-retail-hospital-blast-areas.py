@@ -136,19 +136,76 @@ def project(args):
     return catalog, proof
 
 
+# --- retail 2.12 --------------------------------------------------------------------------------
+# 2.12 hospitals are DefensiveEmplacement vehicles: the 2.12 classifier gives them one area (the
+# witnessed other-vehicle area) unless the hit lies farther than MaxImpactErrorDistance outside
+# their cached chassis box (NonImpact). The box is the operational chassis of the 2.12 chassis
+# bounds document, the same pack the 2.12 hospital hulk document names as operational body.
+V212_SCHEMA = 'mag_domination_hospital_blast_areas_v2'
+V212_INPUTS = ('elf', 'game-archive', 'native-witnesses', 'chassis-bounds', 'hospital-collision')
+
+
+def project_v212(engine_raw, game_raw, witnesses_raw, bounds_raw, collision_raw):
+    """The 2.12 hospital blast areas and their proof, from 2.12 inputs only."""
+    HOSPITAL['refuse_v1'](collision_raw, '2.12 hospital hulks')
+    bounds, rows, hit_rule = GROUND['v212_bounds_rows'](bounds_raw, engine_raw, game_raw, witnesses_raw,
+                                                        'defensiveemplacement')
+    collision = json.loads(collision_raw)
+    require(collision.get('schema') == 'mag_private_retail_hospital_hulks_v1'
+            and collision.get('source_set') == HOSPITAL['V212']
+            and collision['retail_elf_sha256'] == bounds['sources']['retail_elf_sha256']
+            and collision['main_archive_sha256'] == bounds['sources']['retail_main_sha256']
+            and collision['factions'].keys() == {'0', '1', '2'}, 'expected the 2.12 hospital hulk document')
+    by_faction = {row['faction']: row for row in rows}
+    variants, proof_rows = [], []
+    for faction in range(3):
+        row, operational = by_faction[faction], collision['factions'][str(faction)]['operational']
+        require(operational['packfile_sha256'] == row['packfile_sha256']
+                and operational['source_member_sha256'] == row['member_sha256'],
+                f'2.12 hospital operational body is not the classified chassis (faction {faction})')
+        variants.append({'faction': faction, 'packfile_sha256': row['packfile_sha256'], **row['hit_areas']})
+        proof_rows.append({key: row[key] for key in (
+            'faction', 'template', 'physics_file', 'resource_token', 'member', 'member_sha256',
+            'packfile_offset', 'packfile_sha256', 'cached_shape_center_xyz', 'cached_shape_half_extents_xyz')})
+    source = {'retail_elf_sha256': bounds['sources']['retail_elf_sha256'],
+              'retail_main_sha256': bounds['sources']['retail_main_sha256'],
+              'retail_game_sha256': bounds['sources']['retail_game_sha256'],
+              'hospital_collision_sha256': sha(collision_raw), 'chassis_bounds_sha256': sha(bounds_raw),
+              'native_witnesses_sha256': sha(witnesses_raw)}
+    proof = encode({'schema': 'mag_domination_hospital_blast_area_proof_v2', 'source_set': HOSPITAL['V212'],
+                    'source': source, 'bounds_inflation': bounds['bounds_inflation'],
+                    'classifier': bounds['classifier'], 'hit_area_rule': hit_rule, 'operational_hospitals': proof_rows})
+    catalog = encode({'schema': V212_SCHEMA, 'source_set': HOSPITAL['V212'],
+                      'source': {**source, 'bounds_proof_sha256': sha(proof)},
+                      'hit_area_rule': hit_rule, 'variants': variants})
+    HOSPITAL['refuse_v1'](catalog, '2.12 hospital blast areas')
+    return catalog, proof
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     HOSPITAL['source_sets'].add_argument(parser)
-    for name in ('elf', 'main-archive', 'hospital-collision', 'placement-inputs', 'output', 'proof-output'):
-        parser.add_argument('--' + name, type=Path, required=True)
+    for name in ('elf', 'main-archive', 'hospital-collision', 'placement-inputs', 'output', 'proof-output',
+                 'game-archive', 'native-witnesses', 'chassis-bounds'):
+        parser.add_argument('--' + name, type=Path)
     parser.add_argument('--check', action='store_true')
-    try:
-        # 2.12: the chassis bounds are projected (project-retail-hospital-rocket-ground-bounds.py
-        # --source-set retail-v2.12); the rear/front thresholds this catalog needs are not.
-        GROUND['refuse_v212_thresholds'](sys.argv[1:], 'hospital blast areas')
-    except ValueError as error:
-        parser.exit(1, f'{parser.prog}: {error}\n')
     args = parser.parse_args()
+    if args.source_set == HOSPITAL['V212']:
+        inputs = [getattr(args, name.replace('-', '_')) for name in V212_INPUTS]
+        if None in inputs or args.output is None or args.proof_output is None or args.main_archive \
+                or args.placement_inputs:
+            parser.error('retail-v2.12 takes --' + ', --'.join(V212_INPUTS) + ', --output and --proof-output')
+        try:
+            catalog, proof = project_v212(*(path.read_bytes() for path in inputs))
+            HOSPITAL['write_outputs'](inputs, [(args.output, catalog), (args.proof_output, proof)], check=args.check)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            parser.exit(1, f'{parser.prog}: {error}\n')
+        print('Verified 3 retail 2.12 hospital blast area variants')
+        return
+    if None in (args.elf, args.main_archive, args.hospital_collision, args.placement_inputs, args.output,
+                args.proof_output) or args.game_archive or args.native_witnesses or args.chassis_bounds:
+        parser.error('retail-v1.0 takes --elf, --main-archive, --hospital-collision, --placement-inputs, '
+                     '--output and --proof-output')
     try:
         HOSPITAL['output_paths'](
             [args.elf, args.main_archive, args.hospital_collision, args.placement_inputs],
