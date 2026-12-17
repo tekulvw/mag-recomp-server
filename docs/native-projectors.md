@@ -485,7 +485,7 @@ must be that build's, so a v1.0 file never completes a 2.12 set or the reverse:
 |---|---|
 | `mag_retail_infantry_rockets_v1`, `mag_retail_guided_launchers_v1` | `retail_elf_sha256` 2.12 engine (also the objective catalog's source image), `retail_archive_sha256` and the item catalog's `build.source_archive_sha256` the 2.12 `game_archive`; the loaded combat metadata is a 2.12 one (`source_set: retail-v2.12`, `engine_sha256`, `source_archive_sha256`, `catalog_sha256` = `item_catalog_sha256`, `armory_sha256` = `item_bindings_sha256`: the 2.12 Armory takes the binding report's place); `bootstrap_sha256` is checked for syntax only (2.12 combat metadata records no bootstrap) |
 | `mag_retail_underbarrel_launchers_v*` | as above, with `input_sha256.item-bindings` = `input_sha256.armory` = the combat metadata's `armory_sha256` |
-| guided launchers, in addition | a 2.12 native proof is checked for syntax and may not be the v1.0 proof; the per-build damage pins are 2.12's authored 200 Character and 1300 vehicle and objective (v1.0: 175 and 1200) |
+| guided launchers, in addition | a 2.12 native proof is checked for syntax and may not be the v1.0 proof; the per-build damage pins are 2.12's authored 200 Character and 1300 vehicle and objective (v1.0: 175 and 1200); 2.12 rules must say `acquisition: supply_depot` (v1.0 rules may not), name the Depot as `skill_catalog_sha256` (syntax only) and carry the 2.12 anchors Ground −1, Helo −2, Hospital +1 (v1.0: +0.8, −2, +1); Supply Depot launchers need no owned skill |
 | `mag_*_hospital_rockets_v1` | 2.12 engine (= hospital turret rules' and objective catalog's), 2.12 `game_archive`, `retail_main_sha256` 2.12 `main_archive`, `token_override_sha256` b06e79ab… (the 2.12 `scripts/tokenoverride.zpr`), 2.12 combat metadata (`source_set`, `engine_sha256`) |
 | `mag_domination_structural_effect_inputs_v1` | `collision_lookup_archives` [2.12 `main_archive`, 2.12 `game_archive`] only with the catalog's `map`, `level_archive_sha256` and `level_clv_sha256` a pinned 2.12 level |
 | `mag_private_retail_hospital_hulks_v1`, `mag_private_retail_domination_helo_models_v1` | with the 2.12 engine: the 2.12 `main_archive` (and `game_archive` for helo models); a v1.0 archive with the 2.12 engine is refused |
@@ -845,8 +845,7 @@ binding, `chassis` hull and `wheel` box on the witnessed `bodies_ground` layer, 
 the body sources). The frag overlap-roots proof replaces the v1.0 wheel overlap proof and lists
 what it does not re-derive (the v1.0 reading that a frag overlap tests both roots). The worker does
 not read these `_v2` schemas yet: it needs a 2.12 classification path selected by them.
-`project-retail-guided-launchers.py` still refuses retail-v2.12: 2.12 sells guided launchers in the
-Supply Depot (no skill grant) and its Ground aim anchor seed is unresolved.
+2.12 guided launchers are projected separately (see "2.12 guided launchers (Supply Depot)").
 
 ### 2.12 hospital hulks
 
@@ -868,3 +867,45 @@ virtual-slot scope). The initial turret yaw is zero because every 2.12 hospital 
 seed has no confident 2.12 counterpart. Only retail-v2.12 is projected; the v1.0 document was made
 outside this repository. `structures_sha256` names the structure catalog given, which must be the
 one the census-bound Domination hospital placements use.
+
+## 2.12 guided launchers (Supply Depot)
+
+```sh
+python3 tools/extraction/project-retail-guided-launchers.py --source-set retail-v2.12 \
+  --item-catalog ITEMS --armory ARMORY --depot DEPOT --game-archive GAME_OVERLAY --elf ENGINE \
+  --native-witnesses WITNESSES --output RULES --proof-output PROOF
+```
+
+The witnesses must include the `w4guided_*` sections of
+`native-targets/v212-wave4-guided.json` (with the base and `v212-wave3-hosp.json` targets, for
+`rocket_launch` and `rocket_infantry`).
+
+**Selection.** 2.12 grants no equipment through skills (2.12 Skill 25 is a marksman modifier), so a
+guided launcher is a Supply Depot purchase. Per faction the projector takes the one Depot weapon whose
+2.12 definition says `is_lock_on_rocket_launcher` (smaw, panzerfaust_3, rpg7) and its required sight
+(rocket_sight, rocket_sight_panzer, rocket_sight_rpg), which must be the weapon's only attachment and a
+Depot row of the same faction. Both must agree with the 2.12 Armory (wire ID, ownership bit, owned by
+that faction only) and be outside the faction's default-owned bits. They fill the Heavy and HeavySight
+kit slots (3 and 21 in the 2.12 Armory slot order; the faction's stock launcher fills the same Heavy
+slot of a 2.12 default kit). The Depot gate (level 29, 9,500 cash, loadout cost 8 for the launcher;
+level 0, free, loadout cost 0 for the sight) goes into the proof; the lobby enforces it. Ammo
+(rocket_green/black/red), ballistics, steering and damage come from the 2.12 catalog, the guided range
+from the 2.12 global `RocketLockOnRange`, the age grace from `rocket_launch`. The rules keep the
+`mag_retail_guided_launchers_v1` schema with `acquisition: supply_depot`; in `source`, the Armory stands
+for the item bindings and bootstrap and the Depot for the skill catalog. The worker then requires no
+skill: Horizon checked the kit's items against the character's Depot ownership bits before the kit
+reached gameplay.
+
+**Aim anchors.** The 2.12 aim point (`w4guided_anchor.aim_point_field`, matched on its read-and-add
+block, medium) adds a float field of the target's definition object to the target position's Y: field
+172 (v1.0: 156). The definition base constructor (high) clears it beside `Placement_Y_Offset` (152); the
+base field registration (placed by that name) registers Seats, MountPoints, DisMountPoints, Turrets,
+Placement_Y_Offset and, new in 2.12, four VisRange fields, but not the anchor, so it is not authored.
+The anchor is the value each class constructor finally stores there for its own object (the object it
+passes to the base constructor), traced to a TOC float constant with no call or outside branch in
+between: Ground −1 m (`w4guided_ground`, medium), Helo −2 m (`w4guided_helo`, medium), hospital +1 m
+(`w4guided_hospital`, the allocating constructor, medium; the in-place one has only a low match and is
+reported, not used). The Ground constructor also stores 0.8 at field 172 of an embedded parameter
+object at +180; that is not the anchor. Later native writes are not claimed. The v1.0 motion,
+ordered-motion and network receipts qualified v1.0 captures; the 2.12 path takes none, and the 2.12
+client's steering and network behaviour is not re-qualified.

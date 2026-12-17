@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "format": "mag_native_match_targets",
+  "description": "Wave 4 guided lane: v1.0 retail engine places whose 2.12 counterparts the guided launcher projector reads: the target aim point (entity position plus a Y offset read from a field of the target's definition object; matched on its read-and-add block), the shared definition base constructor that clears that field next to the authored placement field, the base field registration (placed by the Placement_Y_Offset name it registers), the Ground, Helo and two hospital emplacement constructors that seed the field, and the global lock-on range reader. Addresses are v1.0 virtual addresses; a function target names any v1.0 address inside the function (a code witness); `simm` on a load, store or li reads its immediate. No original bytes are recorded here.",
+  "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+  "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "functions": [
+    {
+      "name": "w4guided.base_constructor",
+      "v1_address": "00463b34"
+    },
+    {
+      "name": "w4guided.ground_constructor",
+      "v1_address": "00470f34"
+    },
+    {
+      "name": "w4guided.helo_constructor",
+      "v1_address": "00470c44"
+    },
+    {
+      "name": "w4guided.hospital_constructor_in_place",
+      "v1_address": "00ff44b8"
+    },
+    {
+      "name": "w4guided.hospital_constructor_allocating",
+      "v1_address": "00ff4b68"
+    },
+    {
+      "name": "w4guided.lock_on_range_reader",
+      "v1_address": "00481b10"
+    }
+  ],
+  "references": [
+    {
+      "name": "w4guided.aim_point_field",
+      "v1_instruction": "007a92ac",
+      "kind": "simm",
+      "block": [
+        "007a92a8",
+        "007a930c"
+      ]
+    },
+    {
+      "name": "w4guided.base_placement_field",
+      "v1_instruction": "00463c18",
+      "kind": "simm"
+    },
+    {
+      "name": "w4guided.registered_placement_field",
+      "v1_instruction": "00466f2c",
+      "kind": "simm",
+      "role": {
+        "follows_string": "Placement_Y_Offset",
+        "indirection": 2,
+        "within": 4,
+        "search": "image"
+      }
+    }
+  ],
+  "sections": {
+    "w4guided_anchor": {
+      "aim_point_field": "w4guided.aim_point_field",
+      "base_placement_field": "w4guided.base_placement_field",
+      "registered_placement_field": "w4guided.registered_placement_field",
+      "base_constructor": "w4guided.base_constructor"
+    },
+    "w4guided_ground": {
+      "constructor": "w4guided.ground_constructor"
+    },
+    "w4guided_helo": {
+      "constructor": "w4guided.helo_constructor"
+    },
+    "w4guided_hospital": {
+      "constructor": "w4guided.hospital_constructor_allocating"
+    },
+    "w4guided_hospital_in_place": {
+      "constructor": "w4guided.hospital_constructor_in_place"
+    },
+    "w4guided_range": {
+      "lock_on_range_reader": "w4guided.lock_on_range_reader"
+    }
+  }
+}

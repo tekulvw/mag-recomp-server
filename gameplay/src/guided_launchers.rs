@@ -1,4 +1,10 @@
-//! Optional source-qualified Skill25 launcher rules; the stock schema is unchanged.
+//! Optional source-qualified guided launcher rules; the stock schema is unchanged.
+//!
+//! v1.0 rules grant the launchers through Skill 25 and the actor must own it.
+//! 2.12 rules (`acquisition: supply_depot`, the 2.12 engine) sell them in the
+//! Supply Depot: 2.12 skills grant no equipment, and Horizon checks a kit's
+//! items against the character's Depot ownership bits before the kit reaches
+//! gameplay, so the equipped launcher and sight are the ownership evidence.
 use crate::{
     guided_launcher_motion::Steering,
     hospital_rockets::ammo_crc32,
@@ -11,6 +17,15 @@ use serde_json::Value;
 pub struct Catalog {
     variants: [Variant; 3],
     pub(crate) guidance: Guidance,
+    acquisition: Acquisition,
+}
+/// How a character comes to carry the launcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Acquisition {
+    /// v1.0: granted by Skill 25, which the actor must own.
+    Skill25,
+    /// 2.12: a Supply Depot purchase, checked by Horizon when the kit is saved.
+    SupplyDepot,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +35,9 @@ struct Document {
     source: Source,
     guidance: Guidance,
     variants: [Variant; 3],
+    /// Absent for v1.0 rules; `supply_depot` for 2.12 rules.
+    #[serde(default)]
+    acquisition: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,8 +82,18 @@ struct Source {
 const V1_NATIVE_PROOF_SHA256: &str =
     "bff49759c5901d4328b66f82657a02b050ca2467a60dca399c4b6b0b4f6c51cb";
 
+/// Ground, Helo and Hospital aim anchors (world-Y metres above the target
+/// root) per build. 2.12: the seeds the 2.12 Ground, Helo and hospital
+/// definition constructors store in the field the 2.12 aim point reads
+/// (`project-retail-guided-launchers.py`, `w4guided_*` witness sections).
+const V1_ANCHORS: [f32; 3] = [0.8, -2., 1.];
+const V212_ANCHORS: [f32; 3] = [-1., -2., 1.];
+
 impl Source {
-    fn matches(&self, items: &ItemCatalog, native_elf: &str) -> bool {
+    /// v1.0: the skill catalog is the Armory's skill purchase source. 2.12:
+    /// the field names the Supply Depot catalog, which gameplay does not load,
+    /// so it is checked for syntax (as the underbarrel launchers' Depot is).
+    fn matches(&self, items: &ItemCatalog, native_elf: &str, v212: bool) -> bool {
         let Ok(combat) = items.retail_combat() else {
             return false;
         };
@@ -74,10 +102,11 @@ impl Source {
             items.raw()["build"]["source_archive_sha256"].as_str(),
             combat.provenance(),
         ) && digest(&self.skill_catalog_sha256)
-            && items
-                .retail_armory()
-                .and_then(|armory| armory.skill_purchases_sha256())
-                == Some(self.skill_catalog_sha256.as_str())
+            && (v212
+                || items
+                    .retail_armory()
+                    .and_then(|armory| armory.skill_purchases_sha256())
+                    == Some(self.skill_catalog_sha256.as_str()))
     }
 
     /// Every identity names one build: the v1.0 engine, game archive, native
@@ -260,6 +289,29 @@ impl Variant {
             && self.blast.matches(ammo)
     }
 }
+impl Guidance {
+    /// The build's range, policy and anchors.
+    fn matches(&self, v212: bool) -> bool {
+        let anchors = if v212 { V212_ANCHORS } else { V1_ANCHORS };
+        self.anchor_policy == "retail_constructor_seed"
+            && self.guided_max_range_m == 150.
+            && [
+                self.anchor_y_m.ground,
+                self.anchor_y_m.helo,
+                self.anchor_y_m.hospital,
+            ] == anchors
+    }
+}
+impl Acquisition {
+    /// v1.0 rules name no acquisition; 2.12 rules must name the Supply Depot.
+    fn of(value: Option<&str>, v212: bool) -> Option<Self> {
+        match (value, v212) {
+            (None, false) => Some(Self::Skill25),
+            (Some("supply_depot"), true) => Some(Self::SupplyDepot),
+            _ => None,
+        }
+    }
+}
 impl Catalog {
     #[cfg(test)]
     pub(crate) fn synthetic(variants: [Variant; 3]) -> Self {
@@ -274,7 +326,20 @@ impl Catalog {
                     hospital: 1.,
                 },
             },
+            acquisition: Acquisition::Skill25,
         }
+    }
+    /// The 2.12 form: Supply Depot launchers and the 2.12 anchors.
+    #[cfg(test)]
+    pub(crate) fn synthetic_v212(variants: [Variant; 3]) -> Self {
+        let mut catalog = Self::synthetic(variants);
+        catalog.acquisition = Acquisition::SupplyDepot;
+        catalog.guidance.anchor_y_m = Anchors {
+            ground: V212_ANCHORS[0],
+            helo: V212_ANCHORS[1],
+            hospital: V212_ANCHORS[2],
+        };
+        catalog
     }
 
     pub fn variant(&self, faction: u8, item: u16) -> Option<&Variant> {
@@ -288,18 +353,15 @@ impl Catalog {
         }
         let doc: Document =
             serde_json::from_slice(raw).map_err(|_| "invalid_guided_launcher_rules")?;
-        let g = &doc.guidance;
         let v212 = crate::retail_build::by_engine(&doc.source.retail_elf_sha256)
             .is_some_and(crate::retail_build::Build::is_v212);
+        let acquisition = Acquisition::of(doc.acquisition.as_deref(), v212);
         if doc.schema != "mag_retail_guided_launchers_v1"
             || doc.application_id != 20231
             || items.application_id() != 20231
-            || !doc.source.matches(items, elf)
-            || g.anchor_policy != "retail_constructor_seed"
-            || g.guided_max_range_m != 150.
-            || g.anchor_y_m.ground != 0.8
-            || g.anchor_y_m.helo != -2.
-            || g.anchor_y_m.hospital != 1.
+            || acquisition.is_none()
+            || !doc.source.matches(items, elf, v212)
+            || !doc.guidance.matches(v212)
         {
             return Err("guided_launcher_source_mismatch");
         }
@@ -332,6 +394,7 @@ impl Catalog {
         Ok(Self {
             variants: doc.variants,
             guidance: doc.guidance,
+            acquisition: acquisition.ok_or("guided_launcher_source_mismatch")?,
         })
     }
 }
@@ -344,12 +407,17 @@ pub(crate) fn equipped<'a>(actor: &crate::Active, catalog: &'a Catalog) -> Optio
     let v = catalog.variant(actor.reservation.character.faction, slots[3]?)?;
     (slots[21] == Some(v.stock_sight_item_id)).then_some(v)
 }
-pub(crate) fn owns_skill(actor: &crate::Active) -> bool {
-    actor
-        .reservation
-        .character
-        .skills
-        .is_some_and(|s| s[0] & (1 << 25) != 0)
+/// Whether the actor may use the catalog's launchers: v1.0 needs owned Skill
+/// 25; a 2.12 Supply Depot launcher in an accepted kit is owned.
+pub(crate) fn owns(actor: &crate::Active, catalog: &Catalog) -> bool {
+    match catalog.acquisition {
+        Acquisition::Skill25 => actor
+            .reservation
+            .character
+            .skills
+            .is_some_and(|s| s[0] & (1 << 25) != 0),
+        Acquisition::SupplyDepot => true,
+    }
 }
 
 #[cfg(test)]
@@ -397,6 +465,71 @@ mod tests {
         assert!(!other_proof.names_one_build(V1.engine, Some(V1.game_archive), &v1_provenance));
         let (v1_proof, _) = source(&V212, V1_NATIVE_PROOF_SHA256);
         assert!(!v1_proof.names_one_build(V212.engine, Some(V212.game_archive), &v212_provenance));
+    }
+
+    #[test]
+    fn acquisition_and_anchors_follow_the_build() {
+        assert_eq!(Acquisition::of(None, false), Some(Acquisition::Skill25));
+        assert_eq!(
+            Acquisition::of(Some("supply_depot"), true),
+            Some(Acquisition::SupplyDepot)
+        );
+        // A 2.12 rule must name the Depot; a v1.0 rule may not.
+        assert_eq!(Acquisition::of(None, true), None);
+        assert_eq!(Acquisition::of(Some("supply_depot"), false), None);
+        assert_eq!(Acquisition::of(Some("skill"), true), None);
+        let v1 = Catalog::synthetic(std::array::from_fn(|_| variant(175., 1200.)));
+        let v212 = Catalog::synthetic_v212(std::array::from_fn(|_| variant(200., 1300.)));
+        assert!(v1.guidance.matches(false) && !v1.guidance.matches(true));
+        assert!(v212.guidance.matches(true) && !v212.guidance.matches(false));
+        let mut other = v212.guidance.clone();
+        other.guided_max_range_m = 140.;
+        assert!(!other.matches(true));
+        let mut policy = v212.guidance.clone();
+        policy.anchor_policy = "authored_placement".into();
+        assert!(!policy.matches(true));
+    }
+
+    fn variant(character: f32, vehicle: f32) -> Variant {
+        Variant {
+            faction: 0,
+            item_id: 1089,
+            stock_sight_item_id: 1091,
+            ammo_token: 1,
+            weapon: infantry_rockets::Weapon {
+                magazine_size: 1,
+                initial_magazine_count: 3,
+                refire_seconds: 0.9,
+                reload_seconds: 4.3,
+            },
+            flight: Flight {
+                radius_m: 0.05,
+                capsule_spine_local_xyz: [0., 0., 0.05],
+                speed_mps: 60.,
+                armed_time_seconds: 0.1,
+                auto_explode_distance_m: 150.,
+                lifetime_seconds: 10.,
+                age_grace_seconds: 2.,
+            },
+            blast: Blast {
+                half_radius_m: 2.,
+                outer_radius_m: 5.,
+                material_penetration: 1.7,
+                character_hp: character,
+                vehicle_hp: vehicle,
+            },
+            steering: Steering {
+                guided_decision_min_seconds: 0.01,
+                guided_decision_max_seconds: 0.1,
+                guided_max_direction_change: 0.07,
+                dumb_decision_min_seconds: 0.01,
+                dumb_decision_max_seconds: 0.01,
+                dumb_direction_change_min: 0.005,
+                dumb_direction_change_max: 0.005,
+                dumb_cruise_range_m: 2.,
+                dumb_max_range_m: 150.,
+            },
+        }
     }
 
     #[test]
