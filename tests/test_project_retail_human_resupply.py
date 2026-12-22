@@ -409,7 +409,7 @@ class HumanStaticSupplyV212Tests(unittest.TestCase):
                  "allocation_ordinal": slot, "authored_order": None} for token, slot in zip(tokens, slots)]},
             "emplacements": {"client_entity_family": 14, "entries": []}}).encode()
 
-    def project(self, census, **profile):
+    def project(self, census, own=None, **profile):
         spawn, world, archive, clv = self.profile_inputs(**profile)
         placements = [invented_placement(0xA1, 0x100, (1, 2, 3)), invented_placement(0xB2, 0x200, (4, 5, 6))]
         definition = {"token": 7, "offset": 9, "sha256": "a" * 64, "tick_rate_seconds": 1.0,
@@ -420,7 +420,7 @@ class HumanStaticSupplyV212Tests(unittest.TestCase):
         self.tool.authored_layer = lambda *_: (authored, placements, definition)
         encode = lambda value: json.dumps(value).encode()
         return self.tool.project_v212(source_sets.V212, self.engine, invented_map(self.engine), b"", self.MAP,
-                                      census, encode(spawn), encode(world))
+                                      census, encode(spawn), encode(world), own)
 
     def test_catalog_takes_slots_from_the_census_and_keeps_the_worker_family(self):
         catalog, receipt, _ = self.project(self.census([1, 0]))
@@ -442,6 +442,32 @@ class HumanStaticSupplyV212Tests(unittest.TestCase):
         self.assertEqual([p["packed_target"] for p in catalog["providers"]], [0x2A800000, 0x2A800001])
         self.assertEqual(receipt["allocation_ordinals"], [None, None])
         self.assertEqual(receipt["allocation_order"], "not_derivable_from_one_snapshot")
+
+    def test_another_faction_rows_positions_need_the_rows_own_census(self):
+        other = {"mode": "domination", "attacking_faction": 1, "defending_faction": 2}
+        bound = json.loads(self.census([0, 1], row=other))
+        bound["supply"]["unjoined_slots"] = []
+        own = json.loads(self.census([]))
+        own["supply"]["unjoined_slots"] = [0, 1]
+        encode = lambda value: json.dumps(value).encode()
+        with self.assertRaisesRegex(ValueError, "another mode or faction row"):
+            self.project(encode(bound))
+        catalog, receipt, _ = self.project(encode(bound), encode(own))
+        self.assertEqual(catalog["providers"], self.project(self.census([0, 1]))[0]["providers"])
+        self.assertEqual(receipt["row_supply_bindings"]["row"]["attacking_faction"], 0)
+        for change, error in (
+            (lambda b, o: o["supply"].update(unjoined_slots=[0, 1, 2]), "holds other supply slots"),
+            (lambda b, o: o["row"].update(attacking_faction=1), "not a census of this row"),
+            (lambda b, o: o["source"].update(engine_sha256="1" * 64), "not a census of this row"),
+            (lambda b, o: o["supply"].update(providers=b["supply"]["providers"]), "binds supply points; use it"),
+            (lambda b, o: b["supply"].update(unjoined_slots=[2]), "holds other supply slots"),
+            (lambda b, o: b["row"].update(mode="acquisition"), "captured for another mode"),
+        ):
+            with self.subTest(error=error):
+                changed = json.loads(encode(bound)), json.loads(encode(own))
+                change(*changed)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.project(*map(encode, changed))
 
     def test_catalog_refuses_census_and_profiles_that_do_not_fit(self):
         v1_engine = source_sets.identity(source_sets.V1, "engine")
