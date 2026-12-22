@@ -699,8 +699,33 @@ def validate_profile_v212(set_name, spawn_raw, world_raw, map_name, archive_sha,
             "spawn_sha256": sha(spawn_raw), "collision_sha256": sha(world_raw)}, map_rows[0]["owner_faction"]
 
 
-def census_slots(bindings_raw, engine_sha, map_name, placements, native, row):
-    """Per-token 2.12 client slots from a `mag_v212_supply_bindings` census layer."""
+def same_map_row(own_raw, layer, engine_sha, map_name, row, family):
+    """Let a row whose own census has no supply positions use another row's of the same map.
+
+    Static supply points are level objects, so a faction row should not move them. That is checked, not
+    assumed: the row's own layer must be a census of this row on this engine and map, must have found no
+    placement itself, and must hold exactly the slots the other row bound.
+    """
+    own = json.loads(own_raw)
+    refuse_v1(json.dumps(own["source"]), "supply binding source of the row")
+    require(own.get("format") == layer["format"] and own.get("map_name") == map_name
+            and own["source"].get("engine_sha256") == engine_sha
+            and own["source"].get("qualification") == "v212_pool_census"
+            and all(own["row"].get(key) == value for key, value in (
+                ("mode", MODE_NAMES[row["mode"]]), ("attacking_faction", row["attacking_faction"]),
+                ("defending_faction", row["defending_faction"]))),
+            "the row's own supply bindings are not a census of this row")
+    require(own["supply"].get("client_entity_family") == family and own["supply"]["providers"] == [],
+            "the row's own census binds supply points; use it")
+    bound = sorted(provider["slot"] for provider in layer["supply"]["providers"])
+    require(sorted(own["supply"]["unjoined_slots"]) == bound and layer["supply"].get("unjoined_slots") == [],
+            "the row's own census holds other supply slots than the other row's")
+    require(layer["row"].get("mode") == MODE_NAMES[row["mode"]], "supply bindings were captured for another mode")
+
+
+def census_slots(bindings_raw, engine_sha, map_name, placements, native, row, own_raw=None):
+    """Per-token 2.12 client slots from a `mag_v212_supply_bindings` census layer. `own_raw` is the
+    row's own layer when `bindings_raw` is another faction row's (see `same_map_row`)."""
     layer = json.loads(bindings_raw)
     require(layer.get("format") == "mag_v212_supply_bindings" and layer.get("schema_version") == 1
             and layer.get("map_name") == map_name, f"expected a {map_name} supply binding layer")
@@ -712,12 +737,15 @@ def census_slots(bindings_raw, engine_sha, map_name, placements, native, row):
             "supply bindings must come from a 2.12 pool census of this engine")
     refuse_v1(json.dumps(source), "supply binding source")
     census_row = layer["row"]
-    require(census_row.get("mode") == MODE_NAMES[row["mode"]]
-            and census_row.get("attacking_faction") == row["attacking_faction"]
-            and census_row.get("defending_faction") == row["defending_faction"],
-            "supply bindings were captured for another mode or faction row")
-    supply = layer["supply"]
     family = native["family"]
+    if own_raw is not None:
+        same_map_row(own_raw, layer, engine_sha, map_name, row, family)
+    else:
+        require(census_row.get("mode") == MODE_NAMES[row["mode"]]
+                and census_row.get("attacking_faction") == row["attacking_faction"]
+                and census_row.get("defending_faction") == row["defending_faction"],
+                "supply bindings were captured for another mode or faction row")
+    supply = layer["supply"]
     require(supply.get("client_entity_family") == family,
             "census supply family differs from the 2.12 engine family")
     authored = {placement["name"]: order for order, placement in enumerate(placements)}
@@ -748,13 +776,15 @@ def supply_order(layer):
     return order
 
 
-def project_v212(set_name, engine_raw, map_raw, archive_raw, map_name, bindings_raw, spawn_raw, world_raw):
+def project_v212(set_name, engine_raw, map_raw, archive_raw, map_name, bindings_raw, spawn_raw, world_raw,
+                 own_raw=None):
     authored, placements, definition = authored_layer(set_name, map_name, archive_raw)
     archive_sha, clv_sha = authored["source"]["level_archive_sha256"], authored["source"]["clv_sha256"]
     profile, defender = validate_profile_v212(set_name, spawn_raw, world_raw, map_name, archive_sha, clv_sha)
     native_doc, native = native_document(engine_raw, map_raw, set_name)
     row = {"mode": profile["mode"], "attacking_faction": profile["attacking_faction"], "defending_faction": defender}
-    slots, layer = census_slots(bindings_raw, native_doc["retail_elf_sha256"], map_name, placements, native, row)
+    slots, layer = census_slots(bindings_raw, native_doc["retail_elf_sha256"], map_name, placements, native, row,
+                                own_raw)
     ordered = sorted(placements, key=lambda placement: slots[placement["name"]]["slot"])
     # The worker indexes providers by slot, so the census slots must be dense from zero.
     require([slots[placement["name"]]["slot"] for placement in ordered] == list(range(len(ordered))),
@@ -762,6 +792,8 @@ def project_v212(set_name, engine_raw, map_raw, archive_raw, map_name, bindings_
     providers = [provider_row(placement, slot, WORKER_SUPPLY_FAMILY, definition, native["start_tolerance_m"],
                               native["unit_half_extent"]) for slot, placement in enumerate(ordered)]
     proof = {"native": native_doc, "supply_bindings_sha256": sha(bindings_raw)}
+    if own_raw is not None:
+        proof["row_supply_bindings_sha256"] = sha(own_raw)
     catalog = {
         "schema_version": 1, "format": "mag_retail_human_static_resupply", "application_id": 20231,
         "entity_family": WORKER_SUPPLY_FAMILY, **profile,
@@ -783,6 +815,10 @@ def project_v212(set_name, engine_raw, map_raw, archive_raw, map_name, bindings_
         "authored_layer_sha256": sha(encode(authored)),
         "native": native_doc,
     }
+    if own_raw is not None:
+        receipt["row_supply_bindings"] = {
+            "sha256": sha(own_raw), "row": json.loads(own_raw)["row"],
+            "basis": "positions from another faction row of the map; this row's census holds the same slots"}
     return catalog, receipt, authored
 
 
@@ -808,6 +844,9 @@ def main():
     parser.add_argument("--native-map", type=Path, help="2.12: native_matcher.py output for the 2.12 engine")
     parser.add_argument("--map", help="2.12: level name (selects the level:<map> source role)")
     parser.add_argument("--supply-bindings", type=Path, help="2.12: mag_v212_supply_bindings census layer")
+    parser.add_argument("--row-supply-bindings", type=Path,
+                        help="2.12: the row's own layer without positions, when --supply-bindings is another "
+                             "faction row's of the same map")
     parser.add_argument("--authored-out", type=Path, help="2.12: write the authored layer")
     parser.add_argument("--native-out", type=Path, help="2.12: write the engine facts")
     parser.add_argument("--check", action="store_true", help="verify existing output bytes without writing")
@@ -824,13 +863,15 @@ def main():
                         "a 2.12 catalog needs --supply-bindings, --spawn-catalog, --collision-world and --out")
         else:
             require(args.native_map is None and args.map is None and args.supply_bindings is None
+                    and args.row_supply_bindings is None
                     and args.authored_out is None and args.native_out is None,
                     "--native-map, --map, --supply-bindings, --authored-out and --native-out are 2.12 options")
             require(all(path is not None for path in catalog_inputs), "v1.0 needs --spawn-catalog, "
                     "--collision-world and --out")
         outputs = [path for path in (args.out, args.receipt, args.authored_out, args.native_out) if path is not None]
         inputs = [path for path in (args.elf, args.level_archive, args.spawn_catalog, args.collision_world,
-                                    args.native_map, args.supply_bindings) if path is not None]
+                                    args.native_map, args.supply_bindings, args.row_supply_bindings)
+                  if path is not None]
         all_paths = inputs + outputs
         require(len({path.resolve() for path in all_paths}) == len(all_paths), "inputs and outputs must be distinct")
         require(all(not path.resolve().is_relative_to(ROOT) for path in outputs),
@@ -849,7 +890,9 @@ def main():
             if wants_catalog:
                 catalog, receipt, _ = project_v212(args.source_set, engine_raw, map_raw, archive_raw, args.map,
                                                    args.supply_bindings.read_bytes(), args.spawn_catalog.read_bytes(),
-                                                   args.collision_world.read_bytes())
+                                                   args.collision_world.read_bytes(),
+                                                   args.row_supply_bindings.read_bytes()
+                                                   if args.row_supply_bindings else None)
                 raw = encode(catalog)
                 writes.append((args.out, raw))
                 if args.receipt is not None:

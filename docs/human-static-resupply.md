@@ -49,7 +49,9 @@ python3 -B tools/project-retail-human-resupply.py --source-set retail-v2.12 \
   Any place without a confident 2.12 counterpart stops the run.
 - Slots come only from a `mag_v212_supply_bindings` layer (a 2.12 client pool census joined by
   `tools/extraction/join-v212-pool-census.py`). Its engine, map, row and supply family must match, and it
-  must bind every authored provider. No static 2.12 allocation replay is made because the allocation
+  must bind every authored provider. When the row's own census recorded no positions, another faction row
+  of the same map may be given instead, with the row's own layer as `--row-supply-bindings`: it must hold
+  exactly the slots the other row bound, and the receipt names both. No static 2.12 allocation replay is made because the allocation
   functions have no confident 2.12 counterpart. The receipt says whether the census slots follow
   authored order.
 - The spawn catalog must name the same 2.12 level and CLV and no v1.0 identity; the collision world must
