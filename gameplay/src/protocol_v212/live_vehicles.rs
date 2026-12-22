@@ -21,9 +21,15 @@
 //! | 13 | 21 | overheat |
 //! | 14, 15 | 22, 23 | scramble info, rocket lock (the engine writes neither) |
 //!
-//! The 2.12 client binds an emplacement to its level entity by index, so list
-//! indices and handles go through the emplacement index map
-//! (`MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP`). Client updates naming an
+//! The index of a ground vehicle, helo or emplacement is the server's choice:
+//! the 2.12 client takes any free one of its pool (32, 8 and 16) and binds the
+//! object to its level spawn point by the spawn point field (12), not by the
+//! index. It does not check the index, though: one past the pool makes it read
+//! outside it. So this module is the last gate. A vehicle whose index is not in
+//! its pool is not sent (`v212_vehicle_index_out_of_pool`), and a handle or a
+//! seat naming one refuses the update (`v212_vehicle_handle_out_of_pool`).
+//! Emplacement list indices and handles go through the emplacement index map
+//! (`MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP`, identity unless set). Client updates naming an
 //! emplacement stay refused: every emplacement field is server-owned.
 //!
 //! **Turret (21).** With `turret` as well, each v1.0 turret block becomes a
@@ -56,7 +62,10 @@
 //! type's own: ground position, rotation, brake, throttle and smoke screen
 //! (v1.0 25-29, the same widths in both builds); helo path time and flight
 //! state (v1.0 25, 26). Ground turret blocks use slots `32 + g` (block 0) and
-//! `64 + g` (block 1, first eight vehicles); helos have none. A driver's 2.12
+//! `64 + g` (block 1, first eight vehicles); helos have none. The engine never
+//! writes a ground vehicle's block 1; should it, a vehicle at index 8 or above
+//! goes out without that turret (`v212_turret_without_slot`), never with a slot
+//! past the client's 72. A driver's 2.12
 //! report goes back as v1.0 fields 25-29; its shared fields are server-owned
 //! and stripped (`v212_vehicle_server_field_stripped`). Client helo updates
 //! stay refused. GroundDrone (22) has no client pool and is never sent.
@@ -74,7 +83,9 @@ use super::live_objects::{
 /// The vehicle-family objects sent to 1793 clients: `,`-separated names
 /// (`emplacement`, `turret`, `ground`, `helo`). Unset or empty sends none.
 pub const VEHICLES_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLES";
-/// `v1=v212` index pairs for defensive emplacements.
+/// `v1=v212` index pairs for defensive emplacements, both below 16. An
+/// emplacement whose own index another pair sends elsewhere to is refused at
+/// send: two would share one 2.12 index.
 pub const EMPLACEMENT_INDEX_MAP_ENV: &str = "MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP";
 /// The client's NetTurretInventory slot count (0-8). Unset drops the field.
 pub const TURRET_INVENTORY_SLOTS_ENV: &str = "MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS";
@@ -109,6 +120,36 @@ const GROUND_ROTATION_V1: usize = 26;
 const GROUND_FILLABLE: [usize; 10] = [2, 6, 7, 8, 9, 11, 12, 13, 14, 15];
 
 const GROUND: u8 = 1;
+/// The client's pool of a v1.0 vehicle type (ground, helo, emplacement; the
+/// same sizes in both builds). `None` for any other type.
+pub(super) fn vehicle_pool(v1_type: u8) -> Option<u16> {
+    match v1_type {
+        GROUND => Some(32),
+        HELO => Some(8),
+        EMPLACEMENT_V1 => Some(16),
+        _ => None,
+    }
+}
+/// Refuses a vehicle index the client's pool does not hold.
+pub(super) fn check_pool(v1_type: u8, index: u32) -> Result<(), &'static str> {
+    match vehicle_pool(v1_type) {
+        Some(pool) if index >= u32::from(pool) => Err("v212_vehicle_handle_out_of_pool"),
+        _ => Ok(()),
+    }
+}
+/// The client's Turret pool.
+const TURRET_POOL: u64 = 72;
+/// The spawn points a level may hold (the client's family 39).
+const SPAWN_POOL: u64 = 128;
+/// GroundVehicle fields naming a pool entry: `turret_0..3` and the spawn point.
+fn ground_fill_in_pool(field: usize, value: u64) -> bool {
+    let pool = match field {
+        6..=9 => TURRET_POOL,
+        12 => SPAWN_POOL,
+        _ => return true,
+    };
+    value < pool || value == NO_OWNER
+}
 /// The 2.12 GroundVehicle throttle width (f19): ThrottleFloatMarkup, a sign,
 /// one integer and eight fraction bits, as v1.0 field 28. Client-confirmed
 /// (2026-11-30); the only place the 2.12 width is set.
@@ -265,6 +306,7 @@ impl Vehicles {
             .map_err(|_| bad)?;
             if !GROUND_FILLABLE.contains(&field)
                 || number >> GROUND_212_WIDTHS[field] != 0
+                || !ground_fill_in_pool(field, number)
                 || fields[field].replace(number).is_some()
             {
                 return Err(bad);
@@ -368,7 +410,8 @@ impl Parent {
 
 /// The fixed Turret slot of a v1.0 vehicle's turret block, within the
 /// client's 72: emplacements `2e + b` (0-31), ground block 0 `32 + g` (32-63),
-/// ground block 1 `64 + g` for the first eight (64-71).
+/// ground block 1 `64 + g` for the first eight (64-71). Any other block has no
+/// slot: it is not sent, whatever index the server numbered the vehicle with.
 pub fn turret_slot(parent: Parent, index: u16, block: u16) -> Option<u16> {
     match (parent, block) {
         (Parent::Emplacement, 0 | 1) if index < 16 => Some(index * 2 + block),
@@ -653,6 +696,16 @@ pub(super) fn transcode_list(
     Ok(true)
 }
 
+/// Reads past one v1.0 vehicle's fields (after its index).
+fn skip_vehicle(kind: Kind, src: &mut BitIn<'_>, cx: Cx<'_>) -> Result<(), &'static str> {
+    for codec in v1_vehicle_codecs(kind.v1_type).expect("vehicle fields") {
+        if src.read(1)? == 1 {
+            transcode_payload(codec, src, &mut BitOut::new(), cx)?;
+        }
+    }
+    Ok(())
+}
+
 /// One v1.0 vehicle (after its present bit) → 2.12, plus its turrets.
 fn vehicle(
     kind: Kind,
@@ -672,22 +725,29 @@ fn vehicle(
         && let Some((only, at)) = cx.map.vehicles().emplacement_only
     {
         if index != only {
-            for codec in v1_vehicle_codecs(kind.v1_type).expect("vehicle fields") {
-                if src.read(1)? == 1 {
-                    transcode_payload(codec, src, &mut BitOut::new(), cx)?;
-                }
-            }
+            skip_vehicle(kind, src, cx)?;
             notes.push("v212_emplacement_filtered");
             return Ok(());
         }
         out_index = at;
+    } else if kind
+        .index
+        .is_some_and(|remap| cx.map.to_v1(remap, out_index) != index)
+    {
+        // Another emplacement is mapped to this one's index.
+        skip_vehicle(kind, src, cx)?;
+        notes.push("v212_vehicle_index_taken");
+        return Ok(());
+    }
+    // The client does not check an index against its pool.
+    let pool = vehicle_pool(kind.v1_type).expect("a vehicle type");
+    if index >= pool || out_index >= pool {
+        skip_vehicle(kind, src, cx)?;
+        notes.push("v212_vehicle_index_out_of_pool");
+        return Ok(());
     }
     if kind.v1_type == GROUND && !cx.map.vehicles().ground_sent(index) {
-        for codec in v1_vehicle_codecs(kind.v1_type).expect("vehicle fields") {
-            if src.read(1)? == 1 {
-                transcode_payload(codec, src, &mut BitOut::new(), cx)?;
-            }
-        }
+        skip_vehicle(kind, src, cx)?;
         notes.push("v212_ground_filtered");
         return Ok(());
     }
