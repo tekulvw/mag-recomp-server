@@ -35,7 +35,7 @@ def encode(value):
 def upgrade_ground(ground, indices, seats=V1_SEATS):
     """Drive every APC. v1.0 holds four APCs and four Escort drivers; a 2.12 layout (`seats` from the
     2.12 turret proof) takes its counts from the catalog's own sources, at least one of each, as the
-    worker does for a 2.12 catalog (its APCs are census ground slots, not 0..4)."""
+    worker does for a 2.12 catalog (its server numbering puts APCs at any index, not 0..4)."""
     sources = {r["vehicle_index"]: r["spawn_type"] for r in ground["vehicle_sources"]}
     v1 = seats is V1_SEATS
     apcs = {i for i, role in sources.items() if role == 3}

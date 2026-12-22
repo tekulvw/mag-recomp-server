@@ -1692,6 +1692,65 @@ fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
         crew.vehicle(0).unwrap().passenger_seats,
         (2..=9).collect::<Vec<_>>()
     );
+    // SYNTHETIC: the same crew at our server's own numbers (16..=23, the
+    // Escorts first): roles come from the source rows, not from the index.
+    let mut moved = claim.clone();
+    for (list, key) in [
+        ("vehicles", "index"),
+        ("vehicle_sources", "vehicle_index"),
+        ("driver_seats", "vehicle_index"),
+        ("passenger_spawns", "vehicle_index"),
+    ] {
+        for row in moved[list].as_array_mut().unwrap() {
+            row[key] = json!(16 + (row[key].as_u64().unwrap() + 4) % 8);
+        }
+    }
+    for row in moved["seat_visibility"]["vehicles"].as_array_mut().unwrap() {
+        row["vehicle_index"] = json!(16 + (row["vehicle_index"].as_u64().unwrap() + 4) % 8);
+    }
+    // The v1.0 allocation keeps its APCs at 0..4.
+    assert_eq!(
+        Catalog::from_json(&moved.to_string(), &spawns)
+            .unwrap_err()
+            .to_string(),
+        "invalid_native_vehicle_source"
+    );
+    moved["source"]["index_basis"] = json!("server_rule");
+    let server = Catalog::from_json(&moved.to_string(), &spawns).unwrap();
+    for index in 16..24 {
+        let vehicle = server.vehicle(index).unwrap();
+        let apc = index >= 20;
+        assert_eq!(
+            server.source_spawn_type(vehicle),
+            Some(if apc { 3 } else { 9 })
+        );
+        assert_eq!(vehicle.initial_state, if apc { 2 } else { 0 });
+        // The spawn point stays the vehicle's own.
+        let point = if apc { index - 4 } else { index + 4 };
+        assert_eq!(vehicle.spawn_point_index, point);
+    }
+    // The client's pool holds 32; it does not check the index itself.
+    let mut outside = moved.clone();
+    for list in ["vehicles", "vehicle_sources", "driver_seats"] {
+        let key = if list == "vehicles" {
+            "index"
+        } else {
+            "vehicle_index"
+        };
+        for row in outside[list].as_array_mut().unwrap() {
+            if row[key] == 16 {
+                row[key] = json!(32);
+            }
+        }
+    }
+    assert!(Catalog::from_json(&outside.to_string(), &spawns).is_err());
+    moved["source"]["index_basis"] = json!("v212_pool_census");
+    assert_eq!(
+        Catalog::from_json(&moved.to_string(), &spawns)
+            .unwrap_err()
+            .to_string(),
+        "invalid_ground_vehicle_provenance"
+    );
     claim["driver_seats"].as_array_mut().unwrap().remove(0);
     assert_eq!(
         Catalog::from_json(&claim.to_string(), &spawns)

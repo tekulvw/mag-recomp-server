@@ -6,9 +6,9 @@
 //!   eight LALO points per map, spawn points named by their v1.0 family-35
 //!   packed ID, LALO points carrying the v1.0 factory proof.
 //! - 2.12 `mag_v212_domination_aircraft_links`
-//!   (`project-retail-domination-helo.py --mode aircraft-links`): Helo links
-//!   observed by the 2.12 pool census (Helo family 2, spawn family 39) on a
-//!   census-bound 2.12 spawn catalog. The point counts are the catalog's
+//!   (`project-retail-domination-helo.py --mode aircraft-links`): Helo links on
+//!   a census-bound 2.12 spawn catalog: the spawn index is the client's
+//!   family-39 slot, the Helo index (family 2) our server's own number. The point counts are the catalog's
 //!   authored Helo (spawn type 4) and LALO (spawn type 5) points. A LALO
 //!   point needs a 2.12 server-link verdict backed by the 2.12 engine; the
 //!   v1.0 proof strings are never 2.12 evidence.
@@ -25,9 +25,11 @@ pub(crate) struct AircraftPoints {
 }
 
 pub(crate) const V212_FORMAT: &str = "mag_v212_domination_aircraft_links";
-/// The 2.12 client's Helo and spawn families, as the census records them.
+/// The 2.12 client's Helo and spawn families.
 const V212_HELO_FAMILY: u32 = 2;
 const V212_SPAWN_FAMILY: u32 = 39;
+/// The 2.12 client's Helo pool; it does not check an index against it.
+const V212_HELO_CAPACITY: u32 = 8;
 /// Authored spawn types (both builds).
 const HELO_SPAWN_TYPE: u8 = 4;
 const LALO_SPAWN_TYPE: u8 = 5;
@@ -162,7 +164,8 @@ struct V212Links {
     map: String,
     level_clv_sha256: String,
     qualification: String,
-    core_bindings_sha256: String,
+    index_basis: String,
+    vehicle_slots_sha256: String,
     spawn_pool_bindings_sha256: String,
     census_sha256: Vec<String>,
     spawn_client_entity_family: u32,
@@ -185,7 +188,7 @@ struct V212HeloPoint {
     spawn_point_index: u16,
     spawn_packed_id: String,
     slot: u32,
-    packed_id: String,
+    object_id: String,
     vehicle_type_token: u32,
 }
 
@@ -269,7 +272,8 @@ fn load_v212(raw: &[u8], spawns: &SpawnCatalog, native_elf: &str) -> io::Result<
         || native_elf != V212.engine
         || links.map != spawns.map_name()
         || links.qualification != V212_POOL_CENSUS
-        || !crate::retail_build::digest(&links.core_bindings_sha256)
+        || links.index_basis != crate::retail_build::SERVER_RULE
+        || !crate::retail_build::digest(&links.vehicle_slots_sha256)
         || links.spawn_client_entity_family != V212_SPAWN_FAMILY
         || links.helo.client_entity_family != V212_HELO_FAMILY
         || census.qualification != V212_POOL_CENSUS
@@ -302,9 +306,10 @@ fn load_v212(raw: &[u8], spawns: &SpawnCatalog, native_elf: &str) -> io::Result<
     for row in &links.helo.points {
         let spawn_family = packed(&row.spawn_packed_id).map(|id| id >> 23);
         if !token_at(row.spawn_point_index, row.point_token)
-            || row.slot >= 0x80_0000
+            || row.slot >= V212_HELO_CAPACITY
             || !slots.insert(row.slot)
-            || packed(&row.packed_id) != Some(V212_HELO_FAMILY << 24 | 0x80_0000 | row.slot)
+            // Server-created: no 0x800000 local flag.
+            || packed(&row.object_id) != Some(V212_HELO_FAMILY << 24 | row.slot)
             || spawn_family != Some(V212_SPAWN_FAMILY << 1 | 1)
             || row.vehicle_type_token == 0
             || !helos.insert(row.spawn_point_index)

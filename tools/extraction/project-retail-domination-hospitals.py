@@ -5,20 +5,20 @@ The default mode projects Domination's 16 hospitals. ``--mode acquisition``
 projects an Acquisition map's defending field hospitals (spawn type 8) into the
 same placement schema, so the runtime seats their lives the same way.
 
-``--source-set`` is required. For retail-v2.12 the hospital allocation (which emplacement slot each
-field-hospital spawn point's emplacement takes) comes only from a 2.12 pool census
-(`mag_v212_supply_bindings`, emplacement family), never from the v1.0 allocation model:
-``--mode census-allocation`` writes it for one map, and ``--mode acquisition`` takes it with
-``--supply-bindings`` instead of ``--allocation-model``.
+``--source-set`` is required. For retail-v2.12 the hospital allocation (which emplacement index each
+field-hospital spawn point's emplacement takes) comes only from our server's own numbering
+(``--vehicle-slots``, `mag_v212_server_vehicle_slots` of `v212_vehicle_slots.py`), never from the v1.0
+allocation model: ``--mode allocation`` writes it for one map, and ``--mode acquisition`` takes it
+instead of ``--allocation-model``.
 
 The 2.12 Domination mode (``--source-set retail-v2.12``) takes the 2.12 placer sources of
 `project-retail-v212-hospital-placer.py` (``--authored-hospitals`` placer inputs, ``--clearance``,
-``--passenger-pose``), the census-bound 2.12 spawn catalog, the 2.12 structure catalog and the
-census supply layer (``--supply-bindings``): the census gives each field hospital's emplacement
-slot, the placer sources its transform, mounts, seats and clear exits. It writes the census
-allocation (``--allocation-output``), the promoted spawn catalog (``--qualified-spawn-output``) and
-the placements. The 2.12 Acquisition mode accepts the same placer sources instead of
-``--field-hospitals`` / ``--seat-reference``.
+``--passenger-pose``), the census-bound 2.12 spawn catalog, the 2.12 structure catalog and the map's
+server numbering (``--vehicle-slots``): the numbering gives each field hospital's emplacement index,
+the catalog's census spawn slot the vehicle's `spawnpoint`, the placer sources its transform, mounts,
+seats and clear exits. It writes the allocation (``--allocation-output``), the promoted spawn catalog
+(``--qualified-spawn-output``) and the placements. The 2.12 Acquisition mode accepts the same placer
+sources instead of ``--field-hospitals`` / ``--seat-reference``.
 """
 import argparse
 import hashlib
@@ -29,6 +29,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_sets  # noqa: E402
+import v212_vehicle_slots  # noqa: E402
 
 SCOPE = 'successful_production_fresh_level_load'
 PASSENGER_SCOPE = 'retail_unresolved_passenger_node_zero_local_pose'
@@ -288,8 +289,8 @@ def acquisition_allocation(spawn_raw, exits_raw, model_raw):
     return encode(result)
 
 
-CENSUS_QUALIFICATION = 'v212_pool_census'
-EMPLACEMENT_FAMILY = 14  # the 2.12 client's emplacement family, as the census records it
+V212_QUALIFICATION = 'v212_server_rule'
+EMPLACEMENT_FAMILY = 14  # the 2.12 client's emplacement family
 
 
 def hospital_spawn_points(catalog):
@@ -307,65 +308,35 @@ def hospital_spawn_points(catalog):
     return result
 
 
-def census_allocation(spawn_raw, bindings_raw, source_set):
-    """The 2.12 hospital allocation of one map, observed by a pool census."""
-    require(source_set == source_sets.V212, 'census allocation is a 2.12 source')
-    catalog, layer = json.loads(spawn_raw), json.loads(bindings_raw)
+def server_allocation(spawn_raw, slots_raw, source_set):
+    """The 2.12 hospital allocation of one map: our server's numbering at the catalog's spawn slots."""
+    require(source_set == source_sets.V212, 'the server-numbered allocation is a 2.12 source')
+    catalog = json.loads(spawn_raw)
     provenance = json.loads(catalog['source'])
     map_name = catalog['active']['map_name']
     level_sha = source_sets.identity(source_set, 'level:' + map_name)
+    engine = source_sets.identity(source_set, 'engine')
     v1 = {row['sha256'] for row in source_sets.get(source_sets.V1)['roles'].values()}
+    census = provenance.get('pool_census') or {}
     require(provenance['level_archive_sha256'] == level_sha
             and not any(identity in catalog['source'] for identity in v1),
             f'spawn catalog is not the {source_set} {map_name} level')
-    engine = source_sets.identity(source_set, 'engine')
-    source = layer.get('source', {})
-    require(layer.get('format') == 'mag_v212_supply_bindings' and layer.get('schema_version') == 1
-            and layer.get('map_name') == map_name and source.get('engine_sha256') == engine
-            and source.get('qualification') == CENSUS_QUALIFICATION
-            and isinstance(source.get('census_sha256'), list) and source['census_sha256']
-            and not any(identity in json.dumps(source) for identity in v1),
-            f'expected a {map_name} 2.12 pool census supply layer')
-    row = layer['row']
-    profile = catalog['match_profile']
-    mode = {0: 'sabotage', 1: 'acquisition', 2: 'domination'}.get(profile['game_type'])
-    defender = rows_by_key(catalog['maps'], 'name')[map_name]['owner_faction']
-    require(row.get('mode') == mode and row.get('attacking_faction') == profile['attacking_faction']
-            and row.get('defending_faction') == defender, 'census row differs from the spawn profile')
-    emplacements = layer['emplacements']
-    require(emplacements.get('client_entity_family') == EMPLACEMENT_FAMILY, 'unexpected emplacement family')
-    authored = hospital_spawn_points(catalog)
-    objects, slots = {}, set()
-    for entry in emplacements['entries']:
-        if entry.get('spawn_token') is None:
-            continue
-        spawn = token(entry['spawn_token'])
-        slot = entry['slot']
-        require(spawn in authored and spawn not in objects, f'census emplacement links spawn {entry["spawn_token"]}')
-        # allocation_ordinal is null when one snapshot cannot order the slots; only the slot is needed.
-        ordinal = entry.get('allocation_ordinal')
-        require(type(slot) is int and 0 <= slot and slot not in slots
-                and entry['packed_id'] == '0x%08x' % (EMPLACEMENT_FAMILY << 24 | 0x800000 | slot)
-                and (ordinal is None or type(ordinal) is int),
-                f'invalid census emplacement slot for {entry["spawn_token"]}')
-        slots.add(slot)
-        # The spawn index comes from the catalog by token; the census index (whose basis may be the
-        # spawn point index rather than the slot) is kept as a cross-check.
-        objects[spawn] = dict(object_index=slot, spawn_index=authored[spawn], spawn_token='0x%08x' % spawn,
-                              packed_id=entry['packed_id'], allocation_ordinal=ordinal,
-                              census_spawn_point_index=entry.get('spawn_point_index'))
-    missing = sorted(set(authored) - set(objects))
-    require(not missing, 'census has no emplacement for field hospitals ' + ', '.join('0x%08x' % v for v in missing))
+    require(census.get('qualification') == source_sets.V212_POOL_CENSUS and census.get('engine_sha256') == engine
+            and isinstance(census.get('census_sha256'), list) and census['census_sha256'],
+            'spawn catalog is not bound by a 2.12 pool census')
+    slots = v212_vehicle_slots.vehicle_slots(slots_raw, map_name)
+    rows = v212_vehicle_slots.match(slots, 'emplacement', hospital_spawn_points(catalog), map_name)
+    objects = [dict(object_index=row['index'], spawn_index=row['spawn_slot'], spawn_token='0x%08x' % name,
+                    object_id=row['object_id']) for name, row in rows.items()]
     return encode(dict(
-        format=ALLOCATION, allocation_scope=SCOPE, qualification=CENSUS_QUALIFICATION, source_set=source_set,
+        format=ALLOCATION, allocation_scope=SCOPE, qualification=V212_QUALIFICATION, source_set=source_set,
         retail_elf_sha256=engine, client_entity_family=EMPLACEMENT_FAMILY,
-        supply_bindings_sha256=sha(bindings_raw), census_sha256=source['census_sha256'],
-        allocation_order=emplacements.get('allocation_order'),
-        description='Observed at level load by a 2.12 client pool census: the emplacement slot of each '
-                    'field-hospital spawn point.',
+        vehicle_slots_sha256=slots['sha256'], census_sha256=census['census_sha256'],
+        description='Our server names each field hospital\'s emplacement index (rule %s); its spawn index is '
+                    'the client\'s family-39 slot from the pool census.' % v212_vehicle_slots.RULE_ID,
         maps=[dict(map=map_name, level_archive_sha256=level_sha,
                    level_clv_sha256=provenance['level_clv_sha256'],
-                   objects=sorted(objects.values(), key=lambda row: row['object_index']))]))
+                   objects=sorted(objects, key=lambda row: row['object_index']))]))
 
 
 def promote_acquisition_spawns(spawn_raw, exits_raw, allocation_raw):
@@ -544,7 +515,7 @@ def project_v212(spawn_raw, structure_raw, placer_raw, clearance_raw, pose_raw, 
             and structures['source_archive_sha256'] == placer['retail_game_sha256'],
             'structure catalog is not the 2.12 one')
     require(allocation['format'] == ALLOCATION and allocation['allocation_scope'] == SCOPE
-            and allocation.get('qualification') == CENSUS_QUALIFICATION
+            and allocation.get('qualification') == V212_QUALIFICATION
             and json.loads(spawns['source'])['hospital_allocation_sha256'] == sha(allocation_raw),
             'unbound 2.12 field-hospital allocation')
     pool = rows_by_key(spawns['maps'], 'name')[map_name]
@@ -602,19 +573,19 @@ def project_v212(spawn_raw, structure_raw, placer_raw, clearance_raw, pose_raw, 
 
 
 def main_v212_placer(args):
-    """2.12 hospitals (Domination or Acquisition) from the census and the 2.12 placer sources."""
+    """2.12 hospitals (Domination or Acquisition) from the server numbering and the 2.12 placer sources."""
     required = ('spawn_catalog', 'structures', 'authored_hospitals', 'clearance', 'passenger_pose',
-                'supply_bindings', 'allocation_output', 'qualified_spawn_output', 'output')
+                'vehicle_slots', 'allocation_output', 'qualified_spawn_output', 'output')
     missing = [name for name in required if getattr(args, name) is None]
     require(not missing, '2.12 hospitals require ' + ', '.join('--' + m.replace('_', '-') for m in missing))
     require(args.allocation is None and args.allocation_model is None and args.field_hospitals is None
             and not args.seat_reference, '2.12 hospitals take no v1.0 allocation, field-hospital rows or seat references')
     inputs = (args.spawn_catalog, args.structures, args.authored_hospitals, args.clearance, args.passenger_pose,
-              args.supply_bindings)
+              args.vehicle_slots)
     spawn, structures, placer, clearance, pose, bindings = (path.read_bytes() for path in inputs)
     game_type = json.loads(spawn)['match_profile']['game_type']
     require(game_type == {'domination': 2, 'acquisition': 1}[args.mode], f'{args.mode} mode needs a matching spawn profile')
-    allocation = census_allocation(spawn, bindings, args.source_set)
+    allocation = server_allocation(spawn, bindings, args.source_set)
     level = v212_sources(placer, clearance, pose, json.loads(spawn)['active']['map_name'])[1]
     spawn = promote_v212_spawns(spawn, level, allocation)
     output = encode(project_v212(spawn, structures, placer, clearance, pose, allocation))
@@ -637,21 +608,21 @@ def write_outputs(pairs, inputs, check):
 
 def main_acquisition(args):
     v212 = args.source_set == source_sets.V212
-    model = 'supply_bindings' if v212 else 'allocation_model'
+    model = 'vehicle_slots' if v212 else 'allocation_model'
     required = ('spawn_catalog', 'structures', 'field_hospitals', model, 'seat_reference',
                 'allocation_output', 'qualified_spawn_output', 'output')
     missing = [name for name in required if getattr(args, name) is None]
     require(not missing, 'acquisition mode requires ' + ', '.join('--' + m.replace('_', '-') for m in missing))
-    require(getattr(args, 'allocation_model' if v212 else 'supply_bindings') is None,
-            '2.12 takes --supply-bindings, v1.0 takes --allocation-model')
+    require(getattr(args, 'allocation_model' if v212 else 'vehicle_slots') is None,
+            '2.12 takes --vehicle-slots, v1.0 takes --allocation-model')
     inputs = (args.spawn_catalog, args.structures, args.field_hospitals, getattr(args, model),
               *args.seat_reference)
     spawn, structures, exits, model_raw, *seats = (path.read_bytes() for path in inputs)
     if v212:
-        allocation = census_allocation(spawn, model_raw, args.source_set)
+        allocation = server_allocation(spawn, model_raw, args.source_set)
         rows = field_hospitals(json.loads(exits), json.loads(spawn)['active']['map_name'])
         objects = json.loads(allocation)['maps'][0]['objects']
-        require({row['spawn_index'] for row in objects} == set(rows), 'census hospitals differ from field-hospital rows')
+        require({row['spawn_index'] for row in objects} == set(rows), 'numbered hospitals differ from field-hospital rows')
     else:
         allocation = acquisition_allocation(spawn, exits, model_raw)
     spawn = promote_acquisition_spawns(spawn, exits, allocation)
@@ -660,30 +631,30 @@ def main_acquisition(args):
                    (args.output, output)], inputs, args.check)
 
 
-def main_census_allocation(args):
-    missing = [name for name in ('spawn_catalog', 'supply_bindings', 'allocation_output')
+def main_allocation(args):
+    missing = [name for name in ('spawn_catalog', 'vehicle_slots', 'allocation_output')
                if getattr(args, name) is None]
-    require(not missing, 'census-allocation mode requires ' + ', '.join('--' + m.replace('_', '-') for m in missing))
-    inputs = (args.spawn_catalog, args.supply_bindings)
-    allocation = census_allocation(*(path.read_bytes() for path in inputs), args.source_set)
+    require(not missing, 'allocation mode requires ' + ', '.join('--' + m.replace('_', '-') for m in missing))
+    inputs = (args.spawn_catalog, args.vehicle_slots)
+    allocation = server_allocation(*(path.read_bytes() for path in inputs), args.source_set)
     write_outputs([(args.allocation_output, allocation)], inputs, args.check)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     source_sets.add_argument(parser)
-    parser.add_argument('--mode', choices=('domination', 'acquisition', 'census-allocation'), default='domination')
+    parser.add_argument('--mode', choices=('domination', 'acquisition', 'allocation'), default='domination')
     for name in ('spawn-catalog', 'structures', 'authored-hospitals', 'clearance', 'allocation', 'passenger-pose',
                  'output', 'qualified-spawn-output', 'field-hospitals', 'allocation-model', 'allocation-output',
-                 'supply-bindings'):
+                 'vehicle-slots'):
         parser.add_argument('--' + name, type=Path)
     parser.add_argument('--seat-reference', type=Path, action='append',
                         help='qualified hospital placements on the same structure catalog (repeatable)')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     try:
-        if args.mode == 'census-allocation':
-            return main_census_allocation(args)
+        if args.mode == 'allocation':
+            return main_allocation(args)
         if args.source_set == source_sets.V212 and (args.mode == 'domination' or args.authored_hospitals):
             return main_v212_placer(args)
         if args.mode == 'acquisition':

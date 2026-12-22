@@ -116,7 +116,7 @@ pub(super) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
         pending_placements: 0,
         wreck_wire: Default::default(),
         commands: BTreeMap::new(),
-        census_hospitals: false,
+        server_numbered_hospitals: false,
     });
     engine
 }

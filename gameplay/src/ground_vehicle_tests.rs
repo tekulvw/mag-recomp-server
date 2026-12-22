@@ -146,6 +146,7 @@ fn retail_ground_vehicle_batches_preserve_separate_network_indices_and_budget() 
             vehicle_properties_sha256: "c".repeat(64),
             creation_scope: None,
             source_set: None,
+            index_basis: None,
         },
         vehicles: (0..32).map(vehicle).collect(),
         passenger_spawns: Vec::new(),

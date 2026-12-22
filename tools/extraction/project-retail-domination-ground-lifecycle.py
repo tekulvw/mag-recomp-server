@@ -10,7 +10,7 @@ fixed v1.0 engine cell). retail-v2.12, behaviour in our own words:
 - The destruction material penetration is the 2.12 witness `ground_lifecycle` (the cell the
   vehicle property factories load); both 2.12 ground property factories must load that same cell.
 - The team wave interval comes from each profile's own 2.12 level rules and must agree.
-- Profile rosters: vehicle indices are census ground slots (below 32, any order) and there is one
+- Profile rosters: vehicle indices are server-numbered (below 32, any order) and there is one
   source per authored APC/motor-pool point of the map (v1.0: sixteen at 0..16, eight of each).
 - Without profiles (before the census) only the body document (`--bodies-output`) is written.
 """
@@ -52,7 +52,7 @@ def unique(rows, key):
 
 
 def v212_roster(sources, authored_points):
-    """2.12: census ground slots (below 32, any order) and one source per authored APC/motor-pool point."""
+    """2.12: server-numbered indices (below 32, any order) and one source per authored APC/motor-pool point."""
     require(all(type(index) is int and 0 <= index < 32 for index in sources),
             'Census ground slot outside the worker ground index range (0..31)')
     return ({row['spawn_point_token']: row['spawn_type'] for row in sources.values()} == authored_points

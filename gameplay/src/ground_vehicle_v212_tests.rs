@@ -1,4 +1,4 @@
-//! 2.12 ground shapes from synthetic sources: census slots, counts taken from
+//! 2.12 ground shapes from synthetic sources: server numbers, counts taken from
 //! the catalog's own sources, and the 2.12 APC seats (5..=15, capacity 11).
 use super::*;
 use crate::retail_build::V212;
@@ -7,7 +7,7 @@ const LAYER: &str = "99999999999999999999999999999999999999999999999999999999999
 const BINDING: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const V212_SEATS: std::ops::RangeInclusive<u8> = 5..=15;
 
-/// A census slot that is neither contiguous nor in spawn-point order.
+/// A vehicle index that is neither contiguous nor in spawn-point order.
 fn slot(point: u16) -> u16 {
     (point * 7 + 3) % 32
 }
@@ -41,7 +41,7 @@ fn name_map(spawn: &mut Value, map: &str) {
 }
 
 /// SYNTHETIC 2.12 Domination: `apcs` APC passenger points and as many motor
-/// pools, each vehicle at the census slot of its point.
+/// pools, each vehicle at the index of its point.
 fn domination(apcs: u16, source: String, map: &str) -> (SpawnCatalog, Value) {
     let count = apcs * 2;
     let mut spawn = apc_spawn_json(1);
@@ -87,7 +87,7 @@ fn domination(apcs: u16, source: String, map: &str) -> (SpawnCatalog, Value) {
         .collect();
     let value = json!({"format":"mag_ground_vehicles","schema_version":1,
         "source":{"spawn_catalog_sha256":spawns.source_sha256().unwrap(),
-            "native_elf_sha256":V212.engine,"native_binding_sha256":BINDING,
+            "native_elf_sha256":V212.engine,"index_basis":"server_rule","native_binding_sha256":BINDING,
             "vehicle_properties_sha256":"c".repeat(64),
             "creation_scope":"native_domination_vehicle_source_points"},
         "vehicles":vehicles,
@@ -154,7 +154,7 @@ fn with_v1_apc_seats(value: &mut Value, apcs: u16, driver: bool) {
 }
 
 #[test]
-fn v212_domination_takes_census_slots_and_counts_from_its_sources() {
+fn v212_domination_takes_indices_and_counts_from_its_sources() {
     for apcs in [8, 6, 3] {
         let (spawns, value) = canal(apcs);
         let catalog = load(&spawns, &value).unwrap();
@@ -173,6 +173,7 @@ fn v212_domination_takes_census_slots_and_counts_from_its_sources() {
         // vehicles in native first-free spawn order.
         let mut v1 = value.clone();
         v1["source"]["native_elf_sha256"] = json!("a".repeat(64));
+        v1["source"].as_object_mut().unwrap().remove("index_basis");
         let expected = if apcs == 8 {
             "invalid_domination_ground_vehicle_load_order"
         } else {
@@ -323,7 +324,7 @@ fn acquisition_crew(apcs: u16, escorts: u16, census: bool) -> (SpawnCatalog, Val
     let spawns = spawns_from_value(spawn);
     let value = json!({"format":"mag_ground_vehicles","schema_version":2,
         "source":{"spawn_catalog_sha256":spawns.source_sha256().unwrap(),
-            "native_elf_sha256":V212.engine,"native_binding_sha256":BINDING,
+            "native_elf_sha256":V212.engine,"index_basis":"server_rule","native_binding_sha256":BINDING,
             "vehicle_properties_sha256":"c".repeat(64),"creation_scope":"native_vehicle_source_points"},
         "vehicles":creations,"vehicle_sources":sources,"driver_seats":drivers,
         "passenger_spawns":passengers,
@@ -374,6 +375,16 @@ fn v212_acquisition_crew_takes_its_roster_and_slots_from_its_sources() {
         v1["source"]["native_elf_sha256"] = json!("a".repeat(64));
         assert!(load(&spawns, &v1).is_err());
     }
+    // Every 2.12 index is our server's own; a catalog must say so.
+    let (spawns, mut value) = acquisition_crew(4, 4, true);
+    value["source"]
+        .as_object_mut()
+        .unwrap()
+        .remove("index_basis");
+    assert_eq!(
+        load(&spawns, &value).unwrap_err(),
+        "ground_vehicles_require_v212_server_numbering"
+    );
     let (spawns, value) = acquisition_crew(4, 4, false);
     assert_eq!(
         load(&spawns, &value).unwrap_err(),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Project 2.12 ground vehicle sources: authored source points, variant facts, census binding.
+"""Project 2.12 ground vehicle sources: authored source points, variant facts, index binding.
 
 Two steps, 2.12 only (`--source-set retail-v2.12`; a v1.0 input fails and names its build).
 
@@ -17,16 +17,14 @@ Two steps, 2.12 only (`--source-set retail-v2.12`; a v1.0 input fails and names 
 - A point naming a vehicle type the registry does not define is listed with `variant: null` and
   reported; nothing is aliased.
 
-`bind` (after the census). For each Domination map, joins the authored points to a
-`mag_v212_domination_core_bindings` layer (ground family 1 entries linked to spawn points: the 2.12
-ground slot) and the map's `mag_v212_spawn_pool_bindings` layer (the 2.12 spawn index of each token)
-into a `mag_domination_ground_sources_v1` document with 2.12 identities. The vehicle count is the
-authored count (every authored APC and motor-pool point has exactly one census ground vehicle) and
-each vehicle index is its census ground slot, whatever order the client allocated them in; a slot
-past the worker's 32 ground indices, a slot or point named twice, a census vehicle type other than
-the authored one, or layers from two different censuses are refused. Rows keep the worker's
-internal spawn source family (35, renumbered at the 2.12 boundary); the document names the 2.12
-client families it was observed in. A missing or extra census entry is refused, never filled.
+`bind` (after the census). For each Domination map, joins the authored points to the map's server
+numbering (`mag_v212_server_vehicle_slots`, `v212_vehicle_slots.py`: the vehicle index) and to the
+`mag_v212_spawn_pool_bindings` layer of each captured row (the spawn index, the client's family-39
+slot, which the vehicle sends as its `spawnpoint`) into a `mag_domination_ground_sources_v1` document
+with 2.12 identities. The vehicle count is the authored count: every authored APC and motor-pool point
+has one number. A point without a number, a row whose spawn slots are not the ones the numbering
+used, or two rows with different defenders are refused. Rows keep the worker's internal spawn source
+family (35, renumbered at the 2.12 boundary); the document names the 2.12 client families.
 """
 import argparse
 import hashlib
@@ -42,6 +40,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import source_sets  # noqa: E402
 import v212_census  # noqa: E402
+import v212_vehicle_slots  # noqa: E402
 
 V212 = source_sets.V212
 GROUND_TYPES = (3, 7, 9)
@@ -49,9 +48,8 @@ FACTIONS = ('Valor', 'Raven', 'SVER')
 GROUPS = {'Valor': 'Faction_Green', 'Raven': 'Faction_Black', 'SVER': 'Faction_Red'}
 AUTHORED_FORMAT = 'mag_v212_ground_vehicle_sources'
 BOUND_FORMAT = 'mag_domination_ground_sources_v1'
-ALLOCATION_SCOPE = 'v212_pool_census_level_load_ground_family'
-CORE_LAYER = 'mag_v212_domination_core_bindings'
-GROUND_FAMILY, HELO_FAMILY, SPAWN_FAMILY = 1, 2, 39  # 2.12 client families
+ALLOCATION_SCOPE = 'v212_server_rule_ground_family'
+GROUND_FAMILY, SPAWN_FAMILY = 1, 39  # 2.12 client families
 WORKER_SPAWN_FAMILY = 35  # the worker's internal spawn family (2.12: 39, renumbered at the wire boundary)
 VEHICLE_MEMBER = re.compile(r'/run/mag/ps3/global_resources/vehicles_(shared_[0-9]+|vehicle_[a-z0-9_]+)\.zrb')
 
@@ -245,41 +243,39 @@ def authored(game_raw, main_raw, extractions):
             'variants': dict(sorted(variants.items())), 'unregistered_vehicle_types': unknown}
 
 
-def core_aircraft(raw, map_name):
-    """Ground-family entries of a census core layer: {spawn token: (slot, spawn index, packed id, type)}.
-
-    The slot is the census ground slot, the vehicle's index in the worker (below 32); a duplicate slot
-    or spawn point is refused by `v212_census.ground_links`.
-    """
-    links = v212_census.vehicle_links(raw, map_name, CORE_LAYER)
-    result = {f'0x{point:08x}': (row['slot'], row['spawn_point_index'], row['packed_id'], row['vehicle_type_token'])
-              for point, row in links['ground'].items()}
-    return links['layer'], result
-
-
 def bind(authored_raw, layers):
-    """Domination ground source document from the authored document and per-map census layers."""
+    """Domination ground source document from the authored document and, per map, the server numbering
+    and the census spawn layer of each captured row: {map: (numbering, [spawn layer, ...])}."""
     document = json.loads(authored_raw)
     require(document.get('format') == AUTHORED_FORMAT and document.get('source_set') == V212,
             'expected the 2.12 authored ground sources')
     by_map = {row['map']: row for row in document['maps']}
-    maps, census, spawn_hashes = [], set(), set()
-    for map_name, (core_raw, spawn_raw) in sorted(layers.items()):
+    maps, census, spawn_hashes, numbering = [], set(), set(), {}
+    for map_name, (slots_raw, spawn_raws) in sorted(layers.items()):
         require(map_name in by_map, f'no authored ground sources for {map_name}')
-        core, ground = core_aircraft(core_raw, map_name)
-        spawns = v212_census.spawn_pool(spawn_raw, map_name)
-        v212_census.same_census({'layer': core, 'source': core['source']}, spawns)
-        index = {hex_token(value): point['index'] for value, point in spawns['points'].items()}
+        slots = v212_vehicle_slots.vehicle_slots(slots_raw, map_name)
         authored = [p for p in by_map[map_name]['points'] if p['spawn_type'] in (3, 7)]
-        require({p['token'] for p in authored} == set(ground),
-                f'{map_name}: census ground entries differ from the authored APC/motor-pool points')
+        owners = set()
+        for spawn_raw in spawn_raws:
+            spawns = v212_census.spawn_pool(spawn_raw, map_name)
+            row = spawns['layer']['row']
+            require(row['mode'] == 'domination', f'{map_name}: spawn layer row is not Domination')
+            index = {hex_token(value): point['index'] for value, point in spawns['points'].items()}
+            require(all(p['token'] in index for p in authored),
+                    f'{map_name}: the census spawn layer lacks an authored APC/motor-pool point')
+            ground = v212_vehicle_slots.match(slots, 'ground', {int(p['token'], 16): index[p['token']]
+                                                                for p in authored}, map_name)
+            owners.add(row['defending_faction'])
+            census.update(spawns['source']['census_sha256'])
+            spawn_hashes.add(sha(spawn_raw))
+        require(len(owners) == 1, f'{map_name}: spawn layers name different defenders')
         rows = []
         for point in authored:
-            slot, census_index, _, census_type = ground[point['token']]
-            require(census_index == index[point['token']], f'{map_name}: census spawn index disagrees')
-            require(census_type is None or f'0x{census_type:08x}' == point['vehicle_type_token'],
-                    f'{map_name}: census ground vehicle at {point["token"]} differs from its authored type')
-            rows.append({'object_index': slot, 'spawn_point_index': index[point['token']],
+            number = ground[int(point['token'], 16)]
+            require(number['spawn_type'] == point['spawn_type']
+                    and number['vehicle_type_token'] == point['vehicle_type_token'],
+                    f'{map_name}: the numbering of {point["token"]} is for another authored vehicle')
+            rows.append({'object_index': number['index'], 'spawn_point_index': number['spawn_slot'],
                          'spawn_point_token': point['token'], 'vehicle_type_token': point['vehicle_type_token'],
                          'spawn_type': point['spawn_type'], 'user_class': point['user_class'],
                          'team': point['team'], 'source_family': WORKER_SPAWN_FAMILY,
@@ -287,14 +283,12 @@ def bind(authored_raw, layers):
                          'source_transform': {key: point['source_transform'][key]
                                               for key in ('position_xyz', 'rotation_xyzw')}})
         rows.sort(key=lambda row: row['object_index'])
-        owner = core['row']['defending_faction']
-        maps.append({'map': map_name, 'owner_faction': FACTIONS[owner],
+        numbering[map_name] = v212_vehicle_slots.provenance(slots)
+        maps.append({'map': map_name, 'owner_faction': FACTIONS[owners.pop()],
                      'source': {'archive_sha256': by_map[map_name]['level_archive_sha256'],
                                 'clv_sha256': by_map[map_name]['level_clv_sha256']},
                      'rows': rows})
-        census.update(core['source']['census_sha256'])
-        spawn_hashes.add(sha(spawn_raw))
-    require(len(spawn_hashes) == len(layers), 'duplicate spawn layers')
+    require(len(spawn_hashes) == sum(len(raws) for _, raws in layers.values()), 'duplicate spawn layers')
     variants = {key: {'faction': row['faction'], 'type': row['type'], 'source_member': row['properties_member'],
                       'source_sha256': row['properties_sha256'], 'placement_y_offset': row['placement_y_offset'],
                       'passenger_seats': row['passenger_seats'], 'maximum_occupancy': row['maximum_occupancy'],
@@ -309,17 +303,19 @@ def bind(authored_raw, layers):
             'original_registry_sha256': document['registry_sha256'],
             'authored_sources_sha256': sha(authored_raw), 'spawn_bindings_sha256': spawn_bindings,
             'spawn_layer_sha256': sorted(spawn_hashes), 'census_sha256': sorted(census),
+            'index_basis': v212_vehicle_slots.BASIS, 'vehicle_slots': numbering,
             'client_entity_families': {'ground': GROUND_FAMILY, 'spawn': SPAWN_FAMILY},
             'worker_spawn_source_family': WORKER_SPAWN_FAMILY,
             'maps': maps, 'variants': variants}
 
 
-def pairs(values, label):
+def by_map(values, label):
+    """{map: [path, ...]} of repeated MAP=PATH arguments."""
     result = {}
     for value in values or []:
         name, _, path = value.partition('=')
-        require(name and path and name not in result, f'expected unique MAP=PATH for {label}')
-        result[name] = Path(path)
+        require(name and path, f'expected MAP=PATH for {label}')
+        result.setdefault(name, []).append(Path(path))
     return result
 
 
@@ -331,8 +327,9 @@ def main():
     parser.add_argument('--main-archive', type=Path)
     parser.add_argument('--authored-spawns', type=Path, action='append', help='authored: one per map')
     parser.add_argument('--authored', type=Path, help='bind: the authored document')
-    parser.add_argument('--core-bindings', action='append', help='bind: MAP=mag_v212_domination_core_bindings')
-    parser.add_argument('--spawn-bindings', action='append', help='bind: MAP=mag_v212_spawn_pool_bindings')
+    parser.add_argument('--vehicle-slots', action='append', help='bind: MAP=mag_v212_server_vehicle_slots, one per map')
+    parser.add_argument('--spawn-bindings', action='append',
+                        help='bind: MAP=mag_v212_spawn_pool_bindings, one per captured row of the map')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
@@ -346,11 +343,13 @@ def main():
             result = authored(args.game_archive.read_bytes(), args.main_archive.read_bytes(),
                               [path.read_bytes() for path in args.authored_spawns])
         else:
-            core, spawn = pairs(args.core_bindings, 'core'), pairs(args.spawn_bindings, 'spawn')
-            require(args.authored and core and core.keys() == spawn.keys(),
-                    'bind needs --authored and matching --core-bindings/--spawn-bindings per map')
+            slots, spawn = by_map(args.vehicle_slots, 'numbering'), by_map(args.spawn_bindings, 'spawn')
+            require(args.authored and slots and slots.keys() == spawn.keys()
+                    and all(len(paths) == 1 for paths in slots.values()),
+                    'bind needs --authored and, per map, one --vehicle-slots and its rows\' --spawn-bindings')
             result = bind(args.authored.read_bytes(),
-                          {name: (core[name].read_bytes(), spawn[name].read_bytes()) for name in core})
+                          {name: (slots[name][0].read_bytes(), [path.read_bytes() for path in spawn[name]])
+                           for name in slots})
         data = encode(result)
         if args.check:
             require(output.read_bytes() == data, 'Ground sources differ')

@@ -58,7 +58,7 @@ fn v212_links(helos: u16, lalos: u16) -> Value {
             let slot = u32::from(index - 1);
             json!({"point_token":0x100 + u32::from(index),"spawn_point_index":index,
                 "spawn_packed_id":format!("0x{:08x}", 39 << 24 | 0x80_0000 | u32::from(index)),
-                "slot":slot,"packed_id":format!("0x{:08x}", 2 << 24 | 0x80_0000 | slot),
+                "slot":slot,"object_id":format!("0x{:08x}", 2 << 24 | slot),
                 "vehicle_type_token":0x55})
         })
         .collect();
@@ -77,7 +77,7 @@ fn v212_links(helos: u16, lalos: u16) -> Value {
         .collect();
     json!({"format":V212_FORMAT,"schema_version":1,"source_set":"retail-v2.12",
         "retail_elf_sha256":V212.engine,"map":BAKU,"level_clv_sha256":CLV,
-        "qualification":"v212_pool_census","core_bindings_sha256":"b".repeat(64),
+        "qualification":"v212_pool_census","index_basis":"server_rule","vehicle_slots_sha256":"b".repeat(64),
         "spawn_pool_bindings_sha256":"a".repeat(64),"census_sha256":["d".repeat(64),"c".repeat(64)],
         "spawn_client_entity_family":39,
         "helo":{"client_entity_family":2,"points":helo},
@@ -122,7 +122,8 @@ fn v212_links_must_match_the_census_and_engine_identity() {
         ("/map", json!("mag_canal_final")),
         ("/level_clv_sha256", json!("f".repeat(64))),
         ("/qualification", json!("native_capture")),
-        ("/core_bindings_sha256", json!("B")),
+        ("/index_basis", json!("v212_pool_census")),
+        ("/vehicle_slots_sha256", json!("B")),
         ("/spawn_pool_bindings_sha256", json!("f".repeat(64))),
         ("/census_sha256", json!(["c".repeat(64)])),
         // A v1.0 family number labelled as the 2.12 spawn family.
@@ -165,7 +166,11 @@ fn v212_helo_links_need_their_families_and_every_authored_point() {
         ("/helo/points/0/point_token", json!(0x999)),
         // v1.0 spawn family 35 in a 2.12 packed spawn ID.
         ("/helo/points/0/spawn_packed_id", json!("0x23800001")),
-        ("/helo/points/0/packed_id", json!("0x02800009")),
+        ("/helo/points/0/object_id", json!("0x02000001")),
+        // A client-created Helo carries the local flag; ours never does.
+        ("/helo/points/0/object_id", json!("0x02800000")),
+        // The client's Helo pool holds eight and is not checked there.
+        ("/helo/points/0/slot", json!(8)),
         ("/helo/points/1/slot", json!(0)),
         ("/helo/points/0/vehicle_type_token", json!(0)),
     ] {

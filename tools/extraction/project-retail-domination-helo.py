@@ -4,11 +4,11 @@
 `--source-set` is required. retail-v1.0 joins the private v1.0 aircraft link, path and model
 receipts exactly as before. retail-v2.12 has two steps:
 
-- `--mode aircraft-links`: the Helo links of one map from the 2.12 pool census
-  (`mag_v212_domination_core_bindings` `aircraft`, family 2) on the census-bound 2.12 spawn
-  catalog: every authored Helo spawn point gets its family-2 slot. The document records the
-  2.12 client families (`client_entity_family: 2`, spawn family 39) and packed IDs as the
-  census has them; nothing is renumbered here.
+- `--mode aircraft-links`: the Helo links of one map: every authored Helo spawn point of the
+  census-bound 2.12 spawn catalog with the family-2 index our server's numbering gives it
+  (`--vehicle-slots`, `mag_v212_server_vehicle_slots` of `v212_vehicle_slots.py`) and its census
+  family-39 slot, the vehicle's `spawnpoint` field. The document records the 2.12 client families
+  (`client_entity_family: 2`, spawn family 39) and IDs; nothing is renumbered here.
   With `--native-witnesses`, `--game-archive` and `--authored-spawns` it also states, for every
   authored LALO drop zone (spawn type 5), why its vehicle request creates nothing on the server
   (`lalo`). The rule, in our own words, from the 2.12 engine places the wave-4 Domination targets
@@ -27,7 +27,7 @@ receipts exactly as before. retail-v2.12 has two steps:
   Every section must be complete (exact, high or medium matches) for the 2.12 engine.
 - `--mode fleet` (the default): the fleet from that document, the 2.12 Helo paths
   (`project-retail-domination-helo-paths.py`) and the 2.12 Helo models
-  (`project-retail-domination-helo-models.py`). The carrier order is the family-2 slot order.
+  (`project-retail-domination-helo-models.py`). The carrier order is the family-2 index order.
 
 A 2.12 run refuses v1.0 receipts, and the reverse, naming the build they belong to.
 """
@@ -43,11 +43,11 @@ require, sha, encode = (HELPERS[key] for key in ('require', 'sha', 'encode'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_sets  # noqa: E402
 import v212_census  # noqa: E402
+import v212_vehicle_slots  # noqa: E402
 HELPERS_NATIVE = runpy.run_path(str(Path(__file__).with_name('native_matcher.py')))
 
 V212_LINKS = 'mag_v212_domination_aircraft_links'
-CORE_LAYER = 'mag_v212_domination_core_bindings'
-HELO_FAMILY = 2  # the 2.12 client's Helo family, as the census records it
+HELO_FAMILY = 2  # the 2.12 client's Helo family
 ROLES = {0: 'Valor', 1: 'Raven', 2: 'SVER'}
 V1_SCHEMAS = {'links': 'mag_private_retail_domination_aircraft_links_v1'}
 
@@ -172,45 +172,27 @@ def helo_spawn_points(pool, provenance):
     return locations, authored
 
 
-def aircraft_links_v212(spawns_raw, core_raw, lalo=None):
-    """The 2.12 census Helo links of one map (2.12 families and packed IDs)."""
+def aircraft_links_v212(spawns_raw, slots_raw, lalo=None):
+    """The 2.12 Helo links of one map (2.12 families and IDs): server-numbered, at census spawn slots."""
     spawns, pool, provenance = census_spawn_catalog(spawns_raw)
     map_name = pool['name']
-    layer = v212_census.parse(core_raw, 'Domination core binding layer')
-    source = v212_census.check_source(layer, CORE_LAYER, map_name)
+    slots = v212_vehicle_slots.vehicle_slots(slots_raw, map_name)
     census = provenance['pool_census']
-    require(sorted(source['census_sha256']) == sorted(census['census_sha256']),
-            'Core binding layer and spawn catalog come from different censuses')
     locations, authored = helo_spawn_points(pool, provenance)
-    by_token = {locations[index]['token']: index for index in authored}
-    points, slots = [], set()
-    for row in layer.get('aircraft') or []:
-        if row.get('family') != HELO_FAMILY:
-            continue
-        point = v212_census.token(row['point_token'], 'Helo spawn')
-        require(point in by_token, f'census Helo links spawn 0x{point:08x}, not an authored Helo point')
-        index = v212_census.index(row['spawn_point_index'], 'Helo spawn index')
-        require(index == by_token[point], f'census Helo spawn index for 0x{point:08x} differs from the catalog')
-        slot = v212_census.index(row['slot'], 'Helo slot', 0x800000)
-        require(slot not in slots, f'Duplicate census Helo slot {slot}')
-        slots.add(slot)
-        v212_census.packed(row['packed_id'], HELO_FAMILY, slot, 'Helo')
-        spawn_packed = row['spawn_packed_id']
-        require(isinstance(spawn_packed, str) and v212_census.TOKEN.fullmatch(spawn_packed)
-                and int(spawn_packed, 16) >> 23 == (v212_census.SPAWN_FAMILY << 1 | 1),
-                'census Helo spawn packed ID is not a family-39 ID')
-        points.append({'point_token': point, 'spawn_point_index': index, 'spawn_packed_id': spawn_packed,
-                       'slot': slot, 'packed_id': row['packed_id'],
-                       'vehicle_type_token': v212_census.token(row['vehicle_type_token'], 'Helo vehicle type')})
-    require(sorted(row['point_token'] for row in points) == sorted(by_token),
-            'census has no Helo for authored Helo spawn points '
-            + ', '.join(f'0x{t:08x}' for t in sorted(set(by_token) - {row['point_token'] for row in points})))
+    rows = v212_vehicle_slots.match(slots, 'helo', {locations[index]['token']: index for index in authored},
+                                    map_name)
+    points = [{'point_token': key, 'spawn_point_index': row['spawn_slot'],
+               'spawn_packed_id': f'0x{v212_census.SPAWN_FAMILY << 24 | 0x800000 | row["spawn_slot"]:08x}',
+               'slot': row['index'], 'object_id': row['object_id'],
+               'vehicle_type_token': v212_census.token(row['vehicle_type_token'], 'Helo vehicle type')}
+              for key, row in rows.items()]
     document = {'format': V212_LINKS, 'schema_version': 1, 'source_set': source_sets.V212,
                 'retail_elf_sha256': source_sets.identity(source_sets.V212, 'engine'),
                 'map': map_name, 'level_clv_sha256': provenance['level_clv_sha256'],
-                'qualification': v212_census.QUALIFICATION, 'core_bindings_sha256': sha(core_raw),
+                'qualification': v212_census.QUALIFICATION, **{key: v212_vehicle_slots.provenance(slots)[key]
+                                                                for key in ('index_basis', 'vehicle_slots_sha256')},
                 'spawn_pool_bindings_sha256': census['layer_sha256'],
-                'census_sha256': sorted(source['census_sha256']),
+                'census_sha256': sorted(census['census_sha256']),
                 'spawn_client_entity_family': v212_census.SPAWN_FAMILY,
                 'helo': {'client_entity_family': HELO_FAMILY,
                          'points': sorted(points, key=lambda row: row['slot'])}}
@@ -335,7 +317,7 @@ def project_v212(spawns_raw, links_raw, paths_raw, models_raw):
     helos = sorted(links['helo']['points'], key=lambda row: row['slot'])
     require(links['helo']['client_entity_family'] == HELO_FAMILY and len(helos) == len(authored) == 4
             and len(routes) == 4 and [row['slot'] for row in helos] == list(range(4)),
-            'Incomplete Domination Helo sources: the family-2 slots must be 0..3')
+            'Incomplete Domination Helo sources: the worker fleet needs family-2 indices 0..3')
     carriers = []
     for index, link in enumerate(helos):
         spawn_index = link['spawn_point_index']
@@ -385,22 +367,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     source_sets.add_argument(parser)
     parser.add_argument('--mode', choices=('fleet', 'aircraft-links'), default='fleet',
-                        help='aircraft-links is the 2.12 census step')
-    for name in ('spawn-catalog', 'aircraft-links', 'paths', 'models', 'core-bindings', 'output',
+                        help='aircraft-links is the 2.12 numbering step')
+    for name in ('spawn-catalog', 'aircraft-links', 'paths', 'models', 'vehicle-slots', 'output',
                  'native-witnesses', 'game-archive', 'authored-spawns'):
         parser.add_argument('--' + name, type=Path)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     v212 = args.source_set == source_sets.V212
-    names = (('spawn_catalog', 'core_bindings') if args.mode == 'aircraft-links'
+    names = (('spawn_catalog', 'vehicle_slots') if args.mode == 'aircraft-links'
              else ('spawn_catalog', 'aircraft_links', 'paths', 'models'))
-    unused = {'spawn_catalog', 'aircraft_links', 'paths', 'models', 'core_bindings'} - set(names)
+    unused = {'spawn_catalog', 'aircraft_links', 'paths', 'models', 'vehicle_slots'} - set(names)
     if args.output is None or any(getattr(args, name) is None for name in names):
         parser.error(f'{args.mode} needs --output and ' + ', '.join('--' + n.replace('_', '-') for n in names))
     if any(getattr(args, name) is not None for name in unused):
         parser.error(f'{args.mode} takes only ' + ', '.join('--' + n.replace('_', '-') for n in names))
     if args.mode == 'aircraft-links' and not v212:
-        parser.error('aircraft-links is the retail-v2.12 census step')
+        parser.error('aircraft-links is the retail-v2.12 numbering step')
     lalo_names = ('native_witnesses', 'game_archive', 'authored_spawns')
     given = [getattr(args, name) is not None for name in lalo_names]
     if any(given) and (args.mode != 'aircraft-links' or not all(given)):

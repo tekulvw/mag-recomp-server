@@ -15,11 +15,16 @@ of the v1.0 native binding captures:
   startup state mapping observed across mission start;
 - `mag_v212_spawn_pool_bindings`: spawn token -> slot and pool position, squad point lists and the
   forward-spawn contract;
-- `mag_v212_supply_bindings`: static supply and emplacement slots with their allocation order;
-- `mag_v212_domination_core_bindings`: mission start, Sim schedule, platoon slots, aircraft links
-  and pose indexes (Domination rows only);
-- `mag_v212_acquisition_vehicle_bindings`: the ground and helo vehicles linked to their source
-  spawn points, with their census slots (Acquisition rows only).
+- `mag_v212_supply_bindings`: static supply slots with their allocation order;
+- `mag_v212_domination_core_bindings`: mission start, Sim schedule, platoon slots and pose indexes
+  (Domination rows only).
+
+Ground vehicles (1), helos (2), emplacements and hospitals (14) and turrets (21) never become a
+binding: our own server creates the first three and names their index, and the client creates the
+turrets for them, so a census of those families only reads our own numbering back. Every layer
+lists what was seen under `server_created`, with a check that each entry carries the name the
+client gives a server-created object (`Vehicle<object ID>`), and the spawn layer lists which spawn
+point each one is linked to (`server_links`). Their numbers come from `v212_vehicle_slots.py`.
 
 Every input must come from the 2.12 source set: the census names the 2.12 engine, and an authored
 input that carries a v1.0 identity is refused. Nothing is inferred: a missing census field leaves
@@ -34,6 +39,7 @@ import math
 from pathlib import Path
 import re
 import sys
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/extraction'))
@@ -71,12 +77,26 @@ V1_CAPTURES = (
 )
 OBJECTIVE_CLASSES = ('ObjectiveSecureAndHoldProperties', 'ObjectiveDemolitionStructuralProperties')
 TRIGGER_CLASS = 'ObjectiveTriggerProperties'
-# Ground vehicles (1) and emplacements (14): on Acquisition snapshots their object IDs do not encode
-# family << 24 | 0x800000 | slot, so they are probably server-replicated entities carrying our own
-# server's handles (and our Acquisition server data is partly v1-derived). Until a capture shows
-# otherwise, client files never feed these families to a layer from an Acquisition row, or from any
-# row whose rows (or the normaliser's exclusions) show IDs that do not encode the slot.
-SERVER_REPLICATED_SUSPECTS = (1, 14)
+# Families whose slots say nothing about the client's own data. 2.12 engine 705a6ec6: the creator of a
+# ground vehicle, helo or emplacement names its slot, and here the creator is our server, so these
+# pools echo our numbering (partly taken from v1.0 so far). Never joined, whatever their source tag.
+SERVER_NUMBERED = {
+    1: 'ground vehicles: our server creates them and names their slot',
+    2: 'helos: our server creates them and names their slot',
+    14: 'emplacements and hospitals: our server creates them and names their slot',
+}
+# The client creates a turret for each vehicle and emplacement our server replicates (none on the
+# Sabotage maps), so their count and slots follow ours although the client tags them `level`.
+SERVER_DERIVED = {
+    **SERVER_NUMBERED,
+    21: 'turrets: the client creates them for the vehicles and emplacements our server replicates; '
+        'their `level` tag does not make them level data',
+}
+# A spawn point gets its vehicle link when the client processes our creation, some time after the
+# settled snapshot: the settled one can hold none or only some. Links are read from the snapshots
+# below, latest first, and never from `level_loaded`.
+LINK_PHASES = ('mission_late', 'mission_started', 'first_spawn_wave')
+LINK_MINIMUM_OFFSET_MS = 15_000
 
 
 def require(condition, message):
@@ -108,6 +128,11 @@ def hex32(value, label):
 
 def packed(family, slot):
     return f'0x{family << 24 | HANDLE_FLAG | slot:08x}'
+
+
+def server_name_token(object_id):
+    """The name token the client gives a server-created vehicle: `Vehicle` and its object ID in hex."""
+    return f'0x{zlib.crc32(f"vehicle{object_id:x}".encode("ascii")):08x}'
 
 
 def unique(pairs):
@@ -230,7 +255,8 @@ def census_phase(body, label):
     for key, family in body.get('families', {}).items():
         require(re.fullmatch(r'[0-9]{1,2}', key), f'{label}: invalid family key {key!r}')
         families[int(key)] = census_family(int(key), family, label)
-    phase = {'phase': body['phase'], 'families': families, 'spawn_pool_order': None, 'squads': None}
+    phase = {'phase': body['phase'], 'families': families, 'spawn_pool_order': None, 'squads': None,
+             'offset_ms': body.get('offset_ms')}
     spawn = families.get(FAMILY['spawn'])
     if spawn is not None and body.get('spawn_pool_order') is not None:
         order = [hex32(value, f'{label} spawn pool order') for value in body['spawn_pool_order']]
@@ -296,8 +322,6 @@ SUPPLY_AMBIGUITY_M = 1.0
 POSITION_CHECK_TOLERANCE_M = 0.05
 # A decoded reference the normaliser could not resolve: reported, never used as a link.
 UNRESOLVED = 'unresolved'
-# Spawn-point links the joins use: ground, helo, emplacement, turret.
-LINKED_FAMILIES = (1, 2, 14, 21)
 
 
 def reference(value, family, label):
@@ -386,11 +410,11 @@ def decoded(number, item, label):
             require(isinstance(linked, dict) and type(linked.get('family')) is int and 0 <= linked['family'] <= 0x7f,
                     f'{label}: invalid linked entity')
             target = reference(linked, linked['family'], label)
-            if linked['family'] in LINKED_FAMILIES:
+            if linked['family'] in SERVER_DERIVED:
                 links['linked_packed_id'], links['linked_token'] = target
             else:
                 # Another kind of entity (the Sabotage maps link one spawn point to a family-37 entity):
-                # reported, never used as a vehicle, emplacement or turret link.
+                # reported apart (`other_links`), never as a server-created vehicle.
                 links['linked_other'] = {'family': linked['family'], 'packed_id': target[0], 'token': target[1]}
     if number == FAMILY['turret'] and 'parent' in fields:
         # The vehicle or emplacement (or family-37 entity) the turret is mounted on, found in its body.
@@ -434,25 +458,16 @@ def client_document(doc, label):
     require(isinstance(row, dict), f'{label}: census label did not parse: {doc.get("row_error")}')
     require(row.get('mode') in CLIENT_MODES, f'{label}: invalid row mode')
     families, notes_decoded, notes_skipped, generic_tokens = {}, [], [], []
-    suspects = {}
-    for item in doc.get('excluded') or []:
-        if item.get('type') in SERVER_REPLICATED_SUSPECTS and any(
-                text in str(item.get('reason')) for text in ('server_replicated_suspect', 'does not encode')):
-            suspects[item['type']] = 'the normaliser excluded it: object IDs do not encode family/slot'
+    unread = [{'family': item['type'], 'reason': f'excluded by the normaliser: {item.get("reason")}'}
+              for item in doc.get('excluded') or [] if item.get('type') in SERVER_DERIVED]
     for key, body in (doc.get('families') or {}).items():
         require(re.fullmatch(r'[0-9]{1,2}', key) and body.get('family') == int(key),
                 f'{label}: invalid family {key!r}')
         number = int(key)
-        if number in SERVER_REPLICATED_SUSPECTS:
-            mismatched = [item for item in body.get('rows') or []
-                          if type(item.get('slot')) is not int or not 0 <= item['slot'] <= 0x7fffff
-                          or str(item.get('packed_id')).lower() != packed(number, item['slot'])]
-            if mismatched:
-                suspects[number] = 'object IDs do not encode family/slot'
-            elif row['mode'] == 'acq':
-                suspects.setdefault(number, 'Acquisition row: families 1 and 14 are suspected server-replicated')
-            if number in suspects:
-                continue
+        if number in SERVER_DERIVED and body.get('consistent') is not True:
+            # Our own objects may be destroyed or respawned between joins; that must not refuse the rest.
+            unread.append({'family': number, 'reason': 'differs between joins'})
+            continue
         if number not in FAMILY_NAME:
             # A family no layer reads (characters, effects, ...; `--families all`) is not checked or
             # kept: its entries may differ between joins or repeat a creator's name token.
@@ -507,8 +522,6 @@ def client_document(doc, label):
               for item in doc.get('superseded') or []]
     if notes_skipped:
         notes.append('families not read by any layer, skipped: ' + ', '.join(map(str, sorted(notes_skipped))))
-    for number, reason in sorted(suspects.items()):
-        notes.append(f'family {number} server_replicated_suspect, not used: {reason}')
     for item in generic_tokens:
         notes.append(f'family {item["family"]}: {item["count"]} entries share the generic token {item["token"]} '
                      '(sub-objects of a parent); not joined by token')
@@ -524,7 +537,7 @@ def client_document(doc, label):
                 'label': row.get('canonical_label') or doc.get('label'), 'raw_label': doc.get('label')},
         'phases': [{'phase': phase, 'families': families, 'spawn_pool_order': None}],
         'unresolved': notes,
-        'server_replicated_suspect': [{'family': number, 'reason': reason} for number, reason in sorted(suspects.items())],
+        'server_families_unread': unread,
     }
 
 
@@ -549,16 +562,16 @@ def load_census_group(raws, label='census'):
             if phase['phase'].startswith('timed:'):
                 if phase['phase'] not in names:
                     continue
-                phase = dict(phase, phase=names[phase['phase']])
+                phase = dict(phase, phase=names[phase['phase']], offset_ms=int(phase['phase'][6:]))
             kept.append(phase)
         doc['phases'] = kept
     merged = docs[0]
     for doc in docs[1:]:
         require(doc['map'] == merged['map'] and doc['row'] == merged['row'], f'{label}: files of different rows')
         merged = dict(merged, phases=merged['phases'] + doc['phases'],
-                      server_replicated_suspect=merged.get('server_replicated_suspect', []) + [
-                          item for item in doc.get('server_replicated_suspect', [])
-                          if item['family'] not in {seen['family'] for seen in merged.get('server_replicated_suspect', [])}],
+                      server_families_unread=merged.get('server_families_unread', [])
+                      + [item for item in doc.get('server_families_unread', [])
+                         if item not in merged.get('server_families_unread', [])],
                       unresolved=merged.get('unresolved', []) + [note for note in doc.get('unresolved', [])
                                                                  if note not in merged.get('unresolved', [])])
     census = validate_census(merged, label)
@@ -622,16 +635,9 @@ def validate_census(doc, label):
     unresolved = doc.get('unresolved') or []
     require(isinstance(unresolved, list) and all(isinstance(note, str) for note in unresolved),
             f'{label}: unresolved must be a list of strings')
-    suspects = doc.get('server_replicated_suspect') or []
-    require(isinstance(suspects, list) and all(isinstance(item, dict) and item.get('family') in SERVER_REPLICATED_SUSPECTS
-                                               for item in suspects), f'{label}: invalid server_replicated_suspect')
-    for item in suspects:
-        for phase in phases.values():
-            require(item['family'] not in phase['families'],
-                    f'{label}: family {item["family"]} is server_replicated_suspect but present')
     return {'map': game_map['name'], 'row': row, 'phases': phases,
             'unresolved': unresolved, 'captured_at': doc.get('captured_at'),
-            'server_replicated_suspect': sorted(suspects, key=lambda item: item['family'])}
+            'server_families_unread': list(doc.get('server_families_unread') or [])}
 
 
 def row_id(row):
@@ -647,7 +653,7 @@ def row_id(row):
 
 def empty_authored():
     return {'objectives': {}, 'triggers': set(), 'spawns': {}, 'squads': {}, 'forward_spawns': {},
-            'supply': {}, 'emplacement_spawns': set(), 'platoons': set(), 'roles': {}}
+            'supply': {}, 'platoons': set(), 'roles': {}}
 
 
 def put(table, key, value, label):
@@ -803,7 +809,7 @@ def adapt_domination(model, doc, game_map, label):
         add_forward(model, objective, hex32(link['spawn_token'], label),
                     model['objectives'][objective]['fsp_type'], label)
     for bunker in row.get('bunker_candidates', []):
-        model['emplacement_spawns'].add(add_spawn(model, bunker['spawn'], label))
+        add_spawn(model, bunker['spawn'], label)
 
 
 def adapt_spawn_catalog(model, doc, game_map, label):
@@ -881,8 +887,6 @@ def adapt_neutral(model, doc, game_map, label):
     for row in doc.get('supply', []):
         put(model['supply'], hex32(row['token'], label),
             {'authored_order': row.get('authored_order'), 'position': authored_position(row.get('position'))}, label)
-    for row in doc.get('emplacements', []):
-        model['emplacement_spawns'].add(hex32(row['spawn_token'], label))
     for row in doc.get('platoons', []):
         model['platoons'].add(hex32(row['token'], label))
 
@@ -951,20 +955,101 @@ def source_block(census, authored):
 
 
 def replicated_entries(census):
-    """Level-loaded entries with a creator-named slot (`source: replicated`): counted, never joined."""
+    """Level-loaded entries of the joined families with a creator-named slot (`source: replicated`):
+    counted, never joined."""
     rows = []
     for number, family in sorted(census['phases']['level_loaded']['families'].items()):
         for entry in sorted(family['by_slot'].values(), key=lambda e: e['slot']):
-            if entry.get('source') == 'replicated':
+            if entry.get('source') == 'replicated' and number not in SERVER_DERIVED:
                 rows.append({'family': number, 'slot': entry['slot'], 'packed_id': entry['packed_id'],
                              'token': entry['token']})
+    return rows
+
+
+def server_created(census):
+    """What the census saw of the families our server creates (or causes), over every phase.
+
+    `not_server_named` lists the entries of families 1, 2 and 14 without the `Vehicle<object ID>`
+    name of a server-created object. Any such entry would be one the client created itself, whose
+    slot our server must not name: `v212_vehicle_slots.py` refuses a census that has one.
+    """
+    report = []
+    for number, reason in sorted(SERVER_DERIVED.items()):
+        seen = {}
+        for name in PHASES:
+            family = (census['phases'].get(name) or {'families': {}})['families'].get(number)
+            for slot, entry in (family['by_slot'] if family else {}).items():
+                seen.setdefault((slot, entry['token'] or ''), entry)
+        row = {'family': number, 'name': FAMILY_NAME[number], 'reason': reason,
+               'slots': sorted({slot for slot, _ in seen}),
+               'unread': [item['reason'] for item in census['server_families_unread'] if item['family'] == number]}
+        if number in SERVER_NUMBERED:
+            other = [entry for _, entry in sorted(seen.items())
+                     if entry['source'] != 'replicated'
+                     or entry['token'] != server_name_token(number << 24 | entry['slot'])]
+            row['server_named'] = len(seen) - len(other)
+            row['not_server_named'] = [{key: entry[key] for key in ('slot', 'packed_id', 'token', 'source', 'class')}
+                                       for entry in other]
+        report.append(row)
+    return report
+
+
+def spawn_links(census):
+    """The entity each spawn point is linked to, from the timed snapshots.
+
+    Per point, the latest snapshot at +15 s or later that has a link gives it, and is recorded. A
+    point without a link at settle is simply not linked yet; a settled link is never used or
+    compared. `changed` names an earlier timed link that differs from the one kept.
+    """
+    snapshots, links, unresolved = [], {}, set()
+    for name in LINK_PHASES:
+        phase = census['phases'].get(name)
+        if phase is None or FAMILY['spawn'] not in phase['families']:
+            continue
+        offset = phase['offset_ms']
+        if offset is not None and offset < LINK_MINIMUM_OFFSET_MS:
+            continue
+        snapshot = {'phase': name, 'offset_ms': offset}
+        snapshots.append(snapshot)
+        for entry in phase['families'][FAMILY['spawn']]['by_slot'].values():
+            value = entry.get('links', {})
+            if entry['token'] is None:
+                continue
+            if value.get('linked_unresolved'):
+                unresolved.add(entry['token'])
+            other = value.get('linked_other')
+            target = ((other['packed_id'], other['token']) if other else
+                      (value['linked_packed_id'], value['linked_token']) if 'linked_packed_id' in value else None)
+            if target is None:
+                continue
+            kept = links.setdefault(entry['token'], {'slot': entry['slot'], 'target': target,
+                                                     'snapshot': snapshot, 'changed': []})
+            if kept['target'] != target:
+                kept['changed'].append({'packed_id': target[0], 'snapshot': snapshot})
+    return snapshots, links, sorted(unresolved - set(links))
+
+
+def link_rows(links, server):
+    """`spawn_links` rows whose target is in a family our server creates (`server`), or the others."""
+    rows = []
+    for spawn, link in sorted(links.items(), key=lambda item: item[1]['slot']):
+        value, name = int(link['target'][0], 16), link['target'][1]
+        family = value >> 24
+        if (family in SERVER_DERIVED) is not server:
+            continue
+        row = {'spawn_token': spawn, 'spawn_slot': link['slot'], 'family': family, 'slot': value & 0x7fffff,
+               'packed_id': link['target'][0], 'token': name, 'snapshot': link['snapshot'],
+               'changed': link['changed']}
+        if server:
+            row['server_named'] = not value & HANDLE_FLAG and name == server_name_token(value)
+        rows.append(row)
     return rows
 
 
 def header(layer, census, authored):
     return {'format': layer, 'schema_version': 1, 'map_name': census['map'], 'row': census['row'],
             'source': source_block(census, authored),
-            'server_replicated_suspect': list(census.get('server_replicated_suspect', [])),
+            'server_created': server_created(census),
             'replicated_entries': replicated_entries(census)}
 
 
@@ -1218,6 +1303,7 @@ def join_spawns(census, authored, objectives):
                         'squad_indices': [row['squad_index'] for row in squads if index in row['available']],
                         'fsp_type': fsp_type})
     forward.sort(key=lambda row: (row['objective_index'], row['spawn_point_index']))
+    link_snapshots, linked, unresolved_links = spawn_links(census)
     layer = header('mag_v212_spawn_pool_bindings', census, authored)
     layer.update({'client_entity_family': FAMILY['spawn'], 'index_basis': basis, 'squad_basis': squad_basis,
                   'forward_spawn_basis': forward_basis, 'forward_spawn_comparison': compare,
@@ -1225,12 +1311,10 @@ def join_spawns(census, authored, objectives):
                                                      authored['spawns'][token]['position'])
                                                     for token, entry in bound.items()]),
                   'field_check': spawn_field_check(bound, authored),
-                  'unresolved_links': sorted(entry['token'] for entry in family['by_slot'].values()
-                                             if entry['token'] and entry.get('links', {}).get('linked_unresolved')),
-                  'other_links': [{'token': entry['token'], 'slot': entry['slot'],
-                                   **{f'linked_{key}': value for key, value in entry['links']['linked_other'].items()}}
-                                  for entry in sorted(family['by_slot'].values(), key=lambda e: e['slot'])
-                                  if entry.get('links', {}).get('linked_other')],
+                  'link_snapshots': link_snapshots,
+                  'server_links': link_rows(linked, True),
+                  'other_links': link_rows(linked, False),
+                  'unresolved_links': unresolved_links,
                   'pool_order_equals_index': None if not position else
                   all(row['index'] == row['pool_position'] for row in points) and not extra,
                   'points': points, 'unbound_authored_tokens': sorted(set(authored['spawns']) - set(bound)),
@@ -1256,33 +1340,10 @@ def spawn_field_check(bound, authored):
     return report
 
 
-def phase_with(census, number):
-    """The first phase that has the family (level_loaded first)."""
-    for name in PHASES:
-        phase = census['phases'].get(name)
-        if phase is not None and number in phase['families']:
-            return phase
-    return None
-
-
-def linked_by_target(spawns, label):
-    """Spawn points by the vehicle/emplacement their decoded link names (the entity gating them)."""
-    result = {}
-    for entry in spawns['by_slot'].values():
-        target = entry.get('links', {}).get('linked_packed_id')
-        if target is not None:
-            require(target not in result, f'{label}: two spawn points link {target}')
-            result[target] = entry
-    return result
-
-
 def join_supply(census, authored):
     label = f'{census["map"]} supply'
     loaded = census['phases']['level_loaded']['families']
-    spawns = loaded[FAMILY['spawn']]
-    empty = {'by_slot': {}, 'allocation_order': None}
-    supply = loaded.get(FAMILY['supply'], empty)
-    placements = loaded.get(FAMILY['emplacement'], empty)
+    supply = loaded.get(FAMILY['supply'], {'by_slot': {}, 'allocation_order': None})
     providers, unjoined = [], []
     by_position = {token: row['position'] for token, row in authored['supply'].items() if row['position']}
     for entry in sorted(supply['by_slot'].values(), key=lambda e: e['slot']):
@@ -1315,27 +1376,6 @@ def join_supply(census, authored):
                           'join': join_kind, 'position_distance_m': gap})
     ordinals = [row['allocation_ordinal'] for row in providers if row['allocation_ordinal'] is not None]
     require(len(set(ordinals)) == len(ordinals), f'{label}: duplicate supply allocation ordinal')
-    emplacements = []
-    for entry in sorted(placements['by_slot'].values(), key=lambda e: e['slot']):
-        require('allocation_ordinal' in entry or entry['created_by'] == 'unknown',
-                f'{label}: emplacement slot {entry["slot"]} has no allocation ordinal')
-        spawn_value = entry.get('links', {}).get('spawn_packed_id')
-        spawn = spawns['by_packed'].get(spawn_value) if spawn_value else None
-        require(spawn_value is None or spawn is not None, f'{label}: emplacement links an unknown spawn point')
-        if spawn is None and entry['packed_id'] in linked_by_target(spawns, label):
-            spawn = linked_by_target(spawns, label)[entry['packed_id']]
-        if spawn is None and entry['token'] in authored['emplacement_spawns']:
-            # The element carries its creator's name: the field-hospital spawn point's token.
-            spawn = spawns['by_token'].get(entry['token'])
-        spawn_token = spawn['token'] if spawn else None
-        if spawn_token is not None and authored['emplacement_spawns']:
-            require(spawn_token in authored['emplacement_spawns'],
-                    f'{label}: emplacement spawn point {spawn_token} is not an authored field hospital')
-        emplacements.append({'token': entry['token'], 'spawn_token': spawn_token,
-                             'spawn_point_index': spawn.get('point_index', spawn['slot']) if spawn else None, 'slot': entry['slot'],
-                             'packed_id': entry['packed_id'], 'allocation_ordinal': entry.get('allocation_ordinal')})
-    ordinals = [row['allocation_ordinal'] for row in emplacements if row['allocation_ordinal'] is not None]
-    require(len(set(ordinals)) == len(ordinals), f'{label}: duplicate emplacement allocation ordinal')
     layer = header('mag_v212_supply_bindings', census, authored)
     layer.update({'supply': {'client_entity_family': FAMILY['supply'], 'providers': providers,
                              'unjoined_slots': unjoined,
@@ -1348,59 +1388,8 @@ def join_supply(census, authored):
                                   for row in providers if row['join'] == 'token']),
                              'allocation_order': supply['allocation_order'],
                              'unbound_authored_tokens': sorted(set(authored['supply'])
-                                                               - {row['token'] for row in providers})},
-                  'emplacements': {'client_entity_family': FAMILY['emplacement'], 'entries': emplacements,
-                                   'allocation_order': placements['allocation_order']},
-                  # Mounted turrets: generic name tokens, so recorded with the parent their body names
-                  # (a vehicle or emplacement the server replicates); never joined by token.
-                  'turrets': [{'slot': entry['slot'], 'packed_id': entry['packed_id'], 'source': entry.get('source'),
-                               'generic_token': entry.get('generic_token'), 'token': entry['token'],
-                               'parent': entry.get('parent')}
-                              for entry in sorted(loaded.get(FAMILY['turret'], empty)['by_slot'].values(),
-                                                  key=lambda e: e['slot'])]})
+                                                               - {row['token'] for row in providers})}})
     return layer
-
-
-def vehicle_links(census, authored, spawns, label):
-    """Helo (2) and ground (1) entries linked to the spawn point that created them.
-
-    The link is the vehicle's recorded spawn packed ID, the spawn point whose decoded link names the
-    vehicle, or the element's own token (a vehicle carries its creator's name: the spawn point's
-    token). Entries with none of these are not vehicle-source vehicles and are left out.
-    """
-    spawn_family = census['phases']['level_loaded']['families'][FAMILY['spawn']]
-    point_index = {row['token']: row['index'] for row in spawns['points']}
-    links = []
-    for number in (FAMILY['helo'], FAMILY['ground']):
-        phase = phase_with(census, number)
-        if phase is None:
-            continue
-        for entry in sorted(phase['families'][number]['by_slot'].values(), key=lambda e: e['slot']):
-            spawn_value = entry.get('links', {}).get('spawn_packed_id')
-            gating = linked_by_target(spawn_family, label)
-            if spawn_value is not None:
-                spawn = spawn_family['by_packed'].get(spawn_value)
-            elif entry['packed_id'] in gating:
-                spawn = gating[entry['packed_id']]
-                require(spawn['links']['linked_token'] == entry['token'],
-                        f'{label}: spawn link to {entry["packed_id"]} names another token')
-            elif entry['token'] in point_index:
-                # A vehicle element carries its creator's name: the spawn point's token.
-                spawn = spawn_family['by_token'][entry['token']]
-            else:
-                continue
-            require(spawn is not None and spawn['token'] in point_index,
-                    f'{label}: vehicle {entry["packed_id"]} links an unbound spawn point')
-            vehicle_type = entry.get('links', {}).get('vehicle_type_token')
-            authored_type = authored['spawns'][spawn['token']]['vehicle_type_token']
-            if vehicle_type is not None and authored_type is not None:
-                require(vehicle_type == authored_type,
-                        f'{label}: vehicle {entry["packed_id"]} type differs from its authored spawn point')
-            links.append({'point_token': spawn['token'], 'spawn_point_index': spawn.get('point_index', spawn['slot']),
-                          'spawn_packed_id': spawn['packed_id'], 'family': number, 'slot': entry['slot'],
-                          'packed_id': entry['packed_id'], 'vehicle_type_token': vehicle_type or authored_type,
-                          'phase': phase['phase']})
-    return links
 
 
 def join_domination(census, authored, objectives, spawns):
@@ -1435,7 +1424,6 @@ def join_domination(census, authored, objectives, spawns):
             if authored['platoons']:
                 require(entry['token'] in authored['platoons'], f'{label}: platoon {entry["token"]} is not authored')
             platoons.append({'token': entry['token'], 'slot': entry['slot']})
-    aircraft = vehicle_links(census, authored, spawns, label)
     layer = header('mag_v212_domination_core_bindings', census, authored)
     layer.update({
         'mission_start': None if objectives['startup'] is None else [
@@ -1451,26 +1439,9 @@ def join_domination(census, authored, objectives, spawns):
         'fsp_contracts': spawns['forward_spawns'] if spawns['forward_spawn_basis'] == 'census_decoded' else None,
         'squads': squads,
         'platoons': platoons,
-        'aircraft': aircraft,
         'poses': [{'token': row['token'], 'object_index': row['object_index'], 'triggers': row['triggers']}
                   for row in objectives['objects']],
     })
-    return layer
-
-
-def join_acquisition_vehicles(census, authored, spawns):
-    """Acquisition ground (1) and helo (2) vehicles linked to their source spawn points.
-
-    Same rows as the Domination core layer's `aircraft`: the census ground slot of each vehicle is
-    its vehicle index (APC insertion, Escort and motor-pool sources), joined to its spawn point.
-    """
-    label = f'{census["map"]} acquisition vehicles'
-    missing = [] if phase_with(census, FAMILY['ground']) is not None else [
-        'ground: no ground family (1) in the census']
-    layer = header('mag_v212_acquisition_vehicle_bindings', census, authored)
-    layer.update({'client_entity_families': {'ground': FAMILY['ground'], 'helo': FAMILY['helo'],
-                                             'spawn': FAMILY['spawn']},
-                  'missing': missing, 'vehicles': vehicle_links(census, authored, spawns, label)})
     return layer
 
 
@@ -1490,16 +1461,13 @@ def load_trigger_orders(raws):
 
 
 def join(census, authored, trigger_orders=None):
-    """All layers for one census. Domination rows also get the core layer, Acquisition rows the
-    vehicle layer."""
+    """All layers for one census. Domination rows also get the core layer."""
     objectives = join_objectives(census, authored, trigger_orders)
     spawns = join_spawns(census, authored, objectives)
     layers = {'objective-slot-bindings': objectives, 'spawn-pool-bindings': spawns,
               'supply-bindings': join_supply(census, authored)}
     if census['row']['mode'] == 'domination':
         layers['domination-core-bindings'] = join_domination(census, authored, objectives, spawns)
-    if census['row']['mode'] == 'acquisition':
-        layers['acquisition-vehicle-bindings'] = join_acquisition_vehicles(census, authored, spawns)
     return layers
 
 

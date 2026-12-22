@@ -22,16 +22,15 @@ squad/default/available/active reference follows the same remapping.
 `--source-set` is required; the inputs above are the `retail-v1.0` path.
 `retail-v2.12` takes `--game-archive` (the 2.12 overlay), a `--spawn-catalog`
 already bound to a 2.12 pool census, that census spawn layer
-(`--pool-bindings`), the same census's Acquisition vehicle layer
-(`--vehicle-bindings`, `mag_v212_acquisition_vehicle_bindings`), the 2.12
-authored spawn extraction (`--authored-spawns`, positions and Euler rotations)
-and `--exits`; v1.0 evidence in any of them is refused. The census layer
-replaces the native binding (its indices are the 2.12 client slots). Each APC's
-vehicle index is the census ground (family 1) slot of the APC the client created
-at that point, not the v1.0 local sequence in spawn order: every active player
-APC insertion point needs exactly one census APC, and a duplicate slot, a slot
-past 31, or a vehicle type other than the authored one is refused. The APC facts
-come from the 2.12 properties, whose APCs author 11 passenger seats (5–15)
+(`--pool-bindings`), the map's server numbering (`--vehicle-slots`,
+`mag_v212_server_vehicle_slots`, see [native-projectors.md](native-projectors.md)),
+the 2.12 authored spawn extraction (`--authored-spawns`, positions and Euler
+rotations) and `--exits`; v1.0 evidence in any of them is refused. The census
+layer replaces the native binding (its spawn indices are the 2.12 client slots).
+Each APC's vehicle index is the number our server gives its spawn point, not the
+v1.0 local sequence in spawn order: every active player APC insertion point needs
+one, made for the same family-39 slot and the same authored vehicle. The APC facts come
+from the 2.12 properties, whose APCs author 11 passenger seats (5–15)
 behind three gunport seats.
 
 The projector reads the selected attacking faction's modifier-zero vehicle
