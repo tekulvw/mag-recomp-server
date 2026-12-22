@@ -13,8 +13,25 @@ internal static class Dlc212JoinGuardChecks
     private static readonly byte[] Tail = Enumerable.Repeat((byte)0xa5, 16)
         .Concat(Encoding.ASCII.GetBytes("zq-online-npid1")).Concat(Enumerable.Repeat((byte)0xc3, 21)).ToArray();
 
+    // The wire written out by hand, not by the codec: one MSB-first bit string with a one-bit flag.
+    private static string Bits(uint value, int count) => Convert.ToString(value, 2).PadLeft(count, '0');
+    private static byte[] Pack(string bits)
+    {
+        bits = bits.PadRight((bits.Length + 7) / 8 * 8, '0');
+        return Enumerable.Range(0, bits.Length / 8).Select(i => Convert.ToByte(bits.Substring(8 * i, 8), 2)).ToArray();
+    }
+    private static byte[] HandWritten(int[] owned, bool flag, int[] title, byte[] tail) => Pack(
+        Bits(0x0257, 16) + Bits((uint)owned.Length, 16) + string.Concat(owned.Select(v => Bits((uint)v, 32))) + (flag ? "1" : "0") +
+        Bits((uint)title.Length, 16) + string.Concat(title.Select(v => Bits((uint)v, 32))) + string.Concat(tail.Select(v => Bits(v, 8))));
+
+    // The tail as it sits in the message: one bit off the byte boundary.
+    private static readonly byte[] ShiftedTail = Pack("0" + string.Concat(Tail.Select(v => Bits(v, 8))));
+
     private static readonly string[] TailForms =
     {
+        Convert.ToHexString(ShiftedTail, 1, 4), Convert.ToHexString(ShiftedTail, 1, 4).ToLowerInvariant(),
+        Convert.ToHexString(ShiftedTail, 17, 6), Convert.ToHexString(ShiftedTail, 17, 6).ToLowerInvariant(),
+        Convert.ToHexString(ShiftedTail, 40, 4), Convert.ToHexString(ShiftedTail, 40, 4).ToLowerInvariant(),
         "a5a5", "A5A5", "c3c3", "C3C3", "zq-online-npid1", "zq-online",
         Convert.ToHexString(Encoding.ASCII.GetBytes("zq-online")), Convert.ToHexString(Encoding.ASCII.GetBytes("zq-online")).ToLowerInvariant(),
         Convert.ToBase64String(Tail.Take(16).ToArray())
@@ -34,12 +51,33 @@ internal static class Dlc212JoinGuardChecks
     public static void Parse()
     {
         Check(Tail.Length == MagUnlocks212Codec.IdentityTailBytes, "Synthetic tail shape");
-        byte[] message = MagUnlocks212Codec.Serialize(new[] { 0, 2, 3, 4 }, 1, new[] { 4 }, Tail);
+        byte[] message = MagUnlocks212Codec.Serialize(new[] { 0, 2, 3, 4 }, true, new[] { 4 }, Tail);
+        Check(message.SequenceEqual(HandWritten(new[] { 0, 2, 3, 4 }, true, new[] { 4 }, Tail)), "Unlocks wire form");
         Check(MagUnlocks212Codec.TryParse(message, out var lists, out string failure) && failure == null &&
-            lists.Owned.SequenceEqual(new[] { 0, 2, 3, 4 }) && lists.Flag == 1 && lists.Title.SequenceEqual(new[] { 4 }) &&
-            lists.PrefixLength == message.Length - 52, "Unlocks lists not read");
+            lists.Owned.SequenceEqual(new[] { 0, 2, 3, 4 }) && lists.Flag && lists.Title.SequenceEqual(new[] { 4 }), "Unlocks lists not read");
+        // Every shape, either flag: 59 bytes plus four per index.
+        foreach (int[] owned in new[] { Array.Empty<int>(), new[] { 2 }, new[] { 1, 2, 3, 4 }, new[] { 0, 2, 3, 4 }, new[] { 0, 1, 2, 3, 4 } })
+            foreach (int[] title in new[] { Array.Empty<int>(), new[] { 0 }, new[] { 0, 1 } })
+                foreach (bool flag in new[] { false, true })
+                {
+                    byte[] wire = HandWritten(owned, flag, title, Tail);
+                    Check(wire.Length == 59 + 4 * (owned.Length + title.Length) && MagUnlocks212Codec.TryParse(wire, out var shape) &&
+                        shape.Owned.SequenceEqual(owned) && shape.Title.SequenceEqual(title) && shape.Flag == flag,
+                        $"Unlocks shape {owned.Length}/{flag}/{title.Length} not read");
+                }
+        // The byte the last list bits share with the OpenPSID is given out with the OpenPSID's bits cleared.
+        byte[] shared = HandWritten(new[] { 0, 1, 2, 3, 4 }, true, Array.Empty<int>(), Enumerable.Repeat((byte)0xff, 52).ToArray());
+        Check(shared.Length == 79 && shared[24] == 0x80 && shared[25] == 0 && shared[26] == 0x7f && MagUnlocks212Codec.TryParse(shared, out var sharedLists) &&
+            Convert.ToHexString(sharedLists.ToPrefix(), 24, 3) == "800000" && sharedLists.ToPrefix().Length == 27, "Shared byte not cleared");
+        // A message with a byte-wide flag has the same size. With the flag set it does not parse (fail open);
+        // with it clear the bits are the same and so are the lists.
+        byte[] ByteFlag(byte flag) => Convert.FromHexString("02570005" + "0000000000000001000000020000000300000004" + flag.ToString("x2") + "0000").Concat(Tail).ToArray();
+        Check(ByteFlag(1).Length == 79 && !MagUnlocks212Codec.TryParse(ByteFlag(1), out _, out string byteFlag) &&
+            byteFlag == "title-count-over-bound/owned-count=5", "Byte-wide flag parsed");
+        Check(MagUnlocks212Codec.TryParse(ByteFlag(0), out var clearFlag) && !clearFlag.Flag && clearFlag.Title.Length == 0 &&
+            clearFlag.Owned.SequenceEqual(new[] { 0, 1, 2, 3, 4 }), "Clear byte-wide flag changed the lists");
         // The pre-licence client's message (all five products, no title list) is 79 bytes.
-        byte[] all = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 0, Array.Empty<int>(), Tail);
+        byte[] all = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, false, Array.Empty<int>(), Tail);
         Check(all.Length == 79 && MagUnlocks212Codec.TryParse(all, out var allLists) && allLists.Owned.SequenceEqual(new[] { 0, 1, 2, 3, 4 }),
             "79-byte unlocks not read");
 
@@ -57,8 +95,10 @@ internal static class Dlc212JoinGuardChecks
         Fails(all[..24], "flag-past-end");
         byte[] littleEndian = (byte[])all.Clone(); littleEndian[2] = 0x05; littleEndian[3] = 0x00;
         Fails(littleEndian, "owned-count-over-bound/owned-count=1280");
-        byte[] bigTitle = (byte[])all.Clone(); bigTitle[25] = 0x7f;
+        byte[] bigTitle = (byte[])all.Clone(); bigTitle[25] = 0xff;
         Fails(bigTitle, "title-count-over-bound/owned-count=5");
+        byte[] longTitle = (byte[])all.Clone(); longTitle[25] = 0x0a; // 20 title indices: more than the rest holds.
+        Fails(longTitle, "title-list-past-end/owned-count=5");
         Check(!MagUnlocks212Codec.TryParse(new byte[] { 0x02, 0x58, 0, 0 }, out _, out string other) && other == "not-unlocks", "Other type parsed");
     }
 
@@ -70,7 +110,7 @@ internal static class Dlc212JoinGuardChecks
         var mls = Mls212PostLoginChecks.Ready(registry, "synthetic212", "synthetic-212-dlc", now);
         IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> Send(byte[] payload, byte plugin = 1) => mls.HandleMany(Mls212PostLoginChecks.Envelope(payload, plugin), now);
         byte[] Wire(MagMessage message) => MagMessageCodec.SerializeForProtocol(message, 20231, 1793);
-        byte[] noEscalation = MagUnlocks212Codec.Serialize(new[] { 0, 2, 3, 4 }, 1, Array.Empty<int>(), Tail);
+        byte[] noEscalation = MagUnlocks212Codec.Serialize(new[] { 0, 2, 3, 4 }, true, Array.Empty<int>(), Tail);
 
         // Before Ready the message is refused and nothing is kept.
         Check(Send(noEscalation).Count == 0 && mls.LastRefusal == "unlocks-before-ready" &&
@@ -104,9 +144,38 @@ internal static class Dlc212JoinGuardChecks
         NoIdentity(mls.StorageStatus, "Unreadable status");
         Check(MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Outcome == MagV212DlcJoinGuard.Outcome.AllowedUnreadableUnlocks, "Unreadable unlocks refused");
         // A later readable message replaces it.
-        Send(MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 0, Array.Empty<int>(), Tail));
+        Send(MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, false, Array.Empty<int>(), Tail));
         Check(mls.Unlocks212 == MagMlsSession.Unlocks212State.Read && mls.OwnedProducts212.Count == 5 &&
             MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Outcome == MagV212DlcJoinGuard.Outcome.Owned, "Escalation refused with its pack");
+        // The same without Interdiction, and an empty list, which names no missing pack.
+        Send(HandWritten(new[] { 1, 2, 3, 4 }, true, Array.Empty<int>(), Tail));
+        Check(MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x08)).Refuse &&
+            MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Outcome == MagV212DlcJoinGuard.Outcome.Owned, "Interdiction pack not enforced");
+        // Neither pack: three products, 71 bytes, and both modes refused whatever the flag says.
+        foreach (bool flag in new[] { false, true })
+        {
+            byte[] noPacks = HandWritten(new[] { 2, 3, 4 }, flag, Array.Empty<int>(), Tail);
+            Send(noPacks);
+            Check(noPacks.Length == 71 && MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Refuse &&
+                MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x08)).Refuse, "No packs admitted");
+        }
+        Send(HandWritten(Array.Empty<int>(), true, Array.Empty<int>(), Tail));
+        Check(mls.Unlocks212 == MagMlsSession.Unlocks212State.Read &&
+            MagV212DlcJoinGuard.Evaluate(true, mls, Join(0x02)).Outcome == MagV212DlcJoinGuard.Outcome.AllowedEmptyUnlocks, "Empty owned list refused");
+
+        // Nothing kept or written depends on the identity: other identities give the same status, log head,
+        // owned set and capture line, whether or not the message can be read.
+        string Trace(byte[] tail, int drop)
+        {
+            byte[] wire = HandWritten(new[] { 0, 2, 3, 4 }, true, Array.Empty<int>(), tail);
+            wire = wire[..^drop];
+            Send(wire);
+            return string.Join("|", mls.StorageStatus, mls.LoggedHead(wire), mls.Unlocks212, mls.OwnedProducts212 == null ? "-" : string.Join(",", mls.OwnedProducts212),
+                MagPayloadCapture.Line("mls", "c1", wire, "Ready", 0, new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
+        }
+        foreach (int drop in new[] { 0, 1, 20 })
+            foreach (byte fill in new byte[] { 0x00, 0x01, 0x80, 0xff })
+                Check(Trace(Tail, drop) == Trace(Enumerable.Repeat(fill, 52).ToArray(), drop), $"Identity bytes change what is kept (drop {drop}, fill {fill})");
         registry.Release("synthetic-212-dlc");
 
         // The payload capture keeps the lists and never the tail.
@@ -134,7 +203,11 @@ internal static class Dlc212JoinGuardChecks
             "Escalation pack not enforced");
         Check(Outcome(0x08, noInterdiction) == MagV212DlcJoinGuard.Outcome.Refused && Outcome(0x02, noInterdiction) == MagV212DlcJoinGuard.Outcome.Owned,
             "Interdiction pack not enforced");
-        Check(Outcome(0x02, new HashSet<int>()) == MagV212DlcJoinGuard.Outcome.Refused, "Empty owned list admitted Escalation");
+        Check(Outcome(0x02, new HashSet<int> { 2 }) == MagV212DlcJoinGuard.Outcome.Refused && Outcome(0x08, new HashSet<int> { 2 }) == MagV212DlcJoinGuard.Outcome.Refused,
+            "A list with neither pack admitted an add-on mode");
+        // An empty list is a client whose product table was not loaded, not one without packs.
+        Check(Outcome(0x02, new HashSet<int>()) == MagV212DlcJoinGuard.Outcome.AllowedEmptyUnlocks &&
+            Outcome(0x08, new HashSet<int>()) == MagV212DlcJoinGuard.Outcome.AllowedEmptyUnlocks, "Empty owned list refused");
         // Base modes are never guarded, whatever the list says.
         foreach (uint mask in new[] { 0x01u, 0x04u, 0x10u, 0x20u, 0x40u, 0x0au, 0u })
             Check(Outcome(mask, new HashSet<int>()) == MagV212DlcJoinGuard.Outcome.NotGuarded, $"Mask 0x{mask:x} guarded");
@@ -165,7 +238,7 @@ internal static class Dlc212JoinGuardChecks
             var mls = Mls212PostLoginChecks.Ready(registry, "synthetic212", "synthetic-1740-dlc", now);
             mls.HandleMany(Mls212PostLoginChecks.Envelope(MagMessageCodec.SerializeForApplication(new MagHello(), 20231), 0), now);
             mls.HandleMany(Mls212PostLoginChecks.Envelope(MagMessageCodec.SerializeForApplication(new MagProtocolInfo { ProtocolVersion = 1740 }, 20231), 1), now);
-            mls.HandleMany(Mls212PostLoginChecks.Envelope(MagUnlocks212Codec.Serialize(new[] { 0 }, 0, Array.Empty<int>(), Tail), 1), now);
+            mls.HandleMany(Mls212PostLoginChecks.Envelope(MagUnlocks212Codec.Serialize(new[] { 0 }, false, Array.Empty<int>(), Tail), 1), now);
             Check(mls.Unlocks212 == MagMlsSession.Unlocks212State.None && mls.OwnedProducts212 == null, "1740 session read 0x0257");
             Check(MagV212DlcJoinGuard.Evaluate(true, mls, new MagRetailJoinGameRequest { Preference = 1, Value = 4 }).Outcome ==
                 MagV212DlcJoinGuard.Outcome.NotGuarded, "1740 session guarded");
@@ -183,8 +256,10 @@ internal static class Dlc212JoinGuardChecks
         var refused = MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), read, noEscalation);
         Check(MagV212DlcJoinGuard.LogLine(refused, noEscalation) ==
             "MAG 2.12 DLC join refused: mode=Escalation reason=pack-not-owned product=1 owned=0,2,3,4 result=24", "Refusal line");
-        Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x08), read, new HashSet<int>()), new HashSet<int>()) ==
-            "MAG 2.12 DLC join refused: mode=Interdiction reason=pack-not-owned product=0 owned=none result=24", "Interdiction refusal line");
+        Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x08), read, noInterdiction), noInterdiction) ==
+            "MAG 2.12 DLC join refused: mode=Interdiction reason=pack-not-owned product=0 owned=1,2,3,4 result=24", "Interdiction refusal line");
+        Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), read, new HashSet<int>()), new HashSet<int>()) ==
+            "MAG 2.12 DLC join allowed: mode=Escalation reason=owned-list-empty (fail open)", "Empty-list fail-open line");
         Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), MagMlsSession.Unlocks212State.None, null), null) ==
             "MAG 2.12 DLC join allowed: mode=Escalation reason=no-unlocks-received (fail open)", "Fail-open line");
         Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x08), MagMlsSession.Unlocks212State.Unreadable, null), null) ==

@@ -12,6 +12,7 @@ namespace RT.Models.MAG
         private readonly byte[] _bytes;
         private int _position;
         public MagBitReader(byte[] bytes) => _bytes = bytes;
+        public int RemainingBits => _bytes.Length * 8 - _position;
         public uint ReadBits(int count)
         {
             if (count < 1 || count > 32 || _bytes.Length * 8 - _position < count)

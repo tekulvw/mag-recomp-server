@@ -4,9 +4,13 @@ namespace RT.Models.MAG
 {
     /// <summary>
     /// Protocol 1793 NetMessageUnlocks (0x0257, new in 2.12), sent by the client once after its MLS sign-in.
-    /// It has no common header and no reply. Wire order (all byte-aligned, big-endian):
-    /// u16 type, u16 count A, A x s32, u8 flag, u16 count B, B x s32, then a 52-byte identity tail
-    /// (the console's 16-byte OpenPSID and the 36-byte SceNpId).
+    /// It has no common header and no reply. Wire order (one MSB-first bit stream, no alignment):
+    /// u16 type, u16 count A, A x s32, a one-bit flag, u16 count B, B x s32, then a 52-byte identity tail
+    /// (the console's 16-byte OpenPSID and the 36-byte SceNpId) and zero to seven padding bits.
+    /// <para>The flag is one bit, not a byte: everything after it, the tail included, sits one bit off the byte
+    /// boundary. The last list byte therefore also holds the first seven bits of the OpenPSID, so the lists
+    /// are only ever copied out through <see cref="Lists.ToPrefix"/>. A byte-wide flag gives the same message
+    /// size for every list length, so the size cannot tell the two apart.</para>
     /// <para>The two lists are 0-based indices into the client's own product tables: A the products it
     /// considers owned, B the products of its running title. They are not entitlement IDs. The identity
     /// tail is never parsed, kept or returned: callers only learn that it is present.</para>
@@ -22,10 +26,12 @@ namespace RT.Models.MAG
         public sealed class Lists
         {
             public int[] Owned { get; init; }
-            public byte Flag { get; init; }
+            public bool Flag { get; init; }
             public int[] Title { get; init; }
-            /// <summary>Bytes before the identity tail: type, both lists and the flag.</summary>
-            public int PrefixLength { get; init; }
+
+            /// <summary>The message up to the identity tail, written again from the parsed fields: the bits that
+            /// share the last byte with the tail are zero.</summary>
+            public byte[] ToPrefix() => WriteLists(Owned, Flag, Title).ToArray();
         }
 
         public static bool IsMessage(byte[] payload) =>
@@ -53,48 +59,53 @@ namespace RT.Models.MAG
         private static string Read(byte[] payload, out Lists lists)
         {
             lists = null;
-            int offset = 2;
-            string stage = TryReadList(payload, ref offset, "owned", out var owned);
+            var reader = new MagBitReader(payload);
+            reader.ReadUInt16();
+            string stage = TryReadList(reader, "owned", out var owned);
             if (stage != null) return stage;
-            if (offset + 1 > payload.Length) return "flag-past-end";
-            byte flag = payload[offset++];
-            stage = TryReadList(payload, ref offset, "title", out var title);
+            if (reader.RemainingBits < 1) return "flag-past-end";
+            bool flag = reader.ReadBoolean();
+            stage = TryReadList(reader, "title", out var title);
             if (stage != null) return stage;
-            if (payload.Length - offset != IdentityTailBytes) return "tail-not-52";
-            lists = new Lists { Owned = owned, Flag = flag, Title = title, PrefixLength = offset };
+            // Exactly the tail and less than a byte of padding. The padding shares its byte with the SceNpId,
+            // so neither is looked at.
+            int padding = reader.RemainingBits - 8 * IdentityTailBytes;
+            if (padding < 0 || padding > 7) return "tail-not-52";
+            lists = new Lists { Owned = owned, Flag = flag, Title = title };
             return null;
         }
 
-        private static string TryReadList(byte[] payload, ref int offset, string name, out int[] values)
+        private static string TryReadList(MagBitReader reader, string name, out int[] values)
         {
             values = null;
-            if (offset + 2 > payload.Length) return name + "-count-past-end";
-            int count = (payload[offset] << 8) | payload[offset + 1];
-            offset += 2;
+            if (reader.RemainingBits < 16) return name + "-count-past-end";
+            int count = reader.ReadUInt16();
             if (count > MaximumListLength) return name + "-count-over-bound";
-            if (offset + 4L * count > payload.Length) return name + "-list-past-end";
+            if (reader.RemainingBits < 32L * count) return name + "-list-past-end";
             values = new int[count];
-            for (int i = 0; i < count; i++, offset += 4)
-                values[i] = (payload[offset] << 24) | (payload[offset + 1] << 16) | (payload[offset + 2] << 8) | payload[offset + 3];
+            for (int i = 0; i < count; i++) values[i] = (int)reader.ReadUInt32();
             return null;
+        }
+
+        private static MagBitWriter WriteLists(int[] owned, bool flag, int[] title)
+        {
+            var writer = new MagBitWriter();
+            writer.WriteUInt16(MessageType);
+            writer.WriteUInt16((ushort)owned.Length); foreach (int value in owned) writer.WriteUInt32((uint)value);
+            writer.WriteBoolean(flag);
+            writer.WriteUInt16((ushort)title.Length); foreach (int value in title) writer.WriteUInt32((uint)value);
+            return writer;
         }
 
         /// <summary>A synthetic message for tests and tools: the lists followed by a caller-supplied tail.</summary>
-        public static byte[] Serialize(int[] owned, byte flag, int[] title, byte[] identityTail)
+        public static byte[] Serialize(int[] owned, bool flag, int[] title, byte[] identityTail)
         {
             if (owned == null || title == null || owned.Length > MaximumListLength || title.Length > MaximumListLength)
                 throw new ArgumentException("Unlock lists are required and bounded.");
             if (identityTail == null || identityTail.Length != IdentityTailBytes) throw new ArgumentException("The identity tail is 52 bytes.", nameof(identityTail));
-            var result = new byte[2 + 2 + 4 * owned.Length + 1 + 2 + 4 * title.Length + IdentityTailBytes];
-            int offset = 0;
-            void U16(int value) { result[offset++] = (byte)(value >> 8); result[offset++] = (byte)value; }
-            void S32(int value) { result[offset++] = (byte)(value >> 24); result[offset++] = (byte)(value >> 16); result[offset++] = (byte)(value >> 8); result[offset++] = (byte)value; }
-            U16(MessageType);
-            U16(owned.Length); foreach (int value in owned) S32(value);
-            result[offset++] = flag;
-            U16(title.Length); foreach (int value in title) S32(value);
-            identityTail.CopyTo(result, offset);
-            return result;
+            var writer = WriteLists(owned, flag, title);
+            writer.WriteBytes(identityTail);
+            return writer.ToArray();
         }
     }
 }

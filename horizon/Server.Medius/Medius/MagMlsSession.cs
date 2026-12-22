@@ -364,7 +364,8 @@ namespace Server.Medius
                 }
                 else
                 {
-                    // An unreadable message replaces nothing it could have said: the session has no owned set.
+                    // The session has no owned set, even when the owned list itself was well formed: a rest that
+                    // does not fit means an unknown layout, where a missing index is no proof of a missing pack.
                     OwnedProducts212 = null;
                     Unlocks212 = Unlocks212State.Unreadable;
                     StorageStatus = $"unlocks-unreadable-no-reply/bytes={payload.Length}/reason={failure}/all-products-owned";

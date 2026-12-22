@@ -124,10 +124,11 @@ namespace Server.Medius
             else if (wire == MagUnlocks212Codec.MessageType)
             {
                 // Unlocks ends with the console's OpenPSID and the player's SceNpId: only the lists
-                // before them are written. A message that does not parse is written as length only.
+                // before them are written, and from the parsed fields: the tail starts inside the last list
+                // byte. A message that does not parse is written as length only.
                 if (MagUnlocks212Codec.TryParse(payload, out var lists))
                 {
-                    row["hex"] = Convert.ToHexString(payload, 0, lists.PrefixLength).ToLowerInvariant();
+                    row["hex"] = Convert.ToHexString(lists.ToPrefix()).ToLowerInvariant();
                     row["unlocks"] = new Dictionary<string, object> { ["owned"] = lists.Owned, ["flag"] = lists.Flag, ["title"] = lists.Title };
                     row["tail_redacted"] = MagUnlocks212Codec.IdentityTailBytes;
                 }
