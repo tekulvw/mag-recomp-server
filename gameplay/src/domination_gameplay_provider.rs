@@ -2400,3 +2400,47 @@ impl<W: Write> Engine<W> {
         Ok(messages)
     }
 }
+
+#[cfg(test)]
+impl<W: Write> Engine<W> {
+    /// One motor-pool vehicle hook, as an objective's state change runs it.
+    /// Installs the vehicles and character effects it leaves.
+    pub(crate) fn run_motor_pool_hook(
+        &mut self,
+        hook: VehicleHook,
+        point: crate::domination_fsp::SpawnIdentity,
+        now: Duration,
+    ) -> Result<bool, &'static str> {
+        let state = self
+            .domination_gameplay
+            .as_ref()
+            .ok_or("domination_gameplay_required")?
+            .state
+            .clone();
+        let ground = self.ground_runtime.clone();
+        let mut native = self.owned_acquisition_characters();
+        let mut provider = Provider {
+            engine: self,
+            native: &mut native,
+            state,
+            bunkers: None,
+            ground,
+            phase: MatchPhase::Playing,
+            now,
+            audit: Vec::new(),
+            messages: Vec::new(),
+            packets: Vec::new(),
+        };
+        let handled = provider.prepare_ground_vehicle(
+            VehicleRequest {
+                point,
+                objective_token: 10,
+                hook,
+            },
+            0x0c80_0000,
+        )?;
+        let ground = provider.ground;
+        self.ground_runtime = ground;
+        Ok(handled)
+    }
+}

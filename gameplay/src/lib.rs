@@ -2500,6 +2500,14 @@ impl<W: Write> Engine<W> {
         self.v212
             .is_some_and(|dialect| !dialect.config().indices.vehicles().ground_sent(index))
     }
+    /// Whether ground vehicle `index` of a Domination world exists only in
+    /// the simulation, because no client was sent it. Such a vehicle keeps
+    /// its motor-pool cycle and wave, but has no collision body (so blasts and
+    /// projectiles pass it), and never blasts, moves or crushes a character.
+    /// Objectives and scoring do not read vehicles.
+    pub(crate) fn unsent_domination_ground(&self, index: u16) -> bool {
+        self.match_profile().game_type == 2 && self.v212_ground_hidden(index)
+    }
     pub(crate) fn v212_mount_hidden(&self, hospital: bool) -> bool {
         self.v212.is_some_and(|dialect| {
             let families = dialect.config().indices.vehicles();
