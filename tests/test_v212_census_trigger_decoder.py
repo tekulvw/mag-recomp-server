@@ -37,12 +37,22 @@ def hit(name, offset=404, index=0, depth=1, owner=None, vtable=0x01567ce8):
     return {'offset': offset, 'depth': depth, 'index': index, 'handle': 7, 'object_hex': body.hex()}
 
 
-def snapshot(*hits, trigger='settled'):
-    """One raw snapshot; `hits` are the recorded trigger pointers of objectives 0, 1 and 2."""
+def element(count, storage=None):
+    """An objective's raw element body whose trigger vector holds `count` pointers."""
+    body, begin = bytearray(420), 0x40001000 if count else 0
+    for at, value in ((404, begin), (408, begin + 4 * count), (412, begin + 4 * (storage or count))):
+        body[at:at + 4] = value.to_bytes(4, 'big')
+    return body.hex()
+
+
+def snapshot(*hits, trigger='settled', counts=(2, 1, 0)):
+    """One raw snapshot; `hits` are the recorded trigger pointers of objectives 0, 1 and 2, `counts`
+    the sizes of their trigger vectors."""
     hits = hits or ([hit('a0'), hit('a1', index=1)], [hit('b0')], [])
     return {'format': 'mag_v212_pool_census', 'schema_version': 1, 'image': {'elf_sha256': D['ENGINE_SHA']},
             'trigger': trigger, 'label': LABEL, 'families': [{'type': 13, 'configured': True, 'errors': [], 'rows': [
-                {'slot': slot, 'object_id': h(object_id(slot)), 'token': h(OBJ[slot]), 'triggers': hits[slot]}
+                {'slot': slot, 'object_id': h(object_id(slot)), 'token': h(OBJ[slot]), 'triggers': hits[slot],
+                 'prefix_hex': element(counts[slot], 4)}
                 for slot in range(3)]}]}
 
 
@@ -58,19 +68,35 @@ EXPECTED = {LABEL: {h(OBJ[0]): [h(TRIG['a0']), h(TRIG['a1'])], h(OBJ[1]): [h(TRI
 
 
 class TriggerArrayTests(unittest.TestCase):
-    def test_only_the_array_at_404_up_to_the_first_gap_counts(self):
-        # Over-reads: a neighbour's trigger at a lower offset, more hits at a higher one, entries past a
-        # gap, a direct pointer at 404, and a stray one in an objective without triggers.
+    def test_only_the_vector_at_404_up_to_its_end_counts(self):
+        # Over-reads: a neighbour's trigger at a lower offset, more hits at a higher one, entries past the
+        # end (one right behind it), a direct pointer at 404, and strays in an objective without triggers.
         noisy = snapshot(
             [hit('b0', offset=360, index=56), hit('a1', index=1), hit('a0'), hit('b0', index=63)],
             [hit('a0', offset=360, index=56), hit('b0'), hit('a0', offset=1560, index=62),
-             hit('a1', offset=1560, index=63), hit('a0', depth=0)],
-            [hit('b0', offset=1564, index=63), hit('b0', index=9)])
+             hit('a1', offset=1560, index=63), hit('a0', depth=0), hit('a1', index=1)],
+            [hit('b0', offset=1564, index=63), hit('b0', index=0)])
         result = decode(snapshot(), noisy)
         self.assertEqual((result['schema_version'], result['orders']), (2, EXPECTED))
         self.assertEqual(sorted(row['sha256'] for row in result['snapshots']),
                          sorted(D['sha'](raw(doc)) for doc in (snapshot(), noisy)))
         self.assertEqual((result['rule']['element_offset'], result['rule']['depth']), (404, 1))
+
+    def test_the_observer_count_must_agree_with_the_element(self):
+        counted = snapshot()
+        for row, count in zip(counted['families'][0]['rows'], (2, 1, 0)):
+            row['trigger_array'] = {'offset': 404, 'count': count}
+        self.assertEqual(decode(counted)['orders'], EXPECTED)
+        without_body = copy.deepcopy(counted)
+        for row in without_body['families'][0]['rows']:
+            del row['prefix_hex']
+        self.assertEqual(decode(without_body)['orders'], EXPECTED)
+        for change, message in (({'count': 1}, 'differs from the element body'),
+                                ({'error': 'bounds'}, 'could not read the trigger array')):
+            bad = copy.deepcopy(counted)
+            bad['families'][0]['rows'][0]['trigger_array'].update(change)
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                decode(bad)
 
     def test_refusals(self):
         good = snapshot()
@@ -84,7 +110,13 @@ class TriggerArrayTests(unittest.TestCase):
         engine['image']['elf_sha256'] = '0' * 64
         empty = copy.deepcopy(good)
         empty['families'][0]['rows'] = []
+        unbounded = copy.deepcopy(good)
+        del unbounded['families'][0]['rows'][0]['prefix_hex']
+        broken = copy.deepcopy(good)
+        broken['families'][0]['rows'][0]['prefix_hex'] = element(2, 1)
         for docs, message in (
+                ((unbounded,), 'no trigger array bounds'), ((broken,), 'invalid trigger array bounds'),
+                ((snapshot(counts=(3, 1, 0)),), 'array entry 2 was not recorded'),
                 ((foreign,), 'array entry 0 belongs to objective ID 0x0d800000'),
                 ((snapshot([hit('a0', vtable=5)], [], []),), 'is not a trigger'),
                 ((snapshot([hit('a0'), hit('a0', index=1)], [], []),), 'repeats in the array'),
