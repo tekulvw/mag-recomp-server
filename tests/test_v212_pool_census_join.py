@@ -765,7 +765,7 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertTrue(any('differ between joins' in note for note in census_doc['unresolved']))
 
     def test_subpen_f3c_shapes(self):
-        """Sub Pen F3c: shared triggers, generic turret tokens, replicated IDs, spawn fields."""
+        """Sub Pen F3c: generic turret tokens, replicated IDs, spawn fields."""
         authored = neutral()
         authored['supply'] = [{'token': h(SUPPLY['p0']), 'authored_order': 0, 'position': [10.0, 5.0, 20.0]},
                               {'token': h(SUPPLY['p1']), 'authored_order': 1, 'position': [40.0, 5.0, 20.0]}]
@@ -774,9 +774,8 @@ class PoolCensusJoinTests(unittest.TestCase):
                     39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']),
                          (4, SPAWN['helo'])],
                     45: [(0, 0), (1, 0)], 21: [(0, 0x25ed4cb7), (1, 0x25ed4cb7), (2, 0x25ed4cb7)]}
-        # Objective b decodes a's second trigger after its own (none authored): shared.
         decoded = {(13, 2): {'triggers': [h(TRIG['a0']), h(TRIG['a1'])]},
-                   (13, 0): {'triggers': [h(TRIG['a1'])]}, (13, 1): {'triggers': []},
+                   (13, 0): {'triggers': []}, (13, 1): {'triggers': []},
                    (45, 0): {'position': [10.0, 5.0, 20.0]}, (45, 1): {'position': [40.0, 5.0, 20.0]},
                    (39, 0): {'enabled': 0, 'active': 0, 'team': 1, 'spawn_type': 0, 'user_class': 0, 'category': 0}}
 
@@ -785,11 +784,6 @@ class PoolCensusJoinTests(unittest.TestCase):
 
         doc = client_doc('settled', families, decoded)
         layers = run(doc)
-        objects = {row['token']: row for row in layers['objective-slot-bindings']['objects']}
-        self.assertEqual(objects[h(OBJ['b'])]['triggers'], [{'token': h(TRIG['a1']), 'trigger_index': 0}])
-        self.assertEqual(objects[h(OBJ['b'])]['shared_triggers'],
-                         [{'token': h(TRIG['a1']), 'authored_owner': h(OBJ['a'])}])
-        self.assertEqual(objects[h(OBJ['a'])]['shared_triggers'], [])
         census = J['load_census'](raw(doc))
         self.assertTrue(any('share the generic token 0x25ed4cb7' in note for note in census['unresolved']))
         turrets = census['phases']['level_loaded']['families'][21]
@@ -804,11 +798,6 @@ class PoolCensusJoinTests(unittest.TestCase):
         supply = layers['supply-bindings']['supply']
         self.assertEqual([(row['slot'], row['position_distance_m']) for row in supply['providers']], [(0, 0.0), (1, 0.0)])
         self.assertTrue(supply['authored_order_equals_slot'])
-        # A trigger authored under no objective of the map is refused.
-        bad = copy.deepcopy(doc)
-        bad['families']['13']['rows'][0]['decoded']['triggers'] = [h(0x22229999)]
-        with self.assertRaisesRegex(ValueError, 'authored under no objective of this map'):
-            run(bad)
         # Without a tag the 0x800000 bit decides; the normaliser's source tag wins when present.
         replicated = client_doc('settled', {**families, 2: [(0, SPAWN['helo'])]}, decoded)
         row = replicated['families']['2']['rows'][0]
@@ -821,6 +810,51 @@ class PoolCensusJoinTests(unittest.TestCase):
         row['source'] = 'server'
         with self.assertRaisesRegex(ValueError, 'unknown source tag'):
             J['load_census'](raw(replicated))
+
+    def test_a_neighbouring_objectives_trigger_is_refused_and_raw_arrays_decide(self):
+        """The normaliser's pointer scan over-reads: objective b seems to hold a trigger of a."""
+        families = {13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c'])],
+                    39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']), (4, SPAWN['helo'])]}
+        right = {h(OBJ['a']): [h(TRIG['a0']), h(TRIG['a1'])], h(OBJ['b']): [], h(OBJ['c']): []}
+
+        def run(b=None, order=None, sha='0' * 64):
+            """b: objective b's normalised array (None: the normaliser gave no arrays at all)."""
+            arrays = {} if b is None else {(13, 2): {'triggers': right[h(OBJ['a'])]}, (13, 0): {'triggers': b},
+                                           (13, 1): {'triggers': []}}
+            doc = client_doc('settled', families, arrays)
+            orders = None if order is None else J['load_trigger_orders']([('raw', raw({
+                'format': 'mag_v212_census_trigger_order', 'schema_version': 2, 'engine_sha256': J['ENGINE_SHA'],
+                'snapshots': [{'file': 'pool-census-001.json', 'sha256': sha, 'label': doc['label']}],
+                'orders': {doc['label']: order}}))])
+            return J['join'](J['load_census'](raw(doc)), J['load_authored']([('a', raw(neutral()))], MAP), orders)[
+                'objective-slot-bindings']
+
+        def triggers(layer):
+            return {row['token']: [t['token'] for t in row['triggers']] for row in layer['objects']}
+
+        with self.assertRaisesRegex(ValueError, f'{h(TRIG["a1"])} is authored under {h(OBJ["a"])}.*over-read'):
+            run(b=[h(TRIG['a1'])])
+        with self.assertRaisesRegex(ValueError, 'differ from the authored ones.*over-read'):
+            run(b=[h(0x22229999)])
+        # No normalised arrays: the raw ones, in their own order.
+        layer = run(order=right)
+        self.assertEqual((layer['trigger_index_basis'], triggers(layer)), ('census_raw_array', right))
+        self.assertTrue(all('shared_triggers' not in row for row in layer['objects']))
+        turned = dict(right, **{h(OBJ['a']): right[h(OBJ['a'])][::-1]})
+        self.assertEqual(triggers(run(order=turned)), turned)
+        # Both, agreeing or not.
+        self.assertEqual(run(b=[], order=right)['trigger_index_basis'], 'census_raw_array')
+        with self.assertRaisesRegex(ValueError, 'differ from its array in the raw snapshots.*over-read'):
+            run(b=[h(TRIG['a1'])], order=right)
+        with self.assertRaisesRegex(ValueError, 'differ from its array in the raw snapshots'):
+            run(b=[], order=turned)
+        # The raw arrays face the authored triggers too, cover every objective, and come from the same capture.
+        with self.assertRaisesRegex(ValueError, 'differ from the authored ones'):
+            run(order=dict(right, **{h(OBJ['b']): [h(TRIG['a1'])]}))
+        with self.assertRaisesRegex(ValueError, f'lack objective {h(OBJ["c"])}'):
+            run(order={key: value for key, value in right.items() if key != h(OBJ['c'])})
+        with self.assertRaisesRegex(ValueError, 'were not read from the snapshot 0000'):
+            run(order=right, sha='1' * 64)
 
     def test_client_569_fields(self):
         """mag-recomp #569: source tags, replicated rows, turret parents, raw mismatch, supersession,

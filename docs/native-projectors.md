@@ -691,11 +691,20 @@ What the first real Sabotage captures showed, and how the joiner reads it:
   the Acquisition default 1. The parachute pose does not use the radius; the Sabotage forward
   projection records it (`authored_radius_m`) instead of refusing it.
 
-Trigger order comes first from the objective's own trigger array, decoded by the client
-(`decoded.triggers`, the triggers' name tokens in array order; `trigger_index_basis:
-census_decoded_array`). It must name exactly the objective's authored 2.12 triggers and stay the
-same across phases (the client nulls decoded fields its joins disagree on, which the joiner notes).
-On 2.12 triggers are not pooled entities, so a raw-body handle scan only applies where they are.
+Trigger order comes from the objective's own trigger array, and must name exactly the objective's
+authored 2.12 triggers and stay the same across snapshots. Two readings of that array are accepted:
+
+- `--trigger-order` (`trigger_index_basis: census_raw_array`): the array in the raw snapshots, read by
+  `decode-v212-census-triggers.py` (below). It must have been read from the very snapshots the row's
+  normalised files name (by SHA-256).
+- the normaliser's `decoded.triggers` (`census_decoded_array`).
+
+When both are given and differ, the join is refused. The normaliser of mag-recomp up to 109ad4e picks an
+array by its number of hits and can take a neighbouring objective's trigger, so with it, normalise
+without `--expected` (its trigger arrays then stay null) and give the raw arrays. Any array that is not
+exactly the authored set is refused, naming the objective a foreign trigger belongs to and this cause.
+2.12 shares no trigger between objectives: the "shared triggers" accepted for a while were such
+over-reads, and a layer that lists one is refused.
 
 Supply points (family 45) carry no name token on 2.12 (`0x00000000`). They join their authored
 2.12 placement by `decoded.position`: the nearest placement within 0.05 m (the engine places them
@@ -704,13 +713,18 @@ placement is less than 1 m further or two points join one placement (`join: posi
 `position_distance_m`). Positions on token-joined spawn and supply entries are a reported
 cross-check (`position_check`), never a refusal (spawn points may snap to terrain).
 
-`tools/extraction/decode-v212-census-triggers.py` looks for the per-objective trigger order in raw
-census snapshots (`prefix_hex`, recorded with `MAG_V212_POOL_CENSUS_RAW_BYTES`). It finds the
-census family holding the authored 2.12 trigger tokens, then scans each objective body for the
-trigger elements' own handles; the order is emitted only when every objective's hits start at one
-offset with one stride in every snapshot and name exactly its authored triggers. Otherwise it
-reports trigger -> objective links found in the trigger bodies as evidence, with no order. The
-joiner takes a consistent result with `--trigger-order` (`trigger_index_basis: census`).
+```sh
+python3 tools/extraction/decode-v212-census-triggers.py --snapshot pool-census-001.json [--snapshot ...] \
+  --output TRIGGER_ORDER.json
+```
+
+reads the arrays from raw census snapshots (recorded in raw mode, family 13 included). An objective's
+triggers are the entries of the buffer that the word at element offset 404 points to (`depth` 1), from
+index 0 up to the first gap; every other recorded pointer is ignored, because the observer's scan reads
+past the buffers it follows into neighbouring heap objects. A trigger's name token is at +20 of its body
+and its owner, the objective's object ID, at +172: an entry owned by another objective stops the run.
+All snapshots of a label must agree. On all raw captures so far (4,118 objective readings) the arrays
+equal the authored triggers, in authored order.
 
 ## 2.12 hospital, turret and rocket helpers
 
@@ -1057,12 +1071,6 @@ this repository).
 
 Sub Pen F3c findings the joiner now handles:
 
-- **Shared triggers.** 2.12 links one trigger to two demolition objectives. A decoded trigger array
-  may hold, besides all of the objective's authored triggers, triggers authored under another
-  objective of the same map; they keep their array position and are named in
-  `shared_triggers: [{token, authored_owner}]`. A token authored nowhere is refused. The Domination
-  trigger projector gives a shared trigger one `(object_index, trigger_index)` row under each
-  holder; every holder but the authored owner must name it.
 - **Generic tokens.** When many entries of a family share one name token (the 36 mounted turrets,
   family 21, all `0x25ed4cb7`), they are counted (`generic_token`, slots in the notes) and never
   joined by token.

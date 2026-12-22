@@ -218,19 +218,16 @@ class DominationTriggerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'trigger order'):
             triggers['project_v212'](*self.inputs(layer))
 
-    def test_a_shared_trigger_gets_a_row_under_each_objective_that_holds_it(self):
+    def test_a_trigger_under_two_objectives_is_refused(self):
         triggers = runpy.run_path(str(TOOLS / 'project-retail-domination-triggers.py'))
         layer = json.loads(objective_raw())
         b = next(row for row in layer['objects'] if row['token'] == h(OBJ['b']))
         b['triggers'] = [{'token': h(TRIG['a1']), 'trigger_index': 0}]
+        with self.assertRaisesRegex(ValueError, 'must be unique'):
+            triggers['project_v212'](*self.inputs(layer))
+        # A layer joined while over-read arrays were accepted as shared triggers.
         b['shared_triggers'] = [{'token': h(TRIG['a1']), 'authored_owner': h(OBJ['a'])}]
-        result = triggers['project_v212'](*self.inputs(layer))
-        self.assertEqual([(row['object_index'], row['trigger_index'], row['authored_volume']['trigger_token'])
-                          for row in result['triggers']],
-                         [(0, 0, h(TRIG['a1'])), (2, 0, h(TRIG['a0'])), (2, 1, h(TRIG['a1']))])
-        # Without the shared_triggers entry the second holder is refused (two unnamed holders).
-        b['shared_triggers'] = []
-        with self.assertRaisesRegex(ValueError, 'without a single authored owner'):
+        with self.assertRaisesRegex(ValueError, 'join it again'):
             triggers['project_v212'](*self.inputs(layer))
 
     def test_gameplay_refuses_a_sim_order_that_differs_from_the_slots(self):
