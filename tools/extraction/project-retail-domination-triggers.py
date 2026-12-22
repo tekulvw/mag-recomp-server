@@ -27,9 +27,9 @@ MAPS = {'mag_baku_final': 95, 'mag_canal_final': 108, 'mag_unalaska_final': 96}
 STATUS = 'ORIGINAL_RETAIL_CLIENT_AND_SIM_INITIAL_TRIGGER_VECTOR_ORDER_BOUND'
 
 
-# Trigger orders the client census gives: a decoded trigger array (primary), the raw-body handle scan
-# (fallback) or the draft census form. Authored order is never accepted.
-CENSUS_TRIGGER_BASES = ('census_decoded_array', 'census_handle_scan', 'census')
+# Trigger orders the client census gives: the objective's array read from the raw snapshots, the
+# normaliser's decoded array, or the draft census form. Authored order is never accepted.
+CENSUS_TRIGGER_BASES = ('census_raw_array', 'census_decoded_array', 'census')
 
 def unique(rows, index):
     result = {index(row): row for row in rows}
@@ -121,13 +121,8 @@ def project_v212(metadata_raw, census_raw, objective_raw):
     volumes = unique([trigger for objective in authored[0]['objective_trigger_volumes']
                       for trigger in objective['triggers']], lambda row: token(row['trigger_token']))
     objectives = unique(catalog['objects'], lambda row: token(row['token']))
-    # A trigger may sit in more than one objective's array on 2.12 (a demolition pair sharing one
-    # trigger): each holder gets its own (objective, index) row with the same authored volume. Every
-    # holder but the authored owner must name it in its shared_triggers.
-    ordered = {}
-    for objective, row in census['objects'].items():
-        for position, trigger in enumerate(row['triggers']):
-            ordered.setdefault(trigger, []).append((objective, position, row['shared_triggers'].get(trigger)))
+    ordered = {trigger: (objective, position) for objective, row in census['objects'].items()
+               for position, trigger in enumerate(row['triggers'])}
     require(set(ordered) <= set(volumes), 'Census orders triggers the metadata does not author')
     output = []
     for trigger_token, volume in volumes.items():
@@ -136,15 +131,11 @@ def project_v212(metadata_raw, census_raw, objective_raw):
             require(trigger_token not in ordered, 'A trigger of an uncreated objective has an index')
             continue
         require(trigger_token in ordered, f'Authored trigger 0x{trigger_token:08x} has no census index')
-        holders = ordered[trigger_token]
-        require(objective_token in objectives
-                and [holder for holder, _, shared in holders if shared is None] == [objective_token]
-                and all(shared in (None, objective_token) for _, _, shared in holders),
+        owner, index = ordered[trigger_token]
+        require(owner == objective_token and objective_token in objectives,
                 'Trigger volume/objective source mismatch')
-        for holder, index, _ in holders:
-            require(holder in objectives, 'Trigger volume/objective source mismatch')
-            output.append(dict(object_index=objectives[holder]['object_index'], trigger_index=index,
-                               authored_volume=volume))
+        output.append(dict(object_index=objectives[objective_token]['object_index'], trigger_index=index,
+                           authored_volume=volume))
     return dict(
         format='mag_domination_trigger_catalog_v1', schema_version=1, map_name=name,
         source=dict(metadata_sha256=sha(metadata_raw), objective_catalog_sha256=sha(objective_raw),

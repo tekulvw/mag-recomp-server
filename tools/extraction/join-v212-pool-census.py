@@ -320,6 +320,11 @@ SUPPLY_POSITION_TOLERANCE_M = 0.05
 SUPPLY_AMBIGUITY_M = 1.0
 # Secondary check on token joins (spawn points may be snapped to terrain at load): reported only.
 POSITION_CHECK_TOLERANCE_M = 0.05
+# Why a decoded trigger array can be wrong, for the refusals that meet one.
+OVER_READ = ('the census normaliser of mag-recomp up to 109ad4e can over-read an objective and return a '
+             'neighbouring objective\'s trigger. Read the arrays from the raw snapshots '
+             '(decode-v212-census-triggers.py, --trigger-order) and normalise without --expected, or use a '
+             'normaliser with the fixed array rule (element offset 404)')
 # A decoded reference the normaliser could not resolve: reported, never used as a link.
 UNRESOLVED = 'unresolved'
 
@@ -538,6 +543,7 @@ def client_document(doc, label):
         'phases': [{'phase': phase, 'families': families, 'spawn_pool_order': None}],
         'unresolved': notes,
         'server_families_unread': unread,
+        'snapshot_sha256': [item['sha256'] for item in doc.get('snapshots') or [] if item.get('sha256')],
     }
 
 
@@ -569,6 +575,7 @@ def load_census_group(raws, label='census'):
     for doc in docs[1:]:
         require(doc['map'] == merged['map'] and doc['row'] == merged['row'], f'{label}: files of different rows')
         merged = dict(merged, phases=merged['phases'] + doc['phases'],
+                      snapshot_sha256=merged.get('snapshot_sha256', []) + doc.get('snapshot_sha256', []),
                       server_families_unread=merged.get('server_families_unread', [])
                       + [item for item in doc.get('server_families_unread', [])
                          if item not in merged.get('server_families_unread', [])],
@@ -637,7 +644,8 @@ def validate_census(doc, label):
             f'{label}: unresolved must be a list of strings')
     return {'map': game_map['name'], 'row': row, 'phases': phases,
             'unresolved': unresolved, 'captured_at': doc.get('captured_at'),
-            'server_families_unread': list(doc.get('server_families_unread') or [])}
+            'server_families_unread': list(doc.get('server_families_unread') or []),
+            'snapshot_sha256': list(doc.get('snapshot_sha256') or [])}
 
 
 def row_id(row):
@@ -1053,6 +1061,22 @@ def header(layer, census, authored):
             'replicated_entries': replicated_entries(census)}
 
 
+def raw_trigger_order(census, trigger_orders, label):
+    """{objective token: [trigger tokens]} the raw snapshots of this row hold, or None without any.
+
+    The arrays must come from the very captures the row was normalised from.
+    """
+    if not trigger_orders:
+        return None
+    names = [census['row'].get('raw_label'), census['row'].get('label')]
+    order = next((trigger_orders['orders'][name] for name in names if name in trigger_orders['orders']), None)
+    if order is not None:
+        unread = sorted(set(census['snapshot_sha256']) - trigger_orders['snapshots'])
+        require(not unread, f'{label}: the raw trigger arrays were not read from the snapshot '
+                            f'{unread[0][:16] if unread else ""} this census was normalised from')
+    return order
+
+
 def join_objectives(census, authored, trigger_orders=None):
     label = f'{census["map"]} objectives'
     loaded = census['phases']['level_loaded']['families'][FAMILY['objective']]
@@ -1065,33 +1089,27 @@ def join_objectives(census, authored, trigger_orders=None):
     index_basis = 'net_index' if with_net else 'slot'
     index_of = (lambda entry: entry['net_index']) if with_net else (lambda entry: entry['slot'])
     require(len({index_of(entry) for entry in bound.values()}) == len(bound), f'{label}: duplicate objective index')
-    decoded_order = next((trigger_orders[key] for key in (census['row'].get('label'), census['row'].get('raw_label'))
-                          if trigger_orders and key in trigger_orders), None)
-    trigger_owner = {trigger: owner for owner, row in authored['objectives'].items()
-                     for trigger in row['triggers'] or []}
+    raw_order = raw_trigger_order(census, trigger_orders, label)
     objects = []
     basis = None
     for token, entry in bound.items():
         authored_triggers = authored['objectives'][token]['triggers']
-        if 'triggers' not in entry and decoded_order is not None:
-            # Fallback: the order the raw-body handle scan found (decode-v212-census-triggers.py).
-            require(token in decoded_order, f'{label}: decoded trigger order lacks objective {token}')
-            entry = dict(entry, triggers=decoded_order[token], triggers_basis='census_handle_scan')
-        shared = []
+        if raw_order is not None:
+            # The raw snapshots' own arrays (decode-v212-census-triggers.py). A normalised array of the
+            # same captures must agree; one that does not came from an over-read.
+            require(token in raw_order, f'{label}: the raw trigger arrays lack objective {token}')
+            require('triggers' not in entry or entry['triggers'] == raw_order[token],
+                    f'{label}: the normalised triggers of {token} differ from its array in the raw snapshots '
+                    f'({entry.get("triggers")} instead of {raw_order[token]}); {OVER_READ}')
+            entry = dict(entry, triggers=raw_order[token], triggers_basis='census_raw_array')
         if 'triggers' in entry:
-            require(len(set(entry['triggers'])) == len(entry['triggers']),
-                    f'{label}: census triggers of {token} repeat a trigger')
-            require(set(authored_triggers or []) <= set(entry['triggers']),
-                    f'{label}: census triggers of {token} differ from the authored ones (an authored trigger is missing)')
-            for trigger in entry['triggers']:
-                if trigger in (authored_triggers or []):
-                    continue
-                # 2.12 links one trigger to more than one objective (a demolition pair): a trigger
-                # authored under another objective of this map is kept, in array order, and named.
-                require(trigger_owner.get(trigger) not in (None, token),
-                        f'{label}: census triggers of {token} differ from the authored ones '
-                        f'({trigger} is authored under no objective of this map)')
-                shared.append({'token': trigger, 'authored_owner': trigger_owner[trigger]})
+            foreign = {name: owner for owner, row in authored['objectives'].items() if owner != token
+                       for name in row['triggers'] or [] if name in entry['triggers']}
+            require(sorted(entry['triggers']) == sorted(authored_triggers or []),
+                    f'{label}: census triggers of {token} differ from the authored ones: {entry["triggers"]} '
+                    f'instead of {authored_triggers or []}'
+                    + ''.join(f'; {name} is authored under {owner}' for name, owner in sorted(foreign.items()))
+                    + f'; {OVER_READ}')
             triggers, kind = entry['triggers'], entry.get('triggers_basis', 'census')
         elif authored_triggers:
             triggers, kind = authored_triggers, 'authored_order'
@@ -1107,8 +1125,7 @@ def join_objectives(census, authored, trigger_orders=None):
                         'slot_packed_id': entry['packed_id'], 'class': entry['class'],
                         'owner_team': entry.get('owner_team'), 'fsp_type': entry.get('fsp_type'),
                         'forward_spawn_token': links.get('forward_spawn_token'),
-                        'triggers': [{'token': t, 'trigger_index': i} for i, t in enumerate(triggers)],
-                        'shared_triggers': shared})
+                        'triggers': [{'token': t, 'trigger_index': i} for i, t in enumerate(triggers)]})
     objects.sort(key=lambda row: row['object_index'])
     if with_net:
         for row in extra:
@@ -1406,7 +1423,7 @@ def join_domination(census, authored, objectives, spawns):
         missing.append('owners: no decoded objective owner team')
     if spawns['forward_spawn_basis'] != 'census_decoded':
         missing.append('fsp_contracts: no decoded objective ForwardSpawnPoint (authored links only)')
-    if objectives['trigger_index_basis'] != 'census':
+    if objectives['trigger_index_basis'] in (None, 'authored_order'):
         missing.append('triggers: no census trigger order (authored order only)')
     if FAMILY['squad'] not in loaded:
         missing.append('squads: no squad family (9) in the census')
@@ -1446,18 +1463,18 @@ def join_domination(census, authored, objectives, spawns):
 
 
 def load_trigger_orders(raws):
-    """{label: {objective token: [trigger tokens]}} from consistent decode-v212-census-triggers.py outputs."""
-    orders = {}
+    """{orders: {label: {objective token: [trigger tokens]}}, snapshots: {sha256}} of
+    decode-v212-census-triggers.py outputs."""
+    orders, snapshots = {}, set()
     for name, raw in raws:
         doc = parse(raw, name)
-        require(doc.get('format') == 'mag_v212_census_trigger_order' and doc.get('schema_version') == 1
-                and doc.get('engine_sha256') == ENGINE_SHA, f'{name}: not a 2.12 census trigger order')
-        if doc.get('orders') is None:
-            continue
+        require(doc.get('format') == 'mag_v212_census_trigger_order' and doc.get('schema_version') == 2
+                and doc.get('engine_sha256') == ENGINE_SHA, f'{name}: not a 2.12 census trigger order (schema 2)')
+        snapshots |= {row['sha256'] for row in doc['snapshots']}
         for label, objectives in doc['orders'].items():
             table = {hex32(token, name): [hex32(t, name) for t in triggers] for token, triggers in objectives.items()}
             require(orders.setdefault(label, table) == table, f'{name}: conflicting trigger order for {label}')
-    return orders
+    return {'orders': orders, 'snapshots': snapshots}
 
 
 def join(census, authored, trigger_orders=None):
@@ -1511,7 +1528,7 @@ def main():
     parser.add_argument('--authored', type=Path, action='append', required=True,
                         help='2.12 authored catalog JSON (repeatable; every one must name the census map)')
     parser.add_argument('--trigger-order', type=Path, action='append', default=[],
-                        help='decode-v212-census-triggers.py output (repeatable); used only where consistent')
+                        help='decode-v212-census-triggers.py output (repeatable): the raw snapshots\' own trigger arrays')
     parser.add_argument('--output-dir', type=Path, required=True,
                         help='new directory outside the checkout; one <map>/<row>/ folder per census')
     args = parser.parse_args()
