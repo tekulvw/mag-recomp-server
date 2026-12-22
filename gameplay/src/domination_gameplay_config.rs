@@ -1000,6 +1000,7 @@ impl Configuration {
                 ground_capabilities: Arc::from(capabilities),
                 ground_material_penetration: lifecycle.material_penetration,
                 vehicle_waves: None,
+                published_vehicle_deadlines: Default::default(),
                 last_ground_update: None,
                 known_empty_vehicle_spawns: Arc::new(lalos),
                 disabled_helo_spawns: Arc::new(disabled_helos),

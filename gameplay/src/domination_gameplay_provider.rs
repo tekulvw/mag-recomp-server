@@ -190,6 +190,7 @@ impl World {
         self.state.collisions = (*self.state.initial_collisions).clone();
         self.state.area = AreaDamageState::default();
         self.state.vehicle_waves = None;
+        self.state.published_vehicle_deadlines.clear();
         self.state.last_ground_update = None;
         self.state.ability_enabled = [u16::MAX; 8];
         self.state.assignments = std::array::from_fn(|i| {
@@ -276,6 +277,9 @@ pub(crate) struct State {
     pub(crate) ground_capabilities: Arc<[(u16, ground::Capabilities)]>,
     pub(crate) ground_material_penetration: f32,
     pub(crate) vehicle_waves: Option<crate::acquisition_vehicle_waves::VehicleWaves>,
+    /// The vehicle-wave deadlines each 2.12 player last received, by
+    /// reservation and team, so a deadline goes out once per change.
+    pub(crate) published_vehicle_deadlines: BTreeMap<(String, u8), u32>,
     pub(crate) last_ground_update: Option<Duration>,
     pub(crate) known_empty_vehicle_spawns: Arc<BTreeSet<u16>>,
     pub(crate) disabled_helo_spawns: Arc<BTreeSet<u16>>,

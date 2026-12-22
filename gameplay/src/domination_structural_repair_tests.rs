@@ -98,6 +98,7 @@ pub(crate) fn repair_fixture() -> Engine<Vec<u8>> {
             ground_capabilities: Default::default(),
             ground_material_penetration: 0.,
             vehicle_waves: None,
+            published_vehicle_deadlines: Default::default(),
             last_ground_update: None,
             known_empty_vehicle_spawns: Default::default(),
             disabled_helo_spawns: Default::default(),
