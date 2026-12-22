@@ -207,9 +207,9 @@ impl<W: Write> Engine<W> {
     /// 2.12: the vehicle-wave deadlines each player's client uses, sent
     /// whenever they change (`MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES`). The
     /// client keeps one deadline per team and looks it up by the team of the
-    /// vehicle waiting for the wave, not by the player's own. Acquisition
-    /// sends a player its own team's. Domination sends both teams' and only
-    /// while ground vehicles are sent (`MAG_GAMEPLAY_V212_VEHICLES`).
+    /// vehicle waiting for the wave, not by the player's own, so each player
+    /// gets both teams'. Domination sends them only while ground vehicles are
+    /// sent (`MAG_GAMEPLAY_V212_VEHICLES`).
     fn queue_vehicle_wave_deadlines(
         &mut self,
         now: Duration,
@@ -223,19 +223,14 @@ impl<W: Write> Engine<W> {
         else {
             return Ok(());
         };
-        let (waves, published, both_teams) = if let Some(runtime) = &self.acquisition_gameplay {
-            (
-                &runtime.vehicle_waves,
-                &runtime.published_vehicle_deadlines,
-                false,
-            )
+        let (waves, published) = if let Some(runtime) = &self.acquisition_gameplay {
+            (&runtime.vehicle_waves, &runtime.published_vehicle_deadlines)
         } else if let Some(world) = &self.domination_gameplay
             && config.indices.vehicles().ground()
         {
             (
                 &world.state.vehicle_waves,
                 &world.state.published_vehicle_deadlines,
-                true,
             )
         } else {
             return Ok(());
@@ -251,7 +246,7 @@ impl<W: Write> Engine<W> {
             }
             for (team, deadline) in (0u8..).zip(deadlines) {
                 let key = (actor.reservation.id.clone(), team);
-                if !(both_teams || team == actor.team()) || published.get(&key) == Some(&deadline) {
+                if published.get(&key) == Some(&deadline) {
                     continue;
                 }
                 let packet = replication::TeamVehicleSpawnDeadline {
