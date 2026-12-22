@@ -1024,6 +1024,45 @@ number (`MagJoinResult212`; mapped from the client):
   to v1.0 is not known.
 - Each refusal sent is logged: `MAG 2.12 join refused: result=3 (QueueDisabled)`.
 
+## Deploy queue controls (protocol 1793)
+
+`01FE` NetMessageQueueControls is the only message that opens or closes the
+Deploy menu's mode tiles. A closed tile shows a padlock and ignores select. The
+client reads the enable flags of status `0264` and discards them. MLS sends the
+message unasked (`MagV212QueueControls`), 86 bytes, MSB-first and unaligned:
+
+| field | sent |
+|---|---|
+| u16 type, 16 x u32, s32 transaction | `01FE`, then zeros. The client stores the key words and the transaction and reads neither for this message. |
+| six rows, 2.12 types 0-5: u16 minimum level, clan flag, enabled for Valor, Raven, S.V.E.R. | level 0, clan flag 1, and the flags below |
+| 3 bits: Clan Deploy available, unknown, unknown | 1, 1, 0, as the client itself starts |
+
+It replaces everything the client holds, so every row is always sent. The
+client ignores a shorter message.
+
+- **Closed:** a mode with no configured world (Suppression today), for everyone;
+  and a mode with no match profile for a faction, for that faction.
+- **Open:** everything else, including a mode whose world is down or has not
+  started. A join is then refused with result 3, which is better than a padlock
+  on a mode that is back in seconds. Profiles are kept while a world is down.
+- **Sent** right after every accepted MLS sign-in (`0037`): the client keeps the
+  flags until the next message or a restart, and may carry another server's.
+  Sent once more with the first status reply 5 s or later after that, because a
+  client with no handler registered yet drops the message silently.
+- **Changes** are sent only beside a later status reply and only after they held
+  for 60 s. The one change a running server can see is an extra world that
+  starts late and does not serve every faction. An open Deploy screen shows new
+  flags when it is opened again.
+- **Multiqueue** has no flag and stays open. The client leaves closed modes out
+  of its mask.
+- Each message is logged:
+  `MAG 2.12 queue controls sent: reason=sign-in closed=Interdiction(Raven), Suppression`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_V212_QUEUE_CONTROLS` | unset (on) | Unset, empty or `1`: on for a server with local 2.12 worlds. `0` sends nothing, and the client keeps the flags it has. Any other value refuses to start. Startup logs `2.12 queue controls: on` or `off`. |
+| `MAG_V212_LAB_QUEUE_FLAGS` | unset (off) | **Lab only.** Replaces the flags of the named modes with three 0/1 digits for Valor, Raven and S.V.E.R., for example `suppression=111,interdiction=101`. It changes only what the client shows: a join is still refused when no world serves it. Read at startup and logged as a warning. Refuses to start when malformed, or where no queue controls are sent. |
+
 ## Multiqueue (protocol 1793)
 
 The Deploy menu's Multiqueue sends one join (`0012`, kind 1) whose mask has a
@@ -1135,7 +1174,7 @@ translates at that boundary (`Mag212LobbyTranslation`):
   - players in game, Shadow War score and queue size, in the 18-slot order;
   - minimum players and, for served modes, `MagMaximumPlayers` per type;
   - queue enabled per faction (the last three bools of each type's control
-    row).
+    row). The client discards these; see "Deploy queue controls".
   The other fields (each control row's u16 and first bool, the control flags
   and the tail) are unknown and stay zero. The 15 contract owners are all -1
   ("none"), since the v1.0 nine have no known place among them.

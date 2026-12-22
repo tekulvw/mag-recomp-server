@@ -72,7 +72,7 @@ internal static partial class LeadershipProgressionChecks
     /// <summary>A lobby with fixed offers: only the Multiqueue reads it.</summary>
     sealed class OfferLobby : IMagGameplayLobby
     {
-        public Func<int, MagModeOffer> Offers;
+        public Func<int, byte, MagModeOffer> Offers;
         public byte? Faction = 0;
         public bool UsesFactionMatchmaking => true;
         public bool SupportsLoadoutLayoutChanges => true;
@@ -81,7 +81,7 @@ internal static partial class LeadershipProgressionChecks
         public void CancelQueuedJoin(MagMlsSession session) => throw new NotSupportedException();
         public void ArmoryLoadoutCommitted(string account, uint character) => throw new NotSupportedException();
         public Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify = null) => throw new NotSupportedException();
-        public MagModeOffer Offer(int gameType, byte faction) => Offers(gameType);
+        public MagModeOffer Offer(int gameType, byte faction) => Offers(gameType, faction);
         public byte? SavedFaction(MagMlsSession session) => Faction;
     }
 
@@ -94,7 +94,7 @@ internal static partial class LeadershipProgressionChecks
         void Send(byte[] payload, byte plugin = 1) => mls.HandleMany(Mls212PostLoginChecks.Envelope(payload, plugin), now);
         Send(MagMessageCodec.SerializeForProtocol(new MagHello(), 20231, 1793), 0);
         Send(MagMessageCodec.SerializeForProtocol(new MagProtocolInfo { ProtocolVersion = 1793 }, 20231, 1793));
-        var lobby = new OfferLobby { Offers = type => type >= MagMatchProfile.EscalationGameType ? Open(9) : NoWorld };
+        var lobby = new OfferLobby { Offers = (type, _) => type >= MagMatchProfile.EscalationGameType ? Open(9) : NoWorld };
         var request = new MagJoinGame212Request { TransactionId = 77, Kind = 1, Value0 = 0x0a, Value1 = 5, ClientType = 0, PartyId = 0 };
         MagV212Multiqueue.Choice Resolve(bool guard = true) => MagV212Multiqueue.Resolve(lobby, mls, guard, request, _ => 0);
 

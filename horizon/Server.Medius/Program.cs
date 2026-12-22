@@ -65,6 +65,8 @@ namespace Server.Medius
         public static bool V212DlcJoinGuard { get; private set; } = true;
         /// <summary>Choose one mode for a 2.12 join that names several (MAG_V212_MULTIQUEUE, default on).</summary>
         public static bool V212Multiqueue { get; private set; } = true;
+        /// <summary>Tells 2.12 clients which Deploy queues are open (MAG_V212_QUEUE_CONTROLS, default on); null when off.</summary>
+        public static MagV212QueueControls V212QueueControls { get; private set; }
         public static byte InitialSkillPoints { get; private set; }
         /// <summary>Optional operator starting level for new characters (MAG_STARTING_LEVEL).</summary>
         public static byte? StartingLevel { get; private set; }
@@ -463,8 +465,13 @@ namespace Server.Medius
             MagDevelopmentProfilePins.CheckStartup(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
             V212DlcJoinGuard = MagV212DlcJoinGuard.EnabledFromEnvironment(Environment.GetEnvironmentVariable);
             V212Multiqueue = MagV212Switch.OnUnlessZero(MagV212Multiqueue.Variable, Environment.GetEnvironmentVariable);
+            V212QueueControls = MagV212QueueControls.FromEnvironment(Environment.GetEnvironmentVariable,
+                Settings.MagProtocolVersion == 1793 && localDme && string.IsNullOrEmpty(registryPath), () => GameplayLobby);
             if (Settings.MagProtocolVersion == 1793 && localDme)
             {
+                Logger.Info($"2.12 queue controls: {(V212QueueControls != null ? "on" : "off")}");
+                string labFlags = Environment.GetEnvironmentVariable(MagV212QueueControls.LabVariable);
+                if (!string.IsNullOrEmpty(labFlags)) Logger.Warn($"2.12 queue controls overridden for the lab: {MagV212QueueControls.LabVariable}={labFlags}");
                 Logger.Info($"2.12 DLC join guard: {(V212DlcJoinGuard ? "on" : $"off ({MagV212DlcJoinGuard.Variable}=0)")}");
                 Logger.Info($"2.12 Multiqueue: {(V212Multiqueue ? "on" : $"off ({MagV212Multiqueue.Variable}=0)")}");
             }

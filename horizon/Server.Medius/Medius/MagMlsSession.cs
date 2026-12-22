@@ -52,6 +52,10 @@ namespace Server.Medius
         /// <summary>The product indices the session's last readable 0x0257 named owned, or null. Nothing
         /// else of that message is kept.</summary>
         public IReadOnlySet<int> OwnedProducts212 { get; private set; }
+        /// <summary>How many times this 2.12 session's own MLS sign-in (0x0036) was accepted.</summary>
+        public int SignIns212 { get; private set; }
+        /// <summary>The Deploy queue flags this session was last sent (<see cref="MagV212QueueControls"/>).</summary>
+        public MagV212QueueControls.SessionState QueueControls212 { get; } = new MagV212QueueControls.SessionState();
         // Why the last plugin message went unanswered before reaching a handler, or null.
         public string LastRefusal { get; private set; }
         // Lower-case hex of the first bytes of an unanswered message, so a capture can name it.
@@ -406,6 +410,7 @@ namespace Server.Medius
                 account = MagDevelopmentAccountPolicy.Account(request);
             }
             bool success = account != null && account == AuthenticatedAccount;
+            if (success) SignIns212++;
             StorageStatus = success ? "np-auth-bound-account" : account == null ? "np-auth-refused" : "np-auth-other-account";
             return new[] { MagPluginRouting.ToMlsClient(new MagRetailNpAuthenticateResponse { TransactionId = request.TransactionId, Success = success },
                 ApplicationId, WireProtocolVersion) };
