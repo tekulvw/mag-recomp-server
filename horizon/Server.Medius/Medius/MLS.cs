@@ -271,7 +271,12 @@ namespace Server.Medius
                                 break;
                             }
                             if (gameplay is RT.Models.MAG.MagServerStatusRequest status)
-                            { Queue(MagPluginRouting.ToMlsSession(Wire(Program.GameplayLobby.Status(status.TransactionId)), data.ApplicationId, data.MagMlsSession), clientChannel); break; }
+                            {
+                                uint openQueues = 0;
+                                if (wire212 && Program.V212QueueControls?.StatusRequested(data.MagMlsSession.QueueControls212, magNow, out openQueues) is { } controls)
+                                    QueueControls212(controls, openQueues, "status");
+                                Queue(MagPluginRouting.ToMlsSession(Wire(Program.GameplayLobby.Status(status.TransactionId)), data.ApplicationId, data.MagMlsSession), clientChannel); break;
+                            }
                             if (gameplay is RT.Models.MAG.MagRetailCancelJoinRequest cancel)
                             { RouteRetailQueueCancellation(Program.GameplayLobby, data.MagMlsSession, cancel); break; }
                             if (wire212 && gameplay is RT.Models.MAG.MagRetailJoinGameRequest join212 &&
@@ -338,6 +343,7 @@ namespace Server.Medius
                         data.MagMlsSession.DevelopmentAuthEnabled = Program.Settings.EnableMagDevelopmentAuth;
                         data.MagMlsSession.LoadoutCommitted = (account, character) => Program.GameplayLobby?.ArmoryLoadoutCommitted(account, character);
                         data.MagMlsSession.CanDeleteLoadout = () => Program.GameplayLobby?.SupportsLoadoutLayoutChanges == true;
+                        int signIns = data.MagMlsSession.SignIns212;
                         var replies = data.MagMlsSession.HandleMany(plugin, magNow);
                         if (Program.GameplayLobby is MagWorldRegistry partyRegistry && partyRegistry.PartyMembershipEnabled &&
                             data.MagMlsSession.State == MagMlsSession.SessionState.Ready)
@@ -366,7 +372,15 @@ namespace Server.Medius
                             capture.Record("mls", clientChannel.Id.AsShortText(), plugin.Payload,
                                 $"{data.MagMlsSession.State}/{data.MagMlsSession.StorageStatus}" + (data.MagMlsSession.LastRefusal == null ? "" : "/refused=" + data.MagMlsSession.LastRefusal), replies.Count);
                         Queue(replies, clientChannel);
+                        // Every accepted 2.12 sign-in is followed by the open Deploy queues (MagV212QueueControls).
+                        if (data.MagMlsSession.SignIns212 != signIns && Program.V212QueueControls is { } queueControls && Program.GameplayLobby != null)
+                            QueueControls212(queueControls.SignedIn(data.MagMlsSession.QueueControls212, magNow, out uint open), open, "sign-in");
                         break;
+                        void QueueControls212(RT.Models.MAG.MagQueueControls212 message, uint flags, string reason)
+                        {
+                            Queue(MagPluginRouting.ToMlsSession(message, data.ApplicationId, data.MagMlsSession), clientChannel);
+                            Logger.Info($"MAG 2.12 queue controls sent: reason={reason} closed={MagV212QueueControls.Closed(flags)}");
+                        }
                     }
                 case RT_MSG_CLIENT_APP_TOSERVER clientAppToServer:
                     {

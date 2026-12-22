@@ -156,6 +156,10 @@ Test("2.12 Acquisition joins (mask 0x4) route to the Acquisition world only when
 Test("2.12 Multiqueue chooses one served, allowed and owned mode", LeadershipProgressionChecks.MultiqueueChoice);
 Test("2.12 Multiqueue follows the DLC join guard and refuses with the most useful code", LeadershipProgressionChecks.MultiqueueOwnership);
 Test("2.12 Multiqueue queues, cancels and late-joins on local worlds", LeadershipProgressionChecks.MultiqueueWorlds);
+Test("2.12 queue controls are 86 exact bytes with a row per mode and faction", LeadershipProgressionChecks.QueueControlsWire);
+Test("2.12 queue controls close only what the server never serves", LeadershipProgressionChecks.QueueControlsOpen);
+Test("2.12 queue controls are sent at sign-in, once more, and on a settled change", LeadershipProgressionChecks.QueueControlsTiming);
+Test("2.12 queue controls switch and lab lever", LeadershipProgressionChecks.QueueControlsSettings);
 Test("world capacity codec gates rows above 64 on world_capacity_v1", WorldCapacityChecks.Codec);
 Test("world capacity matchmaking caps humans per side and per world", WorldCapacityChecks.Matchmaking);
 Test("world capacity grouped cohort masks at the human side bound", WorldCapacityChecks.GroupedCohortBound);

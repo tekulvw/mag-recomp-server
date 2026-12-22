@@ -58,6 +58,23 @@ namespace RT.Models.MAG
         public ushort Value { get; set; }
         public bool[] Flags { get; set; } = new bool[4];
     }
+    /// <summary>NetMessageQueueControls: which Deploy queues are open. Server to client, unsolicited; it replaces
+    /// everything the client holds. 683 bits with the type and common header, so 86 bytes; the client ignores
+    /// a shorter message.</summary>
+    public sealed class MagQueueControls212 : MagQueue212ClientMessage
+    {
+        // The 1793 wire ID; no 1740 counterpart is known.
+        public override ushort MessageType => 0x01fe;
+        /// <summary>By 2.12 game type 0..5: Value is the minimum level; Flags are clan, then enabled for
+        /// Valor, Raven and S.V.E.R. The same row as in the status reply, where the client discards it.</summary>
+        public MagQueueControl212[] Rows { get; set; } = new MagQueueControl212[6];
+        /// <summary>Clan Deploy available, then two flags of unknown meaning.</summary>
+        public bool[] ControlFlags { get; set; } = new bool[3];
+        public MagQueueControls212()
+        {
+            for (int i = 0; i < Rows.Length; i++) Rows[i] = new MagQueueControl212();
+        }
+    }
     public sealed class MagServerStatus212Tail
     {
         public uint[] Words0 { get; set; } = new uint[5];

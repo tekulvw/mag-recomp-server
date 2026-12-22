@@ -71,6 +71,7 @@ internal static class Mls212PostLoginChecks
             MagMessageCodec.TryParseForProtocol(accepted.Payload, 20231, 1793, out var reply) &&
             reply is MagRetailNpAuthenticateResponse { Success: true, TransactionId: 0x01020304 } && mls.StorageStatus == "np-auth-bound-account",
             "1793 MLS sign-in was not answered with 0x0037 success: " + mls.StorageStatus);
+        Check(mls.SignIns212 == 1, "An accepted sign-in was not counted");
         // The same reply a 1793 MAS sends for the same request.
         var masReply = MagMessageCodec.SerializeForProtocol(new MagRetailNpAuthenticateResponse { TransactionId = 0x01020304, Success = true }, 20231, 1793);
         Check(accepted.Payload.SequenceEqual(masReply), "MLS sign-in reply differs from the MAS reply");
@@ -130,6 +131,7 @@ internal static class Mls212PostLoginChecks
         var bound = Handshake(Ready(registry, "synthetic212", "c1", now));
         Check(Refused(bound, DevelopmentSignIn("someoneelse", 1), "np-auth-other-account"), "Another account's sign-in accepted on MLS");
         Check(Refused(bound, DevelopmentSignIn("x", 2), "np-auth-refused"), "Invalid development name accepted on MLS");
+        Check(bound.SignIns212 == 0, "A refused sign-in was counted");
         var withRsa = DevelopmentSignIn("synthetic212", 3); withRsa.RsaWords[0] = 1;
         Check(Refused(bound, withRsa, "np-auth-refused"), "Nonzero RSA development sign-in accepted on MLS");
         var partial = DevelopmentSignIn("synthetic212", 4); partial.LastMessage = false;

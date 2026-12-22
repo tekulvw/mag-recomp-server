@@ -29,7 +29,8 @@ namespace Server.Medius
     /// so the lobby's refusal (any kind but 1: <c>preference_unsupported</c>, result 2) logs it as sent.</para>
     /// <para>Join 0x0012, response 0x0013 and cancel 0x0015 keep the v1.0 layouts. Status 0x0264 is filled from
     /// the v1.0 status: players in game, Shadow War score, queue size, minimum and maximum players per type, and
-    /// queue-enabled per faction (the fourth to sixth bool of a type's queue control row). Its other fields (each
+    /// queue-enabled per faction (the last three bools of a type's queue control row, which the client discards;
+    /// <see cref="MagV212QueueControls"/> sends the ones it uses). Its other fields (each
     /// row's u16 and first bool, the control flags and the tail) are unknown and stay zero. The nine v1.0 contract
     /// owners have no known place among the fifteen 2.12 ones, so all fifteen say "no owner" (-1), as v1.0's 255
     /// does.</para>
