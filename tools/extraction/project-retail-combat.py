@@ -489,6 +489,20 @@ def derive_selection(catalog, by_ref, kits):
     return selection
 
 
+def first_turret(raw, filename, root):
+    """The first authored turret of a vehicle properties member. 2.12 APCs list some rows without a key,
+    which the general ZPR reader refuses, so this reads the literal table."""
+    parser = runpy.run_path(str(TOOLS / 'extract-item-catalog.py'))
+    properties = parser['normalize'](parser['Parser'](raw.decode('utf-8-sig'), filename).parse())[root]
+    turrets = properties['Turrets']['TurretProps']
+    if isinstance(turrets, dict):
+        check(list(turrets) == [f'TurretProperties{i}' for i in range(len(turrets))],
+              f'invalid_vehicle_turret_order:{filename}')
+        turrets = list(turrets.values())
+    check(isinstance(turrets, list) and turrets, f'vehicle_without_turret:{filename}')
+    return turrets[0]['TurretProperties']
+
+
 def mounted_weapons(catalog, archive, usages):
     """Each requested mounted usage's primary weapon per faction, from the 2.12 vehicle registry
     (ModifierLevel 0 variant) and its properties file's first turret."""
@@ -513,9 +527,7 @@ def mounted_weapons(catalog, archive, usages):
                   'invalid_vehicle_properties_name:' + str(filename))
             member = SCRIPTS + 'vehicle/' + filename
             raw = read_member(archive, member)
-            properties = helpers['parse_zpr'](raw.decode())[root]
-            turret = properties['Turrets']['TurretProps']['TurretProperties0']['TurretProperties']
-            weapon = turret['Weapon1']
+            weapon = first_turret(raw, filename, root)['Weapon1']
             check(isinstance(weapon, str) and weapon, f'vehicle_without_primary_weapon:{filename}')
             namespace = f'FactionItemList{faction + 1}:'
             matches = [ref for ref, item in catalog['items'].items()

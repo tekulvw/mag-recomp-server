@@ -765,7 +765,7 @@ input identities.
 
 ```sh
 python3 tools/extraction/project-retail-v212-ground-sources.py --source-set retail-v2.12 authored \
-  --game-archive GAME_ARCHIVE --main-archive MAIN_ARCHIVE \
+  --game-archive GAME_ARCHIVE --main-archive MAIN_ARCHIVE --elf ENGINE --native-witnesses WITNESSES \
   --authored-spawns SPAWN_EXTRACTION.json [...] --output AUTHORED.json
 python3 tools/extraction/project-retail-v212-ground-sources.py --source-set retail-v2.12 bind \
   --authored AUTHORED.json --vehicle-slots MAP=VEHICLE_SLOTS.json --spawn-bindings MAP=ROW_SPAWNS.json [...] \
@@ -776,7 +776,11 @@ python3 tools/extraction/project-retail-v212-ground-sources.py --source-set reta
 2.12 authored spawn extraction, with the quaternion of the authored Euler rotation, and every
 variant those points name (2.12 properties: placement offset, health, physical and passenger seats,
 authored and worker maximum occupancy, wheel phantom, destruction blast and hulk names; the 2.12
-render model member). A vehicle type the registry does not define is listed, not aliased. `bind`
+render model member). The engine's old
+vehicle type token resolves to Truck, as in the engine (the `bodies_vehicle_alias` witnesses of the
+dynamic bodies): such a point keeps its authored `vehicle_type_token`, which the numbering names, and gets
+`resolved_vehicle_type_token`, the type its vehicle is created with (four Panama motor-pool points). Any
+other type the registry does not define is listed as unregistered. `bind`
 joins the Domination APC and motor-pool points to the map's server numbering (the vehicle index) and
 the census spawn layer of each captured row (the spawn index) into the `mag_domination_ground_sources_v1` document the Domination
 ground, APC turret and lifecycle projectors read. Rows keep the worker's internal spawn family;
@@ -795,6 +799,40 @@ archive member holding that hulk model (`--bodies-output`). The destruction mate
 the `ground_lifecycle` witness (`--native-witnesses`), and both 2.12 ground property factories must
 load its cell. With six census-bound profiles it also writes the lifecycle (`--output`); the team
 wave interval comes from each profile's own 2.12 level rules and must agree.
+
+## 2.12 Acquisition row, from census to configuration
+
+One row's catalogs, in order. Every step takes `--source-set retail-v2.12` and refuses a v1.0 identity.
+
+1. `build-retail-spawn-catalog.py --pool-bindings`, `add-spawn-facing.py`: the census-bound spawn catalog.
+2. Per map: `project-retail-acquisition-initial-objectives.py`, `project-retail-acquisition-structural.py`
+   (with the interaction inputs), then `project-retail-v212-acquisition-objectives.py`, which adds the hold
+   interaction of the four Escort captures from their authored times and trigger boxes, names the 2.12 rules
+   and ends the initial-load scope; then `project-retail-objective-rewards.py` and `project-retail-frago-rules.py`.
+3. Step 1 again with `--objective-catalog` (the map's finished catalog): the spawn catalog then says that the
+   row has its objective runtime (`has_objectives`), after the census forward links and slots agree with it.
+4. `project-retail-apc-insertion.py`, `project-retail-acquisition-lalo.py`,
+   `project-retail-domination-hospitals.py --mode acquisition`: APC, drop-zone and hospital spawns.
+5. `project-retail-v212-acquisition-ground.py ground`: the complete ground catalog. It adds the Escorts and
+   motor-pool vehicles to the APC catalog and gives APCs and Escorts their driver seats.
+   `... turrets` then binds the APC and Escort gunner variants to the six rows.
+6. `project-retail-acquisition-control.py`, `project-retail-hospital-turrets.py` and `-rockets.py`
+   `--stage bind`, projectile contacts, frag areas, static supply.
+7. `project-retail-v212-acquisition-config.py`: the row's `mag_acquisition_gameplay` configuration and its
+   Arrival collision subset, from those catalogs and the 2.12 level, rules, filter rows and world.
+
+A settled census snapshot can be taken after mission start (every objective already holds its
+mission-started state). Such a row did not observe the level load, so the authored 2.12 initial state
+decides whether an objective was inactive then (`v212_census.inactive_at_load`).
+
+The configuration's damage volumes follow the 2.12 script DamageVolume call
+(`native-targets/v212-acquisition.json`, section `acqcfg_damage_volume`, medium confidence): half extents are
+the authored scale times one half, the centre is raised along world Y by the half height, and the convex
+radius is read from the engine. The Arrival collision subset is only positive evidence for the server's
+upward ray; its 5 m margin is a rule we chose. The authored squad FRAGO lists are read and must be empty.
+
+The combat metadata of a row with driven APCs needs `project-retail-combat.py --mounted-usage
+ground_apc_primary` beside `hospital_primary` and `ground_escort_primary`.
 
 ## 2.12 dynamic bodies
 

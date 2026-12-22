@@ -115,6 +115,25 @@ class LayerReaderTests(unittest.TestCase):
             v212_census.spawn_pool(encode(layer), MAP)
 
 
+class LevelLoadStateTests(unittest.TestCase):
+    @staticmethod
+    def startup(*rows):
+        return {'observed': {name: dict(level_loaded_state=loaded, mission_started_state=started,
+                                        authored_initial_state=authored)
+                             for name, (loaded, started, authored) in enumerate(rows)}}
+
+    def test_the_settled_state_counts_unless_it_was_taken_after_mission_start(self):
+        early = self.startup((0, 1, 0), (0, 0, 0), (3, 3, 0))
+        self.assertEqual([v212_census.inactive_at_load(early, i) for i in range(3)], [True, True, False])
+        # Every objective already holds its mission-started state: the authored start decides.
+        late = self.startup((1, 1, 0), (0, 0, 0), (1, 1, 2))
+        self.assertEqual([v212_census.inactive_at_load(late, i) for i in range(3)], [True, True, False])
+        # Nothing moved at all: that is an observation of inactive objectives.
+        still = self.startup((0, 0, 0), (0, 0, None))
+        self.assertTrue(v212_census.inactive_at_load(still, 1))
+        self.assertFalse(v212_census.inactive_at_load(self.startup((1, 1, None)), 0))
+
+
 class ObjectiveRuntimeTests(unittest.TestCase):
     def test_2_12_slots_and_startup_states_come_from_the_census_only(self):
         runtime = runpy.run_path(str(TOOLS / 'project-retail-objective-runtime.py'))
@@ -301,6 +320,28 @@ class SpawnPoolBindingTests(unittest.TestCase):
         objectives['source']['source_image_sha256'] = source_sets.identity(source_sets.V1, 'engine')
         with self.assertRaisesRegex(SystemExit, 'pool-census objective catalog'):
             self.builder.bind_pool(self.catalog(0), self.layer, {'points': [point]}, objectives, b'objectives')
+
+    def test_an_acquisition_catalog_with_its_objectives_says_so(self):
+        objectives = {'format': 'mag_retail_objective_catalog', 'map_name': MAP,
+                      'source': {'source_image_sha256': ENGINE, 'capture_qualification': 'v212_pool_census',
+                                 'binding_capture_sha256': 'c' * 64},
+                      'objects': [{'token': h(OBJ['a']), 'object_index': 2}]}
+        self.assertFalse(self.builder.bind_pool(self.catalog(1), self.layer)['match_profile']['has_objectives'])
+        result = self.builder.bind_pool(self.catalog(1), self.layer, None, objectives, b'objectives')
+        source = json.loads(result['source'])
+        self.assertTrue(result['match_profile']['has_objectives'])
+        self.assertEqual(source['objective_runtime_activation'],
+                         {'objective_catalog_sha256': sha(b'objectives'), 'binding_capture_sha256': 'c' * 64})
+        self.assertEqual(source['pool_census']['forward_links_for_mode_projectors'], 1)
+        self.assertNotIn('forward_spawns', result['maps'][0])  # the Structural provider activates them
+        with self.assertRaisesRegex(SystemExit, 'for Sabotage and Acquisition'):
+            self.builder.bind_pool(self.catalog(2), self.layer, None, objectives, b'objectives')
+        objectives['objects'][0]['object_index'] = 1
+        with self.assertRaisesRegex(SystemExit, 'differs from the objective catalog'):
+            self.builder.bind_pool(self.catalog(1), self.layer, None, objectives, b'objectives')
+        objectives['source']['initial_load_scope'] = 'pre_mission_start_before_dynamic_creation'
+        with self.assertRaisesRegex(SystemExit, 'not the initial-load one'):
+            self.builder.bind_pool(self.catalog(1), self.layer, None, objectives, b'objectives')
 
     def test_census_without_active_keeps_authored_active_and_sabotage_drop_radius(self):
         # The client's decoded `enabled` byte is not the Active flag: a layer from client files has

@@ -161,7 +161,7 @@ def census_objects(census, authored, classes=None):
                 f'Census class {row["class"]} differs from the authored class of 0x{name:08x}')
         startup = census['startup']
         if startup is not None:
-            require(startup['observed'][name]['level_loaded_state'] == 0,
+            require(v212_census.inactive_at_load(startup, name),
                     f'0x{name:08x} is not inactive at level load')
         by_token[name] = row['object_index']
         objects.append(dict(token=f'0x{name:08x}', object_index=row['object_index'], initial_state=0))

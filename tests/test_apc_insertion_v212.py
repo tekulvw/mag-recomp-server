@@ -101,6 +101,8 @@ class ApcInsertionV212Test(unittest.TestCase):
     def test_project_takes_the_given_vehicle_indices(self):
         from test_apc_projection import invented
         data = invented()
+        pool = data['spawn_catalog']['maps'][0]
+        pool.update(runtime_indices_verified=True, runtime_indices_basis='v212_pool_census_slots')
         slots = {1000: 17, 1003: 2, 1006: 30, 1009: 9}
         provenance = {'vehicle_network_index_policy': 'server', 'v212_vehicle_slots_sha256': 'a' * 64}
         spawn, ground = TOOL['project'](**data, vehicle_indices=slots, index_provenance=provenance)
@@ -108,10 +110,15 @@ class ApcInsertionV212Test(unittest.TestCase):
                          [(9, 1009), (30, 1006), (2, 1003), (17, 1000)])  # spawn order, given indices
         self.assertEqual({p['spawn_point_token']: p['vehicle_index'] for p in ground['passenger_spawns']}, slots)
         source = json.loads(spawn['source'])
+        # The census basis stays, so the drop-zone and hospital projectors can follow.
+        self.assertEqual((spawn['maps'][0]['runtime_indices_basis'], source['note']),
+                         ('v212_pool_census_slots', TOOL['V212_NOTE']))
         self.assertEqual((source['vehicle_network_index_policy'], source['v212_vehicle_slots_sha256']),
                          ('server', 'a' * 64))
+        with self.assertRaisesRegex(ValueError, 'census-bound spawn indices'):
+            TOOL['project'](**invented(), vehicle_indices=slots, index_provenance=provenance)
         with self.assertRaisesRegex(ValueError, 'differ from the APC points'):
-            TOOL['project'](**invented(), vehicle_indices={**slots, 1001: 5}, index_provenance=provenance)
+            TOOL['project'](**data, vehicle_indices={**slots, 1001: 5}, index_provenance=provenance)
         # Without indices the v1.0 local sequence in spawn order is unchanged.
         _, ground = TOOL['project'](**invented())
         self.assertEqual([v['index'] for v in ground['vehicles']], [0, 1, 2, 3])
