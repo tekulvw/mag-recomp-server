@@ -204,52 +204,65 @@ impl<W: Write> Engine<W> {
         }
         Ok(())
     }
-    /// 2.12 Acquisition: each player's team vehicle-wave deadline, sent
-    /// whenever it changes (`MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES`). The
-    /// 2.12 client's vehicle spawn system waits for it before it builds the
-    /// world vehicle of a created GroundVehicle.
+    /// 2.12: the vehicle-wave deadlines each player's client uses, sent
+    /// whenever they change (`MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES`). The
+    /// client keeps one deadline per team and looks it up by the team of the
+    /// vehicle waiting for the wave, not by the player's own. Acquisition
+    /// sends a player its own team's. Domination sends both teams' and only
+    /// while ground vehicles are sent (`MAG_GAMEPLAY_V212_VEHICLES`).
     fn queue_vehicle_wave_deadlines(
         &mut self,
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        if !self
+        let Some(config) = self
             .v212
-            .is_some_and(|dialect| dialect.config().vehicle_wave_deadlines)
-        {
-            return Ok(());
-        }
-        let Some(waves) = self
-            .acquisition_gameplay
             .as_ref()
-            .and_then(|runtime| runtime.vehicle_waves.as_ref())
+            .map(|dialect| dialect.config())
+            .filter(|config| config.vehicle_wave_deadlines)
         else {
             return Ok(());
         };
+        let (waves, published, both_teams) = if let Some(runtime) = &self.acquisition_gameplay {
+            (
+                &runtime.vehicle_waves,
+                &runtime.published_vehicle_deadlines,
+                false,
+            )
+        } else if let Some(world) = &self.domination_gameplay
+            && config.indices.vehicles().ground()
+        {
+            (
+                &world.state.vehicle_waves,
+                &world.state.published_vehicle_deadlines,
+                true,
+            )
+        } else {
+            return Ok(());
+        };
+        let Some(waves) = waves else {
+            return Ok(());
+        };
         let deadlines = [waves.next_timestamp(0)?, waves.next_timestamp(1)?];
-        let published = &self
-            .acquisition_gameplay
-            .as_ref()
-            .expect("vehicle waves")
-            .published_vehicle_deadlines;
         let mut planned = Vec::new();
         for actor in self.peers.values().chain(self.active.iter()) {
             if !actor.ready_for_updates || !actor.entered_game || actor.initial_objects.is_none() {
                 continue;
             }
-            let team = actor.team();
-            let deadline = deadlines[usize::from(team)];
-            if published.get(&actor.reservation.id) == Some(&deadline) {
-                continue;
+            for (team, deadline) in (0u8..).zip(deadlines) {
+                let key = (actor.reservation.id.clone(), team);
+                if !(both_teams || team == actor.team()) || published.get(&key) == Some(&deadline) {
+                    continue;
+                }
+                let packet = replication::TeamVehicleSpawnDeadline {
+                    timestamp_ms: now.as_millis() as u32,
+                    object_index: 0,
+                    team,
+                    deadline_ms: deadline,
+                }
+                .encode_with_profile(self.wire_profile)?;
+                planned.push((key, deadline, packet));
             }
-            let packet = replication::TeamVehicleSpawnDeadline {
-                timestamp_ms: now.as_millis() as u32,
-                object_index: 0,
-                team,
-                deadline_ms: deadline,
-            }
-            .encode_with_profile(self.wire_profile)?;
-            planned.push((actor.reservation.id.clone(), team, deadline, packet));
         }
         if planned.is_empty() {
             return Ok(());
@@ -257,22 +270,27 @@ impl<W: Write> Engine<W> {
         self.record(
             json!({"op":"team_vehicle_wave_deadlines_published",
             "timestamp_ms":now.as_millis() as u64,
-            "recipients":planned.iter().map(|(id,team,deadline,_)| json!({
+            "recipients":planned.iter().map(|((id,team),deadline,_)| json!({
                 "reservation_id":id,"team":team,"deadline_ms":deadline
             })).collect::<Vec<_>>() }),
             wall,
         )?;
-        for (id, _, deadline, packet) in planned {
+        for (key, deadline, packet) in planned {
             if let Some(actor) = self
                 .peers
                 .values_mut()
                 .chain(self.active.iter_mut())
-                .find(|actor| actor.reservation.id == id)
+                .find(|actor| actor.reservation.id == key.0)
             {
                 actor.queue_shared(packet);
             }
             if let Some(runtime) = self.acquisition_gameplay.as_mut() {
-                runtime.published_vehicle_deadlines.insert(id, deadline);
+                runtime.published_vehicle_deadlines.insert(key, deadline);
+            } else if let Some(world) = self.domination_gameplay.as_mut() {
+                world
+                    .state
+                    .published_vehicle_deadlines
+                    .insert(key, deadline);
             }
         }
         Ok(())
@@ -298,3 +316,7 @@ impl<W: Write> Engine<W> {
                 .all(|c| c.terminal.world_id == world_id)
     }
 }
+
+#[cfg(test)]
+#[path = "vehicle_wave_deadline_tests.rs"]
+mod vehicle_wave_deadline_tests;

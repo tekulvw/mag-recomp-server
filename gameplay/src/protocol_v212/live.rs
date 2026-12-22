@@ -290,11 +290,11 @@ pub struct LiveConfig {
     /// its spawns, and the engineer repair tool restores it (also from
     /// critical). Only the hospital's objective destroys the hospital itself.
     pub hospital_turret_wreck: bool,
-    /// Each team's next vehicle wave goes to its players as the GameState
-    /// vehicle spawn deadline (v1.0 field 6 + 2 * team, the same 2.12
-    /// field). The 2.12 client spawns ground vehicles from its own vehicle
-    /// spawn system, which waits for that deadline; v1.0 never needed it.
-    /// On by default for 2.12; `0` turns it off.
+    /// Each team's next vehicle wave goes out as the GameState vehicle spawn
+    /// deadline (v1.0 field 6 + 2 * team, the same 2.12 field). The 2.12
+    /// client looks it up by the team of a vehicle waiting for its wave, to
+    /// start the respawn effect shortly before; v1.0 never needed it. On by
+    /// default for 2.12; `0` turns it off.
     pub vehicle_wave_deadlines: bool,
     /// How long a squad's next automatic order waits after its ordered
     /// objective closes ([`ORDER_HOLD_ENV`]); zero is off.

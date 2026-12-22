@@ -294,8 +294,8 @@ pub(crate) struct Runtime {
     pub(crate) last_ground_update: Option<Duration>,
     pub(crate) vehicle_waves: Option<acquisition_vehicle_waves::VehicleWaves>,
     /// The vehicle-wave deadline each 2.12 player last received, by
-    /// reservation, so a deadline goes out once per change.
-    pub(crate) published_vehicle_deadlines: BTreeMap<String, u32>,
+    /// reservation and team, so a deadline goes out once per change.
+    pub(crate) published_vehicle_deadlines: BTreeMap<(String, u8), u32>,
     structural: Option<crate::acquisition_structural::Runtime>,
     /// Arrivals the 2.12 auto-deliver test lever completed without a driver,
     /// by token: their delivery still costs the defenders its score.
