@@ -217,6 +217,9 @@ pub(crate) fn handle_to_v1(handle: u32) -> Result<u32, &'static str> {
     }
 }
 fn convert_handle(handle: u32, cx: Cx<'_>) -> Result<u32, &'static str> {
+    if cx.direction == Direction::ToV212 && handle != u32::MAX {
+        super::live_vehicles::check_pool((handle >> 24) as u8, handle & 0x007f_ffff)?;
+    }
     let converted = match cx.direction {
         Direction::ToV212 => handle_to_v212(handle),
         Direction::ToV1 => handle_to_v1(handle)?,
@@ -241,8 +244,8 @@ fn convert_handle(handle: u32, cx: Cx<'_>) -> Result<u32, &'static str> {
 pub enum IndexKind {
     Squad,
     Objective,
-    /// A 2.12 defensive emplacement is bound to its level entity's authored
-    /// index (v1.0 type 13, 2.12 type 14).
+    /// A defensive emplacement (v1.0 type 13, 2.12 type 14). Its index is the
+    /// server's choice; both sides stay within the client's pool of 16.
     Emplacement,
 }
 impl IndexKind {
@@ -537,6 +540,13 @@ impl IndexMap {
             if from == u16::MAX || to == u16::MAX {
                 return Err("invalid_v212_index_map");
             }
+            if kind == IndexKind::Emplacement
+                && [from, to]
+                    .iter()
+                    .any(|index| super::live_vehicles::vehicle_pool(13) <= Some(*index))
+            {
+                return Err("invalid_v212_index_map");
+            }
             if pairs.iter().any(|(f, t)| *f == from || *t == to) {
                 return Err("duplicate_v212_index_map");
             }
@@ -780,6 +790,9 @@ pub(super) fn transcode_payload(
                 }
             };
             let to = to.ok_or("v212_seat_object_type_without_counterpart")?;
+            if direction == Direction::ToV212 {
+                super::live_vehicles::check_pool(v1_kind, index as u32)?;
+            }
             let index = match IndexKind::of_v1_type(v1_kind) {
                 Some(remap) => u8::try_from(cx.index(remap, index as u16))
                     .map_err(|_| "v212_seat_object_index_out_of_range")?,

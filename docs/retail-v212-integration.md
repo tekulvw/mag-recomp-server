@@ -455,8 +455,8 @@ to one of them:
 | Variable | Default | Meaning |
 |---|---|---|
 | `MAG_GAMEPLAY_V212_VEHICLES` | none | `,`-separated families sent to 1793 clients: `emplacement`, `turret`, `ground`, `helo`. A family that is off is dropped as above. `turret` applies to the turrets of a family that is on. A life selected at a hospital (with `emplacement` off) or at a vehicle passenger point (with `ground` off) starts on foot at the squad's alternate insertion instead (`spawn_fallback` reason `v212_hospital_not_sent` / `v212_ground_vehicle_not_sent`): the client never received that mount and would get a life it cannot show. |
-| `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements. The 2.12 client binds an emplacement to its level entity's authored index; list indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. |
-| `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client probably binds an emplacement to its hospital by spawn point (field 12) rather than by index; sending the same emplacement at two indices tells. |
+| `MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` | identity | `v1=v212` index pairs for defensive emplacements, both 0-15 (anything else refuses startup). The server chooses the index: the 2.12 client takes any free one and binds the emplacement by its spawn point field, so no map is needed. List indices, packed emplacement handles (damage sources, seats) and CorrectionAck items follow the map. An emplacement whose own index is another pair's target is not sent (`v212_vehicle_index_taken`). |
+| `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` | unset | Test aid: `<v1 index>:<2.12 index>` (both 0-15) sends that one emplacement, at that 2.12 index, and drops every other (`v212_emplacement_filtered`). The 2.12 client binds an emplacement to its hospital by spawn point (field 12), not by index. |
 | `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` | on with `turret` | By default, the Turrets an update creates go out in an update of their own, ahead of the update that creates their parent with its `turret_N` (`v212_turret_created_first`). That update has the same header and only the Turret list: active, owner 0x105, `turret_owner`, inventory. `0` restores the single update. The 2.12 client decodes an update's lists in ascending type order. An emplacement (14) created in the same update as its Turret (21) therefore names a Turret that does not exist yet, and the seat's turret kit is never attached. Live (2026-11-30), only the separate order gave the gunner its tracers, heat bar and hits, and gave other clients the turret's rotation, fire and kills. |
 | `MAG_GAMEPLAY_V212_GROUND_ONLY` | unset | Test aid: `<v1 index>` (0-31) sends that one ground vehicle and its Turrets and drops every other (`v212_ground_filtered`), to bisect a client hang on the ground list. The vehicle keeps its index, so its seats, handles, driver reports and Turret slots need no remap. A life whose spawn would seat it in another vehicle starts on foot (`spawn_fallback` reason `v212_ground_vehicle_not_sent`). |
 | `MAG_GAMEPLAY_V212_GROUND_THROTTLE` | `1` | Fallback: `0` strips the GroundVehicle throttle (2.12 f19, v1.0 28) in both directions (`v212_ground_throttle_stripped`). The width is one constant, `GROUND_THROTTLE_BITS` in `live_vehicles.rs` (10, client-confirmed); stripping cannot fix a wrong width in client reports, only the constant can. |
@@ -467,6 +467,22 @@ to one of them:
 | `MAG_GAMEPLAY_V212_ORDER_HOLD_MS` | `0` (off) | `<ms>` (0–60000): a squad's next automatic (bot-led) order waits this long after the objective its current order names closes (completed or destroyed). The 2.12 client drops that objective's completion banner, XP toast and marker change when the squad's order changes in the same update; 4000 lets them show. Human leaders' own orders are unaffected. Recorded as `v212_order_hold_ms`. |
 | `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
+
+**Vehicle index ranges.** The 2.12 client accepts any free index the server
+names for a ground vehicle (0-31), helo (0-7) or emplacement (0-15), and does
+not check it: an index past the pool makes it read outside it. The worker
+therefore refuses one twice. At load, the ground vehicle, helo, hospital and
+turret catalogs must stay inside the pools, and so must
+`MAG_GAMEPLAY_V212_EMPLACEMENT_INDEX_MAP` and the pool references of
+`MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS` (`turret_N` below 72, spawn point below
+128, or `0xffff`). At send, a vehicle outside its pool is left out of the update
+(`v212_vehicle_index_out_of_pool`), and a handle or a seat naming one refuses the
+update, header only (`v212_vehicle_handle_out_of_pool`). Turret slots are
+derived from the parent's index and stay below 72; a ground vehicle's second
+turret block has slots for indices 0-7 only, so at a higher index it is not sent
+(`v212_turret_without_slot`; the engine writes no second block today). The
+numbers themselves come from `tools/extraction/v212_vehicle_slots.py`
+([native-projectors.md](native-projectors.md)).
 
 A seated character (Character state 14) names its vehicle in the state's
 three user-data bytes: object type, index and seat. The type is renumbered in

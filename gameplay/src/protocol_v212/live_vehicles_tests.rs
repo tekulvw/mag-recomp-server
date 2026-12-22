@@ -67,7 +67,7 @@ fn switched_on_emplacements_go_out_with_sixteen_fields() {
     let (mut b, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (20, 1 << 14));
     assert_eq!(b.read(1).unwrap(), 1);
-    assert_eq!(b.read(16).unwrap(), 11, "the level's authored index");
+    assert_eq!(b.read(16).unwrap(), 11, "the mapped index");
     assert_eq!(b.read(1 + 1).unwrap(), 0b11, "active");
     assert_eq!(b.read(1).unwrap(), 1);
     assert_eq!(b.read(16).unwrap(), 0x105, "owner");
@@ -1315,6 +1315,9 @@ fn ground_create_fields_are_checked() {
         "f3=1",
         "f15=2",
         "f13=256",
+        "f6=72",
+        "f9=0xfffe",
+        "f12=128",
         "f2",
         "2=1",
         "f2=x",
@@ -1380,4 +1383,175 @@ fn vehicle_wave_deadlines_reach_the_212_game_state() {
         deadline_ms: 1,
     };
     assert!(bad.encode_with_profile(retail()).is_err());
+}
+
+/// A v1.0 update whose one list names `index` and sets no field.
+fn bare_vehicle(v1_type: u8, index: u16) -> Vec<u8> {
+    let mut b = BitOut::new();
+    b.write(0x0008, 16).unwrap();
+    b.write(9, 32).unwrap();
+    b.write(0, 32 + 16).unwrap();
+    b.write(1 << v1_type, V1_TYPE_BITS).unwrap();
+    b.write(500, 32).unwrap();
+    b.write(1, 1).unwrap();
+    b.write(index.into(), 16).unwrap();
+    b.write(0, v1_vehicle_codecs(v1_type).unwrap().len())
+        .unwrap();
+    b.write(0, 1).unwrap();
+    b.finish()
+}
+
+#[test]
+fn a_vehicle_outside_the_client_pool_is_never_sent() {
+    let map = IndexMap::default().with_vehicles(
+        super::super::live_vehicles::Vehicles::parse(
+            Some("emplacement,turret,ground,helo"),
+            Some("3"),
+        )
+        .unwrap(),
+    );
+    for (v1_type, v212_type, pool) in [(1, 1, 32), (2, 2, 8), (13, 14, 16)] {
+        let list = |index| to_v212(&bare_vehicle(v1_type, index), 1, u32::MAX, &map);
+        for index in [0, pool - 1] {
+            let done = list(index);
+            assert!(done.notes.is_empty(), "{:?}", done.notes);
+            let (mut b, _, mask) = header_212(&done.bytes);
+            assert_eq!(mask, 1 << v212_type);
+            assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | u64::from(index));
+        }
+        for index in [pool, pool + 1, 0x7fff, 0xffff] {
+            let done = list(index);
+            assert_eq!(done.notes, ["v212_vehicle_index_out_of_pool"]);
+            let (mut b, _, _) = header_212(&done.bytes);
+            assert_eq!(b.read(1).unwrap(), 0, "an empty list");
+        }
+        // The same bound on a handle and on a seated character's vehicle.
+        let cx = Cx {
+            direction: Direction::ToV212,
+            map: &map,
+            fields: &ALL_FIELDS,
+            object: None,
+            seats: None,
+        };
+        for flag in [0, 0x0080_0000] {
+            let handle = u32::from(v1_type) << 24 | flag;
+            assert!(cx.handle(handle | u32::from(pool - 1)).is_ok());
+            for index in [u32::from(pool), 0x007f_ffff] {
+                assert_eq!(
+                    cx.handle(handle | index),
+                    Err("v212_vehicle_handle_out_of_pool")
+                );
+            }
+        }
+        for (index, ok) in [(pool - 1, true), (pool, false)] {
+            let mut seat = BitOut::new();
+            seat.write(14, 8).unwrap();
+            seat.write(v1_type.into(), 8).unwrap();
+            seat.write(index.into(), 8).unwrap();
+            seat.write(0, 8).unwrap();
+            let done = transcode_payload(
+                Codec::CharacterState,
+                &mut seat.reader(),
+                &mut BitOut::new(),
+                cx,
+            );
+            assert_eq!(done.is_ok(), ok, "{v1_type} {index}");
+        }
+    }
+}
+
+/// Any numbering of the pools gives each turret its own slot within the
+/// client's 72, or none.
+#[test]
+fn turret_slots_stay_in_the_client_pool_for_every_vehicle_index() {
+    use super::super::live_vehicles::{Parent, turret_parent, turret_slot};
+    let mut slots = std::collections::BTreeSet::new();
+    for index in 0..=u16::from(u8::MAX) {
+        for block in 0..4 {
+            for (parent, pool) in [(Parent::Emplacement, 16), (Parent::Ground, 32)] {
+                let slot = turret_slot(parent, index, block);
+                let expected = index < pool
+                    && match parent {
+                        Parent::Emplacement => block < 2,
+                        Parent::Ground => block == 0 || (block == 1 && index < 8),
+                    };
+                assert_eq!(slot.is_some(), expected, "{parent:?} {index} {block}");
+                if let Some(slot) = slot {
+                    assert!(slot < 72 && slots.insert(slot));
+                    assert_eq!(turret_parent(slot), Some((parent, index, block)));
+                }
+            }
+        }
+    }
+    assert_eq!(slots.len(), 72);
+}
+
+/// A ground vehicle numbered past 7 has no second turret slot: the vehicle and
+/// its first turret go out, the second block is named in a note.
+#[test]
+fn a_second_ground_turret_without_a_slot_is_named_and_not_sent() {
+    let map = vehicles("ground,turret", None);
+    for (index, notes) in [(7, vec![]), (8, vec!["v212_turret_without_slot"])] {
+        let mut b = BitOut::new();
+        b.write(0x0008, 16).unwrap();
+        b.write(9, 32).unwrap();
+        b.write(0, 32 + 16).unwrap();
+        b.write(1 << 1, V1_TYPE_BITS).unwrap();
+        b.write(500, 32).unwrap();
+        b.write(1, 1).unwrap();
+        b.write(index, 16).unwrap();
+        for field in 0..30 {
+            // The second block's owner (7) and yaw (13).
+            let width = match field {
+                7 => 16,
+                13 => 11,
+                _ => 0,
+            };
+            b.write(u64::from(width > 0), 1).unwrap();
+            if width > 0 {
+                b.write(5, width).unwrap();
+            }
+        }
+        b.write(0, 1).unwrap();
+        let done = to_v212(&b.finish(), 1, u32::MAX, &map);
+        let turret_mask = if notes.is_empty() { 1 << 21 } else { 0 };
+        let (mut b, _, mask) = header_212(&done.bytes);
+        assert_eq!(mask, 1 << 1 | turret_mask);
+        assert_eq!(b.read(1 + 16).unwrap(), 1 << 16 | index);
+        let expected: Vec<_> = notes.into_iter().collect();
+        assert_eq!(
+            done.notes
+                .iter()
+                .copied()
+                .filter(|note| *note == "v212_turret_without_slot")
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn the_emplacement_index_map_stays_in_the_pool_and_never_doubles_an_index() {
+    let with = |list| IndexMap::default().with(IndexKind::Emplacement, list);
+    assert!(with("0=15,15=0").is_ok());
+    for list in ["4=16", "16=4", "3=65534"] {
+        assert_eq!(with(list), Err("invalid_v212_index_map"), "{list}");
+    }
+    // Objective and squad maps keep their own ranges.
+    assert!(
+        IndexMap::default()
+            .with(IndexKind::Objective, "4=16")
+            .is_ok()
+    );
+    // 4=11 alone leaves emplacement 11 without an index of its own.
+    let map = vehicles("emplacement", None);
+    assert!(
+        to_v212(&bare_vehicle(13, 4), 1, u32::MAX, &map)
+            .notes
+            .is_empty()
+    );
+    assert_eq!(
+        to_v212(&bare_vehicle(13, 11), 1, u32::MAX, &map).notes,
+        ["v212_vehicle_index_taken"]
+    );
 }
