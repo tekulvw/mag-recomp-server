@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from test_v212_ground_sources import envelope
+from test_v212_vehicle_slots import numbering
 
 TOOLS = Path(__file__).resolve().parents[1] / 'tools/extraction'
 TOOL = runpy.run_path(str(TOOLS / 'project-retail-apc-insertion.py'))
@@ -51,23 +52,18 @@ class ApcInsertionV212Test(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'game_archive'):
             TOOL['render_v212'](b'v1 archive', b'{}', b'{}', b'{}', b'{}', b'{}')
 
-    def census_layers(self, ground):
-        """Spawn layer (point i at index 4 - i) and Acquisition vehicle layer of one census."""
+    TYPES = (0x4dd03111, 0x4dd03111, 0x4dd03111, 0x4dd03111, 0x77f0dff4)
+
+    def layers(self, points=((0, 3), (1, 3), (2, 3), (3, 3), (4, 9)), types=TYPES, **first_index):
+        """Server numbering of points (i, spawn type) and the spawn layer: point i has family-39 slot 4 - i."""
         spawn = envelope('mag_v212_spawn_pool_bindings', client_entity_family=39, index_basis='slot',
                          pool_order_equals_index=None,
                          points=sorted(({'token': f'0x{0x900 + i:08x}', 'index': 4 - i, 'slot': 4 - i,
                                          'packed_id': f'0x{39 << 24 | 0x800000 | (4 - i):08x}', 'active': True}
                                         for i in range(5)), key=lambda row: row['index']))
-        vehicles = envelope('mag_v212_acquisition_vehicle_bindings',
-                            client_entity_families={'ground': 1, 'helo': 2, 'spawn': 39}, missing=[],
-                            vehicles=[{'point_token': f'0x{0x900 + i:08x}', 'spawn_point_index': 4 - i,
-                                       'spawn_packed_id': f'0x{39 << 24 | 0x800000 | (4 - i):08x}', 'family': 1,
-                                       'slot': slot, 'packed_id': f'0x{1 << 24 | 0x800000 | slot:08x}',
-                                       'vehicle_type_token': vehicle_type, 'phase': 'level_loaded'}
-                                      for i, slot, vehicle_type in ground])
-        for layer in (spawn, vehicles):
-            layer['row'] = {'mode': 'acquisition', 'attacking_faction': 0, 'defending_faction': 1}
-        return json.dumps(vehicles).encode(), json.dumps(spawn).encode()
+        spawn['row'] = {'mode': 'acquisition', 'attacking_faction': 0, 'defending_faction': 1}
+        slots = numbering(MAP, [(0x900 + i, kind, 4 - i, types[i]) for i, kind in points], **first_index)
+        return json.dumps(slots).encode(), json.dumps(spawn).encode()
 
     def authored(self):
         # Points 0-2 are active player APC insertions, 3 an inactive APC, 4 an Escort source.
@@ -77,48 +73,43 @@ class ApcInsertionV212Test(unittest.TestCase):
              'category': 0, 'vehicle_type_token': '0x4dd03111' if kind == 3 else '0x77f0dff4'}
             for i, (kind, active, user) in enumerate(kinds)]}
 
-    def test_apc_vehicle_indices_are_census_ground_slots(self):
-        layers = self.census_layers([(0, 21, '0x4dd03111'), (1, 3, None), (2, 9, '0x4dd03111'),
-                                     (4, 0, '0x77f0dff4')])
+    def test_apc_vehicle_indices_are_the_server_numbers(self):
+        layers = self.layers()
         indices, provenance = TOOL['v212_vehicle_indices'](*layers, self.authored())
-        self.assertEqual(indices, {0x900: 21, 0x901: 3, 0x902: 9})
+        # The Escort (slot 0) and the inactive APC (slot 1) hold numbers 0 and 1; only active APCs are taken.
+        self.assertEqual(indices, {0x900: 4, 0x901: 3, 0x902: 2})
         self.assertEqual(provenance['vehicle_network_index_policy'], TOOL['V212_INDEX_POLICY'])
-        self.assertEqual(provenance['v212_vehicle_bindings_sha256'], TOOL['sha'](layers[0]))
+        self.assertEqual(provenance['v212_vehicle_slots_sha256'], TOOL['sha'](layers[0]))
+        indices, _ = TOOL['v212_vehicle_indices'](*self.layers(ground=16), self.authored())
+        self.assertEqual(indices, {0x900: 20, 0x901: 19, 0x902: 18})
 
-    def test_inconsistent_census_vehicles_are_refused(self):
+    def test_a_numbering_that_does_not_fit_is_refused(self):
         authored = self.authored()
-        cases = [
-            ([(0, 21, None), (1, 3, None)], 'authored active APC'),  # an active APC point without a vehicle
-            ([(0, 21, None), (1, 3, None), (2, 9, None), (3, 4, None)], 'authored active APC'),  # inactive APC
-            ([(0, 21, '0x77f0dff4'), (1, 3, None), (2, 9, None)], 'authored type'),
-            ([(0, 21, None), (1, 21, None), (2, 9, None)], 'ground slot 21'),
-            ([(0, 32, None), (1, 3, None), (2, 9, None)], 'census ground slot'),
-        ]
-        for ground, message in cases:
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                TOOL['v212_vehicle_indices'](*self.census_layers(ground), authored)
-        vehicles, spawn = self.census_layers([(0, 21, None), (1, 3, None), (2, 9, None)])
-        other = json.loads(spawn)
-        other['source']['census_sha256'] = ['e' * 64]
-        with self.assertRaisesRegex(ValueError, 'different censuses'):
-            TOOL['v212_vehicle_indices'](vehicles, json.dumps(other).encode(), authored)
-        moved = json.loads(vehicles)
-        moved['vehicles'][0]['spawn_point_index'] = 3
-        with self.assertRaisesRegex(ValueError, 'spawn index disagrees'):
-            TOOL['v212_vehicle_indices'](json.dumps(moved).encode(), spawn, authored)
+        with self.assertRaisesRegex(ValueError, 'no ground number for spawn 0x00000900'):
+            TOOL['v212_vehicle_indices'](*self.layers(((1, 3), (2, 3))), authored)
+        with self.assertRaisesRegex(ValueError, 'another authored vehicle'):
+            TOOL['v212_vehicle_indices'](*self.layers(types=(0x77f0dff4, *self.TYPES[1:])), authored)
+        with self.assertRaisesRegex(ValueError, 'another authored vehicle'):  # numbered as a motor pool
+            TOOL['v212_vehicle_indices'](*self.layers(((0, 7), (1, 3), (2, 3))), authored)
+        slots, spawn = self.layers()
+        moved = json.loads(spawn)
+        for row, slot in zip(moved['points'], (0, 1, 2, 3, 9)):
+            row.update(index=slot, slot=slot, packed_id=f'0x{39 << 24 | 0x800000 | slot:08x}')
+        with self.assertRaisesRegex(ValueError, 'not the family-39 slot'):
+            TOOL['v212_vehicle_indices'](slots, json.dumps(moved).encode(), authored)
 
     def test_project_takes_the_given_vehicle_indices(self):
         from test_apc_projection import invented
         data = invented()
         slots = {1000: 17, 1003: 2, 1006: 30, 1009: 9}
-        provenance = {'vehicle_network_index_policy': 'census', 'v212_vehicle_bindings_sha256': 'a' * 64}
+        provenance = {'vehicle_network_index_policy': 'server', 'v212_vehicle_slots_sha256': 'a' * 64}
         spawn, ground = TOOL['project'](**data, vehicle_indices=slots, index_provenance=provenance)
         self.assertEqual([(v['index'], v['spawn_point_token']) for v in ground['vehicles']],
-                         [(9, 1009), (30, 1006), (2, 1003), (17, 1000)])  # spawn order, census slots
+                         [(9, 1009), (30, 1006), (2, 1003), (17, 1000)])  # spawn order, given indices
         self.assertEqual({p['spawn_point_token']: p['vehicle_index'] for p in ground['passenger_spawns']}, slots)
         source = json.loads(spawn['source'])
-        self.assertEqual((source['vehicle_network_index_policy'], source['v212_vehicle_bindings_sha256']),
-                         ('census', 'a' * 64))
+        self.assertEqual((source['vehicle_network_index_policy'], source['v212_vehicle_slots_sha256']),
+                         ('server', 'a' * 64))
         with self.assertRaisesRegex(ValueError, 'differ from the APC points'):
             TOOL['project'](**invented(), vehicle_indices={**slots, 1001: 5}, index_provenance=provenance)
         # Without indices the v1.0 local sequence in spawn order is unchanged.
@@ -159,7 +150,7 @@ class ApcCrewV212Test(unittest.TestCase):
             CREW['upgrade_ground'](ground, set(range(4)))
 
     def test_2_12_crew_counts_come_from_the_catalog_sources(self):
-        # Three APCs and two Escorts at census slots: the worker's 2.12 crew needs every source driven.
+        # Three APCs and two Escorts at any indices: the worker's 2.12 crew needs every source driven.
         seats = {f: (list(range(5, 16)), 11) for f in range(3)}
         apcs, escorts = [20, 3, 11], [0, 7]
         ground = {'schema_version': 1,

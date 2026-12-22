@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools/extraction/join-v212-pool-census.py'
@@ -26,6 +27,11 @@ def packed(family, slot):
     return h(family << 24 | 0x800000 | slot)
 
 
+def server(family, slot):
+    """(object ID, name token) of an entity our server created: no 0x800000 flag, `Vehicle<object ID>`."""
+    return h(family << 24 | slot), J['server_name_token'](family << 24 | slot)
+
+
 def enum(value):
     return {'type': 'enum', 'raw_hex': 'deadbeef00000001' + '00000000' + f'{value:02x}'}
 
@@ -38,8 +44,6 @@ SPAWN = {'s0': 0x33330001, 's1': 0x33330002, 'fwd': 0x33330003, 'hosp': 0x333300
 SUPPLY = {'p0': 0x44440001, 'p1': 0x44440002}
 PLATOON = 0x55550001
 HELO_TYPE = 0x66660001
-APC = {'a': 0x33330011, 'b': 0x33330012}
-APC_TYPE = 0x66660003
 CENSUS = runpy.run_path(str(ROOT / 'tools/extraction/v212_census.py'))
 
 
@@ -62,9 +66,16 @@ def neutral():
         'squads': [{'team': 0, 'platoon': 0, 'squad': 0, 'spawns': [h(SPAWN['s0']), h(SPAWN['fwd'])]}],
         'forward_spawns': [{'objective_token': h(OBJ['a']), 'spawn_token': h(SPAWN['fwd']), 'fsp_type': 1}],
         'supply': [{'token': h(SUPPLY['p0']), 'authored_order': 0}, {'token': h(SUPPLY['p1']), 'authored_order': 1}],
-        'emplacements': [{'spawn_token': h(SPAWN['hosp'])}],
         'platoons': [{'token': h(PLATOON)}],
     }
+
+
+def neutral_with(names):
+    """The authored fixture without squads and links, keeping only these spawn points."""
+    doc = neutral()
+    keep = {h(SPAWN[name]) for name in names}
+    doc.update(spawns=[row for row in doc['spawns'] if row['token'] in keep], squads=[], forward_spawns=[])
+    return doc
 
 
 def entry(family, slot, token, cls, creator='level_load', **extra):
@@ -72,6 +83,11 @@ def entry(family, slot, token, cls, creator='level_load', **extra):
            'class': cls, 'created_by': creator}
     row.update(extra)
     return row
+
+
+def server_entry(number, slot, cls):
+    object_id, name = server(number, slot)
+    return dict(entry(number, slot, None, cls, creator='dynamic'), packed_id=object_id, token=name)
 
 
 def family(name, entries, order=None):
@@ -98,8 +114,7 @@ def loaded_phase(states=(0, 0, 0)):
             '39': family('spawn', spawns),
             '45': family('supply', [entry(45, 7, SUPPLY['p1'], 'SupplyPoint', allocation_ordinal=0),
                                     entry(45, 9, SUPPLY['p0'], 'SupplyPoint', allocation_ordinal=1)]),
-            '14': family('emplacement', [entry(14, 0, None, 'Emplacement', creator='dynamic', allocation_ordinal=0,
-                                               links={'spawn_packed_id': packed(39, 3)})]),
+            '14': family('emplacement', [server_entry(14, 0, 'Emplacement')]),
             '11': family('platoon', [entry(11, 4, PLATOON, 'Platoon')]),
         },
         'spawn_pool_order': [packed(39, 1), packed(39, 0), packed(39, 2), packed(39, 3), packed(39, 4)],
@@ -118,8 +133,7 @@ def started_phase():
 
 def wave_phase():
     return {'phase': 'first_spawn_wave', 'families': {'2': family('helo', [
-        entry(2, 0, None, 'HeloVehicle', creator='dynamic',
-              links={'spawn_packed_id': packed(39, 4), 'vehicle_type_token': h(HELO_TYPE)})])}}
+        server_entry(2, 0, 'HeloVehicle')])}}
 
 
 def census(mode='domination', phases=None, **row):
@@ -226,23 +240,20 @@ class PoolCensusJoinTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'every spawn entry or none'):
             joined(doc)
 
-    def test_supply_and_emplacement_slots_keep_allocation_order(self):
+    def test_supply_slots_keep_allocation_order(self):
         layer = joined()['supply-bindings']
         self.assertEqual(layer['supply']['client_entity_family'], 45)
         self.assertEqual([(row['token'], row['slot'], row['allocation_ordinal'], row['authored_order'])
                           for row in layer['supply']['providers']],
                          [(h(SUPPLY['p1']), 7, 0, 1), (h(SUPPLY['p0']), 9, 1, 0)])
-        self.assertEqual(layer['emplacements']['entries'], [{
-            'token': None, 'spawn_token': h(SPAWN['hosp']), 'spawn_point_index': 3, 'slot': 0,
-            'packed_id': packed(14, 0), 'allocation_ordinal': 0}])
+        self.assertNotIn('emplacements', layer)
+        self.assertNotIn('turrets', layer)
 
     def test_domination_core_layer(self):
         layer = joined()['domination-core-bindings']
         self.assertEqual(layer['sim_schedule'], {'ordered_tokens': [h(OBJ['c']), h(OBJ['a']), h(OBJ['b'])]})
         self.assertEqual(layer['platoons'], [{'token': h(PLATOON), 'slot': 4}])
-        self.assertEqual(layer['aircraft'], [{
-            'point_token': h(SPAWN['helo']), 'spawn_point_index': 4, 'spawn_packed_id': packed(39, 4), 'family': 2,
-            'slot': 0, 'packed_id': packed(2, 0), 'vehicle_type_token': h(HELO_TYPE), 'phase': 'first_spawn_wave'}])
+        self.assertNotIn('aircraft', layer)
         self.assertEqual([row['client_network_index'] for row in layer['mission_start']], [0, 1, 2])
         self.assertEqual(layer['poses'][2]['object_index'], 2)
 
@@ -255,57 +266,99 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual(core['sim_schedule'], {'ordered_tokens': [h(OBJ['c']), h(OBJ['a']), h(OBJ['b'])]})
         self.assertEqual([note.split(':')[0] for note in core['missing']],
                          ['mission_start', 'owners', 'fsp_contracts', 'squads', 'squad contents'])
-        self.assertNotIn('acquisition-vehicle-bindings', layers)
-        self.assertNotIn('acquisition-vehicle-bindings', joined())
 
-    def acquisition_ground(self, ground_entries, apc_type=APC_TYPE):
-        """An Acquisition row with two authored APC points (spawn slots 5, 6) and census ground entries."""
-        authored = neutral()
-        authored['spawns'] += [{'token': h(APC[name]), 'team': 0, 'spawn_type': 3, 'vehicle_type_token': h(apc_type)}
-                               for name in ('a', 'b')]
-        phase = loaded_phase()
-        spawns = phase['families']['39']['entries']
-        spawns += [entry(39, 5, APC['a'], 'SpawnPoint', active=True), entry(39, 6, APC['b'], 'SpawnPoint', active=True)]
-        phase['families']['39']['count'] = len(spawns)
-        phase['spawn_pool_order'] += [packed(39, 5), packed(39, 6)]
-        if ground_entries is not None:
-            phase['families']['1'] = family('ground', ground_entries)
-        return joined(census('acquisition', phases=[phase]), authored)
+    def test_server_created_families_are_reported_with_their_name_check_and_never_joined(self):
+        self.assertEqual(server(1, 0x10), ('0x01000010', h(zlib.crc32(b'vehicle1000010'))))
+        for mode in ('domination', 'acquisition'):
+            layers = joined(census(mode))
+            self.assertEqual([name for name in layers if 'vehicle' in name], [])
+            for layer in layers.values():
+                rows = {row['family']: row for row in layer['server_created']}
+                self.assertEqual(sorted(rows), [1, 2, 14, 21])
+                self.assertEqual([(rows[f]['slots'], rows[f].get('server_named'), rows[f].get('not_server_named'))
+                                  for f in (1, 2, 14)], [([], 0, []), ([0], 1, []), ([0], 1, [])])
+                self.assertEqual(layer['replicated_entries'], [])
+        # An entry the client created itself, one with another name, and one whose name is a server
+        # name but whose ID says otherwise: none passes the check.
+        for change in ({'packed_id': packed(14, 0), 'token': h(SPAWN['hosp'])}, {'token': h(SPAWN['hosp'])},
+                       {'token': server(14, 1)[1]}, {'packed_id': packed(14, 0)}):
+            doc = census()
+            for phase in doc['phases'][:2]:
+                phase['families']['14']['entries'][0].update(change)
+            report = joined(doc)['spawn-pool-bindings']['server_created'][2]
+            self.assertEqual((report['server_named'], [row['slot'] for row in report['not_server_named']]), (0, [0]))
 
-    def test_acquisition_rows_get_a_ground_vehicle_layer_with_census_slots(self):
-        # Allocation order differs from spawn order: the later spawn point holds the lower slot.
-        layers = self.acquisition_ground([
-            entry(1, 9, APC['a'], 'GroundVehicle'),
-            entry(1, 4, None, 'GroundVehicle', creator='dynamic',
-                  links={'spawn_packed_id': packed(39, 6), 'vehicle_type_token': h(APC_TYPE)})])
-        self.assertNotIn('domination-core-bindings', layers)
-        layer = layers['acquisition-vehicle-bindings']
-        self.assertEqual(layer['format'], 'mag_v212_acquisition_vehicle_bindings')
-        self.assertEqual(layer['client_entity_families'], {'ground': 1, 'helo': 2, 'spawn': 39})
-        self.assertEqual(layer['missing'], [])
-        self.assertEqual([(row['point_token'], row['spawn_point_index'], row['family'], row['slot'], row['packed_id'],
-                           row['vehicle_type_token']) for row in layer['vehicles']],
-                         [(h(APC['b']), 6, 1, 4, packed(1, 4), h(APC_TYPE)),
-                          (h(APC['a']), 5, 1, 9, packed(1, 9), h(APC_TYPE))])
-        links = CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['ACQUISITION_VEHICLE_LAYER'])
-        self.assertEqual({point: row['slot'] for point, row in links['ground'].items()}, {APC['a']: 9, APC['b']: 4})
+    def test_turrets_are_server_derived_whatever_their_tag(self):
+        families = {13: [(0, OBJ['a']), (1, OBJ['b']), (2, OBJ['c'])], 39: [(0, SPAWN['s0']), (1, SPAWN['fwd'])],
+                    21: [(slot, 0x25ed4cb7) for slot in range(3)]}
+        doc = client_doc('settled', families)
+        for row in doc['families']['21']['rows']:
+            row['source'] = 'level'
+        layers = J['join'](J['load_census'](raw(doc)), J['load_authored']([('a', raw(neutral_with(('s0', 'fwd'))))], MAP))
+        for name, layer in layers.items():
+            report = layer['server_created'][3]
+            self.assertEqual((report['family'], report['slots']), (21, [0, 1, 2]))
+            self.assertIn('level data', report['reason'])
+            body = {key: value for key, value in layer.items() if key not in ('server_created', 'source')}
+            self.assertNotIn('0x25ed4cb7', json.dumps(body), name)
+        # Our own objects may differ between joins (destroyed, respawned): noted, the rest still joins.
+        doc['families']['21'].update(consistent=False, rows=None)
+        doc['excluded'] = [{'file': 'x', 'type': 14, 'reason': 'synthetic'}]
+        report = J['join'](J['load_census'](raw(doc)), J['load_authored']([('a', raw(neutral_with(('s0', 'fwd'))))], MAP))[
+            'spawn-pool-bindings']['server_created']
+        self.assertEqual([row['unread'] for row in report],
+                         [[], [], ['excluded by the normaliser: synthetic'], ['differs between joins']])
 
-    def test_acquisition_vehicle_layer_refusals_and_missing_ground(self):
-        layer = self.acquisition_ground(None)['acquisition-vehicle-bindings']
-        self.assertEqual((layer['vehicles'], layer['missing']), ([], ['ground: no ground family (1) in the census']))
-        with self.assertRaisesRegex(ValueError, 'type differs'):
-            self.acquisition_ground([entry(1, 0, None, 'GroundVehicle', creator='dynamic',
-                                           links={'spawn_packed_id': packed(39, 5), 'vehicle_type_token': h(0x1234)})])
-        layer = self.acquisition_ground([entry(1, 40, APC['a'], 'GroundVehicle')])['acquisition-vehicle-bindings']
-        with self.assertRaisesRegex(ValueError, 'census ground slot'):  # past the worker's 32 ground indices
-            CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['ACQUISITION_VEHICLE_LAYER'])
-        layer = self.acquisition_ground([entry(1, 3, APC['a'], 'GroundVehicle'),
-                                         entry(1, 7, None, 'GroundVehicle', creator='dynamic',
-                                               links={'spawn_packed_id': packed(39, 5)})])['acquisition-vehicle-bindings']
-        with self.assertRaisesRegex(ValueError, 'name the spawn point'):
-            CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['ACQUISITION_VEHICLE_LAYER'])
-        with self.assertRaisesRegex(ValueError, 'Expected a mag_v212_domination_core_bindings'):
-            CENSUS['vehicle_links'](raw(layer), MAP, CENSUS['CORE_LAYER'])
+    def link_files(self, *states, offsets=(None, 15000, 60000)):
+        """Settled and timed files; each state maps a spawn slot to its linked (family, slot) or a dict."""
+        families = {13: [(0, OBJ['a']), (1, OBJ['b']), (2, OBJ['c'])],
+                    39: [(0, SPAWN['s0']), (1, SPAWN['fwd']), (2, SPAWN['s1']), (3, SPAWN['hosp']), (4, SPAWN['helo'])]}
+        files = []
+        for offset, links in zip(offsets, states):
+            decoded = {(39, slot): {'linked': None} for slot in range(5)}
+            decoded.update({(13, slot): {'state': 0} for slot in range(3)})
+            for slot, link in links.items():
+                decoded[(39, slot)]['linked'] = link if not isinstance(link, tuple) else {
+                    'family': link[0], 'slot': link[1], 'token': server(*link)[1], 'source': 'replicated'}
+            doc = client_doc('settled' if offset is None else 'timed', families, decoded)
+            if offset is not None:
+                doc['offset_ms'] = offset
+            files.append((str(offset), raw(doc)))
+        return J['join'](J['load_census_group'](files),
+                         J['load_authored']([('a', raw(neutral()))], MAP))['spawn-pool-bindings']
+
+    def test_spawn_links_come_from_the_latest_timed_snapshot(self):
+        def links(layer):
+            return [(row['spawn_token'], row['spawn_slot'], row['family'], row['slot'], row['server_named'],
+                     row['snapshot']['offset_ms']) for row in layer['server_links']]
+
+        # The first Baku capture: nothing linked at settle, every hospital at +15 s. Not a conflict.
+        layer = self.link_files({}, {3: (14, 5)}, {3: (14, 5), 4: (2, 1)})
+        self.assertEqual(links(layer), [(h(SPAWN['hosp']), 3, 14, 5, True, 60000), (h(SPAWN['helo']), 4, 2, 1, True, 60000)])
+        self.assertEqual([row['changed'] for row in layer['server_links']], [[], []])
+        self.assertEqual([row['offset_ms'] for row in layer['link_snapshots']], [60000, 15000])
+        self.assertEqual(layer['server_links'][0]['snapshot'], {'phase': 'mission_late', 'offset_ms': 60000})
+        # A link the latest snapshot no longer has (vehicle gone) stays, with the snapshot it came from.
+        layer = self.link_files({}, {3: (14, 5)}, {})
+        self.assertEqual(links(layer), [(h(SPAWN['hosp']), 3, 14, 5, True, 15000)])
+        # The latest value wins; an earlier timed one that differs is named.
+        layer = self.link_files({}, {3: (14, 5)}, {3: (14, 6)})
+        self.assertEqual(links(layer)[0][3], 6)
+        self.assertEqual(layer['server_links'][0]['changed'],
+                         [{'packed_id': server(14, 5)[0], 'snapshot': {'phase': 'mission_started', 'offset_ms': 15000}}])
+        # Never from the settled snapshot, nor from a timed one before +15 s.
+        layer = self.link_files({3: (14, 5)})
+        self.assertEqual((layer['server_links'], layer['link_snapshots']), ([], []))
+        layer = self.link_files({}, {3: (14, 5)}, offsets=(None, 5000))
+        self.assertEqual((layer['server_links'], layer['link_snapshots']), ([], []))
+        layer = self.link_files({3: (14, 1)}, {3: (14, 5)}, offsets=(None, 15000))
+        self.assertEqual([(row['slot'], row['changed']) for row in layer['server_links']], [(5, [])])
+        # Unresolved in the latest, read in an earlier one; unresolved in all.
+        self.assertEqual(self.link_files({}, {3: (14, 5)}, {3: 'unresolved'})['unresolved_links'], [])
+        self.assertEqual(self.link_files({}, {}, {3: 'unresolved'})['unresolved_links'], [h(SPAWN['hosp'])])
+        # A link to an entity without a server name is kept and says so.
+        layer = self.link_files({}, {3: {'family': 14, 'slot': 5, 'token': h(SPAWN['hosp']), 'source': 'replicated'}})
+        self.assertFalse(layer['server_links'][0]['server_named'])
 
     def test_census_identity_refusals(self):
         cases = []
@@ -443,7 +496,7 @@ class PoolCensusJoinTests(unittest.TestCase):
                 self.assertEqual(model['spawns'][h(SPAWN['fwd'])]['kind'], 'alternate')
                 self.assertEqual(model['spawns'][h(SPAWN['fwd'])]['spawn_type_name'], 'SpawnPointBasic')
         model = J['load_authored']([('a', raw(domination))], MAP)
-        self.assertEqual(model['emplacement_spawns'], {h(SPAWN['hosp'])})
+        self.assertIn(h(SPAWN['hosp']), model['spawns'])
         stale = copy.deepcopy(domination)
         stale['source_archive_sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'not over the 2.12 game archive'):
@@ -457,8 +510,7 @@ class PoolCensusJoinTests(unittest.TestCase):
         settled = client_doc('settled', {
             13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c']), (3, 0x12340000)],
             39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']), (4, SPAWN['helo'])],
-            45: [(0, SUPPLY['p1']), (1, SUPPLY['p0'])],
-            14: [(0, SPAWN['hosp'])]})
+            45: [(0, SUPPLY['p1']), (1, SUPPLY['p0'])]})
         request = client_doc('request', {2: [(0, SPAWN['helo'])]})
         census_doc = J['load_census_group']([('settled', raw(settled)), ('request', raw(request))])
         self.assertEqual(sorted(census_doc['phases']), ['first_spawn_wave', 'level_loaded'])
@@ -485,11 +537,9 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual([(row['token'], row['slot'], row['allocation_ordinal'])
                           for row in supply['supply']['providers']], [(h(SUPPLY['p1']), 0, 0), (h(SUPPLY['p0']), 1, 1)])
         self.assertEqual(supply['supply']['allocation_order'], 'ascending_slot')
-        self.assertEqual(supply['emplacements']['entries'][0]['spawn_token'], h(SPAWN['hosp']))
-        self.assertEqual(supply['emplacements']['entries'][0]['spawn_point_index'], 3)
         core = layers['domination-core-bindings']
-        self.assertEqual([(row['point_token'], row['family'], row['phase']) for row in core['aircraft']],
-                         [(h(SPAWN['helo']), 2, 'first_spawn_wave')])
+        # The request file's helo names its spawn point, not `Vehicle<object ID>`: it is flagged.
+        self.assertEqual([row['slot'] for row in core['server_created'][1]['not_server_named']], [0])
         self.assertEqual([note.split(':')[0] for note in core['missing']],
                          ['mission_start', 'owners', 'fsp_contracts', 'triggers', 'squads',
                           'squad contents', 'platoons'])
@@ -517,7 +567,6 @@ class PoolCensusJoinTests(unittest.TestCase):
         """Settled + timed (+15 s, +60 s) client files with the final F3b decoded fields."""
         families = {13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c'])],
                     39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']), (4, SPAWN['helo'])],
-                    14: [(0, SPAWN['hosp'])], 2: [(0, SPAWN['helo'])],
                     9: [(0, 0x77770000)], 11: [(4, PLATOON)]}
 
         def objectives(states):
@@ -583,14 +632,13 @@ class PoolCensusJoinTests(unittest.TestCase):
                          {'unresolved_objectives': [], 'authored_only': [], 'census_only': [],
                           'fsp_type_differences': []})
         self.assertEqual(spawns['unresolved_links'], [])
-        supply = layers['supply-bindings']
-        self.assertEqual(supply['emplacements']['entries'][0]['spawn_token'], h(SPAWN['hosp']))
+        self.assertEqual([(row['spawn_token'], row['family'], row['slot']) for row in spawns['server_links']],
+                         [(h(SPAWN['hosp']), 14, 0), (h(SPAWN['helo']), 2, 0)])
         core = layers['domination-core-bindings']
         self.assertEqual([row['client_network_index'] for row in core['mission_start']], [0, 1, 2])
         self.assertEqual(core['sim_schedule'], {'ordered_tokens': [h(OBJ['b']), h(OBJ['c']), h(OBJ['a'])]})
         self.assertEqual({row['owner_team'] for row in core['owners']}, {1})
         self.assertEqual(core['fsp_contracts'], spawns['forward_spawns'])
-        self.assertEqual(core['aircraft'][0]['point_token'], h(SPAWN['helo']))
         self.assertEqual(core['platoons'], [{'token': h(PLATOON), 'slot': 4}])
         self.assertEqual(core['squads'], [{'token': h(0x77770000), 'slot': 0}])
         self.assertEqual([note.split(':')[0] for note in core['missing']], ['triggers', 'squad contents'])
@@ -624,9 +672,9 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual(spawns['forward_spawns'], [])
         self.assertEqual(spawns['forward_spawn_comparison']['unresolved_objectives'], [h(OBJ['a'])])
         self.assertEqual(spawns['forward_spawn_comparison']['authored_only'], [[h(OBJ['a']), h(SPAWN['fwd'])]])
-        self.assertEqual(spawns['unresolved_links'], [h(SPAWN['hosp'])])
-        # The emplacement still joins its field hospital by the creator's name token.
-        self.assertEqual(layer['supply-bindings']['emplacements']['entries'][0]['spawn_token'], h(SPAWN['hosp']))
+        # Only the settled link is unresolved; the timed snapshots have it.
+        self.assertEqual(spawns['unresolved_links'], [])
+        self.assertEqual(len(spawns['server_links']), 2)
         # State 13 is a valid 2.12 objective state.
         doc = copy.deepcopy(settled)
         for row in doc['families']['13']['rows']:
@@ -812,10 +860,9 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual(spawns['replicated_entries'], [{'family': 39, 'slot': 5, 'packed_id': h(39 << 24 | 5),
                                                          'token': h(0x33339999)}])
         self.assertEqual(spawns['forward_spawns'][0]['spawn_token'], h(SPAWN['fwd']))
-        turrets = layers['supply-bindings']['turrets']
-        self.assertEqual([(row['slot'], row['generic_token'], row['parent']) for row in turrets], [
-            (0, '0x25ed4cb7', {'family': 37, 'slot': 0, 'token': h(0x44445555), 'source': 'level', 'allocated': True}),
-            (1, '0x25ed4cb7', {'family': 14, 'slot': 3, 'token': None, 'source': None, 'allocated': False})])
+        self.assertEqual(spawns['server_created'][3]['slots'], [0, 1])
+        self.assertEqual([entry['parent']['family'] for entry in
+                          census['phases']['level_loaded']['families'][21]['by_slot'].values()], [37, 14])
         # A link to an unallocated slot is refused.
         bad = copy.deepcopy(doc)
         bad['families']['13']['rows'][2]['decoded']['forward_spawn']['allocated'] = False
@@ -878,57 +925,11 @@ class PoolCensusJoinTests(unittest.TestCase):
         self.assertEqual([(row['index'], row['enabled'], row['active']) for row in spawns['points']],
                          [(0, False, None), (1, False, None), (2, True, None), (3, False, None),
                           (4, False, None)])
-        self.assertEqual(spawns['other_links'], [{'token': h(SPAWN['fwd']), 'slot': 1, 'linked_family': 37,
-                                                  'linked_packed_id': packed(37, 0),
-                                                  'linked_token': h(0x77770037)}])
-        self.assertEqual(spawns['unresolved_links'], [])
-        self.assertEqual(layers['supply-bindings']['emplacements']['entries'], [])
+        self.assertEqual(spawns['other_links'], [{
+            'spawn_token': h(SPAWN['fwd']), 'spawn_slot': 1, 'family': 37, 'slot': 0, 'packed_id': packed(37, 0),
+            'token': h(0x77770037), 'snapshot': {'phase': 'mission_started', 'offset_ms': 15000}, 'changed': []}])
+        self.assertEqual((spawns['unresolved_links'], spawns['server_links']), ([], []))
         CENSUS['spawn_pool'](raw(spawns), MAP)
-
-    def test_ground_and_emplacement_families_suspected_server_replicated(self):
-        families = {13: [(0, OBJ['a']), (1, OBJ['b']), (2, OBJ['c'])],
-                    39: [(0, SPAWN['s0']), (1, SPAWN['fwd']), (2, SPAWN['s1']), (3, SPAWN['hosp']),
-                         (4, SPAWN['helo'])],
-                    1: [(0, 0x77770001)], 14: [(0, SPAWN['hosp'])]}
-        authored = neutral()
-
-        def layers(doc):
-            return J['join'](J['load_census'](raw(doc)), J['load_authored']([('a', raw(authored))], MAP))
-
-        # Domination with IDs that encode the slot: both families are used, nothing is flagged.
-        result = layers(client_doc('settled', families))
-        self.assertEqual(result['supply-bindings']['server_replicated_suspect'], [])
-        self.assertEqual(len(result['supply-bindings']['emplacements']['entries']), 1)
-        # An emplacement whose object ID does not encode its slot: the family is set aside and flagged.
-        doc = client_doc('settled', families)
-        doc['families']['14']['rows'][0]['packed_id'] = h(0x0e000123)
-        result = layers(doc)
-        flagged = [{'family': 14, 'reason': 'object IDs do not encode family/slot'}]
-        for layer in result.values():
-            self.assertEqual(layer['server_replicated_suspect'], flagged)
-        self.assertEqual(result['supply-bindings']['emplacements']['entries'], [])
-        self.assertIn('family 14 server_replicated_suspect, not used: object IDs do not encode family/slot',
-                      result['supply-bindings']['source']['unresolved'])
-        # The normaliser set the family aside itself.
-        doc = client_doc('settled', {k: v for k, v in families.items() if k != 14})
-        doc['excluded'] = [{'file': 'pool-census-001.json', 'type': 14,
-                            'reason': 'server_replicated_suspect: object IDs do not encode family/slot'}]
-        self.assertEqual([item['family'] for item in layers(doc)['objective-slot-bindings']
-                          ['server_replicated_suspect']], [14])
-        # Acquisition rows: families 1 and 14 are never used from client files.
-        doc = client_doc('settled', families)
-        doc['row'].update(mode='acq', mode_enum=1, profile_id='mode1-attack0-defend2')
-        doc['label'] = f'acq/{MAP}/mode1-attack0-defend2'
-        result = layers(doc)
-        self.assertEqual([item['family'] for item in result['spawn-pool-bindings']['server_replicated_suspect']],
-                         [1, 14])
-        self.assertEqual(result['acquisition-vehicle-bindings']['server_replicated_suspect'],
-                         result['spawn-pool-bindings']['server_replicated_suspect'])
-        # A census that flags a family must not carry it.
-        draft = census()
-        draft['server_replicated_suspect'] = [{'family': 14, 'reason': 'synthetic'}]
-        with self.assertRaisesRegex(ValueError, 'server_replicated_suspect but present'):
-            J['load_census'](raw(draft))
 
     def test_spawn_extraction_gives_authored_squad_lists_with_drop_zones(self):
         sets = J['source_sets']

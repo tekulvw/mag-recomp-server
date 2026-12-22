@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'tools/extraction'
 sys.path.insert(0, str(TOOLS))
 import source_sets  # noqa: E402
+from test_v212_vehicle_slots import numbering  # noqa: E402
 
 V1, V212 = source_sets.V1, source_sets.V212
 PATHS = runpy.run_path(str(TOOLS / 'project-retail-domination-helo-paths.py'))
@@ -281,15 +282,10 @@ def census_catalog():
             'source': json.dumps(provenance)}
 
 
-def core_layer(slots=(1, 0, 3, 2), family=2, extra=()):
-    aircraft = [{'point_token': h(token), 'spawn_point_index': index, 'spawn_packed_id': packed(39, index),
-                 'family': family, 'slot': slot, 'packed_id': packed(family, slot), 'vehicle_type_token': h(0x5e000001),
-                 'phase': 'first_spawn_wave'} for slot, (index, token) in zip(slots, sorted(HELO_POINTS.items()))]
-    return {'format': 'mag_v212_domination_core_bindings', 'schema_version': 1, 'map_name': CANAL,
-            'row': {'mode': 'domination'},
-            'source': {'engine_sha256': ENGINE, 'census_sha256': CENSUS, 'authored_sha256': {'spawns': ['e' * 64]},
-                       'joiner': 'tools/extraction/join-v212-pool-census.py', 'qualification': 'v212_pool_census'},
-            'aircraft': aircraft + list(extra)}
+def helo_slots(points=None, vehicle_type=0x5e000001, **first_index):
+    """The map's server numbering of the Helo points, by family-39 slot (= catalog index)."""
+    return numbering(CANAL, [(token, 4, index, vehicle_type) for index, token in (points or HELO_POINTS).items()],
+                     **first_index)
 
 
 def encode(value):
@@ -318,48 +314,51 @@ def v212_models():
 
 
 class HeloCensusTests(unittest.TestCase):
-    def test_aircraft_links_keep_2_12_families_and_slots(self):
-        links = json.loads(FLEET['aircraft_links_v212'](encode(census_catalog()), encode(core_layer())))
+    def test_aircraft_links_keep_2_12_families_and_server_numbers(self):
+        slots = encode(helo_slots())
+        links = json.loads(FLEET['aircraft_links_v212'](encode(census_catalog()), slots))
         self.assertEqual((links['spawn_client_entity_family'], links['helo']['client_entity_family']), (39, 2))
-        self.assertEqual([(row['slot'], row['spawn_point_index'], row['packed_id']) for row in links['helo']['points']],
-                         [(0, 18, packed(2, 0)), (1, 12, packed(2, 1)), (2, 40, packed(2, 2)), (3, 30, packed(2, 3))])
+        self.assertEqual([(row['slot'], row['spawn_point_index'], row['object_id'], row['spawn_packed_id'])
+                          for row in links['helo']['points']],
+                         [(n, index, h(2 << 24 | n), packed(39, index)) for n, index in enumerate((12, 18, 30, 40))])
+        self.assertEqual((links['index_basis'], links['vehicle_slots_sha256']), ('server_rule', sha(slots)))
         self.assertEqual(links['spawn_pool_bindings_sha256'], SPAWN_LAYER)
         self.assertNotIn('packed_family35_id', json.dumps(links))
 
-    def test_aircraft_links_refuse_partial_or_inconsistent_censuses(self):
-        layer = core_layer()
-        del layer['aircraft'][0]
-        layer2 = core_layer()
-        layer2['aircraft'][1]['spawn_point_index'] = 13
-        layer3 = core_layer()
-        layer3['source']['census_sha256'] = ['f' * 64]
-        layer4 = core_layer()
-        layer4['source']['engine_sha256'] = source_sets.identity(V1, 'engine')
-        for value, message in ((layer, 'no Helo for authored'), (layer2, 'index'), (layer3, 'different censuses'),
-                               (layer4, 'not from the 2.12 engine')):
+    def test_aircraft_links_refuse_a_numbering_that_does_not_fit(self):
+        partial = dict(list(HELO_POINTS.items())[1:])
+        moved = {13: HELO_POINTS[12], **partial}
+        v1 = helo_slots()
+        v1['source']['engine_sha256'] = source_sets.identity(V1, 'engine')
+        for value, message in ((helo_slots(partial), 'no helo number for spawn'), (helo_slots(moved), 'family-39 slot 13'),
+                               (v1, 'v1.0 input')):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 FLEET['aircraft_links_v212'](encode(census_catalog()), encode(value))
         catalog = census_catalog()
         catalog['maps'][0]['runtime_indices_verified'] = False
         with self.assertRaisesRegex(ValueError, 'pool census'):
-            FLEET['aircraft_links_v212'](encode(catalog), encode(core_layer()))
+            FLEET['aircraft_links_v212'](encode(catalog), encode(helo_slots()))
 
-    def test_fleet_orders_carriers_by_helo_slot(self):
+    def test_fleet_orders_carriers_by_helo_index(self):
         spawns = encode(census_catalog())
-        links = FLEET['aircraft_links_v212'](spawns, encode(core_layer()))
+        links = FLEET['aircraft_links_v212'](spawns, encode(helo_slots()))
         paths, models = encode(v212_paths()), encode(v212_models())
         fleet = json.loads(FLEET['project_v212'](spawns, links, paths, models))
         self.assertEqual(fleet['source_receipt_sha256'], [sha(links), sha(paths), sha(models)])
         self.assertEqual([(row['object_index'], row['spawn_index']) for row in fleet['carriers']],
-                         [(0, 18), (1, 12), (2, 40), (3, 30)])
-        carrier = fleet['carriers'][1]
+                         [(0, 12), (1, 18), (2, 30), (3, 40)])
+        carrier = fleet['carriers'][0]
         self.assertEqual((carrier['health_quarter_points'], carrier['passenger_start'], carrier['faction'],
                           carrier['squads'], carrier['braking_seconds']), (1000, 1, 2, [0, 1], 0.5))
+        # The worker's fleet runs at 0..3: another numbering stops here, not at the client.
+        shifted = FLEET['aircraft_links_v212'](spawns, encode(helo_slots(helo=4)))
+        with self.assertRaisesRegex(ValueError, 'family-2 indices 0..3'):
+            FLEET['project_v212'](spawns, shifted, paths, models)
         self.assertEqual(set(fleet), {'schema', 'map', 'spawn_catalog_sha256', 'source_receipt_sha256', 'carriers'})
 
     def test_crossed_receipts_name_their_build(self):
         spawns = encode(census_catalog())
-        links = FLEET['aircraft_links_v212'](spawns, encode(core_layer()))
+        links = FLEET['aircraft_links_v212'](spawns, encode(helo_slots()))
         v1_links = encode({'schema': 'mag_private_retail_domination_aircraft_links_v1',
                            'retail_elf_sha256': source_sets.identity(V1, 'engine'), 'maps': []})
         with self.assertRaisesRegex(ValueError, 'retail-v1.0 receipt'):
@@ -370,21 +369,21 @@ class HeloCensusTests(unittest.TestCase):
     def test_fleet_cli_requires_a_source_set_and_mode_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            spawns, core = base / 'spawns.json', base / 'core.json'
+            spawns, core = base / 'spawns.json', base / 'slots.json'
             spawns.write_bytes(encode(census_catalog()))
-            core.write_bytes(encode(core_layer()))
+            core.write_bytes(encode(helo_slots()))
             def run(*args):
                 return subprocess.run([sys.executable, str(TOOLS / 'project-retail-domination-helo.py'), *args],
                                       capture_output=True, text=True)
             self.assertIn('--source-set', run('--spawn-catalog', str(spawns)).stderr)
-            self.assertIn('census step', run('--source-set', V1, '--mode', 'aircraft-links', '--spawn-catalog',
-                                             str(spawns), '--core-bindings', str(core),
+            self.assertIn('numbering step', run('--source-set', V1, '--mode', 'aircraft-links', '--spawn-catalog',
+                                             str(spawns), '--vehicle-slots', str(core),
                                              '--output', str(base / 'x.json')).stderr)
             done = run('--source-set', V212, '--mode', 'aircraft-links', '--spawn-catalog', str(spawns),
-                       '--core-bindings', str(core), '--output', str(base / 'links.json'))
+                       '--vehicle-slots', str(core), '--output', str(base / 'links.json'))
             self.assertEqual(done.returncode, 0, done.stderr)
             again = run('--source-set', V212, '--mode', 'aircraft-links', '--spawn-catalog', str(spawns),
-                        '--core-bindings', str(core), '--output', str(base / 'links.json'), '--check')
+                        '--vehicle-slots', str(core), '--output', str(base / 'links.json'), '--check')
             self.assertEqual(again.returncode, 0, again.stderr)
 
 
@@ -439,7 +438,7 @@ def lalo_authored(vehicle=None):
 class LaloVerdictTests(unittest.TestCase):
     def links(self, witnesses=None, registry=None, authored=None):
         lalo = (witnesses or lalo_witnesses(), registry or lalo_registry(), authored or lalo_authored())
-        return json.loads(FLEET['aircraft_links_v212'](encode(lalo_catalog()), encode(core_layer()), lalo))['lalo']
+        return json.loads(FLEET['aircraft_links_v212'](encode(lalo_catalog()), encode(helo_slots()), lalo))['lalo']
 
     def test_each_lalo_drop_zone_gets_its_2_12_engine_verdict(self):
         lalo = self.links()

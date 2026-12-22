@@ -131,9 +131,9 @@ struct Source {
     properties_zip_member: String,
 }
 /// A hospital allocation: the v1.0 conditional source model (three premises
-/// of an ordinary fresh production level load), or a 2.12 allocation observed
-/// by a client pool census (`project-retail-domination-hospitals.py`
-/// `census_allocation`), which carries the 2.12 identity in place of the
+/// of an ordinary fresh production level load), or a 2.12 allocation by our
+/// server's own numbering (`project-retail-domination-hospitals.py`
+/// `server_allocation`), which carries the 2.12 identity in place of the
 /// premises.
 #[derive(Deserialize)]
 struct HospitalAllocation {
@@ -154,7 +154,7 @@ struct HospitalAllocation {
     #[serde(default)]
     client_entity_family: Option<u8>,
     #[serde(default)]
-    supply_bindings_sha256: Option<String>,
+    vehicle_slots_sha256: Option<String>,
     #[serde(default)]
     census_sha256: Option<Vec<String>>,
     maps: Vec<HospitalAllocationMap>,
@@ -170,15 +170,20 @@ struct HospitalAllocationMap {
     objects: Vec<HospitalIdentity>,
 }
 
-/// The 2.12 client's emplacement (field hospital) family in a census.
-const CENSUS_EMPLACEMENT_FAMILY: u8 = 14;
+/// The qualification of a 2.12 hospital allocation: our server names each
+/// emplacement's index (`tools/extraction/v212_vehicle_slots.py`).
+const V212_HOSPITAL_RULE: &str = "v212_server_rule";
+
+/// The 2.12 client's emplacement (field hospital) family.
+const V212_EMPLACEMENT_FAMILY: u8 = 14;
 
 /// The v1.0 Domination hospital count: 16 emplacements at family-13
 /// indices 0..16 (the v1.0 allocation premises fix both).
 const V1_DOMINATION_HOSPITALS: usize = 16;
 
-/// Emplacement indices the worker's bunker wire encoders accept
-/// (`replication.rs`, `invalid_bunker_index`).
+/// The client's emplacement pool, in both builds; it does not check an index
+/// against it. The bunker wire encoders keep the same bound (`replication.rs`,
+/// `invalid_bunker_index`).
 const EMPLACEMENT_INDEX_LIMIT: u16 = 16;
 
 /// Where a placement document's hospital count and indices come from.
@@ -187,9 +192,9 @@ enum HospitalCount {
     /// v1.0: a Domination profile holds exactly 16 hospitals.
     V1,
     /// 2.12: one hospital per authored field-hospital spawn point, at the
-    /// family-14 slot the client census observed. The count is the
-    /// census allocation's (checked against it in `HospitalAllocation::validate`).
-    Census,
+    /// index our server's numbering gives it. The count is the allocation's
+    /// (checked against it in `HospitalAllocation::validate`).
+    ServerRule,
 }
 
 impl HospitalCount {
@@ -208,7 +213,7 @@ impl HospitalCount {
         {
             Some(Qualification {
                 qualification: Some(value),
-            }) if value == crate::objective_catalog::V212_POOL_CENSUS => Self::Census,
+            }) if value == V212_HOSPITAL_RULE => Self::ServerRule,
             _ => Self::V1,
         }
     }
@@ -258,7 +263,7 @@ impl HospitalAllocation {
 
     /// The allocation's single row for `map_name`, once its premise holds:
     /// the three v1.0 premises with no 2.12 identity, or a complete 2.12
-    /// census identity (2.12 engine, family 14, supply layer and census
+    /// identity (2.12 engine, family 14, numbering layer and spawn census
     /// digests, the map's pinned 2.12 level, equal to the spawn catalog's)
     /// with none of the v1.0 premises.
     fn qualified_map(
@@ -283,20 +288,20 @@ impl HospitalAllocation {
             self.all_initial_class4_creations_succeed,
             self.production_without_early_other_class4_creations,
         ];
-        let census_fields = self.source_set.is_some()
+        let v212_fields = self.source_set.is_some()
             || self.client_entity_family.is_some()
-            || self.supply_bindings_sha256.is_some()
+            || self.vehicle_slots_sha256.is_some()
             || self.census_sha256.is_some();
         match self.qualification.as_deref() {
             None => {
                 if premises != [Some(true); 3]
-                    || census_fields
+                    || v212_fields
                     || self.retail_elf_sha256.as_deref() == Some(V212.engine)
                 {
                     return Err(invalid("hospital allocation scope mismatch"));
                 }
             }
-            Some(crate::objective_catalog::V212_POOL_CENSUS) => {
+            Some(V212_HOSPITAL_RULE) => {
                 let (archive, clv) = (
                     map.level_archive_sha256.as_deref(),
                     map.level_clv_sha256.as_deref(),
@@ -304,8 +309,8 @@ impl HospitalAllocation {
                 if premises != [None; 3]
                     || self.source_set.as_deref() != Some("retail-v2.12")
                     || self.retail_elf_sha256.as_deref() != Some(V212.engine)
-                    || self.client_entity_family != Some(CENSUS_EMPLACEMENT_FAMILY)
-                    || !self.supply_bindings_sha256.as_deref().is_some_and(digest)
+                    || self.client_entity_family != Some(V212_EMPLACEMENT_FAMILY)
+                    || !self.vehicle_slots_sha256.as_deref().is_some_and(digest)
                     || !self.census_sha256.as_ref().is_some_and(|census| {
                         !census.is_empty() && census.iter().all(|value| digest(value))
                     })
@@ -314,7 +319,7 @@ impl HospitalAllocation {
                         .is_some_and(|(archive, clv)| V212.names_level(map_name, archive, clv))
                     || (archive, clv) != level
                 {
-                    return Err(invalid("hospital census allocation source mismatch"));
+                    return Err(invalid("hospital server allocation source mismatch"));
                 }
             }
             Some(_) => return Err(invalid("hospital allocation scope mismatch")),
@@ -457,14 +462,14 @@ impl HospitalPlacements {
         {
             return Err(invalid("invalid hospital source binding"));
         }
-        if count == HospitalCount::Census
+        if count == HospitalCount::ServerRule
             && self
                 .placements
                 .iter()
                 .any(|placement| placement.object_index >= EMPLACEMENT_INDEX_LIMIT)
         {
             return Err(invalid(
-                "hospital census slot outside the worker emplacement index range",
+                "hospital index outside the client emplacement pool",
             ));
         }
         let mut indices = BTreeSet::new();
@@ -587,9 +592,9 @@ pub struct BunkerWorld {
     commands: BTreeMap<String, (u16, f32)>,
     /// How a 2.12 turret wreck goes on the wire (set by the damage pass).
     wreck_wire: WreckWire,
-    /// The hospitals were placed from a 2.12 census allocation: their count
-    /// and indices are the census's, not the v1.0 16 at 0..16.
-    census_hospitals: bool,
+    /// The hospitals were placed from a 2.12 allocation: their count and
+    /// indices are its own, not the v1.0 16 at 0..16.
+    server_numbered_hospitals: bool,
 }
 
 /// How a 2.12 hospital whose turret damage wrecked is sent to clients
@@ -880,7 +885,7 @@ impl BunkerWorld {
             pending_placements,
             commands: Default::default(),
             wreck_wire: WreckWire::default(),
-            census_hospitals: false,
+            server_numbered_hospitals: false,
         })
     }
     /// Load independently qualified hospital placements for this exact spawn
@@ -987,7 +992,7 @@ impl BunkerWorld {
             pending_placements: 0,
             wreck_wire: WreckWire::default(),
             commands: BTreeMap::new(),
-            census_hospitals: count == HospitalCount::Census,
+            server_numbered_hospitals: count == HospitalCount::ServerRule,
         })
     }
     pub(crate) fn validate_hospital_profile(
@@ -1011,10 +1016,10 @@ impl BunkerWorld {
     }
 
     /// The emplacement indices a Domination world must hold hospitals at:
-    /// the v1.0 16 at 0..16, or every hospital a 2.12 census allocation
-    /// placed (its own family-14 slots).
+    /// the v1.0 16 at 0..16, or every hospital a 2.12 allocation
+    /// placed (at our server's numbers).
     pub(crate) fn domination_hospital_indices(&self) -> Vec<u16> {
-        if self.census_hospitals {
+        if self.server_numbered_hospitals {
             self.bunkers
                 .iter()
                 .filter(|(_, bunker)| bunker.hospital.is_some())
@@ -1390,7 +1395,7 @@ impl BunkerWorld {
             pending_placements: 0,
             wreck_wire: WreckWire::default(),
             commands: Default::default(),
-            census_hospitals: false,
+            server_numbered_hospitals: false,
         })
     }
     pub fn load_default() -> io::Result<Self> {
@@ -2462,10 +2467,11 @@ mod domination_placement_tests {
 
     #[test]
     fn census_domination_count_is_the_census_allocation_s_not_sixteen() {
-        // SYNTHETIC: 12 field hospitals at scattered census family-14 slots.
+        // SYNTHETIC: 12 field hospitals at scattered indices.
         let slots = [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 14, 15];
         let (catalog, raw) = domination_hospitals(&slots);
-        raw.validate_for(&catalog, HospitalCount::Census).unwrap();
+        raw.validate_for(&catalog, HospitalCount::ServerRule)
+            .unwrap();
         // The v1.0 rule (exactly 16) still refuses the same document.
         assert_eq!(
             raw.validate_for(&catalog, HospitalCount::V1)
@@ -2476,19 +2482,23 @@ mod domination_placement_tests {
         // 16 at 0..16 passes both ways.
         let (catalog, raw) = domination_hospitals(&(0..16).collect::<Vec<_>>());
         raw.validate_for(&catalog, HospitalCount::V1).unwrap();
-        raw.validate_for(&catalog, HospitalCount::Census).unwrap();
-        // A census slot past the worker's emplacement index range is named.
+        raw.validate_for(&catalog, HospitalCount::ServerRule)
+            .unwrap();
+        // An index past the client's emplacement pool is named.
         let (catalog, raw) = domination_hospitals(&[0, 1, 16]);
         assert_eq!(
-            raw.validate_for(&catalog, HospitalCount::Census)
+            raw.validate_for(&catalog, HospitalCount::ServerRule)
                 .unwrap_err()
                 .to_string(),
-            "hospital census slot outside the worker emplacement index range"
+            "hospital index outside the client emplacement pool"
         );
         // Every authored hospital point still needs its emplacement.
         let (catalog, mut raw) = domination_hospitals(&slots);
         raw.placements.pop();
-        assert!(raw.validate_for(&catalog, HospitalCount::Census).is_err());
+        assert!(
+            raw.validate_for(&catalog, HospitalCount::ServerRule)
+                .is_err()
+        );
     }
 
     #[test]
@@ -2497,10 +2507,15 @@ mod domination_placement_tests {
             HospitalCount::of_allocation(&Ok(serde_json::to_vec(&value).unwrap()))
         };
         assert_eq!(
-            of(json!({"qualification":"v212_pool_census","maps":[]})),
-            HospitalCount::Census
+            of(json!({"qualification":"v212_server_rule","maps":[]})),
+            HospitalCount::ServerRule
         );
         assert_eq!(of(json!({"fresh_family13_pool":true})), HospitalCount::V1);
+        // A client observation is no source of an index our server names.
+        assert_eq!(
+            of(json!({"qualification":"v212_pool_census"})),
+            HospitalCount::V1
+        );
         assert_eq!(
             of(json!({"qualification":"native_capture"})),
             HospitalCount::V1
@@ -2516,13 +2531,13 @@ mod domination_placement_tests {
     }
 
     #[test]
-    fn domination_hospital_indices_follow_the_census_slots() {
+    fn domination_hospital_indices_follow_the_server_numbers() {
         let mut world = hospital_world();
         assert_eq!(
             world.domination_hospital_indices(),
             (0..16).collect::<Vec<_>>()
         );
-        world.census_hospitals = true;
+        world.server_numbered_hospitals = true;
         let placed: Vec<_> = world
             .bunkers
             .iter()
@@ -2863,11 +2878,11 @@ mod hospital_allocation_tests {
                 "level_clv_sha256":"a".repeat(64),"objects":[]}]})
     }
 
-    fn census() -> Value {
+    fn numbered() -> Value {
         json!({"format":"mag_domination_hospital_allocation_v1","allocation_scope":SCOPE,
-            "qualification":"v212_pool_census","source_set":"retail-v2.12",
+            "qualification":"v212_server_rule","source_set":"retail-v2.12",
             "retail_elf_sha256":V212.engine,"client_entity_family":14,
-            "supply_bindings_sha256":"b".repeat(64),"census_sha256":["c".repeat(64)],
+            "vehicle_slots_sha256":"b".repeat(64),"census_sha256":["c".repeat(64)],
             "allocation_order":null,"description":"synthetic",
             "maps":[{"map":BAKU,"level_archive_sha256":LEVEL,"level_clv_sha256":CLV,"objects":[]}]})
     }
@@ -2881,20 +2896,20 @@ mod hospital_allocation_tests {
     }
 
     #[test]
-    fn census_allocation_needs_the_complete_v212_identity_and_no_v1_premise() {
+    fn server_allocation_needs_the_complete_v212_identity_and_no_v1_premise() {
         let spawn_level = (Some(LEVEL), Some(CLV));
-        assert_eq!(check(&census(), spawn_level), Ok(()));
-        let mismatch = Err("hospital census allocation source mismatch".to_owned());
+        assert_eq!(check(&numbered(), spawn_level), Ok(()));
+        let mismatch = Err("hospital server allocation source mismatch".to_owned());
         for (pointer, value) in [
             ("/source_set", json!("retail-v1.0")),
             ("/retail_elf_sha256", json!(V1.engine)),
             ("/client_entity_family", json!(13)),
-            ("/supply_bindings_sha256", json!("B")),
+            ("/vehicle_slots_sha256", json!("B")),
             ("/census_sha256", json!([])),
             ("/maps/0/level_archive_sha256", json!("a".repeat(64))),
             ("/maps/0/level_clv_sha256", Value::Null),
         ] {
-            let mut value_ = census();
+            let mut value_ = numbered();
             *value_.pointer_mut(pointer).unwrap() = value;
             assert_eq!(check(&value_, spawn_level), mismatch, "{pointer}");
         }
@@ -2903,19 +2918,21 @@ mod hospital_allocation_tests {
             "all_initial_class4_creations_succeed",
             "production_without_early_other_class4_creations",
         ] {
-            let mut mixed = census();
+            let mut mixed = numbered();
             mixed[key] = json!(true);
             assert_eq!(check(&mixed, spawn_level), mismatch, "{key}");
         }
         // The spawn catalog must be on the same 2.12 level.
         assert_eq!(
-            check(&census(), (Some(&"a".repeat(64)), Some(CLV))),
+            check(&numbered(), (Some(&"a".repeat(64)), Some(CLV))),
             mismatch
         );
-        assert_eq!(check(&census(), (None, None)), mismatch);
-        let mut other = census();
-        other["qualification"] = json!("native_capture");
-        assert!(check(&other, spawn_level).is_err());
+        assert_eq!(check(&numbered(), (None, None)), mismatch);
+        let mut other = numbered();
+        for qualification in ["native_capture", "v212_pool_census"] {
+            other["qualification"] = json!(qualification);
+            assert!(check(&other, spawn_level).is_err());
+        }
     }
 
     #[test]
@@ -2939,7 +2956,7 @@ mod hospital_allocation_tests {
             ("retail_elf_sha256", json!(V212.engine)),
             ("source_set", json!("retail-v2.12")),
             ("client_entity_family", json!(14)),
-            ("supply_bindings_sha256", json!("b".repeat(64))),
+            ("vehicle_slots_sha256", json!("b".repeat(64))),
             ("census_sha256", json!(["c".repeat(64)])),
         ] {
             let mut mixed = v1();

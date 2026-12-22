@@ -350,8 +350,8 @@ def project(source_raw, catalog_raw, binding_raw, pairs, read_game, read_main, d
 #   authored MaxOccupancy capped at the passenger seat count (2.12 APCs author 16, the vehicle's
 #   physical seat total).
 # - Profiles (after the census): a 2.12 ground source document and 2.12 spawn/Ground pairs, checked
-#   like v1.0 with every identity replaced by its 2.12 counterpart. Vehicle indices are the census
-#   ground slots the source names (any order, below 32) and the counts are the source's own (one row
+#   like v1.0 with every identity replaced by its 2.12 counterpart. Vehicle indices are the
+#   server-numbered ones the source names (below 32) and the counts are the source's own (one row
 #   per authored APC and motor-pool point), not v1.0's sixteen vehicles with eight APCs at 0..16.
 # - The wire proof names the 2.12 client family and the APC turret code witnesses the matcher could
 #   place (informational); the worker's own wire layout is code configuration converted at the
@@ -360,7 +360,7 @@ V212 = COMMON['V212']
 V212_ENGINE = COMMON['V212_ENGINE_SHA256']
 V212_GAME = COMMON['V212_GAME_ARCHIVE_SHA256']
 V212_MAIN = COMMON['V212_MAIN_ARCHIVE_SHA256']
-V212_ALLOCATION_SCOPE = 'v212_pool_census_level_load_ground_family'
+V212_ALLOCATION_SCOPE = 'v212_server_rule_ground_family'
 V212_GROUND_FAMILY = 1  # the 2.12 client's ground vehicle family (also 1 in v1.0)
 VEHICLE_MEMBER = re.compile(r'/run/mag/ps3/global_resources/vehicles_(shared_[0-9]+|vehicle_[a-z0-9_]+)\.zrb')
 SEAT_POSE_KINDS = {'named_seat_lookup': 'code'}
@@ -507,7 +507,7 @@ def v212_context(facts):
             # A 2.12 spawn catalog names the census spawn layer it was bound with.
             'spawn_bound': lambda provenance, source:
                 (provenance.get('pool_census') or {}).get('layer_sha256') in source.get('spawn_layer_sha256', []),
-            # Census ground slots (the worker's 32 ground indices) in any allocation order; the count
+            # Server-numbered indices of the client's 32-entry ground pool, whatever their order; the count
             # is the bound source's, one row per authored APC and motor-pool point, at least one APC.
             'roster': lambda indices, apcs: bool(apcs) and all(type(i) is int and 0 <= i < 32 for i in indices)}
 
@@ -519,7 +519,7 @@ def check_v212_ground_source(source_raw):
             and source['allocation_scope'] == V212_ALLOCATION_SCOPE
             and source['native_elf_sha256'] == V212_ENGINE and source['original_game_sha256'] == V212_GAME
             and source['original_main_sha256'] == V212_MAIN and digest(source['spawn_bindings_sha256']),
-            'expected a 2.12 census-bound Domination ground source')
+            'expected a server-numbered 2.12 Domination ground source')
     return source
 
 

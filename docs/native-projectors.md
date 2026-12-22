@@ -324,7 +324,7 @@ python3 tools/extraction/project-retail-domination-helo-damage.py --source-set r
   --elf ENGINE_2_12 --game-archive GAME_ARCHIVE --models MODELS --native-witnesses WITNESSES --output DAMAGE
 # after the census: one map's links, then its fleet
 python3 tools/extraction/project-retail-domination-helo.py --source-set retail-v2.12 --mode aircraft-links \
-  --spawn-catalog CENSUS_BOUND_SPAWNS --core-bindings CORE_LAYER \
+  --spawn-catalog CENSUS_BOUND_SPAWNS --vehicle-slots VEHICLE_SLOTS \
   --native-witnesses WDOM_WITNESSES --game-archive GAME_ARCHIVE --authored-spawns AUTHORED_SPAWNS --output LINKS
 python3 tools/extraction/project-retail-domination-helo.py --source-set retail-v2.12 \
   --spawn-catalog CENSUS_BOUND_SPAWNS --aircraft-links LINKS --paths PATHS --models MODELS --output FLEET
@@ -446,7 +446,7 @@ the `--exits` input of `project-retail-domination-ground.py`).
 
 `project-retail-domination-hospitals.py --source-set retail-v2.12` (Domination, or Acquisition with
 `--authored-hospitals`) joins them with the census supply layer (emplacement slots) and a
-census-bound spawn catalog: it writes the census allocation, the promoted spawn catalog and the
+census-bound spawn catalog: it writes the server-numbered allocation, the promoted spawn catalog and the
 `mag_domination_hospital_placements_v1` placements.
 
 ## 2.12 pool census consumers
@@ -467,20 +467,52 @@ engine, `qualification: v212_pool_census`, no v1.0 input, packed IDs matching fa
 | `project-retail-domination-spawns.py` | `--pool-bindings` | as above |
 | `project-retail-domination-fsp.py` | `--pool-bindings` (checked against the joined contract) | unchanged format |
 | `project-retail-domination-lalo.py`, `project-retail-acquisition-lalo.py` | `--source` (2.12 authored drop zones) | parachute poses from authored rotation |
-| `project-retail-v212-ground-sources.py bind` | `--core-bindings` (ground `aircraft` rows), `--spawn-bindings` | vehicle index = census ground slot |
-| `project-retail-apc-insertion.py` | `--pool-bindings` (spawn layer), `--vehicle-bindings` (Acquisition vehicle layer of the same census) | APC vehicle index = census ground slot |
+| `project-retail-v212-ground-sources.py bind` | `--vehicle-slots` (server numbering), `--spawn-bindings` (one per captured row) | vehicle index = server number, `index_basis: server_rule` |
+| `project-retail-apc-insertion.py` | `--pool-bindings` (spawn layer), `--vehicle-slots` (server numbering) | APC vehicle index = server number, `index_basis: server_rule` |
+| `project-retail-domination-helo.py --mode aircraft-links`, `project-retail-domination-hospitals.py` | `--vehicle-slots` (server numbering) on a census-bound spawn catalog | helo and emplacement index = server number |
 
-Ground vehicle indices are census ground slots (`v212_census.ground_links`), not v1.0's first-free
-order: Domination's sixteen at 0..16 in spawn order with eight APCs, Acquisition's local sequence in
-spawn order. Counts are the authored 2.12 ones (one census vehicle per authored APC and motor-pool
-point in Domination, per active player APC insertion point in Acquisition; the 2.12 Domination maps
-author eight of each). A census that names a ground slot or spawn point twice, a slot past the
-worker's 32 ground indices, a vehicle type other than the authored point's, a vehicle layer from
-another census than the spawn layer, or a vehicle count that differs from the authored points is
-refused. The Domination ground, APC turret and lifecycle projectors and the Acquisition APC crew
-compose take these slots and counts from the bound sources (`project-retail-domination-ground.py`
-also checks the rows against the spawn catalog's authored APC and motor-pool points; the lifecycle
-against the authored ground sources); their v1.0 paths keep the v1.0 rosters.
+Ground vehicle, helo and hospital indices are our server's own numbers (next section), not census
+slots and not v1.0's first-free order. Counts are the authored 2.12 ones (one vehicle per authored
+APC and motor-pool point in Domination, per active player APC insertion point in Acquisition). The
+spawn index each vehicle sends is the client's family-39 slot from the census; a point without a
+number, a numbering made for another slot, or one for another authored vehicle type is refused. The
+Domination ground, APC turret and lifecycle projectors and the Acquisition APC crew compose take
+indices, roles and counts from the bound sources and read no role from an index; their v1.0 paths
+keep the v1.0 rosters.
+
+### Server numbering of vehicles, helos and hospitals (2.12)
+
+`tools/extraction/v212_vehicle_slots.py` chooses the index of every ground vehicle (family 1), helo
+(2) and emplacement/hospital (14) of a map. This is **our choice, not a retail fact**. In the 2.12
+client the creator of such an object names its index and the creator is our server; the client
+accepts any free index of its pool, authors no index, and does not check the bound. A census of
+those pools therefore only reads our own numbering back.
+
+The rule (`ascending_spawn_slot_v1`): per map and family, the authored 2.12 spawn points whose spawn
+type creates the family (ground 3, 7, 9; helo 4; emplacement 8) are sorted by family-39 slot,
+ascending, and numbered consecutively from 0. Every authored point gets a number, whether or not a
+mode or faction creates its vehicle, so the numbering is the same for every faction row of a map and
+an index says nothing about role, faction or wave: read those from the row. We chose the family-39
+slot because it is the one identity that ties the vehicle to the client: the vehicle's `spawnpoint`
+field must be that slot, or the client cannot bind it to its spawn point and objectives cannot find
+it. Two vehicles naming one slot would steal each other's link, so each slot is used once.
+
+```sh
+python3 tools/extraction/v212_vehicle_slots.py --source-set retail-v2.12 build --map MAP \
+  --authored-spawns SPAWN_EXTRACTION.json --spawn-bindings ROW1_SPAWNS.json [--spawn-bindings ROW2_SPAWNS.json] \
+  --output VEHICLE_SLOTS.json
+python3 tools/extraction/v212_vehicle_slots.py --source-set retail-v2.12 confirm --map MAP \
+  --vehicle-slots VEHICLE_SLOTS.json --spawn-bindings SPAWNS_WHILE_THE_SERVER_USED_IT.json
+```
+
+`build` writes a `mag_v212_server_vehicle_slots` layer: `basis: "server_rule"`, the rule's text, the
+hashes of the 2.12 inputs, `v1_inputs: []`, and per family the pool capacity (32, 8, 16) and entries
+(`index`, `object_id`, `spawn_token`, `spawn_slot`, `spawn_type`). It refuses more points than the
+pool holds, a point whose slot differs between rows, a v1.0 input, and a census in which the client
+created such an object itself (`server_created` `not_server_named`). `--first-index ground=16` starts
+a family elsewhere for a lab run and marks the layer `lab_numbering`. `confirm` checks what a client
+did with a numbering: each linked spawn point must hold the numbered index, and the pools must hold no
+other.
 
 `project-retail-frago-rules.py` and `project-retail-objective-rewards.py` accept a 2.12 map's
 catalog only with the 2.12 engine and `v212_pool_census`. Authored squad objective lists come
@@ -504,12 +536,12 @@ must be that build's, so a v1.0 file never completes a 2.12 set or the reverse:
 | `mag_domination_structural_effect_inputs_v1` | `collision_lookup_archives` [2.12 `main_archive`, 2.12 `game_archive`] only with the catalog's `map`, `level_archive_sha256` and `level_clv_sha256` a pinned 2.12 level |
 | `mag_private_retail_hospital_hulks_v1`, `mag_private_retail_domination_helo_models_v1` | with the 2.12 engine: the 2.12 `main_archive` (and `game_archive` for helo models); a v1.0 archive with the 2.12 engine is refused |
 | Domination `mission_start` (census-bound catalog) | the census objective layer named as binding capture and startup proof, see [domination-runtime.md](domination-runtime.md) |
-| `mag_domination_hospital_allocation_v1` (census allocation) | `qualification: v212_pool_census`, `source_set: retail-v2.12`, the 2.12 engine, `client_entity_family: 14`, `supply_bindings_sha256` and `census_sha256` digests, and the map row's pinned 2.12 level and CLV, equal to the spawn catalog's; none of the three v1.0 premise flags. A v1.0 allocation keeps its premises and may carry no 2.12 identity |
-| `mag_domination_hospital_placements_v1` (on a census allocation) | the hospital count is the census allocation's (one per authored field-hospital point, each at its census family-14 slot), not the v1.0 16 at 0..16; a slot past the worker's emplacement index range (16) is refused by name. Domination startup walks the placed hospitals' own slots |
-| Domination `core.aircraft_links` (`mag_v212_domination_aircraft_links`) | `source_set: retail-v2.12`, the 2.12 engine (also the objective catalog's), `qualification: v212_pool_census`, spawn family 39 and Helo family 2, the spawn catalog's own census layer, census digests, CLV and pinned 2.12 level. Helo and LALO counts are the catalog's authored spawn type 4 and 5 points (v1.0: 4 and 8). Each LALO point needs an engine-verified 2.12 verdict consistent with its registry classes; the v1.0 `class3_factory_returns_null` / `absent_registry_returns_null` proofs are refused |
+| `mag_domination_hospital_allocation_v1` (server numbering) | `qualification: v212_server_rule`, `source_set: retail-v2.12`, the 2.12 engine, `client_entity_family: 14`, `vehicle_slots_sha256` and `census_sha256` digests, and the map row's pinned 2.12 level and CLV, equal to the spawn catalog's; none of the three v1.0 premise flags. A v1.0 allocation keeps its premises and may carry no 2.12 identity |
+| `mag_domination_hospital_placements_v1` (on a server-numbered allocation) | the hospital count is the allocation's (one per authored field-hospital point, each at its server number), not the v1.0 16 at 0..16; an index past the client's emplacement pool (16) is refused by name. Domination startup walks the placed hospitals' own indices |
+| Domination `core.aircraft_links` (`mag_v212_domination_aircraft_links`) | `source_set: retail-v2.12`, the 2.12 engine (also the objective catalog's), `qualification: v212_pool_census` (the spawn indices), `index_basis: server_rule` and `vehicle_slots_sha256` (the Helo indices, each below 8), spawn family 39 and Helo family 2, the spawn catalog's own census layer, census digests, CLV and pinned 2.12 level. Helo and LALO counts are the catalog's authored spawn type 4 and 5 points (v1.0: 4 and 8). Each LALO point needs an engine-verified 2.12 verdict consistent with its registry classes; the v1.0 `class3_factory_returns_null` / `absent_registry_returns_null` proofs are refused |
 | active ability map bindings | `source.retail_elf_sha256` the 2.12 engine only with the map's pinned 2.12 level and CLV |
 | ground damage policy (`acquisition_ground_damage`, Domination `core.ground_damage`) | 11 hit-area rows (2.12) or 16 (v1.0); a hit location past the last row is refused |
-| `mag_ground_vehicles` (`source.native_elf_sha256` the 2.12 engine) | an optional `source.source_set` must be `retail-v2.12`; the spawn catalog's provenance carries a `pool_census` (`v212_pool_census`, 2.12 engine, layer digest) and the map's pinned 2.12 level and CLV, and names this catalog's `native_binding_sha256` (APC insertion: the census spawn layer itself; Domination: `domination_ground_sources_sha256`, the census-bound ground source). Counts come from the catalog's own sources instead of the v1.0 rosters: Domination needs one source per vehicle, one passenger spawn (and, when driven, one driver seat) per APC source and at least one APC; vehicle indices are the census slots, so the v1.0 sixteen-slot first-free spawn order is not required. An Acquisition APC crew drives every APC and Escort source (at least one of each). APCs are their source rows (spawn type 3 with a passenger binding) at any slot, not the v1.0 slots 0-3. Driven APC seats are 2.12's: passengers 5-15 behind the driver, turret and three turret-1 gunports, capacity 11 (v1.0: 2-9, 8). Escorts keep 2-9 / 8 (2.12 authors the same) |
+| `mag_ground_vehicles` (`source.native_elf_sha256` the 2.12 engine) | `source.index_basis: server_rule`; an optional `source.source_set` must be `retail-v2.12`; the spawn catalog's provenance carries a `pool_census` (`v212_pool_census`, 2.12 engine, layer digest) and the map's pinned 2.12 level and CLV, and names this catalog's `native_binding_sha256` (APC insertion: the census spawn layer itself; Domination: `domination_ground_sources_sha256`, the 2.12 ground source). Counts come from the catalog's own sources instead of the v1.0 rosters: Domination needs one source per vehicle, one passenger spawn (and, when driven, one driver seat) per APC source and at least one APC; vehicle indices are the server's numbers, so the v1.0 sixteen-slot first-free spawn order is not required. An Acquisition APC crew drives every APC and Escort source (at least one of each). APCs are their source rows (spawn type 3 with a passenger binding) at any slot, not the v1.0 slots 0-3. Driven APC seats are 2.12's: passengers 5-15 behind the driver, turret and three turret-1 gunports, capacity 11 (v1.0: 2-9, 8). Escorts keep 2-9 / 8 (2.12 authors the same) |
 | `mag_*_apc_turrets_v1`, `mag_acquisition_escort_turrets_v1` (`retail_elf_sha256` the 2.12 engine) | no fixed placements per profile (v1.0: eight Domination APCs, four Acquisition APCs, four Escorts); the active profile must cover every source of its kind in the loaded Ground catalog, in both modes |
 
 v1.0 catalogs keep their v1.0 checks unchanged. Two v1.0 compatibility paths remain for worlds
@@ -586,14 +618,18 @@ metadata, Sabotage objective metadata, spawn catalogs, static supply placements,
 - `mag_v212_spawn_pool_bindings`: token -> spawn index (the client's SpawnPoint index when the
   census reports one for every point, otherwise the family-39 slot; `index_basis` says which),
   pool positions, squad point lists and the forward-spawn contract;
-- `mag_v212_supply_bindings`: static supply (family 45) and emplacement (family 14) slots with
-  their allocation order;
+- `mag_v212_supply_bindings`: static supply (family 45) slots with their allocation order;
 - `mag_v212_domination_core_bindings` (Domination rows): mission start, Sim schedule, platoon
-  slots, aircraft links and pose indexes;
-- `mag_v212_acquisition_vehicle_bindings` (Acquisition rows): the ground (family 1) and helo (2)
-  vehicles linked to the spawn points that created them, in the shape of the core layer's
-  `aircraft` (point token, spawn index, family, slot, packed ID, vehicle type), plus `missing`
-  when the census has no ground family.
+  slots and pose indexes.
+
+Every layer also reports, under `server_created`, what the census saw of the families our server
+creates: ground vehicles (1), helos (2), emplacements and hospitals (14), and the turrets (21) the
+client creates for them. None of them ever becomes a binding (see the server numbering above).
+Families 1, 2 and 14 are checked entry by entry: an object our server created has an object ID
+without the 0x800000 flag and the name token of `Vehicle<object ID in hex>`. Any other entry is
+listed under `not_server_named`. Turrets are excluded whatever their `source` tag says: there are none
+on the Sabotage maps, and on the others their count and slots follow our vehicles and emplacements,
+although the client tags them `level`.
 
 All indices are the 2.12 client's; family numbers in the layers are the 2.12 ones. The worker keeps
 its own v1.0 family numbering internally and renumbers handles at the protocol boundary. The
@@ -605,7 +641,7 @@ authored identities and compares the slots of rows of the same map.
 The client census also carries decoded element fields under each row's `decoded`: objectives
 `state` (0..13), `owner_team`, `fsp_type`, `forward_spawn` and `net_index` (the objective's own
 object ID, which is its slot); spawn points `enabled`, `spawn_type` and `linked` (the vehicle or
-emplacement gating the point); and `handle` (`{index, salt}`, an engine handle-table index that
+emplacement bound to the point); and `handle` (`{index, salt}`, an engine handle-table index that
 varies per process, so identity stays slot + token). A reference the normaliser could not resolve
 is the string `"unresolved"`; it is reported, never used as a link. Timed snapshots
 (`trigger: "timed"` with `offset_ms`) after the settled one give the objective states after
@@ -621,8 +657,14 @@ fills:
   state moved again by the later snapshot);
 - the forward-spawn contract from each objective's decoded ForwardSpawnPoint
   (`forward_spawn_basis: census_decoded`), compared against the authored links;
-- objective owners, squad (9) and platoon (11) slots, and emplacement and vehicle links through
-  the spawn points' decoded `linked` field.
+- objective owners, and squad (9) and platoon (11) slots;
+- the spawn layer's `server_links` (vehicles and emplacements) and `other_links` (other families)
+  from the spawn points' decoded `linked` field. The client sets a link when it processes our
+  creation, after the settled snapshot (the first Baku capture had none at settle and all 16
+  hospitals at +15 s; most Acquisition settled files hold only some). Links are therefore read from
+  the timed snapshots at +15 s or later, the latest one that has a link winning, and each names its
+  `snapshot`. The settled snapshot is never used for links nor compared with. `changed` lists an
+  earlier timed link that differs. These links are evidence about our numbering, not bindings.
 
 Anything still undecoded (trigger order, squad contents) stays null and is listed under the
 Domination core layer's `missing`.
@@ -635,8 +677,8 @@ What the first real Sabotage captures showed, and how the joiner reads it:
   `build-retail-spawn-catalog.py` then keeps the authored 2.12 Active flag
   (`pool_census.active_basis: authored`); a census that does give Active must match it.
 - A spawn point may be linked to an entity of a family no join reads (each Sabotage map links one
-  drop zone to a family-37 entity). It is reported under `other_links`, never used as a vehicle,
-  emplacement or turret link.
+  drop zone to a family-37 entity). It is reported under `other_links`, never as a vehicle or
+  emplacement link.
 - With `--families all` the client files carry families no layer reads (characters, effects).
   They are skipped and named once in `unresolved`; they may differ between joins or repeat a
   creator's token.
@@ -648,12 +690,6 @@ What the first real Sabotage captures showed, and how the joiner reads it:
 - The 2.12 Sabotage drop zones author radius 0 (Cosmodrome, Kennicott) or 20 (Remote Comms), not
   the Acquisition default 1. The parachute pose does not use the radius; the Sabotage forward
   projection records it (`authored_radius_m`) instead of refusing it.
-- Ground vehicles (family 1) and emplacements (14) on Acquisition snapshots have object IDs that do
-  not encode `family << 24 | 0x800000 | slot`: probably server-replicated entities carrying our
-  own server's handles. Until a capture shows otherwise, the joiner never uses them from client
-  files of an Acquisition row, nor from any row whose rows (or the normaliser's exclusions) show
-  such IDs; every layer lists them under `server_replicated_suspect`, so the vehicle, emplacement
-  and hospital projectors get no census slots for them.
 
 Trigger order comes first from the objective's own trigger array, decoded by the client
 (`decoded.triggers`, the triggers' name tokens in array order; `trigger_index_basis:
@@ -715,7 +751,7 @@ python3 tools/extraction/project-retail-v212-ground-sources.py --source-set reta
   --game-archive GAME_ARCHIVE --main-archive MAIN_ARCHIVE \
   --authored-spawns SPAWN_EXTRACTION.json [...] --output AUTHORED.json
 python3 tools/extraction/project-retail-v212-ground-sources.py --source-set retail-v2.12 bind \
-  --authored AUTHORED.json --core-bindings MAP=CORE.json --spawn-bindings MAP=SPAWNS.json [...] \
+  --authored AUTHORED.json --vehicle-slots MAP=VEHICLE_SLOTS.json --spawn-bindings MAP=ROW_SPAWNS.json [...] \
   --output GROUND_SOURCES.json
 ```
 
@@ -724,14 +760,14 @@ python3 tools/extraction/project-retail-v212-ground-sources.py --source-set reta
 variant those points name (2.12 properties: placement offset, health, physical and passenger seats,
 authored and worker maximum occupancy, wheel phantom, destruction blast and hulk names; the 2.12
 render model member). A vehicle type the registry does not define is listed, not aliased. `bind`
-joins the Domination APC and motor-pool points to a census core layer (ground family 1 slots) and
-the map's census spawn layer into the `mag_domination_ground_sources_v1` document the Domination
+joins the Domination APC and motor-pool points to the map's server numbering (the vehicle index) and
+the census spawn layer of each captured row (the spawn index) into the `mag_domination_ground_sources_v1` document the Domination
 ground, APC turret and lifecycle projectors read. Rows keep the worker's internal spawn family;
 the document records the 2.12 client families.
 
 `project-retail-domination-ground.py` and `project-retail-ground-seat-visibility.py` take a required
 `--source-set`. Their 2.12 paths accept only that bound source, a 2.12 spawn catalog bound to the
-same census spawn layer and exits naming no v1.0 evidence; the APC driver opt-in compares the
+one of the source's census spawn layers and exits naming no v1.0 evidence; the APC driver opt-in compares the
 source variants with the 2.12 archive and reads 2.12 seat visibility.
 
 `project-retail-domination-ground-lifecycle.py --source-set retail-v2.12` builds its vehicle bodies
@@ -1041,9 +1077,8 @@ Sub Pen F3c findings the joiner now handles:
 
 The client normaliser's `source` tag (mag-recomp #567: `level` for automatic slots, `replicated`
 for creator-named ones) decides which entries the layers join; only without a tag does the joiner
-read the object ID's 0x800000 bit. Replicated entries are never joined; every layer lists them under
-`replicated_entries`. From mag-recomp #569 the joiner also reads `canonical_label` (kept with the
+read the object ID's 0x800000 bit. Replicated entries are never joined; every layer lists those of
+the families it reads under `replicated_entries`. From mag-recomp #569 the joiner also reads `canonical_label` (kept with the
 original as `raw_label`), per-offset timed files (top-level `offset_ms`), link targets' `source`,
-`raw_mismatch` and `superseded` (both noted), objective `triggers_error`, and the turret `parent`
-reference (`supply-bindings` `turrets`: slot, generic token and the parent's family, slot, token and
-source; never joined by token).
+`raw_mismatch` and `superseded` (both noted) and objective `triggers_error`; a turret's `parent`
+reference is checked for shape only.

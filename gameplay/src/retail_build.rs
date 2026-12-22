@@ -8,6 +8,13 @@
 
 use serde_json::Value;
 
+/// The basis of an index our own server chose
+/// (`tools/extraction/v212_vehicle_slots.py`): the 2.12 client accepts any free
+/// index of its ground vehicle, helo and emplacement pools, so a 2.12 catalog
+/// names this rule instead of a client observation, and a vehicle's role is
+/// read from its source row, never from its index.
+pub(crate) const SERVER_RULE: &str = "server_rule";
+
 /// One retail build's pinned inputs.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Build {

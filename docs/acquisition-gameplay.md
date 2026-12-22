@@ -350,13 +350,13 @@ pins the old catalog's SHA-256. The client's acceptance of these emplacements
 
 The tool needs `--source-set`.
 
-- With `retail-v2.12`, `--supply-bindings` (a `mag_v212_supply_bindings` pool
-  census layer) replaces the allocation model. Each field hospital takes the
-  emplacement slot that the 2.12 client was observed to give it.
-- `--mode census-allocation` writes only that allocation for one map.
-- The census must name the 2.12 engine and the spawn profile's row.
-- The census must link every type-8 point of the 2.12 spawn catalog, with the
-  same spawn index.
+- With `retail-v2.12`, `--vehicle-slots` (a `mag_v212_server_vehicle_slots`
+  layer, see [native-projectors.md](native-projectors.md)) replaces the
+  allocation model. Each field hospital takes the emplacement index our server's
+  own numbering gives its spawn point; the client accepts any free one.
+- `--mode allocation` writes only that allocation for one map.
+- The spawn catalog must be bound by a 2.12 pool census. The numbering must have
+  every type-8 point of the catalog, made for the same family-39 spawn slot.
 - The 2.12 Domination mode (and the 2.12 Acquisition mode, when given them
   instead of `--field-hospitals` / `--seat-reference`) takes the 2.12 placer
   sources of `project-retail-v212-hospital-placer.py`: placer inputs, static

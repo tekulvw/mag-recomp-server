@@ -3,6 +3,7 @@ use crate::hospital_turret_wire::{Fields, InventoryDefinition};
 use crate::replication::{
     BitReader, BitWriter, CharacterPosition, ObjectUpdate, UpdateHeader, VehicleDamage,
 };
+use crate::retail_build::SERVER_RULE;
 use crate::wire_profile::WireProfile;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -374,6 +375,11 @@ struct Source {
     /// 2.12 producers may name their source set; it must then be 2.12's.
     #[serde(default)]
     source_set: Option<String>,
+    /// How the vehicle indices were chosen. Absent: the v1.0 native
+    /// allocation, whose first four Acquisition indices are the APCs.
+    /// [`SERVER_RULE`]: our server's own numbering (every 2.12 catalog).
+    #[serde(default)]
+    index_basis: Option<String>,
 }
 fn operational_state() -> u8 {
     2
@@ -387,7 +393,7 @@ const V212_SOURCE_SET: &str = "retail-v2.12";
 /// vehicles in native first-free load order (eight APCs), four APC and four
 /// Escort crews in Acquisition, and APC passenger seats 2..=9 behind the
 /// driver (0) and turret (1) with capacity 8. A 2.12 catalog takes its counts
-/// from its own census-bound sources instead (`None` below), and its APC seats
+/// from its own sources instead (`None` below), and its APC seats
 /// from the 2.12 authored properties (stryker, mrav and btr_80 alike, see
 /// `project-retail-v212-ground-sources.py`): seats 2..=4 are turret-1
 /// gunports the worker does not admit, passengers sit in 5..=15 and the worker
@@ -612,8 +618,16 @@ impl Catalog {
             .source_set
             .as_deref()
             .is_some_and(|set| !self.v212 || set != V212_SOURCE_SET)
+            || self
+                .source
+                .index_basis
+                .as_deref()
+                .is_some_and(|basis| basis != SERVER_RULE)
         {
             return Err("invalid_ground_vehicle_provenance");
+        }
+        if self.v212 && !self.server_numbered() {
+            return Err("ground_vehicles_require_v212_server_numbering");
         }
         if self.v212 {
             self.validate_v212_spawn_basis(spawns)?;
@@ -654,7 +668,7 @@ impl Catalog {
                         && self.passenger_spawns.len() == population.apcs
                         && (!domination_drivers || self.driver_seats.len() == population.apcs)
                 }
-                // 2.12: the census-bound source names every vehicle once;
+                // 2.12: the server-numbered source names every vehicle once;
                 // each APC source is a passenger spawn and, when driven, a
                 // driver seat.
                 None => {
@@ -715,9 +729,9 @@ impl Catalog {
                     }
             } else {
                 match (
-                    // v1.0: the four initial APC slots; 2.12: an APC is its
-                    // source row, at whatever slot the 2.12 source names.
-                    if self.v212 {
+                    // v1.0: the four initial APC slots; server numbering: an
+                    // APC is its source row, at whatever index it holds.
+                    if self.server_numbered() {
                         source.spawn_type == 3
                     } else {
                         source.vehicle_index < 4
@@ -754,7 +768,7 @@ impl Catalog {
             }
         }
         // v1.0 proves the native first-free load order: sixteen slots in
-        // spawn order. A 2.12 vehicle index is the slot the census observed.
+        // spawn order. Server-numbered indices follow our own rule instead.
         if domination
             && shape.domination.is_some_and(|population| {
                 source_points
@@ -762,14 +776,17 @@ impl Catalog {
                     .filter(|source| source.spawn_type == 3)
                     .count()
                     != population.apcs
-                    || source_points
-                        .keys()
-                        .copied()
-                        .ne(0..population.vehicles as u16)
-                    || source_points
-                        .values()
-                        .zip(source_points.values().skip(1))
-                        .any(|(before, after)| before.spawn_point_index >= after.spawn_point_index)
+                    || (!self.server_numbered()
+                        && (source_points
+                            .keys()
+                            .copied()
+                            .ne(0..population.vehicles as u16)
+                            || source_points
+                                .values()
+                                .zip(source_points.values().skip(1))
+                                .any(|(before, after)| {
+                                    before.spawn_point_index >= after.spawn_point_index
+                                })))
             })
         {
             return Err("invalid_domination_ground_vehicle_load_order");
@@ -930,7 +947,7 @@ impl Catalog {
     /// A 2.12 catalog stands on a spawn catalog bound to a 2.12 pool census
     /// (`pool_census`, written by `build-retail-spawn-catalog.py`) for the
     /// map's pinned 2.12 level, and names that binding: the census spawn layer
-    /// itself (APC insertion) or, in Domination, the census-bound ground source
+    /// itself (APC insertion) or, in Domination, the 2.12 ground source
     /// document the spawn catalog records (`domination_ground_sources_sha256`).
     fn validate_v212_spawn_basis(
         &self,
@@ -1057,10 +1074,15 @@ impl Catalog {
             .iter()
             .find(|source| source.vehicle_index == index)
     }
-    /// v1.0 reserves the four initial slots for APCs; a 2.12 APC is any
-    /// creation with a passenger spawn binding, at the slot its source names.
+    /// The vehicle indices are our server's own ([`SERVER_RULE`]).
+    fn server_numbered(&self) -> bool {
+        self.source.index_basis.as_deref() == Some(SERVER_RULE)
+    }
+
+    /// v1.0 reserves the four initial slots for APCs; a server-numbered APC is
+    /// any creation with a passenger spawn binding, whatever its index.
     fn is_apc_slot(&self, creation: &Creation) -> bool {
-        if self.v212 {
+        if self.server_numbered() {
             self.has_passenger_spawn_binding(creation)
         } else {
             creation.index < 4

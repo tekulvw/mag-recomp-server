@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Project the source-bound APC and motor-pool ground world for one Domination profile.
 
-`--source-set` is required. retail-v2.12 takes a census-bound 2.12 ground source
-(`project-retail-v212-ground-sources.py bind`), a 2.12 spawn catalog bound to the same pool census
-and 2.12 exits; every identity must be 2.12 and the driver opt-in reads the 2.12 game archive.
+`--source-set` is required. retail-v2.12 takes a 2.12 ground source
+(`project-retail-v212-ground-sources.py bind`), a 2.12 spawn catalog bound to one of the pool censuses
+that source was bound with, and 2.12 exits; every identity must be 2.12 and the driver opt-in reads the
+2.12 game archive.
 
 v1.0 proves sixteen vehicles in native first-free spawn order (eight APCs). On 2.12 each vehicle
-index is the census ground slot the bound source names, in whatever order the client allocated
-them, and the counts are the authored ones: one vehicle per authored APC and motor-pool point of the
+index is the one our server's numbering (`v212_vehicle_slots.py`) gives the vehicle's spawn point, and
+the counts are the authored ones: one vehicle per authored APC and motor-pool point of the
 census-bound spawn catalog, one passenger spawn per APC.
 """
 import argparse
@@ -30,7 +31,7 @@ token = APC['token']
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_sets  # noqa: E402
 V212 = source_sets.V212
-V212_SCOPE = 'v212_pool_census_level_load_ground_family'
+V212_SCOPE = 'v212_server_rule_ground_family'
 
 
 def refuse_v1(raw, what):
@@ -39,7 +40,7 @@ def refuse_v1(raw, what):
 
 
 def check_v212_sources(source, provenance, ground_raw, exits_raw):
-    """A 2.12 profile: census-bound 2.12 ground source, spawn catalog on the same census, no v1 evidence."""
+    """A 2.12 profile: server-numbered 2.12 ground source, spawn catalog on one of its censuses, no v1 evidence."""
     refuse_v1(ground_raw, '2.12 ground source')
     refuse_v1(exits_raw, '2.12 ground exits')
     census = provenance.get('pool_census') or {}
@@ -49,7 +50,7 @@ def check_v212_sources(source, provenance, ground_raw, exits_raw):
             == source_sets.identity(V212, 'game_archive')
             and census.get('layer_sha256') in source['spawn_layer_sha256']
             and census.get('engine_sha256') == source['native_elf_sha256'],
-            'Require a census-bound 2.12 ground source and spawn profile')
+            'Require a server-numbered 2.12 ground source and its census-bound spawn profile')
 
 
 def apply_apc_driver_policy_v212(ground, source_raw, game_raw):
@@ -91,12 +92,12 @@ def apply_apc_driver_policy_v212(ground, source_raw, game_raw):
 
 
 def v212_roster(rows, unsupported):
-    """2.12: census slots as vehicle indices, one row per authored APC/motor-pool point."""
+    """2.12: server-numbered vehicle indices, one row per authored APC/motor-pool point."""
     slots = [row['object_index'] for row in rows]
     require(all(type(slot) is int and 0 <= slot < 32 for slot in slots),
-            'Census ground slot outside the worker ground index range (0..31)')
-    require(len(set(slots)) == len(slots), 'Duplicate census ground slot')
-    require(slots == sorted(slots), '2.12 ground rows must be sorted by census slot')
+            'Ground vehicle index outside the client pool (0..31)')
+    require(len(set(slots)) == len(slots), 'Duplicate ground vehicle index')
+    require(slots == sorted(slots), '2.12 ground rows must be sorted by vehicle index')
     authored = {index for index, row in unsupported.items() if row['spawn_type'] in (3, 7)}
     require(sorted(row['spawn_point_index'] for row in rows) == sorted(authored),
             '2.12 ground rows differ from the authored APC and motor-pool points')
@@ -224,7 +225,7 @@ def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_r
     previous_spawn_index = -1
     for row_number, row in enumerate(map_ground['rows']):
         kind, point_index, point_token = row['spawn_type'], row['spawn_point_index'], token(row['spawn_point_token'])
-        # v1.0: native first-free order (index = position, ascending spawn points); 2.12: census slot.
+        # v1.0: native first-free order (index = position, ascending spawn points); 2.12: server rule.
         expected_vehicle_index = row['object_index'] if v212 else row_number
         require((v212 or (row['object_index'] == expected_vehicle_index and point_index > previous_spawn_index))
                 and row['source_family'] == 35 and row['authored_active'] is True
@@ -297,7 +298,7 @@ def project(spawn_raw, ground_raw, exits_raw, *, enable_apc_driver=False, game_r
     ground = dict(format='mag_ground_vehicles', schema_version=1,
                   source=dict(spawn_catalog_sha256=sha(spawn), native_elf_sha256=source['native_elf_sha256'],
                               native_binding_sha256=sha(ground_raw), vehicle_properties_sha256=sha(encode(properties)),
-                              creation_scope=SCHEMA),
+                              creation_scope=SCHEMA, **({'index_basis': source['index_basis']} if v212 else {})),
                   vehicles=vehicles, passenger_spawns=passenger, vehicle_sources=bindings)
     if enable_apc_driver and source_set == V212:
         ground = apply_apc_driver_policy_v212(ground, ground_raw, game_raw)

@@ -701,12 +701,12 @@
     {
       "output": "domination-helo-aircraft-links.json",
       "status": "external-proof",
-      "command": "project-retail-domination-helo.py --source-set retail-v2.12 --mode aircraft-links --spawn-catalog SPAWNS --core-bindings CORE --output OUTPUT",
-      "inputs": "A census-bound 2.12 Domination spawn catalog and the same census's mag_v212_domination_core_bindings layer",
+      "command": "project-retail-domination-helo.py --source-set retail-v2.12 --mode aircraft-links --spawn-catalog SPAWNS --vehicle-slots VEHICLE_SLOTS --output OUTPUT",
+      "inputs": "A census-bound 2.12 Domination spawn catalog and the map's mag_v212_server_vehicle_slots layer (v212_vehicle_slots.py)",
       "dependencies": [
         "Python 3.11+ standard library"
       ],
-      "limitations": "2.12 only. Records the 2.12 client families (Helo 2, spawn 39) and packed IDs as the census has them; no census, no links."
+      "limitations": "2.12 only. Helo indices are our server's own numbers, spawn indices the census family-39 slots; no census, no links."
     },
     {
       "output": "domination-helo-paths.json",

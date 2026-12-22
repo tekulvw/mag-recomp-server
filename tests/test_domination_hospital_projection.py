@@ -137,12 +137,13 @@ class AcquisitionHospitalProjectionTests(unittest.TestCase):
 
 sys.path.insert(0, str(SOURCE.parent))
 import source_sets  # noqa: E402
+from test_v212_vehicle_slots import numbering  # noqa: E402
 
 MAP = 'mag_voz_final'
 
 
-def census_inputs(entries=None):
-    """An invented 2.12 Acquisition spawn catalog with three field-hospital points and its census."""
+def numbered_inputs():
+    """An invented 2.12 Acquisition spawn catalog with three field-hospital points and the server numbering."""
     level = source_sets.identity(source_sets.V212, 'level:' + MAP)
     points = [dict(index=i, token=0x500 + i, kind='alternate' if i >= 3 else 'unsupported', active=True)
               for i in range(5)]
@@ -153,74 +154,56 @@ def census_inputs(entries=None):
                  maps=[dict(name=MAP, owner_faction=2, locations=points, squads=[])],
                  source=json.dumps(dict(map=MAP, level_archive_sha256=level, level_clv_sha256='c' * 64,
                                         game_archive_sha256=source_sets.identity(source_sets.V212, 'game_archive'),
+                                        pool_census=dict(qualification='v212_pool_census', census_sha256=['f' * 64],
+                                                         engine_sha256=source_sets.identity(source_sets.V212, 'engine')),
                                         unsupported_spawn_links=links)))
-    if entries is None:
-        entries = [dict(token=None, spawn_token='0x%08x' % (0x500 + i), spawn_point_index=i, slot=slot,
-                        packed_id='0x%08x' % (14 << 24 | 0x800000 | slot), allocation_ordinal=slot)
-                   for i, slot in ((0, 2), (1, 0), (2, 1))]
-        entries.append(dict(token='0x00000077', spawn_token=None, spawn_point_index=None, slot=3,
-                            packed_id='0x0e800003', allocation_ordinal=3))
-    layer = dict(format='mag_v212_supply_bindings', schema_version=1, map_name=MAP,
-                 row=dict(mode='acquisition', attacking_faction=0, defending_faction=2),
-                 source=dict(engine_sha256=source_sets.identity(source_sets.V212, 'engine'),
-                             census_sha256=['f' * 64], authored_sha256={}, qualification='v212_pool_census',
-                             joiner='tools/extraction/join-v212-pool-census.py', unresolved=[]),
-                 supply=dict(client_entity_family=45, providers=[]),
-                 emplacements=dict(client_entity_family=14, entries=entries))
-    return spawn, layer
+    return spawn, numbering(MAP, [(0x500 + i, 8, i, 0x78078fd3) for i in range(3)], emplacement=5)
 
 
-class CensusAllocationTests(unittest.TestCase):
-    def allocate(self, spawn, layer, source_set=source_sets.V212):
+class ServerAllocationTests(unittest.TestCase):
+    def allocate(self, spawn, slots, source_set=source_sets.V212):
         encode = lambda value: json.dumps(value).encode()
-        return json.loads(PROJECTOR.census_allocation(encode(spawn), encode(layer), source_set))
+        return json.loads(PROJECTOR.server_allocation(encode(spawn), encode(slots), source_set))
 
-    def test_slots_come_from_the_census(self):
-        spawn, layer = census_inputs()
-        result = self.allocate(spawn, layer)
+    def test_indices_come_from_the_server_numbering(self):
+        spawn, slots = numbered_inputs()
+        result = self.allocate(spawn, slots)
         self.assertEqual(result['format'], PROJECTOR.ALLOCATION)
         self.assertEqual(result['allocation_scope'], PROJECTOR.SCOPE)
+        self.assertEqual((result['qualification'], result['client_entity_family']), ('v212_server_rule', 14))
+        self.assertEqual(result['vehicle_slots_sha256'], PROJECTOR.sha(json.dumps(slots).encode()))
         self.assertEqual(result['retail_elf_sha256'], source_sets.identity(source_sets.V212, 'engine'))
-        objects = result['maps'][0]['objects']
-        self.assertEqual([(row['object_index'], row['spawn_index']) for row in objects], [(0, 1), (1, 2), (2, 0)])
-        self.assertEqual(objects[0]['packed_id'], '0x0e800000')
-        unordered = copy.deepcopy(layer)
-        unordered['emplacements']['allocation_order'] = 'not_derivable_from_one_snapshot'
-        for entry in unordered['emplacements']['entries']:
-            entry['allocation_ordinal'] = None
-        unordered['emplacements']['entries'][0]['spawn_point_index'] = 7
-        result = self.allocate(spawn, unordered)
-        self.assertEqual(result['allocation_order'], 'not_derivable_from_one_snapshot')
-        self.assertEqual([row['spawn_index'] for row in result['maps'][0]['objects']], [1, 2, 0])
-        self.assertEqual(result['maps'][0]['objects'][2]['census_spawn_point_index'], 7)
+        self.assertEqual([(row['object_index'], row['spawn_index'], row['spawn_token'], row['object_id'])
+                          for row in result['maps'][0]['objects']],
+                         [(5, 0, '0x00000500', '0x0e000005'), (6, 1, '0x00000501', '0x0e000006'),
+                          (7, 2, '0x00000502', '0x0e000007')])
 
-    def test_refuses_incomplete_moved_or_foreign_census(self):
-        spawn, layer = census_inputs()
-        cases = []
-        bad = copy.deepcopy(layer); bad['emplacements']['entries'].pop(0)
-        cases.append((spawn, bad, 'no emplacement for field hospitals 0x00000500'))
-        bad = copy.deepcopy(layer); bad['emplacements']['entries'][1]['slot'] = 2
-        cases.append((spawn, bad, 'invalid census emplacement slot'))
-        bad = copy.deepcopy(layer); bad['emplacements']['entries'][0]['spawn_token'] = '0x00000504'
-        cases.append((spawn, bad, 'census emplacement links spawn 0x00000504'))
-        bad = copy.deepcopy(layer); bad['source']['engine_sha256'] = source_sets.identity(source_sets.V1, 'engine')
-        cases.append((spawn, bad, '2.12 pool census supply layer'))
-        bad = copy.deepcopy(layer); bad['row']['attacking_faction'] = 1
-        cases.append((spawn, bad, 'census row differs'))
+    def test_refuses_incomplete_moved_or_foreign_numbering(self):
+        spawn, slots = numbered_inputs()
+        cases = [(spawn, numbering(MAP, [(0x501, 8, 1, None), (0x502, 8, 2, None)]),
+                  'no emplacement number for spawn 0x00000500'),
+                 (spawn, numbering(MAP, [(0x500, 8, 4, None), (0x501, 8, 1, None), (0x502, 8, 2, None)]),
+                  'index 0, not the family-39 slot 4'),
+                 (spawn, numbering('mag_other', []), "not 'mag_voz_final'")]
+        bad = copy.deepcopy(slots); bad['source']['engine_sha256'] = source_sets.identity(source_sets.V1, 'engine')
+        cases.append((spawn, bad, 'v1.0 input'))
         foreign = copy.deepcopy(spawn)
         foreign['source'] = foreign['source'].replace(
             source_sets.identity(source_sets.V212, 'game_archive'), source_sets.identity(source_sets.V1, 'game_archive'))
-        cases.append((foreign, layer, 'not the retail-v2.12 mag_voz_final level'))
-        for candidate, census, error in cases:
+        cases.append((foreign, slots, 'not the retail-v2.12 mag_voz_final level'))
+        unbound = copy.deepcopy(spawn)
+        unbound['source'] = unbound['source'].replace('v212_pool_census', 'native_initial_load')
+        cases.append((unbound, slots, 'not bound by a 2.12 pool census'))
+        for candidate, layer, error in cases:
             with self.subTest(error=error):
                 with self.assertRaisesRegex(ValueError, error):
-                    self.allocate(candidate, census)
+                    self.allocate(candidate, layer)
         with self.assertRaisesRegex(ValueError, '2.12 source'):
-            self.allocate(spawn, layer, source_sets.V1)
+            self.allocate(spawn, slots, source_sets.V1)
 
 
 class V212PlacerTests(unittest.TestCase):
-    """SYNTHETIC: 2.12 placements from census slots and invented 2.12 placer sources."""
+    """SYNTHETIC: 2.12 placements from the server numbering and invented 2.12 placer sources."""
 
     def setUp(self):
         self.saved = copy.deepcopy(source_sets.SOURCE_SETS)
@@ -235,14 +218,12 @@ class V212PlacerTests(unittest.TestCase):
 
     def inputs(self, game_type=1):
         encode = lambda value: json.dumps(value).encode()  # noqa: E731
-        spawn, layer = census_inputs()
+        spawn, layer = numbered_inputs()
         spawn['match_profile'].update(game_type=game_type, auto_assign_teams=True, has_bunkers=False)
         spawn['active'].update(squad_index=16, available=[])
         world = spawn['maps'][0]
         world['runtime_indices_verified'] = True
         world['squads'] = [dict(index=16 + i, available=[3, 4]) for i in range(3)]
-        if game_type == 2:
-            layer['row']['mode'] = 'domination'
         V212 = source_sets.V212
         props = dict(faction_id=2, properties_source='vehicle/invented.zpr', sha256='a' * 64,
                      neutral_body=dict(member='m', member_sha256='b' * 64),
@@ -279,18 +260,18 @@ class V212PlacerTests(unittest.TestCase):
         return [encode(value) for value in (spawn, layer, structures, clearance, pose)] + [placer_raw]
 
     def project(self, spawn, layer, structures, clearance, pose, placer):
-        allocation = PROJECTOR.census_allocation(spawn, layer, source_sets.V212)
+        allocation = PROJECTOR.server_allocation(spawn, layer, source_sets.V212)
         level = PROJECTOR.v212_sources(placer, clearance, pose, MAP)[1]
         promoted = PROJECTOR.promote_v212_spawns(spawn, level, allocation)
         return json.loads(promoted), PROJECTOR.project_v212(promoted, structures, placer, clearance, pose, allocation)
 
-    def test_census_slots_and_placer_sources_make_the_placements(self):
+    def test_numbering_and_placer_sources_make_the_placements(self):
         promoted, result = self.project(*self.inputs())
         self.assertTrue(promoted['match_profile']['has_bunkers'])
         self.assertEqual([row['available'] for row in promoted['maps'][0]['squads']], [[3, 4, 0], [3, 4, 1], [3, 4, 2]])
         self.assertEqual([(row['object_index'], row['spawn_index']) for row in result['placements']],
-                         [(0, 1), (1, 2), (2, 0)])
-        first = result['placements'][2]
+                         [(5, 0), (6, 1), (7, 2)])
+        first = result['placements'][0]
         self.assertEqual(first['exit']['candidates'][0]['ranking_offset'], [-2.0, -1.0, 0.0])
         self.assertEqual([round(v, 6) for v in first['exit']['candidates'][0]['position_offset']], [-2.0, -1.5, 0.0])
         self.assertEqual((first['max_occupancy'], first['passenger_seats'], first['properties_source']),
