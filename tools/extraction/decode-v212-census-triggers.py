@@ -7,11 +7,15 @@ trigger object, with the trigger's body. Most of those are not the objective's: 
 to other objects on the heap, and the scan reads past the buffers it follows. A reader that picks an
 array by its number of hits can therefore take a trigger of the neighbouring objective.
 
-The rule. An objective's triggers are the entries of one array: the buffer the word at element offset
-404 points to (`offset` 404, `depth` 1), from index 0, up to the first index without a trigger.
-Everything else is ignored. Each trigger is named by the token at +20 of its body, and its body names
-its owner at +172 (the objective's object ID). An entry whose owner is another objective stops the run,
-so an over-read cannot pass here even without authored data.
+The rule is the element's layout in the 2.12 engine (mag-recomp `docs/v212-pool-census.md`: constructor
+0x4fde44, append 0x4fa658, counted at 0x4fdfe8 and 0x4fe3f0). The objective holds its triggers in a
+vector of pointers: begin at element offset 404, end at 408, end of storage at 412, so there are
+(end - begin) / 4 of them. Its entries are the recorded pointers with `offset` 404 and `depth` 1; every
+index below the count must be there, and everything else is ignored. The bounds are read from the raw
+element body; a newer observer also gives the count (`trigger_array`), which must agree. Each trigger is
+named by the token at +20 of its body, and its body names its owner at +172 (the objective's object ID,
+stored when it attaches). An entry whose owner is another objective stops the run, so an over-read
+cannot pass here even without authored data.
 
 Every snapshot given for a label must read the same arrays. The output (`mag_v212_census_trigger_order`,
 schema 2) lists the snapshots by SHA-256, so the joiner (`--trigger-order`) can require that a row's
@@ -30,15 +34,35 @@ require, sha, hex32, parse = JOIN['require'], JOIN['sha'], JOIN['hex32'], JOIN['
 ENGINE_SHA = JOIN['ENGINE_SHA']
 SNAPSHOT_FORMAT = 'mag_v212_pool_census'
 OBJECTIVE = 13
-ARRAY_OFFSET, ARRAY_DEPTH = 404, 1  # the objective element's trigger array pointer
+ARRAY_OFFSET, ARRAY_DEPTH = 404, 1  # the objective element's trigger vector: begin, end, end of storage
+MAXIMUM_TRIGGERS = 64  # the observer records at most this many entries
 TRIGGER_VTABLE = 0x01567ce8  # ClientObjectiveTrigger, the body's first word
 TRIGGER_NAME, TRIGGER_OWNER = 20, 172  # body offsets: name token, owning objective's object ID
-RULE = {'element_offset': ARRAY_OFFSET, 'depth': ARRAY_DEPTH, 'entries': 'index 0 to the first gap',
+RULE = {'element_offset': ARRAY_OFFSET, 'depth': ARRAY_DEPTH, 'entries': 'index 0 to (end - begin) / 4, end at element offset 408',
         'trigger_name_offset': TRIGGER_NAME, 'trigger_owner_offset': TRIGGER_OWNER}
 
 
 def word(body, offset):
     return int.from_bytes(body[offset:offset + 4], 'big')
+
+
+def trigger_count(row, label):
+    """The number of triggers the objective's own vector holds."""
+    body, given = bytes.fromhex(row.get('prefix_hex') or ''), row.get('trigger_array')
+    counts = []
+    if len(body) >= ARRAY_OFFSET + 12:
+        begin, end, storage = (word(body, ARRAY_OFFSET + 4 * i) for i in range(3))
+        require(begin <= end <= storage and (end - begin) % 4 == 0 and (begin != 0 or end == 0),
+                f'{label}: invalid trigger array bounds')
+        counts.append((end - begin) // 4)
+    if given is not None:
+        require(given.get('error') is None and given.get('offset') == ARRAY_OFFSET and type(given.get('count')) is int,
+                f'{label}: the observer could not read the trigger array')
+        counts.append(given['count'])
+    require(counts, f'{label}: no trigger array bounds (raw mode needed)')
+    require(len(set(counts)) == 1, f'{label}: the observer count differs from the element body')
+    require(0 <= counts[0] <= MAXIMUM_TRIGGERS, f'{label}: too many triggers to be recorded')
+    return counts[0]
 
 
 def objective_triggers(row, label):
@@ -51,12 +75,13 @@ def objective_triggers(row, label):
             require(hit['index'] not in entries, f'{label}: two trigger pointers at one array index')
             entries[hit['index']] = hit
     names = []
-    while len(entries) > len(names) and len(names) in entries:
-        body = bytes.fromhex(entries[len(names)].get('object_hex') or '')
+    for index in range(trigger_count(row, label)):
+        require(index in entries, f'{label}: array entry {index} was not recorded')
+        body = bytes.fromhex(entries[index].get('object_hex') or '')
         require(len(body) >= TRIGGER_OWNER + 4, f'{label}: trigger body not captured (raw mode needed)')
-        require(word(body, 0) == TRIGGER_VTABLE, f'{label}: array entry {len(names)} is not a trigger')
+        require(word(body, 0) == TRIGGER_VTABLE, f'{label}: array entry {index} is not a trigger')
         require(word(body, TRIGGER_OWNER) == int(row['object_id'], 16),
-                f'{label}: array entry {len(names)} belongs to objective ID 0x{word(body, TRIGGER_OWNER):08x}')
+                f'{label}: array entry {index} belongs to objective ID 0x{word(body, TRIGGER_OWNER):08x}')
         names.append(f'0x{word(body, TRIGGER_NAME):08x}')
     require(len(set(names)) == len(names), f'{label}: a trigger repeats in the array')
     return names

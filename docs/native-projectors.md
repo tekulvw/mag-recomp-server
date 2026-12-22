@@ -699,9 +699,10 @@ authored 2.12 triggers and stay the same across snapshots. Two readings of that 
   normalised files name (by SHA-256).
 - the normaliser's `decoded.triggers` (`census_decoded_array`).
 
-When both are given and differ, the join is refused. The normaliser of mag-recomp up to 109ad4e picks an
-array by its number of hits and can take a neighbouring objective's trigger, so with it, normalise
-without `--expected` (its trigger arrays then stay null) and give the raw arrays. Any array that is not
+When both are given and differ, the join is refused. The normaliser of mag-recomp from bf09d3b on reads
+the same vector (`trigger_rule`, `trigger_rejected`). Earlier ones pick an array by its number of hits and
+can take a neighbouring objective's trigger, so with them, normalise without `--expected` (its trigger
+arrays then stay null) and give the raw arrays. Any array that is not
 exactly the authored set is refused, naming the objective a foreign trigger belongs to and this cause.
 2.12 shares no trigger between objectives: the "shared triggers" accepted for a while were such
 over-reads, and a layer that lists one is refused.
@@ -719,9 +720,11 @@ python3 tools/extraction/decode-v212-census-triggers.py --snapshot pool-census-0
 ```
 
 reads the arrays from raw census snapshots (recorded in raw mode, family 13 included). An objective's
-triggers are the entries of the buffer that the word at element offset 404 points to (`depth` 1), from
-index 0 up to the first gap; every other recorded pointer is ignored, because the observer's scan reads
-past the buffers it follows into neighbouring heap objects. A trigger's name token is at +20 of its body
+triggers are a vector of pointers in its element: begin at offset 404, end at 408, end of storage at 412
+(2.12 engine: constructor 0x4fde44, append 0x4fa658). There are (end - begin) / 4 of them, read from the
+raw element body and, when the observer gives it, checked against its `trigger_array` count. Every other
+recorded pointer is ignored, because older observers' scans read past the buffers they followed into
+neighbouring heap objects. A trigger's name token is at +20 of its body
 and its owner, the objective's object ID, at +172: an entry owned by another objective stops the run.
 All snapshots of a label must agree. On all raw captures so far (4,118 objective readings) the arrays
 equal the authored triggers, in authored order.
