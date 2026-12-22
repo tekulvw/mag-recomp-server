@@ -8,7 +8,8 @@ namespace Server.Medius
     /// <summary>
     /// Refuses a 2.12 join for an add-on mode (Escalation, Interdiction) when the client's own Unlocks message
     /// (0x0257) left that pack out of its owned products. Without the pack the client is admitted, cannot load the
-    /// level and drops with "Unknown network error"; refused, it shows a recoverable join-error popup instead.
+    /// level and drops with "Unknown network error"; refused, it is told that the mode needs
+    /// downloadable content.
     /// </summary>
     /// <remarks>
     /// <para>The owned list holds indices into the client's product table: 0 power_pack_1 (Interdiction),
@@ -23,8 +24,8 @@ namespace Server.Medius
     public static class MagV212DlcJoinGuard
     {
         public const string Variable = "MAG_V212_DLC_JOIN_GUARD";
-        /// <summary>The 2.12 client's kNetJoinGNotEntitled NetResult.</summary>
-        public const byte NotEntitledResult = 24;
+        /// <summary>The join result that tells the player the mode needs downloadable content.</summary>
+        public const MagJoinResult212 NotEntitledResult = MagJoinResult212.ContentRequired;
         /// <summary>Product indices of the two add-on packs in 0x0257's owned list.</summary>
         public const int InterdictionProduct = 0, EscalationProduct = 1;
 
@@ -49,7 +50,7 @@ namespace Server.Medius
             AllowedUnreadableUnlocks,
             /// <summary>The session's 0x0257 names no owned product at all: admitted (fail open).</summary>
             AllowedEmptyUnlocks,
-            /// <summary>The session's 0x0257 leaves the mode's pack out: refused with NetResult 24.</summary>
+            /// <summary>The session's 0x0257 leaves the mode's pack out: refused with join result 8 (content required).</summary>
             Refused
         }
 
@@ -93,7 +94,7 @@ namespace Server.Medius
         public static string LogLine(Verdict verdict, System.Collections.Generic.IReadOnlySet<int> owned) => verdict.Outcome switch
         {
             Outcome.Refused => $"MAG 2.12 DLC join refused: mode={verdict.Mode} reason=pack-not-owned product={verdict.Product} " +
-                $"owned={string.Join(",", owned.OrderBy(value => value))} result={NotEntitledResult}",
+                $"owned={string.Join(",", owned.OrderBy(value => value))} result={(byte)NotEntitledResult}",
             Outcome.AllowedNoUnlocks => $"MAG 2.12 DLC join allowed: mode={verdict.Mode} reason=no-unlocks-received (fail open)",
             Outcome.AllowedUnreadableUnlocks => $"MAG 2.12 DLC join allowed: mode={verdict.Mode} reason=unlocks-unreadable (fail open)",
             Outcome.AllowedEmptyUnlocks => $"MAG 2.12 DLC join allowed: mode={verdict.Mode} reason=owned-list-empty (fail open)",
@@ -102,6 +103,6 @@ namespace Server.Medius
 
         /// <summary>The refusal, in the lobby's join response class; the 2.12 translation writes it as 0x0013.</summary>
         public static MagJoinGameResponse Refusal(int transactionId) =>
-            new MagRetailJoinGameResponse { TransactionId = transactionId, Result = NotEntitledResult };
+            new MagRetailJoinGameResponse { TransactionId = transactionId, Result = 2, Result212 = NotEntitledResult };
     }
 }

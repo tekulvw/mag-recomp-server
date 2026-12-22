@@ -28,7 +28,7 @@ namespace Server.Medius
     /// </summary>
     /// <remarks>Each extra world is optional at runtime: when its worker cannot be reached the main world
     /// and the other extra worlds still start, joins for that mode are refused with the ordinary no-world
-    /// result (2) and logged, and that world is started again every <see cref="RetryInterval"/>.</remarks>
+    /// result (2, which 2.12 players see as "queue disabled") and logged, and that world is started again every <see cref="RetryInterval"/>.</remarks>
     public sealed class MagLocalGameplayWorlds : IMagGameplayLobby, Server.Dme.ILocalGameplaySink, IAsyncDisposable
     {
         static readonly IInternalLogger Logger = InternalLoggerFactory.GetInstance<MagLocalGameplayWorlds>();
@@ -211,11 +211,12 @@ namespace Server.Medius
                 Character = session.CharacterId, Connected = connected };
             lock (_gate)
             {
-                if (_disposed) { send(Refusal(request.TransactionId)); return; }
+                if (_disposed) { send(Refusal(request.TransactionId, MagJoinResult212.QueueDisabled)); return; }
                 // TryBind uses this same gate. A claim and a replacement have
                 // one winner; the claimed check cannot precede an intervening bind.
                 if (Main.HasClaimedAdmission(intent.Account) ||
                     StartedExtras().Any(extra => extra.Host.HasClaimedAdmission(intent.Account)))
+                // Already in a match: "not now" in the lobby's numbers, but no game is full.
                 { var busy = Refusal(request.TransactionId); busy.Result = 6; send(busy); return; }
                 if (_joinIntents.TryGetValue(intent.Account, out var previous))
                 {
@@ -239,7 +240,7 @@ namespace Server.Medius
                 if (extra == null)
                 {
                     Logger.Warn($"Gameplay join rejected: reason=extra_world_unavailable world={ExtraWorldMode.NameOf((int)request.Value)} game_type={request.Value} preference={request.Preference}");
-                    Send(Refusal(request.TransactionId));
+                    Send(Refusal(request.TransactionId, MagJoinResult212.QueueDisabled));
                     return;
                 }
                 extra.QueueJoin(session, request, Send, Current, notify);
@@ -264,10 +265,10 @@ namespace Server.Medius
             else Main.CancelQueuedJoin(session, request);
         }
 
-        MagJoinGameResponse Refusal(int transactionId)
+        MagJoinGameResponse Refusal(int transactionId, MagJoinResult212 result212 = MagJoinResult212.Failed)
         {
             MagJoinGameResponse response = _applicationId == 20231 ? new MagRetailJoinGameResponse() : new MagJoinGameResponse();
-            response.TransactionId = transactionId; response.Result = 2;
+            response.TransactionId = transactionId; response.Result = 2; response.Result212 = result212;
             return response;
         }
 
@@ -275,7 +276,7 @@ namespace Server.Medius
         {
             if (!ForExtra(request)) return Main.JoinAsync(session, request, notify);
             var extra = ExtraFor((int)request.Value);
-            return extra != null ? extra.JoinAsync(session, request, notify) : Task.FromResult(Refusal(request.TransactionId));
+            return extra != null ? extra.JoinAsync(session, request, notify) : Task.FromResult(Refusal(request.TransactionId, MagJoinResult212.QueueDisabled));
         }
 
         void PruneJoinIntents()

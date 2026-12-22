@@ -241,7 +241,7 @@ internal static class Mls212PostLoginChecks
         });
     }
 
-    /// <summary>Without a gameplay lobby a 1793 join is refused at once (0x0013, result 2) and a cancel is taken silently.</summary>
+    /// <summary>Without a gameplay lobby a 1793 join is refused at once (0x0013, result 3: queue disabled) and a cancel is taken silently.</summary>
     public static void QueueRefusal()
     {
         WithProfile(20231, 1793, () =>
@@ -262,9 +262,11 @@ internal static class Mls212PostLoginChecks
             var reply = Send(joinWire).Single();
             Check(reply.PluginId == 1 && reply.Payload.Length == 122 && reply.Payload[0] == 0x00 && reply.Payload[1] == 0x13 &&
                 MagMessageCodec.TryParseForProtocol(reply.Payload, 20231, 1793, out var parsed) &&
-                parsed is MagJoinGame212Response { TransactionId: 0x0a0b0c0d, Result: 2, MediusWorldUid: 0, ServerPort: 0, WorldId: 0 } refused &&
+                parsed is MagJoinGame212Response { TransactionId: 0x0a0b0c0d, Result: 3, MediusWorldUid: 0, ServerPort: 0, WorldId: 0 } refused &&
                 refused.ServerAddress.All(b => b == 0) && refused.AccessKey.All(b => b == 0) &&
-                mls.StorageStatus == "queue-join-refused-no-lobby/kind=1/mask=0x7f/party=0", "Join not refused with 0x0013 result 2: " + mls.StorageStatus);
+                mls.StorageStatus == "queue-join-refused-no-lobby/kind=1/mask=0x7f/party=0", "Join not refused with 0x0013 result 3: " + mls.StorageStatus);
+            join.Kind = 2;
+            Check(Send(Wire(join)).Single().Payload[70] == 2, "A join by location without a lobby is not the generic refusal");
             Check(Send(joinWire[..83]).Count == 0 && mls.LastRefusal == "malformed-queue-join", "Truncated join answered");
 
             byte[] cancelWire = Wire(new MagCancelJoin212Request { TransactionId = 5, PartyId = 0 });

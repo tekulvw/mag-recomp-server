@@ -43,10 +43,11 @@ Test("2.12 MLS answers wallet and server status and records unlocks after sign-i
 Test("2.12 MLS refuses a queue join without a lobby and takes a cancel", Mls212PostLoginChecks.QueueRefusal);
 Test("2.12 join path translates queue requests for the v1.0 lobby", Join212Checks.Requests);
 Test("2.12 join path writes lobby replies in the 2.12 forms", Join212Checks.Replies);
+Test("2.12 join refusals use the client's own result list; v1.0 results are unchanged", Join212Checks.Refusals);
 Test("2.12 join path names protocol 1793 in configure_match only for a 2.12 world", Join212Checks.ConfigureMatch);
 Test("2.12 DLC join guard reads the owned products from 0x0257", Dlc212JoinGuardChecks.Parse);
 Test("2.12 DLC join guard keeps only the owned indices and no identity bytes", Dlc212JoinGuardChecks.Session);
-Test("2.12 DLC join guard refuses add-on modes without the pack with result 24", Dlc212JoinGuardChecks.Joins);
+Test("2.12 DLC join guard refuses add-on modes without the pack with result 8", Dlc212JoinGuardChecks.Joins);
 Test("2.12 DLC join guard switch is on unless 0", Dlc212JoinGuardChecks.Switch);
 Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
 Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);

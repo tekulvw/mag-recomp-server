@@ -197,7 +197,7 @@ namespace Server.Medius
             if(rejection!=null)
             {
                 LogJoinRejection(rejection,request);
-                send(JoinResponse(request.TransactionId, InRegistry && rejection == "host_not_ready" ? (byte)6 : (byte)2));
+                send(JoinResponse(request.TransactionId, InRegistry && rejection == "host_not_ready" ? (byte)6 : (byte)2, Result212For(rejection)));
                 return;
             }
             try
@@ -209,19 +209,21 @@ namespace Server.Medius
                 if(!InRegistry&&!_matchProfiles.Any(p=>(uint)p.GameType==request.Value&&p.Serves(character.Faction)))
                 {
                     LogJoinRejection($"faction_not_served faction={character.Faction}",request);
-                    send(JoinResponse(request.TransactionId,2));
+                    send(JoinResponse(request.TransactionId,2,MagJoinResult212.FactionNotSupported));
                     return;
                 }
                 var queued=new QueuedJoin {Session=session,Request=request,Account=session.AuthenticatedAccount,
                     Character=session.CharacterId,Connected=connected,Send=send,Notify=notify};
-                byte result = 0;
+                byte result = 0; var result212 = MagJoinResult212.Failed;
                 lock(_gate)
                 {
                     // Validation and the store read can race a replacement on
                     // another MLS session. Never let its stale Put replace the
                     // newer account ticket after cancellation already ran.
                     if (!queued.Alive) return;
-                    if(!ReadyForAdmission || _reservations.Values.Any(r=>IsLiveCohort(r)&&r.Account==queued.Account&&r.TerminalMatchId==null))
+                    if(!ReadyForAdmission) { result = 6; result212 = MagJoinResult212.QueueDisabled; }
+                    // Already in this world's match: not a full game, so 2.12 gets the generic refusal.
+                    else if(_reservations.Values.Any(r=>IsLiveCohort(r)&&r.Account==queued.Account&&r.TerminalMatchId==null))
                         result = 6;
                     else if (InRegistry && (_formedProfile == null ||
                         request.Value != (uint)_formedProfile.GameType ||
@@ -229,7 +231,7 @@ namespace Server.Medius
                         result = 6;
                     else _humanQueue.Put(queued.Account,(int)request.Value,character.Faction,queued);
                 }
-                if (result != 0) { send(JoinResponse(request.TransactionId, result)); return; }
+                if (result != 0) { send(JoinResponse(request.TransactionId, result, result212)); return; }
                 // The registry stages and forwards a batch synchronously, then
                 // starts the worker on its next world tick.
                 if (InRegistry) return;

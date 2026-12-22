@@ -939,7 +939,7 @@ title. They are not entitlement IDs. The client registers no reply.
     members. Startup logs the number of granted items and the catalog digest.
   - Unset, only the creation grants and skill awards own items.
 - **DLC join guard.** See "DLC mode join guard" below: an Escalation or
-  Interdiction join is refused with NetResult 24 when the owned list leaves out
+  Interdiction join is refused with join result 8 when the owned list leaves out
   that pack. No other join is refused for an entitlement.
 - **No server-delivered settings.** The patch reply sends no settings or
   script, so the client's `CheckEntitlements` setting is entirely
@@ -977,10 +977,10 @@ The other indices are 2 `gear_pack_1`, 3 `demo_mag_unlock` and 4 `mag_unlock`.
 Clients that claim every add-on always send 0..4.
 
 - **Pack listed:** the join goes to the lobby as before.
-- **Pack missing:** MLS answers `0013` with result 24 (`kNetJoinGNotEntitled`),
+- **Pack missing:** MLS answers `0013` with result 8 (see "Join refusal codes"),
   the request's transaction and no endpoint, and the join never reaches the
-  lobby. The client shows a recoverable join-error popup. One line is logged:
-  `MAG 2.12 DLC join refused: mode=Escalation reason=pack-not-owned product=1 owned=0,2,3,4 result=24`.
+  lobby. The client says the mode needs downloadable content. One line is logged:
+  `MAG 2.12 DLC join refused: mode=Escalation reason=pack-not-owned product=1 owned=0,2,3,4 result=8`.
 - **No `0257`, or an unreadable one:** the join is allowed (fail open) and
   logged: `MAG 2.12 DLC join allowed: mode=Escalation reason=no-unlocks-received (fail open)`
   or `reason=unlocks-unreadable`.
@@ -999,6 +999,27 @@ Clients that claim every add-on always send 0..4.
 | Variable | Default | Meaning |
 |---|---|---|
 | `MAG_V212_DLC_JOIN_GUARD` | unset (on) | Unset, empty or `1`: the guard is on for every 2.12 session that reaches a gameplay lobby (the local 2.12 worlds). `0` turns it off, and add-on joins reach the lobby whatever the client owns. Any other value refuses to start. Startup logs `2.12 DLC join guard: on` or `off`. |
+
+## Join refusal codes (protocol 1793)
+
+The result in `0013` is the 2.12 client's own short list, not a NetResult
+number (`MagJoinResult212`; mapped from the client):
+
+| code | the player sees | sent when |
+|---|---|---|
+| 2 | The requested game could not be joined. | anything not listed below: a join by location (kind 2), a party ID, an unknown client type, a session without a usable character, a player already in a match, a match that is just ending, a refused admission |
+| 3 | The queue for this game type has been disabled. | no world serves the mode, its world is down or not started, or its worker does not answer |
+| 4 | This game does not support your faction. | the mode's world has no match profile for the faction (`faction_not_served`), or the world does not admit it |
+| 5 | The requested game cannot be found. | never sent |
+| 6 | The requested game is full. | only when it is: every seat or every DME port is taken |
+| 8 | You do not have the downloadable content required to join this gametype. | the DLC join guard |
+
+- The lobby keeps its v1.0 numbers inside (6 is "not now", which keeps a queued
+  player waiting). A refusal also names its 2.12 code (`Result212`), and only
+  the 2.12 translation reads it. A lobby 6 that names none is sent as 2.
+- A 1740 session is sent the same results as before. Whether this list applies
+  to v1.0 is not known.
+- Each refusal sent is logged: `MAG 2.12 join refused: result=3 (QueueDisabled)`.
 
 ## Supply Depot and "everything owned" (protocol 1793)
 
@@ -1033,8 +1054,8 @@ cash, and stays empty. Nothing is written to the store.
 
 Join `0012`, join response `0013` and cancel `0015` keep their 1740 IDs and
 layouts. A 1793 profile has no gameplay lobby or worlds, so MLS refuses every
-join at once the way 1740 refuses a join it cannot place: `0013` with result 2,
-the request's transaction and an empty endpoint. Without that answer the client
+join at once the way 1740 refuses a join it cannot place: `0013` with result 3
+(2 for a join by location), the request's transaction and an empty endpoint. Without that answer the client
 waits about 30 seconds, cancels and shows "Unable to connect to game server
 (13:2)". A cancel is recorded and, as in 1740, not answered. Join updates
 (`0014`, 18 counters) and confirms (`003B`, unverified bitset order) are never
@@ -1074,7 +1095,7 @@ translates at that boundary (`Mag212LobbyTranslation`):
 - **Join `0012`**, kind 1, names its mode as a mask (bit i = 2.12 game type
   i). A mask with exactly one mapped bit becomes that v1.0 game type. Any other
   mask (none, several, or a mode with no v1.0 lobby type) is refused like a
-  mode the world does not serve: `0013` result 2. Each join is logged with its
+  mode the world does not serve: `0013` result 3. Each join is logged with its
   kind, mask and mapped type.
 - **Join response `0013`** keeps the v1.0 endpoint layout: world, address,
   port and access key.
@@ -1146,7 +1167,7 @@ Acquisition:
 - Each worker runs `--match-profiles`. Its world may advertise only some ordered
   faction pairs (the 2.12 Domination test world serves one, Baku with Valor
   attacking SVER). A join from a faction that no advertised pair includes is
-  refused at once with result 2 and logged as `faction_not_served`. It does not
+  refused at once with result 4 and logged as `faction_not_served`. It does not
   wait in a queue that could never form a match.
 - Solo Domination validation requires application 20231, protocol 1793,
   `MAG_LOCAL_DME=1`, `MAG_V212_LOCAL_GAMEPLAY=1`, a Domination worker host
@@ -1168,7 +1189,7 @@ Acquisition:
   takes that mode's minimum players from its world.
 - The main world must start. If an extra world's worker cannot be reached, the
   main world and the other extra worlds still start, that mode's joins are
-  refused with result 2 (`extra_world_unavailable`), and that world is started
+  refused with result 3 (`extra_world_unavailable`), and that world is started
   again every 10 s. Each extra world's admin name (kill, status) is its mode
   name above, and the status mode is `local-worlds`.
 

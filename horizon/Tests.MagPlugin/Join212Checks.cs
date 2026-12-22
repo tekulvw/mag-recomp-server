@@ -81,7 +81,7 @@ internal static class Join212Checks
         // The 2.12 form must equal the v1.0 body after the type: the layouts are the same.
         byte[] legacy = MagMessageCodec.SerializeForApplication(response, 20231);
         Check(legacy.Skip(2).SequenceEqual(endpoint.Skip(2)), "2.12 join response body differs from 1740");
-        Check(Wire(Mag212LobbyTranslation.ToWire(new MagRetailJoinGameResponse { TransactionId = 4, Result = 6 }))[70] == 6, "Result byte moved");
+        Check(Wire(Mag212LobbyTranslation.ToWire(new MagRetailJoinGameResponse { TransactionId = 4, Result = 6, Result212 = MagJoinResult212.Full }))[70] == 6, "Result byte moved");
 
         // v1.0 slots are v1.0 type * 3 + faction; 2.12 slots are 2.12 type * 3 + faction (Acquisition 2, Domination 4, Suppression 5).
         var counts = Enumerable.Range(1, 12).Select(n => (uint)n).ToArray();
@@ -139,6 +139,36 @@ internal static class Join212Checks
 
         var record = new MagCharacterRecordNotification();
         Check(ReferenceEquals(Mag212LobbyTranslation.ToWire(record), record), "Record notification not passed through");
+    }
+
+    /// <summary>A refused 2.12 join carries the client's own code; "full" (6) only when the refusal says so. A
+    /// v1.0 session is written the lobby's number, whatever 2.12 would be told.</summary>
+    public static void Refusals()
+    {
+        Check((byte)MagJoinResult212.Failed == 2 && (byte)MagJoinResult212.QueueDisabled == 3 && (byte)MagJoinResult212.FactionNotSupported == 4 &&
+            (byte)MagJoinResult212.NotFound == 5 && (byte)MagJoinResult212.Full == 6 && (byte)MagJoinResult212.ContentRequired == 8, "The 2.12 join result list changed");
+        foreach (var (result, named, sent) in new (byte, MagJoinResult212?, sbyte)[]
+        {
+            (0, null, 0), (0, MagJoinResult212.QueueDisabled, 0), // an admission is never turned into a refusal
+            (2, null, 2), (4, null, 4),
+            (6, null, 2), // the lobby's "not now" is not "full"
+            (6, MagJoinResult212.Full, 6), (6, MagJoinResult212.QueueDisabled, 3), (2, MagJoinResult212.QueueDisabled, 3),
+            (2, MagJoinResult212.FactionNotSupported, 4), (2, MagJoinResult212.ContentRequired, 8), (24, null, 2)
+        })
+        {
+            var answer = new MagRetailJoinGameResponse { TransactionId = 11, Result = result, Result212 = named };
+            Check(unchecked((sbyte)Wire(Mag212LobbyTranslation.ToWire(answer))[70]) == sent, $"Lobby result {result}/{named} was not sent as {sent}");
+            // v1.0: the same bytes as an answer that names no 2.12 code.
+            byte[] v1 = MagMessageCodec.SerializeForApplication(answer, 20231);
+            Check(v1[70] == result && v1.SequenceEqual(MagMessageCodec.SerializeForApplication(new MagRetailJoinGameResponse { TransactionId = 11, Result = result }, 20231)),
+                "A 2.12 refusal changed the v1.0 answer");
+        }
+        // The named reasons a world gives for a join it cannot queue.
+        foreach (var reason in new[] { "mode_not_current", "host_not_ready", "faction_matchmaking_disabled" })
+            Check(LocalDmeHost.Result212For(reason) == MagJoinResult212.QueueDisabled, reason + " does not say the queue is disabled");
+        foreach (var reason in new[] { "preference_unsupported", "party_join_unsupported", "client_type_unsupported", "request_application_mismatch",
+            "session_not_ready", "session_expired", "session_without_character", "account_not_allowed", "lobby_disconnected" })
+            Check(LocalDmeHost.Result212For(reason) == MagJoinResult212.Failed, reason + " is not the generic refusal");
     }
 
     /// <summary>configure_match names the protocol only for a 2.12 world; the v1.0 request is unchanged.</summary>

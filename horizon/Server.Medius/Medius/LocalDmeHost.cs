@@ -145,6 +145,11 @@ namespace Server.Medius
             if (!MagDevelopmentAccountPolicy.ValidAccount(session.AuthenticatedAccount)) return "account_not_allowed";
             return null;
         }
+        /// <summary>What a 2.12 player is told for a named rejection: the queue is disabled when no world serves
+        /// the mode or its world is down, else the generic refusal (a request or session this server cannot place).</summary>
+        public static MagJoinResult212 Result212For(string rejection) =>
+            rejection is "mode_not_current" or "host_not_ready" or "faction_matchmaking_disabled"
+                ? MagJoinResult212.QueueDisabled : MagJoinResult212.Failed;
         string HostJoinSessionRejection(MagMlsSession session) =>
             session?.ApplicationId != _applicationId ? "session_application_mismatch" :
             JoinSessionRejection(session) ?? (IsReady ? null : "host_not_ready");
@@ -412,7 +417,7 @@ namespace Server.Medius
         /// keeps the ordinary failure result 2. No reply that returns the retail client from its
         /// queue screen to the lobby has been recovered.</remarks>
         MagJoinGameResponse UnansweredAdmissionResponse(int transactionId, bool canRequeue) =>
-            JoinResponse(transactionId, canRequeue ? (byte)6 : (byte)2);
+            JoinResponse(transactionId, canRequeue ? (byte)6 : (byte)2, MagJoinResult212.QueueDisabled);
 
         /// <summary>Wait, within the admission deadline, for the worker to acknowledge the
         /// release of an unanswered reservation. True once no release for it is pending.</summary>
@@ -456,6 +461,9 @@ namespace Server.Medius
             if (rejection != null)
             {
                 LogJoinRejection(rejection, request);
+                // With faction matchmaking the mode was accepted when the join was queued: a mismatch here is a
+                // formation that has just changed, not a mode without a world.
+                failure.Result212 = rejection == "mode_not_current" && UsesFactionMatchmaking ? MagJoinResult212.Failed : Result212For(rejection);
                 return InRegistry && rejection == "host_not_ready" ? JoinResponse(request.TransactionId, 6) : failure;
             }
             await _admission.WaitAsync();
@@ -489,15 +497,16 @@ namespace Server.Medius
                         else if (_reservations.Values.Any(r => r.TerminalMatchId != null)) return JoinResponse(request.TransactionId, 6);
                         if (_pendingReleases.Values.Any(p => !IsResultsCohort(p.Reservation) &&
                             (p.Reservation.TerminalMatchId != null || p.Reservation.Account == session.AuthenticatedAccount))) return JoinResponse(request.TransactionId, 6);
-                        if (_rewardOwners.Count >= 4096 || _reservations.Values.Count(IsLiveCohort) >= _maximumPlayers ||
-                            _reservations.Values.Any(r => IsLiveCohort(r) && r.AccountId == session.AccountId)) return JoinResponse(request.TransactionId, 6);
+                        if (_rewardOwners.Count >= 4096 || _reservations.Values.Any(r => IsLiveCohort(r) && r.AccountId == session.AccountId))
+                            return JoinResponse(request.TransactionId, 6);
+                        if (_reservations.Values.Count(IsLiveCohort) >= _maximumPlayers) return JoinResponse(request.TransactionId, 6, MagJoinResult212.Full);
                         // Every DME port is in use: the same "not now" answer as a
                         // full world, which keeps a queued player waiting.
                         lease = _portBudget.TryAcquire();
                         if (lease == null)
                         {
                             LogPortHold("Gameplay join held: reason=dme_port_capacity");
-                            return JoinResponse(request.TransactionId, 6);
+                            return JoinResponse(request.TransactionId, 6, MagJoinResult212.Full);
                         }
                         admissionWorld = AdmissionWorld;
                     }
@@ -590,6 +599,8 @@ namespace Server.Medius
                         Logger.Warn($"Gameplay admission unanswered after {attempts.Used} attempt(s): player={client.DmeId} result={unansweredReply.Result} queued={attempts.CanRequeue}");
                         return unansweredReply;
                     }
+                    failure.Result212 = !ready ? MagJoinResult212.QueueDisabled :
+                        admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "match_full" ? MagJoinResult212.Full : MagJoinResult212.Failed;
                     return terminalRefusal || (InRegistry && !ready) ? JoinResponse(request.TransactionId, 6) : failure;
                 }
                 lock (_gate)
@@ -599,6 +610,7 @@ namespace Server.Medius
                     {
                         reservation.Invalidated = true;
                         reservation.ReleaseReason = HasWorldStreamLease ? "admission_closed" : "world_stream_gap";
+                        if (!ReadyForAdmission) failure.Result212 = MagJoinResult212.QueueDisabled;
                         return InRegistry ? JoinResponse(request.TransactionId, 6) : failure;
                     }
                     if (!IsResultsCohort(reservation)) reservation.Accepted = true;
@@ -698,10 +710,12 @@ namespace Server.Medius
             return response;
         }
 
-        MagJoinGameResponse JoinResponse(int transactionId, byte result)
+        /// <param name="result">The lobby's own result: 6 keeps a queued player waiting.</param>
+        /// <param name="result212">What a 2.12 session is told if this answer refuses its join.</param>
+        MagJoinGameResponse JoinResponse(int transactionId, byte result, MagJoinResult212? result212 = null)
         {
             MagJoinGameResponse response = _applicationId == 20231 ? new MagRetailJoinGameResponse() : new MagJoinGameResponse();
-            response.TransactionId = transactionId; response.Result = result; return response;
+            response.TransactionId = transactionId; response.Result = result; response.Result212 = result212; return response;
         }
         static byte[] FixedAscii(string value, int length) { var b = new byte[length]; Encoding.ASCII.GetBytes(value).CopyTo(b, 0); return b; }
         internal bool HasClaimedAdmission(string account)
