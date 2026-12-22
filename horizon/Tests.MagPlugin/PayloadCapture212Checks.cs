@@ -73,12 +73,12 @@ internal static class PayloadCapture212Checks
             "Headerless message body was masked: " + exact);
         // Unlocks (0x0257) keeps its lists and never its identity tail (synthetic OpenPSID + SceNpId here).
         byte[] tail = Enumerable.Repeat((byte)0xa5, 16).Concat(System.Text.Encoding.ASCII.GetBytes("synthetic-np-id").Concat(new byte[21])).ToArray();
-        byte[] unlocks = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 1, Array.Empty<int>(), tail);
+        byte[] unlocks = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, true, Array.Empty<int>(), tail);
         Check(unlocks.Length == 79, "Synthetic unlocks shape");
         string unlocksLine = MagPayloadCapture.Line("mls", "c5", unlocks, null, 0, at);
         var listed = Parse(unlocksLine);
-        Check(listed.Value<string>("hex") == Convert.ToHexString(unlocks, 0, 27).ToLowerInvariant() && listed.Value<int>("tail_redacted") == 52 &&
-            listed["unlocks"]["owned"].ToObject<int[]>().SequenceEqual(new[] { 0, 1, 2, 3, 4 }) && listed["unlocks"].Value<int>("flag") == 1 &&
+        Check(listed.Value<string>("hex") == "02570005" + "0000000000000001000000020000000300000004" + "800000" && listed.Value<int>("tail_redacted") == 52 &&
+            listed["unlocks"]["owned"].ToObject<int[]>().SequenceEqual(new[] { 0, 1, 2, 3, 4 }) && listed["unlocks"].Value<bool>("flag") &&
             !listed["unlocks"]["title"].Any() && listed.Value<int>("length") == 79 && listed["redacted"] == null,
             "Unlocks lists not recorded: " + unlocksLine);
         Check(!unlocksLine.Contains("a5a5") && !unlocksLine.Contains("synthetic-np-id") && !unlocksLine.Contains(Convert.ToHexString(System.Text.Encoding.ASCII.GetBytes("synthetic")).ToLowerInvariant()),

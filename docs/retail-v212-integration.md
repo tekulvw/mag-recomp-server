@@ -886,13 +886,22 @@ for byte. `0257` is the exception: see below.
 
 ## Unlocks and entitlements (protocol 1793)
 
-`0257` NetMessageUnlocks carries no common header. Its fields are:
+`0257` NetMessageUnlocks carries no common header. It is one MSB-first bit
+stream with no alignment. Its fields are:
 
 1. u16 count A, then A s32 values;
-2. a u8 flag;
+2. a **one-bit** flag;
 3. u16 count B, then B s32 values;
 4. a 52-byte identity tail: the console's OpenPSID (two u64) and the player's
-   SceNpId (36 bytes).
+   SceNpId (36 bytes);
+5. seven padding bits.
+
+The message is 59 bytes plus 4 per index, so five owned products and no title
+products make 79. The flag was first documented as a byte. That gives the same
+size, but it reads the first seven OpenPSID bits as part of count B, so every
+live `0257` failed as `title-list-past-end/owned-count=5`. The order and widths
+were read from the 2.12 client's own writer (`0x003D736C`), whose flag helper
+(`0x000F6BD8`) sets one bit and advances the position by one.
 
 The lists are 0-based indices into the client's own UnlockTable product
 lists: A is the products it considers owned, B the products of its running
@@ -907,10 +916,14 @@ title. They are not entitlement IDs. The client registers no reply.
   type, which lies before the tail:
   `unlocks-unreadable-no-reply/bytes=79/reason=tail-not-52/owned-count=5/all-products-owned`.
   The count is left out when the message is too short to hold the tail after it.
+  The owned list is not used even when it was well formed: a rest that does not
+  fit means an unknown layout, where a missing index proves nothing.
 - **Privacy:** the identity tail is never read into a model, logged or
   captured.
-  - The capture writes the bytes before the tail, the parsed lists and
-    `tail_redacted: 52`. An unreadable `0257` is written as length only.
+  - The tail starts inside the last list byte. The capture therefore writes the
+    bytes before the tail from the parsed fields, with the tail's bits zero,
+    plus the lists and `tail_redacted: 52`. An unreadable `0257` is written as
+    length only.
   - MLS log heads print `redacted` for it.
 - **Grant-all.** Every product counts as owned for every character. With
   `MAG_RETAIL_DEPOT_CATALOG` naming the depot catalog
@@ -971,6 +984,14 @@ Clients that claim every add-on always send 0..4.
 - **No `0257`, or an unreadable one:** the join is allowed (fail open) and
   logged: `MAG 2.12 DLC join allowed: mode=Escalation reason=no-unlocks-received (fail open)`
   or `reason=unlocks-unreadable`.
+- **An empty owned list:** allowed (fail open) and logged with
+  `reason=owned-list-empty`. The client sends one when its product table is not
+  loaded. A client that loaded it lists at least `gear_pack_1`, which the base
+  update installs.
+- **Client versions.** Up to mag-recomp v0.18.1, public clients list 0..4
+  whatever is installed, so they are never refused. From v0.19.0 a pack is
+  listed exactly when its licence file is installed, so an installed pack is
+  never refused.
 - **Base modes, joins by location and every 1740 session** are never checked.
 - **Privacy:** the guard keeps only the owned indices. Its lines name the mode,
   the reason and those indices, never an account, OpenPSID or SceNpId.

@@ -216,7 +216,7 @@ internal static class Mls212PostLoginChecks
             Check(Send(statusRequest[..69]).Count == 0 && mls.LastRefusal == "malformed-server-status-request", "Truncated status answered");
 
             byte[] tail = Enumerable.Repeat((byte)0x5a, MagUnlocks212Codec.IdentityTailBytes).ToArray(); // Synthetic identity.
-            var unlocks = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, 0, Array.Empty<int>(), tail);
+            var unlocks = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, false, Array.Empty<int>(), tail);
             Check(Send(unlocks).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-received-no-reply/owned=5/title=0/all-products-owned",
                 "Unlocks not recorded: " + mls.StorageStatus + "/" + mls.LastRefusal);
             Check(mls.LoggedHead(unlocks) == "redacted" && !mls.StorageStatus.Contains("5a"), "Unlocks bytes reach the log");
