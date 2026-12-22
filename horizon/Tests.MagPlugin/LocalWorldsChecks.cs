@@ -169,6 +169,9 @@ internal static partial class LeadershipProgressionChecks
         Refused(enabled);
     }
 
+    /// <summary>The result byte a 2.12 session is sent for a lobby answer.</summary>
+    static sbyte Sent212(object reply) => Mag212LobbyTranslation.ToWire((MagJoinGameResponse)reply).Result;
+
     static MagRetailJoinGameRequest Join(uint gameType, int transaction) =>
         new() { Preference = 1, Value = gameType, TransactionId = transaction };
 
@@ -201,12 +204,14 @@ internal static partial class LeadershipProgressionChecks
             worlds.QueueJoin(session, Join(2, 41), replies.Add, () => true);
             Check(replies.Count == 1 && replies[0] is MagJoinGameResponse { Result: 2, TransactionId: 41 },
                 "A join for an unavailable extra world was not refused at once");
+            Check(Sent212(replies[0]) == 3, "An unavailable extra world is not \"queue disabled\" on 2.12");
             // The main world (not started) refuses its own direct join through the same send.
             replies.Clear();
             worlds.QueueJoin(session, Join(0, 42), replies.Add, () => true);
             for (int i = 0; i < 100 && replies.Count == 0; i++) Thread.Sleep(20);
             Check(replies.Count == 1 && replies[0] is MagJoinGameResponse { Result: 2, TransactionId: 42 },
                 "A main-world join was not answered through the queue send");
+            Check(Sent212(replies[0]) == 3, "A main world that is not up is not \"queue disabled\" on 2.12");
 
             // An extra world that serves one faction pair: Valor waits, Raven is refused.
             var options = ExtraWorldSettings.FromEnvironment(ExtraWorldMode.Domination, Env(V212Base()), 20231, 1793).Options(IPAddress.Loopback, 10073);
@@ -230,6 +235,19 @@ internal static partial class LeadershipProgressionChecks
             extra.QueueJoin(MakeSession(store, 20231, "bravo", raven), Join(2, 43), replies.Add, () => true);
             Check(replies.Count == 1 && replies[0] is MagJoinGameResponse { Result: 2, TransactionId: 43 },
                 "A faction no pair serves was not refused at once");
+            Check(Sent212(replies[0]) == 4, "An unserved faction is not named on 2.12");
+            // The same session asks for a mode this world does not have, by location, and once the world is down.
+            foreach (var (request, sent) in new[] { (Join(0, 44), 3), (new MagRetailJoinGameRequest { Preference = 2, Value = 2, TransactionId = 45 }, 2) })
+            {
+                replies.Clear();
+                extra.QueueJoin(session, request, replies.Add, () => true);
+                Check(replies.Single() is MagJoinGameResponse { Result: 2 } && Sent212(replies[0]) == sent, $"Join {request.TransactionId} was not refused with {sent}");
+            }
+            typeof(LocalDmeHost).GetField("_worldStreamHealthy", HostInternals)!.SetValue(extra, false);
+            replies.Clear();
+            extra.QueueJoin(session, Join(2, 46), replies.Add, () => true);
+            Check(replies.Single() is MagJoinGameResponse { Result: 2 } && Sent212(replies[0]) == 3, "A world that is down is not \"queue disabled\" on 2.12");
+            typeof(LocalDmeHost).GetField("_worldStreamHealthy", HostInternals)!.SetValue(extra, true);
             Check(extra.Status(1).QueueSizes.Sum(size => (int)size) == 0, "The refused faction kept a queue entry");
             extra.CancelQueuedJoin(session);
             extra.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -366,6 +384,7 @@ internal static partial class LeadershipProgressionChecks
             unconfigured.QueueJoin(session, join, replies.Add, () => true);
             for (int i = 0; i < 100 && replies.Count == 0; i++) Thread.Sleep(20);
             Check(replies.Count == 1 && replies[0] is MagJoinGameResponse { Result: 2, TransactionId: 61 }, "The main world did not refuse Acquisition");
+            Check(Sent212(replies[0]) == 3, "A mode with no world is not \"queue disabled\" on 2.12");
             unconfigured.DisposeAsync().AsTask().GetAwaiter().GetResult();
 
             // Configured: Acquisition has its own world. While it is down the join is refused at once.

@@ -106,6 +106,7 @@ internal static partial class LeadershipProgressionChecks
             elapsed.Restart();
             var direct = await BeginJoin(host, session).WaitAsync(TimeSpan.FromSeconds(15));
             Check(direct.Result == 2, $"A direct join the worker never answered did not fail: result={direct.Result}");
+            Check(direct.Result212 == MagJoinResult212.QueueDisabled, "A silent worker is not \"queue disabled\" on 2.12");
             Check(elapsed.Elapsed < TimeSpan.FromSeconds(10), $"Direct admission retries were not bounded: {elapsed.ElapsedMilliseconds} ms");
             Check(worker.Calls().Skip(before).Count(call => call.Op == "reserve") == FastAdmission.Attempts,
                 "The direct join did not use the configured attempts");

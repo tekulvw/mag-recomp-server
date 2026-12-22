@@ -32,6 +32,8 @@ namespace Server.Medius
     /// row's u16 and first bool, the control flags and the tail) are unknown and stay zero. The nine v1.0 contract
     /// owners have no known place among the fifteen 2.12 ones, so all fifteen say "no owner" (-1), as v1.0's 255
     /// does.</para>
+    /// <para>A refused join is sent the 2.12 client's own code (<see cref="Result212Of"/>), never the lobby's
+    /// result number: the lobby's 6 means "not now" (busy, starting or full), which 2.12 shows as "full".</para>
     /// <para>Join confirm 0x003B is never sent. The client only stores its mode mask and does not wait for it; the
     /// v1.0 server never sent 0x0039 either.</para>
     /// </remarks>
@@ -118,10 +120,16 @@ namespace Server.Medius
             _ => lobbyMessage
         };
 
+        /// <summary>The 2.12 result of a lobby answer: the code its refusal names, else the generic refusal
+        /// (or the faction one for the lobby's faction result 4). Never "full" unless the refusal says so.</summary>
+        public static MagJoinResult212 Result212Of(MagJoinGameResponse response) =>
+            response.Result == 0 ? MagJoinResult212.Joined :
+            response.Result212 ?? (response.Result == 4 ? MagJoinResult212.FactionNotSupported : MagJoinResult212.Failed);
+
         public static MagJoinGame212Response ToWire(MagJoinGameResponse response) => new MagJoinGame212Response
         {
             RsaWords = (uint[])response.RsaWords.Clone(), TransactionId = response.TransactionId,
-            Result = unchecked((sbyte)response.Result), MediusWorldUid = response.MediusWorldUid,
+            Result = (sbyte)Result212Of(response), MediusWorldUid = response.MediusWorldUid,
             ConnectionType = response.ConnectionType, AddressType = response.AddressType,
             ServerAddress = (byte[])response.ServerAddress.Clone(), ServerPort = response.ServerPort,
             WorldId = response.WorldId, AccessKey = (byte[])response.AccessKey.Clone(), Piuid = response.Piuid

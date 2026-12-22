@@ -341,10 +341,12 @@ namespace Server.Medius
                     return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
                 }
                 // A 1793 profile has no gameplay lobby or worlds, so every join is refused at once the
-                // way 1740 refuses one it cannot place: a join response with result 2 and no endpoint.
+                // way 1740 refuses one it cannot place: a join response with no endpoint. A join by mode (kind 1)
+                // is told that its queue is disabled; any other kind gets the generic refusal.
                 var request = (MagJoinGame212Request)queueMessage;
                 StorageStatus = $"queue-join-refused-no-lobby/kind={request.Kind}/mask=0x{request.Value0:x}/party={request.PartyId}";
-                return new[] { MagPluginRouting.ToMlsClient(new MagJoinGame212Response { TransactionId = request.TransactionId, Result = 2 },
+                return new[] { MagPluginRouting.ToMlsClient(new MagJoinGame212Response { TransactionId = request.TransactionId,
+                        Result = (sbyte)(request.Kind == 1 ? MagJoinResult212.QueueDisabled : MagJoinResult212.Failed) },
                     ApplicationId, WireProtocolVersion) };
             }
             if (wire == MagUnlocks212Codec.MessageType)

@@ -186,7 +186,7 @@ internal static class Dlc212JoinGuardChecks
         return 0;
     });
 
-    /// <summary>Owned packs allow, missing packs refuse with NetResult 24, no 0x0257 allows, 1740 is untouched.</summary>
+    /// <summary>Owned packs allow, missing packs refuse with join result 8, no 0x0257 allows, 1740 is untouched.</summary>
     public static void Joins()
     {
         var all = new HashSet<int> { 0, 1, 2, 3, 4 };
@@ -246,18 +246,18 @@ internal static class Dlc212JoinGuardChecks
             return 0;
         });
 
-        // The refusal is 0x0013 with NetResult 24 and the request's transaction, and no endpoint.
+        // The refusal is 0x0013 with join result 8 and the request's transaction, and no endpoint.
         byte[] refusal = MagMessageCodec.SerializeForProtocol(Mag212LobbyTranslation.ToWire(MagV212DlcJoinGuard.Refusal(0x21)), 20231, 1793);
         Check(refusal[0] == 0x00 && refusal[1] == 0x13 && MagMessageCodec.TryParseForProtocol(refusal, 20231, 1793, out var parsed) &&
-            parsed is MagJoinGame212Response { TransactionId: 0x21, Result: 24, ServerPort: 0, WorldId: 0 } response &&
-            response.ServerAddress.All(b => b == 0) && response.AccessKey.All(b => b == 0), "Refusal is not 0x0013 result 24");
+            parsed is MagJoinGame212Response { TransactionId: 0x21, Result: 8, ServerPort: 0, WorldId: 0 } response &&
+            response.ServerAddress.All(b => b == 0) && response.AccessKey.All(b => b == 0), "Refusal is not 0x0013 result 8");
 
         // One line per guarded decision: mode and reason, the owned indices, and no identity.
         var refused = MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), read, noEscalation);
         Check(MagV212DlcJoinGuard.LogLine(refused, noEscalation) ==
-            "MAG 2.12 DLC join refused: mode=Escalation reason=pack-not-owned product=1 owned=0,2,3,4 result=24", "Refusal line");
+            "MAG 2.12 DLC join refused: mode=Escalation reason=pack-not-owned product=1 owned=0,2,3,4 result=8", "Refusal line");
         Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x08), read, noInterdiction), noInterdiction) ==
-            "MAG 2.12 DLC join refused: mode=Interdiction reason=pack-not-owned product=0 owned=1,2,3,4 result=24", "Interdiction refusal line");
+            "MAG 2.12 DLC join refused: mode=Interdiction reason=pack-not-owned product=0 owned=1,2,3,4 result=8", "Interdiction refusal line");
         Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), read, new HashSet<int>()), new HashSet<int>()) ==
             "MAG 2.12 DLC join allowed: mode=Escalation reason=owned-list-empty (fail open)", "Empty-list fail-open line");
         Check(MagV212DlcJoinGuard.LogLine(MagV212DlcJoinGuard.Evaluate(true, 1793, Join(0x02), MagMlsSession.Unlocks212State.None, null), null) ==

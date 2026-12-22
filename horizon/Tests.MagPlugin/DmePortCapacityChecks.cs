@@ -262,8 +262,10 @@ internal static partial class LeadershipProgressionChecks
                     "First human did not take the only DME port");
                 var first = bridge.Latest("reserve");
                 int clients = host.World.Clients.Count;
-                Check((await BeginJoin(host, bravo).WaitAsync(AdmissionTimeout)).Result == 6,
-                    "Join past the forwarded ports was not refused as a full world");
+                var full = await BeginJoin(host, bravo).WaitAsync(AdmissionTimeout);
+                Check(full.Result == 6 && full.Result212 == MagJoinResult212.Full, "Join past the forwarded ports was not refused as a full world");
+                var again = await BeginJoin(host, alpha).WaitAsync(AdmissionTimeout);
+                Check(again.Result == 6 && Mag212LobbyTranslation.Result212Of(again) == MagJoinResult212.Failed, "A human already in the match was told it is full");
                 Check(bridge.Requests.Count(r => r["op"]!.GetValue<string>() == "reserve") == 1 && host.World.Clients.Count == clients &&
                     budget.InUse == 1, "Refused join still allocated a DME client, reservation or port");
                 await Release(host, first).WaitAsync(AdmissionTimeout);

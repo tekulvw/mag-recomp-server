@@ -258,7 +258,7 @@ namespace Server.Medius
                             // sends back is written in the 2.12 forms (see Mag212LobbyTranslation).
                             bool wire212 = data.MagMlsSession.WireProtocolVersion == 1793;
                             RT.Models.MAG.MagMessage Wire(RT.Models.MAG.MagMessage lobbyMessage) =>
-                                wire212 ? Mag212LobbyTranslation.ToWire(lobbyMessage, (uint)Math.Max(0, Program.Settings.MagMaximumPlayers)) : lobbyMessage;
+                                wire212 ? LogRefusal212(Mag212LobbyTranslation.ToWire(lobbyMessage, (uint)Math.Max(0, Program.Settings.MagMaximumPlayers))) : lobbyMessage;
                             // These four kinds are answered here and never reach the session handler below.
                             if (MagPayloadCapture.Current is { } gameplayCapture && MagPayloadCapture.Applies(data.ApplicationId, data.MagMlsSession.WireProtocolVersion) &&
                                 gameplay is RT.Models.MAG.MagRetailPartyMessage or RT.Models.MAG.MagServerStatusRequest or RT.Models.MAG.MagRetailCancelJoinRequest or RT.Models.MAG.MagJoinGameRequest)
@@ -381,6 +381,14 @@ namespace Server.Medius
             return;
         }
 
+
+        // The code a refused 2.12 join is sent, beside the lobby's own line naming the reason.
+        static RT.Models.MAG.MagMessage LogRefusal212(RT.Models.MAG.MagMessage message)
+        {
+            if (message is RT.Models.MAG.MagJoinGame212Response { Result: not 0 } refusal)
+                _logger.Info($"MAG 2.12 join refused: result={refusal.Result} ({(RT.Models.MAG.MagJoinResult212)refusal.Result})");
+            return message;
+        }
 
         protected override Task OnDisconnected(IChannel clientChannel)
         {
