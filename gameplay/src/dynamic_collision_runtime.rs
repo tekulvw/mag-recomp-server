@@ -455,6 +455,15 @@ impl<W: Write> Engine<W> {
                 };
                 roster.push(target);
                 let template = resources.vehicle_template(v)?;
+                if self.unsent_domination_ground(v.index) {
+                    // No client shows this vehicle: rostered without a body.
+                    rows.push(resources.catalog.instantiate_inactive_ground(
+                        template,
+                        target,
+                        vehicle_pose(&current),
+                    )?);
+                    continue;
+                }
                 rows.push(match &runtime.body {
                     acquisition_ground_runtime::Body::Inactive => resources
                         .catalog

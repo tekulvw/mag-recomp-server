@@ -344,6 +344,13 @@ impl<W: Write> Engine<W> {
         blast: ground::Destruction,
         output: &mut Effects<'_>,
     ) -> Result<(), &'static str> {
+        if self.unsent_domination_ground(key.index) {
+            output
+                .audit
+                .push(json!({"op":"domination_unsent_ground_blast_skipped",
+                "vehicle":key.object_id()}));
+            return Ok(());
+        }
         let (collision, material_penetration) = frame
             .domination_blast
             .ok_or("domination_ground_blast_context_required")?;
