@@ -125,18 +125,54 @@ fn domination_sends_no_vehicle_deadline_while_ground_vehicles_are_not_sent() {
     assert_eq!(publish(&mut engine, 1_000).0, []);
 }
 
+/// An Acquisition world with one player and both wave timers running.
+fn acquisition(families: Option<&str>) -> Engine<Vec<u8>> {
+    let mut engine = crate::acquisition_structural::connected_tests::fixture();
+    engine.v212 = families.map(dialect);
+    join(&mut engine);
+    engine.acquisition_gameplay.as_mut().unwrap().vehicle_waves =
+        Some(VehicleWaves::start(0, DEADLINES).unwrap());
+    engine
+}
+
 #[test]
-fn acquisition_still_sends_a_player_only_its_own_teams_vehicle_deadline() {
-    // Whatever families are sent, as before.
+fn acquisition_sends_both_teams_vehicle_deadlines_once_per_change() {
+    // Whatever families are sent.
     for families in ["emplacement,turret,ground", ""] {
-        let mut engine = crate::acquisition_structural::connected_tests::fixture();
-        engine.v212 = Some(dialect(families));
-        join(&mut engine);
-        engine.acquisition_gameplay.as_mut().unwrap().vehicle_waves =
-            Some(VehicleWaves::start(0, DEADLINES).unwrap());
-        let team = engine.active.as_ref().unwrap().team();
-        let own = (u64::from(team), u64::from(DEADLINES[usize::from(team)]));
-        assert_eq!(publish(&mut engine, 1_000).0, [own]);
+        let mut engine = acquisition(Some(families));
+        let (rows, packets) = publish(&mut engine, 1_000);
+        assert_eq!(rows, [(0, 20_000), (1, 30_000)], "{families:?}");
+        for (of, deadline) in [(0, 20_000), (1, 30_000)] {
+            assert!(packets.contains(&packet(&engine, 1_000, of, deadline)));
+        }
         assert!(publish(&mut engine, 1_050).0.is_empty());
+        // Only the other team's wave moves on: it is sent alone.
+        let team = engine.active.as_ref().unwrap().team();
+        let runtime = engine.acquisition_gameplay.as_mut().unwrap();
+        runtime.vehicle_waves = Some(
+            VehicleWaves::start(
+                0,
+                if team == 0 {
+                    [20_000, 40_000]
+                } else {
+                    [40_000, 30_000]
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            publish(&mut engine, 1_100).0,
+            [(u64::from(1 - team), 40_000)]
+        );
+    }
+}
+
+#[test]
+fn acquisition_sends_no_vehicle_deadline_on_v1() {
+    let mut engine = acquisition(None);
+    let (rows, packets) = publish(&mut engine, 1_000);
+    assert!(rows.is_empty());
+    for (team, deadline) in [(0, 20_000), (1, 30_000)] {
+        assert!(!packets.contains(&packet(&engine, 1_000, team, deadline)));
     }
 }
