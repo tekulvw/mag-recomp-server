@@ -16,7 +16,8 @@ namespace Server.Medius
     /// word, kind 1) sets bit i for 2.12 game type i, and every 18-slot array is indexed 2.12 type * 3 + faction
     /// (types 0..5, Training has no slots). The lobby keeps the v1.0 numbering (Sabotage 0, Acquisition 1,
     /// Domination 2, Suppression 3) and its 12-slot arrays, so both are translated through that one table. A mask
-    /// that names several modes, or a mode with no lobby counterpart, cannot name one lobby game type: it becomes
+    /// that names several modes (Multiqueue; <see cref="MagV212Multiqueue"/> chooses one before the lobby sees it),
+    /// or a mode with no lobby counterpart, cannot name one lobby game type: it becomes
     /// <see cref="UnmappedMode"/>, which the lobby refuses as a mode it does not serve.</para>
     /// <para>Escalation (2.12 type 1, mask <c>0x02</c>) has no v1.0 game type; the lobby calls it internal game
     /// type 4 (<see cref="MagMatchProfile.EscalationGameType"/>). Only an Escalation world writes it into its

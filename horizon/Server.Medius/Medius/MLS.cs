@@ -276,7 +276,23 @@ namespace Server.Medius
                             { RouteRetailQueueCancellation(Program.GameplayLobby, data.MagMlsSession, cancel); break; }
                             if (wire212 && gameplay is RT.Models.MAG.MagRetailJoinGameRequest join212 &&
                                 RT.Models.MAG.MagMessageCodec.TryParseForProtocol(plugin.Payload, data.ApplicationId, 1793, out var raw212) && raw212 is RT.Models.MAG.MagJoinGame212Request mask212)
+                            {
                                 Logger.Info($"MAG 2.12 join kind={mask212.Kind} mask=0x{mask212.Value0:x} game_type={(join212.Value == Mag212LobbyTranslation.UnmappedMode ? "unmapped" : join212.Value.ToString())} value1={mask212.Value1} clientType={mask212.ClientType} partyId={mask212.PartyId}");
+                                // Multiqueue: several modes in one mask become an ordinary join for one of them
+                                // (MagV212Multiqueue; MAG_V212_MULTIQUEUE=0 turns it off).
+                                if (MagV212Multiqueue.Applies(Program.V212Multiqueue, mask212))
+                                {
+                                    var choice = MagV212Multiqueue.Resolve(Program.GameplayLobby, data.MagMlsSession, Program.V212DlcJoinGuard, mask212,
+                                        System.Security.Cryptography.RandomNumberGenerator.GetInt32);
+                                    Logger.Info(choice.LogLine);
+                                    if (choice.Join == null)
+                                    {
+                                        Queue(MagPluginRouting.ToMlsSession(Wire(MagV212Multiqueue.Refusal(mask212.TransactionId, choice.Refusal)), data.ApplicationId, data.MagMlsSession), clientChannel);
+                                        break;
+                                    }
+                                    gameplay = choice.Join;
+                                }
+                            }
                             if (wire212 && gameplay is RT.Models.MAG.MagJoinGameRequest guardedJoin)
                             {
                                 // An add-on mode's join from a client whose Unlocks left that pack out is refused

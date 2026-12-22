@@ -268,8 +268,11 @@ internal static partial class LeadershipProgressionChecks
                 Check(again.Result == 6 && Mag212LobbyTranslation.Result212Of(again) == MagJoinResult212.Failed, "A human already in the match was told it is full");
                 Check(bridge.Requests.Count(r => r["op"]!.GetValue<string>() == "reserve") == 1 && host.World.Clients.Count == clients &&
                     budget.InUse == 1, "Refused join still allocated a DME client, reservation or port");
+                int mode = Server.Medius.Program.Settings.MagGameType;
+                Check(host.Offer(mode, 0) == new MagModeOffer(MagModeAvailability.Open), "A match without a free port is offered as joinable");
                 await Release(host, first).WaitAsync(AdmissionTimeout);
                 Check(budget.InUse == 0, "Released transport kept its DME port");
+                Check(host.Offer(mode, 0) == new MagModeOffer(MagModeAvailability.Open, 0, true), "An empty direct world is not offered");
                 Check((await BeginJoin(host, bravo).WaitAsync(AdmissionTimeout)).Result == 0 && budget.InUse == 1,
                     "Freed DME port was not reused");
                 Check((await BeginJoin(host, alpha).WaitAsync(AdmissionTimeout)).Result == 6 &&

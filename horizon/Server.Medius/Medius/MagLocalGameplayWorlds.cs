@@ -324,6 +324,13 @@ namespace Server.Medius
             foreach (var (_, extra) in StartedExtras()) extra.ArmoryLoadoutCommitted(account, character);
         }
 
+        /// <summary>The offer of the world serving the mode. An extra world that has not started, or whose worker
+        /// brought no match profiles, is unavailable rather than unserved.</summary>
+        public MagModeOffer Offer(int gameType, byte faction) =>
+            !ServesExtra((uint)gameType) ? Main.Offer(gameType, faction) :
+            ExtraFor(gameType) is { UsesFactionMatchmaking: true } extra ? extra.Offer(gameType, faction) : new MagModeOffer(MagModeAvailability.Unavailable);
+        public byte? SavedFaction(MagMlsSession session) => Main.SavedFaction(session);
+
         /// <summary>The main world's status with each started extra world's rows for its mode added.</summary>
         public MagServerStatusResponse Status(int transactionId)
         {

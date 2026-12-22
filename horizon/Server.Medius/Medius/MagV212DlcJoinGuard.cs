@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using RT.Models.MAG;
 
@@ -30,13 +29,7 @@ namespace Server.Medius
         public const int InterdictionProduct = 0, EscalationProduct = 1;
 
         /// <summary>Unset, empty or <c>1</c>: on. <c>0</c>: off. Anything else is refused at startup.</summary>
-        public static bool EnabledFromEnvironment(Func<string, string> environment)
-        {
-            string value = environment(Variable)?.Trim();
-            if (string.IsNullOrEmpty(value) || value == "1") return true;
-            if (value == "0") return false;
-            throw new InvalidDataException($"{Variable} must be 0 or 1 (unset means 1).");
-        }
+        public static bool EnabledFromEnvironment(Func<string, string> environment) => MagV212Switch.OnUnlessZero(Variable, environment);
 
         public enum Outcome
         {
