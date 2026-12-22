@@ -91,6 +91,38 @@ class GroundSourcesTest(unittest.TestCase):
         self.assertEqual([row['object_index'] for row in moved], [16, 17, 18, 19])
         self.assertEqual([row['spawn_point_index'] for row in moved], [0, 1, 2, 3])
 
+    def test_the_engine_alias_makes_a_point_a_truck_point(self):
+        registry = {'0xcdccf30a': {'Type': 'Truck'}, '0x4dd03111': {'Type': 'APC'}}
+        alias = {'0x0000abcd': '0xcdccf30a'}
+        self.assertEqual(TOOL['resolve_type']('0x0000abcd', registry, alias), ('0xcdccf30a', {'Type': 'Truck'}))
+        self.assertEqual(TOOL['resolve_type']('0x4dd03111', registry, alias), ('0x4dd03111', {'Type': 'APC'}))
+        self.assertEqual(TOOL['resolve_type']('0x00001234', registry, alias), ('0x00001234', None))
+        with self.assertRaisesRegex(ValueError, 'not the registry Truck'):
+            TOOL['resolve_type']('0x4dd03111', registry, {'0x0000abcd': '0x4dd03111'})
+        with self.assertRaisesRegex(ValueError, 'is a registry type'):
+            TOOL['resolve_type']('0x4dd03111', registry, {'0x4dd03111': '0xcdccf30a'})
+        # The numbering keeps the authored token; the vehicle is created with the resolved one.
+        point = self.document['maps'][0]['points'][1]
+        point.update(vehicle_type_token='0x0000abcd', resolved_vehicle_type_token='0xcdccf30a')
+        rows = {row['spawn_point_token']: row for row in self.bound()['maps'][0]['rows']}
+        self.assertEqual(rows[point['token']]['vehicle_type_token'], '0xcdccf30a')
+
+    def test_type_alias_reads_the_engine_witnesses(self):
+        values = {'truck_token_high': 0xcdcc, 'truck_token_low': 0xf30a, 'alias_token_high': 0, 'alias_token_low': 0xabcd}
+        seen = {}
+
+        def native_values(witnesses, engine, section, kinds):
+            seen.update(witnesses=witnesses, engine=engine, section=section, kinds=kinds)
+            return {'values': values}
+        scope = TOOL['type_alias'].__globals__
+        original = scope['runpy']
+        scope['runpy'] = type('R', (), {'run_path': staticmethod(lambda path: {'native_values': native_values})})
+        try:
+            self.assertEqual(TOOL['type_alias'](b'engine', b'witnesses'), {'0x0000abcd': '0xcdccf30a'})
+        finally:
+            scope['runpy'] = original
+        self.assertEqual((seen['section'], seen['kinds']['resolve_code']), ('bodies_vehicle_alias', 'code'))
+
     def test_bind_covers_every_captured_row_of_a_map(self):
         first, second = (spawn_layer(self.document, self.order) for _ in range(2))
         second['row'] = dict(second['row'], attacking_faction=2)
@@ -141,7 +173,7 @@ class GroundSourcesTest(unittest.TestCase):
 
     def test_authored_refuses_a_v1_archive(self):
         with self.assertRaisesRegex(ValueError, 'game_archive'):
-            TOOL['authored'](b'v1 bytes', b'', [])
+            TOOL['authored'](b'v1 bytes', b'', [], {})
 
 
 if __name__ == '__main__':

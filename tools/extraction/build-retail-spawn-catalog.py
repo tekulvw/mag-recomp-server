@@ -486,6 +486,22 @@ def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b
             'points': sorted(set(promoted)), 'contract': 'census forward links',
             'authored_radius_m': {str(index): radii[index] for index in sorted(radii)},
             'pose': 'authored drop zone: rotation applied to +z, 10 m wave spacing (project-retail-acquisition-lalo.py)'}
+    elif objectives is not None:
+        # Acquisition: the worker's Structural provider activates the forward points; the catalog only
+        # says that the row has its objective runtime, after the census links and slots agree.
+        if result['match_profile']['game_type'] != MODES['GameType128']:
+            raise SystemExit('--objective-catalog is for Sabotage and Acquisition catalogs')
+        slots = check_objectives(objectives, name)
+        if objectives['source'].get('initial_load_scope') is not None:
+            raise SystemExit('Acquisition spawns need the gameplay objective catalog, not the initial-load one')
+        for link in links:
+            if slots.get(link['objective_index']) != link['objective_token']:
+                raise SystemExit(f"Forward objective {link['objective_index']} differs from the objective catalog")
+        result['match_profile']['has_objectives'] = True
+        source['objective_runtime_activation'] = {
+            'objective_catalog_sha256': sha(objectives_raw),
+            'binding_capture_sha256': objectives['source']['binding_capture_sha256']}
+        source['pool_census']['forward_links_for_mode_projectors'] = len(links)
     elif links:
         source['pool_census']['forward_links_for_mode_projectors'] = len(links)
     result['source'] = json.dumps(source, sort_keys=True, separators=(',', ':')

@@ -14,8 +14,12 @@ Two steps, 2.12 only (`--source-set retail-v2.12`; a v1.0 input fails and names 
   (quarter points), physical seats, passenger seats, authored and worker maximum occupancy, wheel
   phantom box, dismount offsets, destruction blast and hulk names, and the 2.12 render model member
   (main archive overlay) that holds the variant's model.
-- A point naming a vehicle type the registry does not define is listed with `variant: null` and
-  reported; nothing is aliased.
+- The 2.12 engine replaces one old vehicle type token by the Truck's before it looks the type up. Both
+  tokens are read from the engine (`bodies_vehicle_alias` witnesses, `native-targets/
+  v212-wave3-ground-bodies.json`). A point that names the old one is a Truck point: it keeps its authored
+  `vehicle_type_token` and gets `resolved_vehicle_type_token`, the type its vehicle is created with.
+- A point naming any other type the registry does not define is listed with `registered_type: null` and
+  reported.
 
 `bind` (after the census). For each Domination map, joins the authored points to the map's server
 numbering (`mag_v212_server_vehicle_slots`, `v212_vehicle_slots.py`: the vehicle index) and to the
@@ -49,6 +53,9 @@ GROUPS = {'Valor': 'Faction_Green', 'Raven': 'Faction_Black', 'SVER': 'Faction_R
 AUTHORED_FORMAT = 'mag_v212_ground_vehicle_sources'
 BOUND_FORMAT = 'mag_domination_ground_sources_v1'
 ALLOCATION_SCOPE = 'v212_server_rule_ground_family'
+ALIAS_SECTION = 'bodies_vehicle_alias'
+ALIAS_KINDS = {'truck_token_high': 'uimm', 'truck_token_low': 'uimm', 'alias_token_high': 'uimm',
+               'alias_token_low': 'uimm', 'resolve_code': 'function'}
 GROUND_FAMILY, SPAWN_FAMILY = 1, 39  # 2.12 client families
 WORKER_SPAWN_FAMILY = 35  # the worker's internal spawn family (2.12: 39, renumbered at the wire boundary)
 VEHICLE_MEMBER = re.compile(r'/run/mag/ps3/global_resources/vehicles_(shared_[0-9]+|vehicle_[a-z0-9_]+)\.zrb')
@@ -159,7 +166,26 @@ def model_members(archive, tokens):
     return found
 
 
-def authored(game_raw, main_raw, extractions):
+def type_alias(engine_raw, witnesses_raw):
+    """{old type token: Truck type token} the 2.12 engine applies before its registry lookup."""
+    kinds = {field: 'code' if kind == 'function' else kind for field, kind in ALIAS_KINDS.items()}
+    values = runpy.run_path(str(TOOLS / 'project-retail-hospital-turrets.py'))['native_values'](
+        witnesses_raw, engine_raw, ALIAS_SECTION, kinds)['values']
+    old, truck = (hex_token(values[name + '_high'] << 16 | values[name + '_low'])
+                  for name in ('alias_token', 'truck_token'))
+    return {old: truck}
+
+
+def resolve_type(vehicle_type, registry, alias):
+    """(type the engine looks up, its registry row or None) of an authored vehicle type token."""
+    require(not set(alias) & set(registry), 'the old vehicle type is a registry type')
+    require(all(registry.get(value, {}).get('Type') == 'Truck' for value in alias.values()),
+            'the engine replacement type is not the registry Truck')
+    resolved = alias.get(vehicle_type, vehicle_type)
+    return resolved, registry.get(resolved)
+
+
+def authored(game_raw, main_raw, extractions, alias, witnesses_sha256=None):
     """The census-independent document from the 2.12 archives and authored spawn extractions."""
     game_sha = source_sets.check(V212, 'game_archive', game_raw)
     main_sha = source_sets.check(V212, 'main_archive', main_raw)
@@ -190,16 +216,17 @@ def authored(game_raw, main_raw, extractions):
             if point['spawn_type'] not in GROUND_TYPES:
                 continue
             vehicle_type = hex_token(point['vehicle_type_token'])
-            data = registry.get(vehicle_type)
+            resolved, data = resolve_type(vehicle_type, registry, alias)
             if data is None:
                 unknown.append({'map': name, 'token': point['name_token'], 'vehicle_type_token': vehicle_type})
             else:
-                used.setdefault((point['spawn_type'], vehicle_type), data)
+                used.setdefault((point['spawn_type'], resolved), data)
             require(point['scale_xyz'] == [1.0, 1.0, 1.0], f'non-unit vehicle source scale in {name}')
             points.append({
                 'token': hex_token(point['name_token']), 'spawn_type': point['spawn_type'],
                 'user_class': point['user_class'], 'category': point['category'], 'team': point['team'],
                 'authored_active': point['active'], 'vehicle_type_token': vehicle_type,
+                'resolved_vehicle_type_token': resolved if data is not None else None,
                 'registered_type': None if data is None else data['Type'],
                 'snap_to_terrain': point['snap_to_terrain'],
                 'squad_links': [{key: link[key] for key in ('team', 'platoon_id', 'squad', 'slot')}
@@ -240,6 +267,7 @@ def authored(game_raw, main_raw, extractions):
     return {'format': AUTHORED_FORMAT, 'schema_version': 1, 'source_set': V212,
             'game_archive_sha256': game_sha, 'main_archive_sha256': main_sha,
             'registry_sha256': sha(registry_raw), 'maps': sorted(maps, key=lambda row: row['map']),
+            'vehicle_type_alias': {'native_witnesses_sha256': witnesses_sha256, 'types': alias},
             'variants': dict(sorted(variants.items())), 'unregistered_vehicle_types': unknown}
 
 
@@ -276,7 +304,8 @@ def bind(authored_raw, layers):
                     and number['vehicle_type_token'] == point['vehicle_type_token'],
                     f'{map_name}: the numbering of {point["token"]} is for another authored vehicle')
             rows.append({'object_index': number['index'], 'spawn_point_index': number['spawn_slot'],
-                         'spawn_point_token': point['token'], 'vehicle_type_token': point['vehicle_type_token'],
+                         'spawn_point_token': point['token'],
+                         'vehicle_type_token': point.get('resolved_vehicle_type_token') or point['vehicle_type_token'],
                          'spawn_type': point['spawn_type'], 'user_class': point['user_class'],
                          'team': point['team'], 'source_family': WORKER_SPAWN_FAMILY,
                          'authored_active': point['authored_active'], 'squad_links': point['squad_links'],
@@ -325,6 +354,9 @@ def main():
     parser.add_argument('step', choices=('authored', 'bind'))
     parser.add_argument('--game-archive', type=Path)
     parser.add_argument('--main-archive', type=Path)
+    parser.add_argument('--elf', type=Path, help='authored: the 2.12 engine')
+    parser.add_argument('--native-witnesses', type=Path,
+                        help='authored: 2.12 native witnesses with the bodies_vehicle_alias section')
     parser.add_argument('--authored-spawns', type=Path, action='append', help='authored: one per map')
     parser.add_argument('--authored', type=Path, help='bind: the authored document')
     parser.add_argument('--vehicle-slots', action='append', help='bind: MAP=mag_v212_server_vehicle_slots, one per map')
@@ -338,10 +370,13 @@ def main():
         output = args.output.resolve()
         require(not output.is_relative_to(TOOLS.parents[1]), 'Output must be outside the source checkout')
         if args.step == 'authored':
-            require(args.game_archive and args.main_archive and args.authored_spawns,
-                    'authored needs --game-archive, --main-archive and --authored-spawns')
+            require(args.game_archive and args.main_archive and args.authored_spawns and args.elf
+                    and args.native_witnesses,
+                    'authored needs --game-archive, --main-archive, --elf, --native-witnesses and --authored-spawns')
+            witnesses = args.native_witnesses.read_bytes()
             result = authored(args.game_archive.read_bytes(), args.main_archive.read_bytes(),
-                              [path.read_bytes() for path in args.authored_spawns])
+                              [path.read_bytes() for path in args.authored_spawns],
+                              type_alias(args.elf.read_bytes(), witnesses), sha(witnesses))
         else:
             slots, spawn = by_map(args.vehicle_slots, 'numbering'), by_map(args.spawn_bindings, 'spawn')
             require(args.authored and slots and slots.keys() == spawn.keys()

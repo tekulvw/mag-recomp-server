@@ -33,6 +33,7 @@ GAME_ARCHIVE_SHA256 = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d35
 SUPPORTED_NATIVE_ELF_SHA256 = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
 FACTIONS = ('Valor', 'Raven', 'SVER')
 SQUADS = {'Alpha': 0, 'Bravo': 1, 'Charlie': 2, 'Delta': 3}
+V212_NOTE = 'Spawn indices are the 2.12 pool census slots; the server numbers the vehicles'
 BASIS = 'Verified source initial/reset compiled load before dynamic creation; no live occupancy claim'
 
 
@@ -261,7 +262,10 @@ def project(spawn_catalog, authored_map, bindings, registry, property_trees, exi
         row['index'] = remap[row['index']]
     source['default_spawn_fallbacks'] = [dict(row, default_spawn=remap[row['default_spawn']])
         for row in source.get('default_spawn_fallbacks', []) if row['squad_index'] not in restored]
-    pool.update(runtime_indices_verified=True, runtime_indices_basis=BASIS)
+    if vehicle_indices is None:
+        pool.update(runtime_indices_verified=True, runtime_indices_basis=BASIS)
+    else:  # 2.12: the indices stay the pool census's, and later 2.12 projectors check that basis
+        require(pool.get('runtime_indices_verified') is True, 'Require census-bound spawn indices')
     pool['locations'].sort(key=lambda p: p['index'])
     require(enabled, 'No active authored player APC insertion points')
     rows = exits['rows'] if isinstance(exits, dict) else exits
@@ -310,6 +314,7 @@ def project(spawn_catalog, authored_map, bindings, registry, property_trees, exi
                   vehicle_network_index_policy='Local sequential type1 IDs in native spawn-point order; not original world-pool identity',
                   apc_exit_policy='External neutral static ground/clearance qualification; no dynamic or native live acceptance claim')
     if vehicle_indices is not None:
+        source['note'] = V212_NOTE
         require(set(vehicle_indices) == enabled and index_provenance, 'Vehicle indices differ from the APC points')
         source.update(index_provenance)
     result['source'] = json.dumps(source, sort_keys=True, allow_nan=False)

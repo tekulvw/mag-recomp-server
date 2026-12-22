@@ -1,0 +1,23 @@
+{
+ "schema_version": 1,
+ "format": "mag_native_match_targets",
+ "description": "Acquisition configuration: the v1.0 script DamageVolume call, whose 2.12 counterpart gives the temporary query box of a trigger volume (scale factor to half extents, convex radius, degree conversion). Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+ "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+ "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+ "functions": [
+  {"name": "acqcfg.damage_volume", "v1_address": "007bbf04"}
+ ],
+ "references": [
+  {"name": "acqcfg.damage_volume_degrees", "v1_instruction": "007bc178", "kind": "toc_f32"},
+  {"name": "acqcfg.damage_volume_half_scale", "v1_instruction": "007bc6bc", "kind": "toc_f32"},
+  {"name": "acqcfg.damage_volume_radius", "v1_instruction": "007bc964", "kind": "f32_const"}
+ ],
+ "sections": {
+  "acqcfg_damage_volume": {
+   "degrees_to_radians": "acqcfg.damage_volume_degrees",
+   "half_scale": "acqcfg.damage_volume_half_scale",
+   "convex_radius": "acqcfg.damage_volume_radius",
+   "query_code": "acqcfg.damage_volume"
+  }
+ }
+}

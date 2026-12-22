@@ -221,6 +221,21 @@ def startup(block, objects):
             'conflicts': {key: list(value) for key, value in conflicts.items()}}
 
 
+def inactive_at_load(observed_startup, name):
+    """Whether the objective was inactive (state 0) when the level had loaded, before mission start.
+
+    The settled snapshot shows it, unless it was taken after mission start: then every objective already
+    holds its mission-started state and some are not inactive, so the row saw no level load. The authored
+    2.12 initial state decides in that case (0 is inactive); every row that did see the load held the
+    authored 0 at that point.
+    """
+    observed = observed_startup['observed']
+    late = (all(row['level_loaded_state'] == row['mission_started_state'] for row in observed.values())
+            and any(row['level_loaded_state'] != 0 for row in observed.values()))
+    row = observed[name]
+    return (row['authored_initial_state'] if late else row['level_loaded_state']) == 0
+
+
 def spawn_pool(raw, map_name):
     """Read a `mag_v212_spawn_pool_bindings` layer for one map.
 
