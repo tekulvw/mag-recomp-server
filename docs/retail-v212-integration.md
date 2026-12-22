@@ -1024,6 +1024,32 @@ number (`MagJoinResult212`; mapped from the client):
   to v1.0 is not known.
 - Each refusal sent is logged: `MAG 2.12 join refused: result=3 (QueueDisabled)`.
 
+## Multiqueue (protocol 1793)
+
+The Deploy menu's Multiqueue sends one join (`0012`, kind 1) whose mask has a
+bit per ticked mode; the client leaves out the modes it shows as closed. MLS
+chooses one of them (`MagV212Multiqueue`) and the lobby then handles an
+ordinary join for that mode, with the request's transaction.
+
+- **Eligible:** the mode's world is up, it has a match profile for the player's
+  faction, and the player owns the mode's pack by the DLC join guard's rule
+  (allowed when `0257` is missing, unreadable or empty, or the guard is off).
+- **Choice**, best first: humans to meet in a match that starts or runs now,
+  humans waiting, a mode this player can start at once, any other. Within a
+  step the mode with the most humans wins and equal modes are drawn at random.
+  A mode whose running match has no seat for the player counts as "any other".
+- **None eligible:** refused with the code the player can act on: 8 if an open
+  mode only lacks its pack, else 4 if a mode does not serve the faction, else 3.
+- The player waits in the chosen mode only, and is not moved when another mode
+  fills later. A cancel (`0015`) names no mode, so it works as for one mode.
+  The join answer names no mode either, and confirm `003B` stays unsent.
+- One line is logged:
+  `MAG 2.12 Multiqueue chose Sabotage from Sabotage(humans=2,starts_now=1) Escalation(ContentRequired) Suppression(QueueDisabled)`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_V212_MULTIQUEUE` | unset (on) | Unset, empty or `1`: on for every 2.12 session that reaches a gameplay lobby (the local 2.12 worlds). `0` turns it off, and a mask with several modes is refused with result 3. Any other value refuses to start. Startup logs `2.12 Multiqueue: on` or `off`. |
+
 ## Supply Depot and "everything owned" (protocol 1793)
 
 In 2.12 weapons and gear come from the Supply Depot. Its catalog (prices, level
@@ -1096,8 +1122,9 @@ translates at that boundary (`Mag212LobbyTranslation`):
 | 6 | GameTypeTraining | Training | `0x40` | none | enum order |
 
 - **Join `0012`**, kind 1, names its mode as a mask (bit i = 2.12 game type
-  i). A mask with exactly one mapped bit becomes that v1.0 game type. Any other
-  mask (none, several, or a mode with no v1.0 lobby type) is refused like a
+  i). A mask with exactly one mapped bit becomes that v1.0 game type. A mask with
+  several is a Multiqueue (above). Any other mask (none, a mode with no v1.0
+  lobby type, or several with Multiqueue off) is refused like a
   mode the world does not serve: `0013` result 3. Each join is logged with its
   kind, mask and mapped type.
 - **Join response `0013`** keeps the v1.0 endpoint layout: world, address,

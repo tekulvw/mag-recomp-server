@@ -63,6 +63,8 @@ namespace Server.Medius
         public static bool EverythingOwned212 { get; private set; }
         /// <summary>Refuse 2.12 add-on mode joins the client's Unlocks says it does not own (MAG_V212_DLC_JOIN_GUARD, default on).</summary>
         public static bool V212DlcJoinGuard { get; private set; } = true;
+        /// <summary>Choose one mode for a 2.12 join that names several (MAG_V212_MULTIQUEUE, default on).</summary>
+        public static bool V212Multiqueue { get; private set; } = true;
         public static byte InitialSkillPoints { get; private set; }
         /// <summary>Optional operator starting level for new characters (MAG_STARTING_LEVEL).</summary>
         public static byte? StartingLevel { get; private set; }
@@ -460,8 +462,12 @@ namespace Server.Medius
             ExtraWorldSettings.CheckDominationSoloStartup(Environment.GetEnvironmentVariable);
             MagDevelopmentProfilePins.CheckStartup(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
             V212DlcJoinGuard = MagV212DlcJoinGuard.EnabledFromEnvironment(Environment.GetEnvironmentVariable);
+            V212Multiqueue = MagV212Switch.OnUnlessZero(MagV212Multiqueue.Variable, Environment.GetEnvironmentVariable);
             if (Settings.MagProtocolVersion == 1793 && localDme)
+            {
                 Logger.Info($"2.12 DLC join guard: {(V212DlcJoinGuard ? "on" : $"off ({MagV212DlcJoinGuard.Variable}=0)")}");
+                Logger.Info($"2.12 Multiqueue: {(V212Multiqueue ? "on" : $"off ({MagV212Multiqueue.Variable}=0)")}");
+            }
             LoadCharacterCatalog();
             ConfigureCharacterBackend(CharacterSchemaPolicy.Migrate);
             if (CharacterDatabase != null)

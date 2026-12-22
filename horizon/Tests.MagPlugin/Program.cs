@@ -153,6 +153,9 @@ Test("2.12 Escalation joins (mask 0x2) reach their own world; kind 2 and other w
 Test("2.12 Acquisition world settings, defaults and status merge", LeadershipProgressionChecks.AcquisitionWorldSettings);
 Test("2.12 Acquisition needs one human and no per-side minimum; Domination keeps one per side", LeadershipProgressionChecks.AcquisitionPerTeamMinimum);
 Test("2.12 Acquisition joins (mask 0x4) route to the Acquisition world only when configured", LeadershipProgressionChecks.AcquisitionWorldRouting);
+Test("2.12 Multiqueue chooses one served, allowed and owned mode", LeadershipProgressionChecks.MultiqueueChoice);
+Test("2.12 Multiqueue follows the DLC join guard and refuses with the most useful code", LeadershipProgressionChecks.MultiqueueOwnership);
+Test("2.12 Multiqueue queues, cancels and late-joins on local worlds", LeadershipProgressionChecks.MultiqueueWorlds);
 Test("world capacity codec gates rows above 64 on world_capacity_v1", WorldCapacityChecks.Codec);
 Test("world capacity matchmaking caps humans per side and per world", WorldCapacityChecks.Matchmaking);
 Test("world capacity grouped cohort masks at the human side bound", WorldCapacityChecks.GroupedCohortBound);
