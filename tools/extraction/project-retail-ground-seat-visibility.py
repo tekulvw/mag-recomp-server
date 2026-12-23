@@ -22,7 +22,8 @@ REGISTRY = HELPERS['VEHICLES_MEMBER']
 sys.path.insert(0, str(TOOLS))
 import source_sets  # noqa: E402
 V212_ENGINE = source_sets.identity(source_sets.V212, 'engine')
-SCOPES = ('native_vehicle_source_points', 'native_domination_vehicle_source_points')
+SCOPES = ('native_vehicle_source_points', 'native_domination_vehicle_source_points',
+          'native_interdiction_vehicle_source_points')
 GROUPS = {'Valor': 'Faction_Green', 'Raven': 'Faction_Black', 'SVER': 'Faction_Red'}
 
 

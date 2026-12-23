@@ -36,7 +36,7 @@ ARMOR = SCRIPTS + 'vehicle_damagemodel.lua'
 AREAS = SCRIPTS + 'vehicle_collision_info.lua'
 SETTINGS = '/run/mag/ps3/settings/gameproperties.zpr'
 FACTIONS = (('Faction_Green', 0), ('Faction_Black', 1), ('Faction_Red', 2))
-MODES = {'acquisition': 'GameType128', 'domination': 'GameType256'}
+MODES = {'acquisition': 'GameType128', 'domination': 'GameType256', 'interdiction': 'GameTypeInterdiction'}
 BUILDER_SETS = {source_sets.V1: 'v1', source_sets.V212: 'v212'}
 
 

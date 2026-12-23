@@ -100,9 +100,11 @@ Without `MAG_SIM_PROFILE`, pass the single-map arguments instead
 (`--spawn-catalog`, `--collision-world`, `--navmesh-world`, `--bot-population`,
 `--bot-fill-total` and so on).
 
-The run is deterministic for identical inputs, except for wall-clock timings,
-so compare policy changes on the same inputs; a single run does not show
-variance. Invalid `MAG_SIM_*` values fail the run instead of falling back.
+The virtual clock and the random streams are the same for identical inputs, but
+two runs with bots can still part: route planning stops on a wall-clock budget
+(`planning_slice_us`), and the answer of a one-off background job (cover, squad
+routes, structures) lands on whichever tick follows it. Compare policy changes
+on the same inputs, and run the baseline twice to see that noise. Invalid `MAG_SIM_*` values fail the run instead of falling back.
 
 ## Measurements
 
