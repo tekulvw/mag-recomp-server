@@ -3152,6 +3152,7 @@ impl<W: Write> Engine<W> {
                         json!(config.dev.spawn_point.map(|point| point.describe()));
                     configured["v212_dev_escalation_prehold"] =
                         json!(config.dev.escalation_prehold.describe());
+                    configured["v212_dev_squad"] = json!(config.dev.squads.describe());
                     configured["v212_esc_held_state"] = json!(config.esc_held_state.describe());
                     configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
                     configured["v212_turret_wreck_wire"] =

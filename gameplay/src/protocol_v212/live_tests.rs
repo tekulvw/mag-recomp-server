@@ -1064,6 +1064,27 @@ fn the_escalation_prehold_lever_parses() {
     }
 }
 
+/// `MAG_GAMEPLAY_V212_DEV_SQUAD` is off unless set and takes distinct squad
+/// indexes below 48, in order of preference.
+#[test]
+fn the_squad_lever_parses() {
+    let squads = |value| LiveConfig::default().with_dev_squads(value);
+    for off in [None, Some(""), Some(" ")] {
+        assert_eq!(squads(off).unwrap().dev, DevLevers::default());
+    }
+    assert_eq!(DevLevers::default().squads.describe(), None);
+    let config = squads(Some(" 2, 18,0,47 "))
+        .unwrap()
+        .with_dev_levers(Some("1"), None, None)
+        .unwrap();
+    assert_eq!(config.dev.squads.describe(), Some(vec![2, 18, 0, 47]));
+    let all = (0..48).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    assert_eq!(squads(Some(&all)).unwrap().dev.squads.indexes().count(), 48);
+    for bad in ["48", "-1", "x", "2,", "2,2", "2;3"] {
+        assert_eq!(squads(Some(bad)).err(), Some("invalid_v212_dev_squad"));
+    }
+}
+
 #[test]
 fn vehicle_wave_deadlines_are_on_unless_switched_off() {
     assert!(LiveConfig::default().vehicle_wave_deadlines);
