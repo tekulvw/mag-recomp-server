@@ -395,7 +395,7 @@ const V212_SOURCE_SET: &str = "retail-v2.12";
 /// driver (0) and turret (1) with capacity 8. A 2.12 catalog takes its counts
 /// from its own sources instead (`None` below), and its APC seats
 /// from the 2.12 authored properties (stryker, mrav and btr_80 alike, see
-/// `project-retail-v212-ground-sources.py`): seats 2..=4 are turret-1
+/// `project-retail-v212-ground-sources.py`): seats 2..=4 are
 /// gunports the worker does not admit, passengers sit in 5..=15 and the worker
 /// capacity is 11 (16 authored MaxOccupancy, capped at the passenger seats).
 #[derive(Clone, Copy, Debug)]
