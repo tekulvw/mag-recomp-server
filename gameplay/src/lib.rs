@@ -97,6 +97,7 @@ mod convex_penetration;
 pub mod correction_ack;
 pub mod damage;
 mod death_notifications;
+pub mod dev_placement;
 mod development_bot_movement;
 pub mod development_hospital_health;
 pub mod development_spawn_correction;
@@ -1586,6 +1587,8 @@ pub struct Engine<W: Write> {
     development_dummy_position: Option<replication::CharacterPosition>,
     /// `--development-spawn-correction`; `None` leaves every output unchanged.
     development_spawn_correction: Option<development_spawn_correction::Config>,
+    /// `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE`; `None` reads nothing.
+    dev_placement: Option<dev_placement::State>,
     /// `--development-hospital-health`; `None` leaves every output unchanged.
     development_hospital_health: Option<development_hospital_health::Config>,
     collision_world: Option<collision::CollisionWorld>,
@@ -3153,6 +3156,11 @@ impl<W: Write> Engine<W> {
                     configured["v212_dev_escalation_prehold"] =
                         json!(config.dev.escalation_prehold.describe());
                     configured["v212_dev_squad"] = json!(config.dev.squads.describe());
+                    configured["v212_dev_placement_file"] = json!(
+                        self.dev_placement
+                            .as_ref()
+                            .map(|state| state.path().display().to_string())
+                    );
                     configured["v212_esc_held_state"] = json!(config.esc_held_state.describe());
                     configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
                     configured["v212_turret_wreck_wire"] =

@@ -628,7 +628,9 @@ unless set, applies only to a 1793 world, and is recorded in
 clock. A fourth, `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD`, does the same for
 Escalation (`v212_dev_escalation_prehold`). A fifth,
 `MAG_GAMEPLAY_V212_DEV_SQUAD`, picks a joining human's squad in any mode
-(`v212_dev_squad`).
+(`v212_dev_squad`). A sixth, `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE`, moves a
+player or a ground vehicle on request (`v212_dev_placement_file`; see
+[Test-only placement file](#test-only-placement-file)).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -637,6 +639,7 @@ Escalation (`v212_dev_escalation_prehold`). A fifth,
 | `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT` | unset | `<token>` or `<token>@<dx>,<dy>,<dz>` (decimal or `0x` token, offset in metres, each at most 100). A human life that would start on foot starts at that spawn point's authored position plus the offset instead, whatever point it chose. Seated and parachute lives are unchanged. The token is any point of the map's pool, for example a capture's FSP from `objectives[].fsp.spawn_point_token` in the Acquisition configuration. That point is the Escort's own source, so give an offset that clears the vehicle. The owner update record carries `v212_dev_spawn_point` (the point index and position, or why it was not used: `v212_dev_spawn_point_unknown`, `v212_dev_spawn_point_out_of_range`). |
 | `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` | unset | `<team>:<objective index>`, comma-separated, at most three (team slot 0-2; the objective's pool index, the config's `object_index`: on Silverback Ridge A is 0, B 1, C 2). In an Escalation world each named A, B or C starts every round held by that team (Completed in the rules, sent as `MAG_GAMEPLAY_V212_ESC_HELD_STATE` says, owner and controller set) and is held again after each D reset; the rules then re-check the holds, so the team's bleed (or, with two, its escalation) applies. Lets one human reach D: with `2:1`, a team-2 capture of A escalates and D opens 5 s later. An index that is not A, B or C refuses the world's configuration. `match_configured` carries `v212_dev_escalation_prehold`. |
 | `MAG_GAMEPLAY_V212_DEV_SQUAD` | unset | Squad indexes (0-47, `16 * team + squad`), comma-separated, each once, in order of preference. A joining human goes to the first listed squad that is on a team its faction may join and has room (for its whole group, if it joins with one), instead of the emptiest squad. With none, the ordinary rule applies. It is an ordinary membership: the spawn list, leadership and bot slots follow. It lets a lone player join a squad that owns an APC, the only squads the 2.12 client offers its driver's seat. `match_configured` carries `v212_dev_squad`. A bad value refuses startup. |
+| `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE` | unset | Absolute path of a request file the worker watches, for example `/logs/dev-placement.json`. Test worlds only. See [Test-only placement file](#test-only-placement-file). `match_configured` carries `v212_dev_placement_file`. A relative path refuses startup. |
 
 The 2.12 client is expected to send the Arrival Activate (`03EA`, target the
 2.12 objective handle `0x0D80_0000 | ID`) from the Escort's driver, as v1.0
@@ -732,6 +735,94 @@ records `op: development_spawn_correction` with `phase` `queued` (position,
 previous position, recipients, update hex), `sent` (the owner's
 `update_sequence`), `resolved` (normally the ACK, which the event record also
 shows as a `correction_ack`), `abandoned` or `skipped`.
+
+#### Test-only placement file
+
+`MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE=/logs/dev-placement.json` lets a test
+coordinator move a player, or a ground vehicle, without walking or driving
+there. It is for test worlds only and off by default. Unset, the worker
+reads no file, and its logs and messages are unchanged. It acts only while the
+worker serves a 1793 world. The worker logs `dev_placement_enabled` at startup.
+
+Each world tick checks the file's modification time and size, and reads the
+file only when one changed. Write it in one go, for example with
+`kubectl exec <pod> -- sh -c 'cat > /logs/dev-placement.json'`. It holds one
+request, or an array of up to 8. A request id is applied once per worker
+process. Any id in the file when the worker starts counts as already seen, so
+a leftover file does nothing. A refused request uses up its id too: write a
+new id to try again.
+
+| Field | Meaning |
+|---|---|
+| `id` | 1-64 bytes, required. |
+| `player` | The target's player index (`player_id` in records). |
+| `reservation_prefix` | The start of the target's reservation id. With `player`, both must match. Exactly one human must match. |
+| `position` | `[x, y, z]` in metres: the feet, or the vehicle's origin. |
+| `yaw_deg` | Optional facing in degrees from +z (north) towards +x (west): 0 north, 90 west, 180 south, 270 east. Sent as the packed yaw `yaw_deg / 360 * 1024` (spawn points use the same convention), or as a vehicle rotation about +y. Without it, a vehicle keeps its rotation. |
+| `snap_to_ground` | Optional. Casts straight down from 2 m above `y` and puts the feet 0.25 m (a vehicle 0.5 m) above the first collision-world surface. To land on the highest surface at x,z, give a high `y`. |
+| `vehicle` | Optional. `{"mode":"driven"}`: the ground vehicle the target drives (an optional `index` must match it). `{"mode":"empty","index":N}`: ground vehicle N, which nobody may sit in; takes no target. |
+
+Examples:
+
+```json
+{"id":"lab-001","player":3,"position":[412.5,30,1180.25],"yaw_deg":90,"snap_to_ground":true}
+{"id":"lab-002","player":3,"position":[600,80,950],"snap_to_ground":true,"vehicle":{"mode":"driven"}}
+{"id":"lab-003","position":[402,40,1175],"yaw_deg":180,"snap_to_ground":true,"vehicle":{"mode":"empty","index":4}}
+```
+
+Each mode uses a placement the server already sends:
+
+- **On foot**: the push the Acquisition spawn blockers and
+  `--development-spawn-correction` use. That is one Character update with
+  field 5 (position), and field 7 (yaw) when `yaw_deg` is given, sent to every
+  client in the world, owner included. The server takes the new position as a
+  server correction: the owner's reports wait for its `0009` ACK, the fall
+  tracker restarts at the new height, and the pair of client samples used for
+  motion is cleared. A push not acknowledged within 5 s is dropped, and the
+  owner's newest report wins. A mounted player is refused; use `driven`.
+- **Driven vehicle**: the vehicle respawn's forced pose (GroundVehicle fields
+  25 and 26), sent to every ready client, driver included. Driver ownership
+  stays as it is. The driver's movement credit restarts at the new pose, as
+  when it takes the seat, so the jump is not counted as driving. Occupants
+  sit on the vehicle's pose, so they move with it and exit from the new spot.
+  Their fall trackers restart there. A seat position the server set (a
+  mounted spawn, a gunner's turret) follows.
+- **Empty vehicle**: the same forced pose for an operational vehicle with
+  nobody in it.
+
+If `x` or `z` lies outside the loaded collision world's bounds, the request is
+refused. Each request gets one `op: dev_placement` record. It holds the
+`request_id`, the `target`, the `reservation_id` and `player_id` found, the
+`requested_position`, `final_position`, `from` (the previous tracked position
+or vehicle pose), `yaw_deg` and `packed_yaw` or `final_rotation`, the
+`ground_snap` (`surface_y`, `clearance_m`), the `vehicle` mode and index, the
+`occupants`, the `mechanism` and the `outcome` (`applied` or `refused`). A
+refused request also carries a `reason`:
+
+- target: `target_required`, `target_not_found`, `target_ambiguous`,
+  `not_alive`, `not_in_game`, `mounted`, `not_mounted`,
+  `not_in_ground_vehicle`, `mounted_but_not_driver`,
+  `not_driving_that_vehicle`;
+- position: `position_invalid`, `outside_collision_world`,
+  `no_collision_world`, `no_ground_below`, `ground_query_failed`;
+- vehicle: `no_ground_vehicles`, `vehicle_not_found`,
+  `vehicle_not_operational`, `vehicle_not_sent_to_clients`,
+  `vehicle_occupied`;
+- file: `file_invalid`, `file_unreadable`, `file_too_large`,
+  `file_too_many_requests`, `request_invalid`. A file-level refusal has
+  `request_id` null.
+
+An on-foot placement is followed by `op: dev_placement_ack` with `phase`
+`resolved` (normally the owner's ACK), `abandoned` (after 5 s), or `dropped`
+(`target_left`, `life_ended`, `superseded`).
+
+Client acceptance: the 2.12 client is expected to take a server Character
+position (see the spawn correction above) and a GroundVehicle pose correction
+for a vehicle it drives, and to take a server-owned vehicle's forced pose as
+it does at a respawn. None of the three is confirmed on a 2.12 client. If the
+driver's client ignores the pose, its next reports are refused as
+`ground_vehicle_owner_pose_out_of_range`. To bring the server back to the
+client, request the record's `from` position.
 
 #### Players whose own client never moves them
 
