@@ -315,7 +315,7 @@ impl<W: Write> Engine<W> {
             interdiction_config: None,
             interdiction: None,
             sabotage_structures: None,
-            sabotage_static_resupply: None,
+            profile_static_resupply: None,
             hospital_rockets: None,
             infantry_rockets: None,
             guided_launchers: None,

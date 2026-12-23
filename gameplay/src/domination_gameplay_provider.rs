@@ -44,7 +44,12 @@ impl World {
         items: &crate::item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         if let Some(catalog) = &self.state.human_static_resupply {
-            catalog.bind(spawns, collision, &self.state.objectives, items)?;
+            catalog.bind(
+                spawns,
+                collision,
+                &self.state.objectives.source().source_image_sha256,
+                items,
+            )?;
         }
         Ok(())
     }

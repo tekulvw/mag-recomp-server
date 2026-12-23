@@ -38,6 +38,15 @@ class CharacterDamageProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'score'):
             self.project(rules, source, self.spawn, 'a'*64, 'c'*64, 'invented')
 
+    def test_interdiction_reads_its_level_table(self):
+        rules = {'FriendlyFireDamageMultiplier': 0.25, 'StartingPointsTeam0': 700, 'StartingPointsTeam1': 700}
+        self.spawn['match_profile'] = {'game_type': 5, 'maximum_points': [700, 700]}
+        output = self.project(rules, self.source, self.spawn, 'a'*64, 'c'*64, 'invented')
+        self.assertEqual((output['game_type'], output['friendly_fire_multiplier']), (5, 0.25))
+        self.spawn['match_profile']['game_type'] = 4
+        with self.assertRaisesRegex(ValueError, 'mode'):
+            self.project(rules, self.source, self.spawn, 'a'*64, 'c'*64, 'invented')
+
     def test_rejects_foreign_rules_and_nonfinite_or_boolean_values(self):
         self.source['sha256'] = 'd'*64
         with self.assertRaisesRegex(ValueError, 'source'):

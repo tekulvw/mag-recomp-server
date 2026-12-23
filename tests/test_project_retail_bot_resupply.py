@@ -149,6 +149,7 @@ class StaticSupplyProjectorTests(unittest.TestCase):
 
         module = runpy.run_path(str(SCRIPT))
         source = (SCRIPT.parents[1] / "gameplay/src/bot_resupply_catalog.rs").read_text()
+        source = source.replace("crate::teams::INTERDICTION_GAME_TYPE", "5")
         rows = re.findall(
             r'MapPins \{\s*map: "([^"]+)",\s*mode: (\d+),\s*level_sha256: "([0-9a-f]{64})",\s*'
             r'clv_sha256: "([0-9a-f]{64})",\s*qualification_sha256: "([0-9a-f]{64})",\s*'
@@ -166,9 +167,15 @@ class StaticSupplyProjectorTests(unittest.TestCase):
 
     def test_v212_source_set_keeps_maps_modes_and_selections(self):
         module = runpy.run_path(str(SCRIPT))
-        self.assertEqual(module["V212"].keys(), module["QUALIFIED"].keys())
+        added = {f"mag_interdiction_{home}_final": count for home, count in (("raven", 5), ("sver", 8), ("valor", 9))}
+        self.assertEqual(module["V212"].keys(), module["QUALIFIED"].keys() | added.keys())
+        for name, count in added.items():
+            pins = module["map_pins"](name, "v212")
+            self.assertEqual((pins["mode"], pins["selection"], pins["providers"]), (5, module["AUTHORED"], count))
+            with self.assertRaises(ValueError):
+                module["map_pins"](name)
         digests = set()
-        for name in module["V212"]:
+        for name in module["QUALIFIED"]:
             v1, v212 = module["map_pins"](name), module["map_pins"](name, "v212")
             self.assertEqual((v212["mode"], v212["selection"], v212["member"]),
                              (v1["mode"], v1["selection"], v1["member"]))
@@ -176,7 +183,7 @@ class StaticSupplyProjectorTests(unittest.TestCase):
             for key in ("level_sha256", "clv_sha256", "qualification_sha256"):
                 self.assertNotEqual(v212[key], v1[key])
                 digests.add(v212[key])
-        self.assertEqual(len(digests), 3 * len(module["V212"]))
+        self.assertEqual(len(digests), 3 * len(module["QUALIFIED"]))
         with self.assertRaises(ValueError):
             module["map_pins"]("mag_voz_final", "v2")
 

@@ -8,6 +8,9 @@ through direct Acquisition configuration and registered match profiles.
 A Sabotage match profile row sets `human_static_resupply` itself; its path
 resolves relative to the profile manifest, and the row needs its objective
 catalog and collision world.
+A 2.12 Interdiction row sets the same field; the catalog must come from the
+engine its `interdiction_config` source names as `native_image`. Its maps are
+the Raven, S.V.E.R. and Valor add-on levels.
 The supported Sabotage maps are Cosmodrome, Kennicott and Remote Comms. The
 supported Acquisition maps are Alaska Subpen, Panama and VOZ. The
 supported Domination maps are Baku, Canal and Unalaska.

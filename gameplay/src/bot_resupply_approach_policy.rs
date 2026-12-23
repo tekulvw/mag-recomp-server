@@ -78,7 +78,7 @@ impl Policy {
     fn valid(&self) -> bool {
         self.schema_version == 1
             && self.application_id == 20231
-            && (0..=2).contains(&self.mode)
+            && matches!(self.mode, 0..=2 | crate::teams::INTERDICTION_GAME_TYPE)
             && !self.map.is_empty()
             && [
                 &self.provider_catalog_sha256,
@@ -291,11 +291,11 @@ mod tests {
         input["query_budget_per_tick"] = json!(17);
         assert!(load(&input).is_err());
         input["query_budget_per_tick"] = json!(1);
-        for mode in [1, 2] {
+        for mode in [1, 2, crate::teams::INTERDICTION_GAME_TYPE] {
             input["mode"] = json!(mode);
             assert!(load(&input).is_ok(), "mode {mode}");
         }
-        for mode in [-1, 3] {
+        for mode in [-1, 3, 4, 6] {
             input["mode"] = json!(mode);
             assert!(load(&input).is_err(), "mode {mode}");
         }

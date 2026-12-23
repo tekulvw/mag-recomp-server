@@ -1901,15 +1901,13 @@ fn activated_escalation_capture_continues_after_leaving_the_trigger() {
 fn interdiction_world(world: &World) -> Engine<Vec<u8>> {
     interdiction_world_with_points(world, [1000, 1000])
 }
-fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec<u8>> {
-    let mut engine = world.engine();
-    // Reuse only the base resource fixture, then install this mode's registry.
-    engine.match_profiles = None;
+/// One Interdiction profile's spawn catalog, post configuration and floor.
+fn interdiction_files(world: &World, map: &str, points: [i16; 2]) -> [std::path::PathBuf; 3] {
     let mut spawns: Value =
         serde_json::from_slice(&std::fs::read(world.dir.join("escalation-spawns.json")).unwrap())
             .unwrap();
-    spawns["active"]["map_name"] = json!("synthetic_interdiction");
-    spawns["maps"][0]["name"] = json!("synthetic_interdiction");
+    spawns["active"]["map_name"] = json!(map);
+    spawns["maps"][0]["name"] = json!(map);
     let squads = spawns["maps"][0]["squads"].as_array_mut().unwrap();
     squads.retain(|row| row["team"].as_u64().unwrap() < 2);
     for squad in squads {
@@ -1936,17 +1934,24 @@ fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec
     let config = world.write(
         "interdiction-config.json",
         json!({
-        "format":"mag_interdiction_config","schema_version":1,"map_name":"synthetic_interdiction",
-        "source":{"synthetic":"a".repeat(64)},"objectives":posts,
+        "format":"mag_interdiction_config","schema_version":1,"map_name":map,
+        "source":{"native_image":"a".repeat(64)},"objectives":posts,
         "rules":{"starting_points":points,"clock_ms":1200000,"end_game_delay_ms":2000,
             "major_victory_percent":50,"bleed_interval_ms":15000,"bleed_by_hold_count":[0,14,19,24],
             "restart_bleed_on_recheck":true,"clock_tie_winner":1}}),
     );
     let collision=world.write("interdiction-floor.json",json!({
         "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
-        "metadata":{"map_name":"synthetic_interdiction","build":"synthetic","coverage":"provisional",
+        "metadata":{"map_name":map,"build":"synthetic","coverage":"provisional",
             "provenance":["Invented test floor"],"unknowns":[]},
         "instances":[{"id":"floor","vertices_xyz":[[-1000.,0.,-1000.],[-1000.,0.,1000.],[1000.,0.,1000.],[1000.,0.,-1000.]],"triangles":[[0,1,2],[0,2,3]]}]}));
+    [spawns, config, collision]
+}
+fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec<u8>> {
+    let mut engine = world.engine();
+    // Reuse only the base resource fixture, then install this mode's registry.
+    engine.match_profiles = None;
+    let [spawns, config, collision] = interdiction_files(world, "synthetic_interdiction", points);
     let registry = crate::match_profiles::Registry::load(world.write(
         "interdiction-profiles.json",
         json!({
@@ -2014,6 +2019,73 @@ fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec
     engine.match_started = true;
     engine.match_epoch = Some(at(0));
     engine
+}
+
+/// A profile with its own static supply points and friendly-fire rules. The
+/// post configuration names `engine_image` as its original engine.
+fn interdiction_supply_registry(
+    world: &World,
+    engine_image: &str,
+) -> crate::match_profiles::Registry {
+    let map = "mag_interdiction_raven_final";
+    // The base fixture writes the spawn catalog this one is derived from.
+    drop(world.engine());
+    let [spawns, config, collision] = interdiction_files(world, map, [1000, 1000]);
+    let read = |path: &std::path::Path| std::fs::read(path).unwrap();
+    let mut posts: Value = serde_json::from_slice(&read(&config)).unwrap();
+    posts["source"] = json!({ "native_image": engine_image });
+    let config = world.write("interdiction-supply-config.json", posts);
+    let spawn_sha256 = crate::spawn_catalog::SpawnCatalog::load(&spawns)
+        .unwrap()
+        .source_sha256()
+        .unwrap()
+        .to_owned();
+    let supply = crate::human_static_resupply::tests::interdiction_document(
+        map,
+        &spawn_sha256,
+        &crate::navmesh::sha256(&read(&collision)),
+    );
+    let supply = world.write("interdiction-supply.json", supply);
+    let damage = world.write(
+        "interdiction-damage.json",
+        json!({"schema_version":1,"application_id":20231,"map_name":map,
+            "game_type":crate::teams::INTERDICTION_GAME_TYPE,"friendly_fire_multiplier":0.5,
+            "provenance":{"spawn_catalog_sha256":spawn_sha256,"source":"synthetic"}}),
+    );
+    crate::match_profiles::Registry::load(world.write(
+        "interdiction-supply-profiles.json",
+        json!({"format":"mag_match_profiles_v1","profiles":[{"profile_id":"interdiction-supply",
+            "spawn_catalog":spawns,"interdiction_config":config,"collision_world":collision,
+            "character_damage_rules":damage,"human_static_resupply":supply}]}),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn interdiction_profile_serves_static_supply_and_static_world_frags() {
+    let world = World::new();
+    let items = crate::match_profiles::static_world::tests::frag_items();
+    let engine_image = crate::human_static_resupply::V212_ENGINE_SHA256;
+    let worker = |registry| {
+        let mut engine = world.engine();
+        engine.match_profiles = None;
+        engine.item_catalog = std::sync::Arc::clone(&items);
+        engine.with_match_profiles(registry)
+    };
+    // The supply points must come from the engine the posts were read for.
+    assert_eq!(
+        worker(interdiction_supply_registry(&world, &"b".repeat(64))).err(),
+        Some("static_resupply_profile_source_mismatch")
+    );
+    let registry = interdiction_supply_registry(&world, engine_image);
+    assert!(registry.has_human_static_resupply());
+    let mut engine = worker(registry).unwrap();
+    engine
+        .select_match_profile("formation-supply".into(), "interdiction-supply".into(), 1)
+        .unwrap();
+    assert!(engine.profile_static_resupply.is_some());
+    assert!(engine.static_frag_world().is_some());
+    assert!(engine.static_rocket_world().is_some());
 }
 
 #[test]

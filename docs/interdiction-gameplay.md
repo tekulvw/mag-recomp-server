@@ -75,6 +75,15 @@ uses a validated authored trigger box or a synthetic development range. The
 runtime's static owner is team 1. Duplicate tokens/indices, wrong map/team
 count, invalid timing and nonmonotonic bleed rates are refused.
 
+Supply points: each level authors its own (Raven 5, S.V.E.R. 8, Valor 9). A
+profile's `human_static_resupply` serves them to players and its
+`bot_resupply_catalog` to bots ([human-static-resupply.md](human-static-resupply.md),
+[bot-static-resupply.md](bot-static-resupply.md)).
+
+Rockets and frags: with `character_damage_rules` (the level's own friendly-fire
+factor), stock launchers and frag grenades hurt Characters against the static
+collision world, as in Sabotage. Without the file they do no damage.
+
 Vehicle spawning/driving/turrets, mortar damage/repair and tactical ability
 effects, profile-qualified collision/navigation, native objective-pool indices,
 Interdiction-specific reward attribution and native match acceptance require

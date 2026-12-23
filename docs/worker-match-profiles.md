@@ -109,11 +109,11 @@ A profile row can fill its world with bots. The optional row fields are:
 | `bot_fill_total` | Total world population (humans plus bots). Defaults to the worker's `--bot-fill-total`. |
 | `bot_names` | Bot names for this profile. Defaults to the worker's `--bot-names` (or the synthetic names). |
 | `bot_kits` | Optional `mag_bot_kits_v1` catalog of varied bot kits, apparel, heads and voices ([bot-kits.md](bot-kits.md)). Without it every bot carries its faction's bootstrap kit with head and voice 0. |
-| `bot_resupply_catalog` | Optional bot resupply providers for a Sabotage, Acquisition or Domination profile on a qualified map ([bot-static-resupply.md](bot-static-resupply.md)). |
+| `bot_resupply_catalog` | Optional bot resupply providers for a Sabotage, Acquisition, Domination or 2.12 Interdiction profile on a qualified map ([bot-static-resupply.md](bot-static-resupply.md)). |
 | `bot_resupply_approach_policy` | Optional approach policy. Requires `bot_resupply_catalog` and the profile's navmesh. |
 | `bot_body_profile` | Optional bot body profile: the box (default) or a capsule ([extraction.md](extraction.md#optional-bot-body-shape)). Needs only the profile's `navmesh_world`, which must be certified for that body shape. |
 | `sabotage_structures` | Optional `mag_sabotage_objective_collision_v1` index of the Sabotage objectives' own collision. Bots move and route against it in each objective's current state ([sabotage-structures.md](sabotage-structures.md)). Needs the profile's Sabotage objective catalog and collision world. |
-| `human_static_resupply` | Optional owner-projected static supply catalog for a Sabotage profile ([human-static-resupply-runtime.md](human-static-resupply-runtime.md)). Needs the profile's objective catalog and collision world. Acquisition and Domination set theirs in the gameplay configuration instead, and a profile with either gameplay configuration refuses this field. |
+| `human_static_resupply` | Optional owner-projected static supply catalog for a Sabotage or 2.12 Interdiction profile ([human-static-resupply-runtime.md](human-static-resupply-runtime.md)). Needs the collision world, and the objective catalog (Sabotage) or an `interdiction_config` whose source names its `native_image` (Interdiction). Acquisition and Domination set theirs in the gameplay configuration instead, and a profile with either gameplay configuration refuses this field. |
 
 Paths resolve like the other row resources. Bots that route need the
 profile's own `navmesh_world` (and its `collision_world`). An example row with

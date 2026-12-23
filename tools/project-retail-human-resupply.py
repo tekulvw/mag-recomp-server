@@ -367,13 +367,15 @@ def project(elf, archive_raw, spawn_raw, world_raw):
 
 # ---- retail-v2.12 ------------------------------------------------------------------------------
 
-# Mode each supported 2.12 map's providers are projected for (0 Sabotage, 1 Acquisition, 2 Domination).
+# Mode each supported 2.12 map's providers are projected for, by the worker's mode numbers
+# (0 Sabotage, 1 Acquisition, 2 Domination, 5 Interdiction).
 V212_MODES = {
     "mag_cosmodrome_final": 0, "mag_kennicott_final": 0, "mag_remote_comms_final": 0,
     "mag_alaska_subpen_final": 1, "mag_panama_military_base_final": 1, "mag_voz_final": 1,
     "mag_baku_final": 2, "mag_canal_final": 2, "mag_unalaska_final": 2,
+    "mag_interdiction_raven_final": 5, "mag_interdiction_sver_final": 5, "mag_interdiction_valor_final": 5,
 }
-MODE_NAMES = ("sabotage", "acquisition", "domination")
+MODE_NAMES = {0: "sabotage", 1: "acquisition", 2: "domination", 5: "interdiction"}
 # The worker numbers entity families the way the engine it was written against does; the 1793
 # boundary renumbers families, so the catalog keeps the worker's own supply family and the 2.12
 # client family (derived from the 2.12 engine, checked against the census) goes to the receipt.
@@ -679,9 +681,13 @@ def validate_profile_v212(set_name, spawn_raw, world_raw, map_name, archive_sha,
             and attacker != map_rows[0]["owner_faction"],
             f"spawn catalog must select the {MODE_NAMES[mode]} mode and two factions for {map_name}")
     source = json.loads(spawn["source"])
-    require(source["map"] == map_name and source["level_archive_sha256"] == archive_sha
-            and source["level_clv_sha256"] == clv_sha,
-            f"spawn catalog source must be the {set_name} {map_name} level")
+    if mode == 5:
+        # project-retail-interdiction-spawns.py names the level by its archive and CLV alone.
+        named = source["level_archive_sha256"] == archive_sha and source["clv_sha256"] == clv_sha
+    else:
+        named = (source["map"] == map_name and source["level_archive_sha256"] == archive_sha
+                 and source["level_clv_sha256"] == clv_sha)
+    require(named, f"spawn catalog source must be the {set_name} {map_name} level")
     for key, role_name in (("native_elf_sha256", "engine"), ("game_archive_sha256", "game_archive")):
         require(key not in source or source[key] == source_sets.identity(set_name, role_name),
                 f"spawn catalog {key} is not the {set_name} {role_name}")

@@ -548,7 +548,7 @@ fn two_frag_sabotage() -> (Engine<Vec<u8>>, impl Fn(u8) -> Vec<u8>) {
     engine.item_catalog = frag_items_with_stock(2);
     let mut engine = engine.with_static_world_frag_blast().unwrap();
     let (catalog, supply) = crate::human_static_resupply::tests::sabotage_supply_at(THROWER);
-    engine.sabotage_static_resupply = Some(catalog);
+    engine.profile_static_resupply = Some(catalog);
     engine.active.as_mut().unwrap().grenade_remaining = 2;
     (engine, supply)
 }

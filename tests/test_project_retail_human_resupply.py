@@ -497,3 +497,19 @@ class HumanStaticSupplyV212Tests(unittest.TestCase):
         world["metadata"]["build"] = "retail-bcus98110-01.00"
         with self.assertRaisesRegex(ValueError, "collision world source"):
             validate(source_sets.V212, encode(spawn), encode(world), self.MAP, archive, clv)
+
+    def test_an_interdiction_catalog_names_its_level_by_archive_and_clv(self):
+        name, clv = "mag_interdiction_valor_final", "d" * 64
+        archive = source_sets.identity(source_sets.V212, "level:" + name)
+        spawn, world, _, _ = self.profile_inputs(attacker=1, defender=0)
+        spawn["active"]["map_name"] = spawn["maps"][0]["name"] = world["metadata"]["map_name"] = name
+        spawn["match_profile"]["game_type"] = 5
+        encode = lambda value: json.dumps(value).encode()
+        validate = lambda: self.tool.validate_profile_v212(source_sets.V212, encode(spawn), encode(world), name,
+                                                           archive, clv)
+        spawn["source"] = json.dumps({"level_archive_sha256": archive, "clv_sha256": clv})
+        profile, defender = validate()
+        self.assertEqual((profile["mode"], profile["attacking_faction"], defender), (5, 1, 0))
+        spawn["source"] = json.dumps({"level_archive_sha256": archive, "clv_sha256": "e" * 64})
+        with self.assertRaisesRegex(ValueError, "spawn catalog source must be"):
+            validate()
