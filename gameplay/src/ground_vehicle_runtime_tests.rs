@@ -1762,3 +1762,5 @@ fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
         "invalid_acquisition_apc_crew_scope"
     );
 }
+#[path = "owner_movement_engine_tests.rs"]
+mod owner_movement_engine;

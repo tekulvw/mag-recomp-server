@@ -173,6 +173,8 @@ struct SessionChanges {
     /// A fresh owner update that did not replace the tracked position, and
     /// whether that means the owner has not moved.
     position_follow_up: Option<bool>,
+    /// What a fresh owner update says about movement (see owner_movement.rs).
+    owner_movement: Option<crate::owner_movement::Report>,
     flash_yaw: Option<crate::flash_grenades::YawWitness>,
     clear_flash_yaw: bool,
     new_turret_fields: Option<turret::ClientTurretFields>,
@@ -946,7 +948,12 @@ impl<W: Write> Engine<W> {
         if let Some(code) = plan.rejection {
             return Err(code);
         }
-        self.commit_event(&event, decoded, plan, now)
+        let movement = plan.session.owner_movement;
+        let messages = self.commit_event(&event, decoded, plan, now)?;
+        if let Some(report) = movement {
+            self.watch_owner_movement(report, now, wall_secs);
+        }
+        Ok(messages)
     }
 
     fn stage_ground_gunner_revocations(

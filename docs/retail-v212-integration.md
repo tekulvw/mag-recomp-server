@@ -730,6 +730,29 @@ previous position, recipients, update hex), `sent` (the owner's
 `update_sequence`), `resolved` (normally the ACK, which the event record also
 shows as a `correction_ack`), `abandoned` or `skipped`.
 
+#### Players whose own client never moves them
+
+The 2.12 client moves its own character only when the level's collision data
+loaded. If that load fails, the match still starts: the player can look around,
+fire and enter the jump state, but never settles, lands or walks, and the
+client reports no position and no error. The worker records it, at most once
+per life, as `op: owner_never_moved` with the `profile_id`, `round`,
+`generation`, how long the condition held (`held_ms`), the owner updates
+received in that time (`updates`) and the `rule`:
+
+- `no_position_since_spawn`: 5 s and at least 3 owner updates after the spawn,
+  none has carried a position. A healthy client reports one within a fraction
+  of a second of the spawn, as the character settles, without any input.
+- `stuck_in_jumpfall`: 5 s after the client reported state 11 (jump or fall) it
+  has reported neither another state nor a position.
+
+Only a living player on foot is watched. A seat ends the first rule for that
+life. A pause of more than 2.5 s between updates restarts both clocks, because
+a client that went silent is a network matter. The record changes nothing in
+the match, needs no option, and v1.0 worlds never write it. A record means the
+player could not move; the usual suspect is that client's own copy of the map,
+but a character wedged at its spawn point looks the same.
+
 ### Offline 2.12 gameplay wire
 
 `gameplay/src/protocol_v212.rs` holds an explicit 1793 message-ID table for
