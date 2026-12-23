@@ -57,7 +57,9 @@ ability targets are explicit diagnostic records.
 - Every map must be the source set's clean level overlay.
 - Metadata that names any v1.0 identity is refused.
 
-The 2.12 scripts add the `MortarBarrage` and `ReconUAV` ability setters.
+The 2.12 scripts add the `MortarBarrage` and `ReconUAV` ability setters. The worker loads and runs
+them, but models neither ability: a toggle is recorded as `domination_ability_unmodelled` and sets no
+bit in the platoon's enabled mask.
 
 `Map::effects` reads the current state supplied by its caller for the entire
 invocation. State-change effects are desired-state requests and do not mutate

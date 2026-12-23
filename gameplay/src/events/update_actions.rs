@@ -636,7 +636,11 @@ pub(super) fn plan_respawn<W: Write>(
     // boarding keeps its own refusals for now.)
     let mut mount_failure = None;
     let mut helo_passenger = None;
-    if matches!(point.kind, spawn_catalog::SpawnKind::HeloPassenger) {
+    let helo_point = matches!(point.kind, spawn_catalog::SpawnKind::HeloPassenger);
+    // As below: a 1793 client that was sent no helicopter starts on foot.
+    if helo_point && ctx.engine.v212_helo_hidden() {
+        mount_failure = Some("v212_helo_not_sent");
+    } else if helo_point {
         let candidate = ctx
             .engine
             .domination_gameplay

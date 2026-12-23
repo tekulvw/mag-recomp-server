@@ -1472,6 +1472,15 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
             Ability::GasBombardment => 4,
             Ability::StrafingRun => 5,
             Ability::GuidedArtillery => 6,
+            // 2.12's two new abilities: their numbers are not known and no
+            // server feature reads them, so the toggle is only recorded.
+            Ability::MortarBarrage | Ability::ReconUav => {
+                self.audit.push(
+                    json!({"op":"domination_ability_unmodelled","platoon":platoon,
+                    "ability":format!("{ability:?}"),"enabled":enabled}),
+                );
+                return Ok(());
+            }
         };
         let mask = self
             .state

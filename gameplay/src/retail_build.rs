@@ -106,7 +106,7 @@ const V212_LEVELS: [(&str, &str, &str); 10] = [
 ];
 
 /// Source-set name 2.12 combat metadata records (`project-retail-combat.py`).
-const V212_SOURCE_SET: &str = "retail-v2.12";
+pub(crate) const V212_SOURCE_SET: &str = "retail-v2.12";
 
 /// The build whose engine this is, if it is one of the two pinned engines.
 pub(crate) fn by_engine(engine: &str) -> Option<&'static Build> {
