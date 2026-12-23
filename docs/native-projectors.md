@@ -884,6 +884,29 @@ The profile row itself also needs the 2.12 filter rows as `collision_filter_rows
 invisible barriers on layers 11 (vehicles only), 29 (characters and vehicles) and 31. Bullets and blasts pass all three;
 without the rows, bot sight and the shots and blasts the server traces stop at them (see [extraction.md](extraction.md)).
 
+## 2.12 Interdiction APC insertions, from the ground sources to the profile rules
+
+Every squad's first Interdiction spawn is an authored APC. `project-retail-interdiction-ground.py` turns a finished
+spawn catalog that offers only the on-foot alternates into one with those APCs. The worker keeps them off until a
+profile names the products ([interdiction-gameplay.md](interdiction-gameplay.md), "Vehicles").
+
+1. `project-retail-v212-ground-sources.py authored` with the three Interdiction levels among its maps,
+   `v212_vehicle_slots.py` per level (our server's vehicle numbers), `project-retail-v212-ground-exits.py`: the APC
+   points, their chassis and qualified exits.
+2. `project-retail-interdiction-ground.py vehicles`, per profile, with the profile's census spawn layer: the spawn and
+   ground catalogs. It refuses an APC that does not stand on the static floor and a squad without one.
+3. `project-retail-ground-damage.py --mode interdiction` per map (Interdiction's own friendly-fire factor), then
+   `... turrets` over all profiles with the unbound output of `project-retail-apc-turrets.py`.
+4. `project-retail-domination-ground-lifecycle.py --bodies-output`, then `... config` per profile: the
+   `mag_interdiction_ground_v1` rules. The members keep their file names, so put them beside the configuration under
+   the names they were given.
+5. The products that name the spawn catalog again on the new one: character damage rules, bot resupply and its
+   approach policy, human static supply.
+
+The combat metadata needs `project-retail-combat.py --mounted-usage ground_apc_primary`, and the worker
+`--dynamic-bodies` and one `--static-partition` per map. Bots cannot use the APC points, so their populations keep the
+on-foot alternates.
+
 ## 2.12 dynamic bodies
 
 ```sh
