@@ -216,6 +216,75 @@ struct Source {
     #[serde(default)]
     human_static_resupply: Option<PathBuf>,
 }
+impl Source {
+    /// Every file this row names, to resolve against the manifest's directory.
+    /// The pattern lists each field, so a new one cannot be left out: a member
+    /// that is not resolved opens relative to the process's working directory.
+    fn paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        let Self {
+            profile_id: _,
+            active_abilities_disabled: _,
+            bot_fill_total: _,
+            spawn_catalog,
+            objective_catalog,
+            active_abilities,
+            collision_world,
+            collision_coverage,
+            collision_filter_rows,
+            navmesh_world,
+            movement_profile,
+            bot_body_profile,
+            ground_vehicles,
+            character_damage_rules,
+            acquisition_gameplay,
+            domination_round,
+            domination_gameplay,
+            escalation_config,
+            interdiction_config,
+            bunker_placement,
+            bunker_structure,
+            bunker_allocation,
+            bot_population,
+            bot_names,
+            bot_kits,
+            bot_resupply_catalog,
+            bot_resupply_approach_policy,
+            sabotage_structures,
+            human_static_resupply,
+        } = self;
+        std::iter::once(spawn_catalog).chain(
+            [
+                objective_catalog,
+                active_abilities,
+                collision_world,
+                collision_coverage,
+                collision_filter_rows,
+                navmesh_world,
+                movement_profile,
+                bot_body_profile,
+                ground_vehicles,
+                character_damage_rules,
+                acquisition_gameplay,
+                domination_round,
+                domination_gameplay,
+                escalation_config,
+                interdiction_config,
+                bunker_placement,
+                bunker_structure,
+                bunker_allocation,
+                bot_population,
+                bot_names,
+                bot_kits,
+                bot_resupply_catalog,
+                bot_resupply_approach_policy,
+                sabotage_structures,
+                human_static_resupply,
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    }
+}
 /// One profile's bot inputs. A population is map-bound, so startup validates
 /// it against this profile's own world before the worker advertises it.
 #[derive(Clone)]
@@ -480,37 +549,18 @@ impl Registry {
             if !identifier(&source.profile_id, 1) || profiles.contains_key(&source.profile_id) {
                 return Err(io::Error::other("invalid_or_duplicate_match_profile_id"));
             }
-            for path in [
-                Some(&mut source.spawn_catalog),
-                source.objective_catalog.as_mut(),
-                source.active_abilities.as_mut(),
-                source.collision_world.as_mut(),
-                source.collision_coverage.as_mut(),
-                source.navmesh_world.as_mut(),
-                source.movement_profile.as_mut(),
-                source.bot_body_profile.as_mut(),
-                source.ground_vehicles.as_mut(),
-                source.character_damage_rules.as_mut(),
-                source.acquisition_gameplay.as_mut(),
-                source.domination_round.as_mut(),
-                source.domination_gameplay.as_mut(),
-                source.escalation_config.as_mut(),
-                source.interdiction_config.as_mut(),
-                source.bunker_placement.as_mut(),
-                source.bunker_structure.as_mut(),
-                source.bunker_allocation.as_mut(),
-                source.bot_population.as_mut(),
-                source.bot_names.as_mut(),
-                source.bot_kits.as_mut(),
-                source.bot_resupply_catalog.as_mut(),
-                source.bot_resupply_approach_policy.as_mut(),
-                source.sabotage_structures.as_mut(),
-                source.human_static_resupply.as_mut(),
-            ]
-            .into_iter()
-            .flatten()
-            {
+            let profile_id = source.profile_id.clone();
+            for path in source.paths_mut() {
                 crate::resources::resolve_manifest_path(directory, path)?;
+                if !path.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!(
+                            "match profile {profile_id}: no such file: {}",
+                            path.display()
+                        ),
+                    ));
+                }
             }
             let bots = ProfileBots::load(&source)?;
             let mut spawns = spawn_catalog::SpawnCatalog::load(&source.spawn_catalog)?;
@@ -3490,6 +3540,9 @@ mod tests {
     #[test]
     fn profile_bunkers_require_all_three_bound_inputs() {
         let files = Files::new();
+        for name in ["placements.json", "structures.json", "allocation.json"] {
+            files.write(name, json!({}));
+        }
         let plain = files.spawns(0, 0, 1);
         for fields in [
             json!({"bunker_placement": files.0.join("placements.json")}),
@@ -3513,6 +3566,82 @@ mod tests {
                 "unexpected_match_profile_bunkers"
             );
         }
+    }
+
+    /// The worker runs from any directory: every member a row names resolves
+    /// against the manifest's own.
+    #[test]
+    fn every_relative_member_resolves_against_the_manifest_directory() {
+        let members = [
+            "spawn_catalog",
+            "objective_catalog",
+            "active_abilities",
+            "collision_world",
+            "collision_coverage",
+            "collision_filter_rows",
+            "navmesh_world",
+            "movement_profile",
+            "bot_body_profile",
+            "ground_vehicles",
+            "character_damage_rules",
+            "acquisition_gameplay",
+            "domination_round",
+            "domination_gameplay",
+            "escalation_config",
+            "interdiction_config",
+            "bunker_placement",
+            "bunker_structure",
+            "bunker_allocation",
+            "bot_population",
+            "bot_names",
+            "bot_kits",
+            "bot_resupply_catalog",
+            "bot_resupply_approach_policy",
+            "sabotage_structures",
+            "human_static_resupply",
+        ];
+        let mut row = json!({"profile_id":"relative"});
+        for member in members {
+            row[member] = json!(format!("{member}.json"));
+        }
+        let mut source: Source = serde_json::from_value(row).unwrap();
+        let mut paths: Vec<_> = source
+            .paths_mut()
+            .map(|path| path.to_str().unwrap().to_owned())
+            .collect();
+        let mut expected = members.map(|member| format!("{member}.json"));
+        paths.sort();
+        expected.sort();
+        assert_eq!(paths, expected);
+
+        // A relative world and its filter rows load from another directory, and
+        // a missing file is named in full.
+        let files = Files::new();
+        assert_ne!(std::env::current_dir().unwrap(), files.0);
+        files.write(
+            "world.json",
+            json!({"format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+                "metadata":{"map_name":"synthetic_home_1","build":"synthetic","coverage":"provisional",
+                    "provenance":["synthetic"],"unknowns":["Not a game map"]},
+                "instances":[{"id":"floor","vertices_xyz":[[0.,0.,0.],[9.,0.,0.],[9.,0.,9.]],
+                    "triangles":[[0,2,1]]}]}),
+        );
+        files.write("rows.json", json!(vec![u32::MAX; 32]));
+        files.spawns(0, 0, 1);
+        let load = |rows: &str| {
+            Registry::load(files.write(
+                "manifest.json",
+                json!({"format":"mag_match_profiles_v1","profiles":[{"profile_id":"relative",
+                    "spawn_catalog":"0-0-1.json","collision_world":"world.json",
+                    "collision_filter_rows":rows}]}),
+            ))
+        };
+        load("rows.json").unwrap();
+        let missing = load("absent.json").err().unwrap().to_string();
+        assert!(
+            missing.contains(files.0.join("absent.json").to_str().unwrap()),
+            "{missing}"
+        );
     }
 
     #[test]
@@ -4423,7 +4552,7 @@ mod tests {
             "match profile bots: match_profile_bot_settings_require_population"
         );
         assert_eq!(
-            load_error(json!({"bot_kits": files.0.join("kits.json")})),
+            load_error(json!({"bot_kits": files.write("kits.json", json!({}))})),
             "match profile bots: match_profile_bot_settings_require_population"
         );
         let kits = files.write("kits.json", json!({"format":"mag_bot_kits_v1"}));
@@ -4440,7 +4569,7 @@ mod tests {
             Some("bot_kits_require_retail_armory")
         );
         let mut row = bot_ready_row(&files);
-        row["bot_resupply_approach_policy"] = json!(files.0.join("approach.json"));
+        row["bot_resupply_approach_policy"] = json!(files.write("approach.json", json!({})));
         assert_eq!(
             load_error(row),
             "match profile bots: bot_resupply_approach_requires_provider_catalog"
