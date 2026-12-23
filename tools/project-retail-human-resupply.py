@@ -368,14 +368,15 @@ def project(elf, archive_raw, spawn_raw, world_raw):
 # ---- retail-v2.12 ------------------------------------------------------------------------------
 
 # Mode each supported 2.12 map's providers are projected for, by the worker's mode numbers
-# (0 Sabotage, 1 Acquisition, 2 Domination, 5 Interdiction).
+# (0 Sabotage, 1 Acquisition, 2 Domination, 4 Escalation, 5 Interdiction).
 V212_MODES = {
     "mag_cosmodrome_final": 0, "mag_kennicott_final": 0, "mag_remote_comms_final": 0,
     "mag_alaska_subpen_final": 1, "mag_panama_military_base_final": 1, "mag_voz_final": 1,
     "mag_baku_final": 2, "mag_canal_final": 2, "mag_unalaska_final": 2,
+    "mag_3fsabotage_valor_final": 4,
     "mag_interdiction_raven_final": 5, "mag_interdiction_sver_final": 5, "mag_interdiction_valor_final": 5,
 }
-MODE_NAMES = {0: "sabotage", 1: "acquisition", 2: "domination", 5: "interdiction"}
+MODE_NAMES = {0: "sabotage", 1: "acquisition", 2: "domination", 4: "escalation", 5: "interdiction"}
 # The worker numbers entity families the way the engine it was written against does; the 1793
 # boundary renumbers families, so the catalog keeps the worker's own supply family and the 2.12
 # client family (derived from the 2.12 engine, checked against the census) goes to the receipt.
@@ -671,14 +672,20 @@ def validate_profile_v212(set_name, spawn_raw, world_raw, map_name, archive_sha,
     spawn = json.loads(spawn_raw)
     mode = V212_MODES[map_name]
     profile = spawn["match_profile"]
-    attacker = profile["attacking_faction"]
+    if mode == 4:
+        # Three factions in team order. The worker's catalog names the first team's, as its profile does.
+        factions = profile["factions"]
+        require(isinstance(factions, list) and sorted(factions) == [0, 1, 2], "Escalation needs three factions")
+        attacker = factions[0]
+    else:
+        attacker = profile["attacking_faction"]
     map_rows = [row for row in spawn["maps"] if row["name"] == map_name]
     require(spawn["format"] == "mag_spawn_catalog" and type(spawn["schema_version"]) is int
             and spawn["schema_version"] == 1 and spawn["active"]["map_name"] == map_name
             and type(profile["game_type"]) is int and profile["game_type"] == mode
             and len(map_rows) == 1 and type(map_rows[0]["owner_faction"]) is int
             and type(attacker) is int and attacker in (0, 1, 2) and map_rows[0]["owner_faction"] in (0, 1, 2)
-            and attacker != map_rows[0]["owner_faction"],
+            and (mode == 4 or attacker != map_rows[0]["owner_faction"]),
             f"spawn catalog must select the {MODE_NAMES[mode]} mode and two factions for {map_name}")
     source = json.loads(spawn["source"])
     if mode == 5:
@@ -744,7 +751,11 @@ def census_slots(bindings_raw, engine_sha, map_name, placements, native, row, ow
     refuse_v1(json.dumps(source), "supply binding source")
     census_row = layer["row"]
     family = native["family"]
-    if own_raw is not None:
+    if row["mode"] == 4:
+        require(own_raw is None and census_row.get("mode") == MODE_NAMES[4]
+                and sorted(census_row.get("factions") or ()) == [0, 1, 2],
+                "supply bindings were captured for another mode")
+    elif own_raw is not None:
         same_map_row(own_raw, layer, engine_sha, map_name, row, family)
     else:
         require(census_row.get("mode") == MODE_NAMES[row["mode"]]

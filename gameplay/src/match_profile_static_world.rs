@@ -1,11 +1,10 @@
-//! Sabotage and Interdiction launcher and frag Character doses for registry
-//! profiles.
+//! Sabotage, Escalation and Interdiction launcher and frag Character doses for
+//! registry profiles.
 //!
 //! A direct retail Sabotage launch that loads `--collision-world` and
 //! `--character-damage-rules` flies stock launcher rockets and doses frag
 //! blasts against that static world. A registry worker loads those inputs per
-//! profile instead, so each Sabotage or Interdiction profile qualifies on its
-//! own: it needs a non-empty collision world for its own map and its own friendly-fire rules,
+//! profile instead, so each profile of those modes qualifies on its own: it needs a non-empty collision world for its own map and its own friendly-fire rules,
 //! and the worker's item catalog must be the retail catalog its combat
 //! metadata names. Selecting a qualified profile installs both; selecting any
 //! other profile clears them. A profile that cannot qualify keeps its refusal
@@ -46,7 +45,7 @@ fn static_world_refusal(profile: &Loaded) -> Option<&'static str> {
 }
 
 impl Registry {
-    /// Qualify every Sabotage and Interdiction profile that loads its own
+    /// Qualify every Sabotage, Escalation and Interdiction profile that loads its own
     /// static collision world for item-catalog launcher rows and frag Character blast. Other
     /// modes keep their represented projectile scenes; their launcher rows
     /// come from [`Registry::bind_infantry_rockets`].

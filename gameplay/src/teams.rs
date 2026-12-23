@@ -24,9 +24,9 @@ pub const ESCALATION_GAME_TYPE: i8 = 4;
 /// Internal Interdiction mode; mapped to native 2.12 game type 3 at the boundary.
 pub const INTERDICTION_GAME_TYPE: i8 = 5;
 /// Modes whose launcher rockets and frags use the static collision world:
-/// Sabotage and Interdiction load no represented projectile scene.
+/// Sabotage, Escalation and Interdiction load no represented projectile scene.
 pub const fn static_world_weapons(game_type: i8) -> bool {
-    matches!(game_type, 0 | INTERDICTION_GAME_TYPE)
+    matches!(game_type, 0 | ESCALATION_GAME_TYPE | INTERDICTION_GAME_TYPE)
 }
 /// Advertised by a worker whose registry has a three-faction profile row.
 pub const THREE_FACTION_PROFILES_CAPABILITY: &str = "three_faction_profiles_v1";

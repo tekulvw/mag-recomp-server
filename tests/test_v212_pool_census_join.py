@@ -563,7 +563,7 @@ class PoolCensusJoinTests(unittest.TestCase):
                                  'domination-core-bindings', 'objective-slot-bindings', 'spawn-pool-bindings',
                                  'supply-bindings')])
 
-    def test_client_interdiction_rows_join(self):
+    def test_client_add_on_mode_rows_join(self):
         doc = client_doc('settled', {
             13: [(0, OBJ['b']), (1, OBJ['c']), (2, OBJ['a'])],
             39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']), (4, SPAWN['helo'])],
@@ -579,7 +579,16 @@ class PoolCensusJoinTests(unittest.TestCase):
                              ['interdiction', 1, 0])
         self.assertEqual([(row['token'], row['slot']) for row in layers['supply-bindings']['supply']['providers']],
                          [(h(SUPPLY['p1']), 0), (h(SUPPLY['p0']), 1)])
-        doc['row']['mode'] = 'esc'
+        doc['row'] = {'mode': 'esc', 'mode_enum': 4, 'map': MAP, 'profile_id': 'escalation-invented',
+                      'factions': [1, 0, 2]}
+        layers = J['join'](J['load_census'](raw(doc)), J['load_authored']([('authored', raw(neutral()))], MAP))
+        row = layers['supply-bindings']['row']
+        self.assertEqual((row['mode'], row['factions']), ('escalation', [1, 0, 2]))
+        self.assertNotIn('attacking_faction', row)
+        doc['row']['factions'] = [1, 0]
+        with self.assertRaisesRegex(ValueError, 'invalid Escalation factions'):
+            J['load_census'](raw(doc))
+        doc['row']['mode'] = 'exercise'
         with self.assertRaisesRegex(ValueError, 'invalid row mode'):
             J['load_census'](raw(doc))
 

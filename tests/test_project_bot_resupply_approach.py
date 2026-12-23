@@ -66,7 +66,7 @@ class ResupplyApproachProjectorTests(unittest.TestCase):
     def test_policy_keeps_the_catalog_mode_and_up_to_the_native_pool_of_providers(self):
         project = runpy.run_path(str(SCRIPT))["project"]
         query = lambda *_: reply([(2, [1, 2, 3])])
-        for mode in (0, 1, 2, 5):
+        for mode in (0, 1, 2, 4, 5):
             policy = project(source(mode, 21), WORLD, parameters(), query)
             self.assertEqual(policy["mode"], mode)
             self.assertEqual(len(policy["providers"]), 21)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Project a bot-only provider catalog from one original retail level.
 
-Supported: the three Sabotage maps, the six Acquisition and Domination maps and, for 2.12, the three
-Interdiction add-on maps.
+Supported: the three Sabotage maps, the six Acquisition and Domination maps and, for 2.12, the
+Valor Escalation and the three Interdiction add-on maps.
 """
 import argparse
 import json
@@ -110,7 +110,12 @@ V212 = {
         level_sha256="dcac9bfe7bf8039876ecf8c961c136a0d6bebf57550f010ada00c11159e1c74c",
         clv_sha256="0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
         qualification_sha256="032e80db3158bdea0599381b7b5cff609158adfb8b6c3b971f7729a18341d737"),
-    # Interdiction add-on levels (2.12 only; mode 5 is the worker's number for it).
+    # Add-on levels (2.12 only; 4 and 5 are the worker's numbers for Escalation and Interdiction).
+    "mag_3fsabotage_valor_final": dict(
+        mode=4, providers=3, selection=AUTHORED,
+        level_sha256="bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81",
+        clv_sha256="64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84",
+        qualification_sha256="2c579d6f1cc6c6b5fa7d1179bbd8e8808728ec33c2b1ac0f80953fa593b0608a"),
     "mag_interdiction_raven_final": dict(
         mode=5, providers=5, selection=AUTHORED,
         level_sha256="4a9e7e2d13e29fd95030ecb1cba75e81262ef563064b5bd41b1f1ac20cca587e",

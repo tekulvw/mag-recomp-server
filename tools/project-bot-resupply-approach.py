@@ -38,8 +38,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-# Sabotage, Acquisition, Domination and 2.12 Interdiction, by the worker's mode numbers.
-MODES = (0, 1, 2, 5)
+# Sabotage, Acquisition, Domination, 2.12 Escalation and Interdiction, by the worker's mode numbers.
+MODES = (0, 1, 2, 4, 5)
 
 
 def number(value):

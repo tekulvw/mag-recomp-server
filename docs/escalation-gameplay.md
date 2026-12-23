@@ -231,6 +231,12 @@ After **every** committed state change of A, B or C, the server re-evaluates:
 
 - No leadership command abilities exist in this mode. A profile must run with
   abilities disabled.
+- Rockets and frags hurt Characters only when the profile names
+  `character_damage_rules`: they then use the static collision world, as in
+  Sabotage. Every other faction takes the full dose, teammates the factor
+  below, and the thrower its own full dose.
+- The profile may name `human_static_resupply` and `bot_resupply_catalog` for
+  the level's three authored supply points.
 - Friendly fire multiplies teammate damage by 0.5. A world without a
   character-damage rules file uses 0.5 too unless
   `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` sets another scale; a loaded rules

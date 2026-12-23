@@ -210,7 +210,7 @@ struct Source {
     /// Sabotage objectives' own collision per state (`sabotage_structures::SCHEMA`).
     #[serde(default)]
     sabotage_structures: Option<PathBuf>,
-    /// Sabotage and Interdiction static supply points
+    /// Sabotage, Escalation and Interdiction static supply points
     /// (`human_static_resupply::Catalog`).
     /// Acquisition and Domination name theirs in their gameplay configuration.
     #[serde(default)]
@@ -341,14 +341,27 @@ struct Loaded {
     acquisition_apc_turret_source: Option<Arc<[u8]>>,
     bots: Option<ProfileBots>,
     sabotage_structures: Option<Arc<sabotage_structures::Assets>>,
-    /// Sabotage or Interdiction static supply points; the gameplay providers
-    /// own the others.
+    /// Sabotage, Escalation or Interdiction static supply points; the gameplay
+    /// providers own the others.
     profile_static_resupply: Option<Arc<crate::human_static_resupply::Catalog>>,
 }
 impl Loaded {
-    /// The original engine image this profile's objectives were projected from:
-    /// its objective catalog's, or the `native_image` its Interdiction posts name.
-    fn engine_image_sha256(&self) -> Result<&str, &'static str> {
+    /// The original engine image this profile's supply points must name: its
+    /// objective catalog's, or the `native_image` its Interdiction posts name.
+    /// An Escalation configuration names no engine, only its level, so there
+    /// the supply catalog must be of that level (which pins its engine).
+    fn supply_engine_sha256<'a>(
+        &'a self,
+        supply: &'a crate::human_static_resupply::Catalog,
+    ) -> Result<&'a str, &'static str> {
+        if let Some(config) = &self.escalation {
+            return config
+                .source
+                .get("level_archive")
+                .zip(config.source.get("level_clv"))
+                .and_then(|(archive, clv)| supply.engine_of_level(archive, clv))
+                .ok_or("static_resupply_profile_source_mismatch");
+        }
         if let Some(config) = &self.interdiction {
             return config
                 .source
@@ -558,7 +571,6 @@ impl Registry {
                     || source.domination_gameplay.is_some()
                     || source.ground_vehicles.is_some()
                     || source.sabotage_structures.is_some()
-                    || source.human_static_resupply.is_some()
                     || (source.active_abilities.is_some() && !source.active_abilities_disabled))
             {
                 // Escalation brings its own objectives (escalation_config) and
@@ -1067,13 +1079,11 @@ impl Registry {
                 .human_static_resupply
                 .as_ref()
                 .map(|path| {
-                    if policy.game_type != 0 && !is_interdiction
+                    if policy.game_type != 0 && !is_interdiction && !three_faction
                         || acquisition.is_some()
                         || domination.is_some()
                     {
-                        return Err(io::Error::other(
-                            "profile_static_resupply_requires_sabotage_or_interdiction_world",
-                        ));
+                        return Err(io::Error::other("profile_static_resupply_unsupported_mode"));
                     }
                     crate::human_static_resupply::Catalog::load(path).map(Arc::new)
                 })
@@ -1616,7 +1626,7 @@ impl Registry {
                 catalog.bind(
                     &loaded.spawns,
                     loaded.collision.as_ref(),
-                    loaded.engine_image_sha256()?,
+                    loaded.supply_engine_sha256(catalog)?,
                     items,
                 )?;
             }
@@ -1939,11 +1949,11 @@ fn validate_profile_bots(
         .or(default_total)
         .ok_or("match_profile_bot_fill_total_required")?;
     // Bot resupply is qualified for Sabotage (0), Acquisition (1), Domination
-    // (2) and Interdiction; the catalog itself pins each map to its one mode.
+    // (2), Escalation and Interdiction; the catalog itself pins each map to its one mode.
     if bots.resupply.is_some()
         && !matches!(
             loaded.summary.game_type,
-            0..=2 | crate::teams::INTERDICTION_GAME_TYPE
+            0..=2 | crate::teams::ESCALATION_GAME_TYPE | crate::teams::INTERDICTION_GAME_TYPE
         )
     {
         return Err("bot_resupply_requires_qualified_mode");
@@ -3523,7 +3533,7 @@ mod tests {
         };
         assert_eq!(
             Registry::load(manifest(1)).err().unwrap().to_string(),
-            "profile_static_resupply_requires_sabotage_or_interdiction_world"
+            "profile_static_resupply_unsupported_mode"
         );
         let registry = Registry::load(manifest(0)).unwrap();
         assert!(registry.has_human_static_resupply());
