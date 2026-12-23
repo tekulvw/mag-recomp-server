@@ -6,6 +6,7 @@ use crate::{
         tests::ground_vehicle_runtime::domination_ground_driver::{driver_engine, ready_on_foot},
     },
 };
+use serde_json::{Value, json};
 
 pub(crate) fn opt_in<W: Write>(engine: &mut Engine<W>, index: u16) {
     opt_in_primary(engine, index, 5);
@@ -859,4 +860,194 @@ fn in_place_seat_change_into_a_held_driver_seat_is_refused() {
         );
         assert!(drives(&mut engine, index, 21, 102., 270), "{name}");
     }
+}
+
+/// The Domination APC with a 2.12 catalog's seats: gunports 2-4, passengers
+/// 5-15. Player 0 stands beside it.
+fn v212_apc() -> Engine<Vec<u8>> {
+    let mut engine = driver_engine(8);
+    opt_in(&mut engine, 8);
+    engine
+        .ground_vehicles
+        .as_mut()
+        .unwrap()
+        .use_v212_apc_seats();
+    ready_on_foot(&mut engine, 0, 10);
+    engine
+}
+
+fn own_seat(engine: &Engine<Vec<u8>>) -> Option<u8> {
+    let seat = engine.active.as_ref().unwrap().ground_seat?;
+    Some(seat.seat)
+}
+
+/// The last mount request as logged: seat asked for, seat given in its place
+/// and the refusal.
+fn logged_mount(engine: &Engine<Vec<u8>>) -> (Value, Value, Value) {
+    let record = std::str::from_utf8(&engine.writer)
+        .unwrap()
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["decoded"]["type"] == "mount_seat")
+        .unwrap();
+    let decoded = &record["decoded"];
+    assert_eq!(
+        decoded["transition_sent"],
+        json!(record["gameplay_denial"].is_null())
+    );
+    (
+        decoded["seat_id"].clone(),
+        decoded["seat_given"].clone(),
+        record["gameplay_denial"].clone(),
+    )
+}
+
+#[test]
+fn a_v212_gunport_request_from_the_gun_or_the_wheel_seats_a_passenger() {
+    let unowned = u32::from(u16::MAX);
+    let server = u32::from(crate::ground_vehicles::SERVER_OWNER);
+    for gunport in 2..=4 {
+        let mut engine = v212_apc();
+        let profile = engine.wire_profile;
+        mount(&mut engine, 8, 1, 20).unwrap();
+        assert_eq!(logged_mount(&engine), (json!(1), json!(null), json!(null)));
+        let frames = mount(&mut engine, 8, gunport, 30).unwrap();
+        assert_eq!(
+            transition_owners(&frames, profile, 8, 5),
+            (None, Some(unowned))
+        );
+        assert_eq!(own_seat(&engine), Some(5));
+        assert!(!engine.ground_turret(8).unwrap().has_grant());
+        assert!(!engine.is_ground_gunner(engine.active.as_ref().unwrap()));
+        assert_eq!(
+            logged_mount(&engine),
+            (json!(gunport), json!(5), json!(null))
+        );
+
+        // The client's next request from a passenger seat is the free wheel.
+        mount(&mut engine, 8, 0, 40).unwrap();
+        assert!(drives(&mut engine, 8, 20, 101., 140));
+        let frames = mount(&mut engine, 8, gunport, 150).unwrap();
+        assert_eq!(
+            transition_owners(&frames, profile, 8, 5),
+            (Some(server), None)
+        );
+        assert_eq!(engine.ground_driver_owner(8), None);
+        assert!(!drives(&mut engine, 8, 21, 102., 250));
+    }
+}
+
+#[test]
+fn a_v212_gunport_request_on_foot_takes_the_first_free_passenger_seat() {
+    let mut engine = v212_apc();
+    assert!(!mount(&mut engine, 8, 2, 20).unwrap().is_empty());
+    assert_eq!(own_seat(&engine), Some(5));
+    ready_on_foot(&mut engine, 1, 25);
+    assert!(!mount(&mut engine, 8, 3, 30).unwrap().is_empty());
+    assert_eq!(own_seat(&engine), Some(6));
+
+    // The checks of an ordinary mount still apply.
+    ready_on_foot(&mut engine, 2, 35);
+    engine
+        .active
+        .as_mut()
+        .unwrap()
+        .reservation
+        .character
+        .faction = 2;
+    assert!(mount(&mut engine, 8, 2, 40).unwrap().is_empty());
+    assert_eq!(
+        logged_mount(&engine),
+        (
+            json!(2),
+            json!(null),
+            json!("passenger_vehicle_side_mismatch")
+        )
+    );
+    assert_eq!(own_seat(&engine), None);
+}
+
+/// The client steps on from the seat it is really in and counts all passenger
+/// seats as one step, so from any of them it asks for the wheel (the owning
+/// squad) or the gun (anyone else), never for the same gunport again.
+#[test]
+fn changing_seats_on_a_v212_apc_goes_round_without_sticking() {
+    for (squad, cycle) in [("owner", vec![0, 1]), ("other", vec![1])] {
+        for (taken, passenger) in [(vec![], 5), (vec![5, 6], 7)] {
+            let mut engine = v212_apc();
+            for (player, seat) in (1..).zip(taken) {
+                ready_on_foot(&mut engine, player, 15);
+                mount(&mut engine, 8, seat, 16).unwrap();
+            }
+            if engine.active.as_ref().unwrap().reservation.player != 0 {
+                focus(&mut engine, 0);
+            }
+            let mut now = 20;
+            for round in 0..3 {
+                for &seat in &cycle {
+                    now += 10;
+                    assert!(!mount(&mut engine, 8, seat, now).unwrap().is_empty());
+                    assert_eq!(own_seat(&engine), Some(seat), "{squad} {round}");
+                }
+                now += 10;
+                assert!(!mount(&mut engine, 8, 2, now).unwrap().is_empty());
+                assert_eq!(own_seat(&engine), Some(passenger), "{squad}");
+                assert_eq!(engine.ground_driver_owner(8), None);
+                assert!(!engine.ground_turret(8).unwrap().has_grant());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_v212_passenger_asking_for_a_gunport_stays_put() {
+    let mut engine = v212_apc();
+    mount(&mut engine, 8, 7, 20).unwrap();
+    // Another player holds the gun, so the next seat offered is a gunport.
+    ready_on_foot(&mut engine, 1, 25);
+    mount(&mut engine, 8, 1, 30).unwrap();
+    focus(&mut engine, 0);
+    for (now, gunport) in [(40, 2), (50, 2), (60, 3), (70, 4)] {
+        assert!(mount(&mut engine, 8, gunport, now).unwrap().is_empty());
+        assert_eq!(own_seat(&engine), Some(7));
+        // The free wheel is not handed to a player who did not ask for it.
+        assert_eq!(engine.ground_driver_owner(8), None);
+        assert_eq!(
+            logged_mount(&engine),
+            (
+                json!(gunport),
+                json!(null),
+                json!("ground_gunport_not_served")
+            )
+        );
+    }
+    assert!(engine.ground_turret(8).unwrap().has_grant());
+    // Once the gun is free the same player can take it.
+    focus(&mut engine, 1);
+    mount(&mut engine, 8, 6, 80).unwrap();
+    focus(&mut engine, 0);
+    assert!(!mount(&mut engine, 8, 1, 90).unwrap().is_empty());
+    assert_eq!(own_seat(&engine), Some(1));
+}
+
+#[test]
+fn a_v212_gunport_request_with_no_free_passenger_seat_keeps_the_gun() {
+    let mut engine = v212_apc();
+    mount(&mut engine, 8, 1, 20).unwrap();
+    for (player, seat) in (1..).zip(5..=15) {
+        ready_on_foot(&mut engine, player, 25);
+        engine.active.as_mut().unwrap().ground_seat = Some(crate::ground_seats::PassengerSeat {
+            vehicle_index: 8,
+            seat,
+        });
+    }
+    focus(&mut engine, 0);
+    assert!(mount(&mut engine, 8, 2, 30).unwrap().is_empty());
+    assert_eq!(own_seat(&engine), Some(1));
+    assert!(engine.ground_turret(8).unwrap().has_grant());
+    assert_eq!(
+        logged_mount(&engine),
+        (json!(2), json!(null), json!("ground_gunport_not_served"))
+    );
 }

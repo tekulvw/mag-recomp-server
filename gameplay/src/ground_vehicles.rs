@@ -408,6 +408,8 @@ struct Shape {
     /// [APC crews, Escort crews].
     acquisition_crew: Option<[usize; 2]>,
     apc_passenger_seats: (u8, u8),
+    /// Seats the client offers as gunports, which the worker does not serve.
+    apc_gunports: Option<(u8, u8)>,
     apc_maximum_occupancy: u8,
 }
 
@@ -425,12 +427,14 @@ impl Shape {
         }),
         acquisition_crew: Some([4, 4]),
         apc_passenger_seats: (2, 9),
+        apc_gunports: None,
         apc_maximum_occupancy: 8,
     };
     const V212: Self = Self {
         domination: None,
         acquisition_crew: None,
         apc_passenger_seats: (5, 15),
+        apc_gunports: Some((2, 4)),
         apc_maximum_occupancy: 11,
     };
 
@@ -1116,6 +1120,32 @@ impl Catalog {
             .iter()
             .copied()
             .find(|seat| seat.vehicle_index == index)
+    }
+
+    /// `seat` is a 2.12 APC gunport: a seat the client can ask for that the
+    /// worker does not serve. Never true of a v1.0 APC or of an Escort, whose
+    /// seats 2..=4 are ordinary passenger seats.
+    pub(crate) fn is_unserved_gunport(&self, index: u16, seat: u32) -> bool {
+        let shape = Shape::of(self.v212);
+        shape
+            .apc_gunports
+            .is_some_and(|(first, last)| (first.into()..=last.into()).contains(&seat))
+            && self
+                .vehicle(index)
+                .is_some_and(|vehicle| shape.apc_passengers(vehicle))
+    }
+
+    /// Gives every APC of a synthetic v1.0 catalog the 2.12 seats.
+    #[cfg(test)]
+    pub(crate) fn use_v212_apc_seats(&mut self) {
+        self.v212 = true;
+        for vehicle in &mut self.vehicles {
+            if Shape::V1.apc_passengers(vehicle) {
+                let (first, last) = Shape::V212.apc_passenger_seats;
+                vehicle.passenger_seats = (first..=last).collect();
+                vehicle.maximum_occupancy = Some(Shape::V212.apc_maximum_occupancy);
+            }
+        }
     }
 
     pub(crate) fn vehicle_source(&self, index: u16) -> Option<&VehicleSource> {

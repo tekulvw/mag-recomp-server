@@ -34,6 +34,8 @@ fn domination_apc_driver_admission_uses_source_kind_in_each_layout() {
         for index in first_apc..first_apc + 8 {
             assert_eq!(catalog.driver_seat(index).unwrap().seat, 0);
             assert_eq!(catalog.seat_occupant_visible(index, 0), Some(false));
+            // A v1.0 APC's seats 2-4 are ordinary passenger seats.
+            assert!((0..=16).all(|seat| !catalog.is_unserved_gunport(index, seat)));
         }
 
         let mut partial = source.clone();

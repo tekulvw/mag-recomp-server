@@ -317,6 +317,14 @@ fn a_profile_opts_in_with_its_vehicles_and_their_rules_together() {
             .map_err(|error| error.to_string())
     };
     load(&ground).unwrap();
+    let catalog = crate::ground_vehicles::Catalog::from_json(&ground.to_string(), &spawns).unwrap();
+    for (index, _) in SIDES {
+        assert!(
+            (0..=16).all(|seat| {
+                catalog.is_unserved_gunport(index, seat) == (2..=4).contains(&seat)
+            })
+        );
+    }
     let mut single = ground.clone();
     for list in ["vehicles", "vehicle_sources", "passenger_spawns"] {
         single[list].as_array_mut().unwrap().truncate(1);

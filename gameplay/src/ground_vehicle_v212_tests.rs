@@ -241,6 +241,12 @@ fn v212_domination_requires_the_census_bound_spawn_catalog_and_its_ground_source
     }
 }
 
+fn gunports(catalog: &Catalog, index: u16) -> Vec<u32> {
+    (0..=16)
+        .filter(|seat| catalog.is_unserved_gunport(index, *seat))
+        .collect()
+}
+
 #[test]
 fn v212_domination_drivers_take_the_2_12_apc_seats() {
     for apcs in [8, 5] {
@@ -249,7 +255,9 @@ fn v212_domination_drivers_take_the_2_12_apc_seats() {
         let catalog = load(&spawns, &value).unwrap();
         for point in 0..apcs {
             assert_eq!(catalog.driver_seat(slot(point)).unwrap().seat, 0);
+            assert_eq!(gunports(&catalog, slot(point)), [2, 3, 4]);
         }
+        assert!(gunports(&catalog, slot(apcs)).is_empty(), "motor pool");
         let mut partial = value.clone();
         partial["driver_seats"].as_array_mut().unwrap().pop();
         assert_eq!(
@@ -347,6 +355,8 @@ fn v212_acquisition_crew_takes_its_roster_and_slots_from_its_sources() {
         assert!(apc.passenger_seats.iter().copied().eq(V212_SEATS));
         assert_eq!(crew.source_spawn_type(crew.vehicle(1).unwrap()), Some(9));
         assert_eq!(crew.driver_seat(1).unwrap().seat, 0);
+        assert_eq!(gunports(&crew, first_apc), [2, 3, 4]);
+        assert!(gunports(&crew, 1).is_empty(), "an Escort has none");
 
         let mut v1_seats = value.clone();
         for row in escorts..apcs + escorts {
