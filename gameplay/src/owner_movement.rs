@@ -6,23 +6,33 @@
 //! nothing, and no position ever reaches the server. The client says nothing
 //! about it, so the server records it here.
 //!
-//! A healthy client reports a position within a fraction of a second of every
-//! spawn, as the character settles on the ground, even without input. Two
-//! rules look for its absence, at most one record per life:
+//! A healthy client reports a position within about a second of every spawn, as
+//! the character settles on the ground, even without input. Three rules look
+//! for its absence:
 //!
-//! - `no_position_since_spawn`: owner updates keep arriving, but none since
-//!   the spawn carried a position.
+//! - `no_position_since_spawn`: owner updates keep arriving and show somebody
+//!   playing, but none since the spawn carried a position.
 //! - `stuck_in_jumpfall`: the client reported the jump/fall state and since
 //!   then neither another state nor a position. This one also covers a life
 //!   that moved, or sat in a vehicle, before.
+//! - `no_position_while_idle`: no position since the spawn either, but no sign
+//!   of input. Weaker evidence, because nobody tried to move: it takes longer,
+//!   and one of the other two may still follow it in the same life.
 //!
-//! Only a living player on foot is watched, and only while updates arrive: a
-//! client that went silent is a network matter, so its clocks start again.
+//! Apart from that upgrade a life has at most one record.
+//!
+//! An owner update carries no movement input (sticks or keys), so activity is
+//! read from what it does carry: see [`Activity`].
+//!
+//! Only a living player on foot in a running match is watched, and only while
+//! updates arrive: a client that went silent is a network matter, so its clocks start again.
 //! Nothing here changes gameplay, and v1.0 worlds are not watched.
 use crate::*;
 
 /// How long a player may go without the expected report.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+/// The same for a player who shows no input at all.
+pub(crate) const IDLE_PATIENCE: Duration = Duration::from_secs(30);
 /// Updates needed after the spawn. An idle client sends one every 1,050 ms.
 pub(crate) const MINIMUM_UPDATES: u32 = 3;
 /// A longer pause between two updates is silence, not standing still.
@@ -30,7 +40,7 @@ pub(crate) const MAXIMUM_UPDATE_GAP: Duration = Duration::from_millis(2500);
 /// `kPlayerStateJumpfall`: in the air after a jump or a drop.
 const JUMPFALL_STATE: u8 = 11;
 
-/// What one fresh owner update says about movement.
+/// What one fresh owner update says about movement and input.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Report {
     /// It carried a position, accepted or not, or a body the server could not
@@ -38,6 +48,55 @@ pub(crate) struct Report {
     pub may_have_moved: bool,
     /// The character state, when it changed.
     pub state: Option<u8>,
+    /// Pitch, yaw, primary weapon, secondary weapon and the weapon in hand,
+    /// each only when it changed. The meaning of a value does not matter here.
+    pub controls: [Option<u32>; 5],
+    /// It carried a grenade or another projectile of the player.
+    pub launched: bool,
+}
+impl Report {
+    pub(crate) fn new(fields: &player_tracking::ClientCharacterFields) -> Self {
+        let weapon = |item: replication::InventoryItem| {
+            u32::from(item.gear_slot) << 16
+                | u32::from(item.ammo_count) << 1
+                | u32::from(item.reloading)
+        };
+        Self {
+            may_have_moved: fields.position.is_some(),
+            state: fields.state.map(|state| state.state),
+            controls: [
+                fields.pitch.map(u32::from),
+                fields.yaw.map(u32::from),
+                fields.primary.map(weapon),
+                fields.secondary.map(weapon),
+                fields.primary_equipped.map(u32::from),
+            ],
+            launched: !fields.projectiles.is_empty(),
+        }
+    }
+}
+
+/// Whether somebody is playing this life.
+///
+/// The client reports some values by itself after a spawn, such as the yaw it
+/// rounded, so a control's first report in a life only sets what later ones
+/// are compared with. A jump or a projectile takes input. Other states do not
+/// count: an unattended client reports some of them, for example at the end of
+/// a match.
+#[derive(Clone, Copy, Debug, Default)]
+struct Activity {
+    controls: [Option<u32>; 5],
+    seen: bool,
+}
+impl Activity {
+    fn note(&mut self, report: &Report) {
+        self.seen |= report.launched || report.state == Some(JUMPFALL_STATE);
+        for (known, new) in self.controls.iter_mut().zip(report.controls) {
+            if let Some(new) = new {
+                self.seen |= known.replace(new).is_some_and(|old| old != new);
+            }
+        }
+    }
 }
 
 /// The living character an update belongs to.
@@ -51,12 +110,14 @@ pub(crate) struct Life {
 pub(crate) enum Rule {
     NoPositionSinceSpawn,
     StuckInJumpfall,
+    NoPositionWhileIdle,
 }
 impl Rule {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::NoPositionSinceSpawn => "no_position_since_spawn",
             Self::StuckInJumpfall => "stuck_in_jumpfall",
+            Self::NoPositionWhileIdle => "no_position_while_idle",
         }
     }
 }
@@ -84,7 +145,11 @@ impl Held {
     }
     fn finding(self, rule: Rule, now: Duration) -> Option<Finding> {
         let held = now.saturating_sub(self.since);
-        (held >= PATIENCE && self.updates >= MINIMUM_UPDATES).then_some(Finding {
+        let patience = match rule {
+            Rule::NoPositionWhileIdle => IDLE_PATIENCE,
+            _ => PATIENCE,
+        };
+        (held >= patience && self.updates >= MINIMUM_UPDATES).then_some(Finding {
             rule,
             held,
             updates: self.updates,
@@ -100,7 +165,8 @@ pub(crate) struct Watch {
     /// Ends for good at the life's first position or seat.
     no_position: Option<Held>,
     jumpfall: Option<Held>,
-    reported: bool,
+    activity: Activity,
+    reported: Option<Rule>,
 }
 impl Watch {
     fn new(life: Life, now: Duration) -> Self {
@@ -109,11 +175,12 @@ impl Watch {
             last_update: now,
             no_position: Some(Held::from(now)),
             jumpfall: None,
-            reported: false,
+            activity: Activity::default(),
+            reported: None,
         }
     }
     /// Takes one fresh owner update. `life` is `None` while the player is
-    /// dead, downed or on the deploy screen.
+    /// dead, downed or on the deploy screen, and after the match ended.
     pub(crate) fn observe(
         slot: &mut Option<Self>,
         life: Option<Life>,
@@ -125,6 +192,7 @@ impl Watch {
             // A revived player continues the same life with fresh clocks.
             if let Some(watch) = slot {
                 watch.jumpfall = None;
+                watch.activity = Activity::default();
                 watch.no_position = watch.no_position.map(|_| Held::from(now));
                 watch.last_update = now;
             }
@@ -140,6 +208,7 @@ impl Watch {
         };
         let silent = now.saturating_sub(watch.last_update) > MAXIMUM_UPDATE_GAP;
         watch.last_update = now;
+        watch.activity.note(&report);
         if mounted {
             watch.no_position = None;
             watch.jumpfall = None;
@@ -166,18 +235,22 @@ impl Watch {
         {
             held.updates = held.updates.saturating_add(1);
         }
-        if watch.reported {
+        if !matches!(watch.reported, None | Some(Rule::NoPositionWhileIdle)) {
             return None;
         }
-        let finding = watch
-            .no_position
-            .and_then(|held| held.finding(Rule::NoPositionSinceSpawn, now))
-            .or_else(|| {
-                watch
-                    .jumpfall
-                    .and_then(|held| held.finding(Rule::StuckInJumpfall, now))
-            });
-        watch.reported = finding.is_some();
+        let spawn_rule = if watch.activity.seen {
+            Rule::NoPositionSinceSpawn
+        } else {
+            Rule::NoPositionWhileIdle
+        };
+        let finding = [
+            (watch.no_position, spawn_rule),
+            (watch.jumpfall, Rule::StuckInJumpfall),
+        ]
+        .into_iter()
+        .find_map(|(held, rule)| held?.finding(rule, now))
+        .filter(|finding| watch.reported != Some(finding.rule));
+        watch.reported = finding.map(|finding| finding.rule).or(watch.reported);
         finding
     }
 }
@@ -190,11 +263,13 @@ impl<W: Write> Engine<W> {
             return;
         }
         let round = self.round_number;
+        // After the end clients stop their characters and pose them themselves.
+        let playing = self.match_terminal.is_none();
         let Some(active) = self.active.as_mut() else {
             return;
         };
         let life = match active.life {
-            CharacterLife::Alive { generation, .. } => Some(Life { round, generation }),
+            CharacterLife::Alive { generation, .. } if playing => Some(Life { round, generation }),
             _ => None,
         };
         let mounted = active.is_mounted();
