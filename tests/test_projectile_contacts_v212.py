@@ -83,9 +83,12 @@ class ContactsV212Test(unittest.TestCase):
         result, _ = self.run_tool('domination', hulks, helo)
         self.assertEqual(result['schema'], 'mag_domination_projectile_contacts_v1')
         self.assertNotIn('mode', result)
+        self.assertNotIn('filter_row23', result)  # the worker's Domination form refuses unknown fields
         self.assertEqual([row['binding']['part_ids'] for row in result['hospital']],
                          [['hospital-operational-0'], ['hospital-operational-1'], ['hospital-operational-2']])
         self.assertEqual(result['helo'][2]['binding']['asset_sha256'], sha(helo))
+        without, _ = self.run_tool('domination', hulks)  # a configuration without helicopters has no Helo bodies
+        self.assertEqual((without['hospital'], without['helo']), (result['hospital'], []))
         with self.assertRaises(ValueError):
             self.run_tool('domination')
 

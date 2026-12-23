@@ -202,6 +202,9 @@ class InitialObjectiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'differs from the authored class'):
             self.common['census_objects'](self.census, {**self.authored, OBJ['c']: 'ObjectiveSecureAndHoldProperties'},
                                           classes)
+        for row in self.census['objects'].values():  # a normaliser that only names the family decodes no class
+            row['class'] = 'objective'
+        self.assertEqual(len(self.common['census_objects'](self.census, self.authored, classes)[0]), 3)
 
     def test_source_names_the_engine_census_and_pre_mission_scope(self):
         source = self.common['census_source']('d' * 64, self.census)
@@ -334,8 +337,11 @@ class SpawnPoolBindingTests(unittest.TestCase):
                          {'objective_catalog_sha256': sha(b'objectives'), 'binding_capture_sha256': 'c' * 64})
         self.assertEqual(source['pool_census']['forward_links_for_mode_projectors'], 1)
         self.assertNotIn('forward_spawns', result['maps'][0])  # the Structural provider activates them
-        with self.assertRaisesRegex(SystemExit, 'for Sabotage and Acquisition'):
-            self.builder.bind_pool(self.catalog(2), self.layer, None, objectives, b'objectives')
+        domination = self.builder.bind_pool(self.catalog(2), self.layer, None, objectives, b'objectives')
+        self.assertTrue(domination['match_profile']['has_objectives'])  # the FSP bindings activate its points
+        self.assertNotIn('forward_spawns', domination['maps'][0])
+        with self.assertRaisesRegex(SystemExit, 'for Sabotage, Acquisition and Domination'):
+            self.builder.bind_pool(self.catalog(3), self.layer, None, objectives, b'objectives')
         objectives['objects'][0]['object_index'] = 1
         with self.assertRaisesRegex(SystemExit, 'differs from the objective catalog'):
             self.builder.bind_pool(self.catalog(1), self.layer, None, objectives, b'objectives')

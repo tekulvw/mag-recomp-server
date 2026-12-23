@@ -487,13 +487,14 @@ def bind_pool(catalog, binding, authored=None, objectives=None, objectives_raw=b
             'authored_radius_m': {str(index): radii[index] for index in sorted(radii)},
             'pose': 'authored drop zone: rotation applied to +z, 10 m wave spacing (project-retail-acquisition-lalo.py)'}
     elif objectives is not None:
-        # Acquisition: the worker's Structural provider activates the forward points; the catalog only
-        # says that the row has its objective runtime, after the census links and slots agree.
-        if result['match_profile']['game_type'] != MODES['GameType128']:
-            raise SystemExit('--objective-catalog is for Sabotage and Acquisition catalogs')
+        # Acquisition and Domination: the worker's own objective provider activates the forward points
+        # (Structural; the Domination FSP bindings); the catalog only says that the row has its objective
+        # runtime, after the census links and slots agree.
+        if result['match_profile']['game_type'] not in (MODES['GameType128'], MODES['GameType256']):
+            raise SystemExit('--objective-catalog is for Sabotage, Acquisition and Domination catalogs')
         slots = check_objectives(objectives, name)
         if objectives['source'].get('initial_load_scope') is not None:
-            raise SystemExit('Acquisition spawns need the gameplay objective catalog, not the initial-load one')
+            raise SystemExit('The spawn catalog needs the gameplay objective catalog, not the initial-load one')
         for link in links:
             if slots.get(link['objective_index']) != link['objective_token']:
                 raise SystemExit(f"Forward objective {link['objective_index']} differs from the objective catalog")
@@ -521,7 +522,7 @@ def main():
     parser.add_argument('--pool-bindings', type=Path,
                         help='2.12 only: mag_v212_spawn_pool_bindings layer for this map (2.12 client slots)')
     parser.add_argument('--objective-catalog', type=Path,
-                        help='2.12 Sabotage with --pool-bindings: the pool-census objective catalog the forward spawns name')
+                        help='2.12 with --pool-bindings: the pool-census objective catalog the forward spawns name')
     parser.add_argument('--authored-spawns', type=Path,
                         help='2.12 Sabotage with --pool-bindings: extract-retail-spawns.py output for the drop-zone poses')
     parser.add_argument('--map', required=True)

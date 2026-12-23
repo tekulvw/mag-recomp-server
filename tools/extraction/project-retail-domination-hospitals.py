@@ -574,8 +574,10 @@ def project_v212(spawn_raw, structure_raw, placer_raw, clearance_raw, pose_raw, 
 
 def main_v212_placer(args):
     """2.12 hospitals (Domination or Acquisition) from the server numbering and the 2.12 placer sources."""
+    # A row whose later projectors changed the promoted catalog (the Domination APC insertion) binds its
+    # placements to the final one: --spawn-catalog is then already promoted, with this same allocation.
     required = ('spawn_catalog', 'structures', 'authored_hospitals', 'clearance', 'passenger_pose',
-                'vehicle_slots', 'allocation_output', 'qualified_spawn_output', 'output')
+                'vehicle_slots', 'allocation_output', 'output')
     missing = [name for name in required if getattr(args, name) is None]
     require(not missing, '2.12 hospitals require ' + ', '.join('--' + m.replace('_', '-') for m in missing))
     require(args.allocation is None and args.allocation_model is None and args.field_hospitals is None
@@ -587,10 +589,15 @@ def main_v212_placer(args):
     require(game_type == {'domination': 2, 'acquisition': 1}[args.mode], f'{args.mode} mode needs a matching spawn profile')
     allocation = server_allocation(spawn, bindings, args.source_set)
     level = v212_sources(placer, clearance, pose, json.loads(spawn)['active']['map_name'])[1]
-    spawn = promote_v212_spawns(spawn, level, allocation)
+    promoted = json.loads(spawn)['match_profile']['has_bunkers']
+    require(promoted == (args.qualified_spawn_output is None),
+            'an unpromoted spawn catalog needs --qualified-spawn-output, a promoted one takes none')
+    outputs = [(args.allocation_output, allocation)]
+    if not promoted:
+        spawn = promote_v212_spawns(spawn, level, allocation)
+        outputs.append((args.qualified_spawn_output, spawn))
     output = encode(project_v212(spawn, structures, placer, clearance, pose, allocation))
-    write_outputs([(args.allocation_output, allocation), (args.qualified_spawn_output, spawn),
-                   (args.output, output)], inputs, args.check)
+    write_outputs([*outputs, (args.output, output)], inputs, args.check)
 
 
 def write_outputs(pairs, inputs, check):

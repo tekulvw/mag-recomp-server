@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / 'tools/extraction/project-retail-domination-hospitals.py'
@@ -277,6 +279,33 @@ class V212PlacerTests(unittest.TestCase):
         self.assertEqual((first['max_occupancy'], first['passenger_seats'], first['properties_source']),
                          (12, 12, 'vehicle/invented.zpr'))
         self.assertEqual(result['vehicle_type_token'], 0x78078fd3)
+
+    def test_a_promoted_catalog_only_takes_its_placements(self):
+        names = ('spawn_catalog', 'vehicle_slots', 'structures', 'clearance', 'passenger_pose', 'authored_hospitals')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(mode='acquisition', source_set=source_sets.V212, check=False, allocation=None,
+                                   allocation_model=None, field_hospitals=None, seat_reference=None,
+                                   allocation_output=root / 'allocation', qualified_spawn_output=root / 'promoted',
+                                   output=root / 'placements')
+            for name, raw in zip(names, self.inputs()):
+                setattr(args, name, root / name)
+                (root / name).write_bytes(raw)
+            PROJECTOR.main_v212_placer(args)
+            # A later projector changed the promoted catalog: only the placements and allocation follow it.
+            changed = json.loads((root / 'promoted').read_bytes())
+            changed['note'] = 'later step'
+            args.spawn_catalog = root / 'final'
+            args.spawn_catalog.write_bytes(json.dumps(changed).encode())
+            args.allocation_output, args.output = root / 'allocation-2', root / 'placements-2'
+            with self.assertRaisesRegex(ValueError, 'a promoted one takes none'):
+                PROJECTOR.main_v212_placer(args)
+            args.qualified_spawn_output = None
+            PROJECTOR.main_v212_placer(args)
+            self.assertEqual((root / 'allocation').read_bytes(), (root / 'allocation-2').read_bytes())
+            first, final = (json.loads((root / name).read_bytes()) for name in ('placements', 'placements-2'))
+            self.assertEqual(final['spawn_catalog_sha256'], PROJECTOR.sha(args.spawn_catalog.read_bytes()))
+            self.assertEqual(first['placements'], final['placements'])
 
     def test_unbound_or_v1_sources_are_refused(self):
         spawn, layer, structures, clearance, pose, placer = self.inputs()
