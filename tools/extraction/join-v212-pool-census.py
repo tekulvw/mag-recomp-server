@@ -44,6 +44,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/extraction'))
 import source_sets  # noqa: E402
+import v212_mission_start  # noqa: E402
 
 CENSUS_FORMAT = 'mag_v212_pool_census_bindings'
 QUALIFICATION = 'v212_pool_census'
@@ -1077,7 +1078,7 @@ def raw_trigger_order(census, trigger_orders, label):
     return order
 
 
-def join_objectives(census, authored, trigger_orders=None):
+def join_objectives(census, authored, trigger_orders=None, rule=None):
     label = f'{census["map"]} objectives'
     loaded = census['phases']['level_loaded']['families'][FAMILY['objective']]
     require(authored['objectives'], f'{label}: no authored objectives')
@@ -1168,11 +1169,11 @@ def join_objectives(census, authored, trigger_orders=None):
                                                       if entry.get('links', {}).get('forward_spawn_unresolved')),
                   'unbound_authored_tokens': sorted(set(authored['objectives']) - set(bound)),
                   'unauthored_entries': extra, 'ordered_tokens': ordered,
-                  'startup': startup(census, authored, bound, label, index_of)})
+                  'startup': startup(census, authored, bound, label, index_of, rule)})
     return layer
 
 
-def startup(census, authored, bound, label, index_of=lambda entry: entry['slot']):
+def startup(census, authored, bound, label, index_of=lambda entry: entry['slot'], rule=None):
     started = census['phases'].get('mission_started')
     if started is None:
         return None
@@ -1188,11 +1189,19 @@ def startup(census, authored, bound, label, index_of=lambda entry: entry['slot']
         row = {'token': token, 'object_index': index_of(entry),
                'authored_initial_state': source['initial_state'], 'authored_active': source['active'],
                'level_loaded_state': entry['network_state'], 'mission_started_state': after['network_state']}
+        if rule is not None:
+            # The client's state is what our own server published. The engine's rule over the authored
+            # start decides; the client may only lack a state our server never sent it.
+            state = v212_mission_start.requested_state(rule, source['initial_state'], source['active'])
+            require(after['network_state'] in (state, entry['network_state']),
+                    f'{label}: objective {token} started in state {after["network_state"]}, not in the '
+                    f'{state} the 2.12 engine requests')
+            row.update(mission_started_state=state, client_state=after['network_state'])
         observed.append(row)
         if source['active'] is True and source['initial_state'] is not None:
-            mapping.setdefault(str(source['initial_state']), set()).add(after['network_state'])
+            mapping.setdefault(str(source['initial_state']), set()).add(row['mission_started_state'])
         elif source['active'] is False:
-            inactive.add(after['network_state'])
+            inactive.add(row['mission_started_state'])
     # An authored start that ends in more than one state is not a startup mapping: the mode's scripts
     # moved some objectives (Acquisition activates its first targets). Such starts are listed, never
     # mapped; a consumer that needs them refuses.
@@ -1205,11 +1214,16 @@ def startup(census, authored, bound, label, index_of=lambda entry: entry['slot']
         # Objectives whose state moved again by the later snapshot (timers or play); the mapping is
         # taken from the first snapshot after mission start.
         later = late['families'][FAMILY['objective']]['by_token']
+        first = {row['token']: row.get('client_state', row['mission_started_state']) for row in observed}
         late_changes = [{'token': row['token'], 'mission_started_state': row['mission_started_state'],
                          'late_state': later[row['token']].get('network_state')}
                         for row in observed if row['token'] in later
-                        and later[row['token']].get('network_state') != row['mission_started_state']]
-    return {'desired_mapping': {key: next(iter(states)) for key, states in sorted(mapping.items())
+                        and later[row['token']].get('network_state') != first[row['token']]]
+    evidence = {} if rule is None else {
+        'basis': rule['basis'], 'engine_rule': {**rule, 'states': {str(k): v for k, v in rule['states'].items()}},
+        'not_published_by_our_server': [row['token'] for row in observed
+                                        if row['client_state'] != row['mission_started_state']]}
+    return {**evidence, 'desired_mapping': {key: next(iter(states)) for key, states in sorted(mapping.items())
                                 if len(states) == 1},
             'initializer_network_state_request': next(iter(inactive)) if len(inactive) == 1 else None,
             'conflicting_initial_states': dict(sorted(conflicts.items())), 'observed': observed,
@@ -1477,9 +1491,9 @@ def load_trigger_orders(raws):
     return {'orders': orders, 'snapshots': snapshots}
 
 
-def join(census, authored, trigger_orders=None):
+def join(census, authored, trigger_orders=None, rule=None):
     """All layers for one census. Domination rows also get the core layer."""
-    objectives = join_objectives(census, authored, trigger_orders)
+    objectives = join_objectives(census, authored, trigger_orders, rule)
     spawns = join_spawns(census, authored, objectives)
     layers = {'objective-slot-bindings': objectives, 'spawn-pool-bindings': spawns,
               'supply-bindings': join_supply(census, authored)}
@@ -1529,6 +1543,9 @@ def main():
                         help='2.12 authored catalog JSON (repeatable; every one must name the census map)')
     parser.add_argument('--trigger-order', type=Path, action='append', default=[],
                         help='decode-v212-census-triggers.py output (repeatable): the raw snapshots\' own trigger arrays')
+    parser.add_argument('--engine', type=Path,
+                        help='the 2.12 engine: Domination mission-start states come from its rule over the authored starts '
+                             '(needed by the Domination gameplay objectives)')
     parser.add_argument('--output-dir', type=Path, required=True,
                         help='new directory outside the checkout; one <map>/<row>/ folder per census')
     args = parser.parse_args()
@@ -1539,6 +1556,7 @@ def main():
         require(not output.exists(), 'refusing an existing output directory')
         authored_raw = [(str(path), path.read_bytes()) for path in args.authored]
         trigger_orders = load_trigger_orders([(str(path), path.read_bytes()) for path in args.trigger_order])
+        rule = v212_mission_start.mission_start_rule(args.engine.read_bytes()) if args.engine else None
         joined, provenance = {}, {'format': 'mag_v212_pool_census_join_provenance', 'schema_version': 1,
                                   'source_set': source_sets.V212, 'engine_sha256': ENGINE_SHA, 'outputs': {}}
         groups = {}
@@ -1550,7 +1568,9 @@ def main():
             authored = load_authored(authored_raw, census['map'])
             key = (census['map'], row_id(census['row']))
             require(key not in joined, f'two censuses for {key}')
-            joined[key] = join(census, authored, trigger_orders)
+            # Acquisition and Sabotage scripts move objectives at mission start; only Domination leaves
+            # the authored starts as they are, so only its rows take the engine rule.
+            joined[key] = join(census, authored, trigger_orders, rule if census['row']['mode'] == 'domination' else None)
             for name, layer in joined[key].items():
                 relative = f'{key[0]}/{key[1]}/{name}.json'
                 provenance['outputs'][relative] = {

@@ -254,7 +254,12 @@ class DominationTriggerTests(unittest.TestCase):
 
     def test_gameplay_refuses_a_sim_order_that_differs_from_the_slots(self):
         gameplay = runpy.run_path(str(TOOLS / 'project-retail-domination-gameplay-objectives.py'))
-        metadata_raw, raw, catalog_raw = self.inputs(json.loads(objective_raw()))
+        layer = json.loads(objective_raw())
+        metadata_raw, raw, catalog_raw = self.inputs(layer)
+        with self.assertRaisesRegex(ValueError, 'our own server.*--engine'):  # states the client was sent
+            gameplay['project_v212'](metadata_raw, catalog_raw, raw)
+        layer['startup']['basis'] = 'v212_engine_mission_start_rule'
+        metadata_raw, raw, catalog_raw = self.inputs(layer)
         with self.assertRaisesRegex(ValueError, 'Client and Sim objective bindings disagree'):
             gameplay['project_v212'](metadata_raw, catalog_raw, raw)
 

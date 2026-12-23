@@ -20,6 +20,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import source_sets  # noqa: E402
 import v212_census  # noqa: E402
+import v212_mission_start  # noqa: E402
 
 TRIGGERS = runpy.run_path(str(TOOLS / 'project-retail-domination-triggers.py'))
 RETAIL_SHA = TRIGGERS['RETAIL_SHA']
@@ -200,6 +201,8 @@ def project_v212(metadata_raw, base_raw, census_raw):
     census = v212_census.objective_slots(census_raw, name)
     require(census['startup'] is not None and census['ordered_tokens'] is not None,
             'Census layer lacks the mission-start phase or the objective registration order')
+    require(census['layer']['startup'].get('basis') == v212_mission_start.BASIS,
+            'The mission-start states are our own server\'s, seen by the client: join the census with --engine')
     by_slot = sorted(base['objects'], key=lambda row: row['object_index'])
     require([token(row['token']) for row in by_slot] == census['ordered_tokens'],
             'Client and Sim objective bindings disagree')
