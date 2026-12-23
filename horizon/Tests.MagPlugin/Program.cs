@@ -110,6 +110,8 @@ Test("voice sanctions through mag-admin and the admin API: dry run, apply, list 
 Test("DME port capacity configuration and leases", DmePortCapacityChecks.Budget);
 Test("DME UDP advertised base translates only the client-visible port", DmePortCapacityChecks.AdvertisedBase);
 Test("DME UDP advertised base reaches the DME from local worlds and the registry", DmePortCapacityChecks.AdvertisedBaseStartPaths);
+Test("DME UDP source refusals are counted and logged at a limited rate", UdpSourceChecks.Counting);
+Test("DME UDP refuses a changed source, a stranger, a replay and flapping, and keeps the bound one", UdpSourceChecks.ChangedSource);
 Test("DME port capacity bounds placement and keeps parties whole", DmePortCapacityChecks.Placement);
 Test("DME port capacity refuses standalone admission and frees ports on release", DmePortCapacityChecks.Admission);
 Test("DME port capacity holds registry players until transports release", DmePortCapacityChecks.Registry);

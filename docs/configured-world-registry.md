@@ -148,6 +148,16 @@ Every gameplay reservation, live or showing results, holds one port from admissi
 
 Horizon logs the configured capacity at startup (`DME UDP port capacity ...`), `dme_ports=<in use>/<cap>` on each admission, and at most once per 30 seconds `Registry placement held: reason=dme_port_capacity` with the waiting humans and ports in use while players wait only for a port. The admin API's `GET /admin/v1/dme-ports` reports the same numbers (see [admin API](admin-cli.md#admin-api)).
 
+### A client whose UDP source changes
+
+The DME accepts a client's game messages only from the address and port its `RT_MSG_CLIENT_CONNECT_AUX_UDP` came from, and sends to that source only. If a router or load balancer moves the client to another source port, its updates are refused and it stays frozen for everyone else until it reconnects, while its TCP session carries on. Each refusal is counted, and logged at once and then at most every 10 seconds per client, plus once when the transport closes:
+
+`DME UDP dropped from a changed source: player=(worldId:1,clientId:0) dropped=10 total=11 connects=0 address=same known_source_silent_ms=10004 tcp=active`
+
+`known_source_silent_ms` growing with `tcp=active` is a client that moved; a small value is someone else's packets, because the real source is still sending. `address=same` compares addresses as the DME sees them, which behind a proxy or source rewriting are the proxy's or a node's. The line holds no address, port or account.
+
+The new source is refused on purpose. DME datagrams are plaintext: world, player and SCERT IDs are small counters, and the object-update sequence is readable and predictable, so nothing in one shows that it comes from the same client. Accepting a move needs a proof only the client can make, such as a keyed message, together with its live TCP session.
+
 ## Worker restart adoption
 
 A configured worker that crashes or is replaced comes back as a new process with a new incarnation ID. Horizon reconstructs that entry's host inside the running registry instead of requiring a Medius restart, which would drop every player in every mode. Old reservations are never rebound to the new incarnation. The steps below touch only that entry; other entries' bridges, worlds, cohorts and admission carry on throughout. A served worker treats a panic on its world scheduler or a bridge connection as fatal: it prints the panic with a backtrace, writes a `worker_panicked` line naming the thread and source location to stdout, closes its event log (waiting at most 2 s) and exits with status 101. Before this change, a panic poisoned the engine but left the process and its listener up, so the world was dead and Horizon saw only `reason=identity` refusals. Now the container restarts and the new incarnation is adopted. Background analysis jobs whose owners join them and handle a panic as an ordinary failure (`bot-cover-map`, `bot-cover-structures`, `bot-structure-analysis`) are exempt.
