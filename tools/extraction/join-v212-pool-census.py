@@ -64,7 +64,7 @@ REQUIRED_FAMILIES = ('objective', 'spawn')
 # The client normaliser (mag-recomp tools/v212_pool_census.py) names families by kind and modes short.
 CLIENT_KINDS = {1: 'ground_vehicle', 2: 'helo_vehicle', 3: 'character', 13: 'objective',
                 14: 'defensive_emplacement', 21: 'turret', 39: 'spawn_point', 45: 'supply_point'}
-CLIENT_MODES = {'sab': 'sabotage', 'acq': 'acquisition', 'dom': 'domination'}
+CLIENT_MODES = {'sab': 'sabotage', 'acq': 'acquisition', 'dom': 'domination', 'int': 'interdiction'}
 CLIENT_PHASES = {'settled': 'level_loaded', 'request': 'first_spawn_wave'}
 # v1.0 identities an authored 2.12 input must never carry: the v1.0 source set plus the v1.0
 # native binding captures and startup proofs these layers replace.
