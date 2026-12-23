@@ -242,3 +242,34 @@ fn the_third_teams_squads_and_factions_resolve_for_spawn_choices() {
         Err("invalid_strategic_spawn_interval")
     );
 }
+
+#[test]
+fn starting_loadouts_and_kits_must_cover_every_teams_faction() {
+    let mut engine = engine("Synthetic Cover");
+    let missing = Err("bootstrap_catalog_missing_match_faction");
+    let load = |factions: &[u8], engine: &Engine<Vec<u8>>| {
+        identity_tests::bootstrap_items_for(factions)
+            .validate_bootstrap_profile(&engine.match_profile())
+    };
+    assert_eq!(load(&[0, 1, 2], &engine), Ok(()));
+    for absent in FACTIONS {
+        let rest: Vec<u8> = (0..3).filter(|f| *f != absent).collect();
+        assert_eq!(load(&rest, &engine), missing, "faction {absent}");
+    }
+
+    // Team 2 plays faction 1: neither of the first two teams names it.
+    engine.item_catalog = crate::bot_kits::tests::items();
+    let mut kits = crate::bot_kits::tests::document();
+    kits["factions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["faction"] != FACTIONS[2]);
+    let kits = crate::bot_kits::Catalog::from_json(&serde_json::to_vec(&kits).unwrap()).unwrap();
+    assert_eq!(
+        engine.install_bot_kits(Some(std::sync::Arc::new(kits))),
+        Err("bot_kits_missing_match_faction")
+    );
+    engine
+        .install_bot_kits(Some(std::sync::Arc::new(crate::bot_kits::tests::catalog())))
+        .unwrap();
+}

@@ -3074,7 +3074,7 @@ impl<W: Write> Engine<W> {
                     .with_team_count(teams)?;
                 if application_id == 20231 {
                     self.item_catalog
-                        .validate_bootstrap_faction(self.match_profile().defending_faction)?;
+                        .validate_bootstrap_profile(&self.match_profile())?;
                 }
                 self.validate_objective_configuration(profile)?;
                 // Escalation's match starts with each configured world.

@@ -39,8 +39,8 @@ Status: design only. No code exists yet.
     `PerTeam` serialises as the same two-element JSON array as today's `[T; 2]`.
 - `MatchProfile::faction_of(team)` replaces every
   `if team == 0 { attacking_faction } else { defending_faction }`.
-  For two teams it returns the same values. For three it returns the team
-  number (team i = faction i).
+  For two teams it returns the same values. For three it returns the profile's
+  `factions[team]`, whose order differs per map.
 
 Two-element arrays become `PerTeam` only where a third team flows through
 them. The rest stay `[T; 2]`.
@@ -157,7 +157,7 @@ an ordered `factions` list:
 {
   "profile_id": "escalation-silverback",
   "game_type": 4,
-  "factions": [0, 1, 2],
+  "factions": [1, 0, 2],
   "owner_faction": 0,
   "maximum_players": 96,
   "team_capacity": 32,
@@ -173,8 +173,8 @@ Rules:
 
 - A row has **either** `attacking_faction` + `defending_faction` **or**
   `factions` + `owner_faction`, never both.
-- `factions` is valid only with `game_type` 4 and must be exactly `[0, 1, 2]`
-  (team i = faction i). `owner_faction` is 0–2.
+- `factions` is valid only with `game_type` 4 and must hold 0, 1 and 2 once
+  each, in any order: entry i is team i's faction. `owner_faction` is 0–2.
 - `team_count` is the length of `factions` (2 for a pair row).
 - Per-team lists (`squad_counts`) have `team_count` entries.
 - `maximum_players ≤ team_capacity × team_count`; a world is large when
@@ -259,7 +259,7 @@ minima the operator sets, including `[0, 0, 0]`.
   (`mode_not_current`), and nothing else changes.
 - **Three-faction admission** (`MagFactionMatchmaking`): a three-faction
   profile has no opponent draw and no orientation. Every queued Escalation
-  human is eligible for their own faction (team = faction). Formation needs
+  human is eligible for their own faction's team. Formation needs
   the total minimum and each faction's minimum; the oldest ticket still sets
   the order. Among several Escalation profiles (maps) the choice is random,
   as the data's random map selection asks. Late joins fill any faction up to
@@ -303,7 +303,7 @@ stays byte-identical (pinned hashes).
   capture (bonus, reset, bleeds 0); win at 0 from a tick and from the bonus;
   clock end with and without ties; major/minor; quick victory at 719 s and
   721 s; bleed interval kept when unrelated points change.
-- Profiles and configuration: pair XOR factions; `[0, 1, 2]` only; refusal of
+- Profiles and configuration: pair XOR factions; any order of 0, 1, 2; refusal of
   team count 3 for any other mode, protocol 1740 or a missing capability.
 - Medius: codec, three-faction cohort selection, mask `0x02` routing, status
   slots 3–5, the `MAG_V212_ESCALATION_*` variables, and unchanged behaviour

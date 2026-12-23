@@ -1326,7 +1326,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         );
     }
     item_catalog
-        .validate_bootstrap_faction(catalog.match_profile().defending_faction)
+        .validate_bootstrap_profile(&catalog.match_profile())
         .map_err(io::Error::other)?;
     if let Some(combat) = retail_combat_catalog {
         item_catalog = item_catalog.with_retail_combat(combat);
