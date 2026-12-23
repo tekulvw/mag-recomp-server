@@ -293,7 +293,12 @@ fn ground_mount<W: Write>(
     {
         Some("ground_seats_reserved_for_other_squads")
     } else if !same_vehicle_switch
-        && let Err(code) = ground_seats::authorize_mount_position(active, vehicle.unwrap(), ctx.now)
+        && let Err(code) = ground_seats::authorize_mount_position(
+            active,
+            vehicle.unwrap(),
+            ctx.now,
+            ctx.engine.idle_updates_confirm_mount_position(),
+        )
     {
         Some(code)
     } else if !ctx.history_available {

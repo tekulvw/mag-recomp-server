@@ -111,7 +111,9 @@ explicit finite positive `maximum_mount_distance_m` and positive
 denies manual remount while preserving authorized spawn insertion and exit.
 The server checks distance from the current tracked position to the current
 static vehicle transform; missing, future, expired or stale-sequence position
-samples deny the request. There is no inferred native distance or timeout. Dismount requires that exact owned vehicle and physical seat.
+samples deny the request. 2.12 worlds count the age from the client's last update
+instead; see [ground vehicles](ground-vehicles.md#position-age-for-a-mount).
+There is no inferred native distance or timeout. Dismount requires that exact owned vehicle and physical seat.
 It takes the first externally prequalified candidate in supplied native order,
 transforms its settled offset by that vehicle's current static position/rotation,
 and publishes a character state/position/yaw correction. No Alpha object ID or

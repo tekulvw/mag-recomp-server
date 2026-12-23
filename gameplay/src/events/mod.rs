@@ -170,6 +170,9 @@ struct SessionChanges {
         player_tracking::PositionOrigin,
     )>,
     new_owner_sequence: Option<u32>,
+    /// A fresh owner update that did not replace the tracked position, and
+    /// whether that means the owner has not moved.
+    position_follow_up: Option<bool>,
     flash_yaw: Option<crate::flash_grenades::YawWitness>,
     clear_flash_yaw: bool,
     new_turret_fields: Option<turret::ClientTurretFields>,
@@ -1231,6 +1234,9 @@ impl<W: Write> Engine<W> {
             active
                 .tracking
                 .queue_correction_report(position, sequence, now.as_millis() as u64);
+        }
+        if let Some(unchanged) = plan.session.position_follow_up {
+            active.tracking.follow_up(unchanged, now.as_millis() as u64);
         }
         if let Some((position, sequence)) = plan.session.client_position {
             active

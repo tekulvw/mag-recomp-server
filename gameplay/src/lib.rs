@@ -1562,6 +1562,9 @@ pub struct Engine<W: Write> {
     /// Character field20 in its own creation. Off by default until a lab run
     /// shows the client's downed timer is unaffected (docs/incapacitation.md).
     owner_skills_record: bool,
+    /// `--idle-mount-position`: apply the 2.12 mount position rule to v1.0
+    /// worlds too (docs/ground-vehicles.md). 1793 worlds always use it.
+    idle_mount_position: bool,
     /// `--per-recipient-reply-budget`: each recipient gets its own allowance
     /// of shared frames per reply (see `reply_budget`).
     per_recipient_reply_budget: bool,
@@ -1959,6 +1962,15 @@ impl<W: Write> Engine<W> {
     pub fn with_owner_skills_record(mut self) -> Self {
         self.owner_skills_record = true;
         self
+    }
+    /// Opt in to counting a standing v1.0 player's idle updates as proof of
+    /// position when it mounts a ground vehicle.
+    pub fn with_idle_mount_position(mut self) -> Self {
+        self.idle_mount_position = true;
+        self
+    }
+    pub(crate) fn idle_updates_confirm_mount_position(&self) -> bool {
+        self.v212.is_some() || self.idle_mount_position
     }
     /// Opt in to a shared-frame allowance per recipient in every reply, and
     /// advertise `reply_budget::CAPABILITY` so Horizon accepts the larger replies.
