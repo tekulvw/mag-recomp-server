@@ -881,7 +881,8 @@ are `resources/<sha256>.json`. The members must name each other. With `--helo-fl
 rocket hurts nobody.
 
 The profile row itself also needs the 2.12 filter rows as `collision_filter_rows`. The three Domination worlds hold
-vehicle-only barriers (layers 11, 29 and 31); without the rows they stop bullets and bot sight.
+invisible barriers on layers 11 (vehicles only), 29 (characters and vehicles) and 31. Bullets and blasts pass all three;
+without the rows, bot sight and the shots and blasts the server traces stop at them (see [extraction.md](extraction.md)).
 
 ## 2.12 dynamic bodies
 
