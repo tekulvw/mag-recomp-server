@@ -39,6 +39,8 @@ namespace Server.Dme
 
         protected ClientObject ClientObject { get; set; } = null;
         protected EndPoint AuthenticatedEndPoint { get; set; } = null;
+        /// <summary>Game messages refused because the client's UDP source changed.</summary>
+        public UdpSourceDrops SourceDrops { get; } = new UdpSourceDrops();
 
         private ConcurrentQueue<ScertDatagramPacket> _recvQueue = new ConcurrentQueue<ScertDatagramPacket>();
         private ConcurrentQueue<ScertDatagramPacket> _sendQueue = new ConcurrentQueue<ScertDatagramPacket>();
@@ -142,6 +144,7 @@ namespace Server.Dme
         /// </summary>
         public virtual async Task Stop()
         {
+            LogSourceDrops(SourceDrops.Flush(Environment.TickCount64));
             try
             {
                 if (_boundChannel != null)
@@ -171,10 +174,11 @@ namespace Server.Dme
             {
                 case RT_MSG_CLIENT_CONNECT_AUX_UDP connectAuxUdp:
                     {
+                        // The IDs in this message are guessable, so they cannot move a bound client to a new source.
+                        if (Program.LocalGameplay != null && AuthenticatedEndPoint != null && !IsFromClientSource(packet, connect: true)) break;
                         var clientObject = Program.TcpServer.GetClientByScertId(connectAuxUdp.ScertId);
                         if (Program.LocalGameplay != null && (!Program.LocalGameplay.CanUse(ClientObject) || clientObject != ClientObject || ClientObject.DmeId != connectAuxUdp.PlayerId ||
-                            connectAuxUdp.ApplicationId != ClientObject.ApplicationId || connectAuxUdp.WorldId != (uint)ClientObject.DmeWorld.WorldId ||
-                            (AuthenticatedEndPoint != null && !AuthenticatedEndPoint.Equals(packet.Source)))) break;
+                            connectAuxUdp.ApplicationId != ClientObject.ApplicationId || connectAuxUdp.WorldId != (uint)ClientObject.DmeWorld.WorldId)) break;
                         if (clientObject != ClientObject && ClientObject.DmeId != connectAuxUdp.PlayerId)
                             break;
 
@@ -210,13 +214,13 @@ namespace Server.Dme
                     }
                 case RT_MSG_CLIENT_APP_TO_PLUGIN plugin:
                     {
-                        if (Program.LocalGameplay == null || AuthenticatedEndPoint == null || !AuthenticatedEndPoint.Equals(packet.Source) ||
+                        if (Program.LocalGameplay == null || !IsFromClientSource(packet) ||
                             !ClientObject.IsAuthenticated || !plugin.IsValid || plugin.PluginId != 1) break;
                         Program.LocalGameplay.Event(ClientObject, "udp", (byte)message.Id, plugin.PluginId, plugin.Payload); break;
                     }
                 case RT_MSG_CLIENT_APP_BROADCAST clientAppBroadcast:
                     {
-                        if (AuthenticatedEndPoint == null || !AuthenticatedEndPoint.Equals(packet.Source))
+                        if (!IsFromClientSource(packet))
                             break;
 
                         if (Program.LocalGameplay != null) { Program.LocalGameplay.Event(ClientObject, "udp", (byte)message.Id, null, ScertApplicationBodyCodec.Serialize(clientAppBroadcast, ClientObject.MediusVersion)); break; }
@@ -225,7 +229,7 @@ namespace Server.Dme
                     }
                 case RT_MSG_CLIENT_APP_LIST clientAppList:
                     {
-                        if (AuthenticatedEndPoint == null || !AuthenticatedEndPoint.Equals(packet.Source))
+                        if (!IsFromClientSource(packet))
                             break;
 
                         if (Program.LocalGameplay != null) { Program.LocalGameplay.Event(ClientObject, "udp", (byte)message.Id, null, ScertApplicationBodyCodec.Serialize(clientAppList, ClientObject.MediusVersion)); break; }
@@ -234,7 +238,7 @@ namespace Server.Dme
                     }
                 case RT_MSG_CLIENT_APP_SINGLE clientAppSingle:
                     {
-                        if (AuthenticatedEndPoint == null || !AuthenticatedEndPoint.Equals(packet.Source))
+                        if (!IsFromClientSource(packet))
                             break;
 
                         if (Program.LocalGameplay != null) { Program.LocalGameplay.Event(ClientObject, "udp", (byte)message.Id, null, ScertApplicationBodyCodec.Serialize(clientAppSingle, ClientObject.MediusVersion)); break; }
@@ -243,7 +247,7 @@ namespace Server.Dme
                     }
                 case RT_MSG_CLIENT_APP_TOSERVER clientAppToServer:
                     {
-                        if (AuthenticatedEndPoint == null || !AuthenticatedEndPoint.Equals(packet.Source))
+                        if (!IsFromClientSource(packet))
                             break;
 
                         ProcessMediusMessage(clientAppToServer.Message);
@@ -266,7 +270,7 @@ namespace Server.Dme
                 case RawScertMessage groupSend when Program.LocalGameplay != null && VoiceRelayOptions.Current.Enabled &&
                     VoiceGroupSend.IsTransport((byte)groupSend.Id):
                     {
-                        if (AuthenticatedEndPoint == null || !AuthenticatedEndPoint.Equals(packet.Source) || ClientObject == null ||
+                        if (!IsFromClientSource(packet) || ClientObject == null ||
                             !ClientObject.IsAuthenticated) break;
                         Program.LocalGameplay.Voice(ClientObject, "udp", (byte)groupSend.Id, groupSend.Contents ?? Array.Empty<byte>());
                         break;
@@ -280,6 +284,30 @@ namespace Server.Dme
             }
 
             return;
+        }
+
+        /// <summary>True for a message from the source this client's UDP connect was accepted from.
+        /// Refusals from any other source are counted and logged (docs/configured-world-registry.md, "A client whose UDP source changes").</summary>
+        private bool IsFromClientSource(ScertDatagramPacket packet, bool connect = false)
+        {
+            var known = AuthenticatedEndPoint;
+            if (known == null)
+                return false;
+            if (known.Equals(packet.Source))
+            {
+                SourceDrops.FromKnownSource(Environment.TickCount64);
+                return true;
+            }
+
+            bool sameAddress = known is IPEndPoint a && packet.Source is IPEndPoint b && a.Address.Equals(b.Address);
+            LogSourceDrops(SourceDrops.Refused(sameAddress, connect, Environment.TickCount64));
+            return false;
+        }
+
+        private void LogSourceDrops(string counts)
+        {
+            if (counts != null)
+                Logger.Warn($"{UdpSourceDrops.LogPrefix} player={ClientObject} {counts} tcp={(ClientObject?.Tcp?.Active == true ? "active" : "closed")}");
         }
 
         protected virtual void ProcessMediusMessage(BaseMediusMessage message)
