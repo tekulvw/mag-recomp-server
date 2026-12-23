@@ -102,6 +102,18 @@ impl<W: Write> Engine<W> {
             }
         }
         teams.sort_unstable();
+        // The 2.12 test lever's squads first; teams with room only.
+        if let Some(index) = self.v212_dev().squads.indexes().find(|index| {
+            teams.iter().any(|(_, _, team)| {
+                catalog
+                    .map_pool()
+                    .squads
+                    .iter()
+                    .any(|b| b.index == *index && b.team == *team)
+            }) && self.squad_reservation_count(*index) + members <= policy.squad_capacity
+        }) {
+            return catalog.for_squad(index);
+        }
         for (_, _, team) in teams {
             if let Some(binding) = catalog
                 .map_pool()
@@ -178,6 +190,15 @@ impl<W: Write> Engine<W> {
         let mut teams = policy.teams_of(faction).collect::<Vec<_>>();
         if teams.is_empty() {
             return Err("unsupported_match_character");
+        }
+        if let Some(index) = self.v212_dev().squads.indexes().find(|index| {
+            catalog
+                .map_pool()
+                .squads
+                .iter()
+                .any(|b| b.index == *index && teams.contains(&b.team))
+        }) {
+            return catalog.for_squad(index);
         }
         teams.sort_unstable_by_key(|t| (u16::from(*t) != preferred, *t));
         for team in teams {

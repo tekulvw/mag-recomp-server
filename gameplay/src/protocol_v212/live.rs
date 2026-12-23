@@ -127,6 +127,10 @@ pub const DEV_SPAWN_POINT_ENV: &str = "MAG_GAMEPLAY_V212_DEV_SPAWN_POINT";
 /// (Completed, owned and controlled by it), and the rules re-check the holds
 /// so its bleed (or escalation) applies.
 pub const DEV_ESC_PREHOLD_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD";
+/// Test aid: `<squad index>[,...]` (0-47, in order of preference): a joining
+/// human goes to the first listed squad that is on a team its faction may join
+/// and has room; with none, the ordinary allocation applies.
+pub const DEV_SQUAD_ENV: &str = "MAG_GAMEPLAY_V212_DEV_SQUAD";
 /// `1` (default) or `7`: the StateActor state an Escalation capture point
 /// held after a capture goes out in (see [`EscHeldState`]).
 pub const ESC_HELD_STATE_ENV: &str = "MAG_GAMEPLAY_V212_ESC_HELD_STATE";
@@ -377,6 +381,46 @@ pub struct DevLevers {
     pub spawn_point: Option<DevSpawnPoint>,
     /// Escalation capture points held from the round's start.
     pub escalation_prehold: DevPrehold,
+    /// Squads joining humans are put in first.
+    pub squads: DevSquads,
+}
+/// `MAG_GAMEPLAY_V212_DEV_SQUAD`: squad indexes in order of preference, each
+/// once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DevSquads([Option<u8>; DevSquads::COUNT]);
+impl Default for DevSquads {
+    fn default() -> Self {
+        Self([None; Self::COUNT])
+    }
+}
+impl DevSquads {
+    /// Sixteen squad addresses for each of up to three teams.
+    const COUNT: usize = 48;
+    /// Parses the lever (unset or empty: none).
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        const ERROR: &str = "invalid_v212_dev_squad";
+        let mut squads = Self::default();
+        let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(squads);
+        };
+        for (position, part) in value.split(',').enumerate() {
+            let squad = part.trim().parse::<u8>().map_err(|_| ERROR)?;
+            // Distinct indexes below COUNT always fit.
+            if usize::from(squad) >= Self::COUNT || squads.0.contains(&Some(squad)) {
+                return Err(ERROR);
+            }
+            squads.0[position] = Some(squad);
+        }
+        Ok(squads)
+    }
+    /// The squad indexes, in the order given.
+    pub fn indexes(self) -> impl Iterator<Item = u16> {
+        self.0.into_iter().flatten().map(u16::from)
+    }
+    /// The squad indexes; `None` while off.
+    pub fn describe(self) -> Option<Vec<u16>> {
+        self.0[0].map(|_| self.indexes().collect())
+    }
 }
 /// `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD`: up to three `(team, objective index)`
 /// pairs, each objective once.
@@ -510,7 +554,7 @@ impl DevLevers {
             acq_capture_ms,
             acq_auto_deliver_ms,
             spawn_point,
-            escalation_prehold: DevPrehold::default(),
+            ..Self::default()
         })
     }
 }
@@ -607,6 +651,7 @@ impl LiveConfig {
             var(DEV_SPAWN_POINT_ENV).as_deref(),
         )?
         .with_dev_escalation_prehold(var(DEV_ESC_PREHOLD_ENV).as_deref())?
+        .with_dev_squads(var(DEV_SQUAD_ENV).as_deref())?
         .with_esc_held_state(var(ESC_HELD_STATE_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
@@ -728,6 +773,7 @@ impl LiveConfig {
     ) -> Result<Self, &'static str> {
         self.dev = DevLevers {
             escalation_prehold: self.dev.escalation_prehold,
+            squads: self.dev.squads,
             ..DevLevers::parse(capture_seconds, auto_deliver, spawn_point)?
         };
         Ok(self)
@@ -738,6 +784,11 @@ impl LiveConfig {
         value: Option<&str>,
     ) -> Result<Self, &'static str> {
         self.dev.escalation_prehold = DevPrehold::parse(value)?;
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_DEV_SQUAD` ([`DEV_SQUAD_ENV`]).
+    pub fn with_dev_squads(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.dev.squads = DevSquads::parse(value)?;
         Ok(self)
     }
     /// Sends one emplacement only (`<v1 index>:<2.12 index>`), a test aid.
