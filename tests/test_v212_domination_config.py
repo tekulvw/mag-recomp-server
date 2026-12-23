@@ -157,6 +157,10 @@ class ConfigurationTests(unittest.TestCase):
                           f"resources/{sha(encode({'poses': 1}))}.json"))
         self.assertEqual(core['ground_turrets'], f"resources/{sha(members['apc-turrets'])}.json")
         self.assertNotIn('helo', core)
+        self.assertNotIn('infantry_rockets', core)
+        members['infantry-rockets'] = raw({'launchers': 1})
+        self.assertEqual(self.project(inputs, members)['core']['infantry_rockets'],
+                         f"resources/{sha(members['infantry-rockets'])}.json")
 
     def test_helicopters_need_the_whole_fleet_and_an_operator_seed(self):
         inputs, members = self.inputs()
