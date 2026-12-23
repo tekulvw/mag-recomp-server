@@ -210,9 +210,19 @@ fn helo_dismount<W: Write>(
 fn ground_mount<W: Write>(
     ctx: &PlanningContext<'_, W>,
     plan: &mut EventPlan,
-    request: protocol::MountSeat,
+    requested: protocol::MountSeat,
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
+    // Every check below applies to the seat the player would be given.
+    let substitute = ctx.engine.ground_gunport_substitute(
+        active,
+        requested.vehicle_id as u16,
+        requested.seat_id,
+    );
+    let request = protocol::MountSeat {
+        seat_id: substitute.map_or(requested.seat_id, u32::from),
+        ..requested
+    };
     let current_vehicle = ctx.engine.current_ground_vehicle(request.vehicle_id as u16);
     let vehicle = current_vehicle.as_ref();
     let driver = ctx.engine.ground_driver_seat(request.vehicle_id as u16);
@@ -250,7 +260,14 @@ fn ground_mount<W: Write>(
         })
         || request.seat_id >= 16
     {
-        Some("invalid_ground_mount_target")
+        let gunport = ctx.engine.ground_vehicles.as_ref().is_some_and(|catalog| {
+            catalog.is_unserved_gunport(request.vehicle_id as u16, request.seat_id)
+        });
+        Some(if gunport {
+            "ground_gunport_not_served"
+        } else {
+            "invalid_ground_mount_target"
+        })
     } else if !ctx
         .engine
         .ground_vehicle_is_operational(request.vehicle_id as u16)
@@ -319,7 +336,7 @@ fn ground_mount<W: Write>(
                 Err(reason) => {
                     plan.gameplay_denial = Some(reason);
                     return Ok(
-                        json!({"type":"mount_seat","vehicle_id":request.vehicle_id,"seat_id":request.seat_id,"transition_sent":false}),
+                        json!({"type":"mount_seat","vehicle_id":request.vehicle_id,"seat_id":requested.seat_id,"transition_sent":false}),
                     );
                 }
             }
@@ -361,9 +378,12 @@ fn ground_mount<W: Write>(
             ));
         }
     }
-    Ok(
-        json!({"type":"mount_seat","vehicle_id":request.vehicle_id,"seat_id":request.seat_id,"transition_sent":plan.replication.seat_transition.is_some()}),
-    )
+    let transition_sent = plan.replication.seat_transition.is_some();
+    let mut decoded = json!({"type":"mount_seat","vehicle_id":request.vehicle_id,"seat_id":requested.seat_id,"transition_sent":transition_sent});
+    if let Some(seat) = substitute.filter(|_| transition_sent) {
+        decoded["seat_given"] = json!(seat);
+    }
+    Ok(decoded)
 }
 fn stage_ground_turret_seat<W: Write>(
     ctx: &PlanningContext<'_, W>,

@@ -298,6 +298,45 @@ impl<W: Write> Engine<W> {
         free <= held
     }
 
+    /// The seat to give `actor` for a request naming a 2.12 APC gunport, which
+    /// this server does not serve: the lowest free passenger seat. Refusing it
+    /// would hold a gunner or driver there: the client is not told, and its next
+    /// change-seat request names the same seat.
+    ///
+    /// `None` leaves the request to be refused: no passenger seat is free, or
+    /// the actor is already a passenger. The client asks from a passenger seat
+    /// only when no wheel or gun is open to it, and another passenger seat
+    /// would be a pointless move.
+    pub(crate) fn ground_gunport_substitute(
+        &self,
+        actor: &Active,
+        vehicle_index: u16,
+        requested: u32,
+    ) -> Option<u8> {
+        let catalog = self.ground_vehicles.as_ref()?;
+        if !catalog.is_unserved_gunport(vehicle_index, requested) {
+            return None;
+        }
+        let seats = &catalog.vehicle(vehicle_index)?.passenger_seats;
+        if actor
+            .ground_seat
+            .is_some_and(|own| own.vehicle_index == vehicle_index && seats.contains(&own.seat))
+        {
+            return None;
+        }
+        let taken = |seat: u8| {
+            let seat = PassengerSeat {
+                vehicle_index,
+                seat,
+            };
+            self.peers
+                .values()
+                .chain(self.active.iter())
+                .any(|other| other.ground_seat == Some(seat))
+        };
+        seats.iter().copied().filter(|seat| !taken(*seat)).min()
+    }
+
     pub(crate) fn ground_passenger_seat(
         &self,
         vehicle: &ground_vehicles::Creation,

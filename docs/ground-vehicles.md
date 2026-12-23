@@ -136,8 +136,30 @@ From the driver or gunner seat it can stop on a passenger seat. From a
 passenger seat it skips the other passenger seats. On a vehicle with driver
 seat0, gunner seat1 and passenger seats2–9, changing seats from the gunner seat
 therefore lands in seat2 first, and changing again from there reaches the
-driver seat. The server honours the requested seat and never substitutes
-another one.
+driver seat. The server honours the requested seat, with one exception.
+
+### 2.12 APC gunports
+
+A 2.12 APC has gunports at seats2–4, before its passenger seats5–15, and this
+server does not serve them. The 2.12 client steps through driver, gun, the three
+gunports and then the passenger seats as one step. It offers the driver's seat
+only to the squads whose spawn points include the vehicle's (to anyone if none
+do), so other players go round from the gun. The next seat after the gun is a
+gunport, the client is not told of a refusal, and it would ask for the same seat
+again. In Domination, Acquisition and Interdiction the server therefore answers a
+request for a 2.12 APC gunport like this:
+
+- From the driver's seat, the gun or on foot, the player gets the lowest free
+  passenger seat. The client's next request is then the driver's seat or the gun.
+- With no passenger seat free, or from a passenger seat (the client asks there
+  only when no driver's seat or gun is open to the player), the request is
+  refused with `ground_gunport_not_served` and the player keeps the seat.
+
+Every other check applies to the seat given. The event's `decoded` record has
+the seat asked for in `seat_id` and the one given in `seat_given`. v1.0 APCs and
+Escorts are unaffected: their seats2–4 are passenger seats.
+
+### Effects of a change
 
 An in-place change is handled like a fresh mount of the new seat, without the
 on-foot distance and freshness checks. The old seat is released in the same
