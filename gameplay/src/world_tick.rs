@@ -42,6 +42,9 @@ impl<W: Write> Engine<W> {
                 Phase::Bots,
                 self.refresh_bot_structure_obstacles(wall)
             )?;
+            // Test-only placements (off by default) go before the bots plan,
+            // so a bot it places or holds is left alone from this tick on.
+            timed!(self, Phase::Support, self.tick_dev_placement(now, wall))?;
             timed!(self, Phase::Perception, self.tick_bot_perception(now, wall))?;
             timed!(self, Phase::SimWorkerWait, {
                 self.wait_bot_cover_builds();
@@ -74,7 +77,6 @@ impl<W: Write> Engine<W> {
                 self.tick_leadership_auto_heal(now, wall)?;
                 self.queue_squad_orders(now, wall)?;
                 self.tick_development_spawn_corrections(now, wall)?;
-                self.tick_dev_placement(now, wall)?;
                 self.queue_active_ability_state(now, wall)
             })?;
             messages.extend(timed!(self, Phase::Projectiles, {

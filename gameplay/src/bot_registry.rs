@@ -285,6 +285,9 @@ pub(super) struct WorldBot {
     pub(super) progress: crate::bot_progress::Watch,
     /// When a failed movement or idle step of this bot was last recorded.
     step_failed_at: Option<Duration>,
+    /// Held still by the test-only dev placement file (`dev_placement`):
+    /// no movement, firing, healing, cover or objective work while set.
+    pub(crate) dev_held: bool,
 }
 /// A bot's varied kit identity and appearance; kept for all its lives.
 #[derive(Clone, Debug)]
@@ -2210,6 +2213,7 @@ impl<W: Write> Engine<W> {
                 bot.omitted_healthy_steps = 0;
                 bot.last_move_since = None;
                 bot.last_navigation_status = None;
+                bot.dev_held = false;
                 reserve_pose(
                     &mut actors,
                     id,
@@ -2253,7 +2257,12 @@ impl<W: Write> Engine<W> {
                 self.tick_bot_climb(id, now, &mut packets, &mut receipts)?;
                 continue;
             }
+            // A bot the dev placement file holds stands where it was put.
+            if bot.dev_held {
+                bot.target.stop_registry_move();
+            }
             if !bot.has_supply_action()
+                && !bot.dev_held
                 && !self.bot_registry.config.as_ref().unwrap().autonomous
                 && !bot.move_attempted
             {
@@ -4201,6 +4210,7 @@ impl<W: Write> Engine<W> {
                     task: Default::default(),
                     progress: Default::default(),
                     step_failed_at: None,
+                    dev_held: false,
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;

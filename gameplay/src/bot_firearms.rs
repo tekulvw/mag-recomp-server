@@ -329,6 +329,8 @@ fn safe_for(bot: &WorldBot, allow_owned_walk: bool, held: bool) -> bool {
         && !matches!(r.phase, BotPhase::Dead)
         // Nobody fires under a parachute (bot_parachute).
         && bot.descent.is_none()
+        // Nor while the dev placement file holds it still.
+        && !bot.dev_held
         && (allow_owned_walk || held || !matches!(r.phase, BotPhase::Relocating))
         && r.physics_motion
             .is_some_and(|m| m.grounded && m.slide_velocity == [0.; 2])

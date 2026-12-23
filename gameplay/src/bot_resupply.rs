@@ -398,6 +398,7 @@ impl<W: Write> Engine<W> {
             .filter_map(|(&id, bot)| {
                 (bot.resupply_planning.is_some()
                     || (!bot.has_supply_action()
+                        && !bot.dev_held
                         && now >= bot.resupply_planning_retry_at
                         && bot.firearm.is_resupply_dry()))
                 .then_some(id)
