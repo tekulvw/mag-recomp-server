@@ -167,7 +167,8 @@ class StaticSupplyProjectorTests(unittest.TestCase):
 
     def test_v212_source_set_keeps_maps_modes_and_selections(self):
         module = runpy.run_path(str(SCRIPT))
-        added = {"mag_3fsabotage_valor_final": (4, 3), "mag_interdiction_raven_final": (5, 5),
+        added = {"mag_3fsabotage_valor_final": (4, 3), "mag_3fsabotage_raven_final": (4, 3),
+                 "mag_3f_sabotage_sver_final": (4, 3), "mag_interdiction_raven_final": (5, 5),
                  "mag_interdiction_sver_final": (5, 8), "mag_interdiction_valor_final": (5, 9)}
         self.assertEqual(module["V212"].keys(), module["QUALIFIED"].keys() | added.keys())
         for name, (mode, count) in added.items():

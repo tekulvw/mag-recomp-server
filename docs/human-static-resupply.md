@@ -56,7 +56,7 @@ python3 -B tools/project-retail-human-resupply.py --source-set retail-v2.12 \
   authored order.
 - Interdiction (`mag_interdiction_{raven,sver,valor}_final`, mode 5) exists only here. Its level archives are
   the original add-on files, and its spawn catalogs come from `project-retail-interdiction-spawns.py`.
-- Escalation (`mag_3fsabotage_valor_final`, mode 4) is also 2.12 only. Its supply bindings name three
+- Escalation (`mag_3fsabotage_valor_final`, `mag_3fsabotage_raven_final`, `mag_3f_sabotage_sver_final`, mode 4) is also 2.12 only. Its supply bindings name three
   `factions` instead of a pair, and the catalog's `attacking_faction` is team 0's.
 - The spawn catalog must name the same 2.12 level and CLV and no v1.0 identity; the collision world must
   be the `retail-bcus98110-02.12` build of that CLV.

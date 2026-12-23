@@ -104,7 +104,7 @@ const QUALIFIED_MAPS: [MapPins; 9] = [
 /// selection witness `tools/project-retail-bot-resupply.py --build v212`
 /// reproduces from that level. 2.12 authors a twelfth VOZ placement. The
 /// Escalation and Interdiction levels exist only in 2.12, as add-on archives.
-const V212_QUALIFIED_MAPS: [MapPins; 13] = [
+const V212_QUALIFIED_MAPS: [MapPins; 15] = [
     MapPins {
         map: "mag_cosmodrome_final",
         mode: 0,
@@ -183,6 +183,22 @@ const V212_QUALIFIED_MAPS: [MapPins; 13] = [
         level_sha256: "bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81",
         clv_sha256: "64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84",
         qualification_sha256: "2c579d6f1cc6c6b5fa7d1179bbd8e8808728ec33c2b1ac0f80953fa593b0608a",
+        providers: 3,
+    },
+    MapPins {
+        map: "mag_3fsabotage_raven_final",
+        mode: crate::teams::ESCALATION_GAME_TYPE,
+        level_sha256: "37cc7bb20b834fe771788ebcd42bc9f90f34272a2e820d5a895b9e732405408c",
+        clv_sha256: "bc4987efcc9d66caecd59fc23ad2cc58b0b11672a7add891c7f2fcbef615a298",
+        qualification_sha256: "34d3148cd4988e748020cf809c0b52aa33f5c2ba95993e6131d676e2475c03c4",
+        providers: 3,
+    },
+    MapPins {
+        map: "mag_3f_sabotage_sver_final",
+        mode: crate::teams::ESCALATION_GAME_TYPE,
+        level_sha256: "9cf1d717dadb8f8162f0d4ff43c30ec7265fc165801507a2ee5a14fea8e96dda",
+        clv_sha256: "32a5f06ee17ac137c3d64a48ad2714d784e305899920eec2b43342e4a46da350",
+        qualification_sha256: "b048fbbb7feed272cb0722670dc424139c465b5739daa638d6d9bd99d0b06141",
         providers: 3,
     },
     MapPins {
@@ -517,7 +533,7 @@ mod tests {
             .map(|pins| (pins.map, pins.mode, pins.providers))
             .collect();
         // The same maps and modes; 2.12 authors one more VOZ placement and
-        // adds the Escalation level and the three Interdiction ones.
+        // adds the three Escalation and the three Interdiction levels.
         let mode = crate::teams::INTERDICTION_GAME_TYPE;
         let expected: Vec<_> = counts
             .iter()
@@ -526,6 +542,8 @@ mod tests {
             })
             .chain([
                 ("mag_3fsabotage_valor_final", 4, 3),
+                ("mag_3fsabotage_raven_final", 4, 3),
+                ("mag_3f_sabotage_sver_final", 4, 3),
                 ("mag_interdiction_raven_final", mode, 5),
                 ("mag_interdiction_sver_final", mode, 8),
                 ("mag_interdiction_valor_final", mode, 9),

@@ -11,7 +11,7 @@ catalog and collision world.
 A 2.12 Interdiction row sets the same field; the catalog must come from the
 engine its `interdiction_config` source names as `native_image`. Its maps are
 the Raven, S.V.E.R. and Valor add-on levels. A 2.12 Escalation row does too,
-on the Valor add-on level; the catalog must be of the level its
+on the three Escalation add-on levels; the catalog must be of the level its
 `escalation_config` source names, and its `attacking_faction` is the faction of
 team 0.
 The supported Sabotage maps are Cosmodrome, Kennicott and Remote Comms. The

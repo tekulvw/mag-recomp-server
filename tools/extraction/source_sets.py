@@ -117,7 +117,11 @@ SOURCE_SETS = {
             'level:mag_3fsabotage_valor_final': role(
                 'bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81', 'derived',
                 'clean level overlay (DLC archive only)', 151561757),
-            # No content patch touches the Interdiction add-on levels: the level role is the original archive.
+            # No content patch touches these add-on levels: the level role is the original archive.
+            'level:mag_3fsabotage_raven_final': role(
+                '37cc7bb20b834fe771788ebcd42bc9f90f34272a2e820d5a895b9e732405408c', 'original', 'MAGPOWERPACK0002 level', 107809699),
+            'level:mag_3f_sabotage_sver_final': role(
+                '9cf1d717dadb8f8162f0d4ff43c30ec7265fc165801507a2ee5a14fea8e96dda', 'original', 'MAGPOWERPACK0002 level', 136659124),
             'level:mag_interdiction_raven_final': role(
                 '4a9e7e2d13e29fd95030ecb1cba75e81262ef563064b5bd41b1f1ac20cca587e', 'original', 'MAGPOWERPACK0001 level', 138507960),
             'level:mag_interdiction_sver_final': role(
@@ -144,6 +148,8 @@ LEVEL_CLVS = {
         'mag_canal_final': '68bfd55f0c0bb51bc1d48f81422c7f546a9f4869e976be74b4cdc59cb93abec4',
         'mag_unalaska_final': '0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd',
         'mag_3fsabotage_valor_final': '64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84',
+        'mag_3fsabotage_raven_final': 'bc4987efcc9d66caecd59fc23ad2cc58b0b11672a7add891c7f2fcbef615a298',
+        'mag_3f_sabotage_sver_final': '32a5f06ee17ac137c3d64a48ad2714d784e305899920eec2b43342e4a46da350',
         'mag_interdiction_raven_final': 'bbb8149c4aa946f064c7f0c87adf6c5bfd8e3e72a647b53e41780e50e4b8f274',
         'mag_interdiction_sver_final': 'e3ff2fc6b205b0b2aeb884976ad84cf55fc0645439c7b945b357656884233449',
         'mag_interdiction_valor_final': '31027677e990469beed28cd0e2d979aeb3cc2473cf30dcaf5968210df9b3b6d9',
