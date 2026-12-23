@@ -1,7 +1,7 @@
 //! A match's team count and values kept per team.
 //!
-//! Every existing world has two teams. Escalation has three (team i is
-//! faction i). [`PerTeam`] holds one value per active team and serialises
+//! Every existing world has two teams. Escalation has three; its match profile
+//! names each team's faction, in the map's order. [`PerTeam`] holds one value per active team and serialises
 //! exactly that many, so a two-team value writes the same JSON as the
 //! `[T; 2]` it replaces. See `docs/three-team-design.md`.
 use serde::{

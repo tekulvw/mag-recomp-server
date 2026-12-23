@@ -42,20 +42,24 @@ therefore describes objectives by role (A, B, C, D), not by authored ID.
 
 ## Factions, teams and maps
 
-- Three teams. **Team i is faction i**: team 0 Valor, team 1 Raven, team 2
-  S.V.E.R. This is the server's existing faction numbering. The 2.12 client
-  counts the GameInfo faction bytes that are 0–2 to learn how many teams there
-  are, and keeps each team's faction separately, so any mapping would load;
-  fixing team = faction keeps the server, the client and the logs in one
-  numbering.
+- Three teams. **A team number is a level slot, not a faction.** The match
+  profile's `factions` list names the faction of each team, in team order, and
+  every map has its own order (table below). The level's team 1 is the home
+  side. The 2.12 client counts the GameInfo faction bytes that are 0–2 to learn
+  how many teams there are, and keeps each team's faction separately, so it
+  loads any order.
+- Scores, objective owners, spawns, voice groups and `team_{n}_victory` use the
+  team number. Kits, loadouts, bot names, matchmaking and status counts use the
+  faction. Convert with `MatchProfile::faction_of` and `teams_of` (worker) or
+  `TeamFactions` and `TeamOf` (Medius), never by comparing the two numbers.
 - There are no attackers or defenders. Every team plays the same goal.
 - Each map has an **owner faction**, which the client shows as the home side:
 
-  | Map (level name) | Display name | Owner faction |
-  |---|---|---|
-  | `mag_3fsabotage_valor_final` | Silverback Ridge | Valor (0) |
-  | `mag_3fsabotage_raven_final` | Isla de Magma | Raven (1) |
-  | `mag_3f_sabotage_sver_final` | Radiant Barrens | S.V.E.R. (2) |
+  | Map (level name) | Display name | Owner faction | Served `factions` (teams 0, 1, 2) |
+  |---|---|---|---|
+  | `mag_3fsabotage_valor_final` | Silverback Ridge | Valor (0) | `[1, 0, 2]` |
+  | `mag_3fsabotage_raven_final` | Isla de Magma | Raven (1) | `[0, 1, 2]` |
+  | `mag_3f_sabotage_sver_final` | Radiant Barrens | S.V.E.R. (2) | `[0, 2, 1]` |
 
   The owner faction does not change the rules. It only selects the map's
   home faction for presentation (the GameInfo role byte, below).
@@ -372,7 +376,7 @@ messages the server already writes, with a third team in them.
 
 | # | Point | Basis |
 |---|---|---|
-| I1 | Team i = faction i | client counts faction bytes and keeps factions per slot; chosen for one numbering |
+| I1 | The faction of each away team (teams 0 and 2) | the level names only its home side, team 1; the away order is the served profile's choice, and the client keeps factions per slot |
 | I2 | A team captures an enemy-owned point directly | the data counts a point for its owner in both owned states |
 | I3 | The one-time −30 goes to the team that captured D | the reset runs on D's capture and names D's owner at that moment, which a capture sets to the capturer |
 | I4 | D keeps its last owner while locked | the reset clears the sub-objectives' owners, not D's |
