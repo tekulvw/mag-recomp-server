@@ -41,6 +41,10 @@ pub enum Ability {
     Sensor,
     PrecisionStrike,
     StrafingRun,
+    /// New in the 2.12 scripts.
+    MortarBarrage,
+    /// New in the 2.12 scripts.
+    ReconUav,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,6 +164,8 @@ struct CatalogFile {
     metadata_sha256: String,
     script_sha256: Vec<String>,
     maps: Vec<MapFile>,
+    /// Named only by a 2.12 catalog.
+    source_set: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -192,6 +198,12 @@ impl Catalog {
             || file.maps.len() > 3
         {
             return Err("unsupported Domination controller catalog".into());
+        }
+        if file.source_set.as_deref().is_some_and(|set| {
+            set != crate::retail_build::V212_SOURCE_SET
+                || file.game_archive_sha256 != crate::retail_build::V212.game_archive
+        }) {
+            return Err("Domination controller source set differs from its game archive".into());
         }
         let mut maps = BTreeMap::new();
         for file in file.maps {
@@ -654,6 +666,46 @@ mod tests {
                 enabled: false
             }]
         );
+    }
+
+    #[test]
+    fn reads_the_two_ability_setters_the_2_12_scripts_add() {
+        for (name, ability) in [
+            ("mortar_barrage", Ability::MortarBarrage),
+            ("recon_uav", Ability::ReconUav),
+        ] {
+            let raw = synthetic_catalog()
+                .to_string()
+                .replace(r#""ability":"sensor""#, &format!(r#""ability":"{name}""#));
+            let catalog = Catalog::from_json(raw.as_bytes()).unwrap();
+            let map = catalog.map("synthetic").unwrap();
+            let invocation = map.invocations(6, Event::Repaired).next().unwrap();
+            assert_eq!(
+                map.effects(invocation, |_| Some(State::Deactivated))
+                    .unwrap(),
+                [Effect::Ability {
+                    platoon_token: 0,
+                    ability,
+                    enabled: false
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_source_set_must_be_the_2_12_one_with_its_game_archive() {
+        let game = crate::retail_build::V212.game_archive;
+        for (set, archive, accepted) in [
+            ("retail-v2.12", game, true),
+            ("retail-v1.0", game, false),
+            ("retail-v2.12", crate::retail_build::V1.game_archive, false),
+        ] {
+            let mut raw = synthetic_catalog();
+            raw["source_set"] = json!(set);
+            raw["game_archive_sha256"] = json!(archive);
+            let result = Catalog::from_json(raw.to_string().as_bytes());
+            assert_eq!(result.is_ok(), accepted, "{set} {archive}");
+        }
     }
 
     #[test]

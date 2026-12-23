@@ -2508,6 +2508,12 @@ impl<W: Write> Engine<W> {
     pub(crate) fn unsent_domination_ground(&self, index: u16) -> bool {
         self.match_profile().game_type == 2 && self.v212_ground_hidden(index)
     }
+    /// Whether a 1793 world's clients never receive its helicopters (the
+    /// `helo` family off).
+    pub(crate) fn v212_helo_hidden(&self) -> bool {
+        self.v212
+            .is_some_and(|dialect| !dialect.config().indices.vehicles().helos())
+    }
     pub(crate) fn v212_mount_hidden(&self, hospital: bool) -> bool {
         self.v212.is_some_and(|dialect| {
             let families = dialect.config().indices.vehicles();
