@@ -309,6 +309,7 @@ fn plan_owner_report<W: Write>(
     let mut reported_position = None;
     let mut position_status = "absent";
     let mut owner_fields = None;
+    let mut owner_state = None;
     let mut body_supported = true;
     let mut accepted_stance = None;
     let mut bleed_out_reported = false;
@@ -616,6 +617,7 @@ fn plan_owner_report<W: Write>(
                 }
             }
             falling::plan_report(ctx, plan, h, &fields)?;
+            owner_state = fields.state.map(|s| s.state);
             owner_fields = Some(
                 json!({"state":fields.state.map(|s|s.state),"pitch":fields.pitch,"yaw":fields.yaw,
                 "primary_ammo":fields.primary.map(|i|i.ammo_count),"secondary_ammo":fields.secondary.map(|i|i.ammo_count),"primary_equipped":fields.primary_equipped}),
@@ -649,12 +651,17 @@ fn plan_owner_report<W: Write>(
         && h.client_index == 0
         && h.nak_sequence == 0
         && h.sequence > active.latest_owner_sequence
-        && position_status != "accepted"
     {
-        // The client leaves its position out while it has not changed.
-        let missed = h.sequence - active.latest_owner_sequence - 1;
-        plan.session.position_follow_up =
-            Some(position_status == "absent" && missed <= MAXIMUM_MISSED_OWNER_UPDATES);
+        plan.session.owner_movement = Some(crate::owner_movement::Report {
+            may_have_moved: position_status != "absent",
+            state: owner_state,
+        });
+        if position_status != "accepted" {
+            // The client leaves its position out while it has not changed.
+            let missed = h.sequence - active.latest_owner_sequence - 1;
+            plan.session.position_follow_up =
+                Some(position_status == "absent" && missed <= MAXIMUM_MISSED_OWNER_UPDATES);
+        }
     }
     Ok(OwnerReport {
         reported_position,

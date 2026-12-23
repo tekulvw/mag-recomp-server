@@ -252,6 +252,7 @@ mod multiplayer;
 pub mod objective_catalog;
 pub mod objective_control;
 pub mod objective_range;
+mod owner_movement;
 pub mod owner_update;
 #[cfg(test)]
 mod party_late_entry_tests;
@@ -1391,6 +1392,8 @@ struct Active {
     development_target: Option<development_target::Target>,
     /// This life's `--development-spawn-correction` progress.
     spawn_correction: Option<development_spawn_correction::LifeCorrection>,
+    /// Whether this life's client has moved its character (2.12 worlds).
+    movement_watch: Option<owner_movement::Watch>,
     target_commands: std::collections::BTreeMap<
         String,
         (u32, replication::CharacterPosition, Option<BotScript>),
