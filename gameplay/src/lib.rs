@@ -3156,6 +3156,8 @@ impl<W: Write> Engine<W> {
                     configured["v212_dev_escalation_prehold"] =
                         json!(config.dev.escalation_prehold.describe());
                     configured["v212_dev_squad"] = json!(config.dev.squads.describe());
+                    configured["v212_dev_force_bunker_exit_fallback"] =
+                        json!(config.dev.force_bunker_exit_fallback);
                     configured["v212_dev_placement_file"] = json!(
                         self.dev_placement
                             .as_ref()
