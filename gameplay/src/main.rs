@@ -4291,8 +4291,9 @@ mod runtime_profile_tests {
         let registry = mag_gameplay::match_profiles::Registry::load(&manifest).unwrap();
         assert!(!registry.has_active_abilities());
         // Opting out while naming a manifest is contradictory and refused.
+        files.write("other-abilities.json", &serde_json::json!({}));
         profiles["profiles"][0]["active_abilities"] =
-            serde_json::json!(files.0.join("synthetic_home--active-abilities.json"));
+            serde_json::json!(files.0.join("other-abilities.json"));
         files.write("profiles.json", &profiles);
         let error = mag_gameplay::match_profiles::Registry::load(&manifest)
             .err()
