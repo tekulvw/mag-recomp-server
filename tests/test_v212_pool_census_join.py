@@ -563,6 +563,26 @@ class PoolCensusJoinTests(unittest.TestCase):
                                  'domination-core-bindings', 'objective-slot-bindings', 'spawn-pool-bindings',
                                  'supply-bindings')])
 
+    def test_client_interdiction_rows_join(self):
+        doc = client_doc('settled', {
+            13: [(0, OBJ['b']), (1, OBJ['c']), (2, OBJ['a'])],
+            39: [(0, SPAWN['s1']), (1, SPAWN['s0']), (2, SPAWN['fwd']), (3, SPAWN['hosp']), (4, SPAWN['helo'])],
+            45: [(0, SUPPLY['p1']), (1, SUPPLY['p0'])]})
+        doc['label'] = f'int/{MAP}/interdiction-valor-raven'
+        doc['row'] = {'mode': 'int', 'mode_enum': 5, 'map': MAP, 'profile_id': 'interdiction-valor-raven',
+                      'attack_faction': 1, 'attack_faction_name': 'Raven',
+                      'defend_faction': 0, 'defend_faction_name': 'Valor'}
+        layers = J['join'](J['load_census'](raw(doc)), J['load_authored']([('authored', raw(neutral()))], MAP))
+        self.assertEqual(sorted(layers), ['objective-slot-bindings', 'spawn-pool-bindings', 'supply-bindings'])
+        for layer in layers.values():
+            self.assertEqual([layer['row'][key] for key in ('mode', 'attacking_faction', 'defending_faction')],
+                             ['interdiction', 1, 0])
+        self.assertEqual([(row['token'], row['slot']) for row in layers['supply-bindings']['supply']['providers']],
+                         [(h(SUPPLY['p1']), 0), (h(SUPPLY['p0']), 1)])
+        doc['row']['mode'] = 'esc'
+        with self.assertRaisesRegex(ValueError, 'invalid row mode'):
+            J['load_census'](raw(doc))
+
     def decoded_files(self, late_state=3):
         """Settled + timed (+15 s, +60 s) client files with the final F3b decoded fields."""
         families = {13: [(2, OBJ['a']), (0, OBJ['b']), (1, OBJ['c'])],
