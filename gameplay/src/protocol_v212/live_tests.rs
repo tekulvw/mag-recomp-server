@@ -1085,6 +1085,26 @@ fn the_squad_lever_parses() {
     }
 }
 
+/// `MAG_GAMEPLAY_V212_DEV_FORCE_BUNKER_EXIT_FALLBACK` is off unless set to 1.
+#[test]
+fn the_forced_bunker_exit_fallback_is_off_unless_set() {
+    let force = |value| LiveConfig::default().with_dev_force_bunker_exit_fallback(value);
+    assert!(!LiveConfig::default().dev.force_bunker_exit_fallback);
+    for off in [None, Some(""), Some("0"), Some(" 0 ")] {
+        assert!(
+            !force(off).unwrap().dev.force_bunker_exit_fallback,
+            "{off:?}"
+        );
+    }
+    assert!(force(Some("1")).unwrap().dev.force_bunker_exit_fallback);
+    for bad in ["2", "yes", "on", "-1"] {
+        assert_eq!(
+            force(Some(bad)).err(),
+            Some("invalid_v212_dev_force_bunker_exit_fallback")
+        );
+    }
+}
+
 #[test]
 fn vehicle_wave_deadlines_are_on_unless_switched_off() {
     assert!(LiveConfig::default().vehicle_wave_deadlines);

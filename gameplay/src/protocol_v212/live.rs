@@ -131,6 +131,11 @@ pub const DEV_ESC_PREHOLD_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD";
 /// human goes to the first listed squad that is on a team its faction may join
 /// and has room; with none, the ordinary allocation applies.
 pub const DEV_SQUAD_ENV: &str = "MAG_GAMEPLAY_V212_DEV_SQUAD";
+/// Test aid: `1` sends every hospital (bunker) occupant who leaves to their
+/// squad's on-foot alternate insertion, the exit search's last step, so a test
+/// world can show that move on a real client. Unset or `0`: off.
+pub const DEV_FORCE_BUNKER_EXIT_FALLBACK_ENV: &str =
+    "MAG_GAMEPLAY_V212_DEV_FORCE_BUNKER_EXIT_FALLBACK";
 /// `1` (default) or `7`: the StateActor state an Escalation capture point
 /// held after a capture goes out in (see [`EscHeldState`]).
 pub const ESC_HELD_STATE_ENV: &str = "MAG_GAMEPLAY_V212_ESC_HELD_STATE";
@@ -383,6 +388,8 @@ pub struct DevLevers {
     pub escalation_prehold: DevPrehold,
     /// Squads joining humans are put in first.
     pub squads: DevSquads,
+    /// Hospital exits go straight to the squad's alternate insertion.
+    pub force_bunker_exit_fallback: bool,
 }
 /// `MAG_GAMEPLAY_V212_DEV_SQUAD`: squad indexes in order of preference, each
 /// once.
@@ -652,6 +659,7 @@ impl LiveConfig {
         )?
         .with_dev_escalation_prehold(var(DEV_ESC_PREHOLD_ENV).as_deref())?
         .with_dev_squads(var(DEV_SQUAD_ENV).as_deref())?
+        .with_dev_force_bunker_exit_fallback(var(DEV_FORCE_BUNKER_EXIT_FALLBACK_ENV).as_deref())?
         .with_esc_held_state(var(ESC_HELD_STATE_ENV).as_deref())?
         .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
         .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
@@ -784,6 +792,20 @@ impl LiveConfig {
         value: Option<&str>,
     ) -> Result<Self, &'static str> {
         self.dev.escalation_prehold = DevPrehold::parse(value)?;
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_DEV_FORCE_BUNKER_EXIT_FALLBACK`
+    /// ([`DEV_FORCE_BUNKER_EXIT_FALLBACK_ENV`]): unset, empty or `0` is off,
+    /// `1` is on; anything else refuses.
+    pub fn with_dev_force_bunker_exit_fallback(
+        mut self,
+        value: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.dev.force_bunker_exit_fallback = match value.map(str::trim) {
+            None | Some("") | Some("0") => false,
+            Some("1") => true,
+            Some(_) => return Err("invalid_v212_dev_force_bunker_exit_fallback"),
+        };
         Ok(self)
     }
     /// `MAG_GAMEPLAY_V212_DEV_SQUAD` ([`DEV_SQUAD_ENV`]).

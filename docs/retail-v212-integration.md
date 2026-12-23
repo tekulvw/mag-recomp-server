@@ -619,6 +619,37 @@ wrecked turret included. `0` restores v1.0 behaviour: damage destroys the hospit
 objective does. `match_configured` records the setting as
 `v212_hospital_turret_wreck`.
 
+#### Hospital (bunker) exits
+
+A hospital's authored exit points say only roughly where an occupant stands
+after leaving. Many sit a few centimetres inside the hospital's own structure
+(its floor or apron), so a body placed exactly there would overlap solid
+geometry; on some maps (Unalaska in Domination, Alaska in Acquisition) every
+point of most hospitals does. The worker therefore, for each point in the
+camera's order:
+
+1. looks down from 1 m above to 2 m below the point, under the centre,
+   corners and edge midpoints of a 0.7 m square footprint, against the
+   collision world and the placed Domination or Acquisition structures, and
+   puts the feet 0.05 m above the highest surface found;
+2. requires the standing body (0.7 m wide, 1.8 m tall, from 0.05 m above the
+   feet) to meet no surface, and room for it 0.75 m away, up at most a 0.35 m
+   step, in at least one of eight directions.
+
+Points that need at most a 0.3 m step come first, then higher landings. The
+first such point with no character or vehicle body on it is used. Without
+one, the same test runs on a bounded search around each point (0.75 m to
+3 m, eight directions); then the best standing point is used even with a body
+on it; with no standing point at all, the occupant goes to the squad's on-foot
+alternate insertion (an exit, not a death: no death notice, no ticket). Only a
+squad without an alternate insertion gets the preferred point on its highest
+surface. An exit is refused only when the map's collision or body resources
+are missing. Each exit's `dismount_seat` record carries `exit`: the
+`candidate_index`, `position`, `lift_m` (feet above the authored point),
+`fallback` (`null`, `nearby_search`, `occupied_point`, `alternate_insertion`,
+`alternate_insertion_forced` or `unqualified_authored_point`), `map` and
+`bunker_index`.
+
 #### Acquisition test levers (2.12 only)
 
 Three levers help test Acquisition on 2.12 without a full match. Each is off
@@ -630,7 +661,10 @@ Escalation (`v212_dev_escalation_prehold`). A fifth,
 `MAG_GAMEPLAY_V212_DEV_SQUAD`, picks a joining human's squad in any mode
 (`v212_dev_squad`). A sixth, `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE`, moves a
 player or a ground vehicle on request (`v212_dev_placement_file`; see
-[Test-only placement file](#test-only-placement-file)).
+[Test-only placement file](#test-only-placement-file)). A seventh,
+`MAG_GAMEPLAY_V212_DEV_FORCE_BUNKER_EXIT_FALLBACK`, shows the last step of
+[hospital exits](#hospital-bunker-exits) on every exit
+(`v212_dev_force_bunker_exit_fallback`).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -639,6 +673,7 @@ player or a ground vehicle on request (`v212_dev_placement_file`; see
 | `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT` | unset | `<token>` or `<token>@<dx>,<dy>,<dz>` (decimal or `0x` token, offset in metres, each at most 100). A human life that would start on foot starts at that spawn point's authored position plus the offset instead, whatever point it chose. Seated and parachute lives are unchanged. The token is any point of the map's pool, for example a capture's FSP from `objectives[].fsp.spawn_point_token` in the Acquisition configuration. That point is the Escort's own source, so give an offset that clears the vehicle. The owner update record carries `v212_dev_spawn_point` (the point index and position, or why it was not used: `v212_dev_spawn_point_unknown`, `v212_dev_spawn_point_out_of_range`). |
 | `MAG_GAMEPLAY_V212_DEV_ESC_PREHOLD` | unset | `<team>:<objective index>`, comma-separated, at most three (team slot 0-2; the objective's pool index, the config's `object_index`: on Silverback Ridge A is 0, B 1, C 2). In an Escalation world each named A, B or C starts every round held by that team (Completed in the rules, sent as `MAG_GAMEPLAY_V212_ESC_HELD_STATE` says, owner and controller set) and is held again after each D reset; the rules then re-check the holds, so the team's bleed (or, with two, its escalation) applies. Lets one human reach D: with `2:1`, a team-2 capture of A escalates and D opens 5 s later. An index that is not A, B or C refuses the world's configuration. `match_configured` carries `v212_dev_escalation_prehold`. |
 | `MAG_GAMEPLAY_V212_DEV_SQUAD` | unset | Squad indexes (0-47, `16 * team + squad`), comma-separated, each once, in order of preference. A joining human goes to the first listed squad that is on a team its faction may join and has room (for its whole group, if it joins with one), instead of the emptiest squad. With none, the ordinary rule applies. It is an ordinary membership: the spawn list, leadership and bot slots follow. It lets a lone player join a squad that owns an APC, the only squads the 2.12 client offers its driver's seat. `match_configured` carries `v212_dev_squad`. A bad value refuses startup. |
+| `MAG_GAMEPLAY_V212_DEV_FORCE_BUNKER_EXIT_FALLBACK` | unset | `1`: every hospital (bunker) occupant who leaves goes straight to their squad's on-foot alternate insertion, the last step of a [hospital exit](#hospital-bunker-exits), recorded with fallback `alternate_insertion_forced`. A squad without an alternate insertion exits as usual. Unset, empty or `0` is off; any other value refuses startup. Test worlds only. |
 | `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE` | unset | Absolute path of a request file the worker watches, for example `/logs/dev-placement.json`. Test worlds only. See [Test-only placement file](#test-only-placement-file). `match_configured` carries `v212_dev_placement_file`. A relative path refuses startup. |
 
 The 2.12 client is expected to send the Arrival Activate (`03EA`, target the
