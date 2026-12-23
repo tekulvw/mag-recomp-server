@@ -210,7 +210,8 @@ struct Source {
     /// Sabotage objectives' own collision per state (`sabotage_structures::SCHEMA`).
     #[serde(default)]
     sabotage_structures: Option<PathBuf>,
-    /// Sabotage static supply points (`human_static_resupply::Catalog`).
+    /// Sabotage and Interdiction static supply points
+    /// (`human_static_resupply::Catalog`).
     /// Acquisition and Domination name theirs in their gameplay configuration.
     #[serde(default)]
     human_static_resupply: Option<PathBuf>,
@@ -340,8 +341,26 @@ struct Loaded {
     acquisition_apc_turret_source: Option<Arc<[u8]>>,
     bots: Option<ProfileBots>,
     sabotage_structures: Option<Arc<sabotage_structures::Assets>>,
-    /// Sabotage static supply points; the gameplay providers own the others.
-    sabotage_static_resupply: Option<Arc<crate::human_static_resupply::Catalog>>,
+    /// Sabotage or Interdiction static supply points; the gameplay providers
+    /// own the others.
+    profile_static_resupply: Option<Arc<crate::human_static_resupply::Catalog>>,
+}
+impl Loaded {
+    /// The original engine image this profile's objectives were projected from:
+    /// its objective catalog's, or the `native_image` its Interdiction posts name.
+    fn engine_image_sha256(&self) -> Result<&str, &'static str> {
+        if let Some(config) = &self.interdiction {
+            return config
+                .source
+                .get("native_image")
+                .map(String::as_str)
+                .ok_or("interdiction_static_resupply_requires_native_image");
+        }
+        self.objectives
+            .as_ref()
+            .map(|catalog| catalog.source().source_image_sha256.as_str())
+            .ok_or("sabotage_static_resupply_requires_objective_catalog")
+    }
 }
 pub struct Registry {
     profiles: BTreeMap<String, Loaded>,
@@ -517,7 +536,6 @@ impl Registry {
                     || source.domination_round.is_some()
                     || source.ground_vehicles.is_some()
                     || source.sabotage_structures.is_some()
-                    || source.human_static_resupply.is_some()
                     || (source.active_abilities.is_some() && !source.active_abilities_disabled))
             {
                 return Err(io::Error::other("interdiction_profile_unsupported_input"));
@@ -1045,13 +1063,16 @@ impl Registry {
                         .map_err(io::Error::other)
                 })
                 .transpose()?;
-            let sabotage_static_resupply = source
+            let profile_static_resupply = source
                 .human_static_resupply
                 .as_ref()
                 .map(|path| {
-                    if policy.game_type != 0 || acquisition.is_some() || domination.is_some() {
+                    if policy.game_type != 0 && !is_interdiction
+                        || acquisition.is_some()
+                        || domination.is_some()
+                    {
                         return Err(io::Error::other(
-                            "profile_static_resupply_requires_sabotage_world",
+                            "profile_static_resupply_requires_sabotage_or_interdiction_world",
                         ));
                     }
                     crate::human_static_resupply::Catalog::load(path).map(Arc::new)
@@ -1112,7 +1133,7 @@ impl Registry {
                     acquisition_apc_turret_source,
                     bots,
                     sabotage_structures,
-                    sabotage_static_resupply,
+                    profile_static_resupply,
                 },
             );
         }
@@ -1591,14 +1612,11 @@ impl Registry {
             items.retail_combat()?;
         }
         for loaded in self.profiles.values() {
-            if let Some(catalog) = &loaded.sabotage_static_resupply {
+            if let Some(catalog) = &loaded.profile_static_resupply {
                 catalog.bind(
                     &loaded.spawns,
                     loaded.collision.as_ref(),
-                    loaded
-                        .objectives
-                        .as_ref()
-                        .ok_or("sabotage_static_resupply_requires_objective_catalog")?,
+                    loaded.engine_image_sha256()?,
                     items,
                 )?;
             }
@@ -1746,7 +1764,7 @@ impl Registry {
 
     pub fn has_human_static_resupply(&self) -> bool {
         self.profiles.values().any(|profile| {
-            profile.sabotage_static_resupply.is_some()
+            profile.profile_static_resupply.is_some()
                 || profile
                     .acquisition
                     .as_ref()
@@ -1920,9 +1938,14 @@ fn validate_profile_bots(
         .total
         .or(default_total)
         .ok_or("match_profile_bot_fill_total_required")?;
-    // Bot resupply is qualified for Sabotage (0), Acquisition (1) and
-    // Domination (2); the catalog itself pins each map to its one mode.
-    if bots.resupply.is_some() && !(0..=2).contains(&loaded.summary.game_type) {
+    // Bot resupply is qualified for Sabotage (0), Acquisition (1), Domination
+    // (2) and Interdiction; the catalog itself pins each map to its one mode.
+    if bots.resupply.is_some()
+        && !matches!(
+            loaded.summary.game_type,
+            0..=2 | crate::teams::INTERDICTION_GAME_TYPE
+        )
+    {
         return Err("bot_resupply_requires_qualified_mode");
     }
     let names = bots.names.clone().unwrap_or_else(|| inputs.names.clone());
@@ -2275,7 +2298,7 @@ impl<W: Write> Engine<W> {
                 .as_ref()
                 .is_some_and(|world| world.state.frag_character_blast);
         self.domination_gameplay = loaded.domination;
-        self.sabotage_static_resupply = loaded.sabotage_static_resupply;
+        self.profile_static_resupply = loaded.profile_static_resupply;
         self.sabotage_structures = loaded.sabotage_structures.map(|assets| {
             // Placed packs collide with what the character movement row does.
             let row = self.collision_world.as_ref().and_then(|world| {
@@ -3449,7 +3472,7 @@ mod tests {
                 acquisition: Some(sample.acquisition_gameplay.unwrap().setup),
                 bots: None,
                 sabotage_structures: None,
-                sabotage_static_resupply: None,
+                profile_static_resupply: None,
             },
         );
     }
@@ -3483,7 +3506,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_static_resupply_is_sabotage_only_and_bound_at_startup() {
+    fn profile_static_resupply_needs_its_mode_and_is_bound_at_startup() {
         let files = Files::new();
         let catalog = files.write(
             "static-supply.json",
@@ -3500,7 +3523,7 @@ mod tests {
         };
         assert_eq!(
             Registry::load(manifest(1)).err().unwrap().to_string(),
-            "profile_static_resupply_requires_sabotage_world"
+            "profile_static_resupply_requires_sabotage_or_interdiction_world"
         );
         let registry = Registry::load(manifest(0)).unwrap();
         assert!(registry.has_human_static_resupply());

@@ -1,10 +1,11 @@
-//! Sabotage launcher and frag Character doses for registry profiles.
+//! Sabotage and Interdiction launcher and frag Character doses for registry
+//! profiles.
 //!
 //! A direct retail Sabotage launch that loads `--collision-world` and
 //! `--character-damage-rules` flies stock launcher rockets and doses frag
 //! blasts against that static world. A registry worker loads those inputs per
-//! profile instead, so each Sabotage profile qualifies on its own: it needs a
-//! non-empty collision world for its own map and its own friendly-fire rules,
+//! profile instead, so each Sabotage or Interdiction profile qualifies on its
+//! own: it needs a non-empty collision world for its own map and its own friendly-fire rules,
 //! and the worker's item catalog must be the retail catalog its combat
 //! metadata names. Selecting a qualified profile installs both; selecting any
 //! other profile clears them. A profile that cannot qualify keeps its refusal
@@ -32,7 +33,7 @@ impl Weapons {
     }
 }
 
-/// Why a Sabotage profile with a collision world cannot use it, if it can't.
+/// Why a profile with a collision world cannot use it, if it can't.
 fn static_world_refusal(profile: &Loaded) -> Option<&'static str> {
     let world = profile.collision.as_ref()?;
     if world.stats().triangles == 0 {
@@ -45,15 +46,15 @@ fn static_world_refusal(profile: &Loaded) -> Option<&'static str> {
 }
 
 impl Registry {
-    /// Qualify every Sabotage profile that loads its own static collision
-    /// world for item-catalog launcher rows and frag Character blast. Other
+    /// Qualify every Sabotage and Interdiction profile that loads its own
+    /// static collision world for item-catalog launcher rows and frag Character blast. Other
     /// modes keep their represented projectile scenes; their launcher rows
     /// come from [`Registry::bind_infantry_rockets`].
     pub fn bind_static_world_weapons(&mut self, items: &item_catalog::ItemCatalog) {
         self.static_world.clear();
         let mut derived = None;
         for (id, profile) in &self.profiles {
-            if profile.summary.game_type != 0
+            if !crate::teams::static_world_weapons(profile.summary.game_type)
                 || profile.acquisition.is_some()
                 || profile.domination.is_some()
                 || profile.infantry_rocket_source.is_some()

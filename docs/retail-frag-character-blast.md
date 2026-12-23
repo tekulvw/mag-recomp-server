@@ -86,8 +86,8 @@ frag items, or the reason it is off. Owner updates then report the grenade
 visibility policy `static_world_stance_anchor_ray` instead of
 `unknown_no_damage`.
 
-A `--match-profiles` registry worker qualifies each Sabotage profile the same
-way, from that profile's own `collision_world` and `character_damage_rules` and
+A `--match-profiles` registry worker qualifies each Sabotage and 2.12
+Interdiction profile the same way, from that profile's own `collision_world` and `character_damage_rules` and
 the worker's retail combat metadata. Selecting a qualified profile turns the
 static-world blast on; selecting any other profile turns it off. The per-profile
 status appears under `static_world_frag_blast.per_profile` in `listening` and

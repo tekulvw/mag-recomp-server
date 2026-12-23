@@ -1598,8 +1598,8 @@ pub struct Engine<W: Write> {
     interdiction: Option<interdiction_rules::Interdiction>,
     /// Collision the Sabotage objectives place in their current states.
     sabotage_structures: Option<sabotage_structures::Runtime>,
-    /// Sabotage static supply points from the selected match profile.
-    sabotage_static_resupply: Option<std::sync::Arc<human_static_resupply::Catalog>>,
+    /// Sabotage or Interdiction static supply points from the selected profile.
+    profile_static_resupply: Option<std::sync::Arc<human_static_resupply::Catalog>>,
     hospital_rockets: Option<std::sync::Arc<hospital_rockets::Catalog>>,
     infantry_rockets: Option<std::sync::Arc<infantry_rockets::Catalog>>,
     guided_launchers: Option<std::sync::Arc<guided_launchers::Catalog>>,

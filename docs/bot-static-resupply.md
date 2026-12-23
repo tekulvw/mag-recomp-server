@@ -42,6 +42,11 @@ authors 12 VOZ placements (11 in 1.0); every other count is unchanged. The
 worker accepts either source set's identities for a map, never a mix of the
 two.
 
+2.12 also has the three Interdiction add-on levels (the worker's mode 5), read
+from their original archives: `mag_interdiction_raven_final` (5 providers),
+`mag_interdiction_sver_final` (8) and `mag_interdiction_valor_final` (9). They
+select every authored placement and have no `v1` source.
+
 On the Acquisition and Domination maps the Sabotage allowlist would select no
 placement on Canal (every supply placement is authored invisible) or Panama
 (every one is authored snapped to terrain). Those maps therefore select every

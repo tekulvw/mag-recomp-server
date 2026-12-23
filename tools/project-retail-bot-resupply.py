@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Project a bot-only provider catalog from one original retail level.
 
-Supported: the three Sabotage maps and the six Acquisition and Domination maps.
+Supported: the three Sabotage maps, the six Acquisition and Domination maps and, for 2.12, the three
+Interdiction add-on maps.
 """
 import argparse
 import json
@@ -109,6 +110,22 @@ V212 = {
         level_sha256="dcac9bfe7bf8039876ecf8c961c136a0d6bebf57550f010ada00c11159e1c74c",
         clv_sha256="0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
         qualification_sha256="032e80db3158bdea0599381b7b5cff609158adfb8b6c3b971f7729a18341d737"),
+    # Interdiction add-on levels (2.12 only; mode 5 is the worker's number for it).
+    "mag_interdiction_raven_final": dict(
+        mode=5, providers=5, selection=AUTHORED,
+        level_sha256="4a9e7e2d13e29fd95030ecb1cba75e81262ef563064b5bd41b1f1ac20cca587e",
+        clv_sha256="bbb8149c4aa946f064c7f0c87adf6c5bfd8e3e72a647b53e41780e50e4b8f274",
+        qualification_sha256="40201e57654203a6add2900c520152e92c0e0da67b53be26277fe3e3180b8e23"),
+    "mag_interdiction_sver_final": dict(
+        mode=5, providers=8, selection=AUTHORED,
+        level_sha256="f8e0282501238dbe5ddc63e5f6605256c065a3642db5b94358f341dc50d4339e",
+        clv_sha256="e3ff2fc6b205b0b2aeb884976ad84cf55fc0645439c7b945b357656884233449",
+        qualification_sha256="ef0fc8297f1fc1b3b45947cd866a443d715d76c581baa693a85e8ea5f23d192a"),
+    "mag_interdiction_valor_final": dict(
+        mode=5, providers=9, selection=AUTHORED,
+        level_sha256="c272f4dcf6c5008cc655f242219eee8f0d70d4c7f83b51318a22f27009b35382",
+        clv_sha256="31027677e990469beed28cd0e2d979aeb3cc2473cf30dcaf5968210df9b3b6d9",
+        qualification_sha256="1006ea89cf3adf693f1cb62737ed3e4ae3859382325f59647211c825ea7e26b5"),
 }
 BUILDS = ("v1", "v212")
 CLASS = "SupplyPointObjectProperties"

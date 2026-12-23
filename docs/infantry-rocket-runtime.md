@@ -128,6 +128,9 @@ Acquisition or Domination rows (`"scene":"represented_projectile_scene"`), or
 `null` when the profile has no launcher. Each `match_profile_selected` record
 carries the selected profile's status under `character_weapons`.
 
+2.12 Interdiction profiles (internal game type 5) follow the same registry rule
+and the same static-world flights; everything below applies to them too.
+
 Sabotage loads no represented projectile scene, so its launcher flights use the
 static collision world instead:
 

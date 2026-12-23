@@ -14,12 +14,14 @@ const PANAMA: &str = "mag_panama_military_base_final";
 
 /// The 2.12 engine (`retail-v2.12` source set). A catalog that names it is a
 /// 2.12 projection and must name one of [`V212_LEVELS`].
-const V212_ENGINE_SHA256: &str = "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
+pub(crate) const V212_ENGINE_SHA256: &str =
+    "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
 
-/// (map, mode, clean level overlay, CLV, authored providers) for the 2.12
+/// (map, mode, level archive, CLV, authored providers) for the 2.12
 /// projections (`tools/project-retail-human-resupply.py --source-set
-/// retail-v2.12`). 2.12 authors a twelfth VOZ placement.
-const V212_LEVELS: [(&str, i8, &str, &str, usize); 9] = [
+/// retail-v2.12`). 2.12 authors a twelfth VOZ placement. The Interdiction
+/// levels are the original add-on archives, the others clean overlays.
+const V212_LEVELS: [(&str, i8, &str, &str, usize); 12] = [
     (
         "mag_cosmodrome_final",
         0,
@@ -82,6 +84,27 @@ const V212_LEVELS: [(&str, i8, &str, &str, usize); 9] = [
         "dcac9bfe7bf8039876ecf8c961c136a0d6bebf57550f010ada00c11159e1c74c",
         "0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
         21,
+    ),
+    (
+        "mag_interdiction_raven_final",
+        crate::teams::INTERDICTION_GAME_TYPE,
+        "4a9e7e2d13e29fd95030ecb1cba75e81262ef563064b5bd41b1f1ac20cca587e",
+        "bbb8149c4aa946f064c7f0c87adf6c5bfd8e3e72a647b53e41780e50e4b8f274",
+        5,
+    ),
+    (
+        "mag_interdiction_sver_final",
+        crate::teams::INTERDICTION_GAME_TYPE,
+        "f8e0282501238dbe5ddc63e5f6605256c065a3642db5b94358f341dc50d4339e",
+        "e3ff2fc6b205b0b2aeb884976ad84cf55fc0645439c7b945b357656884233449",
+        8,
+    ),
+    (
+        "mag_interdiction_valor_final",
+        crate::teams::INTERDICTION_GAME_TYPE,
+        "c272f4dcf6c5008cc655f242219eee8f0d70d4c7f83b51318a22f27009b35382",
+        "31027677e990469beed28cd0e2d979aeb3cc2473cf30dcaf5968210df9b3b6d9",
+        9,
     ),
 ];
 
@@ -297,7 +320,7 @@ impl Catalog {
         &self,
         spawn: &spawn_catalog::SpawnCatalog,
         collision: Option<&collision::CollisionWorld>,
-        objectives: &objective_catalog::ObjectiveCatalog,
+        engine_sha256: &str,
         items: &item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         let world = collision.ok_or("static_resupply_requires_collision")?;
@@ -308,7 +331,7 @@ impl Catalog {
             || profile.attacking_faction != self.attacking_faction
             || spawn.source_sha256() != Some(self.spawn_sha256.as_str())
             || world.source_sha256() != self.collision_sha256
-            || objectives.source().source_image_sha256 != self.source.retail_elf_sha256
+            || engine_sha256 != self.source.retail_elf_sha256
         {
             return Err("static_resupply_profile_source_mismatch");
         }
@@ -412,7 +435,7 @@ impl<W: Write> Engine<W> {
                     .human_static_resupply
                     .as_deref()
             })
-            .or(self.sabotage_static_resupply.as_deref())
+            .or(self.profile_static_resupply.as_deref())
     }
 
     pub(super) fn plan_static_resupply(
@@ -718,6 +741,19 @@ pub(crate) mod tests {
                     "instance_sha256":hash,"parent_instance_sha256":hash,"prefab_path":[300+index,0]}
             })).collect::<Vec<_>>()
         })
+    }
+
+    /// A 2.12 Interdiction level's supply points, bound to the given spawn
+    /// catalog and collision world.
+    pub(crate) fn interdiction_document(map: &str, spawns: &str, collision: &str) -> Value {
+        let row = V212_LEVELS.iter().find(|row| row.0 == map).unwrap();
+        let mut value = document_for(map, row.1, row.4 as u32);
+        value["spawn_sha256"] = json!(spawns);
+        value["collision_sha256"] = json!(collision);
+        value["source"]["retail_elf_sha256"] = json!(V212_ENGINE_SHA256);
+        value["source"]["level_archive_sha256"] = json!(row.2);
+        value["source"]["clv_sha256"] = json!(row.3);
+        value
     }
 
     fn parse(value: &Value) -> Result<Catalog, &'static str> {
@@ -1272,7 +1308,7 @@ pub(crate) mod tests {
         for provider in catalog["providers"].as_array_mut().unwrap() {
             provider["percent_refresh_rate"] = json!(10.0);
         }
-        engine.sabotage_static_resupply = Some(Arc::new(parse(&catalog).unwrap()));
+        engine.profile_static_resupply = Some(Arc::new(parse(&catalog).unwrap()));
         dispatch(&mut engine, &request(0, FAMILY_PREFIX | 1), 1300).unwrap();
         assert_eq!(engine.active.as_ref().unwrap().static_resupply.len(), 1);
         let before_frames = engine.active.as_ref().unwrap().ordinary_shared_len();

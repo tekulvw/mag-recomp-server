@@ -54,6 +54,8 @@ python3 -B tools/project-retail-human-resupply.py --source-set retail-v2.12 \
   exactly the slots the other row bound, and the receipt names both. No static 2.12 allocation replay is made because the allocation
   functions have no confident 2.12 counterpart. The receipt says whether the census slots follow
   authored order.
+- Interdiction (`mag_interdiction_{raven,sver,valor}_final`, mode 5) exists only here. Its level archives are
+  the original add-on files, and its spawn catalogs come from `project-retail-interdiction-spawns.py`.
 - The spawn catalog must name the same 2.12 level and CLV and no v1.0 identity; the collision world must
   be the `retail-bcus98110-02.12` build of that CLV.
 - The catalog keeps the worker's internal supply family and packed form (`entity_family` 42,

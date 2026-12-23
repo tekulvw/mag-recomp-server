@@ -1,6 +1,7 @@
-//! Ordinary frag Character blast in Sabotage, against the static map world.
+//! Ordinary frag Character blast in Sabotage and Interdiction, against the static
+//! map world.
 //!
-//! Sabotage loads no represented projectile scene: no dynamic body catalog,
+//! Those modes load no represented projectile scene: no dynamic body catalog,
 //! collision filter rows or material bindings. A frag that the owner reports
 //! detonated there still owes its authored Character dose. Every living,
 //! on-foot Character whose stance anchor lies inside the authored outer radius
@@ -41,14 +42,14 @@ pub fn qualified_items(
 
 impl<W: Write> Engine<W> {
     /// The static collision world a frag blast uses when the match has no
-    /// represented projectile scene: retail Sabotage with a loaded world for
-    /// its map, after [`Engine::with_static_world_frag_blast`].
+    /// represented projectile scene: retail Sabotage or Interdiction with a
+    /// loaded world for its map, after [`Engine::with_static_world_frag_blast`].
     pub(crate) fn static_frag_world(&self) -> Option<&CollisionWorld> {
         if !self.static_world_frag_blast
             || self.acquisition_gameplay.is_some()
             || self.domination_gameplay.is_some()
             || self.wire_profile.application_id() != 20231
-            || self.match_profile().game_type != 0
+            || !crate::teams::static_world_weapons(self.match_profile().game_type)
         {
             return None;
         }
@@ -62,7 +63,7 @@ impl<W: Write> Engine<W> {
         self.frag_character_blast || self.static_frag_world().is_some()
     }
 
-    /// Dose Characters from reported Sabotage frag detonations against the
+    /// Dose Characters from reported frag detonations against the
     /// loaded static collision world. Requires that world, friendly-fire rules
     /// and retail grenade damage metadata.
     pub fn with_static_world_frag_blast(mut self) -> Result<Self, &'static str> {

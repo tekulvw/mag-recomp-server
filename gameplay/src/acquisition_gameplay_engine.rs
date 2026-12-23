@@ -95,7 +95,12 @@ impl Setup {
         items: &item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         if let Some(catalog) = &self.human_static_resupply {
-            catalog.bind(spawn, collision, objectives, items)?;
+            catalog.bind(
+                spawn,
+                collision,
+                &objectives.source().source_image_sha256,
+                items,
+            )?;
         }
         Ok(())
     }
