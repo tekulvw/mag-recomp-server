@@ -65,7 +65,7 @@ REQUIRED_FAMILIES = ('objective', 'spawn')
 # The client normaliser (mag-recomp tools/v212_pool_census.py) names families by kind and modes short.
 CLIENT_KINDS = {1: 'ground_vehicle', 2: 'helo_vehicle', 3: 'character', 13: 'objective',
                 14: 'defensive_emplacement', 21: 'turret', 39: 'spawn_point', 45: 'supply_point'}
-CLIENT_MODES = {'sab': 'sabotage', 'acq': 'acquisition', 'dom': 'domination', 'int': 'interdiction'}
+CLIENT_MODES = {'sab': 'sabotage', 'acq': 'acquisition', 'dom': 'domination', 'esc': 'escalation', 'int': 'interdiction'}
 CLIENT_PHASES = {'settled': 'level_loaded', 'request': 'first_spawn_wave'}
 # v1.0 identities an authored 2.12 input must never carry: the v1.0 source set plus the v1.0
 # native binding captures and startup proofs these layers replace.
@@ -538,8 +538,10 @@ def client_document(doc, label):
         'client': {'engine_sha256': ENGINE_SHA, 'content_level': CONTENT_LEVEL, 'lab_only': True},
         'captured_at': max((item.get('utc') or '' for item in doc.get('snapshots') or []), default=None) or None,
         'map': {'name': row.get('map')},
-        'row': {'mode': CLIENT_MODES[row['mode']], 'attacking_faction': row.get('attack_faction'),
-                'defending_faction': row.get('defend_faction'), 'profile_id': row.get('profile_id'),
+        'row': {'mode': CLIENT_MODES[row['mode']],
+                **({'factions': row.get('factions')} if row['mode'] == 'esc' else
+                   {'attacking_faction': row.get('attack_faction'), 'defending_faction': row.get('defend_faction')}),
+                'profile_id': row.get('profile_id'),
                 'label': row.get('canonical_label') or doc.get('label'), 'raw_label': doc.get('label')},
         'phases': [{'phase': phase, 'families': families, 'spawn_pool_order': None}],
         'unresolved': notes,

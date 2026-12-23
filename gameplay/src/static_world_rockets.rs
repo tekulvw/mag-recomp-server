@@ -65,8 +65,8 @@ fn body_radius() -> f64 {
 
 impl<W: Write> Engine<W> {
     /// The static collision world when this match has no represented
-    /// projectile scene: retail Sabotage or Interdiction with a loaded world
-    /// for its map.
+    /// projectile scene: retail Sabotage, Escalation or Interdiction with a
+    /// loaded world for its map.
     pub(crate) fn static_rocket_world(&self) -> Option<&CollisionWorld> {
         if self.acquisition_gameplay.is_some()
             || self.domination_gameplay.is_some()

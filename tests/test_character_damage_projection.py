@@ -43,8 +43,17 @@ class CharacterDamageProjectionTests(unittest.TestCase):
         self.spawn['match_profile'] = {'game_type': 5, 'maximum_points': [700, 700]}
         output = self.project(rules, self.source, self.spawn, 'a'*64, 'c'*64, 'invented')
         self.assertEqual((output['game_type'], output['friendly_fire_multiplier']), (5, 0.25))
-        self.spawn['match_profile']['game_type'] = 4
+        self.spawn['match_profile']['game_type'] = 6
         with self.assertRaisesRegex(ValueError, 'mode'):
+            self.project(rules, self.source, self.spawn, 'a'*64, 'c'*64, 'invented')
+
+    def test_escalation_checks_all_three_starting_scores(self):
+        rules = {'FriendlyFireDamageMultiplier': 0.25, **{f'StartingPointsTeam{team}': 80 for team in range(3)}}
+        self.spawn['match_profile'] = {'game_type': 4, 'maximum_points': [80, 80, 80]}
+        output = self.project(rules, self.source, self.spawn, 'a'*64, 'c'*64, 'invented')
+        self.assertEqual((output['game_type'], output['friendly_fire_multiplier']), (4, 0.25))
+        rules['StartingPointsTeam2'] = 81
+        with self.assertRaisesRegex(ValueError, 'score'):
             self.project(rules, self.source, self.spawn, 'a'*64, 'c'*64, 'invented')
 
     def test_rejects_foreign_rules_and_nonfinite_or_boolean_values(self):

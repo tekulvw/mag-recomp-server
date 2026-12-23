@@ -111,8 +111,9 @@ def original_rules(settings, mode_enum, level_name=None, settings_sha256=None):
     initial = [rules[f'SpawnInitialDelayTeam{team}'] for team in (0, 1)]
     death_cost = ([rules[f'PointsLostPerDeathTeam{team}'] for team in (0, 1)]
                   if mode_enum == 'GameType256' else [])
-    # Interdiction's table is read for its rules only; its spawns have their own projector.
-    if (mode_enum not in ('GameTypeFactionExercise', 'GameType64', 'GameType128', 'GameType256', 'GameTypeInterdiction')
+    # The add-on modes' tables are read for their rules only; their spawns are projected elsewhere.
+    if (mode_enum not in ('GameTypeFactionExercise', 'GameType64', 'GameType128', 'GameType256',
+                          'GameTypeInterdiction', 'GameType_96_Sabotage')
             or any(type(value) is not int or not 0 <= value < 2**32
                    for value in points + waves + initial + death_cost)
             or any(value <= 0 for value in points + waves)
@@ -121,7 +122,7 @@ def original_rules(settings, mode_enum, level_name=None, settings_sha256=None):
             or not 0 <= creation['m_minPlayers'] <= creation['m_maxPlayers'] <= 256):
         raise SystemExit('Unsupported or malformed authored mode rules')
     profile = {'maximum_points': points, 'spawn_wave_ms': waves}
-    if mode_enum in ('GameType64', 'GameType128', 'GameType256', 'GameTypeInterdiction'):
+    if mode_enum in ('GameType64', 'GameType128', 'GameType256', 'GameTypeInterdiction', 'GameType_96_Sabotage'):
         profile['initial_spawn_delay_ms'] = initial
     if death_cost:
         profile['points_lost_per_death'] = death_cost

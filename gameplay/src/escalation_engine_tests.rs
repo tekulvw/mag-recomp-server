@@ -2021,6 +2021,170 @@ fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec
     engine
 }
 
+/// A frag blast against the static map in a three-team match: the thrower, a
+/// teammate and both other factions, each at the same distance.
+#[test]
+fn escalation_frags_hurt_every_team_and_halve_only_teammates() {
+    use crate::projectile::{ProjectileTerminal, ProjectileTerminalReason};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    let map = engine.map_name().to_owned();
+    engine.item_catalog = crate::match_profiles::static_world::tests::frag_items();
+    engine.collision_world = Some(
+        crate::collision::CollisionWorld::from_bytes(
+            &serde_json::to_vec(&json!({"format":"mag_collision_world","schema_version":1,
+                "coordinate_space":"world","metadata":{"map_name":map,"build":"synthetic",
+                    "coverage":"provisional","provenance":["synthetic"],"unknowns":["Not a game map"]},
+                "instances":[{"id":"floor","vertices_xyz":[[0.,-1.,0.],[200.,-1.,0.],[200.,-1.,200.]],
+                    "triangles":[[0,2,1]]}]}))
+            .unwrap(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let armed = crate::human_kill_reward_tests::fixture();
+    let armed = crate::human_kill_reward_tests::victim(&armed);
+    let set = |engine: &mut Engine<Vec<u8>>, player: u16, x: f32| {
+        stand(engine, player, x);
+        for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+            actor.spawned_loadout.clone_from(&armed.spawned_loadout);
+            actor.current_inventory_handle = armed.current_inventory_handle;
+        }
+    };
+    set(&mut engine, 0, 98.);
+    set(&mut engine, 1, 102.);
+    set(&mut engine, 2, 102.);
+    let blast = |engine: &Engine<Vec<u8>>| {
+        let source = engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|actor| actor.reservation.player == 0)
+            .unwrap();
+        let leadership = engine.plan_leadership(at(1000)).unwrap();
+        let plan = engine
+            .prepare_frag_character_damage(
+                source,
+                &[ProjectileTerminal {
+                    item_id: 4,
+                    slot: 1,
+                    generation: 1,
+                    position: Some(CharacterPosition {
+                        x: 100.,
+                        y: 0.,
+                        z: 0.,
+                    }),
+                    reason: ProjectileTerminalReason::ReportedDetonation,
+                }],
+                crate::character_frag_damage::FragFrame {
+                    pose: Default::default(),
+                    ground: None,
+                    leadership: &leadership,
+                },
+            )
+            .unwrap();
+        let mut doses: Vec<_> = plan
+            .doses
+            .iter()
+            .map(|dose| (dose.target_character_id & 0xffff, dose.damage.amount_hp))
+            .collect();
+        doses.sort_by_key(|dose| dose.0);
+        doses
+    };
+    // Off until the profile qualifies; then the blast reaches all three.
+    assert!(!engine.frag_character_blast_enabled());
+    engine.static_world_frag_blast = true;
+    assert!(engine.frag_character_blast_enabled());
+    let doses = blast(&engine);
+    let full = doses[0].1;
+    assert!(full > 0.);
+    assert_eq!(doses, [(0, full), (1, full), (2, full)]);
+    // Player 1 joins the thrower's team: the authored half applies to it alone.
+    let squads = std::sync::Arc::clone(
+        &engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|actor| actor.reservation.player == 0)
+            .unwrap()
+            .squad_catalog,
+    );
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        if actor.reservation.player == 1 {
+            actor.squad_catalog = std::sync::Arc::clone(&squads);
+        }
+    }
+    assert_eq!(blast(&engine), [(0, full), (1, full / 2.), (2, full)]);
+}
+
+#[test]
+fn escalation_profile_serves_the_supply_points_of_its_own_level() {
+    let world = World::new();
+    drop(world.engine());
+    let map = "mag_3fsabotage_valor_final";
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(world.dir.join(name)).unwrap()).unwrap()
+    };
+    let mut spawns = read("escalation-spawns.json");
+    spawns["active"]["map_name"] = json!(map);
+    spawns["maps"][0]["name"] = json!(map);
+    let spawns = world.write("supply-spawns.json", spawns);
+    let collision = json!({"format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+        "metadata":{"map_name":map,"build":"synthetic","coverage":"provisional",
+            "provenance":["synthetic"],"unknowns":["Not a game map"]},
+        "instances":[{"id":"floor","vertices_xyz":[[0.,0.,0.],[9.,0.,0.],[9.,0.,9.]],"triangles":[[0,2,1]]}]});
+    let collision_sha256 = crate::navmesh::sha256(&serde_json::to_vec(&collision).unwrap());
+    let collision = world.write("supply-floor.json", collision);
+    let spawn_sha256 = crate::spawn_catalog::SpawnCatalog::load(&spawns)
+        .unwrap()
+        .source_sha256()
+        .unwrap()
+        .to_owned();
+    let mut supply =
+        crate::human_static_resupply::tests::level_document(map, &spawn_sha256, &collision_sha256);
+    // The first team's faction, as a two-team catalog names the attacker's.
+    supply["attacking_faction"] = json!(FACTIONS[0]);
+    let level = [
+        supply["source"]["level_archive_sha256"].clone(),
+        supply["source"]["clv_sha256"].clone(),
+    ];
+    let supply = world.write("supply.json", supply);
+    let damage = world.write(
+        "supply-damage.json",
+        json!({"schema_version":1,"application_id":20231,"map_name":map,"game_type":4,
+            "friendly_fire_multiplier":0.5,
+            "provenance":{"spawn_catalog_sha256":spawn_sha256,"source":"synthetic"}}),
+    );
+    let worker = |archive: &Value| {
+        let mut config = read("escalation-config.json");
+        config["map_name"] = json!(map);
+        config["source"] = json!({"level_archive":archive,"level_clv":level[1]});
+        let config = world.write("supply-config.json", config);
+        let registry = crate::match_profiles::Registry::load(world.write(
+            "supply-profiles.json",
+            json!({"format":"mag_match_profiles_v1","profiles":[{"profile_id":"escalation-supply",
+                "spawn_catalog":spawns,"escalation_config":config,"collision_world":collision,
+                "character_damage_rules":damage,"human_static_resupply":supply}]}),
+        ))
+        .unwrap();
+        let mut engine = world.engine();
+        engine.match_profiles = None;
+        engine.item_catalog = crate::match_profiles::static_world::tests::frag_items();
+        engine.with_match_profiles(registry)
+    };
+    assert_eq!(
+        worker(&json!("b".repeat(64))).err(),
+        Some("static_resupply_profile_source_mismatch")
+    );
+    let mut engine = worker(&level[0]).unwrap();
+    engine
+        .select_match_profile("formation-supply".into(), "escalation-supply".into(), 1)
+        .unwrap();
+    assert!(engine.profile_static_resupply.is_some());
+    assert!(engine.static_frag_world().is_some());
+    assert!(engine.static_rocket_world().is_some());
+}
+
 /// A profile with its own static supply points and friendly-fire rules. The
 /// post configuration names `engine_image` as its original engine.
 fn interdiction_supply_registry(
@@ -2040,7 +2204,7 @@ fn interdiction_supply_registry(
         .source_sha256()
         .unwrap()
         .to_owned();
-    let supply = crate::human_static_resupply::tests::interdiction_document(
+    let supply = crate::human_static_resupply::tests::level_document(
         map,
         &spawn_sha256,
         &crate::navmesh::sha256(&read(&collision)),

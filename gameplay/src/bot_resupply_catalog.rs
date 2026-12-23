@@ -103,8 +103,8 @@ const QUALIFIED_MAPS: [MapPins; 9] = [
 /// archive with the 2.12 HDD patches applied). Each qualification is the
 /// selection witness `tools/project-retail-bot-resupply.py --build v212`
 /// reproduces from that level. 2.12 authors a twelfth VOZ placement. The
-/// Interdiction levels exist only in 2.12, as original add-on archives.
-const V212_QUALIFIED_MAPS: [MapPins; 12] = [
+/// Escalation and Interdiction levels exist only in 2.12, as add-on archives.
+const V212_QUALIFIED_MAPS: [MapPins; 13] = [
     MapPins {
         map: "mag_cosmodrome_final",
         mode: 0,
@@ -176,6 +176,14 @@ const V212_QUALIFIED_MAPS: [MapPins; 12] = [
         clv_sha256: "0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
         qualification_sha256: "032e80db3158bdea0599381b7b5cff609158adfb8b6c3b971f7729a18341d737",
         providers: 21,
+    },
+    MapPins {
+        map: "mag_3fsabotage_valor_final",
+        mode: crate::teams::ESCALATION_GAME_TYPE,
+        level_sha256: "bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81",
+        clv_sha256: "64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84",
+        qualification_sha256: "2c579d6f1cc6c6b5fa7d1179bbd8e8808728ec33c2b1ac0f80953fa593b0608a",
+        providers: 3,
     },
     MapPins {
         map: "mag_interdiction_raven_final",
@@ -509,7 +517,7 @@ mod tests {
             .map(|pins| (pins.map, pins.mode, pins.providers))
             .collect();
         // The same maps and modes; 2.12 authors one more VOZ placement and
-        // adds the three Interdiction levels.
+        // adds the Escalation level and the three Interdiction ones.
         let mode = crate::teams::INTERDICTION_GAME_TYPE;
         let expected: Vec<_> = counts
             .iter()
@@ -517,6 +525,7 @@ mod tests {
                 (map, mode, providers + usize::from(map == "mag_voz_final"))
             })
             .chain([
+                ("mag_3fsabotage_valor_final", 4, 3),
                 ("mag_interdiction_raven_final", mode, 5),
                 ("mag_interdiction_sver_final", mode, 8),
                 ("mag_interdiction_valor_final", mode, 9),

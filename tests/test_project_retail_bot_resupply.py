@@ -149,7 +149,7 @@ class StaticSupplyProjectorTests(unittest.TestCase):
 
         module = runpy.run_path(str(SCRIPT))
         source = (SCRIPT.parents[1] / "gameplay/src/bot_resupply_catalog.rs").read_text()
-        source = source.replace("crate::teams::INTERDICTION_GAME_TYPE", "5")
+        source = source.replace("crate::teams::INTERDICTION_GAME_TYPE", "5").replace("crate::teams::ESCALATION_GAME_TYPE", "4")
         rows = re.findall(
             r'MapPins \{\s*map: "([^"]+)",\s*mode: (\d+),\s*level_sha256: "([0-9a-f]{64})",\s*'
             r'clv_sha256: "([0-9a-f]{64})",\s*qualification_sha256: "([0-9a-f]{64})",\s*'
@@ -167,11 +167,12 @@ class StaticSupplyProjectorTests(unittest.TestCase):
 
     def test_v212_source_set_keeps_maps_modes_and_selections(self):
         module = runpy.run_path(str(SCRIPT))
-        added = {f"mag_interdiction_{home}_final": count for home, count in (("raven", 5), ("sver", 8), ("valor", 9))}
+        added = {"mag_3fsabotage_valor_final": (4, 3), "mag_interdiction_raven_final": (5, 5),
+                 "mag_interdiction_sver_final": (5, 8), "mag_interdiction_valor_final": (5, 9)}
         self.assertEqual(module["V212"].keys(), module["QUALIFIED"].keys() | added.keys())
-        for name, count in added.items():
+        for name, (mode, count) in added.items():
             pins = module["map_pins"](name, "v212")
-            self.assertEqual((pins["mode"], pins["selection"], pins["providers"]), (5, module["AUTHORED"], count))
+            self.assertEqual((pins["mode"], pins["selection"], pins["providers"]), (mode, module["AUTHORED"], count))
             with self.assertRaises(ValueError):
                 module["map_pins"](name)
         digests = set()

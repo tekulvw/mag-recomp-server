@@ -21,7 +21,7 @@ pub(crate) const V212_ENGINE_SHA256: &str =
 /// projections (`tools/project-retail-human-resupply.py --source-set
 /// retail-v2.12`). 2.12 authors a twelfth VOZ placement. The Interdiction
 /// levels are the original add-on archives, the others clean overlays.
-const V212_LEVELS: [(&str, i8, &str, &str, usize); 12] = [
+const V212_LEVELS: [(&str, i8, &str, &str, usize); 13] = [
     (
         "mag_cosmodrome_final",
         0,
@@ -84,6 +84,13 @@ const V212_LEVELS: [(&str, i8, &str, &str, usize); 12] = [
         "dcac9bfe7bf8039876ecf8c961c136a0d6bebf57550f010ada00c11159e1c74c",
         "0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
         21,
+    ),
+    (
+        "mag_3fsabotage_valor_final",
+        crate::teams::ESCALATION_GAME_TYPE,
+        "bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81",
+        "64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84",
+        3,
     ),
     (
         "mag_interdiction_raven_final",
@@ -337,6 +344,13 @@ impl Catalog {
         }
         items.retail_combat()?;
         Ok(())
+    }
+
+    /// The engine this catalog names, when it is of the level archive and CLV
+    /// a profile's own configuration names.
+    pub(crate) fn engine_of_level(&self, archive: &str, clv: &str) -> Option<&str> {
+        (self.source.level_archive_sha256 == archive && self.source.clv_sha256 == clv)
+            .then_some(self.source.retail_elf_sha256.as_str())
     }
 
     fn provider(&self, target: u32) -> Option<&Provider> {
@@ -743,9 +757,9 @@ pub(crate) mod tests {
         })
     }
 
-    /// A 2.12 Interdiction level's supply points, bound to the given spawn
-    /// catalog and collision world.
-    pub(crate) fn interdiction_document(map: &str, spawns: &str, collision: &str) -> Value {
+    /// A pinned 2.12 level's supply points, bound to the given spawn catalog
+    /// and collision world.
+    pub(crate) fn level_document(map: &str, spawns: &str, collision: &str) -> Value {
         let row = V212_LEVELS.iter().find(|row| row.0 == map).unwrap();
         let mut value = document_for(map, row.1, row.4 as u32);
         value["spawn_sha256"] = json!(spawns);

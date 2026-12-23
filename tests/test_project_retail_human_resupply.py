@@ -498,6 +498,22 @@ class HumanStaticSupplyV212Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "collision world source"):
             validate(source_sets.V212, encode(spawn), encode(world), self.MAP, archive, clv)
 
+    def test_an_escalation_catalog_names_the_first_teams_faction(self):
+        name, clv = "mag_3fsabotage_valor_final", "d" * 64
+        archive = source_sets.identity(source_sets.V212, "level:" + name)
+        spawn, world, _, _ = self.profile_inputs(defender=0)
+        spawn["active"]["map_name"] = spawn["maps"][0]["name"] = world["metadata"]["map_name"] = name
+        spawn["match_profile"] = {"game_type": 4, "factions": [1, 0, 2]}
+        spawn["source"] = json.dumps({"map": name, "level_archive_sha256": archive, "level_clv_sha256": clv})
+        encode = lambda value: json.dumps(value).encode()
+        validate = lambda: self.tool.validate_profile_v212(source_sets.V212, encode(spawn), encode(world), name,
+                                                           archive, clv)
+        profile, _ = validate()
+        self.assertEqual((profile["mode"], profile["attacking_faction"]), (4, 1))
+        spawn["match_profile"]["factions"] = [1, 0]
+        with self.assertRaisesRegex(ValueError, "three factions"):
+            validate()
+
     def test_an_interdiction_catalog_names_its_level_by_archive_and_clv(self):
         name, clv = "mag_interdiction_valor_final", "d" * 64
         archive = source_sets.identity(source_sets.V212, "level:" + name)

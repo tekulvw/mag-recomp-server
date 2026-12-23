@@ -1,5 +1,5 @@
-//! Ordinary frag Character blast in Sabotage and Interdiction, against the static
-//! map world.
+//! Ordinary frag Character blast in Sabotage, Escalation and Interdiction,
+//! against the static map world.
 //!
 //! Those modes load no represented projectile scene: no dynamic body catalog,
 //! collision filter rows or material bindings. A frag that the owner reports
@@ -42,8 +42,8 @@ pub fn qualified_items(
 
 impl<W: Write> Engine<W> {
     /// The static collision world a frag blast uses when the match has no
-    /// represented projectile scene: retail Sabotage or Interdiction with a
-    /// loaded world for its map, after [`Engine::with_static_world_frag_blast`].
+    /// represented projectile scene: retail Sabotage, Escalation or
+    /// Interdiction with a loaded world for its map, after [`Engine::with_static_world_frag_blast`].
     pub(crate) fn static_frag_world(&self) -> Option<&CollisionWorld> {
         if !self.static_world_frag_blast
             || self.acquisition_gameplay.is_some()
