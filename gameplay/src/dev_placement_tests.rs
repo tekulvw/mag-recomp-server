@@ -102,7 +102,7 @@ fn requests_parse_and_refuse_bad_values() {
     .unwrap();
     let request = one[0].as_ref().unwrap();
     assert_eq!(request.player, Some(3));
-    assert_eq!(request.position, [10., 2.5, 20.]);
+    assert_eq!(request.position, Some([10., 2.5, 20.]));
     assert!(request.snap_to_ground && request.vehicle.is_none());
     // 0 faces +z (north), 90 faces +x (west).
     assert_eq!(request.packed_yaw(), Some(256));

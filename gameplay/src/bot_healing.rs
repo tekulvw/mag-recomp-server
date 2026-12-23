@@ -486,7 +486,9 @@ impl<W: Write> Engine<W> {
             }
             let healing_self =
                 bot.healing.generation == Some(r.generation) && bot.healing.effect.is_some();
+            // Bot medics leave a bot the dev placement file holds alone.
             if bot.health > 0
+                && !bot.dev_held
                 && !matches!(r.phase, development_target::BotPhase::Dead)
                 && !healing_self
                 && bot.received_healing.is_none()
@@ -528,6 +530,7 @@ impl<W: Write> Engine<W> {
                 || r.navmesh_state.on_player
                 || bot.drop_committed
                 || bot.has_supply_action()
+                || bot.dev_held
             {
                 continue;
             }
@@ -910,7 +913,8 @@ impl<W: Write> Engine<W> {
                 state.effect = None;
                 state.equipment = equipment;
             }
-            if !enabled {
+            // A bot the dev placement file holds does not heal itself.
+            if !enabled || bot.dev_held {
                 state.effect = None;
                 self.bot_registry.bots.get_mut(&id).unwrap().healing = state;
                 continue;

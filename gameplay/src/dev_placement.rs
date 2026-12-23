@@ -13,7 +13,7 @@
 //! nothing. Every request gets one `op: dev_placement` record saying what was
 //! done or why it was refused.
 //!
-//! Three modes, each through a placement the server already uses:
+//! Four modes, each through a placement the server already uses:
 //!
 //! - On foot (no `vehicle`): the same push the Acquisition spawn blockers and
 //!   `--development-spawn-correction` send, one ordinary Character update
@@ -35,6 +35,8 @@
 //!   spawn, a gunner's turret) follows.
 //! - `"vehicle": {"mode": "empty", "index": N}`: an operational ground vehicle
 //!   nobody sits in, forced the same way.
+//! - `"bot": {"index": N, "hold_seconds": S}`: holds one bot still, placed
+//!   first if asked (see [`bot`]).
 //!
 //! Map axes: north is +z and west is +x. `yaw_deg` is the facing in degrees
 //! from +z (north) towards +x (west): 0 north, 90 west, 180 south, 270 east.
@@ -46,7 +48,7 @@
 //! first collision-world surface hit, plus a small clearance. To land on the
 //! highest surface at x,z, give a height above it.
 use crate::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -93,8 +95,10 @@ pub struct Request {
     /// The start of the target's reservation id.
     #[serde(default)]
     pub reservation_prefix: Option<String>,
-    /// World position in metres: feet, or the vehicle's origin.
-    pub position: [f32; 3],
+    /// World position in metres: feet, or the vehicle's origin. Required
+    /// except in bot mode, where it is optional.
+    #[serde(default)]
+    pub position: Option<[f32; 3]>,
     /// Facing in degrees from +z (north) towards +x (west).
     #[serde(default)]
     pub yaw_deg: Option<f32>,
@@ -103,6 +107,12 @@ pub struct Request {
     pub snap_to_ground: bool,
     #[serde(default)]
     pub vehicle: Option<VehicleRequest>,
+    /// Bot mode: the bot to hold (and place), or to release.
+    #[serde(default)]
+    pub bot: Option<bot::BotRequest>,
+    /// Bot mode: place the bot ahead of a player instead of at `position`.
+    #[serde(default)]
+    pub in_front_of_player: Option<bot::InFrontOf>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -125,7 +135,10 @@ impl Request {
         if self.id.is_empty() || self.id.len() > 64 {
             return Err("invalid_request_id");
         }
-        if self.position.iter().any(|v| !v.is_finite()) {
+        if self
+            .position
+            .is_some_and(|p| p.iter().any(|v| !v.is_finite()))
+        {
             return Err("position_invalid");
         }
         if self.yaw_deg.is_some_and(|yaw| !yaw.is_finite()) {
@@ -139,6 +152,12 @@ impl Request {
             return Err("invalid_reservation_prefix");
         }
         let targeted = self.player.is_some() || self.reservation_prefix.is_some();
+        if let Some(bot) = self.bot {
+            return bot.check(self, targeted);
+        }
+        if self.in_front_of_player.is_some() {
+            return Err("in_front_of_player_needs_bot");
+        }
         match self.vehicle {
             Some(VehicleRequest {
                 mode: VehicleMode::Empty,
@@ -153,6 +172,9 @@ impl Request {
             }
             _ if !targeted => return Err("target_required"),
             _ => (),
+        }
+        if self.position.is_none() {
+            return Err("position_required");
         }
         Ok(())
     }
@@ -226,6 +248,8 @@ pub(crate) struct State {
     seen: Option<Stamp>,
     done: VecDeque<String>,
     pending: Vec<PendingAck>,
+    /// Bots held still, by object index.
+    holds: BTreeMap<u16, bot::BotHold>,
 }
 impl State {
     /// Starts watching `path`. Requests already in the file count as seen.
@@ -235,6 +259,7 @@ impl State {
             path,
             done: VecDeque::new(),
             pending: Vec::new(),
+            holds: BTreeMap::new(),
         };
         if let Some(Ok(items)) = state.read() {
             for item in items {
@@ -318,6 +343,7 @@ enum Plan {
         occupants: Vec<Occupant>,
         packet: Vec<u8>,
     },
+    Bot(bot::BotPlan),
 }
 struct Occupant {
     id: String,
@@ -354,6 +380,7 @@ impl<W: Write> Engine<W> {
             return Ok(());
         }
         self.follow_dev_placement_acks(now, wall)?;
+        self.follow_dev_bot_holds(now, wall)?;
         let Some(polled) = self.dev_placement.as_mut().and_then(State::poll) else {
             return Ok(());
         };
@@ -408,11 +435,29 @@ impl<W: Write> Engine<W> {
             "snap_to_ground":request.snap_to_ground,
             "vehicle":request.vehicle.map(|v| json!({"mode":v.mode,"index":v.index})),
             "timestamp_ms":now.as_millis() as u64});
-        match self.plan_dev_placement(request, now, &mut record) {
+        let planned = match request.bot {
+            Some(bot) => {
+                record["bot"] = json!({"index":bot.index,"hold_seconds":bot.hold_seconds,
+                    "release":bot.release});
+                record["in_front_of_player"] = json!(
+                    request
+                        .in_front_of_player
+                        .map(|f| json!({"player":f.player,"distance_m":f.distance_m}))
+                );
+                self.plan_dev_bot(request, bot, now, &mut record)
+            }
+            None => self.plan_dev_placement(request, now, &mut record),
+        };
+        match planned {
             Err(reason) => {
                 record["outcome"] = json!("refused");
                 record["reason"] = json!(reason);
                 self.record(record, wall)?;
+            }
+            Ok(Plan::Bot(plan)) => {
+                record["outcome"] = json!("applied");
+                self.record(record, wall)?;
+                self.commit_dev_bot(plan, request, now, wall)?;
             }
             Ok(plan) => {
                 record["outcome"] = json!("applied");
@@ -455,12 +500,13 @@ impl<W: Write> Engine<W> {
     /// quantized to the wire's 1/32 m.
     fn dev_placement_point(
         &self,
-        request: &Request,
+        requested: [f32; 3],
+        snap_to_ground: bool,
         clearance: f32,
         movement: bool,
         record: &mut Value,
     ) -> Result<replication::CharacterPosition, &'static str> {
-        let [x, mut y, z] = request.position;
+        let [x, mut y, z] = requested;
         let world = self.collision_world.as_ref().filter(|scene| {
             scene.stats().triangles != 0
                 && self
@@ -475,7 +521,7 @@ impl<W: Write> Engine<W> {
                 return Err("outside_collision_world");
             }
         }
-        if request.snap_to_ground {
+        if snap_to_ground {
             let (Some(scene), Some(bounds)) = (world, bounds) else {
                 return Err("no_collision_world");
             };
@@ -534,8 +580,13 @@ impl<W: Write> Engine<W> {
             if actor.is_mounted() {
                 return Err("mounted");
             }
-            let position =
-                self.dev_placement_point(request, CHARACTER_CLEARANCE_M, true, record)?;
+            let position = self.dev_placement_point(
+                request.position.ok_or("position_required")?,
+                request.snap_to_ground,
+                CHARACTER_CLEARANCE_M,
+                true,
+                record,
+            )?;
             let yaw = request.packed_yaw();
             let player = actor.reservation.player;
             let fields = player_tracking::ClientCharacterFields {
@@ -616,7 +667,13 @@ impl<W: Write> Engine<W> {
         if vehicle.mode == VehicleMode::Empty && !occupants.is_empty() {
             return Err("vehicle_occupied");
         }
-        let position = self.dev_placement_point(request, VEHICLE_CLEARANCE_M, false, record)?;
+        let position = self.dev_placement_point(
+            request.position.ok_or("position_required")?,
+            request.snap_to_ground,
+            VEHICLE_CLEARANCE_M,
+            false,
+            record,
+        )?;
         let pose = acquisition_ground_runtime::Pose {
             position,
             rotation: request.rotation().unwrap_or(from.rotation),
@@ -738,6 +795,8 @@ impl<W: Write> Engine<W> {
                 }
                 self.broadcast_bot_packet(packet);
             }
+            // Committed by `commit_dev_bot`.
+            Plan::Bot(_) => (),
         }
     }
 
@@ -856,6 +915,9 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 }
+
+#[path = "dev_placement_bot.rs"]
+pub mod bot;
 
 #[cfg(test)]
 #[path = "dev_placement_tests.rs"]

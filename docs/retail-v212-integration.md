@@ -740,7 +740,8 @@ shows as a `correction_ack`), `abandoned` or `skipped`.
 
 `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE=/logs/dev-placement.json` lets a test
 coordinator move a player, or a ground vehicle, without walking or driving
-there. It is for test worlds only and off by default. Unset, the worker
+there, or hold a bot still as a target (see
+[Holding a bot still](#holding-a-bot-still)). It is for test worlds only and off by default. Unset, the worker
 reads no file, and its logs and messages are unchanged. It acts only while the
 worker serves a 1793 world. The worker logs `dev_placement_enabled` at startup.
 
@@ -757,10 +758,12 @@ new id to try again.
 | `id` | 1-64 bytes, required. |
 | `player` | The target's player index (`player_id` in records). |
 | `reservation_prefix` | The start of the target's reservation id. With `player`, both must match. Exactly one human must match. |
-| `position` | `[x, y, z]` in metres: the feet, or the vehicle's origin. |
+| `position` | `[x, y, z]` in metres: the feet, or the vehicle's origin. Required, except for a bot. |
 | `yaw_deg` | Optional facing in degrees from +z (north) towards +x (west): 0 north, 90 west, 180 south, 270 east. Sent as the packed yaw `yaw_deg / 360 * 1024` (spawn points use the same convention), or as a vehicle rotation about +y. Without it, a vehicle keeps its rotation. |
 | `snap_to_ground` | Optional. Casts straight down from 2 m above `y` and puts the feet 0.25 m (a vehicle 0.5 m) above the first collision-world surface. To land on the highest surface at x,z, give a high `y`. |
 | `vehicle` | Optional. `{"mode":"driven"}`: the ground vehicle the target drives (an optional `index` must match it). `{"mode":"empty","index":N}`: ground vehicle N, which nobody may sit in; takes no target. |
+| `bot` | Optional. `{"index":N,"hold_seconds":S}` holds bot N; `{"index":N,"release":true}` ends its hold. Takes no `player`, `reservation_prefix` or `vehicle`. |
+| `in_front_of_player` | Optional, bots only, instead of `position`: `{"player":P,"distance_m":D}` (D from 0.5 to 50). |
 
 Examples:
 
@@ -815,6 +818,69 @@ refused request also carries a `reason`:
 An on-foot placement is followed by `op: dev_placement_ack` with `phase`
 `resolved` (normally the owner's ACK), `abandoned` (after 5 s), or `dropped`
 (`target_left`, `life_ended`, `superseded`).
+
+##### Holding a bot still
+
+A bot request holds one bot still for up to 300 s, so a lab client has a
+target that stays where it was put. `index` is the bot's object index
+(`object_index` in bot records; its character id is `0x0380_0000 | index`).
+`hold_seconds` is more than 0 and at most 300, 60 when absent.
+
+```json
+{"id":"hold-001","bot":{"index":205,"hold_seconds":60},"in_front_of_player":{"player":0,"distance_m":5.5}}
+{"id":"hold-002","bot":{"index":205,"hold_seconds":60},"position":[412.5,30,1180.25],"yaw_deg":90,"snap_to_ground":true}
+{"id":"hold-003","bot":{"index":205,"hold_seconds":120}}
+{"id":"hold-004","bot":{"index":205,"release":true}}
+```
+
+- **In front of a player** (`hold-001`): the bot is placed `distance_m`
+  straight ahead of the player's last accepted position, along the player's
+  last reported facing, on the first collision-world surface below (cast from
+  2 m above the player's feet, feet 0.25 m above it). It faces the way the
+  player faces, so the player sees its back; `yaw_deg` overrides that facing.
+- **At a position** (`hold-002`): as on foot, with `yaw_deg` and
+  `snap_to_ground` optional. Without `yaw_deg` the bot keeps its facing.
+- **Where it stands** (`hold-003`): no `position`; the bot only stops.
+
+A placed bot must fit there: a body inside a wall is refused. The placement is
+the bots' own force-position correction (the one Acquisition character moves
+use): the route, task, passage state and collision reservation restart at the
+new spot, and one Character update with field 5 (position), and field 7 (yaw)
+with a facing, goes to every client that already holds the bot, the same way
+each bot step is published. A client that meets the bot later gets it from
+its snapshot, which reads the same position and facing. A cover episode ends
+(standing the bot up) and a medic approach ends.
+
+While held, the bot takes no route, objective task or operator role, no
+cover, traffic yield, medic approach or resupply, does not heal itself and is
+not healed by bot medics, and does not aim or fire. It still stands under the
+bots' idle physics, so it settles onto the ground. It stays an ordinary
+character: hits apply as to any bot (damage, downed, killed), other bots may
+still shoot it, and humans may heal it. Its respawn is unchanged.
+
+A request for a bot already held replaces its hold. The hold ends with one
+`op: dev_bot_hold_ended` record (`request_id`, `object_index`, `generation`,
+`held_ms`, `position`, `health_quarter_points`) whose `reason` is `expired`,
+`released`, `replaced`, `downed`, `killed` or `bot_removed`. The bot then plans
+again from where it stands.
+
+The `dev_placement` record of a bot request carries `bot`,
+`in_front_of_player`, `object_index`, `action` (`hold` or `release`),
+`generation`, `from`, `player_position` and `player_packed_yaw` (in front of a
+player), `requested_position`, `final_position`, `packed_yaw`, `hold_ms`,
+`mechanism` (`bot_character_position_correction`) and `publication_hex`.
+Refusal reasons:
+
+- request: `bot_takes_no_other_target`, `release_takes_nothing_else`,
+  `invalid_hold_seconds`, `position_or_in_front_of_player`,
+  `invalid_distance`, `in_front_of_player_needs_bot`, `position_required` (a
+  request that is not for a bot);
+- bot: `bot_not_found`, `bot_not_alive` (dead or downed), `bot_mounted` (on a
+  ladder), `bot_parachuting`, `bot_busy` with `busy_with` (`resupply`,
+  `passage`, `objective_operator`, `traffic_yield`), `bot_not_held` (a release);
+- player: `player_not_found`, `player_position_unknown`,
+  `player_yaw_unknown`;
+- position: as above, and `position_blocked`.
 
 Client acceptance: the 2.12 client is expected to take a server Character
 position (see the spawn correction above) and a GroundVehicle pose correction

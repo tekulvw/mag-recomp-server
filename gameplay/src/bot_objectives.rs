@@ -581,6 +581,7 @@ pub(crate) fn operator_safe(bot: &crate::bot_registry::WorldBot) -> bool {
         && !bot.drop_retreat
         && !bot.drop_reroute
         && bot.traffic_yield.is_none()
+        && !bot.dev_held
 }
 fn point(p: replication::CharacterPosition) -> [f64; 3] {
     [p.x.into(), p.y.into(), p.z.into()]
@@ -1668,7 +1669,7 @@ impl<W: Write> Engine<W> {
             let Some(b) = self.bot_registry.bots.get_mut(&blocker) else {
                 continue;
             };
-            if b.has_supply_action() {
+            if b.has_supply_action() || b.dev_held {
                 continue;
             }
             let r = b.target.runtime.unwrap();
@@ -3157,7 +3158,12 @@ impl<W: Write> Engine<W> {
                 continue;
             }
             // On a ladder a bot keeps its task until it steps off.
-            if bot.has_supply_action() || approaching.contains(&id) || bot.climb.is_some() {
+            // A bot the dev placement file holds takes no task.
+            if bot.has_supply_action()
+                || approaching.contains(&id)
+                || bot.climb.is_some()
+                || bot.dev_held
+            {
                 continue;
             }
             let settled = operator_safe(bot);
@@ -3399,7 +3405,11 @@ impl<W: Write> Engine<W> {
             for (&id, b) in &self.bot_registry.bots {
                 // Cover owns its bots' movement until it hands them back, a
                 // medic approach owns its medic's and a ladder its climber's.
-                if covered.contains(&id) || approaching.contains(&id) || b.climb.is_some() {
+                if covered.contains(&id)
+                    || approaching.contains(&id)
+                    || b.climb.is_some()
+                    || b.dev_held
+                {
                     continue;
                 }
                 let supply_passage = b.supply_passage_seek();
