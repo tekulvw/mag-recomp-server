@@ -20,8 +20,9 @@ pub(crate) const V212_ENGINE_SHA256: &str =
 /// (map, mode, level archive, CLV, authored providers) for the 2.12
 /// projections (`tools/project-retail-human-resupply.py --source-set
 /// retail-v2.12`). 2.12 authors a twelfth VOZ placement. The Interdiction
-/// levels are the original add-on archives, the others clean overlays.
-const V212_LEVELS: [(&str, i8, &str, &str, usize); 13] = [
+/// levels and two of the Escalation ones are the original add-on archives, the
+/// others clean overlays.
+const V212_LEVELS: [(&str, i8, &str, &str, usize); 15] = [
     (
         "mag_cosmodrome_final",
         0,
@@ -90,6 +91,20 @@ const V212_LEVELS: [(&str, i8, &str, &str, usize); 13] = [
         crate::teams::ESCALATION_GAME_TYPE,
         "bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81",
         "64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84",
+        3,
+    ),
+    (
+        "mag_3fsabotage_raven_final",
+        crate::teams::ESCALATION_GAME_TYPE,
+        "37cc7bb20b834fe771788ebcd42bc9f90f34272a2e820d5a895b9e732405408c",
+        "bc4987efcc9d66caecd59fc23ad2cc58b0b11672a7add891c7f2fcbef615a298",
+        3,
+    ),
+    (
+        "mag_3f_sabotage_sver_final",
+        crate::teams::ESCALATION_GAME_TYPE,
+        "9cf1d717dadb8f8162f0d4ff43c30ec7265fc165801507a2ee5a14fea8e96dda",
+        "32a5f06ee17ac137c3d64a48ad2714d784e305899920eec2b43342e4a46da350",
         3,
     ),
     (

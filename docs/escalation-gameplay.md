@@ -204,16 +204,18 @@ After **every** committed state change of A, B or C, the server re-evaluates:
 - All three teams use 20 s waves, with the first wave 15 s after the match
   starts. The GameState object carries a player deadline and a vehicle
   deadline per team (three pairs in 2.12).
-- **Helicopter forward spawns.** The third team's base authors four
-  helicopter spawn objectives (owner team 2), each naming a spawn point. They
+- **Helicopter forward spawns.** One base authors helicopter spawns instead of
+  bunkers: the third team's (2) on Silverback Ridge and Radiant Barrens, the
+  home team's (1) on Isla de Magma. It has four helicopter spawn objectives,
+  owned by that team, each naming a spawn point. They
   start Deactivated, and entering Deactivated runs the level's helicopter
   spawn script, which completes two of them; those two name the helicopter
   insertion points the team's squads list. So from the start of every match
-  those two objectives are Completed (owner and controller team 2) and their
+  those two objectives are Completed (owner and controller that team) and their
   insertion points are open. The 2.12 client enables a helicopter spawn only
   while its objective is Completed, and the server does the same. There is no
   helicopter vehicle: a life chosen there starts on foot at the point.
-- **Base bunkers.** Each squad base of teams 0 and 1 has a bunker (the
+- **Base bunkers.** Each squad base of the other two teams has a bunker (the
   level's demolition structure, initially Deactivated, owned by the base's
   team) whose forward spawn is the squad's insertion point. The 2.12 client
   enables it unless the bunker is Completed (destroyed); the server publishes

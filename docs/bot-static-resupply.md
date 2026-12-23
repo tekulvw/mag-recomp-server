@@ -43,7 +43,8 @@ worker accepts either source set's identities for a map, never a mix of the
 two.
 
 2.12 also has add-on levels. Escalation (the worker's mode 4) has
-`mag_3fsabotage_valor_final` (3 providers), and Interdiction (mode 5) has three
+`mag_3fsabotage_valor_final`, `mag_3fsabotage_raven_final` and
+`mag_3f_sabotage_sver_final` (3 providers each), and Interdiction (mode 5) has three
 levels read from their original archives: `mag_interdiction_raven_final` (5 providers),
 `mag_interdiction_sver_final` (8) and `mag_interdiction_valor_final` (9). All
 select every authored placement and have no `v1` source.

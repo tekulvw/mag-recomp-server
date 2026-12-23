@@ -373,7 +373,7 @@ V212_MODES = {
     "mag_cosmodrome_final": 0, "mag_kennicott_final": 0, "mag_remote_comms_final": 0,
     "mag_alaska_subpen_final": 1, "mag_panama_military_base_final": 1, "mag_voz_final": 1,
     "mag_baku_final": 2, "mag_canal_final": 2, "mag_unalaska_final": 2,
-    "mag_3fsabotage_valor_final": 4,
+    "mag_3fsabotage_valor_final": 4, "mag_3fsabotage_raven_final": 4, "mag_3f_sabotage_sver_final": 4,
     "mag_interdiction_raven_final": 5, "mag_interdiction_sver_final": 5, "mag_interdiction_valor_final": 5,
 }
 MODE_NAMES = {0: "sabotage", 1: "acquisition", 2: "domination", 4: "escalation", 5: "interdiction"}
