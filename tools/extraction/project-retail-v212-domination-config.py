@@ -55,7 +55,8 @@ MEMBERS = {'controller': ('controller',), 'census-bindings': ('mission_start',),
            'frag-ground-areas': ('core', 'frag_ground_areas'), 'projectile-contacts': ('core', 'projectile_contacts'),
            'apc-turrets': ('core', 'ground_turrets'), 'ground-damage': ('core', 'ground_damage'),
            'ground-lifecycle': ('core', 'ground_lifecycle')}
-OPTIONAL = {'human-static-resupply': ('core', 'human_static_resupply')}
+OPTIONAL = {'human-static-resupply': ('core', 'human_static_resupply'),
+            'infantry-rockets': ('core', 'infantry_rockets')}  # without them a player's launcher does nothing
 HELO = {'helo-fleet': ('core', 'helo', 'fleet'), 'helo-models': ('core', 'helo', 'models'),
         'helo-paths': ('core', 'helo', 'paths'), 'helo-damage': ('core', 'helo', 'damage')}
 HELO_AREAS = {'helo-rocket-areas': ('core', 'helo', 'hospital_rocket_damage_areas'),

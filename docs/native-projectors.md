@@ -877,6 +877,11 @@ are `resources/<sha256>.json`. The members must name each other. With `--helo-fl
 `--helo-paths`, `--helo-damage` and an operator `--helo-random-seed` it takes the
 `core_with_helo_insertion` scope, else `core_without_helo_insertion`. Everything but the contacts and the
 `helo` block is the same in both, so one bundle can hold a match-profile registry for each.
+`--infantry-rockets` (`project-retail-infantry-rockets.py`) makes the players' own launchers work: without it a
+rocket hurts nobody.
+
+The profile row itself also needs the 2.12 filter rows as `collision_filter_rows`. The three Domination worlds hold
+vehicle-only barriers (layers 11, 29 and 31); without the rows they stop bullets and bot sight.
 
 ## 2.12 dynamic bodies
 
