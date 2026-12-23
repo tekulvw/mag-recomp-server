@@ -52,7 +52,7 @@ pub(crate) const V212: Build = Build {
 
 /// The 2.12 clean level overlays and their CLVs (`level:*` roles and
 /// `LEVEL_CLVS` of the `retail-v2.12` source set).
-const V212_LEVELS: [(&str, &str, &str); 10] = [
+const V212_LEVELS: [(&str, &str, &str); 13] = [
     (
         "mag_cosmodrome_final",
         "d49e5bd13f4d92735bb559711850a4600a43f4b97ea4df7447cd021f36d08b72",
@@ -102,6 +102,21 @@ const V212_LEVELS: [(&str, &str, &str); 10] = [
         "mag_3fsabotage_valor_final",
         "bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81",
         "64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84",
+    ),
+    (
+        "mag_interdiction_raven_final",
+        "4a9e7e2d13e29fd95030ecb1cba75e81262ef563064b5bd41b1f1ac20cca587e",
+        "bbb8149c4aa946f064c7f0c87adf6c5bfd8e3e72a647b53e41780e50e4b8f274",
+    ),
+    (
+        "mag_interdiction_valor_final",
+        "c272f4dcf6c5008cc655f242219eee8f0d70d4c7f83b51318a22f27009b35382",
+        "31027677e990469beed28cd0e2d979aeb3cc2473cf30dcaf5968210df9b3b6d9",
+    ),
+    (
+        "mag_interdiction_sver_final",
+        "f8e0282501238dbe5ddc63e5f6605256c065a3642db5b94358f341dc50d4339e",
+        "e3ff2fc6b205b0b2aeb884976ad84cf55fc0645439c7b945b357656884233449",
     ),
 ];
 

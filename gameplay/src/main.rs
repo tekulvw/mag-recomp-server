@@ -1156,10 +1156,13 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "--dynamic-bodies requires an absolute path",
                 ));
             }
-            if application_id != Some(20231) || !matches!(catalog.match_profile().game_type, 1 | 2)
+            if application_id != Some(20231)
+                || !mag_gameplay::dynamic_collision_runtime::moves_ground_vehicles(
+                    catalog.match_profile().game_type,
+                )
             {
                 return Err(io::Error::other(
-                    "dynamic bodies require retail Acquisition or Domination",
+                    "dynamic bodies require retail Acquisition, Domination or Interdiction",
                 ));
             }
             let bodies = mag_gameplay::dynamic_collision::Catalog::load(path)?;
@@ -1181,10 +1184,13 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "--static-partition requires an absolute path",
                 ));
             }
-            if application_id != Some(20231) || !matches!(catalog.match_profile().game_type, 1 | 2)
+            if application_id != Some(20231)
+                || !mag_gameplay::dynamic_collision_runtime::moves_ground_vehicles(
+                    catalog.match_profile().game_type,
+                )
             {
                 return Err(io::Error::other(
-                    "static partitions require retail Acquisition or Domination",
+                    "static partitions require retail Acquisition, Domination or Interdiction",
                 ));
             }
             mag_gameplay::static_collision_partition::Partition::load(path)
@@ -2058,6 +2064,16 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             }
             registry
                 .validate_domination_static_partitions(&static_partitions)
+                .map_err(io::Error::other)?;
+        }
+        if registry.has_interdiction_ground() {
+            if dynamic_bodies.is_none() {
+                return Err(io::Error::other(
+                    "Interdiction ground vehicles require dynamic bodies",
+                ));
+            }
+            registry
+                .validate_interdiction_static_partitions(&static_partitions)
                 .map_err(io::Error::other)?;
         }
         registry
@@ -3940,7 +3956,7 @@ mod runtime_profile_tests {
         files.write("spawns.json", &spawns);
         assert_eq!(
             run(args()).unwrap_err().to_string(),
-            "dynamic bodies require retail Acquisition or Domination"
+            "dynamic bodies require retail Acquisition, Domination or Interdiction"
         );
         let mut relative = files.args();
         relative.extend(["--dynamic-bodies".to_owned(), "bodies.json".to_owned()]);

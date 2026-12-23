@@ -68,8 +68,9 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
+        let mut messages = self.tick_interdiction_ground(now, wall)?;
         let Some(mut game) = self.interdiction.clone() else {
-            return Ok(Vec::new());
+            return Ok(messages);
         };
         let config = self
             .interdiction_config
@@ -83,7 +84,7 @@ impl<W: Write> Engine<W> {
                 .match_epoch
                 .or_else(|| self.active.as_ref().and_then(|a| a.match_clock_started))
             else {
-                return Ok(Vec::new());
+                return Ok(messages);
             };
             step = game.start(epoch.as_millis() as u32)?;
         }
@@ -111,7 +112,8 @@ impl<W: Write> Engine<W> {
         for record in records {
             self.record(record, wall)?;
         }
-        self.commit_interdiction(game, step, now, wall)
+        messages.extend(self.commit_interdiction(game, step, now, wall)?);
+        Ok(messages)
     }
 
     /// Bots act on the posts the way humans do (docs/interdiction-gameplay.md,

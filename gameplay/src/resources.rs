@@ -315,6 +315,7 @@ impl<W: Write> Engine<W> {
             escalation: None,
             interdiction_config: None,
             interdiction: None,
+            interdiction_ground: None,
             sabotage_structures: None,
             profile_static_resupply: None,
             hospital_rockets: None,

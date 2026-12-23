@@ -1,0 +1,478 @@
+//! SYNTHETIC checks of Interdiction's opt-in APC insertions: loading, the
+//! wreck and respawn wave, and blasts. Every shape and number is invented.
+use super::*;
+use crate::{
+    acquisition_ground_runtime::Vehicle, dynamic_collision::Catalog,
+    dynamic_collision_runtime::RuntimeBindings, match_profiles::Registry, retail_build::V212,
+    spawn_catalog::SpawnCatalog, static_collision_partition::Partition,
+};
+use sha2::{Digest, Sha256};
+
+const MAP: &str = "mag_interdiction_raven_final";
+const APC: u32 = 110;
+/// (spawn type, faction) of the six Domination vehicle variants.
+const VARIANTS: [(u8, u8); 6] = [(3, 0), (3, 1), (3, 2), (7, 0), (7, 1), (7, 2)];
+/// Each side's APC: its vehicle index (never the point's own) and place.
+pub(crate) const SIDES: [(u16, f32); 2] = [(9, 100.), (3, 200.)];
+
+fn sha(value: &Value) -> String {
+    format!("{:x}", Sha256::digest(serde_json::to_vec(value).unwrap()))
+}
+
+fn bodies() -> Catalog {
+    let mut value = crate::synthetic_dynamic_collision::fixture();
+    let mut hulk = value["templates"][0].clone();
+    hulk["id"] = json!("invented-hulk");
+    hulk["roots"].as_array_mut().unwrap().truncate(1);
+    hulk["roots"][0]["id"] = json!("hulk");
+    hulk["roots"][0]["layer"] = json!(27);
+    let templates = value["templates"].as_array_mut().unwrap();
+    for (role, faction) in VARIANTS {
+        let mut vehicle = templates[0].clone();
+        vehicle["id"] = json!(format!("source-{role}-{faction}"));
+        templates.push(vehicle);
+    }
+    templates.push(hulk);
+    Catalog::from_json(&value.to_string()).unwrap()
+}
+
+fn bindings() -> RuntimeBindings {
+    serde_json::from_value(json!({"character_template":"invented-character",
+        "vehicles":VARIANTS.iter().map(|(role, faction)| json!({
+            "vehicle_type_token":APC + u32::from(*role == 7),"faction":faction,
+            "template":format!("source-{role}-{faction}"),"hulk_template":"invented-hulk"}))
+            .collect::<Vec<_>>()}))
+    .unwrap()
+}
+
+fn partition() -> Partition {
+    Partition::from_json(
+        &json!({"format":"mag_static_filter_partition","schema_version":1,"map_name":MAP,
+            "scope":"initial_compiled_collision_and_type1_terrain",
+            "source":{"native_binding_sha256":"a".repeat(64),"root_inventory_sha256":"b".repeat(64),
+                "level_archive_sha256":"c".repeat(64),"compiled_catalog_sha256":"d".repeat(64)},
+            "root_count":1,"root_filters":[{"filter_info":9,"root_count":1}]})
+        .to_string(),
+    )
+    .unwrap()
+}
+
+/// Point 0/2 is team 0/1's APC, point 1/3 its alternate on foot.
+fn spawn_catalog(world: &World, path: &std::path::Path) -> std::path::PathBuf {
+    let mut value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let (_, archive, clv) = V212
+        .levels
+        .iter()
+        .find(|(name, _, _)| *name == MAP)
+        .unwrap();
+    value["source"] = json!(
+        json!({"level_archive_sha256":archive,"level_clv_sha256":clv,
+        "pool_census":{"qualification":"v212_pool_census","engine_sha256":V212.engine,
+            "layer_sha256":"9".repeat(64),"format":"mag_v212_spawn_pool_bindings",
+            "census_sha256":["c".repeat(64)],"joiner":"tools/extraction/join-v212-pool-census.py"}})
+        .to_string()
+    );
+    let map = &mut value["maps"][0];
+    map["spawn_count"] = json!(4);
+    map["runtime_indices_verified"] = json!(true);
+    map["runtime_indices_basis"] = json!("synthetic");
+    map["locations"] = json!(
+        (0..4)
+            .map(|index| json!({"index":index,"token":1000 + index,
+            "kind":if index % 2 == 0 {"vehicle_passenger"} else {"alternate"},
+            "position":{"x":SIDES[index / 2].1 + (index % 2) as f32 * 30.,"y":2.,"z":0.}}))
+            .collect::<Vec<_>>()
+    );
+    for squad in map["squads"].as_array_mut().unwrap() {
+        let first = squad["team"].as_u64().unwrap() * 2;
+        squad["available"] = json!([first, first + 1]);
+        squad["default_spawn"] = json!(first);
+    }
+    value["active"]["available"] = json!([0, 1]);
+    world.write("ground-spawns.json", value)
+}
+
+fn ground_catalog(spawns: &SpawnCatalog) -> Value {
+    let rows: Vec<_> = SIDES
+        .iter()
+        .enumerate()
+        .map(|(team, (index, x))| (team, *index, *x, team * 2, 1000 + team * 2))
+        .collect();
+    json!({"format":"mag_ground_vehicles","schema_version":1,
+        "source":{"spawn_catalog_sha256":spawns.source_sha256().unwrap(),
+            "native_elf_sha256":V212.engine,"index_basis":"server_rule",
+            "native_binding_sha256":"9".repeat(64),"vehicle_properties_sha256":"c".repeat(64),
+            "creation_scope":"native_interdiction_vehicle_source_points"},
+        "vehicles":rows.iter().map(|(team, index, x, point, token)| json!({
+            "index":index,"spawn_point_index":point,"spawn_point_token":token,
+            "vehicle_type_token":APC,"faction":team,"team":team,"modifier":0,
+            "position":{"x":x,"y":2.,"z":0.},"rotation":[0.,0.,0.,1.],
+            "health_quarter_points":800,"passenger_seats":(5..=15).collect::<Vec<u8>>(),
+            "maximum_occupancy":11,
+            "passenger_exit_candidates":[{"ranking_offset":[1.,0.,0.],"position_offset":[3.,0.,0.]}],
+        })).collect::<Vec<_>>(),
+        "vehicle_sources":rows.iter().map(|(team, index, _, point, token)| json!({
+            "vehicle_index":index,"spawn_point_index":point,"spawn_point_token":token,
+            "vehicle_type_token":APC,"spawn_type":3,"user_class":0,"source_family":35,
+            "authored_active":true,"team":team})).collect::<Vec<_>>(),
+        "passenger_spawns":rows.iter().map(|(_, index, _, point, token)| json!({
+            "spawn_point_index":point,"spawn_point_token":token,"vehicle_index":index}))
+            .collect::<Vec<_>>(),
+        "seat_visibility":{"archive_sha256":V212.game_archive,"registry_member_sha256":"2".repeat(64),
+            "vehicles":rows.iter().map(|(_, index, ..)| json!({
+                "vehicle_index":index,"properties_member_sha256":"3".repeat(64),
+                "seats":(5..=15).map(|seat| json!({"seat":seat,"occupant_visible":false}))
+                    .collect::<Vec<_>>()})).collect::<Vec<_>>()}})
+}
+
+fn each_side(row: impl Fn(u8) -> Value) -> Vec<Value> {
+    (0..2).map(row).collect()
+}
+
+struct Inputs {
+    row: Value,
+    ground: Value,
+    rules: Value,
+}
+
+fn inputs(world: &World) -> Inputs {
+    // Writes the base spawn catalog `interdiction_files` starts from.
+    drop(world.engine());
+    let [spawns, config, collision] = interdiction_files(world, MAP, [1000, 1000]);
+    let spawns = spawn_catalog(world, &spawns);
+    let ground = ground_catalog(&SpawnCatalog::load(&spawns).unwrap());
+    let ground_bytes = serde_json::to_vec(&ground).unwrap();
+    let damage = json!({"friendly_fire_multiplier":0.5,
+        "profiles":each_side(|faction| json!({"vehicle_type_token":APC,"faction":faction,
+            "max_health":200.,"critical_loss_percent_per_second":10.,
+            "armor":{"rating":0.,"prevention":0.,"coverage":[0.,0.,0.,0.]}})),
+        "areas":vec![json!({"armor_area":0,"multiplier":1.}); 11]});
+    let mut areas =
+        crate::acquisition_frag_ground::Catalog::synthetic_v212_domination([APC, APC + 1]);
+    areas["source"]["dynamic_catalog_sha256"] = json!(bodies().fingerprint());
+    let spawn_sha = ground["source"]["spawn_catalog_sha256"].clone();
+    let rules = json!({"schema":"mag_interdiction_ground_v1","map_name":MAP,
+        "native_elf_sha256":V212.engine,"spawn_catalog_sha256":spawn_sha,
+        "ground_catalog_sha256":format!("{:x}", Sha256::digest(&ground_bytes)),
+        "team_interval_ms":[20000,20000],
+        "ground_damage":{"path":"ground-damage.json","sha256":sha(&damage)},
+        "blast_areas":{"path":"blast-areas.json","sha256":sha(&areas)},
+        "vehicles":each_side(|faction| json!({"vehicle_type_token":APC,"faction":faction,
+            "maximum_health_quarter_points":800,
+            "capabilities":{"delivered_inert_seconds":null,"hulk_template":"invented-hulk",
+                "destruction":{"damage":300.,"full_radius":8.,"half_radius":7.}}}))});
+    world.write("ground-damage.json", damage);
+    world.write("blast-areas.json", areas);
+    let mut rows = [u32::MAX; 32];
+    rows[6] = (1 << 22) | (1 << 21);
+    let row = json!({"profile_id":"interdiction-ground","spawn_catalog":spawns,
+        "interdiction_config":config,"collision_world":collision,
+        "collision_filter_rows":world.write("rows.json", json!(rows)),
+        "ground_vehicles":world.write("ground.json", ground.clone()),
+        "interdiction_ground":world.write("interdiction-ground.json", rules.clone())});
+    Inputs { row, ground, rules }
+}
+
+fn registry(world: &World, row: Value) -> Result<Registry, String> {
+    Registry::load(world.write(
+        "ground-profiles.json",
+        json!({"format":"mag_match_profiles_v1","profiles":[row]}),
+    ))
+    .map_err(|error| error.to_string())
+}
+
+/// An idle worker whose own map is the Interdiction map, as it is deployed.
+fn idle(row: &Value) -> Engine<Vec<u8>> {
+    let spawns = SpawnCatalog::load(row["spawn_catalog"].as_str().unwrap()).unwrap();
+    let resources = crate::EngineResources::for_application(
+        crate::resources::tests::retail_items(),
+        spawns,
+        None,
+        crate::resources::tests::wire_profiles(),
+        20231,
+    )
+    .unwrap();
+    let mut engine = Engine::from_resources(Vec::new(), 10_000_000, resources);
+    // Vehicle hits read the rounds' combat rows.
+    engine.item_catalog = crate::human_kill_reward_tests::vehicle_grenade_items_with_cover(100.);
+    engine
+}
+
+/// A started match: player `t` is team `t`, standing at x = 0.
+pub(crate) fn started(world: &World) -> Engine<Vec<u8>> {
+    let inputs = inputs(world);
+    let mut engine = idle(&inputs.row)
+        .with_dynamic_collision_bodies(bodies(), bindings())
+        .unwrap()
+        .with_acquisition_static_partitions(vec![partition()])
+        .unwrap()
+        .with_match_profiles(registry(world, inputs.row).unwrap())
+        .unwrap();
+    engine.enable_protocol_1793(
+        OptIn::from_value(Some("1")).unwrap(),
+        LiveConfig::default()
+            .with_vehicles(Some("ground"), None, None)
+            .unwrap(),
+    );
+    start_interdiction(&mut engine, "interdiction-ground");
+    let armed = crate::human_kill_reward_tests::fixture();
+    let armed = crate::human_kill_reward_tests::victim(&armed);
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.spawned_loadout.clone_from(&armed.spawned_loadout);
+        actor.current_inventory_handle = armed.current_inventory_handle;
+    }
+    for player in 0..2 {
+        stand(&mut engine, player, 0.);
+    }
+    engine
+}
+
+pub(crate) fn apc(engine: &Engine<Vec<u8>>, team: usize) -> Vehicle {
+    let ground = engine.ground_runtime.as_ref().unwrap();
+    ground.get(SIDES[team].0).unwrap().clone()
+}
+
+fn health(engine: &Engine<Vec<u8>>, player: u16) -> Option<u16> {
+    engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|actor| actor.reservation.player == player)
+        .unwrap()
+        .life
+        .damage_health()
+        .map(|(_, health)| health)
+}
+
+fn run(engine: &mut Engine<Vec<u8>>, from: u64, to: u64) {
+    for now in (from..=to).step_by(100) {
+        engine.tick_match_clock(at(now), 1).unwrap();
+    }
+}
+
+#[test]
+fn a_profile_opts_in_with_its_vehicles_and_their_rules_together() {
+    let world = World::new();
+    let Inputs { row, rules, ground } = inputs(&world);
+    assert!(
+        registry(&world, row.clone())
+            .unwrap()
+            .has_interdiction_ground()
+    );
+    for field in ["ground_vehicles", "interdiction_ground"] {
+        let mut one = row.clone();
+        one.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            registry(&world, one).err().unwrap(),
+            "interdiction_ground_requires_interdiction_ground_vehicles",
+            "{field}"
+        );
+    }
+    for (field, value, code) in [
+        (
+            "team_interval_ms",
+            json!([20000, 5000]),
+            "interdiction_ground_wave_interval_mismatch",
+        ),
+        (
+            "ground_catalog_sha256",
+            json!("0".repeat(64)),
+            "interdiction_ground_source_mismatch",
+        ),
+        (
+            "map_name",
+            json!("another_map"),
+            "interdiction_ground_source_mismatch",
+        ),
+        (
+            "vehicles",
+            json!([rules["vehicles"][0]]),
+            "unbound_interdiction_ground_vehicle",
+        ),
+    ] {
+        let mut changed = rules.clone();
+        changed[field] = value;
+        world.write("interdiction-ground.json", changed);
+        assert_eq!(
+            registry(&world, row.clone()).err().unwrap(),
+            code,
+            "{field}"
+        );
+    }
+    world.write("interdiction-ground.json", rules.clone());
+    let mut plain = row.clone();
+    plain
+        .as_object_mut()
+        .unwrap()
+        .remove("collision_filter_rows");
+    assert_eq!(
+        registry(&world, plain).err().unwrap(),
+        "interdiction_ground_requires_filter_rows"
+    );
+    // One side's APCs alone, or the v1.0 seats, are not an insertion catalog.
+    let spawns = SpawnCatalog::load(row["spawn_catalog"].as_str().unwrap()).unwrap();
+    let load = |value: &Value| {
+        crate::ground_vehicles::Catalog::from_json(&value.to_string(), &spawns)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    load(&ground).unwrap();
+    let mut single = ground.clone();
+    for list in ["vehicles", "vehicle_sources", "passenger_spawns"] {
+        single[list].as_array_mut().unwrap().truncate(1);
+    }
+    single["seat_visibility"]["vehicles"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    assert!(load(&single).is_err());
+    let mut domination = ground.clone();
+    domination["source"]["creation_scope"] = json!("native_domination_vehicle_source_points");
+    assert!(load(&domination).is_err());
+}
+
+#[test]
+fn the_worker_needs_the_vehicles_bodies_and_the_maps_partition() {
+    let world = World::new();
+    let row = inputs(&world).row;
+    let load = || registry(&world, row.clone()).unwrap();
+    assert_eq!(
+        idle(&row).with_match_profiles(load()).err(),
+        Some("interdiction_ground_requires_dynamic_bodies")
+    );
+    assert_eq!(
+        idle(&row)
+            .with_dynamic_collision_bodies(bodies(), bindings())
+            .unwrap()
+            .with_match_profiles(load())
+            .err(),
+        Some("match_profile_interdiction_static_partition_missing")
+    );
+}
+
+#[test]
+fn a_destroyed_apc_blasts_wrecks_and_returns_with_its_teams_wave() {
+    let world = World::new();
+    let mut engine = started(&world);
+    run(&mut engine, 100, 1000);
+    let before = apc(&engine, 1);
+    assert_eq!((before.state, before.health_quarter_points), (2, 800));
+    assert!(records(&engine, "interdiction_ground_update").is_empty());
+    // Player 0 stands beside team 1's APC; player 1 is far away.
+    stand(&mut engine, 0, SIDES[1].1 + 4.);
+    let key = before.key;
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground
+        .apply_explosion_damage(key, 500., 0x0380_0000)
+        .unwrap();
+    run(&mut engine, 1100, 3000);
+    assert_ne!(apc(&engine, 1).state, 2);
+    assert_ne!(
+        health(&engine, 0),
+        Some(400),
+        "the wreck's blast reaches player 0"
+    );
+    assert_eq!(health(&engine, 1), Some(400));
+    assert_eq!(apc(&engine, 0), {
+        let mut own = apc(&engine, 0);
+        own.state = 2;
+        own.health_quarter_points = 800;
+        own
+    });
+    let mut waited = false;
+    let mut now = 3100;
+    while now < 90_000 && apc(&engine, 1).state != 2 {
+        engine.tick_match_clock(at(now), 1).unwrap();
+        waited |= apc(&engine, 1).state == 6;
+        now += 100;
+    }
+    let after = apc(&engine, 1);
+    assert!(waited, "a destroyed APC waits for a wave");
+    assert_eq!((after.state, after.health_quarter_points), (2, 800));
+    assert_eq!(now.saturating_sub(100) % 20_000, 0, "{now}");
+    assert!(!records(&engine, "interdiction_ground_update").is_empty());
+}
+
+#[test]
+fn a_new_round_starts_the_vehicle_clocks_again() {
+    let world = World::new();
+    let mut engine = started(&world);
+    run(&mut engine, 100, 500);
+    let key = apc(&engine, 0).key;
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground.apply_explosion_damage(key, 500., u32::MAX).unwrap();
+    run(&mut engine, 600, 1500);
+    assert!(
+        engine
+            .interdiction_ground
+            .as_ref()
+            .unwrap()
+            .vehicle_waves
+            .is_some()
+    );
+    engine.reset_objective_world();
+    assert!(
+        engine
+            .interdiction_ground
+            .as_ref()
+            .unwrap()
+            .vehicle_waves
+            .is_none()
+    );
+}
+
+#[test]
+fn ground_vehicles_stay_off_without_the_opt_in() {
+    let world = World::new();
+    let mut engine = interdiction_world(&world);
+    assert!(engine.interdiction_ground.is_none());
+    run(&mut engine, 100, 500);
+    assert!(engine.ground_runtime.is_none());
+}
+
+/// A frag beside an APC takes its vehicle damage from the static world's
+/// line of sight: a wall between them stops it.
+#[test]
+fn a_frag_damages_an_apc_in_its_line_of_sight() {
+    use crate::projectile::{ProjectileTerminal, ProjectileTerminalReason};
+    let world = World::new();
+    let mut engine = started(&world);
+    let actor = engine.active.as_ref().unwrap();
+    let (index, x) = SIDES[usize::from(1 - actor.team())];
+    let frag = |engine: &Engine<Vec<u8>>| {
+        engine
+            .prepare_ground_frag(
+                engine.active.as_ref().unwrap(),
+                engine.ground_runtime.as_ref().unwrap(),
+                None,
+                &[ProjectileTerminal {
+                    item_id: 4,
+                    slot: 1,
+                    generation: 1,
+                    position: Some(CharacterPosition { x, y: 2., z: 3. }),
+                    reason: ProjectileTerminalReason::ReportedDetonation,
+                }],
+                at(1000),
+            )
+            .unwrap()
+    };
+    let hit = frag(&engine);
+    let after = hit.after.unwrap();
+    assert!(after.get(index).unwrap().health_quarter_points < 800);
+    assert!(hit.packet.is_some());
+    let x = f64::from(x);
+    engine.collision_world = Some(
+        crate::collision::CollisionWorld::from_bytes(
+            &serde_json::to_vec(&json!({"format":"mag_collision_world","schema_version":1,
+                "coordinate_space":"world","metadata":{"map_name":MAP,"build":"synthetic",
+                    "coverage":"provisional","provenance":["synthetic"],"unknowns":["Invented"]},
+                "instances":[{"id":"wall","triangles":[[0,1,2],[0,2,3]],"vertices_xyz":
+                    [[x - 20.,-5.,2.],[x + 20.,-5.,2.],[x + 20.,30.,2.],[x - 20.,30.,2.]]}]}))
+            .unwrap(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let covered = frag(&engine);
+    assert!(covered.packet.is_none(), "{:?}", covered.audit);
+}

@@ -135,6 +135,7 @@ mod incapacitation_runtime;
 #[cfg(test)]
 mod incapacitation_tests;
 mod interdiction_config;
+mod interdiction_ground;
 mod interdiction_rules;
 pub mod leadership_passives;
 pub mod leadership_progression;
@@ -1599,6 +1600,8 @@ pub struct Engine<W: Write> {
     escalation: Option<escalation_match_flow::EscalationMatch>,
     interdiction_config: Option<std::sync::Arc<interdiction_config::Config>>,
     interdiction: Option<interdiction_rules::Interdiction>,
+    /// Interdiction's ground vehicles; `None` unless its profile opts in.
+    interdiction_ground: Option<interdiction_ground::Runtime>,
     /// Collision the Sabotage objectives place in their current states.
     sabotage_structures: Option<sabotage_structures::Runtime>,
     /// Static supply points a Sabotage, Escalation or Interdiction profile names.
@@ -1701,7 +1704,9 @@ impl<W: Write> Engine<W> {
     }
     fn ground_gunner_accepts_ground_target(&self, actor: &Active) -> bool {
         match self.ground_gunner_kind(actor) {
-            Some(ground_turrets::PolicyKind::Apc) => self.domination_gameplay.is_some(),
+            Some(ground_turrets::PolicyKind::Apc) => {
+                self.domination_gameplay.is_some() || self.interdiction_ground.is_some()
+            }
             Some(ground_turrets::PolicyKind::Escort) => self.acquisition_gameplay.is_some(),
             None => false,
         }
@@ -2512,13 +2517,16 @@ impl<W: Write> Engine<W> {
         self.v212
             .is_some_and(|dialect| !dialect.config().indices.vehicles().ground_sent(index))
     }
-    /// Whether ground vehicle `index` of a Domination world exists only in
-    /// the simulation, because no client was sent it. Such a vehicle keeps
-    /// its motor-pool cycle and wave, but has no collision body (so blasts and
+    /// Whether ground vehicle `index` of a Domination or Interdiction world
+    /// exists only in the simulation, because no client was sent it. Such a
+    /// vehicle keeps its respawn cycle and wave, but has no collision body (so blasts and
     /// projectiles pass it), and never blasts, moves or crushes a character.
     /// Objectives and scoring do not read vehicles.
-    pub(crate) fn unsent_domination_ground(&self, index: u16) -> bool {
-        self.match_profile().game_type == 2 && self.v212_ground_hidden(index)
+    pub(crate) fn unsent_ground(&self, index: u16) -> bool {
+        matches!(
+            self.match_profile().game_type,
+            2 | teams::INTERDICTION_GAME_TYPE
+        ) && self.v212_ground_hidden(index)
     }
     /// Whether a 1793 world's clients never receive its helicopters (the
     /// `helo` family off).
@@ -3161,6 +3169,9 @@ impl<W: Write> Engine<W> {
                 }
                 if teams == teams::TeamCount::THREE {
                     configured["escalation_rules"] = json!(escalation.is_some());
+                }
+                if self.interdiction_ground.is_some() {
+                    configured["interdiction_ground"] = json!(true);
                 }
                 self.record(configured, wall_secs)?;
                 self.escalation = escalation;

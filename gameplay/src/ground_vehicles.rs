@@ -387,6 +387,10 @@ fn operational_state() -> u8 {
 
 const V212_SOURCE_SET: &str = "retail-v2.12";
 
+/// Interdiction's creation scope: every vehicle is one side's APC insertion
+/// (spawn type 3), and both sides have some. Only 2.12 has the mode.
+const INSERTION_SCOPE: &str = "native_interdiction_vehicle_source_points";
+
 /// The population and seat shapes a catalog's build fixes.
 ///
 /// v1.0 shapes are engine facts proven for that build: sixteen Domination
@@ -546,6 +550,11 @@ impl Catalog {
         value.vehicles.sort_by_key(|v| v.index);
         Ok(value)
     }
+    /// Interdiction's two-sided APC insertions ([`INSERTION_SCOPE`]).
+    pub(crate) fn has_interdiction_insertions(&self) -> bool {
+        self.source.creation_scope.as_deref() == Some(INSERTION_SCOPE)
+    }
+
     pub(crate) fn has_turrets(&self) -> bool {
         !self.turret_policies.is_empty()
     }
@@ -636,7 +645,11 @@ impl Catalog {
         let domination = policy.game_type == 2;
         let scope = self.source.creation_scope.as_deref();
         let domination_scope = scope == Some("native_domination_vehicle_source_points");
-        if domination != domination_scope || (!domination && policy.game_type != 1) {
+        let interdiction = policy.game_type == crate::teams::INTERDICTION_GAME_TYPE;
+        if domination != domination_scope
+            || interdiction != self.has_interdiction_insertions()
+            || (!domination && !interdiction && policy.game_type != 1)
+        {
             return Err("ground_vehicles_require_matching_profile_scope");
         }
         let acquisition_apc_crew = self.has_acquisition_apc_crew();
@@ -658,6 +671,19 @@ impl Catalog {
                 || self.seat_visibility.is_none())
         {
             return Err("invalid_acquisition_apc_crew_scope");
+        }
+        if interdiction {
+            let apcs = crew_roles(3);
+            if !self.v212
+                || self.schema_version != 1
+                || self.vehicles.len() != apcs
+                || self.vehicle_sources.len() != apcs
+                || self.passenger_spawns.len() != apcs
+                || !matches!(self.driver_seats.len(), n if n == 0 || n == apcs)
+                || (0..2).any(|team| self.vehicles.iter().all(|vehicle| vehicle.team != team))
+            {
+                return Err("incomplete_interdiction_ground_vehicle_population");
+            }
         }
         let domination_drivers = domination && !self.driver_seats.is_empty();
         if domination
@@ -688,6 +714,7 @@ impl Catalog {
                 "native_requested_free_slot_hidden_state0"
                     | "native_vehicle_source_points"
                     | "native_domination_vehicle_source_points"
+                    | INSERTION_SCOPE
             )
         }) {
             return Err("invalid_ground_vehicle_creation_scope");
@@ -696,7 +723,11 @@ impl Catalog {
         if !self.vehicle_sources.is_empty()
             && !matches!(
                 scope,
-                Some("native_vehicle_source_points" | "native_domination_vehicle_source_points")
+                Some(
+                    "native_vehicle_source_points"
+                        | "native_domination_vehicle_source_points"
+                        | INSERTION_SCOPE
+                )
             )
         {
             return Err("vehicle_source_qualification_required");
@@ -705,7 +736,18 @@ impl Catalog {
             let vehicle = self
                 .vehicle(source.vehicle_index)
                 .ok_or("unknown_vehicle_source_identity")?;
-            let source_kind_valid = if domination {
+            let source_kind_valid = if interdiction {
+                source.authored_active
+                    && (source.spawn_type, source.user_class) == (3, 0)
+                    && self.has_passenger_spawn_binding(vehicle)
+                    && spawns.point(source.spawn_point_index).is_some_and(|point| {
+                        point.active
+                            && matches!(
+                                point.kind,
+                                crate::spawn_catalog::SpawnKind::VehiclePassenger
+                            )
+                    })
+            } else if domination {
                 source.authored_active
                     && match (source.spawn_type, source.user_class, source.team) {
                         (3, 0, 0) => {
@@ -792,14 +834,14 @@ impl Catalog {
             return Err("invalid_domination_ground_vehicle_load_order");
         }
         let mut drivers = BTreeSet::new();
-        let driver_spawn_type = if domination { 3 } else { 9 };
+        let driver_spawn_type = if domination || interdiction { 3 } else { 9 };
         for driver in &self.driver_seats {
             let vehicle = self
                 .vehicle(driver.vehicle_index)
                 .ok_or("unknown_ground_driver_vehicle")?;
             if !drivers.insert(driver.vehicle_index)
                 || driver.seat >= 16
-                || ((domination || acquisition_apc_crew) && driver.seat != 0)
+                || ((domination || interdiction || acquisition_apc_crew) && driver.seat != 0)
                 || !driver.maximum_speed_mps.is_finite()
                 || driver.maximum_speed_mps <= 0.
                 || vehicle.passenger_seats.contains(&driver.seat)
@@ -871,6 +913,9 @@ impl Catalog {
                 policy.defending_faction
             };
             let source = source_points.get(&v.index);
+            if interdiction && !shape.apc_passengers(v) {
+                return Err("invalid_interdiction_apc_seats");
+            }
             if domination_drivers {
                 let invalid_seats = if drivers.contains(&v.index) {
                     !shape.apc_passengers(v)
@@ -999,7 +1044,11 @@ impl Catalog {
             |hash: &str| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
         if !matches!(
             self.source.creation_scope.as_deref(),
-            Some("native_vehicle_source_points" | "native_domination_vehicle_source_points")
+            Some(
+                "native_vehicle_source_points"
+                    | "native_domination_vehicle_source_points"
+                    | INSERTION_SCOPE
+            )
         ) || !valid_hash(&visibility.archive_sha256)
             || !valid_hash(&visibility.registry_member_sha256)
         {

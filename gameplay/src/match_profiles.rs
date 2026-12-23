@@ -195,6 +195,10 @@ struct Source {
     escalation_config: Option<PathBuf>,
     /// Explicit two-team Interdiction posts and ticket rules (1793 only).
     interdiction_config: Option<PathBuf>,
+    /// Interdiction's vehicle rules (`mag_interdiction_ground_v1`), required
+    /// by and only valid with this row's `ground_vehicles`.
+    #[serde(default)]
+    interdiction_ground: Option<PathBuf>,
     bunker_placement: Option<PathBuf>,
     bunker_structure: Option<PathBuf>,
     bunker_allocation: Option<PathBuf>,
@@ -241,6 +245,7 @@ impl Source {
             domination_gameplay,
             escalation_config,
             interdiction_config,
+            interdiction_ground,
             bunker_placement,
             bunker_structure,
             bunker_allocation,
@@ -269,6 +274,7 @@ impl Source {
                 domination_gameplay,
                 escalation_config,
                 interdiction_config,
+                interdiction_ground,
                 bunker_placement,
                 bunker_structure,
                 bunker_allocation,
@@ -391,6 +397,7 @@ struct Loaded {
     domination: Option<domination_gameplay_provider::World>,
     escalation: Option<Arc<escalation_config::Config>>,
     interdiction: Option<Arc<interdiction_config::Config>>,
+    interdiction_ground: Option<Arc<interdiction_ground::Setup>>,
     bunkers: Option<structures::BunkerWorld>,
     hospital_turret_source: Option<Arc<[u8]>>,
     hospital_rocket_source: Option<Arc<[u8]>>,
@@ -466,6 +473,9 @@ impl Registry {
                 }
                 if let Some(world) = &profile.domination {
                     bindings.validate_ground_hulks(vehicles, &world.state.ground_capabilities)?;
+                }
+                if let Some(setup) = &profile.interdiction_ground {
+                    setup.validate_bodies(catalog, bindings, vehicles)?;
                 }
             }
             if let Some(world) = &profile.domination
@@ -597,11 +607,17 @@ impl Registry {
                     || source.acquisition_gameplay.is_some()
                     || source.domination_gameplay.is_some()
                     || source.domination_round.is_some()
-                    || source.ground_vehicles.is_some()
                     || source.sabotage_structures.is_some()
                     || (source.active_abilities.is_some() && !source.active_abilities_disabled))
             {
                 return Err(io::Error::other("interdiction_profile_unsupported_input"));
+            }
+            if source.interdiction_ground.is_some()
+                != (is_interdiction && source.ground_vehicles.is_some())
+            {
+                return Err(io::Error::other(
+                    "interdiction_ground_requires_interdiction_ground_vehicles",
+                ));
             }
             let interdiction = source
                 .interdiction_config
@@ -885,6 +901,17 @@ impl Registry {
                 .ground_vehicles
                 .as_ref()
                 .map(|p| ground_vehicles::Catalog::load(p, &spawns))
+                .transpose()?;
+            let interdiction_ground = source
+                .interdiction_ground
+                .as_ref()
+                .zip(vehicles.as_ref())
+                .map(|(path, grounds)| {
+                    let world = collision.as_ref().ok_or_else(|| {
+                        io::Error::other("interdiction_ground_requires_static_world")
+                    })?;
+                    interdiction_ground::Setup::load(path, &spawns, grounds, world).map(Arc::new)
+                })
                 .transpose()?;
             let (
                 acquisition,
@@ -1174,6 +1201,7 @@ impl Registry {
                     domination,
                     escalation,
                     interdiction,
+                    interdiction_ground,
                     bunkers,
                     hospital_turret_source,
                     hospital_rocket_source,
@@ -1617,6 +1645,16 @@ impl Registry {
         items: &item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         for profile in self.profiles.values_mut() {
+            if let Some(setup) = &profile.interdiction_ground {
+                let grounds = profile
+                    .vehicles
+                    .as_mut()
+                    .ok_or("ground_turret_catalog_required")?;
+                setup
+                    .bind_turrets(grounds, &profile.spawns, items)
+                    .map_err(|_| "invalid_match_profile_ground_turrets")?;
+                continue;
+            }
             let escort_or_domination = profile.ground_turret_source.as_deref();
             let acquisition_apc = profile.acquisition_apc_turret_source.as_deref();
             if escort_or_domination.is_none() && acquisition_apc.is_none() {
@@ -1668,7 +1706,10 @@ impl Registry {
         if wire.application_id() != 20231 || items.application_id() != 20231 {
             return Err("match_profiles_require_explicit_retail_application");
         }
-        if self.has_acquisition_gameplay() || self.has_domination_gameplay() {
+        if self.has_acquisition_gameplay()
+            || self.has_domination_gameplay()
+            || self.has_interdiction_ground()
+        {
             items.retail_combat()?;
         }
         for loaded in self.profiles.values() {
@@ -1951,6 +1992,34 @@ impl Registry {
         Ok(())
     }
 
+    /// Whether any Interdiction profile has ground vehicles.
+    pub fn has_interdiction_ground(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|profile| profile.interdiction_ground.is_some())
+    }
+
+    /// Vehicles never meet static geometry in the queries that clear a
+    /// respawning vehicle's place; each Interdiction map with vehicles needs
+    /// the partition that says so.
+    pub fn validate_interdiction_static_partitions<'a>(
+        &self,
+        partitions: impl IntoIterator<Item = &'a static_collision_partition::Partition> + Clone,
+    ) -> Result<(), &'static str> {
+        for profile in self.profiles.values() {
+            let Some(setup) = &profile.interdiction_ground else {
+                continue;
+            };
+            partitions
+                .clone()
+                .into_iter()
+                .find(|p| p.map_name() == profile.spawns.map_name())
+                .ok_or("match_profile_interdiction_static_partition_missing")?
+                .require_excluded(6, &setup.filter_rows)?;
+        }
+        Ok(())
+    }
+
     pub fn has_acquisition_gameplay(&self) -> bool {
         self.profiles
             .values()
@@ -2131,8 +2200,16 @@ impl<W: Write> Engine<W> {
             if registry.has_projectile_contacts() {
                 return Err("acquisition_projectile_contacts_require_dynamic_bodies");
             }
+            if registry.has_interdiction_ground() {
+                return Err("interdiction_ground_requires_dynamic_bodies");
+            }
         }
         registry.validate_domination_static_partitions(
+            self.acquisition_static_partitions
+                .values()
+                .map(AsRef::as_ref),
+        )?;
+        registry.validate_interdiction_static_partitions(
             self.acquisition_static_partitions
                 .values()
                 .map(AsRef::as_ref),
@@ -2277,6 +2354,13 @@ impl<W: Write> Engine<W> {
                     .ok_or("domination_gameplay_requires_ground_vehicles")?,
             )?;
         }
+        if let Some(setup) = &loaded.interdiction_ground {
+            setup.configure(
+                ground_runtime
+                    .as_mut()
+                    .ok_or("interdiction_ground_requires_ground_vehicles")?,
+            )?;
+        }
         self.record(
             json!({"op":"match_profile_selected","selected_match":selected,
                 "character_weapons":character_weapons}),
@@ -2329,6 +2413,9 @@ impl<W: Write> Engine<W> {
         self.install_escalation_config(loaded.escalation);
         self.interdiction_config = loaded.interdiction;
         self.interdiction = None;
+        self.interdiction_ground = loaded
+            .interdiction_ground
+            .map(interdiction_ground::Runtime::new);
         self.projectile_contacts = match (&self.acquisition_gameplay, &loaded.domination) {
             (Some(runtime), None) => runtime.setup.projectile_contacts.clone(),
             (None, Some(world)) => world.state.projectile_contacts.clone(),
@@ -3512,6 +3599,7 @@ mod tests {
                 domination: None,
                 escalation: None,
                 interdiction: None,
+                interdiction_ground: None,
                 bunkers: None,
                 hospital_turret_source: None,
                 hospital_rocket_source: None,

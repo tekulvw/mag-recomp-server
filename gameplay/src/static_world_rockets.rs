@@ -8,12 +8,15 @@
 //! stance anchor lies inside the authored outer radius with the authored
 //! falloff, unless static geometry stands between the blast and that anchor.
 //! Friendly fire, armour, statistics and rewards follow the ordinary rocket
-//! Character callback.
+//! Character callback. Interdiction's ground vehicles, when its profile has
+//! them, stop a flight and take the blast's vehicle damage too.
 use super::*;
 use crate::{
     acquisition_character_effects::{Request, Target},
     collision::CollisionWorld,
     domination_structural_world::CHARACTER_BLAST_ANCHOR_HEIGHT_M,
+    dynamic_collision::Snapshot,
+    projectile_contact::{ConvexObstacle, Coverage, sweep_capsule},
     projectile_scene::OwnedObstacleId,
 };
 
@@ -21,6 +24,8 @@ use crate::{
 const QUERY_BUDGET: usize = 1_000_000;
 /// The obstacle root reported for a Character body contact.
 pub(super) const CHARACTER_ROOT: &str = "static_world_character";
+/// The vehicle body projectiles pass through.
+const PHANTOM_VEHICLE_ROOT: &str = "wheel";
 
 /// One living on-foot Character as a vertical capsule from its feet.
 #[derive(Clone, Copy, Debug)]
@@ -180,6 +185,10 @@ impl<W: Write> Engine<W> {
         flights: &[Flight],
         now_ms: u64,
     ) -> Vec<Result<Step, &'static str>> {
+        let vehicles = match self.static_rocket_vehicles() {
+            Ok(vehicles) => vehicles,
+            Err(code) => return flights.iter().map(|_| Err(code)).collect(),
+        };
         flights
             .iter()
             .map(|flight| {
@@ -191,10 +200,27 @@ impl<W: Write> Engine<W> {
                     .collect();
                 let mut budget = QUERY_BUDGET;
                 flight.step(now_ms, None, None, |sweep| {
-                    static_contact(world, &bodies, sweep, &mut budget)
+                    let hit = static_contact(world, &bodies, sweep, &mut budget)?;
+                    let Some((snapshot, row)) = &vehicles else {
+                        return Ok(hit);
+                    };
+                    Ok(nearer(hit, vehicle_contact(snapshot, *row, sweep)?))
                 })
             })
             .collect()
+    }
+
+    /// The current vehicle bodies and the projectile query row, in a match
+    /// with Interdiction ground vehicles.
+    fn static_rocket_vehicles(&self) -> Result<Option<(Snapshot, u32)>, &'static str> {
+        let Some(runtime) = &self.interdiction_ground else {
+            return Ok(None);
+        };
+        let rows = &runtime.setup.filter_rows;
+        Ok(Some((
+            self.dynamic_collision_snapshot(rows[6])?,
+            rows[crate::collision::PROJECTILE_QUERY_LAYER],
+        )))
     }
 
     pub(super) fn prepare_static_rocket_effects(
@@ -219,10 +245,28 @@ impl<W: Write> Engine<W> {
         )?;
         let native = self.owned_acquisition_characters();
         let character = self.prepare_rocket_character_effects(source, &effects, &native, now)?;
+        let ground = self
+            .interdiction_ground
+            .is_some()
+            .then(|| {
+                self.prepare_underbarrel_acquisition_ground(
+                    source,
+                    position,
+                    flight.variant.vehicle_damage(),
+                    blast,
+                    now,
+                )
+            })
+            .transpose()?
+            .map(|candidate| GroundRocketCandidate {
+                after: candidate.after,
+                packet: candidate.packet,
+                audit: candidate.audit,
+            });
         Ok(Effects {
             character,
             native,
-            ground: None,
+            ground,
             helo: None,
             hospital: None,
         })
@@ -288,6 +332,53 @@ pub(super) fn static_contact(
         center: std::array::from_fn(|axis| delta[axis].mul_add(fraction, sweep.start[axis])),
         normal,
     }))
+}
+
+/// First contact of the rocket's own capsule with a vehicle or wreck. The
+/// wheel box is a phantom to projectiles.
+fn vehicle_contact(
+    snapshot: &Snapshot,
+    row: u32,
+    sweep: CapsuleSweep,
+) -> Result<Option<OwnedContact>, &'static str> {
+    let vehicles: Vec<_> = snapshot
+        .bodies()
+        .iter()
+        .filter(|body| {
+            body.target.kind == TargetKind::GroundVehicle
+                && body.root != PHANTOM_VEHICLE_ROOT
+                && row & (1 << body.layer) != 0
+        })
+        .map(|body| ConvexObstacle {
+            target: body.target,
+            root: &body.root,
+            shape: &body.shape,
+            pose: body.pose,
+        })
+        .collect();
+    let limits = QueryLimits::default();
+    let mut budget = limits.max_support_points;
+    Ok(sweep_capsule(
+        sweep,
+        Coverage::CompleteCurrent,
+        &[],
+        &vehicles,
+        limits,
+        &mut budget,
+    )?
+    .map(|contact| OwnedContact {
+        obstacle: contact.obstacle.into(),
+        fraction: contact.fraction,
+        center: contact.center,
+        normal: contact.normal,
+    }))
+}
+
+fn nearer(first: Option<OwnedContact>, second: Option<OwnedContact>) -> Option<OwnedContact> {
+    match (first, second) {
+        (Some(first), Some(second)) if second.fraction < first.fraction => Some(second),
+        (first, second) => first.or(second),
+    }
 }
 
 /// Character doses from one blast at `origin`: authored falloff from the

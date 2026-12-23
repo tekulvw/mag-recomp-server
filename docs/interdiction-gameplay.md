@@ -84,14 +84,48 @@ Rockets and frags: with `character_damage_rules` (the level's own friendly-fire
 factor), stock launchers and frag grenades hurt Characters against the static
 collision world, as in Sabotage. Without the file they do no damage.
 
-Vehicle spawning/driving/turrets, mortar damage/repair and tactical ability
-effects, profile-qualified collision/navigation, native objective-pool indices,
-Interdiction-specific reward attribution and native match acceptance require
-further integration. Ordinary activation and secured reward callbacks use
-the shared deduplicated receipt path for attributed objective entries.
+Mortar damage/repair and tactical ability effects, profile-qualified
+collision/navigation, native objective-pool indices, Interdiction-specific
+reward attribution and native match acceptance require further integration.
+Ordinary activation and secured reward callbacks use the shared deduplicated
+receipt path for attributed objective entries.
 The first connected slice must describe those omissions when selected, rather
 than advertise complete Interdiction support. Missing explicit resources fail
 before match allocation; default worlds retain their current behavior.
+
+## Vehicles
+
+Each squad's first spawn is an APC insertion: eight per side, on both sides.
+They are off by default. A profile turns them on by naming **both** its
+`ground_vehicles` catalog and an `interdiction_ground` file; one without the
+other, or either in another mode, is refused at load.
+
+- **Catalog.** `mag_ground_vehicles` with creation scope
+  `native_interdiction_vehicle_source_points`: only operational APC insertions
+  (spawn type 3), each bound to an active `vehicle_passenger` point, on both
+  teams, with the 2.12 passenger seats (5 to 15, capacity 11). Driver seat 0 is
+  given to every APC or to none.
+- **Rules.** `mag_interdiction_ground_v1` binds the map, engine image, spawn
+  catalog and ground catalog by digest, and gives `team_interval_ms` (must equal
+  the profile's `spawn_wave_ms`), `ground_damage`, `blast_areas` (the six 2.12
+  Domination vehicle variants; hit areas belong to the vehicle, not the map),
+  optional `ground_turrets` (`mag_interdiction_apc_turrets_v1`), optional
+  `repair_tool`, and each APC variant's maximum health, wreck template and wreck
+  blast. Each named file carries its SHA-256.
+- **Worker inputs.** `--dynamic-bodies` with the APCs, their wrecks and the
+  passenger capsule, and a `--static-partition` for each such map. The profile
+  needs `collision_filter_rows`. Without them the worker refuses to start.
+  Clients are sent the APCs only with `ground` in `MAG_GAMEPLAY_V212_VEHICLES`.
+- **Lifecycle.** The stages Acquisition and Domination run, on Interdiction's
+  own clocks: criticals, destruction with its blast, the wreck, then the owning
+  team's next wave returns the APC to its insertion. After the round is decided
+  no more APCs return. A squad whose APC cannot seat a player starts on foot at
+  its alternate insertion.
+- **Damage.** Bullets, frags, rockets, underbarrel rounds, gunners and wreck
+  blasts, with the shared vehicle armour rules. Interdiction has no represented
+  projectile scene, so a blast reaches a vehicle only over a clear line in the
+  static world (as for its Character doses): it does not spend penetration on
+  thin materials the way the other two modes do.
 
 ## Bots
 

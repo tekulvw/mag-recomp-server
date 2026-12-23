@@ -819,6 +819,9 @@ impl CollisionWorld {
         self.filter_rows = rows.map(std::sync::Arc::new);
         self
     }
+    pub(crate) fn filter_rows(&self) -> Option<&[u32; 32]> {
+        self.filter_rows.as_deref()
+    }
     /// The filter row of query `layer` when rows are loaded; None (every
     /// static triangle collides) otherwise.
     pub fn query_row(&self, layer: usize) -> Option<u32> {

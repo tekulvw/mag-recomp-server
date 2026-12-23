@@ -30,7 +30,9 @@ impl<W: Write> Engine<W> {
         {
             return Err("ground_repair_requires_native_client_route");
         }
-        if (self.acquisition_gameplay.is_none() && self.domination_gameplay.is_none())
+        if (self.acquisition_gameplay.is_none()
+            && self.domination_gameplay.is_none()
+            && self.interdiction_ground.is_none())
             || !self.match_started
             || self.match_terminal.is_some()
             || !self.round_combat_allowed(now)
@@ -55,6 +57,7 @@ impl<W: Write> Engine<W> {
                     .as_ref()
                     .map(structures::BunkerWorld::repair_tool_profile)
             })
+            .or_else(|| self.interdiction_ground.as_ref()?.setup.repair_tool)
             .ok_or("ground_repair_tool_source_required")?;
         let (_, leadership) = self.plan_structural_repair_authority(Some(tool), now)?;
         let index = request.target_object_id as u16;
@@ -69,7 +72,8 @@ impl<W: Write> Engine<W> {
         let source = catalog
             .vehicle_source(index)
             .ok_or("ground_repair_source_required")?;
-        let supported = if self.domination_gameplay.is_some() {
+        let supported = if self.domination_gameplay.is_some() || self.interdiction_ground.is_some()
+        {
             matches!(source.spawn_type, 3 | 7)
         } else {
             matches!(source.spawn_type, 3 | 9)

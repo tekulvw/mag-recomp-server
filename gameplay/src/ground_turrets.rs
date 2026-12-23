@@ -74,7 +74,9 @@ pub(crate) enum PolicyKind {
 impl PolicyKind {
     fn for_schema(schema: &str, game_type: i8) -> Result<Self, &'static str> {
         match (schema, game_type) {
-            ("mag_domination_apc_turrets_v1", 2) | ("mag_acquisition_apc_turrets_v1", 1) => {
+            ("mag_domination_apc_turrets_v1", 2)
+            | ("mag_acquisition_apc_turrets_v1", 1)
+            | ("mag_interdiction_apc_turrets_v1", crate::teams::INTERDICTION_GAME_TYPE) => {
                 Ok(Self::Apc)
             }
             ("mag_acquisition_escort_turrets_v1", 1) => Ok(Self::Escort),
