@@ -188,7 +188,7 @@ impl<W: Write> Engine<W> {
         } = input;
         let mut audit = Vec::new();
         let mut messages = Vec::new();
-        if self.unsent_domination_ground(source.index) {
+        if self.unsent_ground(source.index) {
             return Ok((audit, messages));
         }
         let current = self

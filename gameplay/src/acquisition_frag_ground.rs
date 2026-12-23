@@ -471,6 +471,12 @@ impl Catalog {
         .unwrap()
     }
 
+    /// The 2.12 Domination document for these APC and motor-pool tokens.
+    #[cfg(test)]
+    pub(crate) fn synthetic_v212_domination(tokens: [u32; 2]) -> serde_json::Value {
+        tests::fixture_v212(Scope::Domination, [tokens[0], tokens[1], 0])
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(apc_token: u32, truck_token: u32, escort_token: u32) -> Self {
         Self::from_bytes(

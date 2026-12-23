@@ -235,6 +235,9 @@ impl<W: Write> Engine<W> {
         if let Some(world) = &self.domination_gameplay {
             return Some(&world.state.ground_damage);
         }
+        if let Some(runtime) = &self.interdiction_ground {
+            return Some(&runtime.setup.ground_damage);
+        }
         self.acquisition_gameplay
             .as_ref()
             .and_then(|gameplay| gameplay.setup.ground_damage.as_ref())
@@ -271,7 +274,7 @@ impl<W: Write> Engine<W> {
             .filter(|vehicle| vehicle.object_id() == request.defender)
             .ok_or("unknown_ground_bullet_target")?;
         if catalog.vehicle_source(index).is_none_or(|source| {
-            if self.domination_gameplay.is_some() {
+            if self.domination_gameplay.is_some() || self.interdiction_ground.is_some() {
                 !matches!(source.spawn_type, 3 | 7)
             } else {
                 source.spawn_type != 9 && (source.spawn_type != 3 || ground_gunner)
@@ -357,6 +360,11 @@ impl<W: Write> Engine<W> {
         };
         let (filter_row, limits) = if let Some(world) = &self.domination_gameplay {
             (world.state.filter_rows[6], Default::default())
+        } else if let Some(runtime) = &self.interdiction_ground {
+            (
+                runtime.setup.filter_rows[6],
+                runtime.setup.physics.query_limits,
+            )
         } else {
             let setup = &self
                 .acquisition_gameplay

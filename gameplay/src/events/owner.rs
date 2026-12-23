@@ -331,7 +331,8 @@ fn plan_owner_report<W: Write>(
             // terminal and the update that consumes it.
             let qualified_owner_route = ctx.accepted_owner_route
                 || (ctx.engine.acquisition_gameplay.is_none()
-                    && ctx.engine.domination_gameplay.is_none());
+                    && ctx.engine.domination_gameplay.is_none()
+                    && ctx.engine.interdiction_ground.is_none());
             if h.client_index == 0 && h.nak_sequence == 0 && qualified_owner_route {
                 plan.session.new_owner_sequence =
                     Some(active.latest_owner_sequence.max(h.sequence));

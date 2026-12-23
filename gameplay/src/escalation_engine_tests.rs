@@ -24,11 +24,11 @@ const C: u32 = 0x0d80_0003;
 const D: u32 = 0x0d80_0004;
 const MARKER: u32 = 0x0d80_0005;
 
-struct World {
+pub(crate) struct World {
     dir: std::path::PathBuf,
 }
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -107,6 +107,9 @@ impl Drop for World {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
+
+#[path = "interdiction_ground_tests.rs"]
+pub(crate) mod interdiction_ground;
 
 fn ok(response: Response) -> Response {
     assert!(response.ok, "{:?}", response.error);
@@ -1961,12 +1964,17 @@ fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec
     .unwrap();
     let mut engine = engine.with_match_profiles(registry).unwrap();
     engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    start_interdiction(&mut engine, "interdiction-synthetic");
+    engine
+}
+/// Select `profile` and start its match with one ready human per team.
+fn start_interdiction(engine: &mut Engine<Vec<u8>>, profile: &str) {
     ok(engine.handle(
         Request::SelectMatchProfile {
             v: BRIDGE_VERSION,
             request_id: "select-int".into(),
             formation_id: "formation-interdiction".into(),
-            profile_id: "interdiction-synthetic".into(),
+            profile_id: profile.into(),
         },
         at(0),
         1,
@@ -2018,7 +2026,6 @@ fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec
     }
     engine.match_started = true;
     engine.match_epoch = Some(at(0));
-    engine
 }
 
 /// A frag blast against the static map in a three-team match: the thrower, a

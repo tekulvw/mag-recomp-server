@@ -101,6 +101,10 @@ impl RuntimeBindings {
         Ok(())
     }
 }
+/// The modes with moving ground vehicles, and so with dynamic bodies.
+pub fn moves_ground_vehicles(game_type: i8) -> bool {
+    matches!(game_type, 1 | 2 | teams::INTERDICTION_GAME_TYPE)
+}
 pub(crate) struct Resources {
     origin: std::sync::Arc<()>,
     pub(crate) catalog: Catalog,
@@ -245,7 +249,7 @@ impl<W: Write> Engine<W> {
         if self.active.is_some()
             || !self.peers.is_empty()
             || self.wire_profile.application_id() != 20231
-            || !matches!(self.match_profile().game_type, 1 | 2)
+            || !moves_ground_vehicles(self.match_profile().game_type)
         {
             return Err("dynamic_bodies_require_idle_retail_acquisition");
         }
@@ -305,7 +309,7 @@ impl<W: Write> Engine<W> {
         if self.failed {
             return Err("engine_unavailable");
         }
-        if !matches!(self.match_profile().game_type, 1 | 2) {
+        if !moves_ground_vehicles(self.match_profile().game_type) {
             return Err("dynamic_bodies_require_acquisition");
         }
         let resources = self
@@ -455,7 +459,7 @@ impl<W: Write> Engine<W> {
                 };
                 roster.push(target);
                 let template = resources.vehicle_template(v)?;
-                if self.unsent_domination_ground(v.index) {
+                if self.unsent_ground(v.index) {
                     // No client shows this vehicle: rostered without a body.
                     rows.push(resources.catalog.instantiate_inactive_ground(
                         template,

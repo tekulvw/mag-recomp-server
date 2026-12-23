@@ -168,6 +168,9 @@ impl<W: Write> Engine<W> {
         // A new round starts a new Escalation match (none outside Escalation).
         self.escalation = self.fresh_escalation().ok().flatten();
         self.interdiction = self.fresh_interdiction().ok().flatten();
+        if let Some(ground) = &mut self.interdiction_ground {
+            ground.reset();
+        }
         self.bot_registry.director = Default::default();
         for bot in self.bot_registry.bots.values_mut() {
             bot.task = Default::default();

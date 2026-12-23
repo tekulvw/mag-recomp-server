@@ -208,8 +208,8 @@ impl<W: Write> Engine<W> {
     /// whenever they change (`MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES`). The
     /// client keeps one deadline per team and looks it up by the team of the
     /// vehicle waiting for the wave, not by the player's own, so each player
-    /// gets both teams'. Domination sends them only while ground vehicles are
-    /// sent (`MAG_GAMEPLAY_V212_VEHICLES`).
+    /// gets both teams'. Domination and Interdiction send them only while
+    /// ground vehicles are sent (`MAG_GAMEPLAY_V212_VEHICLES`).
     fn queue_vehicle_wave_deadlines(
         &mut self,
         now: Duration,
@@ -232,6 +232,10 @@ impl<W: Write> Engine<W> {
                 &world.state.vehicle_waves,
                 &world.state.published_vehicle_deadlines,
             )
+        } else if let Some(runtime) = &self.interdiction_ground
+            && config.indices.vehicles().ground()
+        {
+            (&runtime.vehicle_waves, &runtime.published_vehicle_deadlines)
         } else {
             return Ok(());
         };
@@ -286,6 +290,8 @@ impl<W: Write> Engine<W> {
                     .state
                     .published_vehicle_deadlines
                     .insert(key, deadline);
+            } else if let Some(runtime) = self.interdiction_ground.as_mut() {
+                runtime.published_vehicle_deadlines.insert(key, deadline);
             }
         }
         Ok(())
