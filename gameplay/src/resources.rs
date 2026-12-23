@@ -302,6 +302,7 @@ impl<W: Write> Engine<W> {
             development_dummy: false,
             development_dummy_position: resources.spawn_catalog.alternate_position(),
             development_spawn_correction: None,
+            dev_placement: None,
             development_hospital_health: None,
             collision_world: None,
             navmesh_world: None,

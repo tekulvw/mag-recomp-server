@@ -2417,6 +2417,21 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "vehicles":config.indices.vehicles().describe()})
             );
             engine.enable_protocol_1793(opt_in, config);
+            // Test worlds only: off unless set, and acts only in 2.12 worlds.
+            if let Some(path) = mag_gameplay::dev_placement::setting(
+                std::env::var(mag_gameplay::dev_placement::FILE_ENV)
+                    .ok()
+                    .as_deref(),
+            )
+            .map_err(io::Error::other)?
+            {
+                engine = engine.with_dev_placement_file(path);
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"dev_placement_enabled",
+                        "config":engine.dev_placement_describe()})
+                );
+            }
         }
         if let Some(seconds) = headless_sim_seconds {
             // LOCAL DIAGNOSTIC: a virtual-time match with never-spawning observers.

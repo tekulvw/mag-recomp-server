@@ -1607,6 +1607,9 @@ pub(crate) mod domination_ground_driver;
 #[path = "ground_mount_position_tests.rs"]
 mod ground_mount_position;
 
+#[path = "dev_placement_vehicle_tests.rs"]
+mod dev_placement_vehicle;
+
 #[path = "ground_redeploy_tests.rs"]
 mod ground_redeploy;
 
