@@ -112,6 +112,11 @@ impl<W: Write> Engine<W> {
                 bunker_ownership = Some((index, self.bunker_ownership_after(index, player, None)));
                 self.current_bunker_exit(index, player, u32::MAX)
                     .ok()
+                    // A body stays at its bunker.
+                    .filter(|qualified| {
+                        qualified.fallback != Some(bunker_seats::ALTERNATE_INSERTION)
+                    })
+                    .map(|qualified| qualified.exit)
                     .or_else(|| {
                         self.bunker_world
                             .as_ref()?

@@ -148,6 +148,7 @@ pub(super) fn dismount<W: Write>(
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
     let index = request.vehicle_id as u16;
+    let mut exit_audit = None;
     if !ctx.accepted_client_route
         || request.vehicle_id != 0x0d00_0000 | u32::from(index)
         || request.character_id != 0x0380_0000 | u32::from(active.reservation.player)
@@ -170,7 +171,9 @@ pub(super) fn dismount<W: Write>(
             .current_bunker_exit(index, active.reservation.player, request.camera_yaw)
         {
             Err(reason) => plan.gameplay_denial = Some(reason),
-            Ok(exit) => {
+            Ok(qualified) => {
+                exit_audit = Some(qualified.audit());
+                let exit = qualified.exit;
                 if request.seat_id == 0
                     && let Some(mut turret) = ctx
                         .engine
@@ -209,9 +212,13 @@ pub(super) fn dismount<W: Write>(
             }
         }
     }
-    Ok(
-        json!({"type":"dismount_seat","vehicle_id":request.vehicle_id,
+    let mut decoded = json!({"type":"dismount_seat","vehicle_id":request.vehicle_id,
         "seat_id":request.seat_id,"indexed_hospital":true,
-        "transition_sent":plan.replication.seat_transition.is_some()}),
-    )
+        "transition_sent":plan.replication.seat_transition.is_some()});
+    if let Some(mut exit) = exit_audit.filter(|_| plan.replication.seat_transition.is_some()) {
+        exit["map"] = json!(ctx.engine.map_name());
+        exit["bunker_index"] = json!(index);
+        decoded["exit"] = exit;
+    }
+    Ok(decoded)
 }
