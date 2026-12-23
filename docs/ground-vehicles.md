@@ -87,6 +87,32 @@ An opted-in Domination catalog requires exactly eight source-type3 driver rows, 
 
 Driving changes dismount qualification for every occupant of that APC. The runtime rechecks the candidate exit against the current rotated vehicle pose, loaded map-matched static scene and current dynamic bodies. Failed clearance retains the seat and driver grant. Reproduce and test all initial poses and moved/rotated exits using the intended collision resources; a stationary source-exit receipt alone does not establish current-pose clearance. Keep each gameplay configuration's collision world and active-ability sidecar digests synchronized when staging data.
 
+## Position age for a mount
+
+A client that moves sends an update every 50ms. One that stands still sends one
+about every 1,050ms and leaves its position out, because it has not changed.
+Turning on the spot leaves it out too. A 750ms limit on the last position
+therefore refuses every player who stops beside a vehicle.
+
+Worlds that run protocol 1793 (retail 2.12) count the age from the client's last
+update. The limit is 2,500ms, or the vehicle's `maximum_mount_position_age_ms`
+if that is longer, so one lost idle update is harmless. Existing bundles need no
+change. The rule covers the driver, gunner and passenger seats. The server still
+answers `ground_mount_position_stale` when:
+
+- no update arrived within the limit;
+- the server placed or corrected the player and the client has not reported a
+  position since;
+- the client reported a position the server did not accept, or more than 15
+  updates in a row were lost (750ms of movement). An accepted position ends this.
+
+Repeated, out-of-order and resend-request updates do not count. The distance
+check is unchanged.
+
+v1.0 clients go quiet in the same way, so v1.0 worlds refuse the same players.
+They keep the old rule unless the worker runs with `--idle-mount-position`, which
+is off by default.
+
 ## Squad-held APC seats
 
 An APC that is a squad's spawn point holds eight seats for every squad whose

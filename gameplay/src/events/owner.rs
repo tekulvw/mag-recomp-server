@@ -211,6 +211,9 @@ struct OwnerReport {
     bleed_out_reported: bool,
 }
 
+/// Lost owner updates after which an update without a position no longer proves
+/// that the owner stood still: 750 ms of movement at one update every 50 ms.
+const MAXIMUM_MISSED_OWNER_UPDATES: u32 = 15;
 /// The death state's substate (first state-userdata byte) that the client
 /// enters when a downed player presses Bleed out.
 const BLEEDING_OUT_SUBSTATE: u8 = 3;
@@ -640,6 +643,17 @@ fn plan_owner_report<W: Write>(
                 }
             }
         }
+    }
+    if ctx.accepted_owner_route
+        && h.client_index == 0
+        && h.nak_sequence == 0
+        && h.sequence > active.latest_owner_sequence
+        && position_status != "accepted"
+    {
+        // The client leaves its position out while it has not changed.
+        let missed = h.sequence - active.latest_owner_sequence - 1;
+        plan.session.position_follow_up =
+            Some(position_status == "absent" && missed <= MAXIMUM_MISSED_OWNER_UPDATES);
     }
     Ok(OwnerReport {
         reported_position,

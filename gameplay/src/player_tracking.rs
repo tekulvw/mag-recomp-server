@@ -155,9 +155,20 @@ pub(crate) struct PositionCorrection {
     pub server_sequence: Option<u32>,
     pub queued: Option<PositionSample>,
 }
+/// What the owner's later updates said about one client-reported position.
+/// It names that position by its sequence, so any newer report, server
+/// placement or new life leaves it without effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PositionFollowUp {
+    position_sequence: u32,
+    /// Arrival of the newest update that left the position unchanged. `None`
+    /// once the client may have moved without the server learning where.
+    unchanged_at_ms: Option<u64>,
+}
 #[derive(Clone, Default)]
 pub struct PlayerTracking {
     pub sample: Option<PositionSample>,
+    follow_up: Option<PositionFollowUp>,
     /// The client-reported sample `sample` replaced, while both are client
     /// reports. Any server placement clears it, so a teleport is never motion.
     pub(crate) previous_client_sample: Option<PositionSample>,
@@ -187,6 +198,41 @@ impl PlayerTracking {
             received_at_ms,
             client_sequence: None,
         });
+    }
+    /// Records a fresh owner update that did not replace the tracked position.
+    /// `unchanged` is false when the client may have moved since: it reported
+    /// a position the server did not take, or too many updates were lost.
+    /// That doubt stays until the client's next accepted position.
+    pub(crate) fn follow_up(&mut self, unchanged: bool, received_at_ms: u64) {
+        let Some(position_sequence) = self.sample.and_then(|sample| sample.client_sequence) else {
+            return;
+        };
+        let doubted = self.follow_up.is_some_and(|last| {
+            last.position_sequence == position_sequence && last.unchanged_at_ms.is_none()
+        });
+        self.follow_up = Some(PositionFollowUp {
+            position_sequence,
+            unchanged_at_ms: (unchanged && !doubted).then_some(received_at_ms),
+        });
+    }
+    /// When the client last confirmed where it stands, by reporting the
+    /// tracked position or by leaving it out of a later update. `None` when
+    /// the server placed the player and has had no report since, while a
+    /// correction is pending, and when the position is in doubt.
+    pub(crate) fn client_confirmed_at_ms(&self) -> Option<u64> {
+        if self.correction_pending() {
+            return None;
+        }
+        let sample = self
+            .sample
+            .filter(|sample| matches!(sample.origin, PositionOrigin::ClientReported))?;
+        match self
+            .follow_up
+            .filter(|last| Some(last.position_sequence) == sample.client_sequence)
+        {
+            Some(last) => last.unchanged_at_ms,
+            None => Some(sample.received_at_ms),
+        }
     }
     pub fn accepts(&self, sequence: u32) -> bool {
         self.pending_correction.is_none() && sequence > self.accepted_position_sequence

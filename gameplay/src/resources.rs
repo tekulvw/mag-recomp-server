@@ -289,6 +289,7 @@ impl<W: Write> Engine<W> {
             shared_deferral: Default::default(),
             coalesce_character_replication: false,
             owner_skills_record: false,
+            idle_mount_position: false,
             per_recipient_reply_budget: false,
             voice: None,
             last_published_rosters: Default::default(),
