@@ -10,8 +10,6 @@ import sys
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import source_sets  # noqa: E402
-# Game-property pins of build-retail-spawn-catalog.py, by source set.
-BUILDER_SETS = {source_sets.V1: 'v1', source_sets.V212: 'v212'}
 
 
 def require(condition, reason):
@@ -54,15 +52,14 @@ def project(game_archive, spawn_bytes, objective_bytes, source_set):
     record that same table, so a catalog naming another level's copy is refused here too. The
     game archive must be the source set's own."""
     builder = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
-    build = BUILDER_SETS[source_set]
-    sources = builder['SOURCE_SETS'][build]
+    _, settings_sha256 = builder['game_identities'](source_set)
     raw = game_archive.read_bytes()
     source_sets.check(source_set, 'game_archive', raw)
     archive = builder['extractor']().Psarc(raw)
     name = '/run/mag/ps3/settings/gameproperties.zpr'
     settings = archive.extract(archive.names.index(name) + 1)
-    level = json.loads(spawn_bytes)['maps'][0]['name'] if build == 'v212' else None
-    _, source = builder['original_rules'](settings, 'GameType256', level, sources['settings'])
+    level = json.loads(spawn_bytes)['maps'][0]['name'] if source_set == source_sets.V212 else None
+    _, source = builder['original_rules'](settings, 'GameType256', level, settings_sha256)
     parser = runpy.run_path(str(TOOLS / 'extract-item-catalog.py'))
     document = parser['normalize'](parser['Parser'](settings.decode(), name).parse())
     selected = document

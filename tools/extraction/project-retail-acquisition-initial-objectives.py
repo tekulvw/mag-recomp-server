@@ -140,13 +140,17 @@ def level_squad_lists(level_raw, map_name):
     return runpy.run_path(str(TOOLS / 'project-retail-sabotage-objectives.py'))['squad_objective_lists'](clv)
 
 
+FAMILY_CLASS = 'objective'
+
+
 def census_objects(census, authored, classes=None):
     """Bind authored objective tokens to their 2.12 census slots.
 
     `authored` maps every authored objective token (triggers excluded) to its authored class.
     Each must be bound or listed by the census as not created; `classes` optionally maps an
-    authored class to the client class the census must report. Script-created census slots
-    carry no authored identity and are not catalog objects.
+    authored class to the client class the census must report; a census that only names the family
+    (`objective`: the client normaliser does not decode the class) leaves the authored class standing.
+    Script-created census slots carry no authored identity and are not catalog objects.
     """
     bound = census['objects']
     unknown = sorted(set(bound) - set(authored))
@@ -157,7 +161,7 @@ def census_objects(census, authored, classes=None):
             + ', '.join(f'0x{t:08x}' for t in missing))
     objects, by_token = [], {}
     for name, row in sorted(bound.items(), key=lambda item: item[1]['object_index']):
-        require(classes is None or row['class'] == classes.get(authored[name]),
+        require(classes is None or row['class'] in (FAMILY_CLASS, classes.get(authored[name])),
                 f'Census class {row["class"]} differs from the authored class of 0x{name:08x}')
         startup = census['startup']
         if startup is not None:

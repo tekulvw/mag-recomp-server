@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'tools/extraction'
@@ -177,6 +178,24 @@ class HeloModelTests(unittest.TestCase):
         rows = MODELS['registry_rows'](MODELS['parse_zpr'](REGISTRY.encode(), 'vehicles.zpr'))
         self.assertEqual({name: row['ZRBFileName'] for name, row in rows.items()},
                          {'Valor': 'vehicle_green', 'Raven': 'vehicle_black', 'SVER': 'vehicle_red'})
+
+    def test_a_mesh_loses_its_zero_area_triangles_and_nothing_else(self):
+        """The worker refuses a triangle without a surface; the 2.12 SVER Helo stores four."""
+        run, pack = MODELS['body'], b'invented pack'
+        row = {'class_token': MODELS['PHYSICS_CLASS'], 'physics_resource_type': 0, 'name_token': '00000001',
+               'packfiles': [{'offset': 0, 'bytes': len(pack), 'sha256': MODELS['sha'](pack), 'collision_tag': 9,
+                              'material_indices': [8]}]}
+        mesh = {'unsupported': [], 'primitives': [], 'meshes': [{
+            'coordinate_space': 'collision_shape_local', 'shape_id': 's',
+            'vertices_xyz': [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [2., 0., 0.]],
+            'triangles': [[0, 1, 2], [0, 1, 3], [1, 1, 2]]}]}
+        with patch.dict(run.__globals__, member=lambda main, path: pack, parse_zrb=lambda raw, **_: {'records': [row]},
+                        parse_packfile=lambda raw: mesh):
+            shape, = run(None, 'invented')['body_local']
+            self.assertEqual((shape['triangles'], len(shape['vertices_xyz'])), ([[0, 1, 2]], 4))
+            mesh['meshes'][0]['triangles'] = [[0, 1, 3]]
+            with self.assertRaisesRegex(ValueError, 'without a surface'):
+                run(None, 'invented')
 
     def test_variant_prefers_authored_hit_points_over_the_inherited_default(self):
         class Archive:

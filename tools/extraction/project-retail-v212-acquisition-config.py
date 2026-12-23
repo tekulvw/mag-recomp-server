@@ -127,11 +127,11 @@ def damage_volume(name, named, classes, euler_basis, engine):
                 radius=engine['convex_radius'], token=name)
 
 
-def require_no_frago_orders(clv):
+def require_no_frago_orders(clv, squads=16):
     helper = runpy.run_path(str(TOOLS / 'project-retail-sabotage-objectives.py'))
     helper['register'](clv, 'SquadObjectiveListPropTable')
     tables = clv.tables('SquadObjectiveListPropTable')
-    require(len(tables) == 16 and all(
+    require(len(tables) == squads and all(
         helper['values'](helper['decoded_fields'](clv, table['fields']))['SquadObjectivesFRAGO'] == []
         for table in tables), 'The level authors squad FRAGO orders, which are not projected')
 

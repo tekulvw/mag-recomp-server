@@ -35,6 +35,7 @@ sys.path.insert(0, str(TOOLS.parent / 'collision'))
 sys.path.insert(0, str(TOOLS))
 from archive import Psarc  # noqa: E402
 from packfile import parse_packfile  # noqa: E402
+from world import nondegenerate_triangles  # noqa: E402
 from zrb_records import parse as parse_zrb  # noqa: E402
 import native_matcher  # noqa: E402
 import source_sets  # noqa: E402
@@ -186,11 +187,14 @@ def body(main, name):
             and all(part['coordinate_space'] == 'collision_shape_local' for part in mesh['meshes'])
             and len(entry['material_indices']) == len(mesh['meshes']),
             f'Unqualified Helo physics shape in {path}')
+    # A zero-area triangle has no surface (the 2.12 SVER Helo stores four); the static worlds drop them too.
+    triangles = [nondegenerate_triangles(part['vertices_xyz'], part['triangles'])[0] for part in mesh['meshes']]
+    require(all(triangles), f'Helo physics shape without a surface in {path}')
     return {'physics_member': path, 'physics_member_sha256': sha(raw),
             'physics_token': int(rows[0]['name_token'], 16), 'packfile_sha256': entry['sha256'],
             'collision_tag': entry['collision_tag'], 'material_indices': entry['material_indices'],
             'body_local': [{'shape_id': part['shape_id'], 'vertices_xyz': part['vertices_xyz'],
-                            'triangles': part['triangles']} for part in mesh['meshes']]}
+                            'triangles': kept} for part, kept in zip(mesh['meshes'], triangles)]}
 
 
 def variant(game, main, entry, inherited):

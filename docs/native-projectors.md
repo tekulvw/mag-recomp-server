@@ -834,6 +834,43 @@ upward ray; its 5 m margin is a rule we chose. The authored squad FRAGO lists ar
 The combat metadata of a row with driven APCs needs `project-retail-combat.py --mounted-usage
 ground_apc_primary` beside `hospital_primary` and `ground_escort_primary`.
 
+## 2.12 Domination row, from census to configuration
+
+One map's and row's catalogs, in order. Every step takes `--source-set retail-v2.12` and refuses a v1.0
+identity. Both faction rows of a map join identically, so one row's census layers bind the map's objective
+catalog, mission start and Sim schedule.
+
+1. Per map: `project-retail-domination-initial-objectives.py`, `-triggers.py`, `-gameplay-objectives.py`,
+   then `project-retail-objective-rewards.py` and `project-retail-frago-rules.py`;
+   `project-retail-v212-domination-sim-schedule.py`. A census that only names the objective family
+   (`class: objective`) leaves the authored 2.12 class standing.
+2. `build-retail-spawn-catalog.py --pool-bindings --objective-catalog` (the finished one: the row then says it
+   has its objective runtime), `add-spawn-facing.py`, `project-retail-domination-lalo.py`.
+3. `project-retail-domination-hospitals.py`: allocation, promoted spawn catalog and placements.
+4. `project-retail-v212-ground-sources.py bind`, `project-retail-v212-ground-exits.py bind-domination`, then
+   `project-retail-domination-ground.py --enable-apc-driver`: it opens the APC points, so its spawn output is
+   the row's final catalog.
+5. Step 3 again on that final catalog, without `--qualified-spawn-output`: the placements then name it.
+   The allocation does not change.
+6. On the final catalog: `project-retail-domination-fsp.py`, `-round.py`,
+   `project-retail-character-damage-rules.py`, static supply, `project-retail-domination-helo.py`
+   (`--mode aircraft-links`, then the fleet).
+7. Over all six rows: `project-retail-apc-turrets.py`, `project-retail-domination-ground-lifecycle.py`,
+   `project-retail-hospital-turrets.py` and `-rockets.py` `--stage bind`.
+8. `project-retail-acquisition-projectile-contacts.py --mode domination`, once per scope: without
+   `--helo-models` it writes no Helo rows, as a configuration without helicopters needs.
+9. `project-retail-v212-domination-config.py`: the row's configuration and the three documents only it
+   needs.
+
+`project-retail-v212-domination-config.py` writes the qualified poses (authored root poses; trigger volume
+centres in the census's trigger order), the initial squad assignments (the authored platoons, whose slots
+must be the census's; the initial manual tag is the engine's, `native-targets/v212-domination-config.json`),
+the initial collision filters (the pairs of the 2.12 filter rows) and the configuration, whose member paths
+are `resources/<sha256>.json`. The members must name each other. With `--helo-fleet`, `--helo-models`,
+`--helo-paths`, `--helo-damage` and an operator `--helo-random-seed` it takes the
+`core_with_helo_insertion` scope, else `core_without_helo_insertion`. Everything but the contacts and the
+`helo` block is the same in both, so one bundle can hold a match-profile registry for each.
+
 ## 2.12 dynamic bodies
 
 ```sh

@@ -198,8 +198,10 @@ def v212_static(world_raw, map_name):
 
 
 def domination_rows(hulks_raw, helo_raw):
-    """Hospital and Helo contact rows from the 2.12 hospital hulk and Helo model documents."""
-    hulks, helos = json.loads(hulks_raw), json.loads(helo_raw)
+    """Hospital and Helo contact rows from the 2.12 hospital hulk and Helo model documents. Without
+    Helo models there are no Helo rows: the contacts of a `core_without_helo_insertion` configuration,
+    which has no Helo bodies."""
+    hulks = json.loads(hulks_raw)
     hospital, helo = [], []
     for faction in range(3):
         operational = hulks["factions"][str(faction)]["operational"]
@@ -210,6 +212,9 @@ def domination_rows(hulks_raw, helo_raw):
                                      "part_ids": [operational["body_local"]["id"]]},
                          "contact": {"root_filter_info": VEHICLE_LAYER, "child_filter_info": 0,
                                      "convex_radius": 0.0}})
+    if helo_raw is None:
+        return hospital, helo
+    helos = json.loads(helo_raw)
     require(helos.get("collision_layer") == VEHICLE_LAYER, "unexpected 2.12 Helo contact layer")
     for faction, label in enumerate(("Valor", "Raven", "SVER")):
         variant = helos["variants"][label]
@@ -250,9 +255,12 @@ def project_v212(map_name, mode, filter_raw, world_raw, dynamic_raw, index_raw, 
               "static_coverage_policy": "represented_reference_pose", "ground_phantom_roots": ["wheel"],
               "filter_row23": row23, "sequence": sequence}
     if mode == "domination":
-        require(hulks_raw is not None and helo_raw is not None, "Domination needs hospital hulks and Helo models")
+        require(hulks_raw is not None, "Domination needs hospital hulks")
         hospital, helo = domination_rows(hulks_raw, helo_raw)
-        proof.update(hospital_hulks_sha256=hexsha(hulks_raw), helo_models_sha256=hexsha(helo_raw))
+        proof.update(hospital_hulks_sha256=hexsha(hulks_raw),
+                     helo_models_sha256=hexsha(helo_raw) if helo_raw is not None else None)
+        # The Domination document has no filter row (the worker takes it from the configuration's filters).
+        del result["filter_row23"]
         result.update(schema="mag_domination_projectile_contacts_v1", hospital=hospital, helo=helo)
     else:
         require(hulks_raw is None and helo_raw is None, "hospital and Helo rows are Domination inputs")
