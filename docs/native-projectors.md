@@ -598,7 +598,7 @@ coordinated live test.
 ```sh
 python3 tools/extraction/join-v212-pool-census.py --source-set retail-v2.12 \
   --census INPUT_CENSUS [--census INPUT_CENSUS ...] \
-  --authored INPUT_212_AUTHORED [--authored ...] --output-dir NEW_OUTPUT_DIR
+  --authored INPUT_212_AUTHORED [--authored ...] [--engine INPUT_ORIGINAL_212_ELF] --output-dir NEW_OUTPUT_DIR
 ```
 
 The v1.0 binding layers (objective token/slot bindings, startup mapping, spawn pool order and
@@ -654,7 +654,14 @@ fills:
   the 2.12 engine's per-frame update walks each pool by slot and binds objectives by slot, the
   proof is in `ordered_tokens_note`); otherwise missing, with the reason;
 - the startup mapping and the Domination `mission_start`, plus `late_changes` (objectives whose
-  state moved again by the later snapshot);
+  state moved again by the later snapshot). The states a client holds are the ones **our own server**
+  published, so for Domination `--engine` (the 2.12 engine) replaces them with the engine's rule
+  (`tools/extraction/v212_mission_start.py`): an authored-active objective requests the state its
+  authored `InitialActiveState` maps to (0 Deactivated, 1 Completed, 2 Inactive, 3 Locked, 4 the new
+  state 13), an inactive one stays at 0. The client's state must equal the rule's or be the one it had
+  at level load; the latter are listed as `not_published_by_our_server` (2.12 Unalaska: the two
+  demolitions v1.0 does not have). `project-retail-domination-gameplay-objectives.py` refuses a layer
+  joined without it;
 - the forward-spawn contract from each objective's decoded ForwardSpawnPoint
   (`forward_spawn_basis: census_decoded`), compared against the authored links;
 - objective owners, and squad (9) and platoon (11) slots;
