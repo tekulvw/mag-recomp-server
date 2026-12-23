@@ -21,7 +21,6 @@ fn report(
     state: Option<u8>,
     now: u64,
 ) {
-    let active = engine.active.as_ref().unwrap();
     let fields = player_tracking::ClientCharacterFields {
         position,
         state: state.map(|state| replication::CharacterState {
@@ -32,11 +31,23 @@ fn report(
         yaw: Some((now % 1024) as u16),
         ..Default::default()
     };
+    send(engine, &fields, now);
+}
+/// The same aim every time: nobody is at the controls.
+fn idle(engine: &mut Engine<Vec<u8>>, now: u64) {
+    let fields = player_tracking::ClientCharacterFields {
+        yaw: Some(620),
+        ..Default::default()
+    };
+    send(engine, &fields, now);
+}
+fn send(engine: &mut Engine<Vec<u8>>, fields: &player_tracking::ClientCharacterFields, now: u64) {
+    let active = engine.active.as_ref().unwrap();
     let wire = replication::multiplayer::CharacterOwnerDelta {
         sequence: active.latest_owner_sequence + 1,
         timestamp_ms: now as u32,
         player: active.reservation.player,
-        fields: &fields,
+        fields,
     }
     .encode_with_profile(engine.wire_profile)
     .unwrap();
@@ -78,6 +89,21 @@ fn a_player_whose_client_never_moves_is_recorded_once() {
 }
 
 #[test]
+fn an_unattended_player_is_recorded_as_idle_until_input_arrives() {
+    let mut engine = arena(true);
+    for step in 0..40 {
+        idle(&mut engine, 100 + step * 1000);
+    }
+    let rows = findings(&engine);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["rule"], "no_position_while_idle");
+    look_around(&mut engine, 41_000);
+    let rows = findings(&engine);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[1]["rule"], "no_position_since_spawn");
+}
+
+#[test]
 fn a_jump_without_an_end_is_recorded() {
     let mut engine = arena(true);
     report(&mut engine, Some(SOMEWHERE), None, 100);
@@ -99,4 +125,20 @@ fn healthy_players_and_v1_worlds_are_not_recorded() {
     look_around(&mut engine, 100);
     assert!(findings(&engine).is_empty());
     assert!(engine.active.as_ref().unwrap().movement_watch.is_none());
+}
+
+#[test]
+fn the_results_screen_is_not_watched() {
+    let mut engine = arena(true);
+    report(&mut engine, None, None, 100);
+    engine.match_terminal = Some(match_flow::MatchTerminal {
+        match_id: "synthetic".into(),
+        world_id: 0,
+        reason: "synthetic".into(),
+        reservation_ids: Vec::new(),
+    });
+    // The final pose looks like input, and no position follows.
+    report(&mut engine, None, Some(27), 200);
+    look_around(&mut engine, 300);
+    assert!(findings(&engine).is_empty());
 }
