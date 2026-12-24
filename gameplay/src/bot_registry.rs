@@ -1817,6 +1817,7 @@ impl<W: Write> Engine<W> {
     /// its client has not created yet.
     pub(super) fn broadcast_bot_state_packet(&mut self, index: u16, packet: Vec<u8>) {
         let gate = self.shared_drain_gate();
+        let rings = self.rings_active();
         let known = &self.bot_registry.known;
         let recipients = self
             .peers
@@ -1829,7 +1830,7 @@ impl<W: Write> Engine<W> {
                         .get(&a.reservation.id)
                         .is_some_and(|bots| bots.contains(&index))
             });
-        if self.replication_rings {
+        if rings {
             // A bot's frames carry the world tick they were produced on.
             let now = replication::ObjectUpdate::decode_with_profile(&packet, self.wire_profile)
                 .map(|update| Duration::from_millis(update.header.timestamp_ms.into()));

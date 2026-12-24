@@ -562,7 +562,8 @@ impl<W: Write> Engine<W> {
             }
             if let (true, Some(viewpoint)) = (sample, viewpoint) {
                 for position in &bots {
-                    let ring = crate::replication_rings::Ring::between(Some(viewpoint), Some(*position));
+                    let ring =
+                        crate::replication_rings::Ring::between(Some(viewpoint), Some(*position));
                     sums[ring.index()] += 1.0;
                 }
                 // The bot it stands on is not another bot.

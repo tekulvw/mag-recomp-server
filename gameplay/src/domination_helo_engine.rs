@@ -438,7 +438,7 @@ impl<W: Write> Engine<W> {
         }
         .encode(2, now.as_millis() as u32, self.wire_profile)?;
         let paced = self
-            .replication_rings
+            .rings_active()
             .then(|| crate::replication_rings::Pose::measure(&packet, self.wire_profile))
             .flatten()
             .is_some();
@@ -453,7 +453,8 @@ impl<W: Write> Engine<W> {
                 actor.queue_shared(damage.clone());
             }
             if paced {
-                let ring = crate::replication_rings::Ring::between(actor.ring_viewpoint(), position);
+                let ring =
+                    crate::replication_rings::Ring::between(actor.ring_viewpoint(), position);
                 actor.queue_paced(
                     packet.clone(),
                     crate::replication_rings::Source::Vehicle,

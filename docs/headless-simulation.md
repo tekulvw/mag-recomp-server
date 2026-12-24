@@ -26,6 +26,12 @@ How it works:
   (observers never spawn). Mode round clocks, Escalation and Interdiction
   (including bot captures) run only once the clock has started. Off by
   default.
+- `MAG_SIM_RING_VIEWPOINTS=follow-bots` gives every observer, each tick, the
+  position of a live bot (spread evenly over the bots in index order, so over
+  both teams) as the viewpoint `--replication-rings` measures from
+  ([replication-rings.md](replication-rings.md)). Observers have no body
+  otherwise, so without it the rings hold nothing for them. The observer's
+  body and behaviour do not change. Off by default.
 - `MAG_SIM_OBSERVERS` observers (default `1`) are reserved as players
   `0..N`. Each is ready for updates and drains its reliable FIFO and
   notification queue the way a connected client does. Its one-time creation
@@ -132,6 +138,12 @@ before `MAG_SIM_WARMUP_S` (default `0`) are left out of it.
     after each tick;
   - `evicted_at_ms`, when it was evicted.
 - `total_sent_packets_per_s`, `total_sent_bytes_per_s` and `evictions`.
+- With `MAG_SIM_RING_VIEWPOINTS`: `ring_bots_mean`, the mean number of other
+  live bots per observer in rings R1, R2 and R3, sampled once per measured
+  second.
+- With `--replication-rings`: `ring_stats`, the run's ring counts (poses
+  offered per ring, held, merged, released ahead of another frame, released
+  by the tick, discarded), counted from the start of the run.
 - With `MAG_SIM_CLOCK=wall`: `tick_interval_ms`, the virtual time from one tick
   to the next (50 ms when every tick keeps up); `event_wait_ms`, how long a
   client event arriving at a random time waits for the tick to release the

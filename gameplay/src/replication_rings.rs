@@ -103,7 +103,15 @@ const SHAPES: [Shape; 4] = [
     Shape {
         mask: GROUND_MASK,
         fields: 30,
-        pose: &[(8, 11), (9, 10), (25, 49), (26, 44), (27, 1), (28, 10), (29, 1)],
+        pose: &[
+            (8, 11),
+            (9, 10),
+            (25, 49),
+            (26, 44),
+            (27, 1),
+            (28, 10),
+            (29, 1),
+        ],
         retail_only: true,
     },
     // Helicopter: elapsed path time only; a flight state change always goes
@@ -166,7 +174,9 @@ fn write_wide(out: &mut BitWriter, value: u64, width: usize) -> Result<(), &'sta
 impl Pose {
     /// `wire` as a pose, or `None` for any other shape.
     pub(crate) fn measure(wire: &[u8], profile: WireProfile) -> Option<Self> {
-        let header = ObjectUpdate::decode_with_profile(wire, profile).ok()?.header;
+        let header = ObjectUpdate::decode_with_profile(wire, profile)
+            .ok()?
+            .header;
         let shape = shape(header.object_type_mask, profile)?;
         if header.nak_sequence != 0 || header.client_index != 0 {
             return None;
@@ -229,7 +239,10 @@ impl Pose {
         out.write(1, 1)?;
         out.write(self.object.into(), 16)?;
         for field in 0..shape.fields {
-            match (self.values[field], shape.pose.iter().find(|(f, _)| *f == field)) {
+            match (
+                self.values[field],
+                shape.pose.iter().find(|(f, _)| *f == field),
+            ) {
                 (Some(value), Some((_, width))) => {
                     out.write(1, 1)?;
                     write_wide(&mut out, value, *width)?;
@@ -511,6 +524,12 @@ impl Active {
 }
 
 impl<W: Write> Engine<W> {
+    /// Whether fan-outs pace poses now: the flag is on and the world clock
+    /// runs, so a held pose is always released by a later world tick.
+    pub(crate) fn rings_active(&self) -> bool {
+        self.replication_rings && self.world_tick_enabled
+    }
+
     /// Fan one pose `packet` of `source`, standing at `position`, out to
     /// `recipients` (filtered by the caller as without rings).
     pub(crate) fn queue_ringed<'a>(
@@ -538,7 +557,7 @@ impl<W: Write> Engine<W> {
     ) {
         for packet in packets {
             let pose = self
-                .replication_rings
+                .rings_active()
                 .then(|| Pose::measure(packet, self.wire_profile))
                 .flatten();
             let peers = self.peers.values_mut().filter(|peer| filter(peer));
@@ -678,9 +697,12 @@ impl<W: Write> Engine<W> {
             .iter()
             .filter_map(|(index, bot)| Some((*index, bot.target.runtime?.position)))
             .collect();
-        sources.extend(self.peers.values().chain(self.active.iter()).filter_map(|a| {
-            Some((a.reservation.player, a.ring_viewpoint()?))
-        }));
+        sources.extend(
+            self.peers
+                .values()
+                .chain(self.active.iter())
+                .filter_map(|a| Some((a.reservation.player, a.ring_viewpoint()?))),
+        );
         let mut out = serde_json::Map::new();
         for recipient in self.peers.values().chain(self.active.iter()) {
             let Some(viewpoint) = recipient.ring_viewpoint() else {

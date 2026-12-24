@@ -1,11 +1,11 @@
 //! SYNTHETIC replication ring checks: every frame is built in memory.
 use super::*;
-use crate::player_tracking::ClientCharacterFields;
-use crate::replication::multiplayer::{CharacterOwnerDelta, CharacterRemoval};
-use crate::replication::{CharacterDamage, CharacterState, InventoryItem};
 use crate::domination_helo::{FlightState, HeloUpdate};
 use crate::ground_vehicles::OwnerDynamics;
 use crate::hospital_turret_wire::{Fields, Pitch, ServerUpdate, Yaw};
+use crate::player_tracking::ClientCharacterFields;
+use crate::replication::multiplayer::{CharacterOwnerDelta, CharacterRemoval};
+use crate::replication::{CharacterDamage, CharacterState, InventoryItem};
 use crate::spawn_progression::tests::{engine, ready, reserve};
 use crate::wire_profile::WireProfileCatalog;
 
@@ -50,7 +50,11 @@ fn rings_split_at_150_and_250_metres_and_default_to_near() {
     assert_eq!(Ring::between(me, Some(at(350.))), Ring::R2);
     assert_eq!(Ring::between(me, Some(at(350.5))), Ring::R3);
     // Height counts: 3D distance.
-    let above = CharacterPosition { x: 100., y: 3. + 200., z: 100. };
+    let above = CharacterPosition {
+        x: 100.,
+        y: 3. + 200.,
+        z: 100.,
+    };
     assert_eq!(Ring::between(me, Some(above)), Ring::R2);
     // Without a viewpoint or a source position nothing is held.
     assert_eq!(Ring::between(None, Some(at(1900.))), Ring::R1);
@@ -140,7 +144,12 @@ fn leaves_every_other_shape_alone() {
     }
     .encode_with_profile(retail())
     .unwrap();
-    for wire in [delta(7, 1, &state), delta(7, 1, &item), landing, removal.clone()] {
+    for wire in [
+        delta(7, 1, &state),
+        delta(7, 1, &item),
+        landing,
+        removal.clone(),
+    ] {
         assert_eq!(Pose::measure(&wire, retail()), None);
     }
     // A removal's row is not one this measures, so it orders behind every
@@ -219,6 +228,7 @@ const SECOND: &str = "synthetic-reservation-0001";
 
 fn two_humans() -> Engine<Vec<u8>> {
     let mut engine = engine().with_replication_rings();
+    engine.enable_world_ticks();
     reserve(&mut engine, 0);
     reserve(&mut engine, 1);
     for actor in engine.peers.values_mut().chain(engine.active.iter_mut()) {
@@ -242,11 +252,24 @@ fn actor<'a>(engine: &'a mut Engine<Vec<u8>>, id: &str) -> &'a mut Active {
 }
 
 /// Offer `wire` (from a source at `x`) to recipient `id` at `now_ms`.
-fn offer(engine: &mut Engine<Vec<u8>>, id: &str, wire: Vec<u8>, source: Source, x: f32, now_ms: u64) {
+fn offer(
+    engine: &mut Engine<Vec<u8>>,
+    id: &str,
+    wire: Vec<u8>,
+    source: Source,
+    x: f32,
+    now_ms: u64,
+) {
     let mut stats = std::mem::take(&mut engine.ring_stats);
     let recipient = actor(engine, id);
     let ring = Ring::between(recipient.ring_viewpoint(), Some(at(x)));
-    recipient.queue_paced(wire, source, ring, Duration::from_millis(now_ms), &mut stats);
+    recipient.queue_paced(
+        wire,
+        source,
+        ring,
+        Duration::from_millis(now_ms),
+        &mut stats,
+    );
     engine.ring_stats = stats;
 }
 
@@ -258,8 +281,22 @@ fn queue(engine: &mut Engine<Vec<u8>>, id: &str) -> Vec<Vec<u8>> {
 fn a_frame_naming_a_held_character_queues_behind_its_pose() {
     let mut engine = two_humans();
     // The recipient stands at x = 100; the source 400 m away is in R3.
-    offer(&mut engine, FIRST, moved(40, 0, 500., Some(9)), Source::Human, 500., 0);
-    offer(&mut engine, FIRST, moved(40, 50, 501., None), Source::Human, 501., 50);
+    offer(
+        &mut engine,
+        FIRST,
+        moved(40, 0, 500., Some(9)),
+        Source::Human,
+        500.,
+        0,
+    );
+    offer(
+        &mut engine,
+        FIRST,
+        moved(40, 50, 501., None),
+        Source::Human,
+        501.,
+        50,
+    );
     assert_eq!(queue(&mut engine, FIRST), vec![moved(40, 0, 500., Some(9))]);
     assert_eq!(actor(&mut engine, FIRST).ring_pacing.holds(), 1);
     // An unrelated frame does not release it.
@@ -289,11 +326,33 @@ fn a_frame_naming_a_held_character_queues_behind_its_pose() {
 #[test]
 fn the_world_tick_releases_a_pose_whose_source_stopped() {
     let mut engine = two_humans();
-    offer(&mut engine, FIRST, moved(40, 0, 500., None), Source::Human, 500., 0);
-    offer(&mut engine, FIRST, moved(40, 100, 502., None), Source::Human, 502., 100);
-    engine.tick_replication_rings(Duration::from_millis(350), 1).unwrap();
-    assert_eq!(queue(&mut engine, FIRST).len(), 1, "not yet a full interval");
-    engine.tick_replication_rings(Duration::from_millis(400), 1).unwrap();
+    offer(
+        &mut engine,
+        FIRST,
+        moved(40, 0, 500., None),
+        Source::Human,
+        500.,
+        0,
+    );
+    offer(
+        &mut engine,
+        FIRST,
+        moved(40, 100, 502., None),
+        Source::Human,
+        502.,
+        100,
+    );
+    engine
+        .tick_replication_rings(Duration::from_millis(350), 1)
+        .unwrap();
+    assert_eq!(
+        queue(&mut engine, FIRST).len(),
+        1,
+        "not yet a full interval"
+    );
+    engine
+        .tick_replication_rings(Duration::from_millis(400), 1)
+        .unwrap();
     assert_eq!(
         queue(&mut engine, FIRST),
         vec![moved(40, 0, 500., None), moved(40, 100, 502., None)]
@@ -304,11 +363,27 @@ fn the_world_tick_releases_a_pose_whose_source_stopped() {
 #[test]
 fn a_held_bot_pose_is_dropped_once_the_recipient_no_longer_holds_the_bot() {
     let mut engine = two_humans();
-    offer(&mut engine, FIRST, moved(90, 0, 500., None), Source::Bot, 500., 0);
-    offer(&mut engine, FIRST, moved(90, 250, 501., None), Source::Bot, 501., 250);
+    offer(
+        &mut engine,
+        FIRST,
+        moved(90, 0, 500., None),
+        Source::Bot,
+        500.,
+        0,
+    );
+    offer(
+        &mut engine,
+        FIRST,
+        moved(90, 250, 501., None),
+        Source::Bot,
+        501.,
+        250,
+    );
     assert_eq!(actor(&mut engine, FIRST).ring_pacing.holds(), 1);
     // The recipient never received bot 90's snapshot (or lost it).
-    engine.tick_replication_rings(Duration::from_millis(300), 1).unwrap();
+    engine
+        .tick_replication_rings(Duration::from_millis(300), 1)
+        .unwrap();
     assert_eq!(actor(&mut engine, FIRST).ring_pacing.holds(), 0);
     assert_eq!(queue(&mut engine, FIRST), vec![moved(90, 0, 500., None)]);
     assert_eq!(engine.ring_stats.discarded, 1);
@@ -320,7 +395,14 @@ fn recipients_without_a_viewpoint_get_every_frame() {
     actor(&mut engine, SECOND).life = CharacterLife::AwaitingRespawn { generation: 1 };
     assert_eq!(actor(&mut engine, SECOND).ring_viewpoint(), None);
     for (t, x) in [(0, 900.), (50, 901.), (100, 902.)] {
-        offer(&mut engine, SECOND, moved(40, t, x, None), Source::Human, x, t.into());
+        offer(
+            &mut engine,
+            SECOND,
+            moved(40, t, x, None),
+            Source::Human,
+            x,
+            t.into(),
+        );
     }
     assert_eq!(queue(&mut engine, SECOND).len(), 3);
 }
@@ -395,7 +477,10 @@ fn vehicle_poses_measure_and_reencode_exactly() {
         assert_eq!(pose.encode(retail()).unwrap(), wire);
     }
     // A flight state change and turret ammunition always go at once.
-    assert_eq!(Pose::measure(&helo(Some(9), Some(FlightState::Hover)), retail()), None);
+    assert_eq!(
+        Pose::measure(&helo(Some(9), Some(FlightState::Hover)), retail()),
+        None
+    );
     let item = InventoryItem {
         inventory_update_id: 1,
         gear_slot: 0,
@@ -407,7 +492,10 @@ fn vehicle_poses_measure_and_reencode_exactly() {
     // Vehicle shapes are retail 2.12 only.
     let prototype = WireProfile::prototype();
     assert_eq!(shape(GROUND_MASK, prototype).map(|s| s.mask), None);
-    assert_eq!(shape(CHARACTER_MASK, prototype).map(|s| s.mask), Some(CHARACTER_MASK));
+    assert_eq!(
+        shape(CHARACTER_MASK, prototype).map(|s| s.mask),
+        Some(CHARACTER_MASK)
+    );
 }
 
 #[test]
@@ -440,8 +528,22 @@ fn a_held_driver_pose_keeps_its_rotation_under_a_newer_throttle() {
 fn an_unattributable_vehicle_frame_releases_only_vehicle_holds() {
     let mut engine = two_humans();
     for (t, x) in [(0, 600.), (50, 601.)] {
-        offer(&mut engine, FIRST, driven(2, t, x, None), Source::Vehicle, x, t.into());
-        offer(&mut engine, FIRST, moved(40, t, x, None), Source::Human, x, t.into());
+        offer(
+            &mut engine,
+            FIRST,
+            driven(2, t, x, None),
+            Source::Vehicle,
+            x,
+            t.into(),
+        );
+        offer(
+            &mut engine,
+            FIRST,
+            moved(40, t, x, None),
+            Source::Human,
+            x,
+            t.into(),
+        );
     }
     assert_eq!(actor(&mut engine, FIRST).ring_pacing.holds(), 2);
     // A server ownership change of vehicle 2 (not a pose).
@@ -466,4 +568,36 @@ fn a_mounted_recipient_measures_from_its_vehicle() {
     assert_eq!(recipient.ring_viewpoint(), Some(at(900.)));
     recipient.ring_mount_viewpoint = None;
     assert_eq!(recipient.ring_viewpoint(), None);
+}
+
+#[test]
+fn bot_poses_are_paced_only_while_the_world_clock_runs() {
+    let setup = |ticks: bool| {
+        let mut engine = engine().with_replication_rings();
+        if ticks {
+            engine.enable_world_ticks();
+        }
+        reserve(&mut engine, 0);
+        for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+            ready(actor);
+            actor.life = CharacterLife::Alive {
+                generation: 1,
+                health_quarter_points: 400,
+            };
+            actor.pending_shared.clear();
+        }
+        engine.bot_registry.known_for_test(FIRST).insert(90);
+        for t in [0, 50, 100] {
+            engine.broadcast_bot_state_packet(90, moved(90, t, 1900., None));
+        }
+        engine
+    };
+    // Bot 90 has no registry position, so it counts as near: offered, sent.
+    let mut engine = setup(true);
+    assert_eq!(engine.ring_stats.offered, [3, 0, 0]);
+    assert_eq!(queue(&mut engine, FIRST).len(), 3);
+    // Before the world clock runs nothing is paced at all.
+    let mut engine = setup(false);
+    assert_eq!(engine.ring_stats.offered, [0; 3]);
+    assert_eq!(queue(&mut engine, FIRST).len(), 3);
 }

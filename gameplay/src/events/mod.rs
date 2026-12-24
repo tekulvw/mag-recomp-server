@@ -1644,9 +1644,7 @@ impl<W: Write> Engine<W> {
                     self.broadcast_bot_packet(packet);
                 }
                 if let Some((_, relay)) = plan.ground_dynamics_relay.filter(|_| accepts) {
-                    self.queue_vehicle_frames(&[relay], now, |peer| {
-                        peer.initial_objects.is_some()
-                    });
+                    self.queue_vehicle_frames(&[relay], now, |peer| peer.initial_objects.is_some());
                 }
             }
         }

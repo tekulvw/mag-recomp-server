@@ -1091,11 +1091,12 @@ impl<W: Write> Engine<W> {
                 fields: &fields,
             }
             .encode_with_profile(self.wire_profile)?;
+            let rings = self.rings_active();
             let peers = self
                 .peers
                 .values_mut()
                 .filter(|a| a.initial_objects.is_some());
-            if self.replication_rings {
+            if rings {
                 let position = self.active.as_ref().unwrap().ring_viewpoint();
                 Self::queue_ringed(
                     peers,
