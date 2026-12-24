@@ -70,6 +70,12 @@ impl Active {
             return;
         }
         use crate::replication_rings::Touches;
+        // Nothing newer than the held pose was produced, so it is its object's
+        // state as of this frame: it goes on this frame's wire time, which
+        // lets the coalescing drain join it with that tick's other rows.
+        let restamp = replication::ObjectUpdate::decode_with_profile(packet, self.wire_profile)
+            .ok()
+            .map(|update| update.header.timestamp_ms);
         let keys = match crate::replication_rings::touches(packet, self.wire_profile) {
             Touches::Nothing => return,
             Touches::One(key) => vec![key],
@@ -89,7 +95,7 @@ impl Active {
             }
         };
         for key in keys {
-            if self.release_ring_hold(key) {
+            if self.release_ring_hold(key, restamp) {
                 self.ring_pacing.ordered += 1;
             }
         }
@@ -97,9 +103,16 @@ impl Active {
 
     /// Queue `key`'s held pose now, if any. Encoding a measured pose cannot
     /// fail; if it ever did, the newer frame behind it still carries state.
-    pub(super) fn release_ring_hold(&mut self, key: crate::replication_rings::Key) -> bool {
+    pub(super) fn release_ring_hold(
+        &mut self,
+        key: crate::replication_rings::Key,
+        restamp: Option<u32>,
+    ) -> bool {
         let now_us = self.ring_pacing.clock_us;
-        match self.ring_pacing.take(key, now_us, self.wire_profile) {
+        match self
+            .ring_pacing
+            .take(key, now_us, restamp, self.wire_profile)
+        {
             Ok(Some(wire)) => {
                 self.push_ordinary_shared(wire);
                 true
@@ -118,7 +131,24 @@ impl Active {
         now: Duration,
         stats: &mut crate::replication_rings::Stats,
     ) {
-        let Some(pose) = crate::replication_rings::Pose::measure(&packet, self.wire_profile) else {
+        let pose = crate::replication_rings::Pose::measure(&packet, self.wire_profile);
+        self.queue_measured(packet, pose, source, ring, false, now, stats);
+    }
+
+    /// [`Self::queue_paced`] with the frame already measured as `pose`
+    /// (`None`: not a pose, queued at once).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn queue_measured(
+        &mut self,
+        packet: Vec<u8>,
+        pose: Option<crate::replication_rings::Pose>,
+        source: crate::replication_rings::Source,
+        ring: crate::replication_rings::Ring,
+        aligned: bool,
+        now: Duration,
+        stats: &mut crate::replication_rings::Stats,
+    ) {
+        let Some(pose) = pose else {
             self.queue_shared(packet);
             return;
         };
@@ -129,6 +159,7 @@ impl Active {
             pose,
             source,
             ring,
+            aligned,
             now_us,
             self.wire_profile,
             stats,
@@ -1092,6 +1123,7 @@ impl<W: Write> Engine<W> {
             }
             .encode_with_profile(self.wire_profile)?;
             let rings = self.rings_active();
+            let align_far = self.coalesce_character_replication;
             let peers = self
                 .peers
                 .values_mut()
@@ -1104,6 +1136,7 @@ impl<W: Write> Engine<W> {
                     &packet,
                     crate::replication_rings::Source::Human,
                     position,
+                    align_far,
                     now,
                 );
             } else {

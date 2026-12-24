@@ -324,6 +324,8 @@ struct Held {
     since_us: u64,
     interval_us: u64,
     source: Source,
+    /// Released only by the world tick, on the tick's wire time.
+    aligned: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -384,12 +386,18 @@ impl Pacing {
     /// Decide one pose `wire` (measured as `pose`) of `source` in `ring`,
     /// offered at `now_us`.
     #[allow(clippy::too_many_arguments)]
+    ///
+    /// With `aligned` (a far human with coalescing on), the pose is always
+    /// held and goes out only with a world tick, on the tick's wire time, so
+    /// the coalescing drain joins it with that tick's other Character rows
+    /// instead of sending it as a message of its own.
     pub(crate) fn offer(
         &mut self,
         wire: &[u8],
         pose: Pose,
         source: Source,
         ring: Ring,
+        aligned: bool,
         now_us: u64,
         profile: WireProfile,
         stats: &mut Stats,
@@ -401,7 +409,8 @@ impl Pacing {
             self.held -= 1;
         }
         let interval = source.interval_us(ring);
-        if pace.ready(now_us, interval) {
+        let aligned = aligned && interval > 0;
+        if !aligned && pace.ready(now_us, interval) {
             pace.sent(now_us, interval);
             return Ok(Offer::Send(match previous {
                 // Byte for byte what the flag-off path queues.
@@ -421,6 +430,7 @@ impl Pacing {
             since_us,
             interval_us: interval,
             source,
+            aligned,
         });
         self.held += 1;
         stats.held += 1;
@@ -428,11 +438,16 @@ impl Pacing {
     }
 
     /// Take `key`'s held pose, encoded, to queue now (before a frame naming
-    /// it, or on release). Counts as a send.
+    /// it, or on release). Counts as a send. With `restamp`, the pose carries
+    /// that wire time instead of its own: a pose released by the world tick
+    /// is its object's state as of that tick (nothing newer was produced),
+    /// and on the tick's time the coalescing drain joins it with the tick's
+    /// other rows instead of sending it alone.
     pub(crate) fn take(
         &mut self,
         key: Key,
         now_us: u64,
+        restamp: Option<u32>,
         profile: WireProfile,
     ) -> Result<Option<Vec<u8>>, &'static str> {
         let Some(pace) = self.paces.get_mut(&key) else {
@@ -443,7 +458,11 @@ impl Pacing {
         };
         self.held -= 1;
         pace.sent(now_us, held.interval_us);
-        held.pose.encode(profile).map(Some)
+        let mut pose = held.pose;
+        if let Some(timestamp_ms) = restamp {
+            pose.timestamp_ms = timestamp_ms;
+        }
+        pose.encode(profile).map(Some)
     }
 
     /// Every held object with its source, in key order.
@@ -454,16 +473,17 @@ impl Pacing {
             .collect()
     }
 
-    /// Held poses to release at `now_us`: held a full ring interval with no
-    /// newer pose to carry them, and allowed by their schedule.
+    /// Held poses to release at `now_us`: allowed by their schedule, and
+    /// either tick-aligned or held a full ring interval with no newer pose
+    /// to carry them.
     pub(crate) fn due(&self, now_us: u64) -> Vec<(Key, Source)> {
         self.paces
             .iter()
             .filter_map(|(key, pace)| {
                 let held = pace.held.as_ref()?;
-                (now_us.saturating_sub(held.since_us) >= held.interval_us
-                    && pace.ready(now_us, held.interval_us))
-                .then_some((*key, held.source))
+                let waited =
+                    held.aligned || now_us.saturating_sub(held.since_us) >= held.interval_us;
+                (waited && pace.ready(now_us, held.interval_us)).then_some((*key, held.source))
             })
             .collect()
     }
@@ -532,17 +552,29 @@ impl<W: Write> Engine<W> {
 
     /// Fan one pose `packet` of `source`, standing at `position`, out to
     /// `recipients` (filtered by the caller as without rings).
+    /// With `align_far`, poses outside R1 go out only with world ticks (see
+    /// [`Pacing::offer`]).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_ringed<'a>(
-        recipients: impl Iterator<Item = &'a mut Active>,
+        mut recipients: impl Iterator<Item = &'a mut Active>,
         stats: &mut Stats,
         packet: &[u8],
         source: Source,
         position: Option<CharacterPosition>,
+        align_far: bool,
         now: Duration,
     ) {
-        for recipient in recipients {
+        let pose = recipients
+            .next()
+            .map(|first| (first.wire_profile, first))
+            .map(|(profile, first)| (Pose::measure(packet, profile), first));
+        let Some((pose, first)) = pose else {
+            return;
+        };
+        for recipient in std::iter::once(first).chain(recipients) {
             let ring = Ring::between(recipient.ring_viewpoint(), position);
-            recipient.queue_paced(packet.to_vec(), source, ring, now, stats);
+            let aligned = align_far && ring != Ring::R1;
+            recipient.queue_measured(packet.to_vec(), pose, source, ring, aligned, now, stats);
         }
     }
 
@@ -582,6 +614,7 @@ impl<W: Write> Engine<W> {
                         packet,
                         Source::Vehicle,
                         position,
+                        false,
                         now,
                     );
                 }
@@ -648,7 +681,7 @@ impl<W: Write> Engine<W> {
                 } else {
                     recipient.initial_objects.is_some()
                 };
-                if eligible && recipient.release_ring_hold(key) {
+                if eligible && recipient.release_ring_hold(key, Some(now.as_millis() as u32)) {
                     stats.expired += 1;
                 } else if recipient.ring_pacing.discard(key) {
                     stats.discarded += 1;

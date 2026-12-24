@@ -170,7 +170,7 @@ pub mod structure_damage;
 #[cfg(test)]
 mod structure_damage_engine_tests;
 pub mod structure_damage_world;
-pub use development_bot_movement::{BotMove, BotMoveMode};
+pub use development_bot_movement::{BotMove, BotMoveMode, set_bot_step_ms};
 mod development_target;
 pub use development_target::BotScript;
 pub mod dummy;

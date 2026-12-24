@@ -177,7 +177,7 @@ fn sent_over(source: Source, ring: Ring, period_us: u64, seconds: u64) -> usize 
         let wire = moved(9, (t / MS) as u32, (t / MS) as f32 / 1000., None);
         let pose = Pose::measure(&wire, retail()).unwrap();
         if let Offer::Send(_) = pacing
-            .offer(&wire, pose, source, ring, t, retail(), &mut stats)
+            .offer(&wire, pose, source, ring, false, t, retail(), &mut stats)
             .unwrap()
         {
             sent += 1;
@@ -218,7 +218,16 @@ fn an_unheld_delta_goes_out_byte_for_byte() {
     let wire = moved(9, 0, 1., Some(5));
     let pose = Pose::measure(&wire, retail()).unwrap();
     let offer = pacing
-        .offer(&wire, pose, Source::Bot, Ring::R3, 0, retail(), &mut stats)
+        .offer(
+            &wire,
+            pose,
+            Source::Bot,
+            Ring::R3,
+            false,
+            0,
+            retail(),
+            &mut stats,
+        )
         .unwrap();
     assert_eq!(offer, Offer::Send(wire));
 }
@@ -315,8 +324,9 @@ fn a_frame_naming_a_held_character_queues_behind_its_pose() {
         vec![
             moved(40, 0, 500., Some(9)),
             moved(41, 60, 1., None),
-            // The held pose (the yaw already went with the first frame).
-            moved(40, 50, 501., None),
+            // The held pose (the yaw already went with the first frame), on
+            // the removal's wire time.
+            moved(40, 70, 501., None),
             removal,
         ]
     );
@@ -355,7 +365,8 @@ fn the_world_tick_releases_a_pose_whose_source_stopped() {
         .unwrap();
     assert_eq!(
         queue(&mut engine, FIRST),
-        vec![moved(40, 0, 500., None), moved(40, 100, 502., None)]
+        // Released on the tick's time, so the coalescing drain can join it.
+        vec![moved(40, 0, 500., None), moved(40, 400, 502., None)]
     );
     assert_eq!(engine.ring_stats.expired, 1);
 }
@@ -551,7 +562,7 @@ fn an_unattributable_vehicle_frame_releases_only_vehicle_holds() {
     assert_eq!(touches(&owner, retail()), Touches::Types(GROUND_MASK));
     actor(&mut engine, FIRST).queue_shared(owner.clone());
     let queued = queue(&mut engine, FIRST);
-    assert_eq!(queued[queued.len() - 2], driven(2, 50, 601., None));
+    assert_eq!(queued[queued.len() - 2], driven(2, 60, 601., None));
     assert_eq!(queued[queued.len() - 1], owner);
     let held = actor(&mut engine, FIRST).ring_pacing.held_keys();
     assert_eq!(held, vec![((CHARACTER_MASK, 40), Source::Human)]);
@@ -600,4 +611,87 @@ fn bot_poses_are_paced_only_while_the_world_clock_runs() {
     let mut engine = setup(false);
     assert_eq!(engine.ring_stats.offered, [0; 3]);
     assert_eq!(queue(&mut engine, FIRST).len(), 3);
+}
+
+#[test]
+fn the_bot_step_experiment_accepts_only_whole_ticks_up_to_the_default() {
+    // Only rejected values: an accepted one would change every other test's bots.
+    for ms in [0, 40, 75, 260, 1000] {
+        assert_eq!(crate::set_bot_step_ms(ms), Err("invalid_bot_step_ms"));
+    }
+}
+
+/// Offer recipient `id` a far human pose aligned to world ticks.
+fn offer_aligned(engine: &mut Engine<Vec<u8>>, id: &str, wire: Vec<u8>, x: f32, now_ms: u64) {
+    let mut stats = std::mem::take(&mut engine.ring_stats);
+    let recipient = actor(engine, id);
+    let ring = Ring::between(recipient.ring_viewpoint(), Some(at(x)));
+    let pose = Pose::measure(&wire, retail());
+    recipient.queue_measured(
+        wire,
+        pose,
+        Source::Human,
+        ring,
+        ring != Ring::R1,
+        Duration::from_millis(now_ms),
+        &mut stats,
+    );
+    engine.ring_stats = stats;
+}
+
+#[test]
+fn far_humans_go_out_only_with_world_ticks_on_the_tick_time() {
+    let mut engine = two_humans();
+    let mut releases = Vec::new();
+    // A far (R3) human reporting at 30 Hz for 3 s, ticks every 50 ms.
+    for ms in (0..3_000_u64).step_by(10) {
+        if ms % 33 == 0 {
+            offer_aligned(
+                &mut engine,
+                FIRST,
+                moved(40, ms as u32, 600. + ms as f32 / 100., None),
+                600.,
+                ms,
+            );
+            assert!(
+                queue(&mut engine, FIRST).len() == releases.len(),
+                "never sent off the tick"
+            );
+        }
+        if ms % 50 == 0 {
+            engine
+                .tick_replication_rings(Duration::from_millis(ms), 1)
+                .unwrap();
+            let queued = queue(&mut engine, FIRST);
+            if queued.len() > releases.len() {
+                let pose = Pose::measure(queued.last().unwrap(), retail()).unwrap();
+                assert_eq!(
+                    u64::from(pose.timestamp_ms),
+                    ms,
+                    "on the releasing tick's time"
+                );
+                releases.push(ms);
+            }
+        }
+    }
+    // At most ~3.3 Hz, and not starved by the tick grid.
+    assert!((9..=11).contains(&releases.len()), "{releases:?}");
+    // A released row joins a bot row of the same tick into one update.
+    let last = *releases.last().unwrap() as u32;
+    let human = queue(&mut engine, FIRST).pop().unwrap();
+    let bot = moved(90, last, 1., Some(3));
+    let rows: Vec<_> = [&human, &bot]
+        .iter()
+        .map(|wire| crate::character_coalescing::CharacterRow::measure(wire, retail()).unwrap())
+        .collect();
+    assert!(crate::character_coalescing::join(&[&human, &bot], &rows, 5, retail()).is_ok());
+}
+
+#[test]
+fn near_humans_are_never_aligned() {
+    let mut engine = two_humans();
+    // The recipient stands at x = 100: x = 150 is R1.
+    offer_aligned(&mut engine, FIRST, moved(40, 0, 150., None), 150., 0);
+    offer_aligned(&mut engine, FIRST, moved(40, 20, 151., None), 151., 20);
+    assert_eq!(queue(&mut engine, FIRST).len(), 2);
 }

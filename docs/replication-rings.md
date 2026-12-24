@@ -54,6 +54,9 @@ flight-state change and server teleports of vehicles.
 - Each world tick (before the drain) releases a pose held for a full ring
   interval with nothing newer to carry it. So an object that stops moving
   still arrives at its final pose, at most one interval late.
+- A released pose carries the wire time of the tick or frame that releases
+  it. Nothing newer was produced, so it is the object's state then. On that
+  time the coalescing drain can join it with the tick's other rows.
 - A held bot pose is dropped, not sent, once the recipient no longer holds
   that bot's snapshot. It will be sent a fresh snapshot instead.
 - Pacing runs only while the world clock runs, so a held pose is always
@@ -67,6 +70,18 @@ interval after the last send". A source slightly faster than its cap keeps
 close to the cap instead of halving, and the long-run average never exceeds
 it. For example, a 125 Hz client in R1 gets about 115 Hz, and a 4 Hz bot in R3
 gets about 3.2 Hz, not 2 Hz.
+
+## Far humans go out with the world tick
+
+Coalescing joins only Character rows that carry the same wire time. Bot rows
+carry their world tick's time. A human relay carries its client report's
+time, so without rings every human update is a message of its own. With
+rings and `--coalesce-character-replication`, a human pose for a recipient in
+R2 or R3 is always held, then released by the world tick on the tick's time,
+as often as its ring allows. The coalescing drain then joins it with that
+tick's other Character rows. Near (R1) humans are never delayed, and without
+coalescing nothing is tick-aligned. The cost is at most one 50 ms tick of
+extra delay for a human more than 150 m away.
 
 ## Viewpoint
 
@@ -95,7 +110,78 @@ At most every 10 wall seconds, the worker records `replication_rings` with:
 
 ## Measured effect
 
-MEASUREMENTS
+Headless simulation on private 2.12 Domination inputs: Unalaska (Raven),
+the production play212 worker arguments, and 256 characters (32 observers and
+about 188 live bots). Each observer follows a bot
+(`MAG_SIM_RING_VIEWPOINTS=follow-bots`) and has 10 client events per second.
+The run is 600 simulated seconds; statistics start after 120 s. Byte counts
+are plugin payload. Per observer, on average, 40 to 48 other bots stood in R1,
+44 to 50 in R2 and 89 to 100 in R3.
+
+| Coalescing | Rings | Messages/s per client | KB/s per client | Tick errors | Evictions |
+|---|---|---|---|---|---|
+| off | off | 723.6 | 22.29 | 0 | 0 |
+| off | on | 681.8 (−5.8%) | 21.02 (−5.7%) | 0 | 0 |
+| on (production) | off | 37.8 | 9.09 | 0 | 0 |
+| on (production) | on | 37.8 (±0) | 8.79 (−3.3%) | 0 | 0 |
+
+Two runs of the same rings-off configuration gave 36.1 and 37.8 messages/s,
+so these runs vary by about ±5%. With coalescing, the message rate with and
+without rings is within that noise, and bytes fall about 2–3%. Run alone, the
+production configuration ticked in 11.9 ms mean and 57.4 ms p99 with rings,
+against 14.6 ms and 70.5 ms without. Its drain phase took 0.77 ms against
+0.91 ms. Rings add no measurable cost.
+
+The simulated reduction is small because bots publish at 4 Hz:
+- R2 (5 Hz) never holds them.
+- R3 trims them to about 3.2 Hz.
+- With coalescing, a tick's bot rows already share one message. Rings remove
+  rows (bytes), but a tick still sends one message, so messages per second stay
+  set by the drain cadence.
+
+The first version kept a released pose's original wire time, so coalescing
+could not join it, and messages rose 16%. A released pose now carries the
+time of the tick or frame that releases it. Nothing newer was produced, so
+that is the object's state then. That brought messages back to baseline.
+
+The larger effect should be on human, driver and gunner relays, which the
+simulation does not produce. Each human report is relayed to every peer as
+its own message, and coalescing never joins it. With a human population
+spread over the rings like the bots above (about 22% / 24% / 54%), one
+recipient among 31 other humans reporting at `f` Hz receives:
+
+- without rings: `31 × f` messages/s;
+- with rings: about `31 × (0.22 × min(f, 120) + 0.24 × min(f, 5) + 0.54 × min(f, 3.3))`.
+
+At an assumed 30 Hz report rate that is about 930 messages/s without rings
+and 300 with them (−68%). At 10 Hz it is about 310 and 160 (−48%). These are
+estimates, not measurements; the client's actual report rate decides them.
+
+### Faster bot steps (experiment)
+
+`--bot-step-ms MS` (50 to 250, in 50 ms steps) is an experiment-only flag.
+Moving registry bots then advance and publish their position every `MS`
+instead of every 250 ms. Position along a move is interpolated by elapsed
+time, so bots do not move faster, only in finer steps. It is off by default
+and is not part of the rings.
+
+Same setup as above, with coalescing on (the production configuration):
+
+| Bot step | Rings | Messages/s per client | KB/s per client |
+|---|---|---|---|
+| 250 ms (4 Hz, today) | off | 36.1 | 8.98 |
+| 250 ms | on | 37.8 | 8.79 |
+| 100 ms (10 Hz) | off | 39.4 | 16.01 |
+| 100 ms | on | 43.8 | 11.34 (−29%) |
+| 50 ms (20 Hz) | off | 44.6 | 26.16 |
+| 50 ms | on | 46.4 | 13.50 (−48%) |
+
+Every run had zero tick errors, evictions and backlog. With 20 Hz bot steps
+and rings, near bots reach a client at 20 Hz for 50% more bytes than today,
+against nearly three times as many without rings. The message rate stays
+within about 10% either way. The step runs ran four at a time on one machine
+(tick 13–16 ms mean against 12–15 ms alone; bot phase 5.5–6.9 ms against
+3.9–5.7 ms), so measure tick cost alone before choosing a bot step.
 
 ## Status and checks before live use
 
