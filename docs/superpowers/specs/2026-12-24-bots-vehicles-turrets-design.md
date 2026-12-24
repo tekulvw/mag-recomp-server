@@ -34,10 +34,11 @@ Not tested: driving above 2 m/s, slopes, wheels and engine sound, taking a gun f
 2. Attacking bots deliver Escorts, so a match without players can be won by either side.
 3. Bots drive APCs in Domination and Interdiction, and man their guns.
 4. A teammate can take the wheel or the gun from a bot, and the bot changes seat.
+5. Bots that carry a rocket launcher use it against enemy vehicles.
 
 ## Not in this work
 
-Helicopters, defender trucks, APC gun ports, v1.0, full vehicle physics, and bots with rocket launchers hunting vehicles.
+Helicopters, defender trucks, APC gun ports, v1.0, and full vehicle physics.
 
 **It has failed if** a player is ever trapped, a bot refuses to give up a seat, players are run over by their own team's bots, or the 256-character Domination server gets noticeably slower.
 
@@ -86,10 +87,18 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 
 - A gunner looks for enemies in its arc and range a few times a second, needs a clear line of sight, and fires in bursts with aim error.
 - Damage uses the turret's own 2.12 weapon data. Hits on people on foot extend the server's bot-rifle checks, which today cover only people on foot (`bot_firearms.rs:614-680`). Kills are credited to the bot.
-- **Open question 1:** whether gunners also fire at vehicles.
+- **Decided by the user:** gunners fire only at people. Against vehicles, bots use rockets only (see below). The 2.12 data supports this: armour takes a fixed amount off every hit and then most of the rest, so pistols, SMGs and assault rifles do nothing to an APC, and an APC's own main gun takes only a few of its 200 health per hit.
 - Seated people still cannot be shot, players or bots, as today. Attackers remove a manned bunker by destroying it.
 - One gunner per turret, sent at match start, because bunkers fall early.
 - A bot leaves a turret that is about to be destroyed only if it is ordered away; otherwise it dies with it, as a player would.
+
+### Rockets against vehicles
+
+- A bot whose kit has a rocket launcher fires it at enemy ground vehicles. Kits can already carry one, but no bot fires it today (`docs/bot-kits.md`).
+- It fires only with a clear line of sight, inside the rocket's real range, with no teammate in the way or in the blast. It leads a moving target with some aim error, then reloads at the weapon's real speed and carries no more rockets than a player with that kit.
+- The rocket is the same one a player fires: the server's existing flight, blast and vehicle damage. A healthy APC takes about four hits.
+- At most two bots of a team aim at the same vehicle at once, so a player's vehicle is not destroyed the moment it is seen.
+- How many bots carry a launcher follows the 2.12 kits. If too few do, that is raised with the user, not changed quietly.
 
 ### By mode
 
@@ -105,7 +114,7 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 
 **Orders.** A player squad leader's order outranks crew duty, except that Escort crews are drawn from the other squads first, so an order rarely leaves an Escort without a crew.
 
-**A squad's APC is also its spawn point.** Driving it moves where that squad's players appear. **Open question 2:** when bots may drive the APC of a squad that has players in it.
+**A squad's APC is also its spawn point.** Driving it moves where that squad's players appear. **Decided by the user:** in a squad with players, those players get a 60-second head start. It starts when the squad's first player spawns with the APC in place, and again whenever the squad gets a new APC. After that bots may drive it, still following "Players first" above.
 
 ### Breaching for Escorts
 
@@ -115,13 +124,13 @@ New behaviour: a capture starts a breach job for whatever still stands on that E
 
 ### Switches and rollout
 
-`MAG_GAMEPLAY_V212_BOT_CREWS`, unset by default, takes any of `turrets`, `escorts` and `apcs`. Each step goes on test212 first, then on play212 once the lab has passed it and the world is empty. Clearing the setting restores today's behaviour.
+`MAG_GAMEPLAY_V212_BOT_CREWS`, unset by default, takes any of `turrets`, `escorts`, `apcs` and `rockets`. Each step goes on test212 first, then on play212 once the lab has passed it and the world is empty. Clearing the setting restores today's behaviour.
 
 ## Constraints
 
 - Every route, vehicle size, weapon value and turret position comes from 2.12 files, stays private, and is rebuilt by script.
 - On the 256-character Domination server, the added cost must be at most 0.5 ms a tick on average and 1 ms at the 99th percentile. The last recorded figures were already over the 50 ms budget at that percentile (`docs/bot-assault.md:153`), so step 1 starts by recording a baseline with the 2.12 setup, then compares repeated runs of the same match with the setting on and off.
-- The exit fix (PR 692) is merged first.
+- The exit fix (PR 692) is merged; this work builds on it.
 
 ## Order of work
 
@@ -130,6 +139,7 @@ Each step is useful by itself and is approved for play212 separately.
 1. Bot seats and bunker turrets.
 2. Escort deliveries, with barricade breaching.
 3. APCs in Interdiction, where the routes are most complete, then Domination.
+4. Bots with rocket launchers against vehicles.
 
 Prepared routes already exist for all nine maps from an offline study of the 2.12 collision data, kept in the private workspace with the scripts that made them. They have clearance, slope and required-breach details, but none has been driven in the game. Every route a mode uses is driven once on the server in a bot-only run, and one per map with a real client watching, before it ships.
 
@@ -139,6 +149,7 @@ Route gaps to settle on the way: Panama's delivery direction, two of Canal's eig
 
 - Synthetic tests for every seat change, hand-over, death, removal and full vehicle, and for each driving stop rule.
 - Bot-only runs of 20 matches per Acquisition map: attackers deliver at least once in most of them, and both sides win some.
+- Bots with rockets: hits, misses, a teammate in the way, a vehicle behind cover, and running out of rockets.
 - Speed measured before and after on the 256-character run.
 - Lab, real client: taking a gun from a bot in an APC and in a bunker, taking the wheel at 8-10 m/s, being run over, a teammate standing in the road, wheels and sound.
 
