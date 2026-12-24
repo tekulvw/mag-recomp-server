@@ -72,6 +72,12 @@ How it works:
   for example an anti-aircraft structure opening its platoon's parachute drop
   zones. Each request is logged as `sim_structural_completion_requested`, with
   `error` set when the profile has no such Structural objective.
+- `MAG_SIM_PLACED_STRUCTURES=PATH` writes the placed structures standing when
+  the run ends as `mag_placed_structures_v1`: each one's label and triangles
+  in world space. A one-second run gives a profile's opening state, from which
+  a navmesh bake can take bridge decks
+  ([bot-structure-collision.md](bot-structure-collision.md#bridge-decks)).
+  The file holds game geometry: keep it out of the public tree.
 
 Pass the same arguments the server runs with, plus the flag, for example:
 

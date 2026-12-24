@@ -10,6 +10,8 @@
 use std::ffi::c_int;
 
 unsafe extern "C" {
+    /// Bake the triangles; the last `placed` of them are placed structures'
+    /// floors, whose polygons `mag_nav_placed_floor_polys` lists once loaded.
     pub fn mag_nav_bake(
         verts: *const f32,
         nv: c_int,
@@ -21,6 +23,12 @@ unsafe extern "C" {
         size: *mut c_int,
         mode: c_int,
         slope_degrees: f32,
+        placed: c_int,
+    ) -> c_int;
+    pub fn mag_nav_placed_floor_polys(
+        handle: *const std::ffi::c_void,
+        out: *mut u64,
+        cap: c_int,
     ) -> c_int;
     pub fn mag_nav_free_bytes(data: *mut u8);
     pub fn mag_nav_load(
@@ -101,6 +109,7 @@ unsafe extern "C" {
         full: *const u64,
         through: *const u64,
         link_count: c_int,
+        floor: c_int,
     ) -> c_int;
     pub fn mag_nav_component(
         handle: *mut std::ffi::c_void,
@@ -112,9 +121,14 @@ unsafe extern "C" {
         count: *mut c_int,
         total: *mut c_int,
     ) -> c_int;
-    pub fn mag_nav_component_id(handle: *mut std::ffi::c_void, position: *const f32) -> c_int;
+    pub fn mag_nav_component_id(
+        handle: *mut std::ffi::c_void,
+        floors: *const std::ffi::c_void,
+        position: *const f32,
+    ) -> c_int;
     pub fn mag_nav_goals(
         handle: *mut std::ffi::c_void,
+        floors: *const std::ffi::c_void,
         goal: *const f32,
         radius: f32,
         components: *mut c_int,
@@ -123,6 +137,7 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn mag_nav_column_goals(
         handle: *mut std::ffi::c_void,
+        floors: *const std::ffi::c_void,
         goal: *const f32,
         radius: f32,
         height: f32,

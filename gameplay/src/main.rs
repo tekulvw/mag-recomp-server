@@ -2336,6 +2336,12 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             if let Some(out) = ticks.as_mut() {
                 out.flush()?;
             }
+            if let Some(path) = std::env::var_os("MAG_SIM_PLACED_STRUCTURES") {
+                let value = engine
+                    .placed_structures_snapshot()
+                    .ok_or_else(|| io::Error::other("sim_has_no_placed_structures"))?;
+                std::fs::write(path, serde_json::to_vec(&value)?)?;
+            }
             for error in &report.first_tick_errors {
                 eprintln!("tick error {error}");
             }

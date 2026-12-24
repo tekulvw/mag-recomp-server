@@ -478,6 +478,11 @@ impl CollisionWorld {
             .collect())
     }
 
+    /// Every triangle of a moving or placed mesh, in its own space.
+    pub(crate) fn local_triangles(&self) -> Vec<[Vec3; 3]> {
+        self.triangles.iter().map(|t| t.vertices).collect()
+    }
+
     pub(crate) fn instance_ids(&self) -> &[String] {
         &self.instance_ids
     }
