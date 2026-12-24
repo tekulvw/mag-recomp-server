@@ -183,6 +183,7 @@ def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None,
     vertices, triangles, names = [], [], set()
     winding = {k: dict(up_45=0, down_45=0, steep=0) for k in ('terrain', 'compiled')}
     max_rounding = 0.0
+    dropped = 0
     for instance in instances:
         name = instance['id']
         require(isinstance(name, str) and name and name not in names, 'duplicate/invalid instance ID')
@@ -195,6 +196,8 @@ def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None,
             rounded = list(struct.unpack('<3f', struct.pack('<3f', *vertex)))
             max_rounding = max(max_rounding, *(abs(a-b) for a, b in zip(vertex, rounded)))
             vertices.append(rounded)
+        is_floor = name.startswith('placed:')
+        kept = len(triangles)
         for face in instance['triangles']:
             require(isinstance(face, list) and len(face) == 3
                     and all(type(i) is int and 0 <= i < len(local) for i in face), 'invalid triangle index')
@@ -202,12 +205,20 @@ def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None,
             u, v = [[right[i]-a[i] for i in range(3)] for right in (b, c)]
             normal = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
             length = math.sqrt(sum(x*x for x in normal))
+            if is_floor and length == 0:
+                # No floor; the game takes such slivers in local coordinates.
+                dropped += 1
+                continue
             require(math.isfinite(length) and length > 0, 'zero-area/nonfinite triangle after f32 conversion')
             label = 'up_45' if normal[1]/length >= math.sqrt(.5) else 'down_45' if normal[1]/length <= -math.sqrt(.5) else 'steep'
             winding['terrain' if name.startswith('terrain:') else 'compiled'][label] += 1
             triangles.append([offset+i for i in face])
+        require(not is_floor or len(triangles) > kept,
+                f'floor structure has no usable triangle: {name.removeprefix("placed:")}')
         require(len(vertices) <= 2_000_000 and len(triangles) <= 2_000_000, 'geometry exceeds existing runtime limits')
     require(triangles, 'empty triangle world')
+    if placed_floors is not None:
+        placed_floors['triangles'] -= dropped
     xyz = array('f', (v for vertex in vertices for v in vertex))
     indices = array('I', (v for triangle in triangles for v in triangle))
     require(xyz.itemsize == indices.itemsize == 4, 'unsupported host array widths')
@@ -241,6 +252,7 @@ def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None,
         report['excluded_by_layer'] = excluded
     if placed_floors is not None:
         report['placed_floors'] = copy.deepcopy(placed_floors)
+        report['placed_floor_triangles_dropped'] = dropped
     if reference:
         report['scope'] = 'offline_reference_geometry_only'
         report['runtime_movement_authority'] = False

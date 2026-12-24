@@ -127,10 +127,17 @@ each other, so a ledge parts them. So:
   around, and a goal on the deck fails at once with `InvalidGoal`;
 - a wrecked bridge carries routes only on what is left of its deck. A goal over
   a hole is refused, and straight legs are steered around holes;
-- a repaired bridge carries routes again.
+- a repaired bridge carries routes again;
+- a route planned over a deck stops holding when what stands of that deck
+  changes, so a bot on its way plans anew instead of walking into the gap. A
+  wall or console put up on the deck does not end it.
 
-Staged routes (see [extraction.md](extraction.md)) follow the same rule when
-they order their clusters.
+Lookups of the floor near a point leave missing decks out too. A life that
+starts in a structure's enclosed room walks through walls, on a deck as
+elsewhere, but not over a deck's holes. Staged routes (see
+[extraction.md](extraction.md)) follow the same rules when they order their
+clusters, and enter and leave a broken deck only where the rest of it connects.
+If new gates cannot be installed, every deck stays closed.
 
 To bake a mesh with a deck:
 
@@ -175,5 +182,11 @@ Gating assumes a structure stands on the polygon surface beneath it. Outside
 placed floors, free cells are tested at that surface's height, and steering
 heights are interpolated along the leg. A placed floor covers the deck as it
 stood when it was baked: a repaired or wrecked shape reaching beyond that
-outline, or further from it in height, carries no routes there. Sabotage and development worlds have no placed
+outline, or further from it in height, carries no routes there.
+
+The deck is baked together with the ground. Ground with less than a body's
+height below the deck gets no polygons, and stays without them while the bridge
+is gone. Walking components are found once, with every deck standing. So where
+a bridge is the only way on foot, its banks count as connected while it is
+missing, and a certified drop between them is not tried. Sabotage and development worlds have no placed
 structure collision, so they are unchanged.

@@ -257,17 +257,21 @@ fn a_staged_route_carries_a_corridor_longer_than_a_direct_search() {
     }
 }
 
-/// `split_field` with a placed footbridge over its cut near the start.
-#[test]
-fn staged_pieces_go_around_a_missing_placed_bridge() {
+/// `split_field` with placed floors (min, max in xz) at height 0 over its cut.
+fn bridged_field(decks: &[([f32; 2], [f32; 2])]) -> Artifact {
     let mut input = split_field();
-    let n = input.vertices.len() as u32;
-    input
-        .vertices
-        .extend([[8., 0., 29.], [14., 0., 29.], [14., 0., 33.], [8., 0., 33.]]);
-    input
-        .triangles
-        .extend([[n, n + 2, n + 1], [n, n + 3, n + 2]]);
+    for ([x0, z0], [x1, z1]) in decks {
+        let n = input.vertices.len() as u32;
+        input.vertices.extend([
+            [*x0, 0., *z0],
+            [*x1, 0., *z0],
+            [*x1, 0., *z1],
+            [*x0, 0., *z1],
+        ]);
+        input
+            .triangles
+            .extend([[n, n + 2, n + 1], [n, n + 3, n + 2]]);
+    }
     let mut digest = Sha256::new();
     digest.update(b"MAG-NAV-GEOMETRY-v1\0");
     digest.update((input.vertices.len() as u32).to_le_bytes());
@@ -281,14 +285,79 @@ fn staged_pieces_go_around_a_missing_placed_bridge() {
     input.geometry_sha256 = format!("{:x}", digest.finalize());
     let floors = PlacedFloors {
         structures: vec!["objective-1-0-0".into()],
-        triangles: 2,
+        triangles: 2 * decks.len() as u32,
     };
-    let artifact = bake_with_placed_floors(input, None, Layout::Auto, Some(floors)).unwrap();
-    let pool = 3072;
-    let mesh = load(&artifact, pool);
-    let (start, goal) = ([3., 0., 10.], [3., 0., 50.]);
-    let route = mesh.route(start, goal, 0.5).unwrap();
+    bake_with_placed_floors(input, None, Layout::Auto, Some(floors)).unwrap()
+}
+
+/// Stand flat slabs (min, max in xz) as one structure of `mesh`.
+fn stand_slabs(mesh: &NavMesh, slabs: &[([f64; 2], [f64; 2])]) {
+    let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+    for ([x0, z0], [x1, z1]) in slabs {
+        let n = vertices.len();
+        vertices.extend([
+            [*x0, 0., *z0],
+            [*x1, 0., *z0],
+            [*x1, 0., *z1],
+            [*x0, 0., *z1],
+        ]);
+        triangles.extend([[n, n + 2, n + 1], [n, n + 3, n + 2]]);
+    }
+    let world = crate::collision::CollisionWorld::from_bytes(
+        serde_json::json!({
+            "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+            "metadata":{"map_name":"synthetic","build":"synthetic","coverage":"provisional",
+                "provenance":["synthetic"],"unknowns":[]},
+            "instances":[{"id":"slabs","vertices_xyz":vertices,"triangles":triangles}]
+        })
+        .to_string()
+        .as_bytes(),
+        crate::collision::CollisionLimits::default(),
+    )
+    .unwrap();
+    let mut sequences = crate::domination_structural_world::SequenceCollisionState::default();
+    let pose = crate::dynamic_collision::Pose::at([0.; 3]);
+    sequences.synthetic_structure_mesh(1, pose, world, Some(9));
+    let snapshot = crate::bot_structure_collision::StructureObstacles::new(&sequences, 1 | 1 << 9);
+    crate::navmesh_structure_gates::install_now(mesh, Some(&Arc::new(snapshot))).unwrap();
+}
+
+const ACROSS: (Point, Point) = ([3., 0., 10.], [3., 0., 50.]);
+
+#[test]
+fn staged_pieces_go_around_a_missing_placed_bridge() {
+    let mesh = load(&bridged_field(&[([8., 29.], [14., 33.])]), 3072);
+    let route = mesh.route(ACROSS.0, ACROSS.1, 0.5).unwrap();
     assert_eq!(route.status, Status::Complete, "{route:?}");
     assert!(route.stages > 1, "{}", route.stages);
     assert!(route.length_m > 490., "{}", route.length_m);
+}
+
+#[test]
+fn staged_pieces_go_around_a_bridge_broken_in_the_middle() {
+    let mesh = load(&bridged_field(&[([8., 29.], [14., 33.])]), 3072);
+    stand_slabs(&mesh, &[([8., 29.], [14., 30.2]), ([8., 31.8], [14., 33.])]);
+    let route = mesh.route(ACROSS.0, ACROSS.1, 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{:?}", route.status);
+    assert!(route.stages > 1, "{}", route.stages);
+    assert!(route.length_m > 490., "{}", route.length_m);
+}
+
+#[test]
+fn staged_pieces_use_whichever_end_of_a_bridge_still_stands() {
+    // Two parallel spans joined by a crossbar: one floor with two entries on
+    // each bank. Far from the start, so the search has to be staged.
+    let spans = [([110., 29.], [114., 33.]), ([118., 29.], [122., 33.])];
+    let bar = ([114., 30.2], [118., 31.8]);
+    let artifact = bridged_field(&[spans[0], spans[1], bar]);
+    let (start, goal) = ([3., 0., 10.], [3., 0., 50.]);
+    for standing in &spans {
+        let mesh = load(&artifact, 1400);
+        let slab = |(a, b): ([f32; 2], [f32; 2])| (a.map(f64::from), b.map(f64::from));
+        stand_slabs(&mesh, &[slab(*standing)]);
+        let route = mesh.route(start, goal, 0.5).unwrap();
+        assert_eq!(route.status, Status::Complete, "{standing:?}");
+        assert!(route.stages > 1, "{}", route.stages);
+        assert!(route.length_m < 280., "{standing:?}: {}", route.length_m);
+    }
 }

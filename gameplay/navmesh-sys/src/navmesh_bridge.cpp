@@ -11,6 +11,7 @@
 #include <new>
 #include <vector>
 #include <map>
+#include <set>
 #include <cstdint>
 #include <functional>
 #include <queue>
@@ -25,17 +26,19 @@ struct StagePortal {
 // Placed-structure gating of one polygon (computed by the caller from the
 // structures standing now). The polygon's free standing space is sampled on
 // a grid and split into connected regions (labels 1..64; 0 is blocked or
-// outside the polygon). Each link lists the regions touching its shared
+// outside the polygon; `HoleLabel` is a placed floor with nothing there). Each link lists the regions touching its shared
 // edge (`full`) and those of them that also reach another link (`through`).
+static constexpr unsigned char HoleLabel = 255;
 struct StructureGate {
     float ox, oz, cell;
     int nx, nz;
     std::vector<unsigned char> labels;
     std::map<dtPolyRef, std::pair<uint64_t, uint64_t>> links;
-    // The polygon is a placed structure's floor: its unlabelled cells are
-    // holes, not walls. `missing`: nothing stands under any of it, so it does
-    // not exist for routes until the structure is back.
+    // `missing`: a placed structure's floor with nothing standing under any
+    // of it, so it does not exist for routes until the structure is back.
+    // `floor`: a placed structure's floor, wholly missing or not.
     bool floor, missing;
+    int region(size_t cell) const { return labels[cell] == HoleLabel ? 0 : labels[cell]; }
 };
 typedef std::map<dtPolyRef, StructureGate> GateMap;
 static bool floor_missing(const GateMap& gates, dtPolyRef ref) {
@@ -78,9 +81,18 @@ struct MagNav {
     const MagNavMesh* core;
     const dtNavMesh* mesh;
     dtNavMeshQuery* query;
-    // The gates of the route in progress; no gates outside `mag_nav_route`.
+    // The gates of the query in progress (`GateScope`); none otherwise.
     const GateMap* gates;
     ~MagNav() { dtFreeNavMeshQuery(query); }
+};
+// One query reads `set` (null: no gates) throughout and only it.
+struct GateScope {
+    GateScope(MagNav* h, const MagNavGates* set) : h(h) { h->gates = set ? &set->gates : &no_gates(); }
+    ~GateScope() { h->gates = &no_gates(); }
+    GateScope(const GateScope&) = delete;
+    GateScope& operator=(const GateScope&) = delete;
+private:
+    MagNav* h;
 };
 struct BakeObjects {
     rcHeightfield* hf = nullptr;
@@ -280,8 +292,13 @@ static bool build_stages(MagNavMesh* h) {
     std::stable_sort(crossings.begin(), crossings.end(), [](const StagePortal& a, const StagePortal& b) {
         return a.from != b.from ? a.from < b.from : a.to < b.to;
     });
+    const auto placed = [mesh](dtPolyRef ref) {
+        unsigned char area = 0;
+        return dtStatusSucceed(mesh->getPolyArea(ref, &area)) && area == PlacedFloorArea;
+    };
     // One representative crossing per ordered cluster pair: the actual
-    // crossing nearest the mean of all of them.
+    // crossing nearest the mean of all of them. Onto or off a placed floor
+    // every crossing is kept, since any of them can go missing.
     h->portals.clear();
     for (size_t begin = 0; begin < crossings.size();) {
         size_t end = begin;
@@ -290,6 +307,11 @@ static bool build_stages(MagNavMesh* h) {
                && crossings[end].to == crossings[begin].to) {
             for (int k = 0; k < 3; ++k) mean[k] += crossings[end].point[k];
             ++end;
+        }
+        if (placed(crossings[begin].from_ref) || placed(crossings[begin].to_ref)) {
+            h->portals.insert(h->portals.end(), crossings.begin() + begin, crossings.begin() + end);
+            begin = end;
+            continue;
         }
         for (int k = 0; k < 3; ++k) mean[k] /= static_cast<float>(end - begin);
         size_t best = begin;
@@ -305,10 +327,47 @@ static bool build_stages(MagNavMesh* h) {
 }
 // Least-cost order of portals from the start cluster to the goal cluster,
 // costing straight lines between consecutive crossing points.
-// Crossings onto or off a missing placed floor are left out.
+// Crossings onto or off a missing placed floor are left out. Where what is
+// left of a floor does not join two crossings, an order over both is taken
+// only when no other exists.
+static constexpr float BrokenFloorCost = 1.0e5f;
+// The polygons of a placed floor's cluster that what is left of the floor
+// joins to the entry from `prev` into `entry`, each with its regions reached.
+static std::map<dtPolyRef, uint64_t> floor_reached(const MagNavMesh* h, const GateMap& gates,
+                                                   dtPolyRef prev, dtPolyRef entry) {
+    const auto regions = [&gates](dtPolyRef ref, dtPolyRef neighbour) {
+        const auto gate = gates.find(ref);
+        if (gate == gates.end()) return ~uint64_t(0);
+        const auto link = gate->second.links.find(neighbour);
+        return link == gate->second.links.end() ? ~uint64_t(0) : link->second.first;
+    };
+    const int cluster = cluster_of(h, entry);
+    std::map<dtPolyRef, uint64_t> reached;
+    std::vector<std::pair<dtPolyRef, uint64_t>> stack(1, {entry, regions(entry, prev)});
+    while (!stack.empty()) {
+        const std::pair<dtPolyRef, uint64_t> at = stack.back();
+        stack.pop_back();
+        uint64_t& known = reached[at.first];
+        const uint64_t added = at.second & ~known;
+        if (!added) continue;
+        known |= added;
+        const dtMeshTile* tile = nullptr;
+        const dtPoly* poly = nullptr;
+        if (dtStatusFailed(h->mesh->getTileAndPolyByRef(at.first, &tile, &poly))) continue;
+        for (unsigned int l = poly->firstLink; l != DT_NULL_LINK; l = tile->links[l].next) {
+            const dtPolyRef next = tile->links[l].ref;
+            if (next && cluster_of(h, next) == cluster && (added & regions(at.first, next)))
+                stack.push_back({next, regions(next, at.first)});
+        }
+    }
+    return reached;
+}
 static bool coarse_route(const MagNavMesh* h, const GateMap& gates, int start_cluster, const float* start,
-                         int goal_cluster, const float* goal, std::vector<int>& route) {
+                         dtPolyRef goal_ref, const float* goal, std::vector<int>& route) {
     route.clear();
+    const int goal_cluster = cluster_of(h, goal_ref);
+    std::set<int> broken;
+    for (const auto& gate : gates) if (gate.second.floor) broken.insert(cluster_of(h, gate.first));
     const int n = static_cast<int>(h->portals.size());
     std::vector<float> cost(n + 1, 3.0e38f);
     std::vector<int> parent(n + 1, -1);
@@ -316,13 +375,28 @@ static bool coarse_route(const MagNavMesh* h, const GateMap& gates, int start_cl
     typedef std::pair<float, int> Item;
     std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
     const auto relax = [&](int from, const float* at, int cluster, float base) {
+        const bool partial = from >= 0 && broken.count(cluster) != 0;
+        std::map<dtPolyRef, uint64_t> reached;
+        if (partial) reached = floor_reached(h, gates, h->portals[from].from_ref, h->portals[from].to_ref);
+        const auto parted = [&](dtPolyRef ref, dtPolyRef next) {
+            if (!partial) return 0.f;
+            const auto found = reached.find(ref);
+            uint64_t exit = ~uint64_t(0);
+            const auto gate = gates.find(ref);
+            if (next && gate != gates.end()) {
+                const auto link = gate->second.links.find(next);
+                if (link != gate->second.links.end()) exit = link->second.first;
+            }
+            return found != reached.end() && (found->second & exit) ? 0.f : BrokenFloorCost;
+        };
         if (cluster == goal_cluster) {
-            const float total = base + distance3(at, goal);
+            const float total = base + distance3(at, goal) + parted(goal_ref, 0);
             if (total < cost[n]) { cost[n] = total; parent[n] = from; open.push(Item(total, n)); }
         }
         for (int q = h->cluster_portals[cluster]; q < h->cluster_portals[cluster + 1]; ++q) {
             if (floor_missing(gates, h->portals[q].from_ref) || floor_missing(gates, h->portals[q].to_ref)) continue;
-            const float total = base + distance3(at, h->portals[q].point);
+            const float total = base + distance3(at, h->portals[q].point)
+                + parted(h->portals[q].from_ref, h->portals[q].to_ref);
             if (total < cost[q]) {
                 cost[q] = total;
                 parent[q] = from;
@@ -379,7 +453,7 @@ static int staged_corridor(MagNav* h, const dtQueryFilter& filter, dtPolyRef sta
     const int start_cluster = cluster_of(h->core, start_ref), goal_cluster = cluster_of(h->core, goal_ref);
     std::vector<int> coarse;
     if (start_cluster < 0 || goal_cluster < 0 || start_cluster == goal_cluster
-        || !coarse_route(h->core, *h->gates, start_cluster, start, goal_cluster, goal, coarse)) return 3;
+        || !coarse_route(h->core, *h->gates, start_cluster, start, goal_ref, goal, coarse)) return 3;
     const int targets = static_cast<int>(coarse.size()) + 1;
     const auto target_ref = [&](int k) { return k + 1 == targets ? goal_ref : h->core->portals[coarse[k]].to_ref; };
     const auto target_point = [&](int k) { return k + 1 == targets ? goal : h->core->portals[coarse[k]].point; };
@@ -479,7 +553,7 @@ static uint64_t gate_point_regions(const StructureGate& g, const float* p) {
     for (int dz = -4; dz <= 4; ++dz) for (int dx = -4; dx <= 4; ++dx) {
         const int x = cx + dx, z = cz + dz;
         if (x < 0 || z < 0 || x >= g.nx || z >= g.nz) continue;
-        const int label = g.labels[x + z * g.nx];
+        const int label = g.region(x + z * g.nx);
         const long d = static_cast<long>(dx) * dx + static_cast<long>(dz) * dz;
         if (label && d < best_d) { best_d = d; best = label; }
     }
@@ -581,16 +655,26 @@ static uint64_t gate_regions_near(const StructureGate& g, float x, float z) {
     for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx) {
         const int px = cx + dx, pz = cz + dz;
         if (px < 0 || pz < 0 || px >= g.nx || pz >= g.nz) continue;
-        const int label = g.labels[px + pz * g.nx];
+        const int label = g.region(px + pz * g.nx);
         if (label) mask |= uint64_t(1) << (label - 1);
     }
     return mask;
 }
-// Whether `p` on placed floor `ref` is over a hole in it.
+// Whether `p` on placed floor `ref` is over a hole in it: holes near, and no
+// free cell.
 static bool over_hole(const GateMap& gates, dtPolyRef ref, const float* p) {
     if (gates.empty()) return false;
     const auto found = gates.find(ref);
-    return found != gates.end() && found->second.floor && !gate_regions_near(found->second, p[0], p[2]);
+    if (found == gates.end()) return false;
+    const StructureGate& g = found->second;
+    if (g.missing) return true;
+    if (gate_regions_near(g, p[0], p[2])) return false;
+    const int cx = static_cast<int>(std::floor((p[0] - g.ox) / g.cell));
+    const int cz = static_cast<int>(std::floor((p[2] - g.oz) / g.cell));
+    for (int z = std::max(cz - 1, 0); z <= cz + 1 && z < g.nz; ++z)
+        for (int x = std::max(cx - 1, 0); x <= cx + 1 && x < g.nx; ++x)
+            if (g.labels[x + z * g.nx] == HoleLabel) return true;
+    return false;
 }
 // First corridor index the route cannot get through when it follows the
 // regions it actually stands in, or -1. The regions of the first polygon are
@@ -648,7 +732,7 @@ static int gate_tracked_violation(const MagNav* h, const unsigned long long* ref
     if (!target || !arrival || !moved) return count - 1;
     float best = radius * radius;
     for (int z = 0; z < last->nz; ++z) for (int x = 0; x < last->nx; ++x) {
-        const int label = last->labels[x + z * last->nx];
+        const int label = last->region(x + z * last->nx);
         if (!label || !(reach & (uint64_t(1) << (label - 1)))) continue;
         const float px = last->ox + (x + .5f) * last->cell, pz = last->oz + (z + .5f) * last->cell;
         const float d = (px - target[0]) * (px - target[0]) + (pz - target[2]) * (pz - target[2]);
@@ -673,7 +757,7 @@ static bool gate_endpoint(const MagNav* h, dtPolyRef prev, dtPolyRef ref, const 
     else { const auto link = g.links.find(prev); if (link != g.links.end()) entry = link->second.first; }
     float best = 1e30f; bool any = false; float point[3];
     for (int z = 0; z < g.nz; ++z) for (int x = 0; x < g.nx; ++x) {
-        const int label = g.labels[x + z * g.nx];
+        const int label = g.region(x + z * g.nx);
         if (!label || !(entry & (uint64_t(1) << (label - 1)))) continue;
         const float px = g.ox + (x + .5f) * g.cell, pz = g.oz + (z + .5f) * g.cell;
         const float d = (px - goal[0]) * (px - goal[0]) + (pz - goal[2]) * (pz - goal[2]);
@@ -1042,12 +1126,7 @@ static int route_impl(MagNav* h,const float* start,const float* goal,float radiu
 int mag_nav_route(MagNav* h,const MagNavGates* gate_set,const float* start,const float* goal,float radius,
                   float* projected_start,float* projected_goal,
                   float* points,int* point_count,unsigned long long* refs,int* ref_count,int* nodes,int* stages,int options) {
-    // The route reads `gate_set` (null: no gates) throughout and only it.
-    struct GateScope {
-        MagNav* h;
-        ~GateScope() { h->gates = &no_gates(); }
-    } scope{h};
-    h->gates = gate_set ? &gate_set->gates : &no_gates();
+    const GateScope scope(h,gate_set);
     // Bit 0: gate by the standing structures. Bit 1: a goal they wall off is
     // reached beside it (see `gate_tracked_violation`); callers that must
     // stand at the goal itself (an interaction range) leave it clear.
@@ -1153,7 +1232,7 @@ void mag_nav_poly_heights(MagNav* h,unsigned long long ref,const float* xz,int n
     }
 }
 // Install one polygon's structure gate (see StructureGate); `floor` is 0 for
-// static ground, 1 for a placed floor and 2 for one wholly missing. 0 on
+// static ground, 1 for a placed floor and 2 for one wholly missing. Returns 0 on
 // invalid input.
 int mag_nav_add_gate(MagNavGates* h,unsigned long long ref,float ox,float oz,float cell,int nx,int nz,
                      const unsigned char* labels,const unsigned long long* link_refs,
@@ -1161,13 +1240,14 @@ int mag_nav_add_gate(MagNavGates* h,unsigned long long ref,float ox,float oz,flo
     if(nx<1 || nz<1 || nx>512 || nz>512 || !(cell>0.f) || link_count<0 || link_count>64) return 0;
     StructureGate g;g.floor=floor!=0;g.missing=floor==2;g.ox=ox;g.oz=oz;g.cell=cell;g.nx=nx;g.nz=nz;
     g.labels.assign(labels,labels+static_cast<size_t>(nx)*nz);
-    for(unsigned char label:g.labels) if(label>64) return 0;
+    for(unsigned char label:g.labels) if(label>64 && label!=HoleLabel) return 0;
     for(int i=0;i<link_count;++i) g.links[static_cast<dtPolyRef>(link_refs[i])]={full[i],through[i]};
     h->gates[static_cast<dtPolyRef>(ref)]=std::move(g);
     return 1;
 }
-int mag_nav_component_id(MagNav* h,const float* position) {
-    dtQueryFilter f;f.setIncludeFlags(1);const float e[3]={.75f,2.f,.75f};dtPolyRef ref=0;float p[3];
+int mag_nav_component_id(MagNav* h,const MagNavGates* floors,const float* position) {
+    const GateScope scope(h,floors);
+    GateFilter f(h,true);const float e[3]={.75f,2.f,.75f};dtPolyRef ref=0;float p[3];
     if(dtStatusFailed(h->query->findNearestPoly(position,e,&f,&ref,p)) || !ref)return -1;
     if(std::hypot(p[0]-position[0],p[2]-position[2])>.15f)return -1;
     return h->core->component.at(ref);
@@ -1177,7 +1257,9 @@ int mag_nav_component_id(MagNav* h,const float* position) {
 // nearest, still in that order.
 static void nearest_per_component(const MagNav* h,const GoalPolygons& q,int* components,float* points,int* count) {
     std::map<int,size_t> slot;std::vector<const GoalPolygons::Hit*> nearest;std::vector<int> found;
-    for(const GoalPolygons::Hit& hit:q.hits){const int component=h->core->component.at(hit.ref);
+    for(const GoalPolygons::Hit& hit:q.hits){
+        if(over_hole(*h->gates,hit.ref,hit.p)) continue;
+        const int component=h->core->component.at(hit.ref);
         const auto known=slot.emplace(component,nearest.size());
         if(known.second){nearest.push_back(&hit);found.push_back(component);}
         else if(hit.distance<nearest[known.first->second]->distance)nearest[known.first->second]=&hit;
@@ -1189,9 +1271,11 @@ static void nearest_per_component(const MagNav* h,const GoalPolygons& q,int* com
     }
     for(const size_t i:keep){components[*count]=found[i];rcVcopy(points+3**count,nearest[i]->p);++*count;}
 }
-// Goal candidates within `radius` of the goal.
-int mag_nav_goals(MagNav* h,const float* goal,float radius,int* components,float* points,int* count) {
-    *count=0;dtQueryFilter f;f.setIncludeFlags(1);const float e[3]={radius,radius,radius};
+// Goal candidates within `radius` of the goal. Here and below, `floors` gates
+// the placed floors (null: none), whose missing parts are left out.
+int mag_nav_goals(MagNav* h,const MagNavGates* floors,const float* goal,float radius,int* components,float* points,int* count) {
+    const GateScope scope(h,floors);
+    *count=0;GateFilter f(h,true);const float e[3]={radius,radius,radius};
     GoalPolygons q(h->query,goal,radius);
     if(dtStatusFailed(h->query->queryPolygons(goal,e,&f,&q)))return 0;
     nearest_per_component(h,q,components,points,count);
@@ -1199,8 +1283,9 @@ int mag_nav_goals(MagNav* h,const float* goal,float radius,int* components,float
 }
 // Goal candidates in a vertical column: every floor within `radius`
 // horizontally and `height` above or below the goal.
-int mag_nav_column_goals(MagNav* h,const float* goal,float radius,float height,int* components,float* points,int* count) {
-    *count=0;dtQueryFilter f;f.setIncludeFlags(1);const float e[3]={radius,height,radius};
+int mag_nav_column_goals(MagNav* h,const MagNavGates* floors,const float* goal,float radius,float height,int* components,float* points,int* count) {
+    const GateScope scope(h,floors);
+    *count=0;GateFilter f(h,true);const float e[3]={radius,height,radius};
     GoalPolygons q(h->query,goal,radius,height);
     if(dtStatusFailed(h->query->queryPolygons(goal,e,&f,&q)))return 0;
     nearest_per_component(h,q,components,points,count);

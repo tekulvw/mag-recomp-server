@@ -63,6 +63,23 @@ class NavmeshPlacedFloorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "triangle index"):
             self.prepare(world(), SHA, placed=broken, floors=["objective-3-0-0"])
 
+    def test_a_placed_triangle_that_collapses_in_f32_is_dropped_and_counted(self):
+        source = placed()
+        row = source["structures"][0]
+        row["vertices_xyz"].append([1 + 1e-9, 4, 1])
+        row["triangles"].append([0, 3, 1])
+        value, report = self.prepare(world(), SHA, placed=source, floors=["objective-3-0-0"])
+        self.assertEqual(value["triangles"], [[0, 1, 2], [3, 4, 5]])
+        self.assertEqual(value["placed_floors"]["triangles"], 1)
+        self.assertEqual(report["placed_floor_triangles_dropped"], 1)
+        row["triangles"] = [[0, 3, 1]]
+        with self.assertRaisesRegex(ValueError, "objective-3-0-0"):
+            self.prepare(world(), SHA, placed=source, floors=["objective-3-0-0"])
+        static = world()
+        static["instances"][0]["triangles"].append([0, 0, 1])
+        with self.assertRaisesRegex(ValueError, "zero-area"):
+            self.prepare(static, SHA)
+
 
 if __name__ == "__main__":
     unittest.main()

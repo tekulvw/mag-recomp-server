@@ -121,9 +121,14 @@ unsafe extern "C" {
         count: *mut c_int,
         total: *mut c_int,
     ) -> c_int;
-    pub fn mag_nav_component_id(handle: *mut std::ffi::c_void, position: *const f32) -> c_int;
+    pub fn mag_nav_component_id(
+        handle: *mut std::ffi::c_void,
+        floors: *const std::ffi::c_void,
+        position: *const f32,
+    ) -> c_int;
     pub fn mag_nav_goals(
         handle: *mut std::ffi::c_void,
+        floors: *const std::ffi::c_void,
         goal: *const f32,
         radius: f32,
         components: *mut c_int,
@@ -132,6 +137,7 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn mag_nav_column_goals(
         handle: *mut std::ffi::c_void,
+        floors: *const std::ffi::c_void,
         goal: *const f32,
         radius: f32,
         height: f32,

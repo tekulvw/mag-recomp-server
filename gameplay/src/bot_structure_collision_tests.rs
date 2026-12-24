@@ -821,21 +821,24 @@ fn a_fallen_bridge_whose_wreck_lies_lower_does_not_carry_a_route() {
     assert_ne!(route.status, Status::Complete, "{route:?}");
 }
 
-#[test]
-fn a_life_leaving_a_closed_room_does_not_cross_a_missing_bridge() {
-    let (_, mesh) = bridged_world(true);
-    let mut sequences = SequenceCollisionState::default();
-    let room = Pose::at([8., 0., 10.]);
-    // Its own mesh: rooms are analysed once per mesh for the whole process, and
-    // another test needs `closed_bunker` not analysed yet.
-    let closed = boxes(&[
+/// `closed_bunker` 0.1 m taller. Rooms are analysed once per mesh for the
+/// whole process, and one test needs `closed_bunker` not analysed yet.
+fn closed_bunker_tall() -> CollisionWorld {
+    boxes(&[
         ([-3., 0., -3.], [3., 2.6, -2.7]),
         ([-3., 0., 2.7], [3., 2.6, 3.]),
         ([2.7, 0., -3.], [3., 2.6, 3.]),
         ([-3., 0., -3.], [-2.7, 2.6, 3.]),
         ([-3., 2.6, -3.], [3., 2.9, 3.]),
-    ]);
-    sequences.synthetic_structure_mesh(5, room, closed, Some(PACK_LAYER));
+    ])
+}
+
+#[test]
+fn a_life_leaving_a_closed_room_does_not_cross_a_missing_bridge() {
+    let (_, mesh) = bridged_world(true);
+    let mut sequences = SequenceCollisionState::default();
+    let room = Pose::at([8., 0., 10.]);
+    sequences.synthetic_structure_mesh(5, room, closed_bunker_tall(), Some(PACK_LAYER));
     let structures = snapshot(&sequences);
     analyse_interiors(&structures);
     assert!(structures.enclosed([8., 0., 10.]));
@@ -914,14 +917,8 @@ fn a_wrecked_bridge_carries_routes_only_where_its_deck_remains() {
 #[test]
 fn a_route_over_a_holed_bridge_keeps_to_the_deck_that_is_left() {
     let (_, mesh) = bridged_world(false);
-    // A 2 m hole across the deck but for a strip along its far edge.
-    let holed = boxes(&[
-        ([-5., -0.3, -3.], [-1., 0.05, 3.]),
-        ([1., -0.3, -3.], [5., 0.05, 3.]),
-        ([-1., -0.3, 1.2], [1., 0.05, 3.]),
-    ]);
     let mut sequences = SequenceCollisionState::default();
-    sequences.synthetic_structure_mesh(3, BRIDGE, holed, Some(PACK_LAYER));
+    sequences.synthetic_structure_mesh(3, BRIDGE, holed_bridge(), Some(PACK_LAYER));
     crate::navmesh_structure_gates::install_now(&mesh, Some(&snapshot(&sequences))).unwrap();
     let route = mesh.route([5., 0., 8.], [35., 0., 8.], 0.5).unwrap();
     assert_eq!(route.status, Status::Complete, "{route:?}");
@@ -961,4 +958,149 @@ fn a_repaired_bridge_with_a_humped_deck_carries_routes_but_a_ledge_does_not() {
             assert_eq!(route.status == Status::Complete, crosses, "{route:?}");
         }
     }
+}
+
+/// Installs the gates of `parts`, each a structure at its pose.
+fn stand(mesh: &NavMesh, parts: &[(u16, Pose, CollisionWorld)]) -> Arc<StructureObstacles> {
+    let mut sequences = SequenceCollisionState::default();
+    for (objective, pose, structure) in parts {
+        sequences.synthetic_structure_mesh(*objective, *pose, structure.clone(), Some(PACK_LAYER));
+    }
+    let structures = snapshot(&sequences);
+    crate::navmesh_structure_gates::install_now(mesh, Some(&structures)).unwrap();
+    structures
+}
+
+/// A 2 m hole across the deck but for a strip along its far edge.
+fn holed_bridge() -> CollisionWorld {
+    boxes(&[
+        ([-5., -0.3, -3.], [-1., 0.05, 3.]),
+        ([1., -0.3, -3.], [5., 0.05, 3.]),
+        ([-1., -0.3, 1.2], [1., 0.05, 3.]),
+    ])
+}
+
+#[test]
+fn a_deck_standing_more_than_a_step_above_its_banks_carries_no_route() {
+    let (_, mesh) = bridged_world(false);
+    // The second is a slab whose underside is within a step of the banks.
+    for (low, high) in [(0.3, 0.75), (0.2, 0.55)] {
+        let raised = boxes(&[([-4., low, -3.], [4., high, 3.])]);
+        stand(&mesh, &[(3, BRIDGE, raised)]);
+        for (from, to) in [
+            ([5., 0., 10.], [35., 0., 10.]),
+            ([35., 0., 10.], [5., 0., 10.]),
+        ] {
+            let route = mesh.route(from, to, 0.5).unwrap();
+            assert_ne!(route.status, Status::Complete, "{high}: {route:?}");
+        }
+    }
+}
+
+#[test]
+fn a_held_route_ends_when_the_bridge_on_it_falls() {
+    let (_, mesh) = bridged_world(true);
+    stand(&mesh, &[(3, BRIDGE, bridge())]);
+    let over = mesh.route([5., 0., 10.], [35., 0., 10.], 0.5).unwrap();
+    let beside = mesh.route([5., 0., 10.], [5., 0., 2.], 0.5).unwrap();
+    let here = [5., 0., 10.];
+    assert!(mesh.contains(here, &over) && mesh.contains(here, &beside));
+    // A structure elsewhere, or a wall put up on the deck, ends no route.
+    let wall = boxes(&[([-0.2, 0., -1.], [0.2, 3., 1.])]);
+    for at in [[33., 0., 4.], [20., 0.05, 10.]] {
+        let pose = Pose::at(at);
+        stand(&mesh, &[(3, BRIDGE, bridge()), (7, pose, wall.clone())]);
+        assert!(mesh.contains(here, &over), "{at:?}");
+    }
+    let wreck = boxes(&[([-5., -0.3, -3.], [-2., 0.05, 3.])]);
+    for parts in [vec![(3, BRIDGE, wreck)], vec![]] {
+        stand(&mesh, &parts);
+        assert!(!mesh.contains(here, &over));
+        assert!(mesh.contains(here, &beside));
+    }
+}
+
+#[test]
+fn lookups_find_no_floor_on_a_missing_deck() {
+    let (_, mesh) = bridged_world(false);
+    // Over the gap, nearer to the deck than to the bank 1 m away.
+    let over = [17., 0.05, 10.];
+    let on_deck = |found: Vec<(i32, [f64; 3])>| found.iter().any(|(_, p)| p[0] > 16.1);
+    stand(&mesh, &[(3, BRIDGE, bridge())]);
+    assert!(mesh.component_id(over).is_ok());
+    assert!(on_deck(mesh.goal_candidates(over, 2.).unwrap()));
+    stand(&mesh, &[]);
+    assert!(mesh.component_id(over).is_err());
+    for found in [
+        mesh.goal_candidates(over, 2.).unwrap(),
+        mesh.column_candidates(over, 2., 1.).unwrap(),
+    ] {
+        assert!(!found.is_empty(), "the bank is within reach");
+        assert!(!on_deck(found));
+    }
+}
+
+#[test]
+fn a_goal_a_console_covers_is_no_hole_in_the_deck() {
+    let (_, mesh) = bridged_world(false);
+    let console = || boxes(&[([-1.4, 0., -1.4], [1.4, 1.5, 1.4])]);
+    let routed = |at: [f64; 3]| {
+        let pose = Pose::at(at);
+        stand(&mesh, &[(3, BRIDGE, bridge()), (7, pose, console())]);
+        mesh.route_beside([5., 0., 5.], at, 3.).unwrap().status
+    };
+    // On the deck as on the bank.
+    assert_eq!(routed([10., 0., 14.]), Status::Complete);
+    assert_eq!(routed([20., 0.05, 10.]), Status::Complete);
+}
+
+#[test]
+fn a_life_leaving_a_closed_room_keeps_off_the_holes_of_a_bridge() {
+    let (_, mesh) = bridged_world(false);
+    let room = Pose::at([8., 0., 8.]);
+    let structures = stand(
+        &mesh,
+        &[(3, BRIDGE, holed_bridge()), (5, room, closed_bunker_tall())],
+    );
+    analyse_interiors(&structures);
+    assert!(structures.enclosed([8., 0., 8.]));
+    let route = mesh.route([8., 0., 8.], [35., 0., 8.], 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{route:?}");
+    for p in along(&route) {
+        assert!(
+            !(19.3..20.7).contains(&p[0]) || p[2] > 11.,
+            "over the hole at {p:?}: {:?}",
+            route.waypoints
+        );
+    }
+}
+
+#[test]
+fn a_life_leaves_a_closed_room_standing_on_a_deck() {
+    let (_, mesh) = bridged_world(false);
+    let room = Pose::at([20., 0.05, 10.]);
+    let structures = stand(
+        &mesh,
+        &[(3, BRIDGE, bridge()), (5, room, closed_bunker_tall())],
+    );
+    analyse_interiors(&structures);
+    let start = [20., 0.06, 10.];
+    assert!(structures.enclosed(start));
+    let route = mesh.route(start, [35., 0., 10.], 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{route:?}");
+}
+
+#[test]
+fn gates_that_cannot_be_installed_leave_every_deck_closed() {
+    let (_, mesh) = bridged_world(false);
+    let half = boxes(&[([-5., -0.3, -3.], [0., 0.05, 3.])]);
+    let structures = stand(&mesh, &[(3, BRIDGE, half)]);
+    let mut broken = mesh.poly_gate_for_tests();
+    broken.labels.pop();
+    assert!(
+        mesh.set_structure_gates(Some(&structures), &[broken], Default::default())
+            .is_err()
+    );
+    let route = mesh.route([5., 0., 10.], [35., 0., 10.], 0.5).unwrap();
+    assert_ne!(route.status, Status::Complete, "{route:?}");
 }
