@@ -1324,10 +1324,13 @@ fn runtime_ground_delta_contains_only_requested_existing_object_fields() {
 }
 
 pub(crate) fn escort_driver_engine() -> Engine<Vec<u8>> {
+    escort_driver_engine_from(acquisition_entry::acquisition_spawns())
+}
+
+fn escort_driver_engine_from(mut spawn_input: Value) -> Engine<Vec<u8>> {
     let mut engine = acquisition_entry::acquisition()
         .with_match_limits(1, 64)
         .unwrap();
-    let mut spawn_input = acquisition_entry::acquisition_spawns();
     spawn_input["maps"][0]["spawn_count"] = json!(17);
     spawn_input["maps"][0]["locations"]
         .as_array_mut()
@@ -1587,7 +1590,7 @@ fn escort_driver_pose_rolls_back_on_record_failure_and_rejects_new_pending_death
 }
 
 #[test]
-fn escort_dismount_without_supported_current_floor_keeps_driver_and_vehicle_owner() {
+fn escort_driver_with_no_floor_beside_it_leaves_at_the_squads_insertion() {
     let mut engine = escort_driver_engine();
     assert!(!ground_seat_event(&mut engine, true, 0x01000004, 0, 3, 20).is_empty());
     let runtime = engine.ground_runtime.as_mut().unwrap();
@@ -1596,13 +1599,28 @@ fn escort_dismount_without_supported_current_floor_keeps_driver_and_vehicle_owne
     runtime
         .force_pose(runtime.get(4).unwrap().key, pose)
         .unwrap();
-    assert!(ground_seat_event(&mut engine, false, 0x01000004, 0, 3, 30).is_empty());
-    assert_eq!(engine.ground_driver_owner(4), Some(3));
-    assert!(engine.active.as_ref().unwrap().ground_seat.is_some());
+    // This exit used to be refused, which kept the driver in an Escort that
+    // stood where no exit point was usable for as long as it stood there.
+    assert!(!ground_seat_event(&mut engine, false, 0x01000004, 0, 3, 30).is_empty());
+    assert_eq!(engine.ground_driver_owner(4), None);
+    let actor = engine.active.as_ref().unwrap();
+    assert!(actor.ground_seat.is_none() && actor.life.is_alive());
+    // The squad's own on-foot insertion, at x 100 + 2 * point, on the floor.
+    let spawn = actor
+        .squad_catalog
+        .alpha(actor.squad_catalog.default_spawn())
+        .unwrap()
+        .position;
+    let feet = actor.tracking.sample.unwrap().position;
+    assert_eq!((feet.x, feet.z), (spawn.x, spawn.z));
+    assert!((2. ..2.1).contains(&feet.y), "{feet:?}");
 }
 
 #[path = "domination_ground_driver_tests.rs"]
 pub(crate) mod domination_ground_driver;
+
+#[path = "ground_vehicle_exit_tests.rs"]
+mod ground_vehicle_exit;
 
 #[path = "ground_mount_position_tests.rs"]
 mod ground_mount_position;

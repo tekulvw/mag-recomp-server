@@ -166,6 +166,23 @@ impl<W: Write> Engine<W> {
             .ok_or("bunker_seats_full")
     }
 
+    /// The solid world a standing place is looked for in: `scene` and the
+    /// structures the mode has placed in it.
+    pub(crate) fn exit_world<'a>(&'a self, scene: &'a collision::CollisionWorld) -> ExitWorld<'a> {
+        ExitWorld {
+            scene,
+            structures: self
+                .domination_gameplay
+                .as_ref()
+                .map(|gameplay| &gameplay.state.collisions),
+            acquisition: self
+                .acquisition_gameplay
+                .as_ref()
+                .and_then(|runtime| runtime.blast_collision())
+                .map(|collision| collision.sequences),
+        }
+    }
+
     /// Find where an occupant leaves a hospital. Each authored exit point only
     /// says roughly where to stand: the feet go just above the walkable surface
     /// found on that vertical (scene, placed structures), the standing body
@@ -199,18 +216,7 @@ impl<W: Write> Engine<W> {
             return Err("bunker_exit_dynamic_geometry_required");
         }
         let snapshot = self.owned_dynamic_collision_snapshot(u32::MAX, Some(player))?;
-        let world = ExitWorld {
-            scene,
-            structures: self
-                .domination_gameplay
-                .as_ref()
-                .map(|gameplay| &gameplay.state.collisions),
-            acquisition: self
-                .acquisition_gameplay
-                .as_ref()
-                .and_then(|runtime| runtime.blast_collision())
-                .map(|collision| collision.sequences),
-        };
+        let world = self.exit_world(scene);
         let order: Vec<usize> = std::iter::once(preferred.candidate_index)
             .chain((0..policy.candidates.len()).filter(|i| *i != preferred.candidate_index))
             .collect();
@@ -247,7 +253,7 @@ impl<W: Write> Engine<W> {
                 fallback: Some("alternate_insertion_forced"),
             },
             None => world.choose(&order, &authored, alternate, |position| {
-                occupied_by_body(&snapshot, player, position)
+                occupied_by_body(&snapshot, player, position, true)
             })?,
         };
         Ok(QualifiedBunkerExit {
@@ -292,23 +298,23 @@ const EXIT_FEET_GAP_M: f64 = 0.05;
 /// The standing body is checked from this height above the feet. The feet
 /// already clear every sampled surface under the footprint; this only allows
 /// for unsampled roughness between the samples.
-const EXIT_BODY_CLEARANCE_M: f64 = 0.05;
+pub(crate) const EXIT_BODY_CLEARANCE_M: f64 = 0.05;
 /// A step the player can walk up: the room-to-step-away check starts here.
 const EXIT_STEP_HEIGHT_M: f64 = 0.35;
 const EXIT_BODY_HEIGHT_M: f64 = 1.8;
 const EXIT_HALF_WIDTH_M: f64 = 0.35;
 /// The player must have room to step this far in at least one direction.
 const EXIT_STEP_AWAY_M: f64 = 0.75;
-const EXIT_SEARCH_RADII_M: [f64; 4] = [0.75, 1.5, 2.25, 3.0];
+pub(crate) const EXIT_SEARCH_RADII_M: [f64; 4] = [0.75, 1.5, 2.25, 3.0];
 
-fn compass() -> impl Iterator<Item = (f64, f64)> {
+pub(crate) fn compass() -> impl Iterator<Item = (f64, f64)> {
     (0..8).map(|k| {
         let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
         (angle.cos(), angle.sin())
     })
 }
 
-struct ExitWorld<'a> {
+pub(crate) struct ExitWorld<'a> {
     scene: &'a collision::CollisionWorld,
     structures: Option<&'a domination_structural_world::SequenceCollisionState>,
     acquisition: Option<&'a domination_structural_world::SequenceCollisionState>,
@@ -363,7 +369,13 @@ impl ExitWorld<'_> {
 
     /// No scene or structure surface meets the body standing on `feet`,
     /// checked from `clearance` above the feet up to the body's height.
-    fn body_clear(&self, x: f64, feet: f64, z: f64, clearance: f64) -> Result<bool, &'static str> {
+    pub(crate) fn body_clear(
+        &self,
+        x: f64,
+        feet: f64,
+        z: f64,
+        clearance: f64,
+    ) -> Result<bool, &'static str> {
         let half_height = (EXIT_BODY_HEIGHT_M - clearance) / 2.;
         let centre = [x, feet + clearance + half_height, z];
         let half = [EXIT_HALF_WIDTH_M, half_height, EXIT_HALF_WIDTH_M];
@@ -387,7 +399,7 @@ impl ExitWorld<'_> {
     /// A wire position with the feet just above the highest surface under the
     /// footprint at (x, z), a clear body and room to step away (up at most a
     /// step); None when there is no such place.
-    fn stand_at(
+    pub(crate) fn stand_at(
         &self,
         x: f64,
         z: f64,
@@ -414,6 +426,26 @@ impl ExitWorld<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether nothing solid lies between two places (a thin body against the
+    /// scene, a line against placed structures).
+    pub(crate) fn open_between(&self, from: [f64; 3], to: [f64; 3]) -> Result<bool, &'static str> {
+        let mut budget = 1_000_000;
+        if self
+            .scene
+            .sweep_aabb(from, to, [0.25; 3], &mut budget)
+            .map_err(|_| "bunker_exit_static_query_failed")?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        for sequences in [self.structures, self.acquisition].into_iter().flatten() {
+            if sequences.blocks_ray(from, to, u32::MAX, &mut budget)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Authored points with a clear standing place (small steps first, then
@@ -487,11 +519,13 @@ impl ExitWorld<'_> {
     }
 }
 
-/// Another character or a vehicle body overlaps the standing body.
-fn occupied_by_body(
+/// Another character (unless `characters` is false) or a vehicle body
+/// overlaps the standing body.
+pub(crate) fn occupied_by_body(
     snapshot: &dynamic_collision::Snapshot,
     player: u16,
     position: replication::CharacterPosition,
+    characters: bool,
 ) -> Result<bool, &'static str> {
     let half_extents = [
         EXIT_HALF_WIDTH_M,
@@ -510,11 +544,10 @@ fn occupied_by_body(
     let limits = dynamic_collision::QueryLimits::default();
     let mut support_budget = limits.max_support_points;
     let actor = u64::from(0x0380_0000 | u32::from(player));
-    for body in snapshot
-        .bodies()
-        .iter()
-        .filter(|body| body.target.key.id != actor)
-    {
+    for body in snapshot.bodies().iter().filter(|body| {
+        body.target.key.id != actor
+            && (characters || body.target.kind != acquisition_volume_damage::TargetKind::Character)
+    }) {
         if dynamic_collision::geometry::penetrates(
             &shape,
             dynamic_collision::Pose::at(centre),

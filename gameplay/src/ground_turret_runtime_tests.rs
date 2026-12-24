@@ -12,20 +12,21 @@ pub(crate) fn opt_in<W: Write>(engine: &mut Engine<W>, index: u16) {
     opt_in_primary(engine, index, 5);
 }
 
+pub(crate) fn synthetic_policy(kind: PolicyKind, primary: u16) -> Policy {
+    Policy {
+        kind,
+        primary,
+        local_position_xyz: [1., 2., 3.],
+    }
+}
+
 pub(crate) fn opt_in_primary<W: Write>(engine: &mut Engine<W>, index: u16, primary: u16) {
     let kind = match engine.match_profile().game_type {
         1 => PolicyKind::Escort,
         _ => PolicyKind::Apc,
     };
     let grounds = engine.ground_vehicles.as_mut().unwrap();
-    grounds.set_turret_policies(BTreeMap::from([(
-        index,
-        Policy {
-            kind,
-            primary,
-            local_position_xyz: [1., 2., 3.],
-        },
-    )]));
+    grounds.set_turret_policies(BTreeMap::from([(index, synthetic_policy(kind, primary))]));
     engine
         .ground_runtime
         .as_mut()
@@ -847,11 +848,19 @@ fn in_place_seat_change_into_a_held_driver_seat_is_refused() {
         // Once the driver moves to a passenger seat, the gunner can drive.
         mount(&mut engine, index, 2, 160).unwrap();
         assert_eq!(engine.ground_driver_owner(index), None, "{name}");
+        // The grant waits behind the driver's own move in the gunner's queue.
         focus(&mut engine, gunner);
         assert!(
-            !mount(&mut engine, index, 0, 170).unwrap().is_empty(),
+            mount(&mut engine, index, 0, 170).unwrap().is_empty(),
             "{name}"
         );
+        let queued = engine.active.as_ref().unwrap().pending_shared.back();
+        let wire = queued.unwrap();
+        let mask = crate::replication::ObjectUpdate::decode_with_profile(wire, engine.wire_profile)
+            .unwrap()
+            .header
+            .object_type_mask;
+        assert_eq!(mask, (1 << 1) | (1 << 3), "{name}");
         assert_eq!(engine.ground_driver_owner(index), Some(gunner), "{name}");
         assert_eq!(
             engine.ground_turret_snapshot(index).unwrap().turret_owner,

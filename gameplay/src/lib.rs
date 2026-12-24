@@ -217,6 +217,7 @@ pub mod flash_grenades;
 #[cfg(test)]
 mod flash_runtime_tests;
 pub mod gas_grenades;
+mod ground_exits;
 mod ground_seats;
 mod ground_turrets;
 pub mod ground_vehicles;
@@ -1421,7 +1422,15 @@ struct Active {
     /// FIFO frame numbers (counted like `shared_frames_drained`) of queued
     /// objective and spawn state, which nothing re-sends; it has its own bound.
     state_frames: std::collections::VecDeque<u64>,
-    /// Health replies must join the FIFO until scheduled health drains.
+    /// FIFO frame numbers of this player's own queued seat changes.
+    seat_frames: std::collections::VecDeque<u64>,
+    /// FIFO frame number of this player's last queued respawn into a seat.
+    seated_spawn_frame: Option<u64>,
+    /// When the server put the player in its current seat, or, if that had to
+    /// wait in the queue, the last event before it was sent.
+    seat_since: Option<Duration>,
+    /// Health replies must join the FIFO until scheduled health, or the
+    /// player's own queued seat change, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
     /// Reliable shared-frame bound for this recipient, from the world size.

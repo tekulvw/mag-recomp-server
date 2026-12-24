@@ -44,7 +44,7 @@ on foot with no reserve ammunition.
    also returns driving authority to the server in the same packet.
 3. Releasing a seat on death always goes through `Active::release_seat_on_death`.
    It clears every seat mirror and remembers which seat was left. A dead
-   character asking to dismount from that seat gets a freshly sequenced copy of
+   character asking to dismount from that vehicle gets a freshly sequenced copy of
    the terminal exit instead of a refusal. The record is cleared by the next
    life.
 4. Other effects keep their existing paths: turret-grant revocation, the
