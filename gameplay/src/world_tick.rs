@@ -104,6 +104,7 @@ impl<W: Write> Engine<W> {
                 Phase::Resupply,
                 self.tick_human_static_resupply(now, wall)
             )?;
+            timed!(self, Phase::Drain, self.tick_replication_rings(now, wall))?;
             let messages = timed!(self, Phase::Drain, self.drain_shared(messages, wall))?;
             timed!(
                 self,

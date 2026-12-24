@@ -1818,7 +1818,7 @@ impl<W: Write> Engine<W> {
     pub(super) fn broadcast_bot_state_packet(&mut self, index: u16, packet: Vec<u8>) {
         let gate = self.shared_drain_gate();
         let known = &self.bot_registry.known;
-        for recipient in self
+        let recipients = self
             .peers
             .values_mut()
             .chain(self.active.iter_mut())
@@ -1828,8 +1828,30 @@ impl<W: Write> Engine<W> {
                     && known
                         .get(&a.reservation.id)
                         .is_some_and(|bots| bots.contains(&index))
-            })
-        {
+            });
+        if self.replication_rings {
+            // A bot's frames carry the world tick they were produced on.
+            let now = replication::ObjectUpdate::decode_with_profile(&packet, self.wire_profile)
+                .map(|update| Duration::from_millis(update.header.timestamp_ms.into()));
+            if let Ok(now) = now {
+                let position = self
+                    .bot_registry
+                    .bots
+                    .get(&index)
+                    .and_then(|bot| bot.target.runtime)
+                    .map(|runtime| runtime.position);
+                Self::queue_ringed(
+                    recipients,
+                    &mut self.ring_stats,
+                    &packet,
+                    crate::replication_rings::Source::Bot,
+                    position,
+                    now,
+                );
+                return;
+            }
+        }
+        for recipient in recipients {
             recipient.queue_shared(packet.clone());
         }
     }
@@ -4754,6 +4776,14 @@ mod convoy_tests {
     }
 }
 
+impl BotRegistry {
+    /// Whether recipient `reservation_id` holds bot `index`'s snapshot.
+    pub(crate) fn knows(&self, reservation_id: &str, index: u16) -> bool {
+        self.known
+            .get(reservation_id)
+            .is_some_and(|bots| bots.contains(&index))
+    }
+}
 #[cfg(test)]
 #[path = "multi_human_join_tests.rs"]
 mod multi_human_join_tests;

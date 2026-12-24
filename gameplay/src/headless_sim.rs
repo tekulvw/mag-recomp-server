@@ -53,6 +53,11 @@ pub struct HeadlessSimOptions {
     /// spawn, which starts them live. Mode rounds, Escalation and
     /// Interdiction (bot captures included) run only on a started clock.
     pub start_match: bool,
+    /// Give each observer the position of a live bot as the viewpoint
+    /// `--replication-rings` measures from, every tick, so the rings see
+    /// realistic distances (`MAG_SIM_RING_VIEWPOINTS=follow-bots`). Observers
+    /// otherwise have no body, and nothing is held for them.
+    pub ring_viewpoints: bool,
 }
 
 impl HeadlessSimOptions {
@@ -70,6 +75,7 @@ impl HeadlessSimOptions {
             realtime: false,
             stall: None,
             start_match: false,
+            ring_viewpoints: false,
         }
     }
 
@@ -148,6 +154,11 @@ impl HeadlessSimOptions {
             }
             options.stall = Some((ms, every));
         }
+        options.ring_viewpoints = match lookup("MAG_SIM_RING_VIEWPOINTS").as_deref() {
+            None | Some("off") => false,
+            Some("follow-bots") => true,
+            Some(other) => return Err(format!("invalid MAG_SIM_RING_VIEWPOINTS: {other:?}")),
+        };
         if let Some(list) = lookup("MAG_SIM_COMPLETE_STRUCTURALS") {
             let invalid = || format!("invalid MAG_SIM_COMPLETE_STRUCTURALS: {list:?}");
             for item in list.split(',') {
@@ -253,6 +264,11 @@ pub struct HeadlessSimReport {
     pub total_sent_packets_per_s: f64,
     pub total_sent_bytes_per_s: f64,
     pub evictions: usize,
+    /// With `MAG_SIM_RING_VIEWPOINTS`: mean live bots per observer in rings
+    /// R1, R2 and R3, sampled once per measured second.
+    pub ring_bots_mean: Option<[f64; 3]>,
+    /// With `--replication-rings`: the engine's running ring counts.
+    pub ring_stats: Option<serde_json::Value>,
 }
 
 /// Per-observer accounting while the run is in progress.
@@ -519,6 +535,43 @@ impl<W: Write> Engine<W> {
 
     /// The shared drain that ends every multiplayer event reply, without the
     /// event itself.
+    /// Put each connected observer on a live bot, spread evenly over the
+    /// bots in index order (so over both teams). With `sample`, the mean
+    /// number of other live bots per observer in each ring.
+    fn headless_sim_ring_viewpoints(
+        &mut self,
+        observers: &[Observer],
+        sample: bool,
+    ) -> Option<[f64; 3]> {
+        let bots: Vec<replication::CharacterPosition> = self
+            .bot_registry
+            .bots
+            .values()
+            .filter(|bot| bot.health > 0)
+            .filter_map(|bot| bot.target.runtime.map(|runtime| runtime.position))
+            .collect();
+        let live: Vec<&Observer> = observers
+            .iter()
+            .filter(|o| o.evicted_at_ms.is_none())
+            .collect();
+        let mut sums = [0.0; 3];
+        for (k, observer) in live.iter().enumerate() {
+            let viewpoint = (!bots.is_empty()).then(|| bots[k * bots.len() / live.len()]);
+            if let Some(actor) = self.headless_sim_actor(&observer.id) {
+                actor.sim_viewpoint = viewpoint;
+            }
+            if let (true, Some(viewpoint)) = (sample, viewpoint) {
+                for position in &bots {
+                    let ring = crate::replication_rings::Ring::between(Some(viewpoint), Some(*position));
+                    sums[ring.index()] += 1.0;
+                }
+                // The bot it stands on is not another bot.
+                sums[0] -= 1.0;
+            }
+        }
+        (sample && !live.is_empty() && !bots.is_empty())
+            .then(|| sums.map(|sum| sum / live.len() as f64))
+    }
     fn headless_sim_event_reply(
         &mut self,
         wall: u64,
@@ -607,6 +660,7 @@ impl<W: Write> Engine<W> {
         let mut stalled_ms = 0u128;
         let mut measured_ms = 0u128;
         let mut next_stall = options.stall.map(|(_, every)| Duration::from_secs(every));
+        let mut ring_samples: Vec<[f64; 3]> = Vec::new();
         let mut now = WORLD_TICK_INTERVAL;
         while now <= Duration::from_secs(options.seconds) {
             let wall = wall0 + now.as_secs();
@@ -629,6 +683,12 @@ impl<W: Write> Engine<W> {
             if options.snapshots && now.as_millis().is_multiple_of(500) {
                 self.headless_sim_snapshot(now, wall)
                     .map_err(|e| e.to_string())?;
+            }
+            if options.ring_viewpoints {
+                let sample = now >= warmup && now.as_millis().is_multiple_of(1000);
+                if let Some(counts) = self.headless_sim_ring_viewpoints(&observers, sample) {
+                    ring_samples.push(counts);
+                }
             }
             let started = Instant::now();
             let slot_started = started;
@@ -792,6 +852,30 @@ impl<W: Write> Engine<W> {
             .zip(&phase_ms)
             .map(|(phase, values)| (phase.name(), Distribution::of(values)))
             .collect();
+        if !ring_samples.is_empty() {
+            let n = ring_samples.len() as f64;
+            let mut mean = [0.0; 3];
+            for sample in &ring_samples {
+                for (m, v) in mean.iter_mut().zip(sample) {
+                    *m += v / n;
+                }
+            }
+            report.ring_bots_mean = Some(mean);
+        }
+        if self.replication_rings {
+            let s = &self.ring_stats;
+            let (ordered, unattributed) = self
+                .peers
+                .values()
+                .chain(self.active.iter())
+                .fold((0, 0), |(o, u), a| {
+                    (o + a.ring_pacing.ordered, u + a.ring_pacing.unattributed)
+                });
+            report.ring_stats = Some(json!({
+                "offered":{"r1":s.offered[0],"r2":s.offered[1],"r3":s.offered[2]},
+                "held":s.held,"merged":s.merged,"released_ahead":ordered,
+                "unattributed_frames":unattributed,"expired":s.expired,"discarded":s.discarded}));
+        }
         let tick_s = WORLD_TICK_INTERVAL.as_secs_f64();
         for observer in observers {
             let seconds = observer.measured_ticks as f64 * tick_s;

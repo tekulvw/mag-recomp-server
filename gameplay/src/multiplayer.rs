@@ -49,10 +49,94 @@ impl Active {
     /// Bound memory now; retire this recipient through recorded lifecycle cleanup
     /// on the next request rather than failing the healthy publisher's operation.
     pub(super) fn queue_shared(&mut self, packet: Vec<u8>) {
+        self.release_ring_holds_before(&packet);
+        self.push_ordinary_shared(packet);
+    }
+
+    fn push_ordinary_shared(&mut self, packet: Vec<u8>) {
         if self.ordinary_shared_len() >= self.shared_queue_limit {
             self.replication_backlogged = true;
         } else if !self.replication_backlogged {
             self.pending_shared.push_back(packet);
+        }
+    }
+
+    /// With `--replication-rings`, a frame that names an object whose pose
+    /// this recipient holds queues behind that pose, so the client applies
+    /// the object's fields in the order they were produced. A frame this
+    /// cannot attribute releases every hold. Without holds this does nothing.
+    fn release_ring_holds_before(&mut self, packet: &[u8]) {
+        if self.ring_pacing.holds() == 0 {
+            return;
+        }
+        use crate::replication_rings::Touches;
+        let keys = match crate::replication_rings::touches(packet, self.wire_profile) {
+            Touches::Nothing => return,
+            Touches::One(key) => vec![key],
+            // Rows of a type can only name objects of that type.
+            Touches::Types(mask) => {
+                let keys: Vec<_> = self
+                    .ring_pacing
+                    .held_keys()
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .filter(|(type_mask, _)| type_mask & mask != 0)
+                    .collect();
+                if !keys.is_empty() {
+                    self.ring_pacing.unattributed += 1;
+                }
+                keys
+            }
+        };
+        for key in keys {
+            if self.release_ring_hold(key) {
+                self.ring_pacing.ordered += 1;
+            }
+        }
+    }
+
+    /// Queue `key`'s held pose now, if any. Encoding a measured pose cannot
+    /// fail; if it ever did, the newer frame behind it still carries state.
+    pub(super) fn release_ring_hold(&mut self, key: crate::replication_rings::Key) -> bool {
+        let now_us = self.ring_pacing.clock_us;
+        match self.ring_pacing.take(key, now_us, self.wire_profile) {
+            Ok(Some(wire)) => {
+                self.push_ordinary_shared(wire);
+                true
+            }
+            Ok(None) | Err(_) => false,
+        }
+    }
+
+    /// Queue a pose frame of `source` in `ring` at `now`. A frame that is
+    /// not a pose this module measures is queued at once, as without rings.
+    pub(super) fn queue_paced(
+        &mut self,
+        packet: Vec<u8>,
+        source: crate::replication_rings::Source,
+        ring: crate::replication_rings::Ring,
+        now: Duration,
+        stats: &mut crate::replication_rings::Stats,
+    ) {
+        let Some(pose) = crate::replication_rings::Pose::measure(&packet, self.wire_profile) else {
+            self.queue_shared(packet);
+            return;
+        };
+        let now_us = now.as_micros() as u64;
+        self.ring_pacing.clock_us = self.ring_pacing.clock_us.max(now_us);
+        match self.ring_pacing.offer(
+            &packet,
+            pose,
+            source,
+            ring,
+            now_us,
+            self.wire_profile,
+            stats,
+        ) {
+            Ok(crate::replication_rings::Offer::Held) => {}
+            Ok(crate::replication_rings::Offer::Send(wire)) => self.push_ordinary_shared(wire),
+            // Unreachable for a measured pose; fall back to the frame itself.
+            Err(_) => self.queue_shared(packet),
         }
     }
 
@@ -67,6 +151,7 @@ impl Active {
     /// bound, so a full world's bot traffic cannot evict the client by way of
     /// these few frames, nor can they evict it alone below their own bound.
     pub(crate) fn queue_state_shared(&mut self, packet: Vec<u8>) {
+        self.release_ring_holds_before(&packet);
         if self.state_frames.len() >= self.shared_queue_limit {
             self.replication_backlogged = true;
         } else if !self.replication_backlogged {
@@ -99,6 +184,9 @@ impl Active {
         if !packets.is_empty() {
             debug_assert!(self.hospital_bootstrap.is_empty());
             debug_assert!(packets.len() <= crate::hospital_turrets::MAX_LATE_JOIN_PACKETS);
+            for packet in &packets {
+                self.release_ring_holds_before(packet);
+            }
             let start = self.pending_shared.len();
             self.hospital_bootstrap = start..start + packets.len();
             self.pending_shared.extend(packets);
@@ -109,6 +197,9 @@ impl Active {
         if !packets.is_empty() {
             debug_assert!(self.smoke_bootstrap.is_empty());
             debug_assert!(packets.len() <= usize::from(smoke_volume_replication::CAPACITY) * 3);
+            for packet in &packets {
+                self.release_ring_holds_before(packet);
+            }
             let start = self.pending_shared.len();
             self.smoke_bootstrap = start..start + packets.len();
             self.pending_shared.extend(packets);
@@ -1000,12 +1091,24 @@ impl<W: Write> Engine<W> {
                 fields: &fields,
             }
             .encode_with_profile(self.wire_profile)?;
-            for peer in self
+            let peers = self
                 .peers
                 .values_mut()
-                .filter(|a| a.initial_objects.is_some())
-            {
-                peer.queue_shared(packet.clone());
+                .filter(|a| a.initial_objects.is_some());
+            if self.replication_rings {
+                let position = self.active.as_ref().unwrap().ring_viewpoint();
+                Self::queue_ringed(
+                    peers,
+                    &mut self.ring_stats,
+                    &packet,
+                    crate::replication_rings::Source::Human,
+                    position,
+                    now,
+                );
+            } else {
+                for peer in peers {
+                    peer.queue_shared(packet.clone());
+                }
             }
         }
         if !self.match_started && self.quorum_satisfied(now, None) {

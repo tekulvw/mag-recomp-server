@@ -1644,13 +1644,9 @@ impl<W: Write> Engine<W> {
                     self.broadcast_bot_packet(packet);
                 }
                 if let Some((_, relay)) = plan.ground_dynamics_relay.filter(|_| accepts) {
-                    for peer in self
-                        .peers
-                        .values_mut()
-                        .filter(|peer| peer.initial_objects.is_some())
-                    {
-                        peer.queue_shared(relay.clone());
-                    }
+                    self.queue_vehicle_frames(&[relay], now, |peer| {
+                        peer.initial_objects.is_some()
+                    });
                 }
             }
         }
@@ -1754,15 +1750,9 @@ impl<W: Write> Engine<W> {
                 }
             }
         }
-        for peer in self
-            .peers
-            .values_mut()
-            .filter(|peer| peer.initial_objects.is_some())
-        {
-            for packet in &plan.ground_turret_packets {
-                peer.queue_shared(packet.clone());
-            }
-        }
+        self.queue_vehicle_frames(&plan.ground_turret_packets, now, |peer| {
+            peer.initial_objects.is_some()
+        });
         if let Some((index, turret)) = plan.hospital_turret {
             if self
                 .active
@@ -1781,15 +1771,9 @@ impl<W: Write> Engine<W> {
         if reconcile_hospital_grants {
             self.revoke_inactive_hospital_turrets();
         }
-        for peer in self
-            .peers
-            .values_mut()
-            .filter(|peer| peer.initial_objects.is_some())
-        {
-            for packet in &plan.hospital_aim_packets {
-                peer.queue_shared(packet.clone());
-            }
-        }
+        self.queue_vehicle_frames(&plan.hospital_aim_packets, now, |peer| {
+            peer.initial_objects.is_some()
+        });
         if let Some(active) = self.active.as_mut() {
             active.queue_hospital_bootstrap(plan.hospital_late_join);
         }

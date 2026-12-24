@@ -288,6 +288,8 @@ impl<W: Write> Engine<W> {
             shared_drain_cursor: 0,
             shared_deferral: Default::default(),
             coalesce_character_replication: false,
+            replication_rings: false,
+            ring_stats: Default::default(),
             owner_skills_record: false,
             idle_mount_position: false,
             per_recipient_reply_budget: false,
