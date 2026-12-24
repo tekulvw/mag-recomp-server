@@ -331,10 +331,12 @@ static bool build_stages(MagNavMesh* h) {
 // left of a floor does not join two crossings, an order over both is taken
 // only when no other exists.
 static constexpr float BrokenFloorCost = 1.0e5f;
+static uint64_t gate_point_regions(const StructureGate& g, const float* p);
 // The polygons of a placed floor's cluster that what is left of the floor
-// joins to the entry from `prev` into `entry`, each with its regions reached.
+// joins to `entry`, entered from `prev` (0: at `point`), each with its regions
+// reached.
 static std::map<dtPolyRef, uint64_t> floor_reached(const MagNavMesh* h, const GateMap& gates,
-                                                   dtPolyRef prev, dtPolyRef entry) {
+                                                   dtPolyRef prev, dtPolyRef entry, const float* point) {
     const auto regions = [&gates](dtPolyRef ref, dtPolyRef neighbour) {
         const auto gate = gates.find(ref);
         if (gate == gates.end()) return ~uint64_t(0);
@@ -344,6 +346,8 @@ static std::map<dtPolyRef, uint64_t> floor_reached(const MagNavMesh* h, const Ga
     const int cluster = cluster_of(h, entry);
     std::map<dtPolyRef, uint64_t> reached;
     std::vector<std::pair<dtPolyRef, uint64_t>> stack(1, {entry, regions(entry, prev)});
+    const auto first = gates.find(entry);
+    if (!prev && first != gates.end()) stack[0].second = gate_point_regions(first->second, point);
     while (!stack.empty()) {
         const std::pair<dtPolyRef, uint64_t> at = stack.back();
         stack.pop_back();
@@ -362,7 +366,7 @@ static std::map<dtPolyRef, uint64_t> floor_reached(const MagNavMesh* h, const Ga
     }
     return reached;
 }
-static bool coarse_route(const MagNavMesh* h, const GateMap& gates, int start_cluster, const float* start,
+static bool coarse_route(const MagNavMesh* h, const GateMap& gates, dtPolyRef start_ref, const float* start,
                          dtPolyRef goal_ref, const float* goal, std::vector<int>& route) {
     route.clear();
     const int goal_cluster = cluster_of(h, goal_ref);
@@ -375,9 +379,10 @@ static bool coarse_route(const MagNavMesh* h, const GateMap& gates, int start_cl
     typedef std::pair<float, int> Item;
     std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
     const auto relax = [&](int from, const float* at, int cluster, float base) {
-        const bool partial = from >= 0 && broken.count(cluster) != 0;
+        const bool partial = broken.count(cluster) != 0;
         std::map<dtPolyRef, uint64_t> reached;
-        if (partial) reached = floor_reached(h, gates, h->portals[from].from_ref, h->portals[from].to_ref);
+        if (partial) reached = floor_reached(h, gates, from < 0 ? 0 : h->portals[from].from_ref,
+                                             from < 0 ? start_ref : h->portals[from].to_ref, at);
         const auto parted = [&](dtPolyRef ref, dtPolyRef next) {
             if (!partial) return 0.f;
             const auto found = reached.find(ref);
@@ -404,7 +409,7 @@ static bool coarse_route(const MagNavMesh* h, const GateMap& gates, int start_cl
             }
         }
     };
-    relax(-1, start, start_cluster, 0.f);
+    relax(-1, start, cluster_of(h, start_ref), 0.f);
     while (!open.empty()) {
         const int current = open.top().second;
         open.pop();
@@ -453,7 +458,7 @@ static int staged_corridor(MagNav* h, const dtQueryFilter& filter, dtPolyRef sta
     const int start_cluster = cluster_of(h->core, start_ref), goal_cluster = cluster_of(h->core, goal_ref);
     std::vector<int> coarse;
     if (start_cluster < 0 || goal_cluster < 0 || start_cluster == goal_cluster
-        || !coarse_route(h->core, *h->gates, start_cluster, start, goal_ref, goal, coarse)) return 3;
+        || !coarse_route(h->core, *h->gates, start_ref, start, goal_ref, goal, coarse)) return 3;
     const int targets = static_cast<int>(coarse.size()) + 1;
     const auto target_ref = [&](int k) { return k + 1 == targets ? goal_ref : h->core->portals[coarse[k]].to_ref; };
     const auto target_point = [&](int k) { return k + 1 == targets ? goal : h->core->portals[coarse[k]].point; };

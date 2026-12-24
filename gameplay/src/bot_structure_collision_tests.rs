@@ -1104,3 +1104,19 @@ fn gates_that_cannot_be_installed_leave_every_deck_closed() {
     let route = mesh.route([5., 0., 10.], [35., 0., 10.], 0.5).unwrap();
     assert_ne!(route.status, Status::Complete, "{route:?}");
 }
+
+#[test]
+fn a_prop_of_stacked_shelves_is_no_hole_in_the_deck() {
+    let (_, mesh) = bridged_world(false);
+    stand(&mesh, &[(3, BRIDGE, bridge())]);
+    let here = [5., 0., 10.];
+    let over = mesh.route(here, [35., 0., 10.], 0.5).unwrap();
+    // Thin shelves less than a step apart, up past the highest floor looked for.
+    let shelves = [0.35, 0.7, 1.05].map(|y| ([-1.4, y - 0.005, -1.4], [1.4, y, 1.4]));
+    let at = [20., 0.05, 10.];
+    stand(
+        &mesh,
+        &[(3, BRIDGE, bridge()), (7, Pose::at(at), boxes(&shelves))],
+    );
+    assert!(mesh.contains(here, &over));
+}

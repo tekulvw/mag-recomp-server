@@ -221,16 +221,18 @@ fn standing(relevant: &[&Obstacle], at: [f64; 3], step: f64) -> Result<Vec<f64>,
             from = hit[1] - SAME_SURFACE_M;
         }
     }
-    // One with another within a step above it is the underside of a slab, or
-    // is stepped over: a body stands on the upper one.
-    heights.sort_by(f64::total_cmp);
-    let floors = (0..heights.len()).filter(|&i| {
-        heights[i] <= at[1] + 2.0 * step
-            && heights[i + 1..]
-                .iter()
-                .all(|above| !(SAME_SURFACE_M..=step).contains(&(above - heights[i])))
+    // From the top: a surface less than a step below a floor is the underside
+    // of its slab, or is stepped over, so a body stands on the upper one.
+    heights.retain(|&y| y <= at[1] + 2.0 * step);
+    heights.sort_by(|a, b| b.total_cmp(a));
+    let mut floor = f64::INFINITY;
+    heights.retain(|&y| {
+        let own = floor - y > step;
+        if own {
+            floor = y;
+        }
+        own
     });
-    let mut heights: Vec<f64> = floors.map(|i| heights[i]).collect();
     heights.sort_by(|a, b| (a - at[1]).abs().total_cmp(&(b - at[1]).abs()));
     Ok(heights)
 }

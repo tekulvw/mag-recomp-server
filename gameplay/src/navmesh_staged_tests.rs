@@ -344,6 +344,18 @@ fn staged_pieces_go_around_a_bridge_broken_in_the_middle() {
 }
 
 #[test]
+fn a_staged_route_off_a_broken_bridge_leaves_by_the_side_it_stands_on() {
+    let mesh = load(&bridged_field(&[([8., 29.], [14., 33.])]), 3072);
+    stand_slabs(&mesh, &[([8., 29.], [14., 30.7]), ([8., 31.8], [14., 33.])]);
+    let start = [11., 0., 30.4];
+    let route = mesh.route(start, ACROSS.1, 0.5).unwrap();
+    assert!(!route.placed_floors.is_empty(), "starts on the deck");
+    assert_eq!(route.status, Status::Complete, "{}", route.stages);
+    assert!(route.stages > 1, "{}", route.stages);
+    assert!(route.length_m > 480., "{}", route.length_m);
+}
+
+#[test]
 fn staged_pieces_use_whichever_end_of_a_bridge_still_stands() {
     // Two parallel spans joined by a crossbar: one floor with two entries on
     // each bank. Far from the start, so the search has to be staged.
