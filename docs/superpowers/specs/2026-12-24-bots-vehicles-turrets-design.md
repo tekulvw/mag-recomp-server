@@ -21,7 +21,7 @@ When bots do take a wheel or a gun, a player on their team must be able to take 
 | Who is offered an APC's wheel | Only its owning squad; an Escort has no owner, so any teammate |
 | Server moving an APC along a prepared path (1-2 m/s, 20 updates a second) | Follows bends, stays on the ground, no visible jumps |
 | Bot gun fire, APC | Visible only while the bot is shown in the gun seat; the turret kit link does not matter |
-| Bot gun fire, bunker | Visible with the bot shown in the gun seat; empty seat not tested |
+| Bot gun fire, bunker | The same: it fires on screen only while the bot is shown in the gun seat, and only turns when the seat is empty |
 | Server grants a seat the client shows as taken | The player is stuck until that seat frees |
 
 Two Acquisition matches ran to the end; both were defender wins. In the one with a full log, bots captured both first-stage objectives with 619 and 504 seconds left, and no Escort moved. They gave up on the barricades on the Escort roads (see "Breaching for Escorts"). At least six of eight bunkers fall within about six minutes.
