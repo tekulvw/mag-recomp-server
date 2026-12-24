@@ -34,6 +34,8 @@ For Sabotage and Acquisition:
    opponent faction with the most humans queued for the mode, the older queue
    on a tie, and draw only when no eligible opponent has anyone queued. A
    S.V.E.R. human on 2.12 Sabotage then meets the attacker faction that is waiting.
+   They also avoid giving a player the map they last played
+   ([No map twice in a row](retail-v212-integration.md#no-map-twice-in-a-row)).
 4. Acknowledge the exact profile and formation identity on an idle Rust worker,
    then configure its human quorum. Only then admit the selected cohort.
 5. Lock the pairing for that cohort. Late joins fill only its two factions within

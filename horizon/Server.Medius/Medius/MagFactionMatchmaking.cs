@@ -101,9 +101,14 @@ namespace Server.Medius
     /// persist the selected formation, and commit queue removal themselves.</summary>
     public static class MagFactionMatchmaking
     {
+        /// <param name="lastMaps">Turns on avoiding map repeats: the <see cref="MapKeys"/> key of the map each
+        /// ticket's human was last put on, by ticket; a human without one is absent. Null (the default) leaves
+        /// selection exactly as it is without the feature. It only narrows the choice between matches that can
+        /// form now (<see cref="AvoidRepeats"/>), so it never delays or refuses one.</param>
         public static MagFactionSelection Select(IReadOnlyList<MagQueuedHuman> waiting,
             IReadOnlyList<MagMatchProfile> profiles, int minimumPlayers, int maximumPlayers,
-            int[] minimumPerTeam, Func<int, int> nextRandom, bool preferQueuedOpponent = false, string pinnedProfileId = null)
+            int[] minimumPerTeam, Func<int, int> nextRandom, bool preferQueuedOpponent = false, string pinnedProfileId = null,
+            IReadOnlyDictionary<string, string> lastMaps = null)
         {
             var ordered = ValidateWaiting(waiting);
             ValidateOptions(minimumPlayers, maximumPlayers, minimumPerTeam);
@@ -133,20 +138,73 @@ namespace Server.Medius
             if (pinnedProfileId != null &&
                 candidates.FirstOrDefault(selection => selection.Profile.ProfileId == pinnedProfileId) is { } pinned)
                 return pinned;
+            var maps = lastMaps == null ? null : MapKeys(profiles);
             // A three-faction world has every faction on its own team: no opponent to draw and no
             // orientation. Its game type has only three-faction rows, so the choice is the map, at random.
-            if (candidates[0].Profile.ThreeFaction) return candidates[Draw(nextRandom, candidates.Length)];
-            var opponents = candidates.Select(selection => selection.Profile.AttackingFaction == oldest.Faction
-                ? selection.Profile.DefendingFaction : selection.Profile.AttackingFaction).Distinct().OrderBy(f => f).ToArray();
-            byte opponent = (preferQueuedOpponent ? QueuedOpponent(ordered, oldest.GameType, opponents) : null) ??
-                opponents[Draw(nextRandom, opponents.Length)];
-            // Draw roles independently of map/profile count. Multiple maps with
-            // the same ordered factions use the first feasible supplied profile.
-            var orientations = candidates.Where(selection => selection.Profile.AttackingFaction == opponent ||
-                    selection.Profile.DefendingFaction == opponent)
+            if (candidates[0].Profile.ThreeFaction)
+            {
+                candidates = AvoidRepeats(candidates, oldest, lastMaps, maps);
+                return candidates[Draw(nextRandom, candidates.Length)];
+            }
+            byte Opponent(MagFactionSelection selection) => selection.Profile.AttackingFaction == oldest.Faction
+                ? selection.Profile.DefendingFaction : selection.Profile.AttackingFaction;
+            byte[] Opponents() => candidates.Select(Opponent).Distinct().OrderBy(f => f).ToArray();
+            // A faction with humans waiting is chosen before map repeats are looked at: humans meeting
+            // humans matters more than a new map. Only a drawn opponent may be narrowed by the map.
+            byte? queued = preferQueuedOpponent ? QueuedOpponent(ordered, oldest.GameType, Opponents()) : null;
+            if (queued is byte waitingFaction) candidates = candidates.Where(selection => Opponent(selection) == waitingFaction).ToArray();
+            candidates = AvoidRepeats(candidates, oldest, lastMaps, maps);
+            var opponents = Opponents();
+            byte opponent = queued ?? opponents[Draw(nextRandom, opponents.Length)];
+            // Draw roles independently of map/profile count.
+            var orientations = candidates.Where(selection => Opponent(selection) == opponent)
                 .GroupBy(selection => selection.Profile.AttackingFaction == oldest.Faction)
-                .OrderByDescending(group => group.Key).Select(group => group.First()).ToArray();
-            return orientations[Draw(nextRandom, orientations.Length)];
+                .OrderByDescending(group => group.Key).Select(group => group.ToArray()).ToArray();
+            var rows = orientations[Draw(nextRandom, orientations.Length)];
+            // Several maps with the same ordered factions: the first feasible supplied profile, or, when
+            // avoiding repeats, a random one, so that every map the operator supplies is played.
+            return lastMaps == null || rows.Length == 1 ? rows[0] : rows[Draw(nextRandom, rows.Length)];
+        }
+
+        /// <summary>Which map each profile plays, by profile id: equal keys are the same map. A worker's row does
+        /// not name its map, so the key comes from what it does say. A pair row's defender is always the map's
+        /// home faction (the worker derives it from the map's owner), so its map is the home map of that faction in that
+        /// mode, whichever faction attacks. When a mode has several rows for one ordered pair they are different
+        /// maps, told apart by their position among that pair's rows; workers list the maps in one order. A
+        /// three-faction row is one map, named by its profile id.</summary>
+        public static IReadOnlyDictionary<string, string> MapKeys(IReadOnlyList<MagMatchProfile> profiles)
+        {
+            ArgumentNullException.ThrowIfNull(profiles);
+            var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+            var rowsOfPair = new Dictionary<(int, byte, byte), int>();
+            foreach (var profile in profiles)
+            {
+                if (profile.ThreeFaction) { keys.Add(profile.ProfileId, $"{profile.GameType}:{profile.ProfileId}"); continue; }
+                var pair = (profile.GameType, profile.AttackingFaction, profile.DefendingFaction);
+                rowsOfPair.TryGetValue(pair, out int position);
+                rowsOfPair[pair] = position + 1;
+                keys.Add(profile.ProfileId, $"{profile.GameType}:home{profile.DefendingFaction}:{position}");
+            }
+            return keys;
+        }
+
+        /// <summary>The candidates whose map is not the one the oldest human was last put on, and of those the
+        /// ones that repeat a map for the fewest others they would seat. All candidates when every one repeats
+        /// (or <paramref name="lastMaps"/> is null). A candidate that would seat fewer humans than another is
+        /// not taken for its map: nobody is left waiting to avoid a repeat.</summary>
+        static MagFactionSelection[] AvoidRepeats(MagFactionSelection[] candidates, MagQueuedHuman oldest,
+            IReadOnlyDictionary<string, string> lastMaps, IReadOnlyDictionary<string, string> maps)
+        {
+            if (lastMaps == null) return candidates;
+            int Repeated(MagFactionSelection selection, IEnumerable<MagQueuedHuman> players) => players
+                .Where(player => lastMaps.TryGetValue(player.TicketId, out var last) && last == maps[selection.Profile.ProfileId])
+                .Sum(player => player.Size);
+            int Seated(MagFactionSelection selection) => selection.Players.Sum(player => player.Size);
+            int seated = candidates.Max(Seated);
+            var fresh = candidates.Where(selection => Seated(selection) == seated && Repeated(selection, new[] { oldest }) == 0).ToArray();
+            if (fresh.Length == 0) return candidates;
+            int fewest = fresh.Min(selection => Repeated(selection, selection.Players));
+            return fresh.Where(selection => Repeated(selection, selection.Players) == fewest).ToArray();
         }
 
         /// <summary>Of the opponent factions a formation may face, the one with the most humans queued for the
