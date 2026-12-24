@@ -32,8 +32,20 @@ struct StructureGate {
     int nx, nz;
     std::vector<unsigned char> labels;
     std::map<dtPolyRef, std::pair<uint64_t, uint64_t>> links;
+    // The polygon is a placed structure's floor: its unlabelled cells are
+    // holes, not walls. `missing`: nothing stands under any of it, so it does
+    // not exist for routes until the structure is back.
+    bool floor, missing;
 };
 typedef std::map<dtPolyRef, StructureGate> GateMap;
+static bool floor_missing(const GateMap& gates, dtPolyRef ref) {
+    if (gates.empty()) return false;
+    const auto found = gates.find(ref);
+    return found != gates.end() && found->second.missing;
+}
+// Area of polygons baked from a placed structure's floor. Static ground bakes
+// as RC_WALKABLE_AREA, which wins where the two coincide, and is stored as 0.
+static constexpr unsigned char PlacedFloorArea = 1;
 // The loaded mesh and the tables derived from it. Only `mag_nav_load` writes
 // it; afterwards queries only read it, so every query context shares one.
 struct MagNavMesh {
@@ -43,6 +55,8 @@ struct MagNavMesh {
     bool component_partition_separates_links;
     // Staged routing hierarchy. A cluster is a set of polygons in one tile
     // that are connected without leaving the tile; portals join clusters.
+    // Placed floors form clusters of their own, so ground that only a bridge
+    // joins stays in separate clusters while the bridge is missing.
     std::vector<int> tile_offset;
     std::vector<int> poly_cluster;
     std::vector<int> cluster_portals;
@@ -153,16 +167,20 @@ static std::vector<BoundsXZ> triangle_bounds(const float* verts, const int* tris
     }
     return bounds;
 }
-static void select_tile_faces(const std::vector<BoundsXZ>& bounds, const int* tris,
-                              BoundsXZ tile, std::vector<int>& selected) {
+// Faces keep their order; returns how many are among the last `placed`.
+static int select_tile_faces(const std::vector<BoundsXZ>& bounds, const int* tris, int placed,
+                             BoundsXZ tile, std::vector<int>& selected) {
     selected.clear();
+    int selected_placed = 0;
     for (size_t i = 0; i < bounds.size(); ++i) {
         const BoundsXZ& face = bounds[i];
         if (face.min_x <= tile.max_x && face.max_x >= tile.min_x
             && face.min_z <= tile.max_z && face.max_z >= tile.min_z) {
             selected.insert(selected.end(), tris + 3*i, tris + 3*i + 3);
+            if (i + placed >= bounds.size()) ++selected_placed;
         }
     }
+    return selected_placed;
 }
 // Staged routing. A long ground route can need more search nodes than the
 // query pool holds. The hierarchy below plans a coarse order of tile clusters
@@ -231,7 +249,8 @@ static bool build_stages(MagNavMesh* h) {
                     unsigned int salt = 0, next_tile = 0, next_poly = 0;
                     if (!next) continue;
                     mesh->decodePolyId(next, salt, next_tile, next_poly);
-                    if (static_cast<int>(next_tile) != t || h->poly_cluster[base + next_poly] >= 0) continue;
+                    if (static_cast<int>(next_tile) != t || h->poly_cluster[base + next_poly] >= 0
+                        || tile->polys[next_poly].getArea() != poly.getArea()) continue;
                     h->poly_cluster[base + next_poly] = clusters;
                     stack.push_back(static_cast<int>(next_poly));
                 }
@@ -286,7 +305,8 @@ static bool build_stages(MagNavMesh* h) {
 }
 // Least-cost order of portals from the start cluster to the goal cluster,
 // costing straight lines between consecutive crossing points.
-static bool coarse_route(const MagNavMesh* h, int start_cluster, const float* start,
+// Crossings onto or off a missing placed floor are left out.
+static bool coarse_route(const MagNavMesh* h, const GateMap& gates, int start_cluster, const float* start,
                          int goal_cluster, const float* goal, std::vector<int>& route) {
     route.clear();
     const int n = static_cast<int>(h->portals.size());
@@ -301,6 +321,7 @@ static bool coarse_route(const MagNavMesh* h, int start_cluster, const float* st
             if (total < cost[n]) { cost[n] = total; parent[n] = from; open.push(Item(total, n)); }
         }
         for (int q = h->cluster_portals[cluster]; q < h->cluster_portals[cluster + 1]; ++q) {
+            if (floor_missing(gates, h->portals[q].from_ref) || floor_missing(gates, h->portals[q].to_ref)) continue;
             const float total = base + distance3(at, h->portals[q].point);
             if (total < cost[q]) {
                 cost[q] = total;
@@ -358,7 +379,7 @@ static int staged_corridor(MagNav* h, const dtQueryFilter& filter, dtPolyRef sta
     const int start_cluster = cluster_of(h->core, start_ref), goal_cluster = cluster_of(h->core, goal_ref);
     std::vector<int> coarse;
     if (start_cluster < 0 || goal_cluster < 0 || start_cluster == goal_cluster
-        || !coarse_route(h->core, start_cluster, start, goal_cluster, goal, coarse)) return 3;
+        || !coarse_route(h->core, *h->gates, start_cluster, start, goal_cluster, goal, coarse)) return 3;
     const int targets = static_cast<int>(coarse.size()) + 1;
     const auto target_ref = [&](int k) { return k + 1 == targets ? goal_ref : h->core->portals[coarse[k]].to_ref; };
     const auto target_point = [&](int k) { return k + 1 == targets ? goal : h->core->portals[coarse[k]].point; };
@@ -503,6 +524,9 @@ public:
         : h(h), enabled(enabled), relaxed(relaxed), refused(refused) {
         setIncludeFlags(1); setExcludeFlags(0);
     }
+    bool passFilter(const dtPolyRef ref, const dtMeshTile* tile, const dtPoly* poly) const override {
+        return dtQueryFilter::passFilter(ref, tile, poly) && !(enabled && floor_missing(*h->gates, ref));
+    }
     float getCost(const float* pa, const float* pb,
                   const dtPolyRef prevRef, const dtMeshTile* prevTile, const dtPoly* prevPoly,
                   const dtPolyRef curRef, const dtMeshTile* curTile, const dtPoly* curPoly,
@@ -561,6 +585,12 @@ static uint64_t gate_regions_near(const StructureGate& g, float x, float z) {
         if (label) mask |= uint64_t(1) << (label - 1);
     }
     return mask;
+}
+// Whether `p` on placed floor `ref` is over a hole in it.
+static bool over_hole(const GateMap& gates, dtPolyRef ref, const float* p) {
+    if (gates.empty()) return false;
+    const auto found = gates.find(ref);
+    return found != gates.end() && found->second.floor && !gate_regions_near(found->second, p[0], p[2]);
 }
 // First corridor index the route cannot get through when it follows the
 // regions it actually stands in, or -1. The regions of the first polygon are
@@ -657,7 +687,8 @@ static bool gate_endpoint(const MagNav* h, dtPolyRef prev, dtPolyRef ref, const 
 }
 extern "C" {
 // 0 success, 1 invalid/config, 2 bake failure, 3 allocation failure.
-static int bake_tile(const float* verts, int nv, const int* tris, int nt,
+// The last `placed` triangles are placed structures' floors.
+static int bake_tile(const float* verts, int nv, const int* tris, int nt, int placed,
                  const float* min, const float* max, unsigned char** output, int* size,
                  int tx, int ty, int max_polys, float slope_degrees) {
     *output = nullptr; *size = 0;
@@ -681,7 +712,16 @@ static int bake_tile(const float* verts, int nv, const int* tris, int nt,
     if (!rcCreateHeightfield(&ctx,*b.hf,cfg.width,cfg.height,cfg.bmin,cfg.bmax,cfg.cs,cfg.ch)) return 2;
     std::vector<unsigned char> areas(nt,RC_NULL_AREA);
     rcMarkWalkableTriangles(&ctx,cfg.walkableSlopeAngle,verts,nv,tris,nt,areas.data());
-    if (!rcRasterizeTriangles(&ctx,verts,nv,tris,areas.data(),nt,*b.hf,cfg.walkableClimb)) return 2;
+    // A placed face too steep to walk on is no floor: runtime gates handle it
+    // as part of the standing structure, so it must not block the mesh here.
+    std::vector<int> floors;
+    for (int i=nt-placed;i<nt;++i)
+        if (areas[i]!=RC_NULL_AREA) floors.insert(floors.end(),tris+3*i,tris+3*i+3);
+    if (nt>placed && !rcRasterizeTriangles(&ctx,verts,nv,tris,areas.data(),nt-placed,*b.hf,cfg.walkableClimb)) return 2;
+    if (!floors.empty()) {
+        const std::vector<unsigned char> marks(floors.size()/3,PlacedFloorArea);
+        if (!rcRasterizeTriangles(&ctx,verts,nv,floors.data(),marks.data(),static_cast<int>(marks.size()),*b.hf,cfg.walkableClimb)) return 2;
+    }
     rcFilterLowHangingWalkableObstacles(&ctx,cfg.walkableClimb,*b.hf);
     rcFilterLedgeSpans(&ctx,cfg.walkableHeight,cfg.walkableClimb,*b.hf);
     rcFilterWalkableLowHeightSpans(&ctx,cfg.walkableHeight,*b.hf);
@@ -711,7 +751,7 @@ static int bake_tile(const float* verts, int nv, const int* tris, int nt,
     if(b.poly->npolys>max_polys) return 5;
     b.detail=rcAllocPolyMeshDetail(); if (!b.detail) return 3;
     if (!rcBuildPolyMeshDetail(&ctx,*b.poly,*b.chf,cfg.detailSampleDist,cfg.detailSampleMaxError,*b.detail)) return 2;
-    for(int i=0;i<b.poly->npolys;++i) { b.poly->flags[i]=1; b.poly->areas[i]=0; }
+    for(int i=0;i<b.poly->npolys;++i) { b.poly->flags[i]=1; b.poly->areas[i]=b.poly->areas[i]==PlacedFloorArea ? PlacedFloorArea : 0; }
     dtNavMeshCreateParams p{};
     p.verts=b.poly->verts; p.vertCount=b.poly->nverts; p.polys=b.poly->polys;
     p.polyAreas=b.poly->areas; p.polyFlags=b.poly->flags; p.polyCount=b.poly->npolys; p.nvp=b.poly->nvp;
@@ -733,8 +773,9 @@ static uint32_t bundle_version(int mode) {
     return static_cast<uint32_t>(mode) + 1;
 }
 int mag_nav_bake(const float* verts,int nv,const int* tris,int nt,const float* min,const float* max,
-                 unsigned char** output,int* size,int mode,float slope_degrees) {
+                 unsigned char** output,int* size,int mode,float slope_degrees,int placed) {
     *output=nullptr;*size=0;
+    if (placed<0 || placed>nt) return 1;
     ModeLimits limits;
     if (!mode_limits(mode, &limits) || !std::isfinite(slope_degrees) || slope_degrees<=0 || slope_degrees>60
         || (!(mode&2) && slope_degrees!=45.f)) return 1;
@@ -750,13 +791,14 @@ int mag_nav_bake(const float* verts,int nv,const int* tris,int nt,const float* m
     std::vector<int> selected;
     std::vector<unsigned char> bytes(sizeof(header));
     for(int z=0;z<nz;++z)for(int x=0;x<nx;++x){
+        int tile_placed = placed;
         if (cull) {
-            select_tile_faces(bounds, tris, tile_bounds(min, x, z), selected);
+            tile_placed = select_tile_faces(bounds, tris, placed, tile_bounds(min, x, z), selected);
             if (selected.empty()) continue;
         }
         unsigned char* tile=nullptr;int n=0;
         const int result=bake_tile(verts,nv,cull ? selected.data() : tris,
-            cull ? static_cast<int>(selected.size()/3) : nt,min,max,&tile,&n,x,z,poly_cap,slope_degrees);
+            cull ? static_cast<int>(selected.size()/3) : nt,tile_placed,min,max,&tile,&n,x,z,poly_cap,slope_degrees);
         if(result==4)continue;
         if(result!=0){dtFree(tile);return result;}
         if(n<=0 || bytes.size()+4u+n>byte_cap){dtFree(tile);return 6;}
@@ -944,6 +986,7 @@ static int route_impl(MagNav* h,const float* start,const float* goal,float radiu
     struct Candidate { dtPolyRef ref;float p[3];float distance;bool reachable; };
     std::vector<Candidate> goals;
     for(const GoalPolygons::Hit& hit:candidates.hits) {
+        if(gated && over_hole(*h->gates,hit.ref,hit.p)) continue;
         Candidate c{};c.ref=hit.ref;c.reachable=h->core->component.at(c.ref)==h->core->component.at(sr);
         rcVcopy(c.p,hit.p);c.distance=hit.distance;goals.push_back(c);
     }
@@ -1065,6 +1108,20 @@ int mag_nav_polys_in_box(MagNav* h,const float* center,const float* half,unsigne
     for(int i=0;i<n;++i) out[i]=static_cast<unsigned long long>(refs[i]);
     return n;
 }
+// Polygons baked from placed structures' floors; writes up to `cap`, returns all.
+int mag_nav_placed_floor_polys(const MagNavMesh* h,unsigned long long* out,int cap) {
+    int n=0;
+    const dtNavMesh* mesh=h->mesh;
+    for(int t=0;t<mesh->getMaxTiles();++t){
+        const dtMeshTile* tile=mesh->getTile(t);if(!tile->header)continue;
+        const dtPolyRef base=mesh->getPolyRefBase(tile);
+        for(int i=0;i<tile->header->polyCount;++i) if(tile->polys[i].getArea()==PlacedFloorArea){
+            if(n<cap) out[n]=static_cast<unsigned long long>(base|static_cast<dtPolyRef>(i));
+            ++n;
+        }
+    }
+    return n;
+}
 // A polygon's vertices (up to 6) and its links: neighbour and shared edge
 // (left then right endpoint, as Detour orders portals). 0 on failure.
 int mag_nav_poly_info(MagNav* h,unsigned long long ref,float* verts,int* vert_count,
@@ -1095,12 +1152,14 @@ void mag_nav_poly_heights(MagNav* h,unsigned long long ref,const float* xz,int n
         y[i]=dtStatusSucceed(h->query->getPolyHeight(static_cast<dtPolyRef>(ref),p,&height))?height:NAN;
     }
 }
-// Install one polygon's structure gate (see StructureGate). 0 on invalid input.
+// Install one polygon's structure gate (see StructureGate); `floor` is 0 for
+// static ground, 1 for a placed floor and 2 for one wholly missing. 0 on
+// invalid input.
 int mag_nav_add_gate(MagNavGates* h,unsigned long long ref,float ox,float oz,float cell,int nx,int nz,
                      const unsigned char* labels,const unsigned long long* link_refs,
-                     const unsigned long long* full,const unsigned long long* through,int link_count) {
+                     const unsigned long long* full,const unsigned long long* through,int link_count,int floor) {
     if(nx<1 || nz<1 || nx>512 || nz>512 || !(cell>0.f) || link_count<0 || link_count>64) return 0;
-    StructureGate g;g.ox=ox;g.oz=oz;g.cell=cell;g.nx=nx;g.nz=nz;
+    StructureGate g;g.floor=floor!=0;g.missing=floor==2;g.ox=ox;g.oz=oz;g.cell=cell;g.nx=nx;g.nz=nz;
     g.labels.assign(labels,labels+static_cast<size_t>(nx)*nz);
     for(unsigned char label:g.labels) if(label>64) return 0;
     for(int i=0;i<link_count;++i) g.links[static_cast<dtPolyRef>(link_refs[i])]={full[i],through[i]};

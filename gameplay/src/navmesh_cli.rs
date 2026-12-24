@@ -264,17 +264,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .ok_or("invalid character_movement_layers")?,
                 ),
             };
+            // And the placed structures whose floors it appended.
+            let floors = input
+                .as_object_mut()
+                .and_then(|o| o.remove("placed_floors"))
+                .map(serde_json::from_value::<navmesh::PlacedFloors>)
+                .transpose()?;
             let input: BakeInput = serde_json::from_value(input)?;
             let began = Instant::now();
             let grid_tiles = navmesh::grid_tiles(&input.bounds);
-            let mut artifact =
-                navmesh::bake_with_layout(input, movement_profile()?.as_ref(), layout)?;
+            let mut artifact = navmesh::bake_with_placed_floors(
+                input,
+                movement_profile()?.as_ref(),
+                layout,
+                floors,
+            )?;
             artifact.character_movement_layers = layers;
             artifact.body_shape = shape.stamp();
             write(Some(&get("--output")?.to_string()), &artifact)?;
             eprintln!(
                 "{}",
-                json!({"op":"bake_complete","elapsed_ms":began.elapsed().as_millis(),"format":artifact.format,"grid_tiles":grid_tiles,"detour_bytes":artifact.detour_data.len(),"world_sha256":artifact.world_sha256,"detour_sha256":artifact.detour_sha256})
+                json!({"op":"bake_complete","elapsed_ms":began.elapsed().as_millis(),"format":artifact.format,"grid_tiles":grid_tiles,"detour_bytes":artifact.detour_data.len(),"world_sha256":artifact.world_sha256,"detour_sha256":artifact.detour_sha256,"placed_floors":artifact.placed_floors})
             );
         }
         "search-spawn-exits" => {

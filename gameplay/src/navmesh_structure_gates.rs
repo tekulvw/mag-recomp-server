@@ -25,9 +25,17 @@
 //! exists the route is cut at the sealed crossing and ends as a partial route
 //! in front of it. Gates are rebuilt whenever the structure snapshot changes,
 //! so a destroyed gate opens its road again.
+//!
+//! A mesh may also be baked with the floors of placed structures (a bridge's
+//! deck, `PlacedFloors`). Those polygons have no ground of their own, so the
+//! rule is reversed for them: a cell is free only while a standing structure
+//! has a floor there. A deck polygon with no such cell is left out of routes
+//! altogether, from the moment the mesh loads until the bridge stands. A
+//! wrecked bridge carries routes on what is left of its deck: goals over a
+//! hole are refused, and straight legs are steered around it.
 use crate::bot_structure_collision::{Obstacle, STRUCTURE_WORK_LIMIT, StructureObstacles};
-use crate::navmesh::{NavMesh, PolyGate};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use crate::navmesh::{GateCache, NavMesh, PlacedFloor, PolyGate};
+use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
 const CELL_M: f64 = 0.25;
@@ -54,35 +62,51 @@ pub(crate) fn install_now(
     if mesh.structure_gate_key() == key {
         return Ok(None);
     }
-    let (gates, reused) = match snapshot {
-        Some(snapshot) => match gates(mesh, snapshot) {
-            Ok(gates) => gates,
-            Err(error) => {
-                // Never leave stale gates: routes fall back to the static mesh.
-                mesh.set_structure_gates(Some(snapshot), &[], Default::default())
-                    .map_err(|e| e.0)?;
-                return Err(error);
-            }
-        },
-        None => (Vec::new(), 0),
-    };
-    let count = gates.len();
+    match gates(mesh, snapshot.map(|s| &**s)) {
+        Ok((gates, reused)) => {
+            let count = gates.len();
+            install(mesh, snapshot, gates)?;
+            Ok(Some((count, reused)))
+        }
+        Err(error) => {
+            // Never leave stale gates: routes fall back to the static mesh,
+            // without any placed floor.
+            let (closed, _) = gates(mesh, None)?;
+            install(mesh, snapshot, closed)?;
+            Err(error)
+        }
+    }
+}
+
+/// Close every placed floor of a mesh just loaded.
+pub(crate) fn close_placed_floors(mesh: &NavMesh) -> Result<(), &'static str> {
+    let (closed, _) = gates(mesh, None)?;
+    install(mesh, None, closed)
+}
+
+fn install(
+    mesh: &NavMesh,
+    snapshot: Option<&Arc<StructureObstacles>>,
+    gates: Vec<(GateSources, PolyGate)>,
+) -> Result<(), &'static str> {
     let (gates, cache): (Vec<PolyGate>, _) = gates
         .into_iter()
         .map(|(sources, gate)| (gate.clone(), (gate.poly, (sources, gate))))
         .unzip();
     mesh.set_structure_gates(snapshot, &gates, cache)
-        .map_err(|e| e.0)?;
-    Ok(Some((count, reused)))
+        .map_err(|e| e.0)
 }
 
-/// Every gated polygon of `snapshot`, with the structures it was computed
-/// from, and how many were reused from the installed gates.
-fn gates(mesh: &NavMesh, snapshot: &StructureObstacles) -> Result<Gates, &'static str> {
+/// Every gated polygon of `snapshot` (None: nothing stands), with the
+/// structures it was computed from, and how many were reused from the
+/// installed gates. Placed floors are always gated unless wholly free.
+fn gates(mesh: &NavMesh, snapshot: Option<&StructureObstacles>) -> Result<Gates, &'static str> {
     let body = mesh.body();
     let reach = body.radius + 2.0 * CELL_M;
-    let mut polys = BTreeSet::new();
-    for obstacle in snapshot.obstacles() {
+    let obstacles = snapshot.map_or(&[][..], |s| s.obstacles());
+    let floors = mesh.placed_floor_polys();
+    let mut polys = floors.clone();
+    for obstacle in obstacles {
         let min = [
             obstacle.min[0] - reach,
             obstacle.min[1] - body.height - 1.0,
@@ -100,8 +124,9 @@ fn gates(mesh: &NavMesh, snapshot: &StructureObstacles) -> Result<Gates, &'stati
     let mut reused = 0;
     for poly in polys {
         let info = mesh.poly_info(poly).map_err(|e| e.0)?;
-        let relevant = relevant(snapshot, &info.vertices, body);
-        if relevant.is_empty() {
+        let relevant = relevant(obstacles, &info.vertices, body);
+        let floor = floors.contains(&poly);
+        if relevant.is_empty() && !floor {
             continue;
         }
         let sources: GateSources = relevant.iter().map(|o| o.identity()).collect();
@@ -112,7 +137,7 @@ fn gates(mesh: &NavMesh, snapshot: &StructureObstacles) -> Result<Gates, &'stati
             reused += 1;
             continue;
         }
-        if let Some(gate) = poly_gate(mesh, &relevant, poly, &info, body)? {
+        if let Some(gate) = poly_gate(mesh, &relevant, poly, &info, body, floor)? {
             gates.push((sources, gate));
         }
     }
@@ -121,7 +146,7 @@ fn gates(mesh: &NavMesh, snapshot: &StructureObstacles) -> Result<Gates, &'stati
 
 /// Structures that can reach a body standing anywhere on the polygon.
 fn relevant<'a>(
-    snapshot: &'a StructureObstacles,
+    obstacles: &'a [Obstacle],
     vertices: &[[f64; 3]],
     body: crate::bot_physics::Body,
 ) -> Vec<&'a Obstacle> {
@@ -140,8 +165,7 @@ fn relevant<'a>(
             .map(|v| v[axis])
             .fold(f64::NEG_INFINITY, f64::max)
     };
-    snapshot
-        .obstacles()
+    obstacles
         .iter()
         .filter(|o| {
             o.min[0] <= hi(0) + body.radius
@@ -173,12 +197,59 @@ fn inside_convex(vertices: &[[f64; 3]], x: f64, z: f64) -> bool {
     true
 }
 
+/// Heights of the standing structures' floors near a placed floor baked at
+/// `at`, nearest first: from a step below it to two steps above, since a
+/// repaired deck can stand prouder than the one that was baked.
+fn standing(relevant: &[&Obstacle], at: [f64; 3], step: f64) -> Result<Vec<f64>, &'static str> {
+    let below = [at[0], at[1] - step, at[2]];
+    let mut heights = Vec::new();
+    for obstacle in relevant {
+        for rise in [step, 2.0 * step] {
+            let mut work = STRUCTURE_WORK_LIMIT;
+            let above = [at[0], at[1] + rise, at[2]];
+            if let Some((_, hit, _)) =
+                obstacle
+                    .mesh
+                    .posed_raycast(obstacle.pose, above, below, &mut work)?
+            {
+                heights.push(hit[1]);
+            }
+        }
+    }
+    heights.sort_by(|a, b| (a - at[1]).abs().total_cmp(&(b - at[1]).abs()));
+    Ok(heights)
+}
+
+/// Whether the lifted body clears every structure with its feet at `at`.
+fn fits(
+    relevant: &[&Obstacle],
+    at: [f64; 3],
+    body: crate::bot_physics::Body,
+) -> Result<bool, &'static str> {
+    let (up, half) = lifted(body);
+    let at = [at[0], at[1] + up, at[2]];
+    for obstacle in relevant {
+        let mut work = STRUCTURE_WORK_LIMIT;
+        if obstacle
+            .mesh
+            .posed_sweep_aabb(obstacle.pose, at, at, half, false, &mut work)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The gate of one polygon, None when no cell is blocked. `floor`: the polygon
+/// is a placed structure's floor, so its cells also need one standing there.
 fn poly_gate(
     mesh: &NavMesh,
     relevant: &[&Obstacle],
     poly: u64,
     info: &crate::navmesh::PolyInfo,
     body: crate::bot_physics::Body,
+    floor: bool,
 ) -> Result<Option<PolyGate>, &'static str> {
     let fold = |axis: usize, f: fn(f64, f64) -> f64, init: f64| {
         info.vertices.iter().map(|v| v[axis]).fold(init, f)
@@ -212,31 +283,47 @@ fn poly_gate(
     }
     let xz: Vec<[f64; 2]> = cells.iter().map(|c| c.2).collect();
     let heights = mesh.poly_heights(poly, &xz).map_err(|e| e.0)?;
-    // 0: outside or blocked; 1: free (labelled below).
-    let mut grid = vec![0u8; nx * nz];
+    // The height a body stands at in each free cell; None outside or blocked.
+    let mut grid = vec![None; nx * nz];
     let mut blocked_any = false;
-    let lift = body.max_step;
-    let half = [body.radius, (body.height - lift) * 0.5, body.radius];
+    let mut missing = floor;
+    let mut sampled = false;
+    let step = body.max_step;
     for ((x, z, [px, pz]), height) in cells.iter().zip(heights) {
         let Some(y) = height else { continue };
-        let at = [*px, y + lift + half[1], *pz];
-        let mut blocked = false;
-        for obstacle in relevant {
-            let mut work = STRUCTURE_WORK_LIMIT;
-            if obstacle
-                .mesh
-                .posed_sweep_aabb(obstacle.pose, at, at, half, false, &mut work)?
-                .is_some()
-            {
-                blocked = true;
+        sampled = true;
+        let candidates = if floor {
+            standing(relevant, [*px, y, *pz], step)?
+        } else {
+            vec![y]
+        };
+        missing &= candidates.is_empty();
+        let mut stands = None;
+        for y in candidates {
+            if fits(relevant, [*px, y, *pz], body)? {
+                stands = Some(y);
                 break;
             }
         }
-        if blocked {
-            blocked_any = true;
-        } else {
-            grid[x + z * nx] = 1;
-        }
+        blocked_any |= stands.is_none();
+        grid[x + z * nx] = stands;
+    }
+    // Static ground was baked walkable; only a placed floor can hold a ledge.
+    let connected = |a: usize, b: usize| match (grid[a], grid[b]) {
+        (Some(a), Some(b)) => !floor || f64::abs(a - b) <= step,
+        _ => false,
+    };
+    let ledge = |i: usize| {
+        let apart = |j: usize| grid[i].is_some() && grid[j].is_some() && !connected(i, j);
+        (i % nx + 1 < nx && apart(i + 1)) || (i / nx + 1 < nz && apart(i + nx))
+    };
+    blocked_any |= floor && (0..grid.len()).any(ledge);
+    if floor && !sampled {
+        // A sliver holding no cell centre: one test decides for all of it.
+        let n = info.vertices.len() as f64;
+        let middle = std::array::from_fn(|i| info.vertices.iter().map(|v| v[i]).sum::<f64>() / n);
+        missing = standing(relevant, middle, step)?.is_empty();
+        blocked_any = missing;
     }
     if !blocked_any {
         return Ok(None);
@@ -245,20 +332,26 @@ fn poly_gate(
     let mut labels = vec![0u8; nx * nz];
     let mut regions = 0usize;
     for start in 0..grid.len() {
-        if grid[start] == 0 || labels[start] != 0 {
+        if grid[start].is_none() || labels[start] != 0 {
             continue;
         }
         regions += 1;
         if regions > MAX_REGIONS {
-            // Too fragmented to describe: leave the polygon to body physics.
-            return Ok(None);
+            // Too fragmented to describe: leave the polygon to body physics,
+            // or, when parts of its floor are gone, out of routes.
+            if !floor {
+                return Ok(None);
+            }
+            labels.fill(0);
+            missing = true;
+            break;
         }
         labels[start] = regions as u8;
         let mut stack = vec![start];
         while let Some(i) = stack.pop() {
             let (x, z) = (i % nx, i / nx);
             let mut visit = |j: usize| {
-                if grid[j] != 0 && labels[j] == 0 {
+                if connected(i, j) && labels[j] == 0 {
                     labels[j] = regions as u8;
                     stack.push(j);
                 }
@@ -327,6 +420,11 @@ fn poly_gate(
             .into_iter()
             .map(|(neighbour, mask)| (neighbour, mask, mask & through))
             .collect(),
+        floor: floor.then_some(if missing {
+            PlacedFloor::Missing
+        } else {
+            PlacedFloor::Partial
+        }),
     }))
 }
 
@@ -341,15 +439,114 @@ fn lifted(body: crate::bot_physics::Body) -> (f64, [f64; 3]) {
     (body.max_step + half[1], half)
 }
 
+/// A placed floor's polygon, outline, and gate when parts of it are missing.
+type Floor<'a> = (u64, Vec<[f64; 3]>, Option<&'a PolyGate>);
+
+/// The placed floors of a route's corridor.
+struct Floors<'a> {
+    mesh: &'a NavMesh,
+    snapshot: &'a StructureObstacles,
+    polys: Vec<Floor<'a>>,
+}
+
+impl<'a> Floors<'a> {
+    fn of(
+        mesh: &'a NavMesh,
+        snapshot: &'a StructureObstacles,
+        gates: &'a GateCache,
+        corridor: &[u64],
+    ) -> Self {
+        let polys = corridor
+            .iter()
+            .filter(|poly| mesh.placed_floor_polys().contains(poly))
+            .filter_map(|&poly| {
+                let vertices = mesh.poly_info(poly).ok()?.vertices;
+                Some((poly, vertices, gates.get(&poly).map(|(_, gate)| gate)))
+            })
+            .collect();
+        Self {
+            mesh,
+            snapshot,
+            polys,
+        }
+    }
+
+    /// Where a body crossing `p` puts its feet; None over a hole.
+    fn settle(&self, p: [f64; 3]) -> Option<Footing> {
+        for (poly, vertices, gate) in &self.polys {
+            if !inside_convex(vertices, p[0], p[2]) {
+                continue;
+            }
+            if gate.is_some_and(|gate| hole(gate, vertices, p[0], p[2])) {
+                return None;
+            }
+            let height = self.mesh.poly_heights(*poly, &[[p[0], p[2]]]).ok()?[0];
+            let baked = [p[0], height.unwrap_or(p[1]), p[2]];
+            let body = self.mesh.body();
+            let relevant = relevant(self.snapshot.obstacles(), &[baked; 3], body);
+            let at = standing(&relevant, baked, body.max_step)
+                .ok()?
+                .into_iter()
+                .map(|y| [p[0], y, p[2]])
+                .find(|&at| fits(&relevant, at, body).unwrap_or(false));
+            return Some(Footing {
+                at: at.unwrap_or(baked),
+                placed: true,
+            });
+        }
+        Some(Footing {
+            at: p,
+            placed: false,
+        })
+    }
+}
+
+/// A point of a route settled on the floor there.
+#[derive(Clone, Copy)]
+struct Footing {
+    at: [f64; 3],
+    /// On a placed floor; elsewhere the height is only the route's own.
+    placed: bool,
+}
+
+impl Footing {
+    /// Whether no ledge of a placed floor parts two neighbouring points.
+    fn steps_to(self, other: Self, step: f64) -> bool {
+        !(self.placed && other.placed) || (self.at[1] - other.at[1]).abs() <= step
+    }
+}
+
+/// Whether a gated placed floor is missing at a point inside its polygon. A
+/// cell centred outside the polygon was never tested, so its neighbours tell.
+fn hole(gate: &PolyGate, vertices: &[[f64; 3]], x: f64, z: f64) -> bool {
+    let cx = ((x - gate.origin_xz[0]) / gate.cell).floor() as i64;
+    let cz = ((z - gate.origin_xz[1]) / gate.cell).floor() as i64;
+    let free = |x: i64, z: i64| {
+        x >= 0
+            && z >= 0
+            && x < gate.size[0] as i64
+            && z < gate.size[1] as i64
+            && gate.labels[x as usize + z as usize * gate.size[0]] != 0
+    };
+    let centre = |c: i64, axis: usize| gate.origin_xz[axis] + (c as f64 + 0.5) * gate.cell;
+    if inside_convex(vertices, centre(cx, 0), centre(cz, 1)) {
+        return !free(cx, cz);
+    }
+    !(-1..=1).any(|dz| (-1..=1).any(|dx| free(cx + dx, cz + dz)))
+}
+
 /// Steer a route's straight path around structures standing inside its
 /// corridor polygons. The polygon gates already chose a corridor whose
 /// polygons connect around every structure; a segment the body cannot follow
 /// straight is replaced by a shortest grid path over free cells inside those
 /// polygons, then shortened to the fewest straight legs. A segment that no
 /// grid path replaces is kept: body physics still stops at the structure.
+/// Legs over a placed floor are tested at its height, and holes in it are
+/// steered around like structures.
 pub(crate) fn refine(
     mesh: &NavMesh,
     snapshot: &StructureObstacles,
+    gates: &GateCache,
     waypoints: Vec<[f64; 3]>,
     corridor: &[u64],
 ) -> Result<Vec<[f64; 3]>, crate::navmesh::Error> {
@@ -363,12 +560,30 @@ pub(crate) fn refine(
     // passage narrower than that is still used at the body's own width.
     let wide = [half[0] + STEER_MARGIN_M, half[1], half[2] + STEER_MARGIN_M];
     let centre = |p: [f64; 3]| [p[0], p[1] + up, p[2]];
-    let clear = |a: [f64; 3], b: [f64; 3]| -> bool {
+    let sweep = |a: [f64; 3], b: [f64; 3]| -> bool {
         let mut work = STRUCTURE_WORK_LIMIT;
         matches!(
             snapshot.sweep_aabb(centre(a), centre(b), wide, &mut work),
             Ok(None)
         )
+    };
+    let floors = Floors::of(mesh, snapshot, gates, corridor);
+    let clear = |a: [f64; 3], b: [f64; 3]| -> bool {
+        if floors.polys.is_empty() {
+            return sweep(a, b);
+        }
+        let steps = ((b[0] - a[0]).hypot(b[2] - a[2]) / CELL_M).ceil().max(1.0) as usize;
+        let Some(mut last) = floors.settle(a) else {
+            return false;
+        };
+        (1..=steps).all(|k| {
+            let t = k as f64 / steps as f64;
+            let p = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+            floors.settle(p).is_some_and(|p| {
+                let from = std::mem::replace(&mut last, p);
+                from.steps_to(p, body.max_step) && sweep(from.at, p.at)
+            })
+        })
     };
     if waypoints.windows(2).all(|w| clear(w[0], w[1])) {
         return Ok(waypoints);
@@ -389,8 +604,8 @@ pub(crate) fn refine(
                     .collect(),
             ),
         };
-        match detour(snapshot, polygons, w[0], w[1], wide, up)
-            .or_else(|| detour(snapshot, polygons, w[0], w[1], half, up))
+        match detour(snapshot, &floors, polygons, w[0], w[1], wide, up)
+            .or_else(|| detour(snapshot, &floors, polygons, w[0], w[1], half, up))
         {
             Some(points) => out.extend(points),
             None => out.push(w[1]),
@@ -400,9 +615,11 @@ pub(crate) fn refine(
 }
 
 /// Grid path from `a` to `b` (excluding `a`) over cells inside the corridor
-/// polygons where the lifted body clears every structure.
+/// polygons where the lifted body clears every structure and no placed floor
+/// is missing.
 fn detour(
     snapshot: &StructureObstacles,
+    floors: &Floors,
     polygons: &[Vec<[f64; 3]>],
     a: [f64; 3],
     b: [f64; 3],
@@ -418,6 +635,7 @@ fn detour(
     let nx = ((max[0] - min[0]) / cell).ceil() as i64;
     let nz = ((max[1] - min[1]) / cell).ceil() as i64;
     let length = (b[0] - a[0]).hypot(b[2] - a[2]).max(1e-9);
+    let step = floors.mesh.body().max_step;
     // Height along the segment; structures sit on locally even ground.
     let height = |x: f64, z: f64| {
         let t = (((x - a[0]) * (b[0] - a[0]) + (z - a[2]) * (b[2] - a[2])) / (length * length))
@@ -437,18 +655,20 @@ fn detour(
             lo(0) <= max[0] && hi(0) >= min[0] && lo(2) <= max[1] && hi(2) >= min[1]
         })
         .collect();
-    let mut free_cache: BTreeMap<(i64, i64), bool> = BTreeMap::new();
-    let mut free = |c: (i64, i64)| -> bool {
+    let mut free_cache: BTreeMap<(i64, i64), Option<Footing>> = BTreeMap::new();
+    let mut footing = |c: (i64, i64)| -> Option<Footing> {
         if c.0 < 0 || c.1 < 0 || c.0 >= nx || c.1 >= nz {
-            return false;
+            return None;
         }
         *free_cache.entry(c).or_insert_with(|| {
             let p = point(c);
             if !window.iter().any(|poly| inside_convex(poly, p[0], p[2])) {
-                return false;
+                return None;
             }
+            let footing = floors.settle(p)?;
+            let p = footing.at;
             let mut work = STRUCTURE_WORK_LIMIT;
-            !snapshot
+            let blocked = snapshot
                 .obstacles()
                 .iter()
                 .filter(|o| {
@@ -464,7 +684,8 @@ fn detour(
                             .posed_sweep_aabb(o.pose, at, at, half, false, &mut work),
                         Ok(None)
                     )
-                })
+                });
+            (!blocked).then_some(footing)
         })
     };
     let cell_of = |p: [f64; 3]| {
@@ -474,7 +695,7 @@ fn detour(
         )
     };
     // Nearest free cell to an endpoint, within a metre.
-    let settle = |c: (i64, i64), free: &mut dyn FnMut((i64, i64)) -> bool| {
+    let settle = |c: (i64, i64), footing: &mut dyn FnMut((i64, i64)) -> Option<Footing>| {
         let reach = (1.0 / cell).ceil() as i64;
         let mut best = None;
         for dz in -reach..=reach {
@@ -483,15 +704,15 @@ fn detour(
                 if best.is_some_and(|(bd, _)| bd <= d) {
                     continue;
                 }
-                if free((c.0 + dx, c.1 + dz)) {
+                if footing((c.0 + dx, c.1 + dz)).is_some() {
                     best = Some((d, (c.0 + dx, c.1 + dz)));
                 }
             }
         }
         best.map(|(_, c)| c)
     };
-    let start = settle(cell_of(a), &mut free)?;
-    let goal = settle(cell_of(b), &mut free)?;
+    let start = settle(cell_of(a), &mut footing)?;
+    let goal = settle(cell_of(b), &mut footing)?;
     // A* over 8 neighbours; a diagonal needs both of its side cells free.
     let h = |c: (i64, i64)| {
         let (dx, dz) = ((c.0 - goal.0).abs(), (c.1 - goal.1).abs());
@@ -514,6 +735,8 @@ fn detour(
             return None;
         }
         let base = cost[&c];
+        let here = footing(c)?;
+        let mut open_to = |n| footing(n).is_some_and(|there| here.steps_to(there, step));
         for (dx, dz) in [
             (1, 0),
             (-1, 0),
@@ -525,8 +748,8 @@ fn detour(
             (-1, -1),
         ] {
             let n = (c.0 + dx, c.1 + dz);
-            if !free(n)
-                || (dx != 0 && dz != 0 && (!free((c.0 + dx, c.1)) || !free((c.0, c.1 + dz))))
+            if !open_to(n)
+                || (dx != 0 && dz != 0 && (!open_to((c.0 + dx, c.1)) || !open_to((c.0, c.1 + dz))))
             {
                 continue;
             }
@@ -549,6 +772,7 @@ fn detour(
     // Fewest straight legs whose cells are all free.
     let mut line_free = |from: (i64, i64), to: (i64, i64)| {
         let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()) * 2;
+        let mut last = footing(from);
         (0..=steps.max(1)).all(|k| {
             let t = k as f64 / steps.max(1) as f64;
             let x = from.0 as f64 + (to.0 - from.0) as f64 * t;
@@ -561,7 +785,11 @@ fn detour(
                 (x.ceil(), z.floor()),
             ]
             .into_iter()
-            .all(|(cx, cz)| free((cx as i64, cz as i64)))
+            .all(|(cx, cz)| {
+                let here = footing((cx as i64, cz as i64));
+                let from = std::mem::replace(&mut last, here);
+                from.zip(here).is_some_and(|(a, b)| a.steps_to(b, step))
+            })
         })
     };
     let mut legs = Vec::new();
@@ -571,7 +799,8 @@ fn detour(
         while j > i + 1 && !line_free(cells[i], cells[j]) {
             j -= 1;
         }
-        legs.push(point(cells[j]));
+        let p = point(cells[j]);
+        legs.push(floors.settle(p).map_or(p, |f| f.at));
         i = j;
     }
     legs.pop();

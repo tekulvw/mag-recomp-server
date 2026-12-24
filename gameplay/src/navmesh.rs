@@ -9,12 +9,13 @@ use mag_navmesh_sys::{
 use mag_navmesh_sys::{
     mag_nav_bake, mag_nav_column_goals, mag_nav_component, mag_nav_component_id, mag_nav_contains,
     mag_nav_contains_settlement_column, mag_nav_destroy, mag_nav_free_bytes, mag_nav_goals,
-    mag_nav_load, mag_nav_route, mag_nav_tile_stats,
+    mag_nav_load, mag_nav_placed_floor_polys, mag_nav_route, mag_nav_tile_stats,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
+    collections::BTreeSet,
     ffi::c_int,
     sync::{
         Arc, Mutex, MutexGuard, RwLock,
@@ -155,6 +156,20 @@ pub struct Artifact {
     /// that body (`NavMesh::load_with_body`); absent means the box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_shape: Option<BodyShape>,
+    /// The placed structures whose floors were baked in (bridge decks). Their
+    /// polygons carry routes only while a structure stands under them; a
+    /// worker without that rule refuses the unknown field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_floors: Option<PlacedFloors>,
+}
+/// Placed structures whose floors follow the static geometry of a bake input.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PlacedFloors {
+    /// Labels of the structures, as `bot_structure_obstacles` records them.
+    pub structures: Vec<String>,
+    /// How many of the input's last triangles are theirs.
+    pub triangles: u32,
 }
 /// An artifact read from a file whose Detour digest matched the bytes that
 /// one read produced (`NavMesh::load_verified` takes it).
@@ -375,7 +390,18 @@ pub fn bake_with_layout(
     rules: Option<&MovementProfile>,
     layout: Layout,
 ) -> Result<Artifact, Error> {
-    bake_layout(input, false, rules, None, layout)
+    bake_layout(input, false, rules, None, layout, None)
+}
+/// Bake a runtime mesh that also covers placed structures' floors: the last
+/// `floors.triangles` triangles of `input`. Faces of theirs too steep to walk
+/// on are left out; standing structures gate the mesh at runtime.
+pub fn bake_with_placed_floors(
+    input: BakeInput,
+    rules: Option<&MovementProfile>,
+    layout: Layout,
+    floors: Option<PlacedFloors>,
+) -> Result<Artifact, Error> {
+    bake_layout(input, false, rules, None, layout, floors)
 }
 
 /// Tiles in the regular 51.2 m grid over the bounds, computed in the same f32
@@ -428,7 +454,7 @@ fn bake_artifact(
     rules: Option<&MovementProfile>,
     coverage: Option<&regional::Coverage>,
 ) -> Result<Artifact, Error> {
-    bake_layout(input, reference, rules, coverage, Layout::Auto)
+    bake_layout(input, reference, rules, coverage, Layout::Auto, None)
 }
 
 fn bake_layout(
@@ -437,6 +463,7 @@ fn bake_layout(
     rules: Option<&MovementProfile>,
     coverage: Option<&regional::Coverage>,
     layout: Layout,
+    floors: Option<PlacedFloors>,
 ) -> Result<Artifact, Error> {
     let expected_format = if coverage.is_some() {
         regional::INPUT_SCHEMA
@@ -455,6 +482,14 @@ fn bake_layout(
         || !(1..=2000000).contains(&input.triangles.len())
     {
         return err("navmesh_invalid_input");
+    }
+    if floors.as_ref().is_some_and(|f| {
+        f.structures.is_empty()
+            || f.structures.iter().any(|s| s.trim().is_empty())
+            || f.triangles == 0
+            || f.triangles as usize >= input.triangles.len()
+    }) {
+        return err("navmesh_invalid_placed_floors");
     }
     if let Some(coverage) = coverage {
         coverage.validate_mesh(
@@ -546,6 +581,7 @@ fn bake_layout(
             &mut size,
             bake_mode(reference, rules.is_some(), wide),
             profile.max_slope_degrees as f32,
+            floors.as_ref().map_or(0, |f| f.triangles as c_int),
         )
     };
     if result != 0 {
@@ -593,6 +629,7 @@ fn bake_layout(
         drop_links: Vec::new(),
         character_movement_layers: None,
         body_shape: None,
+        placed_floors: floors,
     })
 }
 /// A loaded native mesh. Only `mag_nav_load` writes it; afterwards every
@@ -603,6 +640,14 @@ unsafe impl Sync for NativeMesh {}
 impl Drop for NativeMesh {
     fn drop(&mut self) {
         unsafe { mag_nav_destroy(self.0) }
+    }
+}
+impl NativeMesh {
+    fn placed_floor_polys(&self) -> BTreeSet<u64> {
+        let count = unsafe { mag_nav_placed_floor_polys(self.0, std::ptr::null_mut(), 0) };
+        let mut polys = vec![0u64; count.max(0) as usize];
+        unsafe { mag_nav_placed_floor_polys(self.0, polys.as_mut_ptr(), count) };
+        polys.into_iter().collect()
     }
 }
 /// One native query context: Detour's search state (node pools, open list)
@@ -633,6 +678,9 @@ struct GateState {
     snapshot: Option<Arc<crate::bot_structure_collision::StructureObstacles>>,
     /// The native gates (None: no gated polygon).
     native: Option<NativeGates>,
+    /// Those of placed structures' floors alone, for routes that no structure
+    /// holds back: a missing deck does not carry them either.
+    floors: Option<NativeGates>,
     /// The installed gates by polygon, with the structures each came from.
     cache: Arc<GateCache>,
 }
@@ -692,6 +740,8 @@ pub struct NavMesh {
     queries: Queries,
     node_limit: c_int,
     native: NativeMesh,
+    /// Polygons baked from placed structures' floors ([`PlacedFloors`]).
+    placed_floor_polys: BTreeSet<u64>,
     /// The installed structure gates.
     gates: RwLock<Arc<GateState>>,
     /// World ticks using the mesh now (see [`NavMesh::foreground`]).
@@ -750,6 +800,13 @@ pub(crate) struct PolyInfo {
     pub(crate) vertices: Vec<Point>,
     pub(crate) links: Vec<(u64, Point, Point)>,
 }
+/// What is left of a gated placed floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacedFloor {
+    Partial,
+    /// Nothing stands under any of it.
+    Missing,
+}
 /// Placed-structure gating of one polygon; see `navmesh_structure_gates`.
 #[derive(Clone)]
 pub(crate) struct PolyGate {
@@ -760,6 +817,8 @@ pub(crate) struct PolyGate {
     pub(crate) labels: Vec<u8>,
     /// (neighbour, regions at the shared edge, those also reaching another link).
     pub(crate) links: Vec<(u64, u64, u64)>,
+    /// Set for a placed structure's floor, whose unlabelled cells are holes.
+    pub(crate) floor: Option<PlacedFloor>,
 }
 impl NavMesh {
     pub fn load(artifact: Artifact, world_sha256: &str, map_name: &str) -> Result<Self, Error> {
@@ -979,10 +1038,18 @@ impl NavMesh {
                 }
             },
             node_limit,
+            placed_floor_polys: native.placed_floor_polys(),
             native,
             gates: Default::default(),
             foreground: AtomicUsize::new(0),
         };
+        if !mesh.placed_floor_polys.is_empty() {
+            if mesh.artifact.placed_floors.is_none() {
+                return err("navmesh_identity_mismatch");
+            }
+            // Nothing is known to stand yet: every deck starts closed.
+            crate::navmesh_structure_gates::close_placed_floors(&mesh).map_err(Error)?;
+        }
         mesh.validate_drop_links()?;
         // A wide mesh can hold up to 128 MiB of tiles; keep one copy, not two.
         mesh.artifact.detour_data = Vec::new();
@@ -1072,6 +1139,10 @@ impl NavMesh {
             .map(|state| Arc::clone(&state))
             .map_err(|_| Error("navmesh_query_poisoned"))
     }
+    /// Polygons baked from placed structures' floors.
+    pub(crate) fn placed_floor_polys(&self) -> &BTreeSet<u64> {
+        &self.placed_floor_polys
+    }
     /// Polygons whose bounds overlap the box `min`..`max`.
     pub(crate) fn polys_in_box(&self, min: Point, max: Point) -> Result<Vec<u64>, Error> {
         let center = std::array::from_fn::<f32, 3, _>(|i| ((min[i] + max[i]) * 0.5) as f32);
@@ -1156,12 +1227,19 @@ impl NavMesh {
         cache: GateCache,
     ) -> Result<(), Error> {
         let cache = Arc::new(cache);
-        let (state, result) = match Self::native_gates(gates) {
-            Ok(native) => (
+        let built = Self::native_gates(gates.iter()).and_then(|native| {
+            let floors = gates
+                .iter()
+                .filter(|g| self.placed_floor_polys.contains(&g.poly));
+            Ok((native, Self::native_gates(floors)?))
+        });
+        let (state, result) = match built {
+            Ok((native, floors)) => (
                 GateState {
                     key: snapshot.map(|s| s.key()),
                     snapshot: snapshot.cloned(),
                     native,
+                    floors,
                     cache,
                 },
                 Ok(()),
@@ -1180,8 +1258,11 @@ impl NavMesh {
             .map_err(|_| Error("navmesh_query_poisoned"))? = Arc::new(state);
         result
     }
-    fn native_gates(gates: &[PolyGate]) -> Result<Option<NativeGates>, Error> {
-        if gates.is_empty() {
+    fn native_gates<'a>(
+        gates: impl Iterator<Item = &'a PolyGate>,
+    ) -> Result<Option<NativeGates>, Error> {
+        let mut gates = gates.peekable();
+        if gates.peek().is_none() {
             return Ok(None);
         }
         let native = NativeGates(unsafe { mag_nav_gates_new() });
@@ -1209,6 +1290,11 @@ impl NavMesh {
                     full.as_ptr(),
                     through.as_ptr(),
                     refs.len() as c_int,
+                    match gate.floor {
+                        None => 0,
+                        Some(PlacedFloor::Partial) => 1,
+                        Some(PlacedFloor::Missing) => 2,
+                    },
                 )
             };
             if ok == 0 {
@@ -1311,11 +1397,15 @@ impl NavMesh {
         // enclosed room: a life started there walks out through the walls.
         let gates = self.gate_state()?;
         let snapshot = gates.snapshot.clone().filter(|s| !s.enclosed(start));
+        let native = match &snapshot {
+            Some(_) => &gates.native,
+            None => &gates.floors,
+        };
         let h = self.lock_native()?;
         let status = unsafe {
             mag_nav_route(
                 h.0,
-                gates.native.as_ref().map_or(std::ptr::null(), |g| g.0),
+                native.as_ref().map_or(std::ptr::null(), |g| g.0),
                 s.as_ptr(),
                 g.as_ptr(),
                 goal_radius as f32,
@@ -1327,7 +1417,7 @@ impl NavMesh {
                 &mut nr,
                 &mut nodes,
                 &mut stages,
-                c_int::from(snapshot.is_some()) | (c_int::from(beside) << 1),
+                c_int::from(native.is_some()) | (c_int::from(beside) << 1),
             )
         };
         let status = match status {
@@ -1356,9 +1446,13 @@ impl NavMesh {
         refs.truncate(nr as usize);
         // Placed structures inside a corridor polygon: steer around them.
         let waypoints = match snapshot {
-            Some(snapshot) => {
-                crate::navmesh_structure_gates::refine(self, &snapshot, waypoints, &refs)?
-            }
+            Some(snapshot) => crate::navmesh_structure_gates::refine(
+                self,
+                &snapshot,
+                &gates.cache,
+                waypoints,
+                &refs,
+            )?,
             None => waypoints,
         };
         let length_m = waypoints

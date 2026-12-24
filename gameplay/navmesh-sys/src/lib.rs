@@ -10,6 +10,8 @@
 use std::ffi::c_int;
 
 unsafe extern "C" {
+    /// Bake the triangles; the last `placed` of them are placed structures'
+    /// floors, whose polygons `mag_nav_placed_floor_polys` lists once loaded.
     pub fn mag_nav_bake(
         verts: *const f32,
         nv: c_int,
@@ -21,6 +23,12 @@ unsafe extern "C" {
         size: *mut c_int,
         mode: c_int,
         slope_degrees: f32,
+        placed: c_int,
+    ) -> c_int;
+    pub fn mag_nav_placed_floor_polys(
+        handle: *const std::ffi::c_void,
+        out: *mut u64,
+        cap: c_int,
     ) -> c_int;
     pub fn mag_nav_free_bytes(data: *mut u8);
     pub fn mag_nav_load(
@@ -101,6 +109,7 @@ unsafe extern "C" {
         full: *const u64,
         through: *const u64,
         link_count: c_int,
+        floor: c_int,
     ) -> c_int;
     pub fn mag_nav_component(
         handle: *mut std::ffi::c_void,

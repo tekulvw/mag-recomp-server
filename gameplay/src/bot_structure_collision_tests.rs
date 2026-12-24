@@ -658,3 +658,307 @@ fn a_route_started_after_gates_change_on_another_thread_uses_the_new_gates() {
     drop(changed);
     router.join().unwrap();
 }
+
+/// Two banks 8 m apart (x 16 to 24), optionally joined by a 3 m causeway
+/// along z = 0. A placed bridge at (20, 0, 10) spans the gap.
+fn banks(causeway: bool) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let mut quads = vec![([0., 0.], [16., 20.]), ([24., 0.], [40., 20.])];
+    if causeway {
+        quads.push(([16., 0.], [24., 3.]));
+    }
+    let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+    for ([x0, z0], [x1, z1]) in quads {
+        let n = vertices.len() as u32;
+        vertices.extend([[x0, 0., z0], [x1, 0., z0], [x1, 0., z1], [x0, 0., z1]]);
+        triangles.extend([[n, n + 2, n + 1], [n, n + 3, n + 2]]);
+    }
+    (vertices, triangles)
+}
+
+const BRIDGE: Pose = Pose {
+    translation: [20., 0., 10.],
+    rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+};
+
+/// The bridge: a 6 m wide deck reaching 1 m onto each bank.
+fn bridge() -> CollisionWorld {
+    boxes(&[([-5., -0.3, -3.], [5., 0.05, 3.])])
+}
+
+/// The banks, and their navmesh baked with the standing bridge's floor.
+fn bridged_world(causeway: bool) -> (CollisionWorld, NavMesh) {
+    let (mut vertices, mut triangles) = banks(causeway);
+    let world = CollisionWorld::from_bytes(
+        json!({
+            "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+            "metadata":{"map_name":"synthetic","build":"synthetic","coverage":"provisional",
+                "provenance":["synthetic"],"unknowns":["Not a game map"],"physics_regions":[
+                    {"min":[-1.,-3.,-1.],"max":[41.,7.,21.],"ground_verified":true,
+                     "obstacles_verified":true,"provenance":["synthetic banks"]}]},
+            "instances":[{"id":"banks","vertices_xyz":vertices,"triangles":triangles}]
+        })
+        .to_string()
+        .as_bytes(),
+        CollisionLimits::default(),
+    )
+    .unwrap();
+    // The deck's top and, like a real structure's mesh, its underside, which
+    // is not a floor and must not become one.
+    let n = vertices.len() as u32;
+    for y in [0.05, -0.3] {
+        vertices.extend([[15., y, 7.], [25., y, 7.], [25., y, 13.], [15., y, 13.]]);
+    }
+    let deck = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]];
+    triangles.extend(deck.map(|t| t.map(|i| n + i)));
+    let vertices: Vec<[f32; 3]> = vertices.iter().map(|p| p.map(|x| x as f32)).collect();
+    let mut hash = Sha256::new();
+    hash.update(b"MAG-NAV-GEOMETRY-v1\0");
+    hash.update((vertices.len() as u32).to_le_bytes());
+    hash.update((triangles.len() as u32).to_le_bytes());
+    for x in vertices.iter().flatten() {
+        hash.update(x.to_le_bytes());
+    }
+    for i in triangles.iter().flatten() {
+        hash.update(i.to_le_bytes());
+    }
+    let artifact = navmesh::bake_with_placed_floors(
+        navmesh::BakeInput {
+            format: "mag_navmesh_bake_input_v1".into(),
+            map_name: "synthetic".into(),
+            world_sha256: world.source_sha256().into(),
+            geometry_sha256: format!("{:x}", hash.finalize()),
+            bounds: navmesh::Bounds {
+                min: [-1., -3., -1.],
+                max: [41., 7., 21.],
+            },
+            physics_regions: world.metadata().physics_regions.clone(),
+            vertices,
+            triangles,
+        },
+        None,
+        navmesh::Layout::Auto,
+        Some(navmesh::PlacedFloors {
+            structures: vec!["objective-3-0-0".into()],
+            triangles: deck.len() as u32,
+        }),
+    )
+    .unwrap();
+    let mesh = NavMesh::load(artifact, world.source_sha256(), "synthetic").unwrap();
+    (world, mesh)
+}
+
+/// Where a route crosses the middle of the gap between the banks (its z).
+fn gap_crossing(route: &navmesh::Route) -> f64 {
+    route
+        .waypoints
+        .windows(2)
+        .find(|w| (w[0][0] - 20.) * (w[1][0] - 20.) <= 0.)
+        .map(|w| w[0][2] + (w[1][2] - w[0][2]) * (20. - w[0][0]) / (w[1][0] - w[0][0]))
+        .unwrap()
+}
+
+#[test]
+fn a_route_crosses_a_placed_bridge_only_while_it_stands() {
+    let (_, mesh) = bridged_world(false);
+    let (from, to) = ([5., 0., 10.], [35., 0., 10.]);
+    let stops_at_the_bank = |when: &str| {
+        for (from, to) in [(from, to), (to, from), (from, [20., 0.05, 10.])] {
+            let route = mesh.route(from, to, 0.5).unwrap();
+            assert_ne!(route.status, Status::Complete, "{when}: {route:?}");
+            for p in &route.waypoints {
+                assert!(
+                    !(16.1..=23.9).contains(&p[0]),
+                    "{when}: {from:?} to {to:?} steps onto the missing deck at {p:?}"
+                );
+            }
+        }
+    };
+    // Nothing is known to stand yet, then no structure mode at all.
+    stops_at_the_bank("before any snapshot");
+
+    let mut sequences = SequenceCollisionState::default();
+    let install = |sequences: &SequenceCollisionState| {
+        crate::navmesh_structure_gates::install_now(&mesh, Some(&snapshot(sequences))).unwrap();
+    };
+    sequences.synthetic_structure_mesh(3, BRIDGE, bridge(), Some(PACK_LAYER));
+    install(&sequences);
+    let route = mesh.route(from, to, 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{route:?}");
+    assert!((route.length_m - 30.).abs() < 0.5, "{route:?}");
+    let onto = mesh.route(from, [20., 0.05, 10.], 0.3).unwrap();
+    assert_eq!(onto.status, Status::Complete, "{onto:?}");
+
+    sequences.synthetic_remove_structure(3);
+    install(&sequences);
+    stops_at_the_bank("destroyed");
+
+    sequences.synthetic_structure_mesh(3, BRIDGE, bridge(), Some(PACK_LAYER));
+    install(&sequences);
+    let route = mesh.route(from, to, 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "repaired: {route:?}");
+
+    crate::navmesh_structure_gates::install_now(&mesh, None).unwrap();
+    stops_at_the_bank("no structures");
+}
+
+#[test]
+fn a_route_goes_around_a_missing_bridge() {
+    let (_, mesh) = bridged_world(true);
+    let (from, to) = ([5., 0., 10.], [35., 0., 10.]);
+    let route = mesh.route(from, to, 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{route:?}");
+    assert!(gap_crossing(&route) < 3., "{:?}", route.waypoints);
+}
+
+#[test]
+fn a_fallen_bridge_whose_wreck_lies_lower_does_not_carry_a_route() {
+    let (_, mesh) = bridged_world(false);
+    let mut sequences = SequenceCollisionState::default();
+    let wreck = Pose::at([20., -2., 10.]);
+    sequences.synthetic_structure_mesh(3, wreck, bridge(), Some(PACK_LAYER));
+    crate::navmesh_structure_gates::install_now(&mesh, Some(&snapshot(&sequences))).unwrap();
+    let route = mesh.route([5., 0., 10.], [35., 0., 10.], 0.5).unwrap();
+    assert_ne!(route.status, Status::Complete, "{route:?}");
+}
+
+#[test]
+fn a_life_leaving_a_closed_room_does_not_cross_a_missing_bridge() {
+    let (_, mesh) = bridged_world(true);
+    let mut sequences = SequenceCollisionState::default();
+    let room = Pose::at([8., 0., 10.]);
+    // Its own mesh: rooms are analysed once per mesh for the whole process, and
+    // another test needs `closed_bunker` not analysed yet.
+    let closed = boxes(&[
+        ([-3., 0., -3.], [3., 2.6, -2.7]),
+        ([-3., 0., 2.7], [3., 2.6, 3.]),
+        ([2.7, 0., -3.], [3., 2.6, 3.]),
+        ([-3., 0., -3.], [-2.7, 2.6, 3.]),
+        ([-3., 2.6, -3.], [3., 2.9, 3.]),
+    ]);
+    sequences.synthetic_structure_mesh(5, room, closed, Some(PACK_LAYER));
+    let structures = snapshot(&sequences);
+    analyse_interiors(&structures);
+    assert!(structures.enclosed([8., 0., 10.]));
+    crate::navmesh_structure_gates::install_now(&mesh, Some(&structures)).unwrap();
+    let route = mesh.route([8., 0., 10.], [35., 0., 10.], 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{route:?}");
+    assert!(gap_crossing(&route) < 3., "{:?}", route.waypoints);
+}
+
+#[test]
+fn a_placed_structure_snapshot_lists_world_space_triangles_for_the_navmesh_bake() {
+    let mut sequences = SequenceCollisionState::default();
+    // A quarter turn about y, so the pose is applied and not only the offset.
+    let pose = Pose {
+        translation: [20., 1., 10.],
+        rotation: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
+    };
+    sequences.synthetic_structure_mesh(3, pose, bridge(), Some(PACK_LAYER));
+    let value = snapshot(&sequences).snapshot_document("synthetic", "abc");
+    assert_eq!(value["format"], "mag_placed_structures_v1");
+    assert_eq!(value["map_name"], "synthetic");
+    assert_eq!(value["world_sha256"], "abc");
+    let rows = value["structures"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["label"], "objective-3-0-0");
+    assert_eq!(rows[0]["triangles"].as_array().unwrap().len(), 12);
+    let vertices: Vec<[f64; 3]> = serde_json::from_value(rows[0]["vertices_xyz"].clone()).unwrap();
+    for (axis, lo, hi) in [(0, 17., 23.), (1, 0.7, 1.05), (2, 5., 15.)] {
+        let at = |f: fn(f64, f64) -> f64, x: f64| vertices.iter().map(|v| v[axis]).fold(x, f);
+        assert!((at(f64::min, f64::MAX) - lo).abs() < 1e-6, "axis {axis}");
+        assert!((at(f64::max, f64::MIN) - hi).abs() < 1e-6, "axis {axis}");
+    }
+}
+
+/// Points along a route, 0.1 m apart.
+fn along(route: &navmesh::Route) -> Vec<[f64; 3]> {
+    route
+        .waypoints
+        .windows(2)
+        .flat_map(|w| {
+            let steps = ((w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]) / 0.1).ceil() as usize;
+            let w = [w[0], w[1]];
+            (0..=steps).map(move |k| {
+                let t = k as f64 / steps.max(1) as f64;
+                std::array::from_fn(|i| w[0][i] + (w[1][i] - w[0][i]) * t)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_wrecked_bridge_carries_routes_only_where_its_deck_remains() {
+    let (_, mesh) = bridged_world(false);
+    // The middle 4 m of the deck are gone; both ends still hang on the banks.
+    let wreck = boxes(&[
+        ([-5., -0.3, -3.], [-2., 0.05, 3.]),
+        ([2., -0.3, -3.], [5., 0.05, 3.]),
+    ]);
+    let mut sequences = SequenceCollisionState::default();
+    sequences.synthetic_structure_mesh(3, BRIDGE, wreck, Some(PACK_LAYER));
+    crate::navmesh_structure_gates::install_now(&mesh, Some(&snapshot(&sequences))).unwrap();
+    let from = [5., 0., 10.];
+    let end = mesh.route(from, [17.4, 0.05, 10.], 0.3).unwrap();
+    assert_eq!(end.status, Status::Complete, "{end:?}");
+    for (goal, what) in [([20., 0.05, 10.], "the gap"), ([35., 0., 10.], "beyond")] {
+        let route = mesh.route(from, goal, 0.3).unwrap();
+        assert_ne!(route.status, Status::Complete, "{what}: {route:?}");
+        assert!(
+            along(&route).iter().all(|p| p[0] < 18.3),
+            "{what}: {:?}",
+            route.waypoints
+        );
+    }
+}
+
+#[test]
+fn a_route_over_a_holed_bridge_keeps_to_the_deck_that_is_left() {
+    let (_, mesh) = bridged_world(false);
+    // A 2 m hole across the deck but for a strip along its far edge.
+    let holed = boxes(&[
+        ([-5., -0.3, -3.], [-1., 0.05, 3.]),
+        ([1., -0.3, -3.], [5., 0.05, 3.]),
+        ([-1., -0.3, 1.2], [1., 0.05, 3.]),
+    ]);
+    let mut sequences = SequenceCollisionState::default();
+    sequences.synthetic_structure_mesh(3, BRIDGE, holed, Some(PACK_LAYER));
+    crate::navmesh_structure_gates::install_now(&mesh, Some(&snapshot(&sequences))).unwrap();
+    let route = mesh.route([5., 0., 8.], [35., 0., 8.], 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{route:?}");
+    for p in along(&route) {
+        assert!(
+            !(19.3..20.7).contains(&p[0]) || p[2] > 11.,
+            "over the hole at {p:?}: {:?}",
+            route.waypoints
+        );
+    }
+}
+
+#[test]
+fn a_repaired_bridge_with_a_humped_deck_carries_routes_but_a_ledge_does_not() {
+    let (_, mesh) = bridged_world(false);
+    let deck = ([-5., -0.3, -3.], [5., 0.05, 3.]);
+    // Rises 0.6 m above the baked deck in steps a body climbs, then a deck
+    // whose middle stands 0.75 m proud of the rest.
+    let hump = [deck]
+        .into_iter()
+        .chain(
+            [(2.5, 0.2), (2., 0.35), (1.5, 0.5), (1., 0.65)]
+                .map(|(x, y)| ([-x, 0., -3.], [x, y, 3.])),
+        )
+        .collect::<Vec<_>>();
+    let ledge = [deck, ([-1., 0., -3.], [1., 0.8, 3.])];
+    let mut key = SequenceCollisionState::default();
+    for (parts, crosses) in [(&hump[..], true), (&ledge[..], false)] {
+        key.synthetic_remove_structure(3);
+        key.synthetic_structure_mesh(3, BRIDGE, boxes(parts), Some(PACK_LAYER));
+        crate::navmesh_structure_gates::install_now(&mesh, Some(&snapshot(&key))).unwrap();
+        for (from, to) in [
+            ([5., 0., 10.], [35., 0., 10.]),
+            ([35., 0., 10.], [5., 0., 10.]),
+        ] {
+            let route = mesh.route(from, to, 0.5).unwrap();
+            assert_eq!(route.status == Status::Complete, crosses, "{route:?}");
+        }
+    }
+}

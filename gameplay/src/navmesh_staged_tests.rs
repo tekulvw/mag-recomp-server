@@ -256,3 +256,39 @@ fn a_staged_route_carries_a_corridor_longer_than_a_direct_search() {
         assert!(mesh.contains(*waypoint, &route), "{waypoint:?}");
     }
 }
+
+/// `split_field` with a placed footbridge over its cut near the start.
+#[test]
+fn staged_pieces_go_around_a_missing_placed_bridge() {
+    let mut input = split_field();
+    let n = input.vertices.len() as u32;
+    input
+        .vertices
+        .extend([[8., 0., 29.], [14., 0., 29.], [14., 0., 33.], [8., 0., 33.]]);
+    input
+        .triangles
+        .extend([[n, n + 2, n + 1], [n, n + 3, n + 2]]);
+    let mut digest = Sha256::new();
+    digest.update(b"MAG-NAV-GEOMETRY-v1\0");
+    digest.update((input.vertices.len() as u32).to_le_bytes());
+    digest.update((input.triangles.len() as u32).to_le_bytes());
+    for x in input.vertices.iter().flatten() {
+        digest.update(x.to_le_bytes());
+    }
+    for x in input.triangles.iter().flatten() {
+        digest.update(x.to_le_bytes());
+    }
+    input.geometry_sha256 = format!("{:x}", digest.finalize());
+    let floors = PlacedFloors {
+        structures: vec!["objective-1-0-0".into()],
+        triangles: 2,
+    };
+    let artifact = bake_with_placed_floors(input, None, Layout::Auto, Some(floors)).unwrap();
+    let pool = 3072;
+    let mesh = load(&artifact, pool);
+    let (start, goal) = ([3., 0., 10.], [3., 0., 50.]);
+    let route = mesh.route(start, goal, 0.5).unwrap();
+    assert_eq!(route.status, Status::Complete, "{route:?}");
+    assert!(route.stages > 1, "{}", route.stages);
+    assert!(route.length_m > 490., "{}", route.length_m);
+}

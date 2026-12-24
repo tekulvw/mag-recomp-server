@@ -115,7 +115,25 @@ def instance_layer(instance):
     return collision['filter_info'] & 31
 
 
-def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None, movement_layers=None):
+PLACED_FORMAT = 'mag_placed_structures_v1'
+
+
+def placed_floor_structures(document, floors, map_name, world_sha256):
+    """The structures named in `floors`, in the order a placed-structure snapshot lists them."""
+    require(isinstance(document, dict) and document.get('format') == PLACED_FORMAT
+            and document.get('map_name') == map_name and document.get('world_sha256') == world_sha256
+            and isinstance(document.get('structures'), list),
+            'placed structures are not a snapshot of this world')
+    require(floors, 'name at least one floor structure')
+    chosen = [s for s in document['structures'] if s['label'] in floors]
+    absent = sorted(set(floors) - {s['label'] for s in chosen})
+    require(not absent, f'placed structures not standing in the snapshot: {", ".join(absent)}')
+    require(len(chosen) == len(set(floors)), 'duplicate placed structure label')
+    return chosen
+
+
+def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None, movement_layers=None,
+            placed=None, floors=()):
     require(isinstance(world, dict) and world.get('format') == 'mag_collision_world'
             and type(world.get('schema_version')) is int and world['schema_version'] == 1
             and world.get('coordinate_space') == 'world', 'expected neutral world-space schema1')
@@ -153,6 +171,15 @@ def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None,
                 entry['instances'] += 1
                 entry['triangles'] += len(instance['triangles'])
         instances = kept
+    placed_floors = None
+    if placed is not None:
+        # Their triangles come last, so the baker can tell them from static ground.
+        require(not reference, 'placed floors apply to runtime meshes only')
+        chosen = placed_floor_structures(placed, floors, metadata['map_name'], world_sha256)
+        placed_floors = dict(structures=[s['label'] for s in chosen],
+                             triangles=sum(len(s['triangles']) for s in chosen))
+        instances = instances + [dict(id='placed:' + s['label'], vertices_xyz=s['vertices_xyz'],
+                                      triangles=s['triangles']) for s in chosen]
     vertices, triangles, names = [], [], set()
     winding = {k: dict(up_45=0, down_45=0, steep=0) for k in ('terrain', 'compiled')}
     max_rounding = 0.0
@@ -201,6 +228,8 @@ def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None,
                  vertices=vertices, triangles=triangles)
     if movement_layers is not None:
         value['character_movement_layers'] = movement_layers
+    if placed_floors is not None:
+        value['placed_floors'] = placed_floors
     report = dict(instances=len(instances), vertices=len(vertices), triangles=len(triangles),
                   winding=winding, max_vertex_f32_rounding_m=max_rounding,
                   source_geometry_bounds=geometry_bounds,
@@ -210,6 +239,8 @@ def prepare(world, world_sha256, bounds=None, *, reference=False, coverage=None,
     if movement_layers is not None:
         report['character_movement_layers'] = movement_layers
         report['excluded_by_layer'] = excluded
+    if placed_floors is not None:
+        report['placed_floors'] = copy.deepcopy(placed_floors)
     if reference:
         report['scope'] = 'offline_reference_geometry_only'
         report['runtime_movement_authority'] = False
@@ -270,7 +301,21 @@ def main():
                         help='JSON with the 32 retail collision filter rows (a list, or under "filter_rows")')
     parser.add_argument('--character-layer', type=int,
                         help='Layer whose filter row is character movement; drops static layers it passes through')
+    parser.add_argument('--placed-structures', type=Path,
+                        help='mag_placed_structures_v1 snapshot (headless MAG_SIM_PLACED_STRUCTURES) with the '
+                             'structures standing')
+    parser.add_argument('--placed-floor', action='append', default=[], metavar='LABEL',
+                        help='Structure of that snapshot whose floor (a bridge deck) the mesh includes; repeatable')
     args = parser.parse_args()
+    require((args.placed_structures is None) == (not args.placed_floor),
+            '--placed-structures and --placed-floor go together')
+    placed = placed_sha256 = None
+    if args.placed_structures is not None:
+        require(not args.regional_walk_coverage and not args.reference, 'placed floors apply to runtime meshes only')
+        require(args.placed_structures.is_file() and args.placed_structures.stat().st_size <= 64 * 1024 * 1024,
+                'placed structures file size')
+        raw_placed = args.placed_structures.read_bytes()
+        placed, placed_sha256 = json.loads(raw_placed), hashlib.sha256(raw_placed).hexdigest()
     require((args.filter_rows is None) == (args.character_layer is None),
             '--filter-rows and --character-layer go together')
     movement_layers = rows_sha256 = None
@@ -303,7 +348,9 @@ def main():
             cap = path.read_bytes()
             coverage, coverage_sha256 = json.loads(cap), hashlib.sha256(cap).hexdigest()
         value, report = prepare(json.loads(raw), digest, reference=args.reference, coverage=coverage,
-                                movement_layers=movement_layers)
+                                movement_layers=movement_layers, placed=placed, floors=args.placed_floor)
+        if placed is not None:
+            report['placed_structures_sha256'] = placed_sha256
         if coverage is not None:
             report['coverage_sidecar_sha256'] = coverage_sha256
         if movement_layers is not None:
