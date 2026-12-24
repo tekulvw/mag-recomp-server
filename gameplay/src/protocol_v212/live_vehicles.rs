@@ -165,6 +165,11 @@ pub(super) const TURRET: u8 = 21;
 const BASE_FIELDS: usize = 16;
 const TURRET_FIELDS: usize = 9;
 const NO_OWNER: u64 = 0xffff;
+/// Lab spike (`dev_placement::spike`): values of the second turret block's
+/// v1.0 owner that no gunner has. On an update that is no creation they set
+/// the parent's `turret_0`: to none, or to its first Turret again.
+pub(crate) const KIT_DETACH: u16 = 0xfffe;
+pub(crate) const KIT_REATTACH: u16 = 0xfffd;
 /// The server's owner index.
 const SERVER_OWNER: u64 = 0x105;
 const ITEM_BITS: usize = 12;
@@ -792,6 +797,23 @@ fn vehicle(
         .flatten()
         .transpose()?;
     let mut turret_refs = [None; 4];
+    if turrets
+        && !creation
+        && let Some(parent) = kind.parent
+        && let Some(kit) = v1[BLOCK_FIELDS[1][0]]
+            .as_ref()
+            .map(|owner| owner.reader().read(16))
+            .transpose()?
+            .filter(|kit| [KIT_DETACH, KIT_REATTACH].map(u64::from).contains(kit))
+    {
+        v1[BLOCK_FIELDS[1][0]] = None;
+        turret_refs[0] = if kit == u64::from(KIT_DETACH) {
+            Some(NO_OWNER as u16)
+        } else {
+            turret_slot(parent, index, 0)
+        };
+        notes.push("v212_dev_turret_kit");
+    }
     for (block, fields) in BLOCK_FIELDS.iter().enumerate() {
         let owner = v1[fields[0]]
             .as_ref()

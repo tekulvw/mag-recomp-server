@@ -925,6 +925,40 @@ driver's client ignores the pose, its next reports are refused as
 `ground_vehicle_owner_pose_out_of_range`. To bring the server back to the
 client, request the record's `from` position.
 
+##### Lab spike requests (branch `spike/bot-seats` only, never merged)
+
+Three more request types, each alone in its request. They need
+`MAG_GAMEPLAY_V212_VEHICLES` with `emplacement`, `turret` and `ground`.
+
+```json
+{"id":"s1","bot_seat":{"bot":205,"vehicle":3,"shown_seat":5}}
+{"id":"s2","bot_seat":{"bot":205,"hospital":1,"shown_seat":0}}
+{"id":"s3","bot_seat":{"bot":205,"release":true}}
+{"id":"d1","drive":{"vehicle":3,"points":[[400,1175],[430,1190]],"speed_mps":6,"rate_hz":20,"pose":"driver","throttle":0.6,"brake":true}}
+{"id":"d2","drive":{"vehicle":3,"stop":true}}
+{"id":"g1","gun":{"hospital":1,"gunner":205,"kit":"attached","yaw_deg":[-45,45],"pitch_deg":[0,10],"sweep_seconds":4,"rounds_per_second":10,"ammo":250,"seconds":15}}
+{"id":"g2","gun":{"vehicle":3,"stop":true}}
+```
+
+- **`bot_seat`** sends one Character update: state 14 and the seat. The seat
+  stays free on the server, whichever it is. The record
+  `dev_bot_seat_humans` names the humans on that mount whenever they change,
+  and `dev_bot_seat_ended` the end (`released`, `killed`, `downed`,
+  `bot_removed`, `mount_lost`).
+- **`drive`** moves a vehicle with no human at the wheel; its owner stays
+  0x105. `pose` is `driver` (as a relayed driver report), `forced` (as a
+  respawn) or `position_only`. The first two are the same 2.12 fields, f16
+  and f17: v1.0's 25 and 26 are only the engine's numbers for them. Absent,
+  `throttle` and `brake` are not sent. `dev_drive_ended` has the reason:
+  `finished`, `stopped`, `replaced`, `human_took_wheel`, `vehicle_lost`, or a
+  ground refusal such as `no_ground_below`.
+- **`gun`** aims a turret with no human on it and counts its rounds down.
+  Without `gunner`, f2 is 0xffff. `kit` is `attached` (as created),
+  `reattach` (sends the parent's `turret_0` again first) or `detached` (sets
+  `turret_0` to 0xffff until the end). `dev_gun_ended` has the reason:
+  `finished`, `stopped`, `replaced`, `human_took_gun`, `gunner_lost`,
+  `turret_lost`. No round does damage.
+
 #### Players whose own client never moves them
 
 The 2.12 client moves its own character only when the level's collision data

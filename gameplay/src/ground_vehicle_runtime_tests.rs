@@ -1610,6 +1610,9 @@ mod ground_mount_position;
 #[path = "dev_placement_vehicle_tests.rs"]
 mod dev_placement_vehicle;
 
+#[path = "dev_placement_spike_tests.rs"]
+mod dev_placement_spike;
+
 #[path = "ground_redeploy_tests.rs"]
 mod ground_redeploy;
 

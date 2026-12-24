@@ -300,6 +300,36 @@ impl Runtime {
         Ok((next, definition))
     }
 
+    /// Lab spike (`dev_placement::spike`): the inventory a mount would publish
+    /// next, without a gunner.
+    pub(crate) fn dev_arm(&mut self) -> Result<InventoryDefinition, &'static str> {
+        self.version = self
+            .version
+            .checked_add(1)
+            .ok_or("hospital_turret_grants_exhausted")?;
+        Ok(self.definition(true))
+    }
+    /// Lab spike: the current primary with `ammo_count` rounds.
+    pub(crate) fn dev_item(&self, ammo_count: u8) -> InventoryItem {
+        InventoryItem {
+            inventory_update_id: self.version,
+            gear_slot: 0,
+            ammo_pool: 0,
+            ammo_count,
+            reloading: false,
+        }
+    }
+    /// Lab spike: aims the turret; the fields that changed.
+    pub(crate) fn dev_aim(&mut self, yaw: wire::Yaw, pitch: wire::Pitch) -> Fields {
+        let changed = Fields {
+            yaw: (self.aim.yaw != Some(yaw)).then_some(yaw),
+            pitch: (self.aim.pitch != Some(pitch)).then_some(pitch),
+            ..Fields::default()
+        };
+        (self.aim.yaw, self.aim.pitch) = (Some(yaw), Some(pitch));
+        changed
+    }
+
     pub(crate) fn definition(&self, granted: bool) -> InventoryDefinition {
         InventoryDefinition {
             version: if granted { self.version } else { 2 },

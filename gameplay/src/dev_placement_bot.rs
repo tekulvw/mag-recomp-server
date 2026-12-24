@@ -131,7 +131,7 @@ pub(crate) enum BotPlan {
 }
 
 /// What a bot is doing that a hold must not cut into.
-fn busy_with(bot: &crate::bot_registry::WorldBot) -> Option<&'static str> {
+pub(super) fn busy_with(bot: &crate::bot_registry::WorldBot) -> Option<&'static str> {
     if bot.has_supply_action() {
         Some("resupply")
     } else if bot.drop_committed
@@ -187,7 +187,7 @@ impl<W: Write> Engine<W> {
         {
             return Err("bot_not_alive");
         }
-        if found.climb.is_some() {
+        if found.climb.is_some() || found.dev_seat.is_some() {
             return Err("bot_mounted");
         }
         if found.descent.is_some() {
@@ -404,7 +404,7 @@ impl<W: Write> Engine<W> {
 
     /// Records the end of bot `index`'s hold and returns the bot to its
     /// ordinary planning.
-    fn end_dev_bot_hold(
+    pub(super) fn end_dev_bot_hold(
         &mut self,
         index: u16,
         reason: &'static str,

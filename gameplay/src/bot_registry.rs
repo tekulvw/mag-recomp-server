@@ -288,6 +288,8 @@ pub(super) struct WorldBot {
     /// Held still by the test-only dev placement file (`dev_placement`):
     /// no movement, firing, healing, cover or objective work while set.
     pub(crate) dev_held: bool,
+    /// Lab spike: the seat this bot is shown in (`dev_placement::spike`).
+    pub(crate) dev_seat: Option<crate::dev_placement::spike::ShownSeat>,
 }
 /// A bot's varied kit identity and appearance; kept for all its lives.
 #[derive(Clone, Debug)]
@@ -523,6 +525,14 @@ fn initial_damage() -> replication::CharacterDamage {
     }
 }
 impl BotRegistry {
+    /// Marks `bot`'s snapshot as already sent to `reservation`.
+    #[cfg(test)]
+    pub(crate) fn test_known(&mut self, reservation: &str, bot: u16) {
+        self.known
+            .entry(reservation.to_owned())
+            .or_default()
+            .insert(bot);
+    }
     pub(super) fn supply_passage_obligation(
         &self,
         object_id: u16,
@@ -895,6 +905,8 @@ impl WorldBot {
                     stance: 0,
                     user_data: [0; 3],
                 }
+            } else if let Some(seat) = self.dev_seat {
+                seat.state()
             } else if descent.is_some() {
                 crate::bot_parachute::parachute_state()
             } else if let Some(climb) = climb {
@@ -2214,6 +2226,7 @@ impl<W: Write> Engine<W> {
                 bot.last_move_since = None;
                 bot.last_navigation_status = None;
                 bot.dev_held = false;
+                bot.dev_seat = None;
                 reserve_pose(
                     &mut actors,
                     id,
@@ -2255,6 +2268,11 @@ impl<W: Write> Engine<W> {
             // On a ladder a bot only climbs (bot_escalation_objectives::ladders).
             if bot.climb.is_some() {
                 self.tick_bot_climb(id, now, &mut packets, &mut receipts)?;
+                continue;
+            }
+            // A bot shown in a seat goes where its vehicle goes.
+            if bot.dev_seat.is_some() {
+                bot.target.stop_registry_move();
                 continue;
             }
             // A bot the dev placement file holds stands where it was put.
@@ -4211,6 +4229,7 @@ impl<W: Write> Engine<W> {
                     progress: Default::default(),
                     step_failed_at: None,
                     dev_held: false,
+                    dev_seat: None,
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;

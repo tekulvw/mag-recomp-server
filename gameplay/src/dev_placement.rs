@@ -113,6 +113,13 @@ pub struct Request {
     /// Bot mode: place the bot ahead of a player instead of at `position`.
     #[serde(default)]
     pub in_front_of_player: Option<bot::InFrontOf>,
+    /// Lab spike requests (see [`spike`]); each stands alone.
+    #[serde(default)]
+    pub bot_seat: Option<spike::BotSeatRequest>,
+    #[serde(default)]
+    pub drive: Option<spike::DriveRequest>,
+    #[serde(default)]
+    pub gun: Option<spike::GunRequest>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +141,9 @@ impl Request {
     pub fn check(&self) -> Result<(), &'static str> {
         if self.id.is_empty() || self.id.len() > 64 {
             return Err("invalid_request_id");
+        }
+        if self.is_spike() {
+            return self.check_spike();
         }
         if self
             .position
@@ -250,6 +260,7 @@ pub(crate) struct State {
     pending: Vec<PendingAck>,
     /// Bots held still, by object index.
     holds: BTreeMap<u16, bot::BotHold>,
+    spike: spike::State,
 }
 impl State {
     /// Starts watching `path`. Requests already in the file count as seen.
@@ -260,6 +271,7 @@ impl State {
             done: VecDeque::new(),
             pending: Vec::new(),
             holds: BTreeMap::new(),
+            spike: Default::default(),
         };
         if let Some(Ok(items)) = state.read() {
             for item in items {
@@ -381,6 +393,7 @@ impl<W: Write> Engine<W> {
         }
         self.follow_dev_placement_acks(now, wall)?;
         self.follow_dev_bot_holds(now, wall)?;
+        self.follow_spike(now, wall)?;
         let Some(polled) = self.dev_placement.as_mut().and_then(State::poll) else {
             return Ok(());
         };
@@ -429,6 +442,9 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
+        if request.is_spike() {
+            return self.apply_spike(request, now, wall);
+        }
         let mut record = json!({"op":"dev_placement","request_id":request.id,
             "target":{"player":request.player,"reservation_prefix":request.reservation_prefix},
             "requested_position":request.position,"yaw_deg":request.yaw_deg,
@@ -918,6 +934,8 @@ impl<W: Write> Engine<W> {
 
 #[path = "dev_placement_bot.rs"]
 pub mod bot;
+#[path = "dev_placement_spike.rs"]
+pub mod spike;
 
 #[cfg(test)]
 #[path = "dev_placement_tests.rs"]

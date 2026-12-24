@@ -24,12 +24,18 @@ fn arena(v212: bool) -> Engine<Vec<u8>> {
     engine
 }
 
-fn latest(engine: &Engine<Vec<u8>>) -> u32 {
+pub(super) fn latest(engine: &Engine<Vec<u8>>) -> u32 {
     engine.active.as_ref().unwrap().latest_owner_sequence
 }
 
 /// An owner update with a position and yaw, either of which may be absent.
-fn report(engine: &mut Engine<Vec<u8>>, sequence: u32, x: Option<u32>, yaw: Option<u32>, now: u64) {
+pub(super) fn report(
+    engine: &mut Engine<Vec<u8>>,
+    sequence: u32,
+    x: Option<u32>,
+    yaw: Option<u32>,
+    now: u64,
+) {
     let mut bits = replication::BitWriter::with_profile(engine.wire_profile);
     replication::UpdateHeader {
         sequence,

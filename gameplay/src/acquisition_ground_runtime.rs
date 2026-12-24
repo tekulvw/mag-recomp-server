@@ -539,6 +539,21 @@ impl Runtime {
         })
     }
 
+    /// Lab spike (`dev_placement::spike`): the controls a server-moved vehicle
+    /// shows, so its creation for a late joiner carries them. `None` keeps one.
+    pub(crate) fn dev_set_controls(
+        &mut self,
+        index: u16,
+        throttle: Option<f32>,
+        brake: Option<bool>,
+    ) {
+        if let Some(vehicle) = self.vehicles.get_mut(&index) {
+            let controls = &mut vehicle.driver_controls;
+            controls.throttle = throttle.or(controls.throttle);
+            controls.brake = brake.or(controls.brake);
+        }
+    }
+
     /// Accepted authoritative movement only. This is a pose setter, not driving,
     /// collision integration, or admission of client-supplied physics.
     pub fn force_pose(
