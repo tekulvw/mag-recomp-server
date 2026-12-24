@@ -1,0 +1,137 @@
+# Bots drive vehicles and man turrets, and players can take over
+
+Status: draft for approval. Retail 2.12 only (`codex/retail-v2.12`).
+
+## Why
+
+- Bots never use bunker turrets.
+- Bots cannot complete an Acquisition match, because nobody drives the Escorts.
+- Bots do not use vehicles in Domination or Interdiction.
+
+When bots do take a wheel or a gun, a player on their team must be able to take it from them, with the bot changing places.
+
+## What the lab showed (2026-12-24, retail 2.12 client, VOZ)
+
+| Question | Result |
+|---|---|
+| Boarding an APC with a bot aboard | Works; the prompt is normal |
+| Bot shown at the wheel | The client never offers that seat |
+| Bot shown in a rear seat, server drives | The player gets the wheel at once, parked or moving at 1 m/s |
+| Bot shown at the wheel, then moved to the rear while a player is aboard | The next seat changes reach the wheel; the display updates cleanly |
+| Who is offered an APC's wheel | Only its owning squad; an Escort has no owner, so any teammate |
+| Server moving an APC along a prepared path (1-2 m/s, 20 updates a second) | Follows bends, stays on the ground, no visible jumps |
+| Bot gun fire, APC | Visible only while the bot is shown in the gun seat; the turret kit link does not matter |
+| Bot gun fire, bunker | Visible with the bot shown in the gun seat; empty seat not tested |
+| Server grants a seat the client shows as taken | The player is stuck until that seat frees |
+
+Two Acquisition matches ran to the end; both were defender wins. In the one with a full log, bots captured both first-stage objectives with 619 and 504 seconds left, and no Escort moved. They gave up on the barricades on the Escort roads (see "Breaching for Escorts"). At least six of eight bunkers fall within about six minutes.
+
+Not tested: driving above 2 m/s, slopes, wheels and engine sound, taking a gun from a bot, and boarding a bunker whose gun a bot holds.
+
+## Goals
+
+1. Defending bots man bunker turrets in Domination and Acquisition.
+2. Attacking bots deliver Escorts, so a match without players can be won by either side.
+3. Bots drive APCs in Domination and Interdiction, and man their guns.
+4. A teammate can take the wheel or the gun from a bot, and the bot changes seat.
+
+## Not in this work
+
+Helicopters, defender trucks, APC gun ports, v1.0, full vehicle physics, and bots with rocket launchers hunting vehicles.
+
+**It has failed if** a player is ever trapped, a bot refuses to give up a seat, players are run over by their own team's bots, or the 256-character Domination server gets noticeably slower.
+
+## Approaches
+
+**Taking over from a bot.** (A) Show the bot driver in a rear seat, so the wheel always looks free. (B) Show it where it really sits and have it move when a teammate wants the seat. The user picked A with B as the fallback. The lab proved both for the wheel, and proved that A cannot work for a gun. **Design: both, by situation** (see "Giving up a seat").
+
+**Driving.** (1) The server moves vehicles along routes prepared from the 2.12 maps. (2) Full vehicle physics on the server. (3) Free path-finding at run time. The user picked 1. Option 2 is far more work, and option 3 costs time the 256-character server does not have.
+
+## Design
+
+### Seats
+
+A bot can hold a real seat: driver, gunner or passenger, in a vehicle or bunker. One seat record covers players and bots, and every check that asks "is this seat taken?" sees both. This includes capacity, turret ownership, exits, death, respawn, vehicle destruction and a bot being replaced by a joining player.
+
+The seat **shown** to clients can differ from the bot's **role**, but only for a driver. Both count as taken when the server hands out passenger seats, which prevents the trap found in the lab. The driver's and gunner's roles never block an entitled player.
+
+### Giving up a seat
+
+"Entitled" means a living teammate whom the client would offer that seat: the owning squad for an APC's wheel, any teammate for everything else.
+
+**Driver**
+- Normally shown at the wheel, so players can see who is driving.
+- When an entitled player is aboard, or on foot within 10 m, it is shown in a rear seat and keeps driving. The player's first press then gives them the wheel.
+- For a player on foot who is heading for the vehicle, it also slows to walking pace.
+- When the player takes the wheel, server driving stops in the same update and the bot becomes a passenger.
+
+**Gunner**
+- Always shown at the gun, because its fire is invisible otherwise.
+- When an entitled player boards, comes within 5 m on foot, or changes seat inside, it stops firing and moves to a free passenger seat for 10 seconds. If nobody takes the gun, it returns.
+- The change-seat key is a usable signal: with the gun taken, a client in an APC asks for a gun port instead.
+- The same bot does not give up the gun again for a player who stayed nearby without taking it, until that player moves away or changes seat.
+
+**No free seat:** the bot gets out on foot. If there is no clear place to stand, it is removed and respawns normally. A player always wins over a bot when a vehicle is full.
+
+### Driving
+
+- Routes are lists of points about 3 m apart, prepared offline and kept in the private map data. Each names its vehicle type, start, goal, and the gates, barricades and bridges that must be open.
+- Target speed is 8-10 m/s, less on bends and slopes. The body follows the ground.
+- **Enemies on foot:** it does not slow down. The server works out run-over kills with the existing vehicle collision rules and credits the bot.
+- **Teammates on foot:** it slows and stops short of them, waits, and after 5 seconds steers round them or creeps forward. It never damages them.
+- **Other vehicles, closed gates and solid objects:** it stops. After 10 seconds it tries another route, then backs up, then the crew gets out and carries on on foot.
+- Parked vehicles leave in order, front first.
+
+### Gunners
+
+- A gunner looks for enemies in its arc and range a few times a second, needs a clear line of sight, and fires in bursts with aim error.
+- Damage uses the turret's own 2.12 weapon data and the same server-side path as bot rifles. Players see it as that bot's fire and are credited to it.
+- One gunner per turret, sent at match start, because bunkers fall early.
+- A bot leaves a turret that is about to be destroyed only if it is ordered away; otherwise it dies with it, as a player would.
+
+### By mode
+
+| Mode | What bots do |
+|---|---|
+| Domination, defenders | Man bunker turrets |
+| Domination, attackers | A squad's bots board its APC, drive to the bunker line or an open objective, get out and fight; the gunner stays while the APC is useful |
+| Acquisition, defenders | Man bunker turrets |
+| Acquisition, attackers | After a capture, two to four bots crew that Escort: driver, gunner, passengers. They drive to the delivery point and send the delivery themselves |
+| Interdiction, both sides | Drive APCs from the start area to a contested post, stopping outside its walls, then walk in |
+
+**Players first.** Bots leave a vehicle alone for 20 seconds if a player of an entitled squad is within 30 m of it, and never drive off while a player is boarding. If a player is aboard as a passenger or gunner, the bot keeps to its route.
+
+### Breaching for Escorts
+
+Escort roads need the gate and one barricade per road open. In the logged match bots destroyed both gates but gave up on the barricades, because people can walk round them. After a capture, attackers must breach the barricades on that Escort's road before it leaves.
+
+### Switches and rollout
+
+`MAG_GAMEPLAY_V212_BOT_CREWS`, unset by default, takes any of `turrets`, `escorts` and `apcs`. Each step goes on test212 first, then on play212 once the lab has passed it and the world is empty. Clearing the setting restores today's behaviour.
+
+## Constraints
+
+- Every route, vehicle size, weapon value and turret position comes from 2.12 files, stays private, and is rebuilt by script.
+- On the 256-character Domination server, the added cost must be at most 0.5 ms a tick on average and 1 ms at the 99th percentile. It is already near its 50 ms limit.
+- The exit fix (PR 692) is merged first.
+
+## Order of work
+
+Each step is useful by itself and is approved for play212 separately.
+
+1. Bot seats and bunker turrets.
+2. Escort deliveries, with barricade breaching.
+3. APCs in Interdiction, where the routes are most complete, then Domination.
+
+Route gaps to settle on the way: Panama's delivery direction, two of Canal's eight APC starts, and one team's first post on Interdiction Raven.
+
+## How we will know it works
+
+- Synthetic tests for every seat change, hand-over, death, removal and full vehicle, and for each driving stop rule.
+- Bot-only runs of 20 matches per Acquisition map: attackers deliver at least once in most of them, and both sides win some.
+- Speed measured before and after on the 256-character run.
+- Lab, real client: taking a gun from a bot in an APC and in a bunker, taking the wheel at 8-10 m/s, being run over, a teammate standing in the road, wheels and sound.
+
+## Left to the builder
+
+File layout, exact burst and aim values, how bots are picked for a crew, route file format, and timing constants within the ranges above.
