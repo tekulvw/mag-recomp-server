@@ -1,6 +1,6 @@
 {
   "horizon": "0.16.1",
-  "gameplay": "0.20.2",
+  "gameplay": "0.21.0",
   "charts/mag-recomp-server": "0.14.0",
   "portal": "0.13.0"
 }
