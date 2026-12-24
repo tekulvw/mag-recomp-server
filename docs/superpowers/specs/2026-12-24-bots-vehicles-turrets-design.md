@@ -57,7 +57,7 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 
 ### Giving up a seat
 
-"Entitled" means a living teammate whom the client would offer that seat: the owning squad for an APC's wheel, any teammate for everything else.
+"Entitled" means a living teammate who would really get that seat: the client offers it **and** the server grants it. For a squad's APC, only the owning squad is offered the wheel, and the server keeps eight of its eleven places for that squad (`ground_seats.rs:262-298`), so other squads can take the gun only while an open place is left. Escorts and bunkers are open to the whole team. The bot asks the same check the server uses for the grant, so it never gives up a seat the player is then refused.
 
 **Driver**
 - Normally shown at the wheel, so players can see who is driving.
@@ -77,7 +77,7 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 
 - Routes are lists of points about 3 m apart, prepared offline and kept in the private map data. Each names its vehicle type, start, goal, and the gates, barricades and bridges that must be open.
 - Target speed is 8-10 m/s, less on bends and slopes. The body follows the ground.
-- **Enemies on foot:** it does not slow down. The server works out run-over kills with the existing vehicle collision rules and credits the bot.
+- **Enemies on foot:** it does not slow down. Run-over kills are new server work: today the driver's own client reports each contact (`events/vehicle_collision.rs:65`). For a bot driver the server finds the contact from the vehicle's body and path, then uses the existing damage rules, and credits the bot.
 - **Teammates on foot:** it slows and stops short of them, waits, and after 5 seconds steers round them or creeps forward. It never damages them.
 - **Other vehicles, closed gates and solid objects:** it stops. After 10 seconds it tries another route, then backs up, then the crew gets out and carries on on foot.
 - Parked vehicles leave in order, front first.
@@ -85,7 +85,9 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 ### Gunners
 
 - A gunner looks for enemies in its arc and range a few times a second, needs a clear line of sight, and fires in bursts with aim error.
-- Damage uses the turret's own 2.12 weapon data and the same server-side path as bot rifles. Players see it as that bot's fire and are credited to it.
+- Damage uses the turret's own 2.12 weapon data. Hits on people on foot extend the server's bot-rifle checks, which today cover only people on foot (`bot_firearms.rs:614-680`). Kills are credited to the bot.
+- **Open question 1:** whether gunners also fire at vehicles.
+- Seated people still cannot be shot, players or bots, as today. Attackers remove a manned bunker by destroying it.
 - One gunner per turret, sent at match start, because bunkers fall early.
 - A bot leaves a turret that is about to be destroyed only if it is ordered away; otherwise it dies with it, as a player would.
 
@@ -99,11 +101,17 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 | Acquisition, attackers | After a capture, two to four bots crew that Escort: driver, gunner, passengers. They drive to the delivery point and send the delivery themselves |
 | Interdiction, both sides | Drive APCs from the start area to a contested post, stopping outside its walls, then walk in |
 
-**Players first.** Bots leave a vehicle alone for 20 seconds if a player of an entitled squad is within 30 m of it, and never drive off while a player is boarding. If a player is aboard as a passenger or gunner, the bot keeps to its route.
+**Players first.** Bots leave a vehicle alone for 20 seconds if an entitled player is within 30 m of it, and never drive off while a player is boarding. If a player is aboard as a passenger or gunner, the bot keeps to its route. A bot gives up its place to a player who spawns into a full vehicle.
+
+**Orders.** A player squad leader's order outranks crew duty, except that Escort crews are drawn from the other squads first, so an order rarely leaves an Escort without a crew.
+
+**A squad's APC is also its spawn point.** Driving it moves where that squad's players appear. **Open question 2:** when bots may drive the APC of a squad that has players in it.
 
 ### Breaching for Escorts
 
-Escort roads need the gate and one barricade per road open. In the logged match bots destroyed both gates but gave up on the barricades, because people can walk round them. After a capture, attackers must breach the barricades on that Escort's road before it leaves.
+Escort roads on VOZ need the gate and a barricade open. In the logged match bots destroyed both gates and then gave up on all seven barricades. Today's code gives up on a defence after a fixed five minutes and never retries it (`bot_breach.rs:67`, `635-678`).
+
+New behaviour: a capture starts a breach job for whatever still stands on that Escort's road, including anything repaired since. It has no give-up time while the Escort is undelivered. If it is not open after 90 seconds, a second squad joins, and the Escort takes another prepared road if one is open. The Escort waits near its start, not at the obstacle.
 
 ### Switches and rollout
 
@@ -112,7 +120,7 @@ Escort roads need the gate and one barricade per road open. In the logged match 
 ## Constraints
 
 - Every route, vehicle size, weapon value and turret position comes from 2.12 files, stays private, and is rebuilt by script.
-- On the 256-character Domination server, the added cost must be at most 0.5 ms a tick on average and 1 ms at the 99th percentile. It is already near its 50 ms limit.
+- On the 256-character Domination server, the added cost must be at most 0.5 ms a tick on average and 1 ms at the 99th percentile. The last recorded figures were already over the 50 ms budget at that percentile (`docs/bot-assault.md:153`), so step 1 starts by recording a baseline with the 2.12 setup, then compares repeated runs of the same match with the setting on and off.
 - The exit fix (PR 692) is merged first.
 
 ## Order of work
@@ -122,6 +130,8 @@ Each step is useful by itself and is approved for play212 separately.
 1. Bot seats and bunker turrets.
 2. Escort deliveries, with barricade breaching.
 3. APCs in Interdiction, where the routes are most complete, then Domination.
+
+Prepared routes already exist for all nine maps from an offline study of the 2.12 collision data, kept in the private workspace with the scripts that made them. They have clearance, slope and required-breach details, but none has been driven in the game. Every route a mode uses is driven once on the server in a bot-only run, and one per map with a real client watching, before it ships.
 
 Route gaps to settle on the way: Panama's delivery direction, two of Canal's eight APC starts, and one team's first post on Interdiction Raven.
 
