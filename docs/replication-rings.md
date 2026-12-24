@@ -157,13 +157,15 @@ At an assumed 30 Hz report rate that is about 930 messages/s without rings
 and 300 with them (−68%). At 10 Hz it is about 310 and 160 (−48%). These are
 estimates, not measurements; the client's actual report rate decides them.
 
-### Faster bot steps (experiment)
+### Faster bot steps
 
-`--bot-step-ms MS` (50 to 250, in 50 ms steps) is an experiment-only flag.
+`--bot-step-ms MS` (50 to 250, in 50 ms steps) is an opt-in worker flag.
+`--bot-step-ms 50` gives 20 Hz bots, the setting proposed for use with
+`--replication-rings`.
 Moving registry bots then advance and publish their position every `MS`
 instead of every 250 ms. Position along a move is interpolated by elapsed
 time, so bots do not move faster, only in finer steps. It is off by default
-and is not part of the rings.
+and separate from `--replication-rings`.
 
 Same setup as above, with coalescing on (the production configuration):
 

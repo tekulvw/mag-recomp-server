@@ -3434,7 +3434,7 @@ mod capsule_traffic_tests;
 #[path = "bot_corridor_settlement_tests.rs"]
 mod settlement_tests;
 
-/// `--bot-step-ms`: an experiment-only override of how often a moving bot
+/// `--bot-step-ms`: an opt-in override of how often a moving bot
 /// advances and publishes its position, in milliseconds (0: each move's own
 /// `update_ms`, 250 ms for registry bots). Position along a move is
 /// interpolated by elapsed time, so the step changes granularity, not speed.
