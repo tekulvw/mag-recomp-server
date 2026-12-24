@@ -550,7 +550,13 @@ fn a_human_taking_the_gun_ends_the_action_without_touching_the_grant() {
         json!({"id":"g1","gun":{"vehicle":0,"gunner":BOT}}),
         760,
     );
-    assert!(!ground_seat_event(&mut engine, true, APC, 1, 0, 770).is_empty());
+    // The gun's own updates are still queued, so the grant waits behind them.
+    let before = engine.active.as_ref().unwrap().pending_shared.len();
+    assert!(before > 0);
+    assert!(ground_seat_event(&mut engine, true, APC, 1, 0, 770).is_empty());
+    let active = engine.active.as_ref().unwrap();
+    assert!(active.pending_shared.len() > before);
+    assert_eq!(active.ground_seat.unwrap().seat, 1);
     engine.active.as_mut().unwrap().pending_shared.clear();
     place(&mut engine, 810);
     let ended = records(&engine, "dev_gun_ended").pop().unwrap();
