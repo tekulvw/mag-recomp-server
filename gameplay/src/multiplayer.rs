@@ -92,12 +92,21 @@ impl Active {
         }
     }
 
+    /// Whether an update that seats or unseats this player still waits in its
+    /// own queue: a seat change, or a respawn into a seat.
+    pub(crate) fn seat_update_waiting(&self) -> bool {
+        !self.seat_frames.is_empty()
+            || self
+                .seated_spawn_frame
+                .is_some_and(|frame| frame >= self.shared_frames_drained)
+    }
+
     /// The player's last seat change, to send again when its request is
-    /// repeated; None while that change still waits in the queue.
+    /// repeated; None while a newer update of its seat waits in the queue.
     pub(crate) fn last_seat_transition(&self) -> Option<Vec<u8>> {
         self.seat_transitions
             .last()
-            .filter(|_| self.seat_frames.is_empty())
+            .filter(|_| !self.seat_update_waiting())
             .cloned()
     }
 

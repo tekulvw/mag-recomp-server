@@ -181,9 +181,11 @@ struct SessionChanges {
 }
 
 impl SessionChanges {
-    /// Whether the event puts the player in a ground vehicle or hospital seat.
+    /// Whether the event puts the player in a seat.
     fn takes_seat(&self) -> bool {
-        self.new_ground_seat.flatten().is_some() || self.new_mounted_seat.flatten().is_some()
+        self.new_ground_seat.flatten().is_some()
+            || self.new_mounted_seat.flatten().is_some()
+            || self.new_helo_seat.flatten().is_some()
     }
 }
 
@@ -791,12 +793,13 @@ impl<W: Write> Engine<W> {
             if self.maximum_players > 1
                 && plan.replication.seat_transition.is_some()
                 && !active.pending_shared.is_empty()
-                && (plan.session.takes_seat() || !active.seat_frames.is_empty())
+                && (plan.session.takes_seat() || active.seat_update_waiting())
             {
                 // The queue may still hold the update that takes the last
                 // occupant out of this seat; granted ahead of it, the client
                 // would see its own seat as taken. A later seat change of the
-                // same player waits for that grant in turn.
+                // same player waits for that grant, or for a queued respawn
+                // into a seat, in turn.
                 plan.replication.ordered_seat = plan.outgoing.take();
             }
             if let Some(payload) = plan.outgoing.take() {
@@ -1107,6 +1110,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         let previously_driving = self.active_ground_drivers();
+        let takes_seat = plan.session.takes_seat();
         let seating_transition = plan.replication.seat_transition.is_some();
         let reconcile_hospital_grants = plan.hospital_turret.is_some()
             || plan.combat.new_life.is_some()
@@ -1495,6 +1499,9 @@ impl<W: Write> Engine<W> {
             active.ground_vehicle_batch += 1;
         }
         active.helo_creation_sent |= plan.replication.helo_creation.is_some();
+        if takes_seat {
+            active.seat_since = Some(now);
+        }
         if let Some(seat) = plan.session.new_helo_seat {
             active.helo_seat = seat;
             if let Some(yaw) = plan.session.exit_yaw {
@@ -1738,6 +1745,13 @@ impl<W: Write> Engine<W> {
             self.install_squad_order_candidate(candidate);
         }
         if let Some(packet) = plan.replication.ordered_health {
+            if takes_seat && let Some(active) = self.active.as_mut() {
+                active.seated_spawn_frame = Some(
+                    active
+                        .shared_frames_drained
+                        .saturating_add(active.pending_shared.len() as u64),
+                );
+            }
             for recipient in self
                 .active
                 .iter_mut()
@@ -1861,6 +1875,12 @@ impl<W: Write> Engine<W> {
             if let Some(active) = self.active.as_mut() {
                 active.queue_seat_transition(packet);
             }
+        }
+        if let Some(active) = self.active.as_mut()
+            && active.seat_update_waiting()
+        {
+            // The player's own view of its seat is out of date until then.
+            active.seat_since = Some(now);
         }
         Ok(plan.messages)
     }

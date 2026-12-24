@@ -82,6 +82,15 @@ pub(super) fn mount_seat<W: Write>(
         "already_mounted":active.mounted_seat}))
 }
 
+/// How long after a player is put in a seat an exit that names another seat of
+/// that vehicle is taken for a leftover from the earlier seat. A client whose
+/// exit is not answered repeats it once a second (docs/seated-death-dismount.md),
+/// so its last repeat reaches the server within about a second, plus the round
+/// trip, of the update that seats it anew; two periods cover that. A client
+/// that really shows another seat keeps showing it (over 20 s in a lab run), so
+/// its player gets out on a later press.
+const EARLIER_SEAT_EXIT_WINDOW: Duration = Duration::from_secs(2);
+
 pub(super) fn dismount_seat<W: Write>(
     ctx: &PlanningContext<'_, W>,
     plan: &mut EventPlan,
@@ -99,7 +108,20 @@ pub(super) fn dismount_seat<W: Write>(
         .filter(|_| !ctx.active.life.is_alive())
         .filter(in_vehicle);
     let server_seat = terminal.or(ctx.active.seat_identity().filter(in_vehicle));
-    let mut decoded = if let Some(seat) = terminal {
+    let earlier_seat = terminal.is_none()
+        && request.character_id == (0x0380_0000 | u32::from(ctx.active.reservation.player))
+        && server_seat.is_some_and(|seat| u32::from(seat.number()) != request.seat_id)
+        // While the update of its seat waits to be sent, the client cannot
+        // mean the seat it was given.
+        && (ctx.active.seat_update_waiting()
+            || ctx.active.seat_since.is_some_and(|since| {
+                ctx.now.saturating_sub(since) < EARLIER_SEAT_EXIT_WINDOW
+            }));
+    let mut decoded = if earlier_seat {
+        plan.gameplay_denial = Some("exit_names_earlier_seat");
+        json!({"type":"dismount_seat","vehicle_id":request.vehicle_id,
+            "seat_id":request.seat_id,"transition_sent":false})
+    } else if let Some(seat) = terminal {
         replay_terminal_exit(ctx, plan, request, seat)?
     } else if request.vehicle_id >> 24 == 2 {
         helo_dismount(ctx, plan, request)?

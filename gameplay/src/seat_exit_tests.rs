@@ -123,8 +123,8 @@ fn a_hospital_passenger_the_client_shows_at_the_turret_leaves_the_gunner_there()
     assert_eq!((owners.owner, owners.turret_owner), (1, 1));
 }
 
-#[test]
-fn a_legacy_bunker_occupant_leaves_under_any_seat_number() {
+/// The player on foot at the bunker of its own team.
+fn legacy_bunker() -> Engine<Vec<u8>> {
     let mut engine = structures::bunker_team_tests::fixture(1, 1, true);
     engine.bunker_exit_policy = Some(BunkerExitPolicy {
         transform: BunkerTransform {
@@ -140,8 +140,14 @@ fn a_legacy_bunker_occupant_leaves_under_any_seat_number() {
             position_offset: [2., 0., 0.],
         }],
     });
+    engine.active.as_mut().unwrap().outbound_sequence = 4;
+    engine
+}
+
+#[test]
+fn a_legacy_bunker_occupant_leaves_under_any_seat_number() {
+    let mut engine = legacy_bunker();
     let actor = engine.active.as_mut().unwrap();
-    actor.outbound_sequence = 4;
     actor.mounted_seat = Some(4);
     for (vehicle, player) in [(0x0d00_0001, 0), (0x0d00_0000, 1)] {
         assert!(dismount(&mut engine, vehicle, 4, player, 1000).is_empty());
@@ -184,8 +190,16 @@ fn a_helicopter_rider_leaves_the_seat_the_server_holds() {
         );
         assert_eq!(engine.active.as_ref().unwrap().helo_seat, Some(seat));
     }
+    // Just seated: an exit for another seat is left over from an earlier one.
+    engine.active.as_mut().unwrap().seat_since = Some(Duration::from_millis(1000));
+    assert!(dismount(&mut engine, helo, peer_seat.seat.into(), 0, 2999).is_empty());
+    assert_eq!(
+        last_event(&engine)["gameplay_denial"],
+        json!("exit_names_earlier_seat")
+    );
+    assert_eq!(engine.active.as_ref().unwrap().helo_seat, Some(seat));
     // The client names the seat the other rider holds.
-    let exit = dismount(&mut engine, helo, peer_seat.seat.into(), 0, 1010);
+    let exit = dismount(&mut engine, helo, peer_seat.seat.into(), 0, 3000);
     assert!(!exit.is_empty(), "{}", last_event(&engine));
     assert!(!mounted(&engine));
     assert_eq!(
@@ -201,4 +215,45 @@ fn a_helicopter_rider_leaves_the_seat_the_server_holds() {
         engine.peers["synthetic-rocket-target"].helo_seat,
         Some(peer_seat)
     );
+}
+
+fn mount(engine: &mut Engine<Vec<u8>>, vehicle: u32, seat: u32, now: u64) {
+    let mut wire = 0x0216u16.to_be_bytes().to_vec();
+    for word in [vehicle, seat, 0x0380_0000] {
+        wire.extend(word.to_be_bytes());
+    }
+    assert!(!dispatch(engine, &wire, now).unwrap().is_empty());
+}
+
+/// `vehicle`'s seat `held` was given at 1000 ms: exits naming `earlier` are
+/// refused for two seconds and then work.
+fn assert_leftover_exit(engine: &mut Engine<Vec<u8>>, vehicle: u32, earlier: u32, held: u8) {
+    for now in [1001, 2999] {
+        assert!(dismount(engine, vehicle, earlier, 0, now).is_empty());
+        let event = last_event(engine);
+        assert_eq!(event["gameplay_denial"], json!("exit_names_earlier_seat"));
+        assert_eq!(event["decoded"]["server_seat"], json!(held));
+        assert!(mounted(engine));
+    }
+    assert!(!dismount(engine, vehicle, earlier, 0, 3000).is_empty());
+    assert!(!mounted(engine));
+}
+
+#[test]
+fn a_leftover_hospital_exit_does_not_empty_the_new_seat() {
+    let mut engine = hospital();
+    mount(&mut engine, 0x0d00_0005, 3, 1000);
+    assert_leftover_exit(&mut engine, 0x0d00_0005, 0, 3);
+    // An exit that names the seat the server holds is never delayed.
+    let mut engine = hospital();
+    mount(&mut engine, 0x0d00_0005, 3, 1000);
+    assert!(!dismount(&mut engine, 0x0d00_0005, 3, 0, 1001).is_empty());
+    assert!(!mounted(&engine));
+}
+
+#[test]
+fn a_leftover_legacy_bunker_exit_does_not_empty_the_new_seat() {
+    let mut engine = legacy_bunker();
+    mount(&mut engine, 0x0d00_0000, 4, 1000);
+    assert_leftover_exit(&mut engine, 0x0d00_0000, 2, 4);
 }

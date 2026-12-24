@@ -681,9 +681,19 @@ request is ignored: the driver, gunner, turret and passenger clean-up follow
 the seat the server holds. When the two differ, the event's `decoded` record
 has the server's in `server_seat` beside the client's `seat_id`.
 
+A request can also be left over from an earlier seat: a repeated packet, or a
+dead occupant's once-a-second retry that arrives after the respawn. So for 2 s
+after the server puts a player in a seat, and while that update still waits to
+be sent, an exit that names another seat of the vehicle is refused with
+`exit_names_earlier_seat`. Two seconds are two retry periods. A client that
+really shows another seat gets out with a later press; an exit that names the
+server's seat is never delayed.
+
 A seat grant normally goes straight back to the player who asked. If other
 players' updates still wait in that player's queue (such as the exit that freed
-the seat), the grant waits behind them and is recorded as `ordered_seat`.
+the seat), the grant waits behind them and is recorded as `ordered_seat`. An
+exit waits in the same way behind the player's own queued grant or seated
+respawn.
 
 #### Acquisition test levers (2.12 only)
 

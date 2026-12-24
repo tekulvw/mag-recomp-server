@@ -307,6 +307,8 @@ impl<W: Write> Engine<W> {
             smoke_bootstrap: 0..0,
             state_frames: Default::default(),
             seat_frames: Default::default(),
+            seated_spawn_frame: None,
+            seat_since: None,
             ordered_health_pending: false,
             replication_backlogged: false,
             shared_queue_limit: self.shared_queue_limit(),

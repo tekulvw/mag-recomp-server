@@ -515,8 +515,36 @@ fn drivable(ground: &mut Value) {
     }
 }
 
-/// SYNTHETIC: walls close around the APC. Its occupants go to their squad's alternate, 30 m
-/// away, and beside another vehicle that has stopped on that point.
+/// An owner update of `player` with the position `at`.
+fn report_position(engine: &mut Engine<Vec<u8>>, player: u16, at: [f32; 3], now: u64) {
+    let actor = engine.active.as_ref().unwrap();
+    let mut bits = crate::replication::BitWriter::with_profile(engine.wire_profile);
+    crate::replication::UpdateHeader {
+        sequence: actor.latest_owner_sequence + 1,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 3,
+        timestamp_ms: now as u32,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    bits.write(1, 1).unwrap();
+    bits.write(player.into(), 16).unwrap();
+    for field in 0..22 {
+        bits.write(u32::from(field == 5), 1).unwrap();
+        if field == 5 {
+            for (value, width) in at.into_iter().zip([16, 17, 16]) {
+                bits.write((value * 32.) as u32, width).unwrap();
+            }
+        }
+    }
+    bits.write(0, 1).unwrap();
+    crate::spawn_progression::dispatch(engine, &bits.finish(), now).unwrap();
+}
+
+/// SYNTHETIC: walls close around the APC. Its occupants go to their squad's
+/// alternate, 30 m away, and beside another vehicle that has stopped on that
+/// point.
 #[test]
 fn a_walled_in_apc_lets_its_occupants_out_at_the_alternate_insertion() {
     let world = World::new();
@@ -557,22 +585,29 @@ fn a_walled_in_apc_lets_its_occupants_out_at_the_alternate_insertion() {
         )
         .unwrap(),
     );
+    let batches = engine.ground_vehicles.as_ref().unwrap().batch_count();
     let leave = |engine: &mut Engine<Vec<u8>>, seat: u8, now: u64| {
-        engine.active.as_mut().unwrap().ground_seat = Some(crate::ground_seats::PassengerSeat {
-            vehicle_index: index,
-            seat,
-        });
-        let mut wire = 0x0217u16.to_be_bytes().to_vec();
-        for word in [
+        // The player reports a place beside the APC, boards and leaves.
+        let actor = engine.active.as_mut().unwrap();
+        actor.ground_vehicle_batch = batches;
+        actor.tracking = Default::default();
+        report_position(engine, player, [x as f32 + 2., 2., 0.], now);
+        let words = [
             0x0100_0000 | u32::from(index),
             seat.into(),
             0x0380_0000 | u32::from(player),
             90,
-        ] {
-            wire.extend(word.to_be_bytes());
+        ];
+        for (kind, words) in [(0x0216u16, &words[..3]), (0x0217, &words)] {
+            let mut wire = kind.to_be_bytes().to_vec();
+            for word in words {
+                wire.extend(word.to_be_bytes());
+            }
+            let frames = crate::spawn_progression::dispatch(engine, &wire, now + 1).unwrap();
+            assert!(!frames.is_empty(), "seat {seat}: {kind:#x}");
+            let held = engine.active.as_ref().unwrap().ground_seat;
+            assert_eq!(held.map(|held| held.seat), (kind == 0x0216).then_some(seat));
         }
-        let frames = crate::spawn_progression::dispatch(engine, &wire, now).unwrap();
-        assert!(!frames.is_empty(), "seat {seat}");
         let actor = engine.active.as_ref().unwrap();
         assert!(actor.ground_seat.is_none() && actor.life.is_alive());
         actor.tracking.sample.unwrap().position

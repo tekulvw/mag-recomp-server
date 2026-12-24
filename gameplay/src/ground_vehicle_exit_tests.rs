@@ -102,9 +102,25 @@ fn gunner_policy(engine: &mut Engine<Vec<u8>>) {
     crate::ground_turrets::tests::opt_in(engine, 8);
 }
 
-/// Player `player` on foot at the vehicles, then in `seat` of the APC.
+/// Player `player` joins on foot at the vehicles, then takes `seat`.
 fn seated(engine: &mut Engine<Vec<u8>>, player: u16, seat: u32, now: u64) {
     domination_ground_driver::ready_on_foot(engine, player, now);
+    seated_again(engine, seat, now);
+}
+
+/// The active player, back at the vehicles, in `seat` of the APC.
+fn seated_again(engine: &mut Engine<Vec<u8>>, seat: u32, now: u64) {
+    let actor = engine.active.as_mut().unwrap();
+    let player = actor.reservation.player;
+    actor.tracking.server_position(
+        CharacterPosition {
+            x: 100.,
+            y: 3.,
+            z: 100.,
+        },
+        player_tracking::PositionOrigin::ServerSpawn,
+        now,
+    );
     assert!(!ground_seat_event(engine, true, APC, seat, player, now + 5).is_empty());
 }
 
@@ -157,7 +173,7 @@ fn a_passenger_the_client_shows_at_the_gun_gets_out_and_the_gunner_stays() {
     seated(&mut engine, 0, 5, 30);
     let profile = engine.wire_profile;
 
-    let exit = ground_seat_event(&mut engine, false, APC, 1, 0, 50);
+    let exit = ground_seat_event(&mut engine, false, APC, 1, 0, 2050);
     assert_eq!(own_seat(&engine), None);
     let event = last_event(&engine);
     assert_eq!(event["gameplay_denial"], json!(null));
@@ -186,7 +202,7 @@ fn a_passenger_the_client_shows_at_the_gun_gets_out_and_the_gunner_stays() {
         feet(&engine),
         engine.active.as_ref().unwrap().seat_transitions.len(),
     );
-    let again = ground_seat_event(&mut engine, false, APC, 1, 0, 60);
+    let again = ground_seat_event(&mut engine, false, APC, 1, 0, 2060);
     assert_eq!(protocol::decode_hex(&again[0].payload_hex), own);
     assert_eq!(own_seat(&engine), None);
     assert_eq!(feet(&engine), at);
@@ -202,7 +218,7 @@ fn leaving_the_wheel_or_the_gun_under_another_seat_number_releases_it() {
     let profile = engine.wire_profile;
     seated(&mut engine, 0, 0, 10);
     assert_eq!(engine.ground_driver_owner(8), Some(0));
-    let exit = ground_seat_event(&mut engine, false, APC, 4, 0, 30);
+    let exit = ground_seat_event(&mut engine, false, APC, 4, 0, 2030);
     assert_eq!(own_seat(&engine), None);
     assert_eq!(engine.ground_driver_owner(8), None);
     assert_eq!(
@@ -211,9 +227,9 @@ fn leaving_the_wheel_or_the_gun_under_another_seat_number_releases_it() {
     );
     assert_eq!(last_event(&engine)["decoded"]["server_seat"], json!(0));
 
-    seated(&mut engine, 1, 1, 40);
+    seated(&mut engine, 1, 1, 2040);
     assert!(gun_granted(&engine));
-    ground_seat_event(&mut engine, false, APC, 0, 1, 60);
+    ground_seat_event(&mut engine, false, APC, 0, 1, 4060);
     assert_eq!(own_seat(&engine), None);
     assert!(!gun_granted(&engine));
     assert_eq!(last_event(&engine)["decoded"]["server_seat"], json!(1));
@@ -545,13 +561,8 @@ fn a_grant_with_an_empty_queue_is_the_direct_reply() {
     assert_eq!(event["messages"][0]["payload_hex"], frames[0].payload_hex);
 }
 
-#[test]
-fn an_exit_does_not_overtake_the_players_own_waiting_grant() {
-    let mut engine = domination_engine();
-    let profile = engine.wire_profile;
-    seated(&mut engine, 0, 6, 10);
-    domination_ground_driver::ready_on_foot(&mut engine, 1, 30);
-    // More waiting updates than one reply may carry.
+/// Fills the active player's queue to `depth` with updates of player 7.
+fn fill_queue(engine: &mut Engine<Vec<u8>>, depth: usize) {
     let filler = ground_seats::transition(
         2,
         30,
@@ -563,13 +574,149 @@ fn an_exit_does_not_overtake_the_players_own_waiting_grant() {
         },
         None,
         None,
-        profile,
+        engine.wire_profile,
     )
     .unwrap();
     let actor = engine.active.as_mut().unwrap();
-    while actor.ordinary_shared_len() < actor.shared_queue_limit {
+    while actor.ordinary_shared_len() < depth {
         actor.queue_shared(filler.clone());
     }
+}
+
+/// Ends the active player's life in its seat and starts the next one in the
+/// APC, as a wave would. Returns the seat it gets.
+fn respawn_seated(engine: &mut Engine<Vec<u8>>, now: u64) -> u8 {
+    let actor = engine.active.as_mut().unwrap();
+    let player = actor.reservation.player;
+    actor.release_seat_on_death();
+    actor.life = CharacterLife::AwaitingRespawn { generation: 1 };
+    actor.claimed = Some(Claimed {
+        wire: Vec::new(),
+        np_identity: [player as u8; 36],
+        game_info: protocol::GameInfo {
+            client_index: player,
+            level_name: "synthetic_arena".into(),
+            start_time_ms: 0,
+            attacking_faction: 1,
+            defending_faction: 2,
+            maximum_points: [100, 100],
+            current_points: [100, 100],
+            game_type: 2,
+        },
+    });
+    actor.selected_spawn = Some(protocol::CharacterSpawnSelection {
+        spawn_point_index: 8,
+    });
+    actor.pending_spawn_deadline = Some(Duration::from_millis(now));
+    owner_update(engine, now, 0);
+    assert!(engine.active.as_ref().unwrap().life.is_alive());
+    own_seat(engine).expect("a seat")
+}
+
+const EARLIER_SEAT: &str = "exit_names_earlier_seat";
+
+#[test]
+fn an_exit_does_not_overtake_a_waiting_respawn_into_the_vehicle() {
+    let mut engine = domination_engine();
+    let profile = engine.wire_profile;
+    domination_ground_driver::ready_on_foot(&mut engine, 0, 10);
+    let limit = engine.active.as_ref().unwrap().shared_queue_limit;
+    fill_queue(&mut engine, 2);
+    assert!(ground_seat_event(&mut engine, true, APC, 5, 0, 20).is_empty());
+    fill_queue(&mut engine, limit - 4);
+    // That first seat is delivered, with much still waiting behind it. The
+    // player then dies in it and respawns seated, and the respawn waits.
+    leave(&mut engine, 9, 0, 30);
+    let actor = engine.active.as_ref().unwrap();
+    assert!(actor.seat_frames.is_empty() && !actor.pending_shared.is_empty());
+    let seat = respawn_seated(&mut engine, 40);
+    let respawn = last_event(&engine);
+    assert!(respawn["ordered_health"].is_string(), "{respawn}");
+    assert!(engine.active.as_ref().unwrap().seat_update_waiting());
+
+    // The old life's exit is refused however long the respawn waits.
+    let other = u32::from(seat) - 1;
+    for now in [50, 3000, 6000] {
+        assert!(ground_seat_event(&mut engine, false, APC, other, 0, now).is_empty());
+        assert_eq!(last_event(&engine)["gameplay_denial"], json!(EARLIER_SEAT));
+        assert_eq!(own_seat(&engine), Some(seat));
+    }
+    // One for the same seat is accepted, and waits behind the respawn.
+    assert!(ground_seat_event(&mut engine, false, APC, seat.into(), 0, 6010).is_empty());
+    assert_eq!(own_seat(&engine), None);
+    assert!(last_event(&engine)["ordered_seat"].is_string());
+    let mut own = Vec::new();
+    let mut now = 6020;
+    while !engine.active.as_ref().unwrap().pending_shared.is_empty() {
+        own.extend(frames_for(&leave(&mut engine, 9, 0, now), 0, profile));
+        now += 10;
+        assert!(now < 9000);
+    }
+    assert!(own.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+    let seats: Vec<_> = own
+        .iter()
+        .filter(|(_, wire)| about(wire, 0, profile))
+        .map(|(_, wire)| protocol::encode_hex(&wire[6..]))
+        .collect();
+    // Compared without the message type and sequence number.
+    let body = |record: &Value, field: &str| record[field].as_str().unwrap()[12..].to_string();
+    let exit = std::str::from_utf8(&engine.writer)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .rfind(|record| record["ordered_seat"].is_string())
+        .unwrap();
+    assert_eq!(
+        seats[seats.len() - 2..],
+        [
+            body(&respawn, "ordered_health"),
+            body(&exit, "ordered_seat")
+        ]
+    );
+    assert!(!engine.active.as_ref().unwrap().seat_update_waiting());
+}
+
+#[test]
+fn a_leftover_exit_does_not_eject_a_player_from_a_new_seat() {
+    // Out of seat 5, into seat 6, and the exit for seat 5 comes again.
+    let mut engine = domination_engine();
+    seated(&mut engine, 0, 5, 10);
+    ground_seat_event(&mut engine, false, APC, 5, 0, 1000);
+    seated_again(&mut engine, 6, 1100);
+    // The seat was given at 1105 ms.
+    for now in [1110, 2000, 3104] {
+        assert!(ground_seat_event(&mut engine, false, APC, 5, 0, now).is_empty());
+        let event = last_event(&engine);
+        assert_eq!(event["gameplay_denial"], json!(EARLIER_SEAT));
+        assert_eq!(event["decoded"]["server_seat"], json!(6));
+        assert_eq!(own_seat(&engine), Some(6));
+    }
+    // A client that still shows seat 5 then is not leftover: it gets out.
+    assert!(!ground_seat_event(&mut engine, false, APC, 5, 0, 3105).is_empty());
+    assert_eq!(own_seat(&engine), None);
+
+    // Dead in seat 4, alive again in another seat of the same APC.
+    let mut engine = domination_engine();
+    seated(&mut engine, 0, 4, 10);
+    let seat = respawn_seated(&mut engine, 1000);
+    assert_ne!(seat, 4);
+    assert!(ground_seat_event(&mut engine, false, APC, 4, 0, 1900).is_empty());
+    assert_eq!(last_event(&engine)["gameplay_denial"], json!(EARLIER_SEAT));
+    assert_eq!(own_seat(&engine), Some(seat));
+    // Naming the seat the server holds is never delayed.
+    assert!(!ground_seat_event(&mut engine, false, APC, seat.into(), 0, 1901).is_empty());
+    assert_eq!(own_seat(&engine), None);
+}
+
+#[test]
+fn an_exit_does_not_overtake_the_players_own_waiting_grant() {
+    let mut engine = domination_engine();
+    let profile = engine.wire_profile;
+    seated(&mut engine, 0, 6, 10);
+    domination_ground_driver::ready_on_foot(&mut engine, 1, 30);
+    // More waiting updates than one reply may carry.
+    let limit = engine.active.as_ref().unwrap().shared_queue_limit;
+    fill_queue(&mut engine, limit);
     let mut own = frames_for(&board(&mut engine, 5, 1, 40), 1, profile);
     assert_eq!(own_seat(&engine), Some(5));
     let actor = engine.active.as_ref().unwrap();
@@ -605,21 +752,29 @@ fn a_full_queue_elsewhere_keeps_no_gunner_in_the_vehicle() {
     let mut engine = domination_engine();
     gunner_policy(&mut engine);
     domination_ground_driver::ready_on_foot(&mut engine, 1, 10);
-    seated(&mut engine, 0, 1, 20);
-    let slow = engine.peers.get_mut("synthetic-reservation-0001").unwrap();
-    slow.ready_for_updates = false;
-    while slow.ordinary_shared_len() < slow.shared_queue_limit {
-        slow.queue_shared(vec![0]);
-    }
-    assert!(!ground_seat_event(&mut engine, false, APC, 1, 0, 40).is_empty());
-    assert_eq!(own_seat(&engine), None);
-    assert!(!gun_granted(&engine));
-    // Taking the gun still waits for room.
-    let slow = engine.peers.get_mut("synthetic-reservation-0001").unwrap();
-    slow.replication_backlogged = false;
-    assert!(ground_seat_event(&mut engine, true, APC, 1, 0, 41).is_empty());
+    domination_ground_driver::ready_on_foot(&mut engine, 0, 20);
+    let fill = |engine: &mut Engine<Vec<u8>>| {
+        let slow = engine.peers.get_mut("synthetic-reservation-0001").unwrap();
+        slow.ready_for_updates = false;
+        while slow.ordinary_shared_len() < slow.shared_queue_limit {
+            slow.queue_shared(vec![0]);
+        }
+        assert!(!slow.replication_backlogged);
+    };
+    fill(&mut engine);
+    // Taking the gun waits for room in every queue.
+    assert!(ground_seat_event(&mut engine, true, APC, 1, 0, 30).is_empty());
     assert_eq!(
         last_event(&engine)["gameplay_denial"],
         json!("ground_turret_publication_budget_exceeded")
     );
+    let slow = engine.peers.get_mut("synthetic-reservation-0001").unwrap();
+    slow.pop_shared();
+    assert!(!ground_seat_event(&mut engine, true, APC, 1, 0, 40).is_empty());
+    assert!(gun_granted(&engine));
+    // Leaving it does not.
+    fill(&mut engine);
+    assert!(!ground_seat_event(&mut engine, false, APC, 1, 0, 50).is_empty());
+    assert_eq!(own_seat(&engine), None);
+    assert!(!gun_granted(&engine));
 }
