@@ -87,4 +87,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "helo_redeploy_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -650,6 +650,51 @@ are missing. Each exit's `dismount_seat` record carries `exit`: the
 `alternate_insertion_forced` or `unqualified_authored_point`), `map` and
 `bunker_index`.
 
+#### Ground vehicle exits
+
+An occupant of an APC or Escort leaves at the vehicle's first authored exit
+point that is clear where the vehicle now stands. With none clear:
+
+1. the server searches 0.75 m to 3 m around those points for a place that
+   passes the hospital standing test above, has no body on it, is no nearer to
+   the vehicle than its closest exit point, and has nothing solid between it
+   and the vehicle (`nearby_search`);
+2. otherwise the occupant goes to the squad's on-foot alternate insertion, as
+   for hospitals (`alternate_insertion`). Acquisition squads that insert on
+   foot have no alternate; they use their ordinary on-foot insertion
+   (`on_foot_spawn`). This is an exit, not a death, and costs no ticket.
+
+An insertion with something solid or a vehicle on it is searched around in the
+same way. The exit is still refused with
+`ground_exit_no_qualified_current_candidate` when every insertion is blocked
+too, or when the squad has only vehicle insertions. The `dismount_seat` record
+carries `exit`: `candidate_index`, `position`, `fallback`, `spawn_point` and
+`map`. The server has no playable-area boundary data: a found place always has
+collision floor under it and an open line to the vehicle or insertion.
+
+#### Which seat an exit leaves
+
+A client can show a player in another seat than the server has them in. An
+exit from a hospital, legacy bunker, ground vehicle or helicopter therefore
+needs only the right character and the right vehicle. The seat number in the
+request is ignored: the driver, gunner, turret and passenger clean-up follow
+the seat the server holds. When the two differ, the event's `decoded` record
+has the server's in `server_seat` beside the client's `seat_id`.
+
+A request can also be left over from an earlier seat: a repeated packet, or a
+dead occupant's once-a-second retry that arrives after the respawn. So for 2 s
+after the server puts a player in a seat, and while that update still waits to
+be sent, an exit that names another seat of the vehicle is refused with
+`exit_names_earlier_seat`. Two seconds are two retry periods. A client that
+really shows another seat gets out with a later press; an exit that names the
+server's seat is never delayed.
+
+A seat grant normally goes straight back to the player who asked. If other
+players' updates still wait in that player's queue (such as the exit that freed
+the seat), the grant waits behind them and is recorded as `ordered_seat`. An
+exit waits in the same way behind the player's own queued grant or seated
+respawn.
+
 #### Acquisition test levers (2.12 only)
 
 Three levers help test Acquisition on 2.12 without a full match. Each is off

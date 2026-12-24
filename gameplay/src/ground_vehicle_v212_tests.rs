@@ -273,9 +273,8 @@ fn v212_domination_drivers_take_the_2_12_apc_seats() {
     }
 }
 
-/// SYNTHETIC 2.12 Acquisition crew: Escorts and APCs at census slots that do
-/// not start with the APCs, `apcs` APCs and `escorts` Escorts.
-fn acquisition_crew(apcs: u16, escorts: u16, census: bool) -> (SpawnCatalog, Value) {
+/// The spawn pool of [`acquisition_crew`], whose points follow the squads' 16.
+pub(super) fn acquisition_crew_spawns(apcs: u16, escorts: u16, census: bool) -> Value {
     let mut spawn = acquisition_entry::acquisition_spawns();
     name_map(&mut spawn, "mag_voz_final");
     let (archive, clv) = level("mag_voz_final");
@@ -288,6 +287,22 @@ fn acquisition_crew(apcs: u16, escorts: u16, census: bool) -> (SpawnCatalog, Val
     let total = apcs + escorts;
     spawn["maps"][0]["spawn_count"] = json!(16 + total);
     let points = spawn["maps"][0]["locations"].as_array_mut().unwrap();
+    for row in 0..total {
+        let apc = row >= escorts;
+        let point = 16 + row;
+        points.push(
+            json!({"index":point,"token":1000 + point,"position":{"x":100.,"y":3.,"z":100.},
+            "kind":if apc {"vehicle_passenger"} else {"unsupported"},"active":apc}),
+        );
+    }
+    spawn
+}
+
+/// SYNTHETIC 2.12 Acquisition crew: Escorts and APCs at census slots that do
+/// not start with the APCs, `apcs` APCs and `escorts` Escorts.
+pub(super) fn acquisition_crew(apcs: u16, escorts: u16, census: bool) -> (SpawnCatalog, Value) {
+    let spawn = acquisition_crew_spawns(apcs, escorts, census);
+    let total = apcs + escorts;
     let (mut creations, mut sources, mut drivers, mut passengers, mut visibility) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for row in 0..total {
@@ -296,10 +311,6 @@ fn acquisition_crew(apcs: u16, escorts: u16, census: bool) -> (SpawnCatalog, Val
         let index = row * 3 + 1;
         let point = 16 + row;
         let token = 1000 + point;
-        points.push(
-            json!({"index":point,"token":token,"position":{"x":100.,"y":3.,"z":100.},
-            "kind":if apc {"vehicle_passenger"} else {"unsupported"},"active":apc}),
-        );
         let seats: Vec<u8> = if apc {
             V212_SEATS.collect()
         } else {

@@ -1,0 +1,240 @@
+//! Where an occupant leaves a ground vehicle when no exit point beside it is
+//! clear, so that a wedged APC or Escort never keeps anyone inside.
+use crate::{
+    bunker_seats::{
+        EXIT_BODY_CLEARANCE_M, EXIT_SEARCH_RADII_M, ExitWorld, compass, occupied_by_body,
+    },
+    replication::CharacterPosition,
+    spawn_catalog::{SpawnKind, SpawnLocation},
+    *,
+};
+
+/// A ground vehicle exit chosen by [`Engine::current_ground_exit`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QualifiedGroundExit {
+    pub(crate) exit: vehicle_exit::BunkerExit,
+    /// Why the exit is not a clear authored point, if it is not.
+    pub(crate) fallback: Option<&'static str>,
+    /// The spawn point the occupant was moved to, if any.
+    pub(crate) spawn_point: Option<u16>,
+}
+
+impl QualifiedGroundExit {
+    pub(crate) fn audit(&self) -> Value {
+        let p = self.exit.position;
+        let candidate = self
+            .spawn_point
+            .is_none()
+            .then_some(self.exit.candidate_index);
+        json!({"candidate_index":candidate,"position":[p.x,p.y,p.z],
+            "fallback":self.fallback,"spawn_point":self.spawn_point})
+    }
+}
+
+/// The squad's active points where a life starts on foot: its alternate
+/// insertion first, then any other. An alternate is what a life gets when its
+/// APC cannot seat it; Acquisition squads that insert on foot have none.
+fn on_foot_points(catalog: &spawn_catalog::SpawnCatalog) -> Vec<SpawnLocation> {
+    let mut points: Vec<_> = catalog
+        .available_for_squad(catalog.squad_index())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|&index| catalog.alpha(index).copied())
+        .filter_map(|point| {
+            let rank = match point.kind {
+                SpawnKind::Alternate => 0,
+                SpawnKind::Insertion | SpawnKind::OnFoot => 1,
+                _ => return None,
+            };
+            Some((rank, point))
+        })
+        .collect();
+    points.sort_by_key(|(rank, _)| *rank);
+    points.into_iter().map(|(_, point)| point).collect()
+}
+
+fn spawn_fallback(kind: SpawnKind) -> &'static str {
+    match kind {
+        SpawnKind::Alternate => "alternate_insertion",
+        _ => "on_foot_spawn",
+    }
+}
+
+impl<W: Write> Engine<W> {
+    /// The vehicle's clear authored exit point, or else the nearest clear
+    /// standing place found around those points and in the open from the
+    /// vehicle, or else the squad's on-foot insertion. Every place found here
+    /// has a clear standing body; no vehicle is ever on it. Refused only when
+    /// geometry resources are missing or even the insertions are blocked.
+    pub(crate) fn current_ground_exit(
+        &self,
+        vehicle: &ground_vehicles::Creation,
+        actor: &Active,
+    ) -> Result<QualifiedGroundExit, &'static str> {
+        const BLOCKED: &str = "ground_exit_no_qualified_current_candidate";
+        let player = actor.reservation.player;
+        match self.ground_exit(vehicle, player) {
+            Err(BLOCKED) => {}
+            exit => {
+                return exit.map(|exit| QualifiedGroundExit {
+                    exit,
+                    fallback: None,
+                    spawn_point: None,
+                });
+            }
+        }
+        let policy = vehicle.exit_policy().ok_or("ground_exit_policy_required")?;
+        let preferred = policy.exit(u32::MAX)?;
+        // `ground_exit` has checked that this is the current map's scene.
+        let world = self.exit_world(
+            self.collision_world
+                .as_ref()
+                .ok_or("ground_exit_current_geometry_required")?,
+        );
+        let bodies = self
+            .dynamic_body_resources
+            .as_ref()
+            .map(|_| self.owned_dynamic_collision_snapshot(u32::MAX, Some(player)))
+            .transpose()?;
+        let occupied = |position, characters| {
+            bodies.as_ref().map_or(Ok(false), |bodies| {
+                occupied_by_body(bodies, player, position, characters)
+            })
+        };
+        let pose = [vehicle.position.x, vehicle.position.y, vehicle.position.z].map(f64::from);
+        let offsets: Vec<[f64; 3]> = policy
+            .candidates
+            .iter()
+            .map(|candidate| {
+                policy
+                    .transform
+                    .rotate(candidate.ranking_offset)
+                    .map(f64::from)
+            })
+            .collect();
+        if let Some((candidate_index, position)) = beside(&world, pose, &offsets, &occupied)? {
+            return Ok(QualifiedGroundExit {
+                exit: vehicle_exit::BunkerExit {
+                    candidate_index,
+                    position,
+                    ..preferred
+                },
+                fallback: Some("nearby_search"),
+                spawn_point: None,
+            });
+        }
+        let points = on_foot_points(actor.squad_catalog.as_ref());
+        let (point, position) = at_insertion(&world, &points, &occupied)?.ok_or(BLOCKED)?;
+        Ok(QualifiedGroundExit {
+            exit: vehicle_exit::BunkerExit {
+                position,
+                ..preferred
+            },
+            fallback: Some(spawn_fallback(point.kind)),
+            spawn_point: Some(point.index),
+        })
+    }
+}
+
+/// [`ExitWorld::stand_at`], with no standing place where a position cannot be
+/// sent to clients at all.
+fn stand(
+    world: &ExitWorld<'_>,
+    [x, y, z]: [f64; 3],
+) -> Result<Option<CharacterPosition>, &'static str> {
+    if [x, z].iter().any(|v| !(0. ..2048.).contains(v)) {
+        return Ok(None);
+    }
+    world.stand_at(x, z, y)
+}
+
+/// Rings around a point, nearest first, with the point itself as radius 0.
+fn rings() -> impl Iterator<Item = (f64, f64)> {
+    std::iter::once((0., 0.)).chain(
+        EXIT_SEARCH_RADII_M
+            .into_iter()
+            .flat_map(|radius| compass().map(move |(dx, dz)| (radius * dx, radius * dz))),
+    )
+}
+
+/// A clear, unoccupied standing place near the vehicle's exit points and the
+/// exit point it belongs to. It is never nearer to the vehicle than its
+/// closest exit point, which keeps it off the hull where no bodies are
+/// loaded, and nothing solid separates it from the vehicle.
+fn beside(
+    world: &ExitWorld<'_>,
+    pose: [f64; 3],
+    offsets: &[[f64; 3]],
+    occupied: &impl Fn(CharacterPosition, bool) -> Result<bool, &'static str>,
+) -> Result<Option<(usize, CharacterPosition)>, &'static str> {
+    let closest = offsets
+        .iter()
+        .map(|[x, _, z]| x.hypot(*z))
+        .fold(f64::INFINITY, f64::min);
+    for (dx, dz) in rings() {
+        for (index, offset) in offsets.iter().enumerate() {
+            let (x, z) = (offset[0] + dx, offset[2] + dz);
+            if x.hypot(z) < closest - 1e-3 {
+                continue;
+            }
+            let Some(position) = stand(world, [pose[0] + x, pose[1] + offset[1], pose[2] + z])?
+            else {
+                continue;
+            };
+            if world.open_between(chest(position), pose)? && !occupied(position, true)? {
+                return Ok(Some((index, position)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A place at one of the insertion `points`: a clear and unoccupied one at or
+/// near the first point that has it. When other players fill them all, or the
+/// map data has no floor there, the first point a body fits at that no vehicle
+/// stands on.
+fn at_insertion(
+    world: &ExitWorld<'_>,
+    points: &[SpawnLocation],
+    occupied: &impl Fn(CharacterPosition, bool) -> Result<bool, &'static str>,
+) -> Result<Option<(SpawnLocation, CharacterPosition)>, &'static str> {
+    for &point in points {
+        let [x, y, z] = [point.position.x, point.position.y, point.position.z].map(f64::from);
+        for (dx, dz) in rings() {
+            let Some(position) = stand(world, [x + dx, y, z + dz])? else {
+                continue;
+            };
+            if ((dx, dz) == (0., 0.) || world.open_between(chest(position), [x, y + 1., z])?)
+                && !occupied(position, true)?
+            {
+                return Ok(Some((point, position)));
+            }
+        }
+    }
+    for &point in points {
+        let [x, y, z] = [point.position.x, point.position.y, point.position.z].map(f64::from);
+        let position = match stand(world, [x, y, z])? {
+            Some(position) => position,
+            None => {
+                let position = correction_ack::quantized(point.position)?;
+                let [x, y, z] = [position.x, position.y, position.z].map(f64::from);
+                if !world.body_clear(x, y, z, EXIT_BODY_CLEARANCE_M)? {
+                    continue;
+                }
+                position
+            }
+        };
+        if !occupied(position, false)? {
+            return Ok(Some((point, position)));
+        }
+    }
+    Ok(None)
+}
+
+fn chest(position: CharacterPosition) -> [f64; 3] {
+    [
+        f64::from(position.x),
+        f64::from(position.y) + 0.9,
+        f64::from(position.z),
+    ]
+}

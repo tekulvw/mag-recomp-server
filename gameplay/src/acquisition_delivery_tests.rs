@@ -269,7 +269,12 @@ fn mount_driver(engine: &mut Engine<Vec<u8>>, index: u16, now_ms: u64) {
         .chain(0u32.to_be_bytes())
         .chain((0x0380_0000u32 | u32::from(active.reservation.player)).to_be_bytes())
         .collect();
-    assert!(!dispatch(engine, &request, now_ms).unwrap().is_empty());
+    // The grant is a direct reply, or waits behind updates already queued.
+    let queued = !active.pending_shared.is_empty();
+    assert_eq!(
+        dispatch(engine, &request, now_ms).unwrap().is_empty(),
+        queued
+    );
     assert_eq!(engine.ground_driver_owner(index), Some(0));
 }
 

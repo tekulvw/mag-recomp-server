@@ -2223,7 +2223,7 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bunker_team_tests.rs"]
-mod bunker_team_tests;
+pub(crate) mod bunker_team_tests;
 
 #[cfg(test)]
 #[path = "hospital_repair_credit_tests.rs"]

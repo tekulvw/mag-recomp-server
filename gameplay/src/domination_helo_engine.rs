@@ -66,10 +66,11 @@ impl<W: Write> Engine<W> {
         sequence: u32,
         now: Duration,
     ) -> Result<ManualHeloExit, &'static str> {
+        // The rider leaves the seat the server holds, whatever seat the
+        // request names; see `events::seats::dismount_seat`.
         let seat = actor.helo_seat.ok_or("domination_helo_seat_not_owned")?;
         let player = actor.reservation.player;
         if request.vehicle_id & 0xff7f_ffff != (0x0200_0000 | u32::from(seat.object_index))
-            || request.seat_id != u32::from(seat.seat)
             || request.character_id != (0x0380_0000 | u32::from(player))
             || !actor.life.is_alive()
             || !actor.entered_game
