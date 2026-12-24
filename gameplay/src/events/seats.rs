@@ -36,7 +36,7 @@ pub(super) fn mount_seat<W: Write>(
     } else if eligible && valid {
         let seat = request.seat_id as u8;
         if active.mounted_seat == Some(seat) {
-            plan.outgoing = active.seat_transitions.last().cloned();
+            plan.outgoing = active.last_seat_transition();
         } else if ctx
             .engine
             .peers
@@ -87,22 +87,43 @@ pub(super) fn dismount_seat<W: Write>(
     plan: &mut EventPlan,
     request: protocol::DismountSeat,
 ) -> Result<Value, &'static str> {
-    if let Some(seat) = ctx
+    // The seat the server holds this character in, in the vehicle it asks to
+    // leave. Exits act on this seat only. The client may show another one: a
+    // gunport request can be given a different seat than it named, and the
+    // client stays where it was if that seat looks taken to it.
+    // A dead occupant is answered for the seat its death released.
+    let in_vehicle = |seat: &crate::seated_death::SeatIdentity| seat.in_vehicle_of(&request);
+    let terminal = ctx
         .active
         .terminal_seat
-        .filter(|seat| !ctx.active.life.is_alive() && seat.matches(&request))
+        .filter(|_| !ctx.active.life.is_alive())
+        .filter(in_vehicle);
+    let server_seat = terminal.or(ctx.active.seat_identity().filter(in_vehicle));
+    let mut decoded = if let Some(seat) = terminal {
+        replay_terminal_exit(ctx, plan, request, seat)?
+    } else if request.vehicle_id >> 24 == 2 {
+        helo_dismount(ctx, plan, request)?
+    } else if request.vehicle_id >> 24 == 1 {
+        ground_dismount(ctx, plan, request)?
+    } else if ctx.engine.indexed_hospital_seats() {
+        super::bunker_seats::dismount(ctx, plan, request)?
+    } else {
+        alpha_dismount(ctx, plan, request)?
+    };
+    if let Some(seat) = server_seat.map(crate::seated_death::SeatIdentity::number)
+        && u32::from(seat) != request.seat_id
     {
-        return replay_terminal_exit(ctx, plan, request, seat);
+        // `seat_id` is the seat the request named.
+        decoded["server_seat"] = json!(seat);
     }
-    if request.vehicle_id >> 24 == 2 {
-        return helo_dismount(ctx, plan, request);
-    }
-    if request.vehicle_id >> 24 == 1 {
-        return ground_dismount(ctx, plan, request);
-    }
-    if ctx.engine.indexed_hospital_seats() {
-        return super::bunker_seats::dismount(ctx, plan, request);
-    }
+    Ok(decoded)
+}
+
+fn alpha_dismount<W: Write>(
+    ctx: &PlanningContext<'_, W>,
+    plan: &mut EventPlan,
+    request: protocol::DismountSeat,
+) -> Result<Value, &'static str> {
     let active = ctx.active;
     let now = ctx.now;
     let next_sequence = ctx.next_sequence;
@@ -118,13 +139,12 @@ pub(super) fn dismount_seat<W: Write>(
         && active.life.is_alive()
         && active.emplacement_creation.is_some();
     let valid = request.vehicle_id == 0x0d000000
-        && request.character_id == (0x03800000 | u32::from(active.reservation.player))
-        && request.seat_id <= 8;
+        && request.character_id == (0x03800000 | u32::from(active.reservation.player));
     if eligible && valid && exit.is_none() {
         plan.gameplay_denial = Some("bunker_exit_policy_required");
     } else if eligible && valid {
         let exit = exit.unwrap();
-        if active.mounted_seat == Some(request.seat_id as u8) {
+        if active.mounted_seat.is_some() {
             if !history_available {
                 plan.gameplay_denial = Some("replication_history_limit");
             } else {
@@ -153,7 +173,7 @@ pub(super) fn dismount_seat<W: Write>(
                     Some((exit.position, player_tracking::PositionOrigin::ServerExit));
             }
         } else if !active.is_mounted() && active.last_exit == Some(request) {
-            plan.outgoing = active.seat_transitions.last().cloned();
+            plan.outgoing = active.last_seat_transition();
         } else {
             plan.gameplay_denial = Some("alpha_seat_not_owned");
         }
@@ -178,7 +198,7 @@ fn helo_dismount<W: Write>(
     if !ctx.accepted_client_route || !ctx.history_available {
         plan.gameplay_denial = Some("domination_helo_exit_route_unavailable");
     } else if !active.is_mounted() && active.last_exit == Some(request) {
-        plan.outgoing = active.seat_transitions.last().cloned();
+        plan.outgoing = active.last_seat_transition();
     } else {
         match ctx
             .engine
@@ -391,16 +411,21 @@ fn stage_ground_turret_seat<W: Write>(
     index: u16,
     entering: bool,
 ) -> Result<ground_vehicles::TurretUpdate, &'static str> {
-    ctx.engine
-        .check_hospital_turret_queue(
-            ctx.engine
-                .peers
-                .values()
-                .filter(|peer| peer.initial_objects.is_some()),
-            1,
-            |_| 0,
-        )
-        .map_err(|_| "ground_turret_publication_budget_exceeded")?;
+    // Only taking the gun waits for room in every queue. Leaving it publishes
+    // one update per player like any other exit, and one slow player's full
+    // queue must not hold the gunner in the vehicle.
+    if entering {
+        ctx.engine
+            .check_hospital_turret_queue(
+                ctx.engine
+                    .peers
+                    .values()
+                    .filter(|peer| peer.initial_objects.is_some()),
+                1,
+                |_| 0,
+            )
+            .map_err(|_| "ground_turret_publication_budget_exceeded")?;
+    }
     let (turret, definition) = ctx
         .engine
         .ground_turret_seat_change(ctx.active, index, entering)?;
@@ -424,28 +449,33 @@ fn ground_dismount<W: Write>(
     request: protocol::DismountSeat,
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
-    let owned = active.ground_seat.is_some_and(|seat| {
-        (0x01000000 | u32::from(seat.vehicle_index)) == request.vehicle_id
-            && u32::from(seat.seat) == request.seat_id
+    // Everything released below follows the server's seat, never the
+    // request's: another player may hold the seat the request names.
+    let owned = active
+        .ground_seat
+        .filter(|seat| (0x01000000 | u32::from(seat.vehicle_index)) == request.vehicle_id);
+    let driver = owned.and_then(|seat| {
+        ctx.engine
+            .ground_driver_seat(seat.vehicle_index)
+            .filter(|d| d.seat == seat.seat)
     });
-    let driver = ctx
-        .engine
-        .ground_driver_seat(request.vehicle_id as u16)
-        .filter(|d| u32::from(d.seat) == request.seat_id);
-    let gunner = request.seat_id == 1
-        && ctx
-            .engine
-            .ground_turret_policy(request.vehicle_id as u16)
-            .is_some();
+    let gunner = owned.is_some_and(|seat| {
+        seat.seat == 1
+            && ctx
+                .engine
+                .ground_turret_policy(seat.vehicle_index)
+                .is_some()
+    });
+    let mut exit_audit = None;
     if (driver.is_some() || gunner) && !ctx.accepted_client_route {
         plan.gameplay_denial = Some("ground_driver_dismount_not_allowed");
     } else if request.character_id != (0x03800000 | u32::from(active.reservation.player)) {
         plan.gameplay_denial = Some("invalid_ground_exit_target");
     } else if !active.entered_game || !active.ready_for_updates || !active.life.is_alive() {
         plan.gameplay_denial = Some("ground_exit_requires_living_actor");
-    } else if !owned {
+    } else if owned.is_none() {
         if !active.is_mounted() && active.last_exit == Some(request) {
-            plan.outgoing = active.seat_transitions.last().cloned();
+            plan.outgoing = active.last_seat_transition();
         } else {
             plan.gameplay_denial = Some("ground_passenger_seat_not_owned");
         }
@@ -456,8 +486,10 @@ fn ground_dismount<W: Write>(
             .engine
             .current_ground_vehicle(request.vehicle_id as u16)
             .ok_or("ground_exit_policy_required")
-            .and_then(|vehicle| ctx.engine.ground_exit(&vehicle, active.reservation.player));
-        if let Ok(mut exit) = exit {
+            .and_then(|vehicle| ctx.engine.current_ground_exit(&vehicle, active));
+        if let Ok(qualified) = exit {
+            exit_audit = Some(qualified.audit());
+            let mut exit = qualified.exit;
             let turret = if gunner {
                 match stage_ground_turret_seat(ctx, plan, request.vehicle_id as u16, false) {
                     Ok(update) => Some(update),
@@ -502,9 +534,13 @@ fn ground_dismount<W: Write>(
             plan.gameplay_denial = exit.err();
         }
     }
-    Ok(
-        json!({"type":"dismount_seat","vehicle_id":request.vehicle_id,"seat_id":request.seat_id,"transition_sent":plan.replication.seat_transition.is_some()}),
-    )
+    let transition_sent = plan.replication.seat_transition.is_some();
+    let mut decoded = json!({"type":"dismount_seat","vehicle_id":request.vehicle_id,"seat_id":request.seat_id,"transition_sent":transition_sent});
+    if let Some(mut exit) = exit_audit.filter(|_| transition_sent) {
+        exit["map"] = json!(ctx.engine.map_name());
+        decoded["exit"] = exit;
+    }
+    Ok(decoded)
 }
 
 /// A dead occupant still asking to leave the seat its death released gets
@@ -545,3 +581,7 @@ fn replay_terminal_exit<W: Write>(
         "seat_id":request.seat_id,"terminal_exit_replayed":plan.replication.damage_delta.is_some()}),
     )
 }
+
+#[cfg(test)]
+#[path = "../seat_exit_tests.rs"]
+mod exit_tests;

@@ -136,11 +136,17 @@ struct Inputs {
 }
 
 fn inputs(world: &World) -> Inputs {
+    inputs_from(world, |_| ())
+}
+
+/// The inputs with `edit` applied to the ground catalog.
+fn inputs_from(world: &World, edit: impl FnOnce(&mut Value)) -> Inputs {
     // Writes the base spawn catalog `interdiction_files` starts from.
     drop(world.engine());
     let [spawns, config, collision] = interdiction_files(world, MAP, [1000, 1000]);
     let spawns = spawn_catalog(world, &spawns);
-    let ground = ground_catalog(&SpawnCatalog::load(&spawns).unwrap());
+    let mut ground = ground_catalog(&SpawnCatalog::load(&spawns).unwrap());
+    edit(&mut ground);
     let ground_bytes = serde_json::to_vec(&ground).unwrap();
     let damage = json!({"friendly_fire_multiplier":0.5,
         "profiles":each_side(|faction| json!({"vehicle_type_token":APC,"faction":faction,
@@ -200,7 +206,10 @@ fn idle(row: &Value) -> Engine<Vec<u8>> {
 
 /// A started match: player `t` is team `t`, standing at x = 0.
 pub(crate) fn started(world: &World) -> Engine<Vec<u8>> {
-    let inputs = inputs(world);
+    started_from(world, inputs(world))
+}
+
+fn started_from(world: &World, inputs: Inputs) -> Engine<Vec<u8>> {
     let mut engine = idle(&inputs.row)
         .with_dynamic_collision_bodies(bodies(), bindings())
         .unwrap()
@@ -483,4 +492,112 @@ fn a_frag_damages_an_apc_in_its_line_of_sight() {
     );
     let covered = frag(&engine);
     assert!(covered.packet.is_none(), "{:?}", covered.audit);
+}
+
+/// Both sides' APCs with a driver seat, which qualifies exits where the
+/// vehicle stands.
+fn drivable(ground: &mut Value) {
+    ground["driver_seats"] = json!(
+        SIDES
+            .map(|(index, _)| json!({"vehicle_index":index,"seat":0,"maximum_speed_mps":25.}))
+            .to_vec()
+    );
+    for vehicle in ground["vehicles"].as_array_mut().unwrap() {
+        vehicle["maximum_mount_distance_m"] = json!(8.);
+        vehicle["maximum_mount_position_age_ms"] = json!(750);
+    }
+    for row in ground["seat_visibility"]["vehicles"]
+        .as_array_mut()
+        .unwrap()
+    {
+        let seats = row["seats"].as_array_mut().unwrap();
+        seats.insert(0, json!({"seat":0,"occupant_visible":false}));
+    }
+}
+
+/// SYNTHETIC: walls close around the APC. Its occupants go to their squad's alternate, 30 m
+/// away, and beside another vehicle that has stopped on that point.
+#[test]
+fn a_walled_in_apc_lets_its_occupants_out_at_the_alternate_insertion() {
+    let world = World::new();
+    let inputs = inputs_from(&world, drivable);
+    let mut engine = started_from(&world, inputs);
+    let actor = engine.active.as_mut().unwrap();
+    actor.outbound_sequence = 4;
+    let (player, team) = (actor.reservation.player, usize::from(actor.team()));
+    let (index, x) = SIDES[team];
+    let x = f64::from(x);
+    let mut vertices = vec![
+        [0., 0., -50.],
+        [400., 0., -50.],
+        [400., 0., 50.],
+        [0., 0., 50.],
+    ];
+    let square = [[-0.6, -0.6], [0.6, -0.6], [0.6, 0.6], [-0.6, 0.6]];
+    for n in 0..4 {
+        let ([ax, az], [bx, bz]) = (square[n], square[(n + 1) % 4]);
+        vertices.extend([
+            [x + ax, 0., az],
+            [x + bx, 0., bz],
+            [x + bx, 8., bz],
+            [x + ax, 8., az],
+        ]);
+    }
+    let triangles: Vec<_> = (0..5)
+        .flat_map(|n| [[4 * n, 4 * n + 1, 4 * n + 2], [4 * n, 4 * n + 2, 4 * n + 3]])
+        .collect();
+    engine.collision_world = Some(
+        crate::collision::CollisionWorld::from_bytes(
+            &serde_json::to_vec(&json!({"format":"mag_collision_world","schema_version":1,
+                "coordinate_space":"world","metadata":{"map_name":MAP,"build":"synthetic",
+                    "coverage":"provisional","provenance":["synthetic"],"unknowns":["Invented"]},
+                "instances":[{"id":"walls","triangles":triangles,"vertices_xyz":vertices}]}))
+            .unwrap(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let leave = |engine: &mut Engine<Vec<u8>>, seat: u8, now: u64| {
+        engine.active.as_mut().unwrap().ground_seat = Some(crate::ground_seats::PassengerSeat {
+            vehicle_index: index,
+            seat,
+        });
+        let mut wire = 0x0217u16.to_be_bytes().to_vec();
+        for word in [
+            0x0100_0000 | u32::from(index),
+            seat.into(),
+            0x0380_0000 | u32::from(player),
+            90,
+        ] {
+            wire.extend(word.to_be_bytes());
+        }
+        let frames = crate::spawn_progression::dispatch(engine, &wire, now).unwrap();
+        assert!(!frames.is_empty(), "seat {seat}");
+        let actor = engine.active.as_ref().unwrap();
+        assert!(actor.ground_seat.is_none() && actor.life.is_alive());
+        actor.tracking.sample.unwrap().position
+    };
+    for (n, seat) in [0, 5, 15].into_iter().enumerate() {
+        let feet = leave(&mut engine, seat, 1000 + 10 * n as u64);
+        assert_eq!((feet.x, feet.z), (x as f32 + 30., 0.));
+        assert!((0. ..0.1).contains(&feet.y), "{feet:?}");
+    }
+    // The other side's APC now stands on the insertion.
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    let other = runtime.get(SIDES[1 - team].0).unwrap();
+    let (key, mut pose) = (other.key, other.pose);
+    pose.position = CharacterPosition {
+        x: x as f32 + 30.,
+        y: 1.,
+        z: 0.,
+    };
+    runtime.force_pose(key, pose).unwrap();
+    let feet = leave(&mut engine, 5, 1100);
+    assert!((feet.x, feet.z) != (x as f32 + 30., 0.), "{feet:?}");
+    let bodies = engine
+        .owned_dynamic_collision_snapshot(u32::MAX, Some(player))
+        .unwrap();
+    assert!(!crate::bunker_seats::occupied_by_body(&bodies, player, feet, true).unwrap());
+    let away = (f64::from(feet.x) - x - 30.).hypot(f64::from(feet.z));
+    assert!(away <= 3.01, "{feet:?}");
 }

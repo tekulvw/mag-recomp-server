@@ -7,7 +7,7 @@ use crate::*;
 
 const PEER: &str = "synthetic-rocket-target";
 
-fn carrier(engine: &mut Engine<Vec<u8>>, index: usize) -> &mut Carrier {
+pub(crate) fn carrier(engine: &mut Engine<Vec<u8>>, index: usize) -> &mut Carrier {
     &mut engine
         .domination_gameplay
         .as_mut()
@@ -30,7 +30,7 @@ fn begin_cycle(carrier: &mut Carrier) {
     carrier.motion.advance(0.).unwrap();
 }
 
-fn fixture() -> (Engine<Vec<u8>>, PassengerSeat, PassengerSeat) {
+pub(crate) fn fixture() -> (Engine<Vec<u8>>, PassengerSeat, PassengerSeat) {
     let mut engine = hospital_rocket_runtime::tests::tick_fixture();
     domination_structural_world::hospital_rocket_helo_damage::tests::install_helo_fixture(
         &mut engine,

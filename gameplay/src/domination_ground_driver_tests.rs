@@ -1,7 +1,7 @@
 //! Domination APC driver admission and authenticated owner flow using synthetic sources.
 use super::*;
 
-fn driver_setup(first_apc: u16) -> (Engine<Vec<u8>>, Value) {
+pub(super) fn driver_setup(first_apc: u16) -> (Engine<Vec<u8>>, Value) {
     let (engine, mut value) = domination_apc_setup_at(first_apc);
     let apcs = first_apc..first_apc + 8;
     value["driver_seats"] = json!(

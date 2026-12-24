@@ -1,0 +1,625 @@
+//! SYNTHETIC ground vehicle exits: seat numbers the client and server disagree
+//! on, vehicles with no clear exit point, and seat grants that wait their turn.
+//! Every map, vehicle and number here is invented.
+use super::*;
+use crate::{collision::CollisionWorld, ground_seats::PassengerSeat};
+
+const APC: u32 = 0x0100_0008;
+
+/// The Domination driver fixture's APCs, with point 16 (115, 3, 115) as every
+/// squad's alternate insertion.
+fn domination_engine() -> Engine<Vec<u8>> {
+    let (mut engine, mut value) = domination_ground_driver::driver_setup(8);
+    let mut spawn = domination_apc_spawn_json(8);
+    spawn["maps"][0]["spawn_count"] = json!(17);
+    spawn["maps"][0]["locations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"index":16,"token":1016,"kind":"alternate",
+            "position":{"x":115.,"y":3.,"z":115.}}));
+    let available = json!([8, 9, 16]);
+    spawn["active"]["available"] = available.clone();
+    for squad in spawn["maps"][0]["squads"].as_array_mut().unwrap() {
+        squad["available"] = available.clone();
+    }
+    let spawns = spawns_from_value(spawn);
+    value["source"]["spawn_catalog_sha256"] = json!(spawns.source_sha256().unwrap());
+    let catalog = Catalog::from_json(&value.to_string(), &spawns).unwrap();
+    engine.spawn_catalog = Some(spawns);
+    let floor = ground_driver_test_floor(&engine);
+    engine
+        .with_ground_vehicles(catalog)
+        .unwrap()
+        .with_collision_world(floor)
+}
+
+/// Every squad of an Acquisition pool on its own on-foot point, clear of the
+/// vehicles at (100, 3, 100).
+fn acquisition_spawns_beside() -> Value {
+    let mut spawn = acquisition_entry::acquisition_spawns();
+    for point in spawn["maps"][0]["locations"].as_array_mut().unwrap() {
+        point["position"]["z"] = json!(115.);
+    }
+    spawn
+}
+
+/// The fixture floor (y = 2, 80..120) and solid boxes (min, max).
+fn world_with(engine: &Engine<Vec<u8>>, boxes: &[([f64; 3], [f64; 3])]) -> CollisionWorld {
+    let mut vertices = vec![
+        [80., 2., 80.],
+        [80., 2., 120.],
+        [120., 2., 80.],
+        [120., 2., 120.],
+    ];
+    let mut triangles = vec![[0, 1, 2], [1, 2, 3]];
+    for (lo, hi) in boxes {
+        let n = vertices.len();
+        for k in 0..8 {
+            vertices.push(std::array::from_fn(|axis| {
+                if k >> axis & 1 == 0 {
+                    lo[axis]
+                } else {
+                    hi[axis]
+                }
+            }));
+        }
+        for [a, b, c, d] in [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ] {
+            triangles.push([n + a, n + b, n + c]);
+            triangles.push([n + a, n + c, n + d]);
+        }
+    }
+    CollisionWorld::from_bytes(
+        json!({
+            "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+            "metadata":{"map_name":engine.map_name(),"build":"synthetic",
+                "provenance":["synthetic"],"coverage":"provisional","unknowns":[]},
+            "instances":[{"id":"invented","vertices_xyz":vertices,"triangles":triangles}]
+        })
+        .to_string()
+        .as_bytes(),
+        Default::default(),
+    )
+    .unwrap()
+}
+
+/// Thin walls close around the vehicles at (100, 3, 100): there is no room to
+/// stand inside them, and nobody can step through.
+const CELL: [([f64; 3], [f64; 3]); 4] = [
+    ([99.3, 2., 99.3], [99.4, 8., 100.7]),
+    ([100.6, 2., 99.3], [100.7, 8., 100.7]),
+    ([99.3, 2., 99.3], [100.7, 8., 99.4]),
+    ([99.3, 2., 100.6], [100.7, 8., 100.7]),
+];
+
+fn gunner_policy(engine: &mut Engine<Vec<u8>>) {
+    crate::ground_turrets::tests::opt_in(engine, 8);
+}
+
+/// Player `player` on foot at the vehicles, then in `seat` of the APC.
+fn seated(engine: &mut Engine<Vec<u8>>, player: u16, seat: u32, now: u64) {
+    domination_ground_driver::ready_on_foot(engine, player, now);
+    assert!(!ground_seat_event(engine, true, APC, seat, player, now + 5).is_empty());
+}
+
+fn own_seat(engine: &Engine<Vec<u8>>) -> Option<u8> {
+    engine.active.as_ref().unwrap().ground_seat.map(|s| s.seat)
+}
+
+fn feet(engine: &Engine<Vec<u8>>) -> CharacterPosition {
+    engine
+        .active
+        .as_ref()
+        .unwrap()
+        .tracking
+        .sample
+        .unwrap()
+        .position
+}
+
+fn gun_granted(engine: &Engine<Vec<u8>>) -> bool {
+    let apc = engine.ground_runtime.as_ref().unwrap().get(8).unwrap();
+    apc.turret.as_ref().unwrap().has_grant()
+}
+
+/// The last recorded player event.
+fn last_event(engine: &Engine<Vec<u8>>) -> Value {
+    std::str::from_utf8(&engine.writer)
+        .unwrap()
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["op"] == "event")
+        .unwrap()
+}
+
+fn mask(wire: &[u8], profile: wire_profile::WireProfile) -> u32 {
+    ObjectUpdate::decode_with_profile(wire, profile)
+        .unwrap()
+        .header
+        .object_type_mask
+}
+
+const VEHICLE: u32 = 1 << 1;
+const CHARACTER: u32 = 1 << 3;
+
+#[test]
+fn a_passenger_the_client_shows_at_the_gun_gets_out_and_the_gunner_stays() {
+    let mut engine = domination_engine();
+    gunner_policy(&mut engine);
+    seated(&mut engine, 1, 1, 10);
+    seated(&mut engine, 0, 5, 30);
+    let profile = engine.wire_profile;
+
+    let exit = ground_seat_event(&mut engine, false, APC, 1, 0, 50);
+    assert_eq!(own_seat(&engine), None);
+    let event = last_event(&engine);
+    assert_eq!(event["gameplay_denial"], json!(null));
+    assert_eq!(event["decoded"]["seat_id"], json!(1));
+    assert_eq!(event["decoded"]["server_seat"], json!(5));
+    assert_eq!(event["decoded"]["exit"]["fallback"], json!(null));
+    // The exit names the player only: neither gun nor wheel changes hands.
+    let own = protocol::decode_hex(
+        &exit
+            .iter()
+            .find(|frame| frame.player_id == 0)
+            .unwrap()
+            .payload_hex,
+    );
+    assert_eq!(mask(&own, profile), CHARACTER);
+    let gunner = &engine.peers["synthetic-reservation-0001"];
+    assert!(engine.is_ground_gunner(gunner));
+    assert!(gun_granted(&engine));
+    assert_eq!(
+        engine.ground_turret_snapshot(8).unwrap().turret_owner,
+        Some(1)
+    );
+
+    // Asking again repeats the same update and changes nothing.
+    let (at, transitions) = (
+        feet(&engine),
+        engine.active.as_ref().unwrap().seat_transitions.len(),
+    );
+    let again = ground_seat_event(&mut engine, false, APC, 1, 0, 60);
+    assert_eq!(protocol::decode_hex(&again[0].payload_hex), own);
+    assert_eq!(own_seat(&engine), None);
+    assert_eq!(feet(&engine), at);
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.seat_transitions.len(), transitions);
+    assert!(gun_granted(&engine));
+}
+
+#[test]
+fn leaving_the_wheel_or_the_gun_under_another_seat_number_releases_it() {
+    let mut engine = domination_engine();
+    gunner_policy(&mut engine);
+    let profile = engine.wire_profile;
+    seated(&mut engine, 0, 0, 10);
+    assert_eq!(engine.ground_driver_owner(8), Some(0));
+    let exit = ground_seat_event(&mut engine, false, APC, 4, 0, 30);
+    assert_eq!(own_seat(&engine), None);
+    assert_eq!(engine.ground_driver_owner(8), None);
+    assert_eq!(
+        mask(&protocol::decode_hex(&exit[0].payload_hex), profile),
+        VEHICLE | CHARACTER
+    );
+    assert_eq!(last_event(&engine)["decoded"]["server_seat"], json!(0));
+
+    seated(&mut engine, 1, 1, 40);
+    assert!(gun_granted(&engine));
+    ground_seat_event(&mut engine, false, APC, 0, 1, 60);
+    assert_eq!(own_seat(&engine), None);
+    assert!(!gun_granted(&engine));
+    assert_eq!(last_event(&engine)["decoded"]["server_seat"], json!(1));
+}
+
+#[test]
+fn an_exit_from_another_vehicle_or_for_another_character_is_still_refused() {
+    let mut engine = domination_engine();
+    seated(&mut engine, 1, 6, 10);
+    seated(&mut engine, 0, 5, 30);
+    for (vehicle, character, reason) in [
+        (APC + 1, 0, "ground_passenger_seat_not_owned"),
+        (APC, 1, "invalid_ground_exit_target"),
+    ] {
+        for seat in [5, 6] {
+            assert!(ground_seat_event(&mut engine, false, vehicle, seat, character, 50).is_empty());
+            let event = last_event(&engine);
+            assert_eq!(event["gameplay_denial"], json!(reason));
+            assert_eq!(own_seat(&engine), Some(5));
+        }
+    }
+    let other = &engine.peers["synthetic-reservation-0001"];
+    assert_eq!(
+        other.ground_seat,
+        Some(PassengerSeat {
+            vehicle_index: 8,
+            seat: 6
+        })
+    );
+    // On foot, a request for a vehicle never entered is refused as before.
+    ground_seat_event(&mut engine, false, APC, 5, 0, 60);
+    assert!(ground_seat_event(&mut engine, false, APC + 1, 5, 0, 70).is_empty());
+}
+
+/// Every one of `seats` lets a player out onto the squad's on-foot point
+/// while walls leave no room to stand beside the vehicle.
+fn assert_blocked_exits(
+    engine: &mut Engine<Vec<u8>>,
+    vehicle: u32,
+    seats: &[u32],
+    fallback: &str,
+    now: u64,
+) {
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    let blocked = world_with(engine, &CELL);
+    engine.collision_world = Some(blocked);
+    for (n, seat) in seats.iter().enumerate() {
+        let now = now + 20 * n as u64;
+        // Back at the vehicle, as after a walk.
+        engine.active.as_mut().unwrap().tracking.server_position(
+            CharacterPosition {
+                x: 100.,
+                y: 3.,
+                z: 100.,
+            },
+            player_tracking::PositionOrigin::ServerSpawn,
+            now,
+        );
+        assert!(!ground_seat_event(engine, true, vehicle, *seat, player, now + 1).is_empty());
+        let index = vehicle as u16;
+        assert_eq!(
+            engine
+                .ground_exit(&engine.current_ground_vehicle(index).unwrap(), player)
+                .err(),
+            Some("ground_exit_no_qualified_current_candidate")
+        );
+        assert!(!ground_seat_event(engine, false, vehicle, *seat, player, now + 2).is_empty());
+        assert_eq!(own_seat(engine), None, "seat {seat}");
+        assert!(engine.active.as_ref().unwrap().life.is_alive());
+        let feet = feet(engine);
+        assert_eq!(feet.z, 115.);
+        assert!((2. ..2.1).contains(&feet.y), "{feet:?}");
+        let exit = last_event(engine)["decoded"]["exit"].clone();
+        assert_eq!(exit["fallback"], json!(fallback));
+        assert_eq!(exit["candidate_index"], json!(null));
+        assert!(exit["spawn_point"].is_u64());
+        assert_eq!(exit["map"], json!(engine.map_name()));
+    }
+}
+
+#[test]
+fn a_walled_in_domination_apc_lets_its_driver_gunner_and_passengers_out() {
+    let mut engine = domination_engine();
+    gunner_policy(&mut engine);
+    domination_ground_driver::ready_on_foot(&mut engine, 0, 10);
+    assert_blocked_exits(&mut engine, APC, &[0, 1, 9], "alternate_insertion", 20);
+    assert_eq!(engine.ground_driver_owner(8), None);
+    assert!(!gun_granted(&engine));
+}
+
+#[test]
+fn a_walled_in_escort_lets_its_driver_and_passengers_out() {
+    let mut engine = escort_driver_engine_from(acquisition_spawns_beside());
+    // These squads insert on foot and have no alternate.
+    assert_blocked_exits(&mut engine, 0x0100_0004, &[0, 2], "on_foot_spawn", 20);
+    assert_eq!(engine.ground_driver_owner(4), None);
+}
+
+#[test]
+fn a_walled_in_acquisition_apc_lets_its_driver_and_passengers_out() {
+    let (_, value) = v212::acquisition_crew(3, 2, true);
+    let mut spawn = v212::acquisition_crew_spawns(3, 2, true);
+    for point in &mut spawn["maps"][0]["locations"].as_array_mut().unwrap()[..16] {
+        point["position"]["z"] = json!(115.);
+    }
+    let spawns = spawns_from_value(spawn);
+    let mut value = value;
+    value["source"]["spawn_catalog_sha256"] = json!(spawns.source_sha256().unwrap());
+    let mut catalog = Catalog::from_json(&value.to_string(), &spawns).unwrap();
+    let turrets = catalog
+        .creations()
+        .map(|vehicle| {
+            let kind = if catalog.source_spawn_type(vehicle) == Some(9) {
+                crate::ground_turrets::PolicyKind::Escort
+            } else {
+                crate::ground_turrets::PolicyKind::Apc
+            };
+            (
+                vehicle.index,
+                crate::ground_turrets::tests::synthetic_policy(kind, 5),
+            )
+        })
+        .collect();
+    catalog.set_turret_policies(turrets);
+    let apc = catalog
+        .creations()
+        .find(|vehicle| catalog.source_spawn_type(vehicle) == Some(3))
+        .unwrap()
+        .object_id();
+    let mut engine = acquisition_entry::acquisition()
+        .with_match_limits(1, 64)
+        .unwrap();
+    engine.spawn_catalog = Some(spawns);
+    let floor = world_with(&engine, &[]);
+    let mut engine = engine
+        .with_ground_vehicles(catalog)
+        .unwrap()
+        .with_collision_world(floor);
+    domination_ground_driver::ready_on_foot(&mut engine, 0, 10);
+    assert_blocked_exits(&mut engine, apc, &[0, 1, 5], "on_foot_spawn", 20);
+}
+
+#[test]
+fn a_blocked_exit_point_is_replaced_by_a_clear_place_beside_the_vehicle() {
+    let mut engine = domination_engine();
+    seated(&mut engine, 0, 5, 10);
+    // A pillar on the only exit point, (101, 100).
+    let pillar = world_with(&engine, &[([100.6, 2., 99.6], [101.4, 6., 100.4])]);
+    engine.collision_world = Some(pillar);
+    ground_seat_event(&mut engine, false, APC, 5, 0, 30);
+    let feet = feet(&engine);
+    let exit = last_event(&engine)["decoded"]["exit"].clone();
+    assert_eq!(exit["fallback"], json!("nearby_search"));
+    assert_eq!(exit["candidate_index"], json!(0));
+    assert_eq!(exit["position"], json!([feet.x, feet.y, feet.z]));
+    let (dx, dz) = (f64::from(feet.x) - 100., f64::from(feet.z) - 100.);
+    // Off the hull, near the exit point, on the floor and out of the pillar.
+    assert!(
+        dx.hypot(dz) >= 0.99 && (dx - 1.).hypot(dz) <= 3.01,
+        "{feet:?}"
+    );
+    assert!((dx - 1.).abs() >= 0.74 || dz.abs() >= 0.74, "{feet:?}");
+    assert!((2. ..2.1).contains(&feet.y), "{feet:?}");
+}
+
+#[test]
+fn a_clear_place_behind_a_wall_is_not_used() {
+    let mut engine = domination_engine();
+    seated(&mut engine, 0, 5, 10);
+    // The floor beyond the walls is clear and within the search's reach.
+    let cell = world_with(&engine, &CELL);
+    engine.collision_world = Some(cell);
+    ground_seat_event(&mut engine, false, APC, 5, 0, 30);
+    let exit = last_event(&engine)["decoded"]["exit"].clone();
+    assert_eq!(exit["fallback"], json!("alternate_insertion"));
+    assert_eq!(exit["spawn_point"], json!(16));
+    assert_eq!((feet(&engine).x, feet(&engine).z), (115., 115.));
+}
+
+#[test]
+fn a_buried_insertion_is_never_used() {
+    let mut engine = domination_engine();
+    seated(&mut engine, 0, 5, 10);
+    // Solid layers around every insertion: the exit stays refused.
+    let layers = (0..8).map(|n| {
+        let y = 2.5 + 0.5 * f64::from(n);
+        ([110., y, 110.], [119.9, y + 0.1, 119.9])
+    });
+    let boxes: Vec<_> = CELL.into_iter().chain(layers).collect();
+    let buried = world_with(&engine, &boxes);
+    engine.collision_world = Some(buried);
+    assert!(ground_seat_event(&mut engine, false, APC, 5, 0, 30).is_empty());
+    assert_eq!(own_seat(&engine), Some(5));
+    assert_eq!(
+        last_event(&engine)["gameplay_denial"],
+        json!("ground_exit_no_qualified_current_candidate")
+    );
+}
+
+/// One seat request through the bridge, as Horizon sends it: relays go to the
+/// other players' queues and the reply drains them.
+fn bridge(
+    engine: &mut Engine<Vec<u8>>,
+    kind: u16,
+    words: &[u32],
+    player: u16,
+    now: u64,
+) -> Vec<OutboundMessage> {
+    let mut wire = kind.to_be_bytes().to_vec();
+    for word in words {
+        wire.extend(word.to_be_bytes());
+    }
+    let response = engine.handle(
+        Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: format!("synthetic-seat-{player}-{now}"),
+            reservation_id: format!("synthetic-reservation-{player:04}"),
+            world_id: 1,
+            player_id: player,
+            transport: Transport::Udp,
+            direction: Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: protocol::encode_hex(&wire),
+        },
+        Duration::from_millis(now),
+        1,
+    );
+    assert!(response.ok, "{:?}", response.error);
+    response.messages
+}
+
+fn board(engine: &mut Engine<Vec<u8>>, seat: u32, player: u16, now: u64) -> Vec<OutboundMessage> {
+    let character = 0x0380_0000 | u32::from(player);
+    bridge(engine, 0x0216, &[APC, seat, character], player, now)
+}
+
+fn leave(engine: &mut Engine<Vec<u8>>, seat: u32, player: u16, now: u64) -> Vec<OutboundMessage> {
+    let character = 0x0380_0000 | u32::from(player);
+    bridge(engine, 0x0217, &[APC, seat, character, 90], player, now)
+}
+
+/// `player`'s object updates in order, as (sequence, bytes).
+fn frames_for(
+    frames: &[OutboundMessage],
+    player: u16,
+    profile: wire_profile::WireProfile,
+) -> Vec<(u32, Vec<u8>)> {
+    frames
+        .iter()
+        .filter(|frame| frame.player_id == player)
+        .map(|frame| protocol::decode_hex(&frame.payload_hex))
+        .filter_map(|wire| {
+            let update = ObjectUpdate::decode_with_profile(&wire, profile).ok()?;
+            Some((update.header.sequence, wire))
+        })
+        .collect()
+}
+
+/// Whether `wire` is a seat update of `player` alone.
+fn about(wire: &[u8], player: u16, profile: wire_profile::WireProfile) -> bool {
+    mask(wire, profile) == CHARACTER && subject(wire, profile) == u32::from(player)
+}
+
+/// The character a seat update names first.
+fn subject(wire: &[u8], profile: wire_profile::WireProfile) -> u32 {
+    assert_eq!(mask(wire, profile), CHARACTER);
+    let mut bits = BitReader::with_profile(wire, profile);
+    bits.position = profile.header_bits();
+    assert_eq!(bits.read(1), Ok(1));
+    bits.read(16).unwrap()
+}
+
+#[test]
+fn a_seat_grant_follows_the_exit_that_freed_the_seat() {
+    let mut engine = domination_engine();
+    let profile = engine.wire_profile;
+    seated(&mut engine, 0, 5, 10);
+    domination_ground_driver::ready_on_foot(&mut engine, 1, 30);
+    // Player 1 is sent nothing for a moment: its queue keeps the exit.
+    let id = "synthetic-reservation-0001";
+    engine.active.as_mut().unwrap().ready_for_updates = false;
+    leave(&mut engine, 5, 0, 40);
+    let waiting = &mut engine.peers.get_mut(id).unwrap();
+    assert!(
+        waiting
+            .pending_shared
+            .iter()
+            .any(|wire| about(wire, 0, profile))
+    );
+    waiting.ready_for_updates = true;
+
+    let frames = board(&mut engine, 5, 1, 50);
+    assert_eq!(own_seat(&engine), Some(5));
+    let own = frames_for(&frames, 1, profile);
+    let at = |player| {
+        own.iter()
+            .position(|(_, wire)| about(wire, player, profile))
+    };
+    let (exit, grant) = (at(0).expect("the exit"), at(1).expect("the grant"));
+    assert!(exit < grant, "{own:?}");
+    assert!(own.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+    // The other player hears of the grant once.
+    let relayed = frames_for(&frames, 0, profile)
+        .into_iter()
+        .map(|(_, wire)| wire)
+        .chain(
+            engine.peers["synthetic-reservation-0000"]
+                .pending_shared
+                .iter()
+                .cloned(),
+        )
+        .filter(|wire| about(wire, 1, profile))
+        .count();
+    assert_eq!(relayed, 1);
+    // The delivered bytes are what a repeated request would get again.
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.last_seat_transition().as_ref(), Some(&own[grant].1));
+}
+
+#[test]
+fn a_grant_with_an_empty_queue_is_the_direct_reply() {
+    let mut engine = domination_engine();
+    domination_ground_driver::ready_on_foot(&mut engine, 0, 10);
+    assert!(engine.active.as_ref().unwrap().pending_shared.is_empty());
+    let frames = board(&mut engine, 5, 0, 20);
+    let event = last_event(&engine);
+    assert_eq!(event["ordered_seat"], json!(null));
+    assert_eq!(event["messages"][0]["payload_hex"], frames[0].payload_hex);
+}
+
+#[test]
+fn an_exit_does_not_overtake_the_players_own_waiting_grant() {
+    let mut engine = domination_engine();
+    let profile = engine.wire_profile;
+    seated(&mut engine, 0, 6, 10);
+    domination_ground_driver::ready_on_foot(&mut engine, 1, 30);
+    // More waiting updates than one reply may carry.
+    let filler = ground_seats::transition(
+        2,
+        30,
+        7,
+        replication::CharacterState {
+            state: 1,
+            stance: 0,
+            user_data: [0; 3],
+        },
+        None,
+        None,
+        profile,
+    )
+    .unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    while actor.ordinary_shared_len() < actor.shared_queue_limit {
+        actor.queue_shared(filler.clone());
+    }
+    let mut own = frames_for(&board(&mut engine, 5, 1, 40), 1, profile);
+    assert_eq!(own_seat(&engine), Some(5));
+    let actor = engine.active.as_ref().unwrap();
+    assert!(!actor.seat_frames.is_empty(), "still waiting");
+    // A full queue does not evict the player that takes a seat.
+    assert!(!actor.replication_backlogged);
+    assert_eq!(actor.last_seat_transition(), None);
+
+    own.extend(frames_for(&leave(&mut engine, 5, 1, 50), 1, profile));
+    assert_eq!(own_seat(&engine), None);
+    // Refused requests of the player carry the rest of the queue out.
+    let mut now = 60;
+    while !engine.active.as_ref().unwrap().pending_shared.is_empty() {
+        own.extend(frames_for(&leave(&mut engine, 9, 1, now), 1, profile));
+        now += 10;
+        assert!(now < 5000);
+    }
+    assert!(own.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+    let seats: Vec<_> = own
+        .iter()
+        .filter(|(_, wire)| about(wire, 1, profile))
+        .collect();
+    // The grant (no position), then the exit.
+    assert_eq!(seats.len(), 2);
+    assert!(seats[0].1.len() < seats[1].1.len());
+    let actor = engine.active.as_ref().unwrap();
+    assert!(actor.seat_frames.is_empty() && actor.state_frames.is_empty());
+    assert_eq!(actor.last_seat_transition().as_ref(), Some(&seats[1].1));
+}
+
+#[test]
+fn a_full_queue_elsewhere_keeps_no_gunner_in_the_vehicle() {
+    let mut engine = domination_engine();
+    gunner_policy(&mut engine);
+    domination_ground_driver::ready_on_foot(&mut engine, 1, 10);
+    seated(&mut engine, 0, 1, 20);
+    let slow = engine.peers.get_mut("synthetic-reservation-0001").unwrap();
+    slow.ready_for_updates = false;
+    while slow.ordinary_shared_len() < slow.shared_queue_limit {
+        slow.queue_shared(vec![0]);
+    }
+    assert!(!ground_seat_event(&mut engine, false, APC, 1, 0, 40).is_empty());
+    assert_eq!(own_seat(&engine), None);
+    assert!(!gun_granted(&engine));
+    // Taking the gun still waits for room.
+    let slow = engine.peers.get_mut("synthetic-reservation-0001").unwrap();
+    slow.replication_backlogged = false;
+    assert!(ground_seat_event(&mut engine, true, APC, 1, 0, 41).is_empty());
+    assert_eq!(
+        last_event(&engine)["gameplay_denial"],
+        json!("ground_turret_publication_budget_exceeded")
+    );
+}
