@@ -179,9 +179,21 @@ Same setup as above, with coalescing on (the production configuration):
 Every run had zero tick errors, evictions and backlog. With 20 Hz bot steps
 and rings, near bots reach a client at 20 Hz for 50% more bytes than today,
 against nearly three times as many without rings. The message rate stays
-within about 10% either way. The step runs ran four at a time on one machine
-(tick 13–16 ms mean against 12–15 ms alone; bot phase 5.5–6.9 ms against
-3.9–5.7 ms), so measure tick cost alone before choosing a bot step.
+within about 10% either way. Tick cost, each run alone on an Apple M4 Pro with rings on (9,601 measured
+ticks each):
+
+| Bot step | Tick mean / p50 / p99 (ms) | Ticks over 50 ms | Bots phase mean / p99 (ms) |
+|---|---|---|---|
+| 250 ms | 14.3 / 8.3 / 65.2 | 148 | 5.3 / 31.6 |
+| 100 ms | 13.3 / 8.9 / 44.7 | 93 | 5.1 / 22.4 |
+| 50 ms | 14.0 / 9.9 / 44.5 | 81 | 6.0 / 24.7 |
+
+A 50 ms step adds about 1.6 ms to the median tick and 0.7 ms to the mean bots
+phase. It adds no ticks over 50 ms. Every run has the same slow tail (p99.9
+about 475 ms), which comes from bot route planning and from the simulation
+waiting for its cover and spawn-route workers. Live servers run those workers
+beside the tick. Each setting had one run on fast hardware, so check
+`--tick-telemetry` on the test server before using a faster step live.
 
 ## Status and checks before live use
 
