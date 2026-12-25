@@ -895,16 +895,7 @@ pub(crate) fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
 /// The queue is empty.
 fn crewed() -> (Engine<Vec<u8>>, u16, u16) {
     let (mut engine, bot) = fixture(2);
-    let spawns = engine.spawn_catalog.as_ref().unwrap().source_sha256();
-    engine.character_damage_rules = Some(
-        character_damage_rules::Rules::from_json(
-            &json!({"schema_version":1,"application_id":20231,"map_name":engine.map_name(),
-                "game_type":2,"friendly_fire_multiplier":1.,
-                "provenance":{"spawn_catalog_sha256":spawns.unwrap(),"source":"synthetic"}})
-            .to_string(),
-        )
-        .unwrap(),
-    );
+    qualify_damage(&mut engine);
     arm(&mut engine);
     let armed = human_kill_reward_tests::fixture().active.take().unwrap();
     let actor = engine.active.as_mut().unwrap();
@@ -919,7 +910,21 @@ fn crewed() -> (Engine<Vec<u8>>, u16, u16) {
     (engine, bot, mate)
 }
 
-fn character(index: u16) -> u32 {
+/// What damage an effect that is not a shot does.
+pub(crate) fn qualify_damage(engine: &mut Engine<Vec<u8>>) {
+    let spawns = engine.spawn_catalog.as_ref().unwrap().source_sha256();
+    engine.character_damage_rules = Some(
+        character_damage_rules::Rules::from_json(
+            &json!({"schema_version":1,"application_id":20231,"map_name":engine.map_name(),
+                "game_type":2,"friendly_fire_multiplier":1.,
+                "provenance":{"spawn_catalog_sha256":spawns.unwrap(),"source":"synthetic"}})
+            .to_string(),
+        )
+        .unwrap(),
+    );
+}
+
+pub(crate) fn character(index: u16) -> u32 {
     0x0380_0000 | u32::from(index)
 }
 

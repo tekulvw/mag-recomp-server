@@ -3,7 +3,10 @@ use super::*;
 pub use crate::bot_objectives::ObjectivePolicy;
 use development_bot_movement::{DropAdmission, DropPassage, DropPhase};
 use development_target::{BotPhase, BotRuntime, Target};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,7 +155,8 @@ pub(crate) struct BotRegistry {
     total: usize,
     pub(super) bots: BTreeMap<u16, WorldBot>,
     generations: BTreeMap<u16, u32>,
-    known: BTreeMap<String, BTreeSet<u16>>,
+    /// Shared with staged character effects, which capture it in every tick.
+    known: Arc<BTreeMap<String, BTreeSet<u16>>>,
     /// Per recipient, the FIFO frame number (counted like
     /// `shared_frames_drained`) through which its latest paced batch of bot
     /// snapshots is queued. The next batch waits until that frame drains.
@@ -1939,13 +1943,14 @@ impl<W: Write> Engine<W> {
     }
     /// Give bot `index`'s whole state once more to the clients that know it but
     /// miss an update sent now, such as one on its deploy screen: each gets a
-    /// new snapshot when it is ready ([`Self::tick_bots`]). Staged work may ask
-    /// for this too: if it is dropped, the snapshot only repeats what is known.
+    /// new snapshot when it is ready ([`Self::tick_bots`]).
     pub(crate) fn show_bot_again(&mut self, index: u16) {
         let gate = self.shared_drain_gate();
         for recipient in self.peers.values().chain(self.active.iter()) {
             if !gate.admits(recipient)
-                && let Some(known) = self.bot_registry.known.get_mut(&recipient.reservation.id)
+                && self.bot_registry.shown_to(&recipient.reservation.id, index)
+                && let Some(known) =
+                    Arc::make_mut(&mut self.bot_registry.known).get_mut(&recipient.reservation.id)
             {
                 known.remove(&index);
             }
@@ -2022,7 +2027,7 @@ impl<W: Write> Engine<W> {
                     recipient.queue_uncounted(std::slice::from_ref(&packet));
                 }
             }
-            for known in self.bot_registry.known.values_mut() {
+            for known in Arc::make_mut(&mut self.bot_registry.known).values_mut() {
                 known.remove(&index);
             }
             self.bot_registry.stats_publication.retire(index);
@@ -2136,9 +2141,7 @@ impl<W: Write> Engine<W> {
             .filter(|a| a.initial_objects.is_some() && gate.admits(a))
             .map(|a| a.reservation.id.clone())
             .collect();
-        self.bot_registry
-            .known
-            .retain(|id, _| recipients.contains(id));
+        Arc::make_mut(&mut self.bot_registry.known).retain(|id, _| recipients.contains(id));
         self.bot_registry
             .snapshot_batch_through
             .retain(|id, _| recipients.contains(id));
@@ -2159,7 +2162,9 @@ impl<W: Write> Engine<W> {
             // world, with 255 bots publishing behind them, overflowed its bound
             // within two seconds. Snapshots therefore go in batches, each queued
             // once the previous one has drained.
-            let known = self.bot_registry.known.entry(id.clone()).or_default();
+            let known = Arc::make_mut(&mut self.bot_registry.known)
+                .entry(id.clone())
+                .or_default();
             let missing = self.bot_registry.bots.len().saturating_sub(known.len());
             let batch_drained = self
                 .bot_registry
@@ -4399,9 +4404,11 @@ impl<W: Write> Engine<W> {
         for index in seated {
             registry.bots.remove(&index);
             registry.reservations.remove(&index);
-            registry.known.values_mut().for_each(|known| {
-                known.remove(&index);
-            });
+            Arc::make_mut(&mut registry.known)
+                .values_mut()
+                .for_each(|known| {
+                    known.remove(&index);
+                });
             registry.stats_publication.retire(index);
         }
         self.revoke_stale_bot_turrets();
@@ -4410,7 +4417,7 @@ impl<W: Write> Engine<W> {
         self.bot_registry.bots.clear();
         self.forget_crews();
         self.revoke_stale_bot_turrets();
-        self.bot_registry.known.clear();
+        self.bot_registry.known = Default::default();
         self.bot_registry.stats_publication = Default::default();
         self.bot_registry.reservations.clear();
         self.bot_registry.director = Default::default();
@@ -5002,6 +5009,7 @@ pub(crate) mod healing_reward_relationship_tests;
 pub(crate) struct CharacterDamageCandidate {
     bots: BTreeMap<u16, WorldBot>,
     reservations: BTreeMap<u16, (crate::actor_collision::Reservation, Duration)>,
+    known: Arc<BTreeMap<String, BTreeSet<u16>>>,
 }
 #[cfg(test)]
 impl BotRegistry {
@@ -5023,7 +5031,9 @@ impl BotRegistry {
     }
     /// The bots a recipient holds snapshots of, for a test to set.
     pub(crate) fn known_for_test(&mut self, reservation_id: &str) -> &mut BTreeSet<u16> {
-        self.known.entry(reservation_id.to_owned()).or_default()
+        Arc::make_mut(&mut self.known)
+            .entry(reservation_id.to_owned())
+            .or_default()
     }
 }
 impl BotRegistry {
@@ -5038,11 +5048,13 @@ impl BotRegistry {
         CharacterDamageCandidate {
             bots: self.bots.clone(),
             reservations: self.reservations.clone(),
+            known: self.known.clone(),
         }
     }
     pub(crate) fn install_character_damage_candidate(&mut self, state: CharacterDamageCandidate) {
         self.bots = state.bots;
         self.reservations = state.reservations;
+        self.known = state.known;
     }
 }
 

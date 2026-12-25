@@ -871,6 +871,8 @@ struct EffectState {
     bots: bot_registry::CharacterDamageCandidate,
     /// The turrets of those bots: one that dies in its seat gives up its gun.
     bot_turrets: std::collections::BTreeMap<u16, crate::hospital_turrets::Runtime>,
+    /// What the bots at those guns were doing. Without bot crews there are none.
+    gunners: bot_gunners::Guns,
     rewards: std::collections::BTreeMap<String, progression::RewardEvent>,
     reward_order: std::collections::VecDeque<String>,
 }
@@ -890,6 +892,7 @@ impl EffectState {
                 .collect(),
             bots: engine.bot_registry.character_damage_candidate(),
             bot_turrets: engine.bot_turrets(),
+            gunners: engine.bot_gunners.guns.clone(),
             rewards: engine.pending_rewards.clone(),
             reward_order: engine.reward_order.clone(),
         }
@@ -919,6 +922,7 @@ impl EffectState {
             .bot_registry
             .install_character_damage_candidate(self.bots);
         engine.restore_bot_turrets(self.bot_turrets);
+        engine.bot_gunners.guns = self.gunners;
         engine.pending_rewards = self.rewards;
         engine.reward_order = self.reward_order;
     }

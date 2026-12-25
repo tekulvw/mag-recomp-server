@@ -2,7 +2,9 @@
 //! and what clients see of the gun. Weapon, muzzle and geometry are invented.
 use super::*;
 use crate::{
-    bot_seats::tests::{at, clear_queue, fixture, life, position, records, stand, turret},
+    bot_seats::tests::{
+        at, character, clear_queue, fixture, life, position, qualify_damage, records, stand, turret,
+    },
     bot_shots::tests::armed,
     dynamic_collision::Pose,
     hospital_turret_wire::decode_objects,
@@ -1103,6 +1105,82 @@ fn a_client_that_is_away_is_not_disconnected_by_guns_left_half_empty() {
     assert_eq!(gun.primary, Some(primary(version, MAGAZINE, false)));
     assert_eq!((gun.yaw, gun.pitch), (turned.yaw, turned.pitch));
     assert_eq!(owner.unwrap().2, u16::MAX);
+}
+
+/// All that a gunner's death touches, beside the bot and its turret.
+fn around_the_gun(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
+    let people = engine.active.iter().chain(engine.peers.values());
+    let clients: Vec<_> = people
+        .map(|actor| {
+            (
+                engine
+                    .bot_registry
+                    .known_bots(&actor.reservation.id)
+                    .cloned(),
+                actor.created_bots.clone(),
+                actor.pending_shared.clone(),
+                (actor.state_frames.clone(), actor.absent_frames.clone()),
+                (actor.missed_guns.clone(), actor.replication_backlogged),
+            )
+        })
+        .collect();
+    (engine.bot_gunners.guns.clone(), clients)
+}
+
+/// A gunner's death is prepared before it is recorded. If it comes to nothing,
+/// the bot shoots on as if it had not been.
+#[test]
+fn a_gunners_death_that_comes_to_nothing_leaves_no_trace() {
+    use acquisition_character_effects::{Request, Target};
+    for recorded in [false, true] {
+        let (mut engine, bot, player) = manned();
+        qualify_damage(&mut engine);
+        policy(&mut engine).accuracy_per_mille = 0;
+        let away = crate::bot_crews::tests::join(&mut engine, player + 1);
+        engine.bot_registry.known_for_test(&away).insert(bot);
+        let peer = engine.peers.get_mut(&away).unwrap();
+        peer.created_bots = Arc::new([bot].into());
+        peer.ready_for_updates = false;
+        run(&mut engine, 1000, 2200);
+        let gun = &engine.bot_gunners.guns[&GUN];
+        assert!(gun.ammo < MAGAZINE && gun.shot_number > 0);
+        let victim = Target {
+            character_id: character(bot),
+            generation: life(&engine, bot),
+            world: engine.active.as_ref().unwrap().reservation.world,
+        };
+        let prepare = |engine: &mut World, native: &_| {
+            let gas = Request::AirStrikeGas {
+                raw_hp: 900.,
+                from_direction: [0., -1., 0.],
+                attacker: character(bot + 1),
+            };
+            engine
+                .prepare_acquisition_character_effects(&[(victim, gas)], native, at(2200))
+                .unwrap()
+        };
+        let before = around_the_gun(&engine);
+        let mut native = engine.owned_acquisition_characters();
+        drop(prepare(&mut engine, &native));
+        assert_eq!(around_the_gun(&engine), before);
+
+        let candidate = prepare(&mut engine, &native);
+        if !recorded {
+            engine.max_log = engine.written;
+        }
+        let result = engine.record_acquisition_character_effects(candidate, &mut native, 1);
+        if !recorded {
+            assert_eq!(result.err(), Some("log_limit_reached"));
+            assert_eq!(around_the_gun(&engine), before);
+            continue;
+        }
+        result.unwrap();
+        assert!(engine.bot_gunners.guns.is_empty());
+        let known = engine.bot_registry.known_bots(&away).unwrap();
+        assert!(!known.contains(&bot));
+        let told = &engine.active.as_ref().unwrap().state_frames;
+        assert!(!told.is_empty());
+    }
 }
 
 #[test]

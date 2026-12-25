@@ -343,10 +343,12 @@ fn primary(version: u8, ammo_count: u8, reloading: bool) -> InventoryItem {
     }
 }
 
+pub(crate) type Guns = BTreeMap<u16, GunnerState>;
+
 /// The gunners at work, by turret.
 #[derive(Debug, Default)]
 pub(crate) struct Gunners {
-    guns: BTreeMap<u16, GunnerState>,
+    pub(crate) guns: Guns,
     /// The turret whose turn is next when there are not enough rays for all.
     cursor: u16,
     /// The reservations that missed an update of the guns. Each gets the whole

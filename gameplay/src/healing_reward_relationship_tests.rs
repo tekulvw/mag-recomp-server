@@ -407,9 +407,7 @@ fn human_medkit_native_request_heals_living_registry_bot_with_ai_healing_off() {
     let healer = engine.active.as_mut().unwrap();
     let before_frames = healer.pending_shared.len();
     healer.pending_shared.push_back(creation.clone());
-    engine
-        .bot_registry
-        .known
+    std::sync::Arc::make_mut(&mut engine.bot_registry.known)
         .entry(healer.reservation.id.clone())
         .or_default()
         .insert(bot);
