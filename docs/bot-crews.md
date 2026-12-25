@@ -108,7 +108,9 @@ takes it away from there.
 **The first bots of both sides come in only once the match has started and its bunkers
 stand.** Usually that is long before their first wave. But while a match still waits for
 more players to start, no bots are there. With the setting off they come in earlier, as
-before.
+before. So a server that fills up with bots should start its matches with one player:
+where it needs more (`minimumPlayers` in the Helm chart, 2 by default), a single player
+walks an empty map until another joins.
 
 This is only for a side's first bots of a match, and again after a map change or in a
 new match. If they come in over several ticks, because start points are taken, guns
@@ -393,9 +395,22 @@ A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailab
   `object_index`, `generation`, `bunker_index`, `from_seat`, `to_seat` and
   `reason`, and a `code` that says why. It stays where it is and tries again on
   every world tick. Each code is recorded once per gun, and again only after the
-  gun's bot was asked for something else or moved. The code to expect is
-  `hospital_turret_publication_budget_exceeded`: a client is too far behind to be
-  sent the turret's new owner.
+  gun's bot was asked for something else or moved.
+- The codes in `bot_seat_refused`, in a `bot_crew_released` with `gun_refused` and in
+  the `failures` of a `bot_crew_unreachable`:
+
+  | `code` | |
+  |---|---|
+  | `hospital_turret_publication_budget_exceeded` | a client is too far behind to be sent the turret's new owner; tried again on every tick. The one to expect |
+  | `bot_seat_bot_busy` | the bot is on a ladder, under a parachute, held by the test-only placement file or at other work; tried again on every tick |
+  | `bot_seat_occupied`, `bot_seat_bunker_full` | somebody has the seat, or every place in the bunker is taken |
+  | `bot_seat_turret_destroyed`, `bot_seat_bunker_not_operational` | the turret is wrecked, or the bunker destroyed |
+  | `bot_seat_side_mismatch` | the bunker belongs to the other side now |
+  | `hospital_turret_bot_grants_exhausted` | the turret has been taken about 200 times and is left to players |
+  | `bot_not_alive` | the bot is dead or downed |
+  | `bot_seat_exit_unavailable` | the server knows no position to put the bot at |
+
+  Any other code points to a fault in the server or its data.
 - A bot that dies in its seat, or whose place a joining player takes, has no
   `bot_seat` row for it. The post's `bot_crew_released` names the reason.
 - Once the match has a result, bots stay in the seats they have, and those on their
