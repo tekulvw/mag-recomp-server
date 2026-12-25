@@ -8,7 +8,7 @@ use crate::{
     seated_death::tests::{Terminal, decode},
     spawn_progression::dispatch,
     structures::domination_bunker_seat_tests::{
-        destroy_hospital as destroy, empty_health, fixture_for_mode,
+        destroy_hospital as destroy, empty_health, fixture_for_mode, place_exit,
     },
 };
 
@@ -207,7 +207,8 @@ fn denial(engine: &World) -> Option<String> {
     row["gameplay_denial"].as_str().map(str::to_owned)
 }
 
-/// What a move that does not happen must leave as it was.
+/// What a move that does not happen must leave as it was. That it was refused
+/// may be remembered.
 fn look(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
     let bots: Vec<_> = engine
         .bot_registry
@@ -227,12 +228,20 @@ fn look(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
             )
         })
         .collect();
-    (
-        bots,
-        players,
-        turret(engine, 5).clone(),
-        engine.bot_crews.clone(),
-    )
+    let posts: Vec<_> = engine
+        .bot_crews
+        .posts
+        .iter()
+        .map(|post| {
+            (
+                post.seat,
+                post.duty,
+                post.declined.clone(),
+                post.last_player,
+            )
+        })
+        .collect();
+    (bots, players, turret(engine, 5).clone(), posts)
 }
 
 /// One request, as the client's fields.
@@ -858,7 +867,9 @@ fn a_life_that_would_not_start_in_the_bunker_moves_no_bot() {
             .unwrap();
         let decoded =
             event_decode::DecodedEvent::with_profile(&wire, PLAYER, engine.wire_profile, false);
-        engine.make_room_for_player(&decoded, at(1000), 1).unwrap();
+        engine
+            .make_room_for_player(&decoded, true, at(1000), 1)
+            .unwrap();
         assert_eq!(look(&engine), before, "{why}");
     }
 }
@@ -1271,4 +1282,314 @@ fn a_world_tick_runs_the_posts() {
     let timing = engine.take_tick_timing().unwrap();
     let crews = timing.get(tick_timing::Phase::BotsCrews);
     assert!(crews > Duration::ZERO && crews <= timing.get(tick_timing::Phase::Bots));
+}
+
+/// The match has a result; players may still move about for a while.
+fn end_match(engine: &mut World) {
+    engine.match_terminal = Some(match_flow::MatchTerminal {
+        world_id: 1,
+        match_id: "synthetic-match".into(),
+        reason: "synthetic".into(),
+        reservation_ids: Vec::new(),
+    });
+}
+
+#[test]
+fn once_the_match_has_ended_no_post_moves_its_bot() {
+    type Prepare = fn(&mut World);
+    let cases: [(&str, Prepare); 3] = [
+        ("a player comes near", |engine| walk(engine, 4.)),
+        ("the yield is over", |engine| {
+            walk(engine, 4.);
+            tick(engine, 1050);
+        }),
+        ("a player has the gun, and no place to stand", |engine| {
+            board(engine, 5, 0, 1000);
+            engine.collision_world = Some(world(engine.map_name(), &[[10., 10., 34., 34.]]));
+        }),
+    ];
+    for (what, prepare) in cases {
+        let (mut engine, _) = manned(2);
+        prepare(&mut engine);
+        let playing = look(&engine);
+        end_match(&mut engine);
+        let written = engine.writer.len();
+        for ms in [11_050, 60_000] {
+            tick(&mut engine, ms);
+        }
+        assert_eq!(look(&engine), playing, "{what}");
+        assert_eq!(engine.writer.len(), written, "{what}");
+        // The match is all that stopped it.
+        engine.match_terminal = None;
+        tick(&mut engine, 60_050);
+        assert_ne!(look(&engine), playing, "{what}");
+    }
+}
+
+/// (reason, code) of every refused move.
+fn refusals(engine: &World) -> Vec<(String, String)> {
+    records(engine, "bot_seat_refused")
+        .iter()
+        .map(|row| {
+            let text = |key: &str| row[key].as_str().unwrap().to_owned();
+            (text("reason"), text("code"))
+        })
+        .collect()
+}
+
+fn refused(reason: &str, code: &str) -> (String, String) {
+    (reason.to_owned(), code.to_owned())
+}
+
+/// The bot can leave hospital 5 nowhere, or it can again. Only positions no
+/// real hospital or bot has can do this: any other bot leaves, dead or alive.
+fn block_exit(engine: &mut World, bot: u16, blocked: bool) {
+    let [x, y, z] = MOUNT;
+    let x = if blocked { 5000. } else { x };
+    place_exit(engine, 5, [x, y, z]);
+    let held = engine.bot_registry.bots.get_mut(&bot).unwrap();
+    held.target.position.x = x;
+}
+
+#[test]
+fn a_return_that_is_refused_is_recorded_once_until_something_changes() {
+    let backlog = |engine: &mut World, client: &str, on| {
+        let peer = engine.peers.get_mut(client).unwrap();
+        peer.replication_backlogged = on;
+    };
+    let (mut engine, bot) = manned(2);
+    let client = join(&mut engine, OTHERS);
+    walk(&mut engine, 4.);
+    tick(&mut engine, 1050);
+    backlog(&mut engine, &client, true);
+    for ms in (11_050..12_000).step_by(50) {
+        tick(&mut engine, ms);
+    }
+    let budget = refused(
+        "gun_not_taken",
+        "hospital_turret_publication_budget_exceeded",
+    );
+    assert_eq!(refusals(&engine), std::slice::from_ref(&budget));
+    let row = records(&engine, "bot_seat_refused").pop().unwrap();
+    assert_eq!(
+        row,
+        json!({"op":"bot_seat_refused","timestamp_ms":11_050,"object_index":bot,
+            "generation":bot_life(&engine, bot),"bunker_index":5,"from_seat":1,"to_seat":0,
+            "reason":"gun_not_taken","code":"hospital_turret_publication_budget_exceeded",
+            "sequence":row["sequence"],"unix_seconds":1})
+    );
+    // It goes back, yields to the player's next approach, and is held up anew.
+    backlog(&mut engine, &client, false);
+    tick(&mut engine, 12_000);
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+    walk(&mut engine, 9.);
+    tick(&mut engine, 12_050);
+    walk(&mut engine, 4.);
+    tick(&mut engine, 12_100);
+    assert_eq!(bot_seat(&engine, bot), Some(1));
+    backlog(&mut engine, &client, true);
+    for ms in [22_100, 22_150] {
+        tick(&mut engine, ms);
+    }
+    assert_eq!(refusals(&engine), [budget.clone(), budget]);
+}
+
+#[test]
+fn a_bot_that_cannot_give_way_is_recorded_once_per_code() {
+    // A player has the gun, and the bot cannot leave its passenger seat.
+    let (mut engine, bot) = manned(2);
+    board(&mut engine, 5, 0, 1000);
+    block_exit(&mut engine, bot, true);
+    for ms in (1050..2000).step_by(50) {
+        tick(&mut engine, ms);
+    }
+    assert_eq!(bot_seat(&engine, bot), Some(1));
+    let no_exit = "bot_seat_exit_unavailable";
+    assert_eq!(refusals(&engine), [refused("player_took_gun", no_exit)]);
+    let row = records(&engine, "bot_seat_refused").pop().unwrap();
+    assert_eq!(
+        (&row["from_seat"], &row["to_seat"]),
+        (&json!(1), &json!(null))
+    );
+    block_exit(&mut engine, bot, false);
+    tick(&mut engine, 2000);
+    assert_eq!(bot_seat(&engine, bot), None);
+    assert_eq!(refusals(&engine).len(), 1);
+
+    // The bunker is full, so the gunner could only leave: the same player
+    // comes, goes and comes back.
+    let (mut engine, bot, _) = full(11, false);
+    block_exit(&mut engine, bot, true);
+    for id in engine.peers.values_mut() {
+        // Nobody aboard may have the gun.
+        id.ready_for_updates = false;
+    }
+    let wanted = refused("player_wants_gun", no_exit);
+    for (distance, count) in [(4., 1), (20., 1), (4., 2)] {
+        walk(&mut engine, distance);
+        for ms in [1000, 1050] {
+            tick(&mut engine, ms);
+        }
+        assert_eq!(refusals(&engine), vec![wanted.clone(); count]);
+    }
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+    // Asking for the seat is refused for the same reason: nothing new.
+    walk(&mut engine, 1.);
+    ask(&mut engine, 5, 0, 1100);
+    assert_eq!(denial(&engine).as_deref(), Some("bunker_seat_occupied"));
+    assert_eq!(refusals(&engine).len(), 2);
+}
+
+#[test]
+fn a_request_a_bot_cannot_make_room_for_is_recorded() {
+    // A client's queue has no room for the bot's update and the grant.
+    let (mut engine, bot) = manned(2);
+    let id = join(&mut engine, OTHERS);
+    let peer = engine.peers.get_mut(&id).unwrap();
+    peer.shared_queue_limit = 4;
+    peer.pending_shared.clear();
+    for _ in 0..3 {
+        peer.queue_shared(Vec::new());
+    }
+    walk(&mut engine, 1.);
+    for ms in [1000, 1010] {
+        ask(&mut engine, 5, 0, ms);
+        assert_eq!(denial(&engine).as_deref(), Some("bunker_seat_occupied"));
+    }
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+    let budget = "hospital_turret_publication_budget_exceeded";
+    assert_eq!(refusals(&engine), [refused("player_took_seat", budget)]);
+}
+
+#[test]
+fn a_refused_refusal_record_changes_nothing() {
+    let (mut engine, bot) = manned(2);
+    board(&mut engine, 5, 0, 1000);
+    block_exit(&mut engine, bot, true);
+    let before = (look(&engine), engine.bot_crews.clone());
+    let limit = engine.max_log;
+    engine.max_log = 0;
+    assert_eq!(engine.tick_bot_crews(at(1050), 1), Err("log_limit_reached"));
+    assert_eq!((look(&engine), engine.bot_crews.clone()), before);
+    // It is still to be recorded.
+    engine.max_log = limit;
+    engine.failed = false;
+    tick(&mut engine, 1100);
+    assert_eq!(refusals(&engine).len(), 1);
+}
+
+#[test]
+fn a_life_that_starts_aboard_waits_behind_a_bots_queued_exit() {
+    // The bot left before the life was due, so nobody has to make room.
+    let (mut engine, _, mate) = full(10, true);
+    let mate = mate.unwrap();
+    engine.unseat_bot(mate, "test", at(990), 1).unwrap();
+    assert!(!engine.active.as_ref().unwrap().ordered_health_pending);
+    let replies = due(&mut engine, 1000);
+    assert_eq!(player_seat(&engine), Some((5, 12)));
+    let actor = engine.active.as_ref().unwrap();
+    let spawn = actor.spawn_delta.as_ref().unwrap();
+    let left = actor.pending_shared.iter().position(|wire| {
+        decode(wire, engine.wire_profile).is_some_and(|update| update.character == mate)
+    });
+    let spawned = actor.pending_shared.iter().position(|wire| wire == spawn);
+    assert!(left.is_some() && left < spawned, "{left:?} {spawned:?}");
+    let hex = protocol::encode_hex(spawn);
+    assert!(replies.iter().all(|reply| reply.payload_hex != hex));
+    // Its health and its seat changes wait for it in turn.
+    assert!(actor.seat_update_waiting() && actor.ordered_health_pending);
+
+    // Without crews no bot sits there, and the life goes out at once.
+    let (mut engine, _) = fixture(2);
+    engine.v212 = None;
+    let actor = engine.active.as_mut().unwrap();
+    actor.queue_shared(vec![0]);
+    let replies = due(&mut engine, 1000);
+    assert_eq!(player_seat(&engine), Some((5, 12)));
+    let actor = engine.active.as_ref().unwrap();
+    let hex = protocol::encode_hex(actor.spawn_delta.as_ref().unwrap());
+    assert!(replies.iter().any(|reply| reply.payload_hex == hex));
+}
+
+#[test]
+fn only_an_update_that_can_start_the_life_moves_a_bot() {
+    // (transport, client index, NAK, object mask)
+    let mut moved = Vec::new();
+    for (why, (transport, client_index, nak_sequence, object_type_mask)) in [
+        ("over TCP", (Transport::Tcp, 0, 0, 0)),
+        ("another client's", (Transport::Udp, 1, 0, 0)),
+        ("asks for a resend", (Transport::Udp, 0, 1, 0)),
+        ("unreadable", (Transport::Udp, 0, 0, 1 << 9)),
+        ("starts it", (Transport::Udp, 0, 0, 0)),
+    ] {
+        let (mut engine, _, mate) = full(10, true);
+        let actor = engine.active.as_mut().unwrap();
+        actor.squad_spawn = 1;
+        actor.life = CharacterLife::AwaitingRespawn { generation: 1 };
+        actor.pending_spawn_deadline = Some(at(1000));
+        let header = replication::UpdateHeader {
+            sequence: actor.latest_owner_sequence + 1,
+            nak_sequence,
+            client_index,
+            object_type_mask,
+            timestamp_ms: 1000,
+        };
+        let input = events::EventInput {
+            reservation_id: actor.reservation.id.clone(),
+            world_id: actor.reservation.world,
+            player_id: PLAYER,
+            transport,
+            direction: Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: String::new(),
+        };
+        let mut bits = replication::BitWriter::with_profile(engine.wire_profile);
+        header.encode(&mut bits).unwrap();
+        if object_type_mask != 0 {
+            // It has an object of a type no client may report.
+            bits.write(1, 1).unwrap();
+        }
+        let wire = bits.finish();
+        let decoded =
+            event_decode::DecodedEvent::with_profile(&wire, PLAYER, engine.wire_profile, false);
+        // Whatever the update itself is answered with.
+        let _ = engine.handle_event(input, &decoded, at(1000), 1);
+        if bot_seat(&engine, mate.unwrap()).is_none() {
+            moved.push(why);
+        }
+    }
+    assert_eq!(moved, ["starts it"]);
+}
+
+#[test]
+fn every_client_sees_the_bot_leave_before_the_player_sits_down() {
+    let (mut engine, bot) = manned(2);
+    let ready = join(&mut engine, OTHERS);
+    let loading = join(&mut engine, OTHERS + 1);
+    engine.bot_registry.known_for_test(&ready).insert(bot);
+    engine.bot_registry.known_for_test(&loading).insert(bot);
+    engine.peers.get_mut(&loading).unwrap().ready_for_updates = false;
+    for peer in engine.peers.values_mut() {
+        peer.pending_shared.clear();
+    }
+    board(&mut engine, 5, 0, 1000);
+    assert_eq!(player_seat(&engine), Some((5, 0)));
+    let told = |id: &str| -> Vec<Terminal> {
+        engine.peers[id]
+            .pending_shared
+            .iter()
+            .filter_map(|wire| decode(wire, engine.wire_profile))
+            .collect()
+    };
+    let order = told(&ready);
+    let (left, seated) = left_then_seated(&order, bot, PLAYER, 0);
+    assert!(left < seated, "{order:?}");
+    // One that is loading is told of the gun alone; it meets the bot later.
+    let order = told(&loading);
+    let (left, seated) = left_then_seated(&order, u16::MAX, PLAYER, 0);
+    assert!(left < seated, "{order:?}");
+    for id in [&ready, &loading] {
+        assert_eq!(told(id).last().unwrap().bunker, Some((5, PLAYER, PLAYER)));
+    }
 }

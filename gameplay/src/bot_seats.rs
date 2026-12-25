@@ -289,8 +289,8 @@ impl<W: Write> Engine<W> {
     }
 
     /// Move `bot` out of the way of a player: to a free passenger seat of its
-    /// hospital `index` if it `may_stay`, else out on foot. Returns whether it
-    /// moved; only a failed record is an error.
+    /// hospital `index` if it `may_stay`, else out on foot. Returns why it did
+    /// not move, or None once it has; only a failed record is an error.
     pub(crate) fn bot_gives_way(
         &mut self,
         bot: u16,
@@ -299,19 +299,19 @@ impl<W: Write> Engine<W> {
         reason: &'static str,
         now: Duration,
         wall: u64,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<Option<&'static str>, &'static str> {
         let free = self.free_bunker_passenger_seat(index).filter(|_| may_stay);
         if let Some(seat) = free {
             match self.seat_bot(bot, index, seat, reason, now, wall) {
-                Ok(()) => return Ok(true),
+                Ok(()) => return Ok(None),
                 Err(code) if self.failed => return Err(code),
                 Err(_) => {}
             }
         }
         match self.unseat_bot(bot, reason, now, wall) {
-            Ok(_) => Ok(true),
+            Ok(_) => Ok(None),
             Err(code) if self.failed => Err(code),
-            Err(_) => Ok(false),
+            Err(code) => Ok(Some(code)),
         }
     }
 

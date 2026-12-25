@@ -138,10 +138,12 @@ impl<W: Write> Engine<W> {
     /// If only a bot keeps the active player from the seat it asks for, or
     /// from the hospital its due life starts in, move that bot now. The bot's
     /// update is recorded and queued on its own before the player's event is
-    /// planned, so the player's grant waits behind it.
+    /// planned, so the player's grant waits behind it. A life starts only from
+    /// an update on the owner's route.
     pub(crate) fn make_room_for_player(
         &mut self,
         decoded: &DecodedEvent<'_>,
+        accepted_owner_route: bool,
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
@@ -151,16 +153,20 @@ impl<W: Write> Engine<W> {
         match &decoded.message {
             Ok(protocol::GameMessage::MountSeat(request)) => {
                 if let Some((index, bot, may_stay)) = self.bot_in_requested_seat(*request, now) {
-                    self.bot_makes_room(bot, index, may_stay, now, wall)?;
+                    if request.seat_id == 0
+                        && let Err(code) = self.room_for_bot_and_gun_updates()
+                    {
+                        self.note_refused_request(bot, code, now, wall)?;
+                    } else {
+                        self.bot_makes_room(bot, index, may_stay, now, wall)?;
+                    }
                 }
             }
-            Ok(protocol::GameMessage::ObjectUpdate(_)) => {
-                if let Some((index, bot)) = self.bot_in_due_life_place(now)
-                    && self.bot_makes_room(bot, index, false, now, wall)?
-                    && let Some(active) = &mut self.active
+            _ if accepted_owner_route => {
+                if let Some((update, _)) = decoded.owner_update()
+                    && let Some((index, bot)) = self.bot_in_due_life_place(update.header, now)
                 {
-                    // The life starts in the seat the bot's update frees.
-                    active.ordered_health_pending |= !active.pending_shared.is_empty();
+                    self.bot_makes_room(bot, index, false, now, wall)?;
                 }
             }
             _ => {}
@@ -175,12 +181,24 @@ impl<W: Write> Engine<W> {
         may_stay: bool,
         now: Duration,
         wall: u64,
-    ) -> Result<bool, &'static str> {
-        let moved = self.bot_gives_way(bot, index, may_stay, "player_took_seat", now, wall)?;
-        if moved {
-            self.bot_crews.gave_way(bot, now);
+    ) -> Result<(), &'static str> {
+        match self.bot_gives_way(bot, index, may_stay, "player_took_seat", now, wall)? {
+            None => self.bot_crews.gave_way(bot, now),
+            Some(code) => self.note_refused_request(bot, code, now, wall)?,
         }
-        Ok(moved)
+        Ok(())
+    }
+
+    /// Whether every other client's queue takes the bot's update and then the
+    /// turret's grant.
+    fn room_for_bot_and_gun_updates(&self) -> Result<(), &'static str> {
+        self.check_hospital_turret_queue(
+            self.peers
+                .values()
+                .filter(|peer| peer.initial_objects.is_some()),
+            2,
+            |_| 0,
+        )
     }
 
     /// (hospital, bot, whether it may take another seat there): the bot to
@@ -200,17 +218,6 @@ impl<W: Write> Engine<W> {
         {
             return None;
         }
-        // The turret's grant reaches the other clients behind the bot's update.
-        if request.seat == 0 {
-            self.check_hospital_turret_queue(
-                self.peers
-                    .values()
-                    .filter(|peer| peer.initial_objects.is_some()),
-                2,
-                |_| 0,
-            )
-            .ok()?;
-        }
         let bunker = self.bunker_world.as_ref()?.hospital(request.index)?;
         let has_room = aboard(active, request.index)
             || self
@@ -225,11 +232,16 @@ impl<W: Write> Engine<W> {
         Some((request.index, bot, has_room))
     }
 
-    /// (hospital, bot): the bot to move for the active player's due life, when
-    /// the hospital it starts in is full.
-    fn bot_in_due_life_place(&self, now: Duration) -> Option<(u16, u16)> {
+    /// (hospital, bot): the bot to move for the active player's life that is
+    /// due with the update of header `h`, when the hospital it starts in is
+    /// full.
+    fn bot_in_due_life_place(
+        &self,
+        h: replication::UpdateHeader,
+        now: Duration,
+    ) -> Option<(u16, u16)> {
         let active = self.active.as_ref()?;
-        if !owner::respawn_due(self, active, now, self.history_available(active))
+        if !owner::respawn_due(self, active, h, now, self.history_available(active))
             || self.v212_mount_hidden(true)
         {
             return None;

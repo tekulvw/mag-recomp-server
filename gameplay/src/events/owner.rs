@@ -1163,14 +1163,18 @@ fn plan_grenade_blasts<W: Write>(
 }
 
 /// Whether the wave a queued character waits for has come and its life can
-/// start.
+/// start with the owner's update of header `h`: its own, and not one that asks
+/// for a resend.
 pub(super) fn respawn_due<W: Write>(
     engine: &Engine<W>,
     active: &Active,
+    h: replication::UpdateHeader,
     now: Duration,
     history_available: bool,
 ) -> bool {
-    active.ready_for_updates
+    h.client_index == 0
+        && h.nak_sequence == 0
+        && active.ready_for_updates
         && active.entered_game
         && active
             .pending_spawn_deadline
@@ -1199,7 +1203,7 @@ fn plan_update_reply<W: Write>(
     // refresh. Spawning re-arms the clear and assignment for the new life,
     // so deferring them loses no order, while answering them first can hold
     // the wave indefinitely whenever orders keep changing.
-    let respawn_due = respawn_due(ctx.engine, active, now, history_available);
+    let respawn_due = respawn_due(ctx.engine, active, h, now, history_available);
     if h.client_index != 0 {
         plan.rejection = Some("replication_client_mismatch");
     } else if plan.rejection.is_some() || !body_supported {

@@ -639,11 +639,11 @@ impl<W: Write> Engine<W> {
         {
             return Ok(result);
         }
-        if event.rt_type == 0x3d
-            && event.plugin_id == Some(1)
-            && matches!(event.direction, Direction::ClientToServer)
-        {
-            self.make_room_for_player(decoded, now, wall_secs)?;
+        let accepted_client_route = matches!(event.direction, Direction::ClientToServer);
+        let accepted_owner_route =
+            matches!(event.transport, Transport::Udp) && accepted_client_route;
+        if event.rt_type == 0x3d && event.plugin_id == Some(1) && accepted_client_route {
+            self.make_room_for_player(decoded, accepted_owner_route, now, wall_secs)?;
         }
         let active = self.active.as_ref().ok_or("no_reservation")?;
         // SCERT authentication and reservation binding remain in Horizon.
@@ -784,13 +784,17 @@ impl<W: Write> Engine<W> {
                 decoded,
                 now,
                 next_sequence,
-                accepted_owner_route: matches!(event.transport, Transport::Udp)
-                    && matches!(event.direction, Direction::ClientToServer),
-                accepted_client_route: matches!(event.direction, Direction::ClientToServer),
+                accepted_owner_route,
+                accepted_client_route,
                 history_available: self.history_available(active),
             };
             let decoded = plan_message(&ctx, &mut plan)?;
-            if active.ordered_health_pending
+            // The queue may still hold the update that takes a bot out of the
+            // seat a new life starts in.
+            let starts_aboard = self.v212_bot_crews().turrets
+                && plan.replication.spawn_delta.is_some()
+                && plan.session.new_mounted_bunker.is_some();
+            if (active.ordered_health_pending || starts_aboard)
                 && !active.pending_shared.is_empty()
                 && (plan.replication.damage_delta.is_some()
                     || plan.replication.spawn_delta.is_some()
@@ -1756,12 +1760,16 @@ impl<W: Write> Engine<W> {
             self.install_squad_order_candidate(candidate);
         }
         if let Some(packet) = plan.replication.ordered_health {
-            if takes_seat && let Some(active) = self.active.as_mut() {
-                active.seated_spawn_frame = Some(
-                    active
-                        .shared_frames_drained
-                        .saturating_add(active.pending_shared.len() as u64),
-                );
+            if let Some(active) = self.active.as_mut() {
+                // Later health and life bodies wait for this one in turn.
+                active.ordered_health_pending = true;
+                if takes_seat {
+                    active.seated_spawn_frame = Some(
+                        active
+                            .shared_frames_drained
+                            .saturating_add(active.pending_shared.len() as u64),
+                    );
+                }
             }
             for recipient in self
                 .active

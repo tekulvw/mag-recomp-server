@@ -12,10 +12,14 @@
 //! A player who asks for the gun, or for any seat a bot is in the way of, is
 //! given it whatever the post says (`make_room_for_player`).
 //!
+//! A bot that cannot give way or go back is left where it is and tried again
+//! every tick. `bot_seat_refused` records why, once per post and code until the
+//! post asks something else of its bot. Nothing moves once the match has ended.
+//!
 //! The bot can die, be replaced by a player or be reset between two ticks, so a
 //! post names it by index and life, and looks it up each time.
 use crate::{character_seats::Count, seated_death::SeatIdentity, structures::IndexedHospital, *};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A player on foot this near to a mount point of the bunker wants the gun.
 pub(crate) const YIELD_RADIUS_M: f32 = 5.0;
@@ -65,6 +69,34 @@ pub(crate) struct Post {
     declined: BTreeMap<Life, Place>,
     /// The last player at the gun, until the post may be manned again.
     last_player: Option<Life>,
+    /// Why the post last wanted its bot to move, if it did.
+    asked: Option<&'static str>,
+    /// The refusals recorded since that last changed.
+    refused: BTreeSet<&'static str>,
+}
+
+impl Post {
+    /// The post now wants its bot to move for `reason`, or to stay.
+    fn ask(&mut self, reason: Option<&'static str>) {
+        if self.asked != reason {
+            self.asked = reason;
+            self.refused.clear();
+        }
+    }
+
+    fn crew(&self) -> Option<Crew> {
+        match self.duty {
+            Duty::Manned(crew) | Duty::Yielding { crew, .. } => Some(crew),
+            Duty::Open { .. } => None,
+        }
+    }
+}
+
+/// A move a bot was refused.
+struct Refusal {
+    to_seat: Option<u8>,
+    reason: &'static str,
+    code: &'static str,
 }
 
 /// Every post of the world.
@@ -84,6 +116,8 @@ impl Crews {
             duty: Duty::Manned(crew),
             declined: BTreeMap::new(),
             last_player: None,
+            asked: None,
+            refused: BTreeSet::new(),
         });
     }
 
@@ -97,6 +131,7 @@ impl Crews {
                     crew,
                     until: now.saturating_add(YIELD),
                 };
+                post.refused.clear();
             }
         }
     }
@@ -134,6 +169,7 @@ impl<W: Write> Engine<W> {
     pub(crate) fn tick_bot_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
         if self.bot_crews.posts.is_empty()
             || !self.v212_bot_crews().turrets
+            || self.match_terminal.is_some()
             || !self
                 .peers
                 .values()
@@ -167,7 +203,7 @@ impl<W: Write> Engine<W> {
         let mut seated = None;
         match post.duty {
             Duty::Manned(crew) | Duty::Yielding { crew, .. } if self.crew_lives(crew) => {
-                seated = self.crew_seat(crew, index).map(|seat| (crew.bot, seat));
+                seated = self.crew_seat(crew, index).map(|seat| (crew, seat));
             }
             // The place it had given up stays the player's until then.
             Duty::Yielding { until, .. } => post.duty = Duty::Open { retry_at: until },
@@ -176,8 +212,9 @@ impl<W: Write> Engine<W> {
         }
         if let Some(player) = self.player_at(index, gun) {
             post.last_player = Some(player);
-            if let Some((bot, _)) = seated
-                && !self.bot_gives_way(bot, index, false, "player_took_gun", now, wall)?
+            post.ask(seated.map(|_| "player_took_gun"));
+            if let Some((crew, _)) = seated
+                && !self.crew_gives_way(post, crew, false, "player_took_gun", now, wall)?
             {
                 return Ok(());
             }
@@ -185,17 +222,26 @@ impl<W: Write> Engine<W> {
             return Ok(());
         }
         match (post.duty, seated) {
-            (Duty::Manned(_), None) => post.duty = Duty::Open { retry_at: now },
-            (Duty::Manned(crew), Some((bot, seat))) => {
+            (Duty::Manned(_), None) => {
+                post.ask(None);
+                post.duty = Duty::Open { retry_at: now };
+            }
+            (Duty::Manned(crew), Some((_, seat))) => {
                 let wanted = self
                     .players_wanting(index, gun, now)
                     .any(|(player, place)| post.declined.get(&player) != Some(&place));
+                let reason = match (wanted, seat == gun) {
+                    (true, true) => Some("player_wants_gun"),
+                    (false, false) => Some("gun_not_taken"),
+                    _ => None,
+                };
+                post.ask(reason);
                 if !wanted {
                     if seat != gun {
-                        self.return_to_gun(post, bot, (index, gun), now, wall)?;
+                        self.return_to_gun(post, crew, (index, gun), now, wall)?;
                     }
                 } else if seat != gun
-                    || self.bot_gives_way(bot, index, true, "player_wants_gun", now, wall)?
+                    || self.crew_gives_way(post, crew, true, "player_wants_gun", now, wall)?
                 {
                     let until = now.saturating_add(YIELD);
                     post.duty = Duty::Yielding { crew, until };
@@ -203,15 +249,15 @@ impl<W: Write> Engine<W> {
             }
             (Duty::Yielding { crew, until }, _) if until <= now => {
                 post.declined.extend(self.players_wanting(index, gun, now));
-                match seated {
-                    None => post.duty = Duty::Open { retry_at: now },
-                    Some((bot, _)) => {
-                        post.duty = Duty::Manned(crew);
-                        self.return_to_gun(post, bot, (index, gun), now, wall)?;
-                    }
+                post.ask(seated.map(|_| "gun_not_taken"));
+                if seated.is_some() {
+                    post.duty = Duty::Manned(crew);
+                    self.return_to_gun(post, crew, (index, gun), now, wall)?;
+                } else {
+                    post.duty = Duty::Open { retry_at: now };
                 }
             }
-            (Duty::Yielding { .. } | Duty::Open { .. }, _) => {}
+            (Duty::Yielding { .. } | Duty::Open { .. }, _) => post.ask(None),
         }
         self.rest_open_post(post, index, now);
         Ok(())
@@ -223,20 +269,118 @@ impl<W: Write> Engine<W> {
     fn return_to_gun(
         &mut self,
         post: &mut Post,
-        bot: u16,
+        crew: Crew,
         (index, gun): (u16, u8),
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        match self.seat_bot(bot, index, gun, "gun_not_taken", now, wall) {
-            Ok(()) | Err("bot_seat_bot_busy" | "hospital_turret_publication_budget_exceeded") => {}
+        let reason = "gun_not_taken";
+        let code = match self.seat_bot(crew.bot, index, gun, reason, now, wall) {
+            Ok(()) => return Ok(()),
             Err(code) if self.failed => return Err(code),
-            Err(_) => {
-                if self.bot_gives_way(bot, index, false, "gun_unavailable", now, wall)? {
-                    post.duty = Duty::Open { retry_at: now };
-                }
-            }
+            Err(code) => code,
+        };
+        let refusal = Refusal {
+            to_seat: Some(gun),
+            reason,
+            code,
+        };
+        self.note_refusal(post, crew, &refusal, now, wall)?;
+        let must_wait = matches!(
+            code,
+            "bot_seat_bot_busy" | "hospital_turret_publication_budget_exceeded"
+        );
+        if !must_wait && self.crew_gives_way(post, crew, false, "gun_unavailable", now, wall)? {
+            post.duty = Duty::Open { retry_at: now };
         }
+        Ok(())
+    }
+
+    /// [`Self::bot_gives_way`] for a post's bot. Returns whether it moved.
+    fn crew_gives_way(
+        &mut self,
+        post: &mut Post,
+        crew: Crew,
+        may_stay: bool,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        let SeatIdentity::Bunker {
+            index: Some(index), ..
+        } = post.seat
+        else {
+            return Ok(false);
+        };
+        let refused = self.bot_gives_way(crew.bot, index, may_stay, reason, now, wall)?;
+        if let Some(code) = refused {
+            let refusal = Refusal {
+                to_seat: None,
+                reason,
+                code,
+            };
+            self.note_refusal(post, crew, &refusal, now, wall)?;
+        }
+        Ok(refused.is_none())
+    }
+
+    /// Record why `bot` cannot make room for the player who asked, if it has a
+    /// post.
+    pub(crate) fn note_refused_request(
+        &mut self,
+        bot: u16,
+        code: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let found = self
+            .bot_crews
+            .posts
+            .iter()
+            .enumerate()
+            .find_map(|(slot, post)| {
+                let crew = post.crew().filter(|crew| crew.bot == bot)?;
+                Some((slot, crew, post.clone()))
+            });
+        if let Some((slot, crew, mut post)) = found {
+            let refusal = Refusal {
+                to_seat: None,
+                reason: "player_took_seat",
+                code,
+            };
+            self.note_refusal(&mut post, crew, &refusal, now, wall)?;
+            self.bot_crews.posts[slot] = post;
+        }
+        Ok(())
+    }
+
+    /// Record a refused move, unless it is known since the post last asked
+    /// something else of its bot.
+    fn note_refusal(
+        &mut self,
+        post: &mut Post,
+        crew: Crew,
+        refusal: &Refusal,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let SeatIdentity::Bunker {
+            index: Some(index), ..
+        } = post.seat
+        else {
+            return Ok(());
+        };
+        if post.refused.contains(refusal.code) {
+            return Ok(());
+        }
+        self.record(
+            json!({"op":"bot_seat_refused","timestamp_ms":now.as_millis() as u64,
+                "object_index":crew.bot,"generation":crew.generation,"bunker_index":index,
+                "from_seat":self.crew_seat(crew, index),"to_seat":refusal.to_seat,
+                "reason":refusal.reason,"code":refusal.code}),
+            wall,
+        )?;
+        post.refused.insert(refusal.code);
         Ok(())
     }
 

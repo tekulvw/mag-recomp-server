@@ -82,8 +82,13 @@ pub(crate) fn place_hospital(engine: &mut Engine<Vec<u8>>, index: u16, at: [f32;
     let world = engine.bunker_world.as_mut().unwrap();
     let bunker = world.bunkers.get_mut(&index).unwrap();
     bunker.repair_points = vec![at];
-    let [x, y, z] = at;
-    bunker.exit.as_mut().unwrap().transform.position = replication::CharacterPosition { x, y, z };
+    place_exit(engine, index, at);
+}
+/// Its authored exits only, relative to `at`.
+pub(crate) fn place_exit(engine: &mut Engine<Vec<u8>>, index: u16, [x, y, z]: [f32; 3]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let exit = &mut world.bunkers.get_mut(&index).unwrap().exit;
+    exit.as_mut().unwrap().transform.position = replication::CharacterPosition { x, y, z };
 }
 /// Hospital `index` with no health left, as the last hit on it leaves it.
 pub(crate) fn empty_health(engine: &mut Engine<Vec<u8>>, index: u16, attacker: u32) {
