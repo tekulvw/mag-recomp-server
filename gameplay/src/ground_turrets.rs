@@ -1,6 +1,7 @@
 //! Qualified turret-zero authority for physical seat one of movable Ground vehicles.
 use crate::{
     Active, Engine, Write, bullet_hit,
+    character_seats::Count,
     ground_vehicles::{Catalog, OwnerUpdate, TurretUpdate},
     hospital_turret_wire::InventoryDefinition,
     hospital_turrets::Runtime as Turret,
@@ -420,7 +421,7 @@ impl<W: Write> Engine<W> {
                 .ground_turret(index)
                 .is_some_and(|turret| turret.grant_matches(actor))
             && self
-                .ground_occupants(index)
+                .ground_occupants(index, Count::Everyone)
                 .filter(|holder| holder.seat.number() == 1)
                 .count()
                 == 1

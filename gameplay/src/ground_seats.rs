@@ -1,5 +1,5 @@
 //! Source-bound ground seating. All model seats and exit offsets are external.
-use crate::{character_seats::SeatHolder, seated_death::SeatIdentity, *};
+use crate::{character_seats::Count, seated_death::SeatIdentity, *};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PassengerSeat {
@@ -237,8 +237,12 @@ impl<W: Write> Engine<W> {
         Err("ground_exit_no_qualified_current_candidate")
     }
 
-    pub(crate) fn ground_occupancy_full(&self, vehicle: &ground_vehicles::Creation) -> bool {
-        let occupants = self.ground_occupants(vehicle.index).count();
+    pub(crate) fn ground_occupancy_full(
+        &self,
+        vehicle: &ground_vehicles::Creation,
+        count: Count,
+    ) -> bool {
+        let occupants = self.ground_occupants(vehicle.index, count).count();
         occupants >= usize::from(vehicle.maximum_occupancy.unwrap_or(1))
     }
 
@@ -252,6 +256,7 @@ impl<W: Write> Engine<W> {
         &self,
         vehicle: &ground_vehicles::Creation,
         actor: &Active,
+        count: Count,
     ) -> bool {
         const SEATS_PER_SQUAD: usize = 8;
         let (Some(cap), Some(spawns)) = (vehicle.maximum_occupancy, self.spawn_catalog.as_ref())
@@ -268,7 +273,7 @@ impl<W: Write> Engine<W> {
         if squads.is_empty() || squads.contains(&actor.squad_catalog.squad_index()) {
             return false;
         }
-        let occupants: Vec<SeatHolder> = self.ground_occupants(vehicle.index).collect();
+        let occupants: Vec<_> = self.ground_occupants(vehicle.index, count).collect();
         let squad_occupants = occupants
             .iter()
             .filter(|other| squads.contains(&other.squad))
@@ -320,7 +325,7 @@ impl<W: Write> Engine<W> {
         vehicle: &ground_vehicles::Creation,
     ) -> Option<PassengerSeat> {
         let occupants: Vec<u8> = self
-            .ground_occupants(vehicle.index)
+            .ground_occupants(vehicle.index, Count::Everyone)
             .map(|holder| holder.seat.number())
             .collect();
         if occupants.len() >= usize::from(vehicle.maximum_occupancy?) {

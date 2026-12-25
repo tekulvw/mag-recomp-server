@@ -128,9 +128,14 @@ impl<W: Write> Engine<W> {
     }
 
     /// Everyone seated in ground vehicle `vehicle`.
-    pub(crate) fn ground_occupants(&self, vehicle: u16) -> impl Iterator<Item = SeatHolder> + '_ {
+    pub(crate) fn ground_occupants(
+        &self,
+        vehicle: u16,
+        count: Count,
+    ) -> impl Iterator<Item = SeatHolder> + '_ {
         self.seat_holders().filter(move |holder| {
-            matches!(holder.seat, SeatIdentity::Ground(seat) if seat.vehicle_index == vehicle)
+            (count == Count::Everyone || !holder.bot)
+                && matches!(holder.seat, SeatIdentity::Ground(seat) if seat.vehicle_index == vehicle)
         })
     }
 

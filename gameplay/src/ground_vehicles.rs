@@ -1294,11 +1294,13 @@ impl<W: io::Write> crate::Engine<W> {
     /// The living bot at the wheel of a working vehicle.
     fn ground_bot_driver(&self, index: u16) -> Option<u16> {
         let driver = self.ground_driver_seat(index)?.seat;
-        let holder = self.ground_occupants(index).find(|holder| {
-            holder.bot
-                && holder.seat.number() == driver
-                && self.bot_registry.bots[&holder.character].health > 0
-        })?;
+        let holder = self
+            .ground_occupants(index, crate::character_seats::Count::Everyone)
+            .find(|holder| {
+                holder.bot
+                    && holder.seat.number() == driver
+                    && self.bot_registry.bots[&holder.character].health > 0
+            })?;
         self.ground_vehicle_is_operational(index)
             .then_some(holder.character)
     }

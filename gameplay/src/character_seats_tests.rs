@@ -168,17 +168,21 @@ fn a_seated_bot_counts_toward_a_ground_vehicle() {
     // One place more than the eight held for squad 1.
     vehicle.maximum_occupancy = Some(9);
     let reserved = |engine: &Engine<Vec<u8>>, vehicle: &ground_vehicles::Creation| {
-        engine.ground_seat_reserved_for_other_squads(vehicle, engine.active.as_ref().unwrap())
+        engine.ground_seat_reserved_for_other_squads(
+            vehicle,
+            engine.active.as_ref().unwrap(),
+            Count::Everyone,
+        )
     };
     let seat = engine.ground_passenger_seat(&vehicle).unwrap();
     assert!(!reserved(&engine, &vehicle));
 
     sit(&mut engine, bot, SeatIdentity::Ground(seat));
-    assert_eq!(engine.ground_occupants(0).count(), 1);
-    assert_eq!(engine.ground_occupants(1).count(), 0);
+    assert_eq!(engine.ground_occupants(0, Count::Everyone).count(), 1);
+    assert_eq!(engine.ground_occupants(1, Count::Everyone).count(), 0);
     let next = engine.ground_passenger_seat(&vehicle).unwrap();
     assert_ne!(next, seat);
-    assert!(!engine.ground_occupancy_full(&vehicle));
+    assert!(!engine.ground_occupancy_full(&vehicle, Count::Everyone));
     // The owning squad's bot fills one of its held places, so the open place
     // stays open; a bot of any other squad takes it.
     assert!(!reserved(&engine, &vehicle));
@@ -187,7 +191,7 @@ fn a_seated_bot_counts_toward_a_ground_vehicle() {
     assert!(reserved(&engine, &vehicle));
 
     vehicle.maximum_occupancy = Some(1);
-    assert!(engine.ground_occupancy_full(&vehicle));
+    assert!(engine.ground_occupancy_full(&vehicle, Count::Everyone));
     assert_eq!(engine.ground_passenger_seat(&vehicle), None);
 }
 
