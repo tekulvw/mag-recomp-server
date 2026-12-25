@@ -4,6 +4,10 @@ Replacement server implementation for MAG, with a Rust gameplay engine and a
 modified Horizon transport and lobby stack. This is an experimental source
 project. It is not an official Sony or Zipper Interactive service.
 
+`main` is the line for the last retail version, 2.12. That support is
+[switched on explicitly](docs/retail-v212-integration.md); without it a server
+serves retail v1.0. The `v1` branch maintains the v1.0 releases.
+
 This repository contains independently written replacement logic and attributed
 open-source dependencies. It contains no original game executables, firmware,
 assets, extracted game catalogs, captured client packets, accounts, or production

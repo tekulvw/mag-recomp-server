@@ -232,7 +232,7 @@ only its hash is kept), revoke tokens and delete the account (its name stays res
 accounts get tickets through the same API as everyone else, and bans apply to them. Moderators can
 see them, with their tokens' labels and use, but cannot change them, ban them or revoke their
 tokens: they are operator infrastructure, so changing them needs an admin.
-# Optional empty-news process for the 2.12 integration branch
+# Optional empty-news process for 2.12
 
 `mag-portal serve-news` runs a separate stateless HTTP listener. It needs no
 database, Google/OIDC configuration, ticket key, portal account or game data:
