@@ -405,7 +405,8 @@ impl<W: Write> Engine<W> {
         self.sync_escalation_forward_spawns(now)?;
         let now_ms = now.as_millis() as u32;
         let mut step = Step::default();
-        if game.game().started_ms().is_none() {
+        let starting = game.game().started_ms().is_none();
+        if starting {
             let Some(epoch) = self
                 .match_epoch
                 .or_else(|| self.active.as_ref().and_then(|a| a.match_clock_started))
@@ -438,7 +439,11 @@ impl<W: Write> Engine<W> {
                     })
             }),
         );
-        self.commit_escalation_step(game, step, now, wall)
+        let messages = self.commit_escalation_step(game, step, now, wall)?;
+        if starting {
+            self.queue_round_clock_end();
+        }
+        Ok(messages)
     }
 
     /// Bots act on the capture points the way humans do: a living, grounded

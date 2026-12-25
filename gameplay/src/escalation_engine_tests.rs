@@ -110,6 +110,8 @@ impl Drop for World {
 
 #[path = "interdiction_ground_tests.rs"]
 pub(crate) mod interdiction_ground;
+#[path = "round_clock_tests.rs"]
+mod round_clock;
 
 fn ok(response: Response) -> Response {
     assert!(response.ok, "{:?}", response.error);
@@ -1229,10 +1231,14 @@ fn configured_world(world: &World) -> Engine<Vec<u8>> {
     configure(world.engine())
 }
 /// Select the Escalation profile of `engine` and configure a 1793 world.
-fn configure(mut engine: Engine<Vec<u8>>) -> Engine<Vec<u8>> {
+fn configure(engine: Engine<Vec<u8>>) -> Engine<Vec<u8>> {
+    configure_with(engine, LiveConfig::default())
+}
+/// [`configure`] with these 2.12 settings.
+fn configure_with(mut engine: Engine<Vec<u8>>, live: LiveConfig) -> Engine<Vec<u8>> {
     // Room for the events log of a minute of play.
     engine.max_log = 1 << 30;
-    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), live);
     ok(engine.handle(
         Request::SelectMatchProfile {
             v: BRIDGE_VERSION,
@@ -1263,6 +1269,13 @@ fn configure(mut engine: Engine<Vec<u8>>) -> Engine<Vec<u8>> {
 /// time request, the claim, ClientReady, the GameState delay and EnterGame.
 /// The claim's and EnterGame's responses.
 fn join(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, start: u64) -> [Response; 2] {
+    [
+        claim(engine, player, faction, start),
+        ready(engine, player, start + 10),
+    ]
+}
+/// [`join`] up to the claim: the client then loads the map.
+fn claim(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, start: u64) -> Response {
     use crate::protocol_v212::first_match;
     ok(engine.handle(
         Request::Reserve {
@@ -1301,11 +1314,13 @@ fn join(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, start: u64) -> [
     }
     .encode(opt_in)
     .unwrap();
-    let claimed = client(engine, player, &claim, at(start));
-    client(engine, player, &[0x00, 0x06, 0x80], at(start + 10));
-    client(engine, player, &[0x00, 0x0b, 0, 0, 0, 2], at(start + 1_500));
-    let entered = client(engine, player, &[0x00, 0x07], at(start + 1_600));
-    [claimed, entered]
+    client(engine, player, &claim, at(start))
+}
+/// The rest of [`join`], from ClientReady to EnterGame.
+fn ready(engine: &mut Engine<Vec<u8>>, player: u16, start: u64) -> Response {
+    client(engine, player, &[0x00, 0x06, 0x80], at(start));
+    client(engine, player, &[0x00, 0x0b, 0, 0, 0, 2], at(start + 1_490));
+    client(engine, player, &[0x00, 0x07], at(start + 1_590))
 }
 
 #[test]
@@ -1967,13 +1982,14 @@ fn interdiction_world_with_points(world: &World, points: [i16; 2]) -> Engine<Vec
     start_interdiction(&mut engine, "interdiction-synthetic");
     engine
 }
-/// Select `profile` and start its match with one ready human per team.
-fn start_interdiction(engine: &mut Engine<Vec<u8>>, profile: &str) {
+/// Select the Interdiction `profile` for `formation` and configure a 1793
+/// world, nobody admitted yet.
+fn configure_interdiction(engine: &mut Engine<Vec<u8>>, profile: &str, formation: &str) {
     ok(engine.handle(
         Request::SelectMatchProfile {
             v: BRIDGE_VERSION,
             request_id: "select-int".into(),
-            formation_id: "formation-interdiction".into(),
+            formation_id: formation.into(),
             profile_id: profile.into(),
         },
         at(0),
@@ -1992,6 +2008,10 @@ fn start_interdiction(engine: &mut Engine<Vec<u8>>, profile: &str) {
         at(0),
         1,
     ));
+}
+/// Select `profile` and start its match with one ready human per team.
+fn start_interdiction(engine: &mut Engine<Vec<u8>>, profile: &str) {
+    configure_interdiction(engine, profile, "formation-interdiction");
     engine.v212_holds = None;
     for player in 0..2u16 {
         ok(engine.handle(
