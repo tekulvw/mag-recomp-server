@@ -1034,8 +1034,10 @@ lab tool: production sets neither the placement file nor such a request.
 far it is and how it would walk there are the only things not checked. From a
 passenger seat of the same bunker it moves to the gun. From then on it is an
 ordinary gunner. It leaves the gun to players and goes back to it as
-[bot-crews.md](bot-crews.md) describes, starting on the same world tick: a player
-already within 5 m or aboard makes it give way at once, for 10 s.
+[bot-crews.md](bot-crews.md) describes, starting with the next check of the crews,
+normally in the same world tick. A player already within 5 m makes it give way at
+once, for 10 s. With a player aboard it gives way at once and stays off the gun
+until they leave, so ask for a gunner while the bunker is empty.
 
 `gun-002` takes the bot out of the bunker, from the gun or from a passenger seat,
 and leaves the gun without a bot. If there is no place to stand beside the
@@ -1065,13 +1067,16 @@ gun request the bot's `generation`. An applied request is followed by a
   `bot_gun_side_mismatch` (the other side's bunker), `bot_gun_taken` (a player or
   another bot is at it, or its own bot is only making way for a player),
   `bot_gun_bunker_full`;
+- a release of a bot in a bunker seat: `bot_not_alive` (dead or downed) and
+  `bot_seat_exit_unavailable` (the server knows no position to put it at);
 - turret: `hospital_turret_bot_grants_exhausted` (bots have taken this turret so
   often in this match that the rest is kept for players) and
   `hospital_turret_publication_budget_exceeded` (a client is too far behind to be
   sent its new owner; try again).
 
-No real client has confirmed yet that it shows the bot at the gun, or that it
-frees the gun when the bot leaves.
+One 2.12 client on one map has confirmed that it frees the gun when the bot leaves
+it. That client showed no figure or name at the gun from outside. See
+[bot-crews.md](bot-crews.md) for what else has been seen in the game.
 
 #### Players whose own client never moves them
 

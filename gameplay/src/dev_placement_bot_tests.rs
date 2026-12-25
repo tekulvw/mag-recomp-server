@@ -531,16 +531,24 @@ fn a_gun_request_seats_the_bot_and_it_yields_like_any_gunner() {
     crews::tick(&mut engine, 400_000);
     assert_eq!(crews::bot_seat(&engine, bot), Some(0));
 
-    // A player boards: the bot makes way, and goes back when nobody takes it.
+    // A player boards: the bot makes way, and keeps off while they are aboard.
     crews::board(&mut engine, 5, 12, 401_000);
     crews::tick(&mut engine, 401_050);
     assert_eq!(crews::bot_seat(&engine, bot), Some(1));
     crews::tick(&mut engine, 411_050);
+    assert_eq!(crews::bot_seat(&engine, bot), Some(1));
+    // Sent back by another request, it makes way again on the next tick.
+    let again = json!({"id":"g2","bot":{"index":bot,"gun":5}});
+    place(&mut engine, &path, &again, 411_100);
     assert_eq!(crews::bot_seat(&engine, bot), Some(0));
+    for ms in [411_150, 421_150, 431_150] {
+        crews::tick(&mut engine, ms);
+        assert_eq!(crews::bot_seat(&engine, bot), Some(1));
+    }
     // The player asks for the gun, has it, and the bot is back at work.
-    crews::board(&mut engine, 5, 0, 412_000);
+    crews::board(&mut engine, 5, 0, 432_000);
     assert_eq!(crews::player_seat(&engine), Some((5, 0)));
-    crews::tick(&mut engine, 412_050);
+    crews::tick(&mut engine, 432_050);
     assert_eq!(crews::bot_seat(&engine, bot), None);
     assert!(!engine.bot_registry.bots[&bot].held_still());
     std::fs::remove_file(path).unwrap();

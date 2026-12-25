@@ -330,9 +330,9 @@ pub(crate) fn make_room_for_player(&mut self, decoded: &DecodedEvent<'_>, now: D
 impl IndexedHospital<'_> { pub(crate) fn mount_distance(&self, p: CharacterPosition) -> f32; } // to the nearest mount point, 3D
 // bot_crews.rs. A post is keyed by the seat its role fills, so a driver's post is the same record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub(crate) struct Crew { pub bot: u16, pub generation: u32 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub(crate) enum Place { OnFoot, Aboard(u8) }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub(crate) enum Place { OnFoot, Aboard }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub(crate) enum Duty { Open { retry_at: Duration }, Manned(Crew), Yielding { crew: Crew, until: Duration } }
-pub(crate) struct Post { pub seat: SeatIdentity, pub duty: Duty, declined: BTreeMap<(u16, u32), Place>, last_player: Option<(u16, u32)> }
+pub(crate) struct Post { pub seat: SeatIdentity, pub duty: Duty, declined: BTreeSet<(u16, u32)>, aboard: BTreeSet<(u16, u32)>, last_player: Option<(u16, u32)> }
 pub(crate) struct Crews { posts: Vec<Post> }              // Engine::bot_crews
 pub(crate) fn tick_bot_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str>; // Phase::BotsCrews, "bots.crews"
 pub(crate) const YIELD_RADIUS_M: f32 = 5.0;
@@ -341,10 +341,11 @@ pub(crate) const YIELD: Duration = Duration::from_secs(10);
 ```
 
 Rules the tests below fix:
-- A player **wants** the gun when `bunker_seat_standing` passes for seat 0 and they are aboard, or on foot within 5 m, and they are not in `declined` at the same `Place`.
-- On a want: the bot moves to `free_bunker_passenger_seat`, or `unseat_bot` when there is none. `duty` becomes `Yielding` until now + 10 s, and does not extend.
-- At the end of a yield, every player who still qualifies goes into `declined` with their `Place`. An entry is dropped when the player's `Place` changes, they are farther than 8 m, or their life ends; entries are per post and cleared with a new `Crew`.
-- Gun free at the end: a seated bot returns to it. Gun held by a player at any time: the bot leaves on foot and returns to normal work, the post is `Open`, and it stays unassigned until that player (`last_player`) has left the gun and is then either beyond 8 m on foot or 10 s have passed.
+- A player **wants** the gun when `bunker_seat_standing` passes for seat 0 and they are aboard, or on foot within 5 m and not in `declined`.
+- The bot does not return while such a player is aboard. (Lab, 2026-12-25: with the bot back at the gun the client greys out the seat change and sends no request.) Nothing moves and nothing is recorded meanwhile.
+- On a want: the bot moves to `free_bunker_passenger_seat`, or `unseat_bot` when there is none. `duty` becomes `Yielding` until now + 10 s, and does not extend, except that a player who gets out of the bunker and is within 5 m has 10 s from then.
+- At the end of a yield, every player on foot who still qualifies goes into `declined`. An entry is dropped when the player boards, is farther than 8 m, or their life ends; entries are per post and cleared with a new `Crew`.
+- Gun free at the end and no entitled player aboard: a seated bot returns to it. Gun held by a player at any time: the bot leaves on foot and returns to normal work, the post is `Open`, and it stays unassigned until that player (`last_player`) has left the gun and is then either beyond 8 m on foot or 10 s have passed.
 - The crew tick runs after `tick_dev_placement` and before `tick_bot_perception`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -374,7 +375,7 @@ Rules the tests below fix:
 }
 /// Review Focus 1
 #[test] fn each_of_several_players_can_take_the_gun() {
-    // A stays put and is declined; B arrives: yields for B; B boards seat 0 and gets it; A then changes seat after B left: yields for A.
+    // A sits aboard and the bot stays off; B arrives, boards seat 0 and gets it; B leaves and the gun is manned again: yields for A, who takes it.
 }
 /// Review Focus 2
 #[test] fn a_request_just_after_the_bot_returned_still_wins() {
@@ -429,7 +430,7 @@ Picking and walking:
 - Candidates: living, grounded bots of the hospital's own team, free by `busy_with`, without a repair, armed-objective, operator or medic duty, and not in a squad in `ordered`. Order: bots whose `life_spawn` is this hospital's spawn point, then bots without a medkit, then distance, then index. A defending squad gives at most one gunner while another squad can give one.
 - Goal: the nearest authored exit position of the hospital on the bot's navmesh component; the route has no passages and is at most 120 m.
 - The bot boards when it is within mount range (`within_mount_range`) or within 1.5 m of its goal. The exit counts because a turret's mount point can be too high to reach from the ground, while retail itself moves people between that exit and the seat.
-- It never boards while a player wants the gun (Task 6); it waits up to 10 s, then treats them as declined.
+- It never boards while a player wants the gun (Task 6). For players on foot it waits up to 10 s, then treats them as declined; while an entitled player is aboard it does not board at all, and no bot is sent, because the lab showed that the client cannot ask for a taken gun. `Duty::Open`'s `retry_at` does not cover this: ask `players_wanting`.
 - No progress for 6 s ends the walk. That bot is not tried again for this post in this life. After three different bots fail, the post rests for 60 s, recorded once as `bot_crew_unreachable`.
 - An emptied post is filled again after 10 s.
 - A squad that starts following its player leader's order releases its walker or gunner at the next crew tick. A bot is not released because its turret is about to fall.
@@ -576,7 +577,7 @@ On test212, unmodified 2.12 clients, `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, one 
 | L1 | Seat a bot at the gun. A looks at it, then walks up | The bot is shown at the gun; the board prompt is normal |
 | L2 | A boards the bunker while the bot holds the gun | A sits in a passenger seat at once and can move the camera; the bot moves off the gun within a second |
 | L3 | **Taking the gun from a bot:** A presses change seat until at the gun, within 10 s | A has the gun with aim, tracers and hits; no freeze; the bot is out on foot; B sees A fire |
-| L4 | Repeat L2, but A waits 15 s, then changes seat | The bot returns to the gun after 10 s; on A's seat change it yields again and A gets the gun |
+| L4 | Repeat L2, but A waits 15 s, then changes seat | The bot stays off the gun; A gets the gun. (Failed on 2026-12-25 under the old rule, where the bot returned after 10 s: the client then sent no request) |
 | L5 | A leaves from the gun, from a passenger seat, and during a yield | A always gets out where they can walk |
 | L6 | A walks to about 4 m, stays, walks off beyond 8 m, comes back | Yields once for 10 s, then stays at the gun; yields again after coming back |
 | L7 | Start a match, nobody interferes | Each reachable bunker has a gunner, on Unalaska too |

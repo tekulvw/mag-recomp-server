@@ -3,11 +3,16 @@
 //! A post is one gun with the bot that has it. The bot gives the gun up as soon
 //! as a player who could really be given it boards the bunker or comes within
 //! [`YIELD_RADIUS_M`] on foot: it moves to a passenger seat, or out on foot
-//! when there is none, for [`YIELD`]. If nobody takes the gun by then it goes
-//! back, and the players still there have declined: the bot stays for them
-//! until they change seat, go farther than [`MOVED_AWAY_M`] or start another
-//! life. Once a player holds the gun, the bot leaves the bunker and the post is
-//! open.
+//! when there is none, for [`YIELD`].
+//!
+//! It never goes back while such a player is aboard: a client asks for no seat
+//! that is taken, so they could not get the gun from it. Players on foot can
+//! board, so they have the gun left to them for [`YIELD`] and have then
+//! declined it: the bot stays for them until they board, go farther than
+//! [`MOVED_AWAY_M`] or start another life. Whoever gets out of the bunker has
+//! that time from then on.
+//!
+//! Once a player holds the gun, the bot leaves the bunker and the post is open.
 //!
 //! A player who asks for the gun, or for any seat a bot is in the way of, is
 //! given it whatever the post says (`make_room_for_player`).
@@ -19,7 +24,7 @@
 //! The bot can die, be replaced by a player or be reset between two ticks, so a
 //! post names it by index and life, and looks it up each time.
 use crate::{character_seats::Count, seated_death::SeatIdentity, structures::IndexedHospital, *};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// A player on foot this near to a mount point of the bunker wants the gun.
 pub(crate) const YIELD_RADIUS_M: f32 = 5.0;
@@ -42,14 +47,16 @@ pub(crate) struct Crew {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     OnFoot,
-    Aboard(u8),
+    Aboard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Duty {
-    /// No bot has the post. None is to be sent before `retry_at`.
+    /// No bot has the post. None is to be sent before `retry_at`, which says
+    /// nothing about players aboard: no bot may board while one wants the gun.
     Open { retry_at: Duration },
-    /// The bot is at the gun, or on its way back there from a passenger seat.
+    /// The bot is at the gun, or in a passenger seat from which it goes back as
+    /// soon as nobody aboard wants the gun.
     Manned(Crew),
     /// The bot has left the gun to a player: it is in a passenger seat, or on
     /// foot if there was none.
@@ -65,8 +72,10 @@ pub(crate) struct Post {
     /// The seat this post's role fills.
     pub seat: SeatIdentity,
     pub duty: Duty,
-    /// The players this crew no longer yields to, and where they were.
-    declined: BTreeMap<Life, Place>,
+    /// The players on foot this crew no longer yields to.
+    declined: BTreeSet<Life>,
+    /// The players aboard who wanted the gun when the post last looked.
+    aboard: BTreeSet<Life>,
     /// The last player at the gun, until the post may be manned again.
     last_player: Option<Life>,
     /// Why the post last wanted its bot to move, if it did.
@@ -106,7 +115,8 @@ impl Crews {
         self.posts.push(Post {
             seat,
             duty: Duty::Manned(crew),
-            declined: BTreeMap::new(),
+            declined: BTreeSet::new(),
+            aboard: BTreeSet::new(),
             last_player: None,
             asked: None,
             refused: BTreeSet::new(),
@@ -145,9 +155,8 @@ fn distance_on_foot(hospital: &IndexedHospital<'_>, actor: &Active) -> Option<f3
 fn place(hospital: &IndexedHospital<'_>, actor: &Active, radius: f32) -> Option<Place> {
     match actor.seat_identity() {
         Some(SeatIdentity::Bunker {
-            index: Some(index),
-            seat,
-        }) => (index == hospital.index).then_some(Place::Aboard(seat)),
+            index: Some(index), ..
+        }) => (index == hospital.index).then_some(Place::Aboard),
         Some(_) => None,
         None => distance_on_foot(hospital, actor)
             .is_some_and(|distance| distance <= radius)
@@ -213,40 +222,56 @@ impl<W: Write> Engine<W> {
             post.duty = Duty::Open { retry_at: NEVER };
             return Ok(());
         }
+        if matches!(post.duty, Duty::Open { .. }) {
+            post.ask(None);
+            self.rest_open_post(post, index, now);
+            return Ok(());
+        }
+        let (aboard, near): (Vec<_>, Vec<_>) = self
+            .players_wanting(index, gun, now)
+            .partition(|(_, place)| *place == Place::Aboard);
+        let near: Vec<Life> = near.into_iter().map(|(player, _)| player).collect();
+        // Whoever has just got out has the gun left to them from now on.
+        let got_out = near.iter().any(|player| post.aboard.contains(player));
+        post.aboard = aboard.into_iter().map(|(player, _)| player).collect();
+        let kept_off = !post.aboard.is_empty();
+        let yielding_anew = now.saturating_add(YIELD);
+        if let Duty::Yielding { crew, until } = &mut post.duty {
+            if got_out {
+                *until = yielding_anew;
+            } else if *until <= now {
+                post.declined.extend(near.iter().copied());
+                post.duty = match seated {
+                    Some(_) => Duty::Manned(*crew),
+                    None => Duty::Open { retry_at: now },
+                };
+            }
+        }
         match (post.duty, seated) {
             (Duty::Manned(_), None) => {
                 post.ask(None);
                 post.duty = Duty::Open { retry_at: now };
             }
             (Duty::Manned(crew), Some((_, seat))) => {
-                let wanted = self
-                    .players_wanting(index, gun, now)
-                    .any(|(player, place)| post.declined.get(&player) != Some(&place));
+                let near_wants = near.iter().any(|player| !post.declined.contains(player));
+                let wanted = near_wants || kept_off;
                 let reason = match (wanted, seat == gun) {
                     (true, true) => Some("player_wants_gun"),
                     (false, false) => Some("gun_not_taken"),
                     _ => None,
                 };
                 post.ask(reason);
-                if !wanted {
-                    if seat != gun {
-                        self.return_to_gun(post, crew, (index, gun), now, wall)?;
-                    }
-                } else if seat != gun
-                    || self.crew_gives_way(post, crew, true, "player_wants_gun", now, wall)?
-                {
-                    let until = now.saturating_add(YIELD);
-                    post.duty = Duty::Yielding { crew, until };
-                }
-            }
-            (Duty::Yielding { crew, until }, _) if until <= now => {
-                post.declined.extend(self.players_wanting(index, gun, now));
-                post.ask(seated.map(|_| "gun_not_taken"));
-                if seated.is_some() {
-                    post.duty = Duty::Manned(crew);
-                    self.return_to_gun(post, crew, (index, gun), now, wall)?;
+                let yields = if seat != gun {
+                    near_wants
                 } else {
-                    post.duty = Duty::Open { retry_at: now };
+                    wanted
+                        && self.crew_gives_way(post, crew, true, "player_wants_gun", now, wall)?
+                };
+                if yields {
+                    let until = yielding_anew;
+                    post.duty = Duty::Yielding { crew, until };
+                } else if seat != gun && !wanted {
+                    self.return_to_gun(post, crew, (index, gun), now, wall)?;
                 }
             }
             (Duty::Yielding { .. } | Duty::Open { .. }, _) => post.ask(None),
@@ -411,18 +436,18 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    /// Forget whoever declined the gun and has since changed place, gone away
-    /// or lost that life.
+    /// Forget whoever declined the gun and has since boarded, gone away or lost
+    /// that life.
     fn forget_declined(&self, post: &mut Post, index: u16) {
         let hospital = self
             .bunker_world
             .as_ref()
             .and_then(|world| world.hospital(index));
-        post.declined.retain(|&player, declined_at| {
+        post.declined.retain(|&player| {
             self.player_in_life(player)
                 .zip(hospital.as_ref())
                 .and_then(|(actor, hospital)| place(hospital, actor, MOVED_AWAY_M))
-                == Some(*declined_at)
+                == Some(Place::OnFoot)
         });
     }
 

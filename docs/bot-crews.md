@@ -13,47 +13,72 @@ before.
 placement file asks for it
 ([Putting a bot at a bunker gun](retail-v212-integration.md#putting-a-bot-at-a-bunker-gun)).
 Bots do not walk to guns by themselves yet, and a bot at a gun does not aim or
-fire yet. Synthetic tests cover the behaviour below on the server. Points marked
-**(not confirmed)** depend on what the game shows, and no real client has
-confirmed them yet.
+fire yet. Synthetic tests cover the behaviour below on the server.
+
+**What a real game has shown:** one unmodified 2.12 client, a defender, tried it
+on one Acquisition map on 2026-12-25. Points marked **(seen)** worked
+there. That build still sent the bot back to the gun after 10 seconds with a
+player aboard; the rule below replaced that and has not been tried in the game.
+Points marked **(not confirmed)** have only synthetic tests. How a second client
+sees any of this, and Domination, have not been tried.
 
 ## Behaviour
 
 ### What a player sees
 
-- A bot at the gun sits in it like a player would, and leaves it like one
-  **(not confirmed)**.
+- **You can't see from outside that a bot is at the gun until it fires.** The
+  client showed no figure and no name at the gun from 13 m away, as one client saw
+  it on one map **(seen)**. Whether a player at the gun looks the same was not
+  compared. That firing gives the bot away is **(not confirmed)**: bots do not
+  fire yet. The prompt to board is the normal one **(seen)**.
 - **You come near on foot.** If you could be given the gun and come within
-  **5 m** of a place to board the bunker, the bot leaves the gun. It moves to a
-  passenger seat, or gets out when none is free. The gun then stays free for
-  **10 seconds**.
-- **You board the bunker**, or begin your life in it, or change seat inside it:
-  the same happens.
-- **You do nothing.** After the 10 seconds the bot goes back to the gun. It does
-  not give way to you again while you stay where you are. It does once you board,
-  change seat, start another life, or go farther than **8 m** away on foot and
-  come back. Each player is treated separately, so your teammate still gets the
-  gun by walking up.
-- **You ask for the gun while the bot has it**, for example by changing seat:
-  you get it at once **(not confirmed)**. The bot's leaving always reaches your
-  game before your own seat does.
-- **You have the gun.** The bot gets out of the bunker and goes back to its
-  normal work. No bot takes the gun while you have it, or in the 10 seconds after
-  you leave it, unless you go more than 8 m away on foot sooner.
+  **5 m** of a place to board the bunker, the bot leaves the gun **(seen)**. It
+  moves to a passenger seat, or gets out when none is free **(getting out for
+  this reason: not confirmed)**. The gun then stays free for **10 seconds**.
+- **You do nothing outside.** After the 10 seconds the bot goes back to the gun,
+  and does not give way to you again while you stay there **(seen)**. It does once
+  you go farther than **8 m** away on foot and come back, or board **(seen)**, or
+  start another life **(not confirmed)**. Each player is treated separately, so
+  your teammate still gets the gun by walking up **(not confirmed)**.
+- **You board the bunker**, or begin your life in it: you are in a passenger seat
+  at once, and the bot leaves the gun within the same second **(seen)**. It stays
+  off the gun for as long as you are aboard, whichever passenger seat you are in
+  **(not confirmed)**. You take the gun with the change-seat key: within the first
+  10 seconds **(seen)**, and at any later time **(not confirmed)**. This matters
+  because the client greys out CHANGE SEATS and sends no request while a bot is
+  at the gun **(seen)**. The price is a silent gun while someone sits inside
+  without taking it.
+- **The last player aboard leaves.** If they get out and stay within 5 m, the gun
+  is left to them for 10 seconds from then. If they die or go away at once, the
+  bot returns, but not before its own 10 seconds are over. Someone else who has
+  just come near on foot still has their 10 seconds. **(Not confirmed.)**
+- **You ask for the gun while the bot has it:** the server gives it to you at
+  once, and the bot's leaving reaches your game before your own seat does **(not
+  confirmed)**. From inside the bunker the client does not ask.
+- **You have the gun.** You can aim and fire it, and the bot gets out of the
+  bunker within the same second **(seen; whether your shots hit was not tested)**.
+  It then goes back to its normal work, and no bot takes the gun while you have it, or in
+  the 10 seconds after you leave it, unless you go more than 8 m away on foot
+  sooner **(not confirmed)**.
 - **The bunker is full.** If a bot has a place in it, you get that place, also
-  when you begin a life there. A passenger bot goes before the gunner.
-- **You can always get out**, whatever the bot is doing.
+  when you begin a life there. A passenger bot goes before the gunner. A gunner
+  that had to get out this way does not come back by itself. **(Not confirmed.)**
+- **You can always get out**, whatever the bot is doing **(seen** from the gun,
+  from a passenger seat and within the 10 seconds**)**.
 
 You could be given the gun if you are alive, not downed, on the bunker's side
 and in the game, and the bunker stands with a working gun. Enemies, people in
-other vehicles and people in other bunkers do not make the bot move.
+other vehicles and people in other bunkers do not make the bot move
+**(not confirmed)**. If you stop qualifying while aboard, you no longer keep the
+bot off the gun **(not confirmed)**.
 
 A bot leaves only to a place where it can stand. If there is none around the
 bunker, it is taken out of the match and comes back with its side's next wave;
-nobody gets a kill for it.
+nobody gets a kill for it **(not confirmed)**.
 
 While it is seated, a bot does no other work, cannot be shot, and cannot leave
-the map. It dies with the turret, or with the bunker, like a player in that seat.
+the map **(not confirmed)**. It dies with the turret, or with the bunker, like a
+player in that seat **(not confirmed)**.
 
 ### What a server operator sees
 
@@ -69,9 +94,11 @@ the map. It dies with the turret, or with the bunker, like a player in that seat
   | `player_wants_gun` | leaves the gun to a player near it or aboard |
   | `player_took_seat` | makes room for a player who asked for a seat or begins a life there |
   | `player_took_gun` | gets out because a player has the gun |
-  | `gun_not_taken` | goes back to the gun after the 10 seconds |
+  | `gun_not_taken` | goes back to the gun: nobody aboard wants it, and the 10 seconds are over |
   | `gun_unavailable` | gets out because it cannot have the gun again |
   | `dev_placement` | was sent to the gun, or out, by the test-only placement file |
+
+  While a player aboard keeps the bot off the gun, nothing is recorded.
 
 - `bot_seat_refused`, when a bot should have moved but could not: the same
   `object_index`, `generation`, `bunker_index`, `from_seat`, `to_seat` and

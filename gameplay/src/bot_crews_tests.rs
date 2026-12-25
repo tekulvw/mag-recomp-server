@@ -581,14 +581,14 @@ fn the_bot_returns_after_ten_seconds_and_ignores_the_same_bystander() {
     assert_eq!(bot_seat(&engine, bot), Some(1));
     assert!(stays(&mut engine, bot, 73_050, 5));
 
-    // Boarding is a change of place, and so is another seat.
-    for (seat, ms) in [(12, 80_000), (11, 100_000)] {
-        board(&mut engine, 5, seat, ms);
-        assert_eq!(player_seat(&engine), Some((5, seat as u8)));
-        tick(&mut engine, ms + 50);
-        assert_eq!(bot_seat(&engine, bot), Some(1), "seat {seat}");
-        assert!(stays(&mut engine, bot, ms + 10_050, 5), "seat {seat}");
-    }
+    // Boarding is a change of place, and so is getting out again.
+    board(&mut engine, 5, 12, 80_000);
+    tick(&mut engine, 80_050);
+    assert_eq!(bot_seat(&engine, bot), Some(1));
+    leave(&mut engine, 100_000);
+    walk(&mut engine, 4.9);
+    tick(&mut engine, 100_050);
+    assert!(stays(&mut engine, bot, 110_050, 5));
 
     // A new life of the same player has declined nothing.
     let actor = engine.active.as_mut().unwrap();
@@ -600,19 +600,226 @@ fn the_bot_returns_after_ten_seconds_and_ignores_the_same_bystander() {
     assert_eq!(bot_seat(&engine, bot), Some(1));
 }
 
+/// The active player dies in its seat, or on foot.
+fn dies(engine: &mut World) {
+    let actor = engine.active.as_mut().unwrap();
+    (actor.mounted_bunker, actor.mounted_seat) = (None, None);
+    actor.life = CharacterLife::AwaitingRespawn { generation: 1 };
+}
+
+/// Tick every 50 ms from `from` until just before `to`: the bot keeps out of
+/// the gun, in `seat`, and nothing is recorded.
+fn keeps_off(engine: &mut World, bot: u16, seat: Option<u8>, from: u64, to: u64) {
+    let written = engine.writer.len();
+    for ms in (from..to).step_by(50) {
+        tick(engine, ms);
+        assert_eq!(bot_seat(engine, bot), seat, "{ms}");
+    }
+    assert_eq!(engine.writer.len(), written, "{from} to {to}");
+}
+
+/// Lab check L4: a client asks for no seat that is taken, so a bot back at the
+/// gun would keep it from a player who sits in the bunker.
+#[test]
+fn a_bot_keeps_off_the_gun_while_a_player_is_aboard() {
+    type Aboard = fn(&mut World);
+    let ways: [(&str, Aboard); 2] = [
+        ("boards", |engine| {
+            board(engine, 5, 12, 1000);
+        }),
+        ("begins a life there", |engine| {
+            due(engine, 1000);
+        }),
+    ];
+    for (how, gets_in) in ways {
+        let (mut engine, bot) = manned(2);
+        gets_in(&mut engine);
+        assert_eq!(player_seat(&engine), Some((5, 12)), "{how}");
+        tick(&mut engine, 1050);
+        keeps_off(&mut engine, bot, Some(1), 1100, 30_000);
+        // Another passenger seat changes nothing.
+        board(&mut engine, 5, 11, 30_000);
+        assert_eq!(player_seat(&engine), Some((5, 11)), "{how}");
+        keeps_off(&mut engine, bot, Some(1), 30_050, 45_000);
+        assert!(!turret(&engine, 5).has_grant(), "{how}");
+        // The gun is free, so the player's client can ask for it.
+        board(&mut engine, 5, 0, 45_000);
+        assert_eq!(player_seat(&engine), Some((5, 0)), "{how}");
+        assert!(turret(&engine, 5).grant_matches(engine.active.as_ref().unwrap()));
+        tick(&mut engine, 45_050);
+        assert_eq!(bot_seat(&engine, bot), None, "{how}");
+    }
+}
+
+#[test]
+fn the_bot_returns_once_the_last_player_aboard_is_gone() {
+    type Gone = fn(&mut World, u64);
+    let gets_out: Gone = |engine, ms| {
+        leave(engine, ms);
+        walk(engine, 3.);
+    };
+    let walks_off: Gone = |engine, ms| {
+        leave(engine, ms);
+        walk(engine, 5.1);
+    };
+    let is_killed: Gone = |engine, _| dies(engine);
+    // When the player is gone, and when the bot is back. The bot gave way at
+    // 1050. Whoever gets out has 10 s of their own.
+    for (how, gone, at_ms, back) in [
+        ("gets out early", gets_out, 5000, 15_050),
+        ("gets out late", gets_out, 30_000, 40_050),
+        ("walks off early", walks_off, 5000, 11_050),
+        ("walks off late", walks_off, 30_000, 30_050),
+        ("dies early", is_killed, 5000, 11_050),
+        ("dies late", is_killed, 30_000, 30_050),
+    ] {
+        let (mut engine, bot) = manned(2);
+        // Somebody the worker sends updates to.
+        join(&mut engine, OTHERS);
+        board(&mut engine, 5, 12, 1000);
+        tick(&mut engine, 1050);
+        keeps_off(&mut engine, bot, Some(1), 1100, at_ms);
+        gone(&mut engine, at_ms);
+        assert_eq!(player_seat(&engine), None, "{how}");
+        keeps_off(&mut engine, bot, Some(1), at_ms + 50, back);
+        tick(&mut engine, back);
+        assert_eq!(bot_seat(&engine, bot), Some(0), "{how}");
+        assert_eq!(
+            records(&engine, "bot_seat").pop().unwrap()["reason"],
+            "gun_not_taken"
+        );
+        // Who still stands there has declined; boarding asks for it again.
+        assert!(stays(&mut engine, bot, back + 50, 12), "{how}");
+        if how == "gets out late" {
+            board(&mut engine, 5, 12, 60_000);
+            tick(&mut engine, 60_050);
+            keeps_off(&mut engine, bot, Some(1), 60_100, 75_000);
+        }
+    }
+}
+
+#[test]
+fn one_player_leaving_does_not_bring_the_bot_back_to_another_aboard() {
+    let (mut engine, bot) = manned(2);
+    join(&mut engine, OTHERS);
+    board(&mut engine, 5, 12, 1000);
+    act_as(&mut engine, OTHERS);
+    board(&mut engine, 5, 11, 1010);
+    tick(&mut engine, 1050);
+    // B gets out and stays beside the bunker; A sits on.
+    keeps_off(&mut engine, bot, Some(1), 1100, 20_000);
+    leave(&mut engine, 20_000);
+    walk(&mut engine, 3.);
+    keeps_off(&mut engine, bot, Some(1), 20_050, 40_000);
+    // A dies. B had its 10 s, so nobody keeps the bot from the gun.
+    act_as(&mut engine, PLAYER);
+    dies(&mut engine);
+    tick(&mut engine, 40_000);
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+    assert!(stays(&mut engine, bot, 40_050, 12));
+}
+
+#[test]
+fn someone_who_comes_near_while_a_player_is_aboard_has_ten_seconds_too() {
+    let (mut engine, bot) = manned(2);
+    join(&mut engine, OTHERS);
+    board(&mut engine, 5, 12, 1000);
+    tick(&mut engine, 1050);
+    keeps_off(&mut engine, bot, Some(1), 1100, 20_000);
+    act_as(&mut engine, OTHERS);
+    walk(&mut engine, 3.);
+    keeps_off(&mut engine, bot, Some(1), 20_000, 25_000);
+    act_as(&mut engine, PLAYER);
+    dies(&mut engine);
+    keeps_off(&mut engine, bot, Some(1), 25_000, 30_000);
+    tick(&mut engine, 30_000);
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+}
+
+#[test]
+fn a_player_aboard_who_may_not_have_the_gun_does_not_keep_the_bot_off_it() {
+    let ready = |engine: &mut World, is: bool| {
+        engine.active.as_mut().unwrap().ready_for_updates = is;
+    };
+    let (mut engine, bot) = manned(2);
+    join(&mut engine, OTHERS);
+    board(&mut engine, 5, 12, 1000);
+    tick(&mut engine, 1050);
+    // During the yield the bot's 10 s run on.
+    ready(&mut engine, false);
+    keeps_off(&mut engine, bot, Some(1), 1100, 11_050);
+    tick(&mut engine, 11_050);
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+    // Entitled again, it is given way to again, and later they are over.
+    ready(&mut engine, true);
+    tick(&mut engine, 12_000);
+    keeps_off(&mut engine, bot, Some(1), 12_050, 30_000);
+    ready(&mut engine, false);
+    tick(&mut engine, 30_000);
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+
+    // Nobody may have a wrecked turret: the bot goes to work.
+    ready(&mut engine, true);
+    tick(&mut engine, 31_000);
+    keeps_off(&mut engine, bot, Some(1), 31_050, 45_000);
+    wreck(&mut engine);
+    tick(&mut engine, 45_000);
+    assert_eq!(bot_seat(&engine, bot), None);
+    assert!(engine.bot_registry.bots[&bot].health > 0);
+    assert!(matches!(duty(&engine), Duty::Open { .. }));
+}
+
+#[test]
+fn a_bot_that_had_to_get_out_stays_out_while_players_are_aboard() {
+    let (mut engine, bot, _) = full(11, false);
+    board(&mut engine, 5, 12, 1000);
+    assert_eq!(bot_seat(&engine, bot), None);
+    keeps_off(&mut engine, bot, None, 1050, 30_000);
+    // It is at work, and the post has no bot, also once a seat is free.
+    assert!(matches!(duty(&engine), Duty::Open { .. }));
+    leave(&mut engine, 30_000);
+    keeps_off(&mut engine, bot, None, 30_050, 45_000);
+    assert!(!turret(&engine, 5).has_grant());
+}
+
+#[test]
+fn a_refused_return_is_forgotten_when_a_player_boards() {
+    let (mut engine, bot) = manned(2);
+    let client = join(&mut engine, OTHERS);
+    walk(&mut engine, 4.);
+    tick(&mut engine, 1050);
+    let peer = engine.peers.get_mut(&client).unwrap();
+    peer.replication_backlogged = true;
+    let budget = refused(
+        "gun_not_taken",
+        "hospital_turret_publication_budget_exceeded",
+    );
+    for ms in [11_050, 11_100] {
+        tick(&mut engine, ms);
+    }
+    assert_eq!(refusals(&engine), std::slice::from_ref(&budget));
+    // It wants no move of its bot while the player is aboard.
+    board(&mut engine, 5, 12, 12_000);
+    keeps_off(&mut engine, bot, Some(1), 12_050, 30_000);
+    dies(&mut engine);
+    for ms in [30_000, 30_050] {
+        tick(&mut engine, ms);
+    }
+    assert_eq!(bot_seat(&engine, bot), Some(1));
+    assert_eq!(refusals(&engine), [budget.clone(), budget]);
+}
+
 /// Review Focus 1
 #[test]
 fn each_of_several_players_can_take_the_gun() {
     let (mut engine, bot) = manned(2);
-    // A begins its life aboard and does not want the gun.
+    // A sits in the bunker and does not take the gun.
     join(&mut engine, OTHERS);
     board(&mut engine, 5, 12, 1000);
     tick(&mut engine, 1050);
-    assert_eq!(bot_seat(&engine, bot), Some(1));
-    tick(&mut engine, 11_050);
-    assert!(stays(&mut engine, bot, 12_000, 5));
+    keeps_off(&mut engine, bot, Some(1), 1100, 18_000);
 
-    // B arrives, is yielded to, boards and takes the gun.
+    // B arrives, boards and takes the gun.
     act_as(&mut engine, OTHERS);
     walk(&mut engine, 3.);
     tick(&mut engine, 18_000);
@@ -622,23 +829,18 @@ fn each_of_several_players_can_take_the_gun() {
     tick(&mut engine, 19_050);
     assert_eq!(bot_seat(&engine, bot), None);
 
-    // B leaves for good, and the gun is manned again. The new crew asks A
-    // once more, as nobody declined it.
+    // B leaves for good, and the gun is manned again, which only the lab
+    // request does with A aboard. The new crew gives way to A and stays off.
     leave(&mut engine, 25_000);
     walk(&mut engine, 20.);
     tick(&mut engine, 25_050);
     assert_eq!(open_from(&engine), at(25_050));
     man(&mut engine, bot, 26_000);
     tick(&mut engine, 26_050);
-    assert_eq!(bot_seat(&engine, bot), Some(1));
-    tick(&mut engine, 36_050);
-    assert!(stays(&mut engine, bot, 37_000, 5));
+    keeps_off(&mut engine, bot, Some(1), 26_100, 43_000);
 
-    // A changes seat: now it is A's turn.
+    // Now A wants it.
     act_as(&mut engine, PLAYER);
-    board(&mut engine, 5, 11, 43_000);
-    tick(&mut engine, 43_050);
-    assert_eq!(bot_seat(&engine, bot), Some(1));
     board(&mut engine, 5, 0, 44_000);
     assert_eq!(player_seat(&engine), Some((5, 0)));
 }
