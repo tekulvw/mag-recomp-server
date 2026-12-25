@@ -346,27 +346,10 @@ namespace Server.Dme
         public static bool TryParse(ReadOnlySpan<byte> body, out VoiceGroupSend send)
         {
             send = default;
-            if (body.Length < 1) return false;
-            int maskBytes = body[0] & 0x7F, position = 1, baseGroup = 0;
-            if ((body[0] & 0x80) != 0)
-            {
-                if (body.Length < 3) return false;
-                baseGroup = body[1] | (body[2] << 8);
-                position = 3;
-            }
-            if (maskBytes == 0 || body.Length < position + maskBytes) return false;
-            int group = -1;
-            for (int i = 0; i < maskBytes; i++)
-                for (int bit = 0; bit < 8; bit++)
-                    if ((body[position + i] & (1 << bit)) != 0)
-                    {
-                        if (group >= 0) return false;
-                        group = baseGroup + 8 * i + bit;
-                    }
-            if (group < 0) return false;
-            position += maskBytes;
+            if (!GroupSend.TryParse(body, out var address) || address.Group < 0 || address.Message != VoiceType) return false;
+            int group = address.Group, position = address.AppOffset;
             var app = body.Slice(position);
-            if (app.Length < VoiceHeaderLength || ((app[0] << 8) | app[1]) != VoiceType || app[2] != (byte)group) return false;
+            if (app.Length < VoiceHeaderLength || app[2] != (byte)group) return false;
             int length = app[4] | (app[5] << 8);
             if (length > MaxData || app.Length != VoiceHeaderLength + length) return false;
             send = new VoiceGroupSend(group, position, app[3], length, (ushort)(app[6] | (app[7] << 8)));
@@ -385,11 +368,14 @@ namespace Server.Dme
     /// this form.</summary>
     public static class VoiceListenerMessage
     {
-        public static BaseScertMessage Build(int talker, byte[] body, VoiceGroupSend send)
+        public static BaseScertMessage Build(int talker, byte[] body, VoiceGroupSend send) => Build(talker, body, send.AppOffset);
+
+        /// <summary>The same form for any group send whose application data starts at <paramref name="appOffset"/>.</summary>
+        public static BaseScertMessage Build(int talker, byte[] body, int appOffset)
         {
             if (body == null) throw new ArgumentNullException(nameof(body));
             if (talker < 0 || talker > short.MaxValue) throw new ArgumentOutOfRangeException(nameof(talker));
-            return new RT_MSG_CLIENT_APP_SINGLE { TargetOrSource = (short)talker, Payload = body[send.AppOffset..] };
+            return new RT_MSG_CLIENT_APP_SINGLE { TargetOrSource = (short)talker, Payload = body[appOffset..] };
         }
     }
 }
