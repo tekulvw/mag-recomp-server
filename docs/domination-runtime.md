@@ -198,7 +198,9 @@ terrain material sampling. Structural explosions and periodic area damage use
 the shared authoritative character armor/death pipeline. Hospital destruction
 updates the indexed body, processes its occupants and installs its collision
 hulk; repair restores that body and removes the hulk. Each hospital has separate
-ownership and passenger state. Boarding uses the qualified model passenger pose;
+ownership and passenger state. Who is near enough to board is described under
+[hospital boarding](#hospital-bunker-boarding).
+Boarding uses the qualified model passenger pose;
 disembark requires a clear, quantized candidate against static, dynamic and
 sequence/hulk collision. Exit clearance is an explicit conservative server
 policy. Direct hospital hits and critical decay use the qualified vehicle damage
@@ -241,6 +243,28 @@ positions. FSP disable and critical retreat follow their distinct source state
 and timer gates. Damage, occupant death, destruction and later reinforcement
 consume the shared vehicle and character pipelines. The bounded squad policy
 permits eight humans per aircraft even where the original model has more seats.
+
+### Hospital (bunker) boarding
+
+A player on foot may board a hospital (bunker) near one of its authored mount
+points. Each has an authored radius. The server knows the player's feet
+position and accepts the request when, for at least one mount point:
+
+- some part of the standing body (the vertical line from the feet to 1.8 m above
+  them) is within the radius of the mount point, and
+- the mount point is no higher above the feet than its radius.
+
+So a mount point between the feet and 1.8 m above them is measured horizontally.
+With a radius of 2 m, a mount point 2.3 m above the player, on the next level, is
+always refused. For a player standing higher than the mount point the feet are
+the nearest part of the body. A player out of range gets
+`bunker_mount_position_unavailable_or_out_of_range`.
+
+This is server policy. The original client's reference point is not established:
+a 2.12 client showed the prompt with the feet 2.04 m from a 2 m mount point,
+1.77 m of it horizontal, which a distance from the feet alone refuses. v1.0
+clients are served by the same rule, but none has been tried at that distance.
+The rule is the same in Domination and Acquisition.
 
 ## Bot objective operators
 
