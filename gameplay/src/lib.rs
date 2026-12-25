@@ -1436,8 +1436,8 @@ struct Active {
     /// When the server put the player in its current seat, or, if that had to
     /// wait in the queue, the last event before it was sent.
     seat_since: Option<Duration>,
-    /// Health replies must join the FIFO until scheduled health, or the
-    /// player's own queued seat change, drains.
+    /// Health and respawn replies must join the FIFO until scheduled health,
+    /// or the player's own queued seat change or weapon exchange, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
     /// Reliable shared-frame bound for this recipient, from the world size.

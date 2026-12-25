@@ -88,6 +88,9 @@ fn exchange(looter: &mut CharacterLoadout, body: &mut CharacterLoadout, magazine
 }
 
 impl Active {
+    /// The caller queues the update that tells this player's own client. Until
+    /// it is sent, a respawn waits behind it: a direct reply would arrive
+    /// first, and the client would then go back to the exchanged inventory.
     pub(crate) fn install_single_inventory(&mut self, kit: CharacterLoadout) {
         self.current_inventory_handle = Some(kit.handle);
         self.observed_primary = Some(kit.primary);
@@ -99,6 +102,7 @@ impl Active {
         self.spawned_loadout = Some(kit);
         self.infantry_rocket_state.forget_underbarrel_rounds();
         self.weapon_scavenge.exchanged = true;
+        self.ordered_health_pending = true;
     }
 
     /// An owner's report without the weapon fields that still name an earlier

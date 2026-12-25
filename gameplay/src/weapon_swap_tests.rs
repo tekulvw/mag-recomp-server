@@ -1244,3 +1244,6 @@ fn attachments_come_along_and_must_be_covered_by_the_weapon_rules() {
         assert_eq!((looter, body), (Some(7), None));
     }
 }
+
+#[path = "weapon_swap_order_tests.rs"]
+mod order;
