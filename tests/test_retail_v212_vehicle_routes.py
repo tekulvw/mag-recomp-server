@@ -240,6 +240,41 @@ class VehicleRouteTests(unittest.TestCase):
         self.refuses('size of a parked vehicle of spawn type 7', roads, apcs, bodies={APC: HALF})
         self.refuses('half extents', roads, apcs, bodies={APC: HALF, TRUCK: [1.5, 0.0]})
 
+    def test_a_line_moves_a_parked_apc_aside(self):
+        # An Escort drives along z 100, where APC 4 stands at x 130; both are 3 m wide.
+        parked = ground([(0, 0, ESCORT, 100.0, 100.0), (4, 0, APC, 130.0, 100.0), (5, 0, APC, 150.0, 94.0)])
+        chains = control((0, 'a', 0, 9001))
+
+        def aside(lane, length=18.0, name='T0V4-aside'):
+            line = road(name, start=130.0, length=length)
+            for n, point in enumerate(line['points']):
+                point[2] = 100.0 + (1 if lane > 100 else -1) * min(2 * n, abs(lane - 100))
+            return line
+
+        def run(line, placed=()):
+            return project([road('P1a'), line], parked, chains, placed)
+
+        escort, moved = run(aside(104.1))
+        self.assertEqual((escort['name'], escort['parked']), ('P1a', []))
+        self.assertEqual({key: moved[key] for key in moved if key not in ('points', 'half_extents')},
+                         {'name': 'T0V4-aside', 'vehicle': 4, 'kind': 'apc', 'goal': 'aside', 'alternative': 0,
+                          'needs': [], 'parked': []})
+        self.assertEqual(moved['points'][-1], [148.0, 10.0, 104.1])
+        # A metre to each side of the road stays free, for an Escort of its own size.
+        for refused in (lambda: run(aside(103.9)), lambda: project([road('P1a'), aside(104.1)], parked, chains,
+                                                                   bodies={**BODIES, ESCORT: [1.7, 3.0]})):
+            with self.assertRaisesRegex(ValueError, 'T0V4-aside ends within 1.0 m of P1a'):
+                refused()
+        # It is there to clear the way, so it must be open at any time.
+        with self.assertRaisesRegex(ValueError, 'T0V4-aside meets parked vehicle 5'):
+            run(aside(94.0))
+        for placed in (wall('objective-31-1-0', 140.0), deck('objective-31-1-0', 131.0, 139.0)):
+            with self.assertRaisesRegex(ValueError, 'T0V4-aside depends on objective 31'):
+                run(aside(104.1), [placed])
+        # It reads neither goals nor chains.
+        apc, = project([aside(104.1)], parked, goals())
+        self.assertEqual(apc['goal'], 'aside')
+
     def test_a_road_cut_short_keeps_its_step(self):
         # 4.8 m, then 1.5 m to the end: the cut takes the point between and leaves 5.05 m.
         line = road('T0V4-O1', length=48.0, step=4.8)

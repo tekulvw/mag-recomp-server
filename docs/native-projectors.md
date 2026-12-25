@@ -345,8 +345,11 @@ other form of name. It then lays the vehicle's outline along each line through t
 stand at the start of a match ([headless-simulation.md](headless-simulation.md),
 `MAG_SIM_PLACED_STRUCTURES`) and lists what must hold for the road to be open: an objective that
 crosses the outline must be destroyed, one that carries the wheels must stand. Anything else in the
-way is an error. Roads after the main one name the parked vehicles that stand on it and not on
-them, each with the size `--parked-body` gives its spawn type. The tool's own description has the name forms and the exact rules.
+way is an error. Roads after the main one name the parked vehicles that stand on it and not on them,
+each with the size `--parked-body` gives its spawn type. An APC that is parked on an Escort's road
+has a short line of its own, with the goal `aside`: it ends at least 1 m clear of all the Escorts'
+roads of the study, meets no parked vehicle and needs nothing destroyed or standing, or the tool
+refuses it. The tool's own description has the name forms and the exact rules.
 
 ### 2.12 Domination Helo
 

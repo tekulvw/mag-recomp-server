@@ -41,6 +41,9 @@ pub(crate) enum Goal {
     Objective(u16),
     /// The bunker line in front of the squad's first objective.
     BunkerLine,
+    /// A place beside the Escorts' roads, for an APC whose stand is on one: a
+    /// short road, open from the start of a match, that ends clear of them all.
+    Aside,
 }
 
 /// What must hold for a route to be open.
@@ -140,6 +143,7 @@ impl Row {
                 .all(|half| half.is_finite() && *half > 0.)
             || !self.needs.iter().all(|need| needed.insert(need.objective))
             || !self.parked.iter().all(|&vehicle| round.insert(vehicle))
+            || self.goal == Goal::Aside && (self.kind != VehicleKind::Apc || !self.needs.is_empty())
         {
             return Err(about("invalid_vehicle_route", &self.name));
         }
@@ -262,7 +266,7 @@ impl Routes {
             let (reached, unknown) = match route.goal {
                 Goal::Delivery(token) => (delivery(token), "vehicle_routes_unknown_delivery"),
                 Goal::Objective(index) => (objective(index), "vehicle_routes_unknown_objective"),
-                Goal::BunkerLine => (true, ""),
+                Goal::BunkerLine | Goal::Aside => (true, ""),
             };
             if !reached {
                 return Err(about(unknown, &route.name));

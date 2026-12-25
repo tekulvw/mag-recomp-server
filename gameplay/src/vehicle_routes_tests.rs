@@ -71,6 +71,8 @@ fn a_document_loads_and_orders_a_vehicles_roads_by_alternative() {
     third["parked"] = json!([0]);
     let mut apc = road("line", 1, json!("bunker_line"), 0);
     apc["kind"] = json!("apc");
+    let mut aside = road("aside", 0, json!("aside"), 0);
+    aside["kind"] = json!("apc");
     let loaded = routes(&document(
         MAP,
         vec![
@@ -80,6 +82,7 @@ fn a_document_loads_and_orders_a_vehicles_roads_by_alternative() {
             road("first", 1, delivery.clone(), 0),
             road("other", 0, delivery, 0),
             apc,
+            aside,
         ],
     ))
     .unwrap();
@@ -88,6 +91,8 @@ fn a_document_loads_and_orders_a_vehicles_roads_by_alternative() {
     assert_eq!(names(loaded.to(0, goal)), ["other"]);
     assert_eq!(names(loaded.to(1, Goal::Objective(9))), ["post"]);
     assert_eq!(names(loaded.to(1, Goal::BunkerLine)), ["line"]);
+    assert_eq!(names(loaded.to(0, Goal::Aside)), ["aside"]);
+    assert_eq!(names(loaded.to(1, Goal::Aside)), [""; 0]);
     assert_eq!(names(loaded.to(1, Goal::Delivery(9))), [""; 0]);
     assert_eq!(names(loaded.to(2, goal)), [""; 0]);
     assert_eq!(
@@ -137,7 +142,7 @@ fn a_bad_document_is_refused() {
             );
         }
     };
-    let cases: [(&str, &str, Edit); 24] = [
+    let cases: [(&str, &str, Edit); 25] = [
         ("unknown field", "unknown field", |v| v["extra"] = json!(1)),
         ("unknown route field", "unknown field", |v| {
             v["routes"][0]["width"] = json!(1);
@@ -170,6 +175,9 @@ fn a_bad_document_is_refused() {
         }),
         ("no name", "invalid_vehicle_route", |v| {
             v["routes"][0]["name"] = json!("");
+        }),
+        ("an Escort aside", "invalid_vehicle_route", |v| {
+            v["routes"][0]["goal"] = json!("aside");
         }),
         ("one point", "invalid_vehicle_route_points", |v| {
             v["routes"][0]["points"] = json!([[10., 0., 10.]]);
@@ -297,6 +305,7 @@ fn routes_bind_only_to_their_own_map_and_vehicles() {
 fn a_road_names_only_objectives_and_deliveries_of_its_match() {
     let checked = |goal: Value, needs: Value| {
         let mut route = road("a", 1, goal, 0);
+        route["kind"] = json!("apc");
         route["needs"] = needs;
         routes(&document(MAP, vec![route]))
             .unwrap()
@@ -305,6 +314,7 @@ fn a_road_names_only_objectives_and_deliveries_of_its_match() {
     let need = |objective: u16| json!([{"objective":objective,"destroyed":true}]);
     for (goal, needs) in [
         (json!("bunker_line"), json!([])),
+        (json!("aside"), json!([])),
         (json!({"objective":4}), need(4)),
         (json!({"delivery":4_000_000_000_u32}), need(4)),
     ] {

@@ -8,7 +8,8 @@ private operator data.
 
 Names. An Escort's road is `P<platoon><stage>`, with an `n` when it was computed for a narrower
 body: it leads to the Arrival of that chain in `--acquisition-control`. An APC's road is
-`T<team>V<vehicle>-<goal>`: `bunker` is the bunker line, any other goal (`outer`, `mid`, `inner`,
+`T<team>V<vehicle>-<goal>`: `bunker` is the bunker line, `aside` a place beside the Escorts' roads,
+any other goal (`outer`, `mid`, `inner`,
 `O<n>`) is looked up in `--goals`, a `{"map": MAP, "goals": {NAME: OBJECT INDEX}}` file whose names
 are whole roads (`T0V4-outer`) or goals alone (`O1`). `_parked` marks the way round parked
 vehicles and `_alt` another road; they follow the main road in that order.
@@ -22,6 +23,9 @@ The structures are those standing at the start of a match, which a headless run 
 Parked vehicles. A road that is not the main one names those whose outline, where the ground
 catalog parks them, the main road crosses and it does not. A `_parked` road must cross none.
 They have the size `--parked-body` gives for their spawn type, not that of the vehicle driven.
+
+An `aside` line moves a parked APC off the Escorts' roads. It ends at least 1 m clear of all of them
+in the study, meets no other parked vehicle and needs nothing destroyed or standing.
 
 A road to a place, not to a delivery, whose last 2 m touch a structure ends short of it.
 """
@@ -45,7 +49,7 @@ AXES = 'x,y(up),z metres'
 SPAWN_TYPES = {'escort': 9, 'apc': 3}
 VARIANTS = ('', '_parked', '_alt')
 ESCORT_NAME = re.compile(r'(P(\d)([ab]))n?(_alt)?')
-APC_NAME = re.compile(r'(T([01])V(\d+)-(bunker|outer|mid|inner|O\d))(_parked|_alt)?')
+APC_NAME = re.compile(r'(T([01])V(\d+)-(bunker|aside|outer|mid|inner|O\d))(_parked|_alt)?')
 OBJECTIVE_LABEL = re.compile(r'objective-(\d+)(-.+)?')
 
 STEP_MIN_M, STEP_MAX_M = 0.5, 5.0  # As the worker checks them (`vehicle_routes.rs`).
@@ -53,6 +57,7 @@ START_WITHIN_M = 3.0
 BODY_LOW_M, BODY_HIGH_M = 0.4, 2.0
 CARRY_M = 0.3  # How far a surface may be above or below the road and still be the road.
 END_TOUCH_M, END_STEP_M = 2.0, 0.25
+ASIDE_M = 1.0
 CELL_M = 8.0
 
 
@@ -266,12 +271,24 @@ def parked_met(line, own, vehicles, half):
     met = set()
     bodies = {index: parked_outline(*vehicle) for index, vehicle in vehicles.items() if index != own}
     for along in line.samples():
-        x, _, z = line.point(along)
-        fx, _, fz = line.forward(along, half[1])
-        size = math.hypot(fx, fz)
-        here = outline(x, z, (fx / size, fz / size), half)
+        here = body_at(line, along, half)
         met |= {index for index, body in bodies.items() if index not in met and outlines_meet(here, body)}
     return met
+
+
+def body_at(line, along, half):
+    x, _, z = line.point(along)
+    fx, _, fz = line.forward(along, half[1])
+    size = math.hypot(fx, fz)
+    return outline(x, z, (fx / size, fz / size), half)
+
+
+def clear_of_the_roads(name, line, half, escorts, escort):
+    """Where the line ends, an Escort passes on every road with room to each side."""
+    end, passing = body_at(line, line.length, half), [value + ASIDE_M for value in escort]
+    for road, escort_line in escorts:
+        require(not any(outlines_meet(end, body_at(escort_line, along, passing)) for along in escort_line.samples()),
+                f'{name} ends within {ASIDE_M} m of {road}')
 
 
 class Goals:
@@ -299,9 +316,12 @@ class Goals:
             vehicle, token = chain
             kind, team, goal = 'escort', 0, {'delivery': token}
         elif match := APC_NAME.fullmatch(name):
-            require(self.goals is not None, f'{name} needs the goals')
-            kind, team, vehicle, goal = 'apc', int(match[2]), int(match[3]), 'bunker_line'
-            if match[4] != 'bunker':
+            kind, team, vehicle, goal = 'apc', int(match[2]), int(match[3]), match[4]
+            if goal != 'aside':
+                require(self.goals is not None, f'{name} needs the goals')
+            if goal == 'bunker':
+                goal = 'bunker_line'
+            elif goal != 'aside':
                 index = self.goals.get(match[1], self.goals.get(match[4]))
                 require(index is not None, f'{name}: no goal of that name')
                 goal = {'objective': index}
@@ -338,21 +358,29 @@ def project(study, ground, goals, placed, half, parked_bodies):
         place = named.vehicles[vehicle]['position']
         away = math.hypot(line.points[0][0] - place['x'], line.points[0][2] - place['z'])
         require(away <= START_WITHIN_M, f'{name} starts {away:.1f} m from its vehicle')
-        if kind != 'escort':
+        if kind != 'escort' and goal != 'aside':
             line = short_of_the_goal(line, half, structures)
         variants = roads.setdefault((vehicle, json.dumps(goal)), {})
         require(variant not in variants, f'Two routes of vehicle {vehicle} to one goal: {name}')
         variants[variant] = name, kind, goal, line
     for variants in roads.values():
         require(0 in variants, f'{next(iter(variants.values()))[0]} has no main road')
+    escorts = [(name, line) for variants in roads.values() for name, kind, _, line in variants.values()
+               if kind == 'escort']
     rows = []
     for (vehicle, _), variants in sorted(roads.items(), key=lambda road: (road[0][0], road[1][0][0])):
         for alternative, (variant, (name, kind, goal, line)) in enumerate(sorted(variants.items())):
             hit = parked_met(line, vehicle, parked, half)
             require(VARIANTS[variant] != '_parked' or not hit, f'{name} meets parked vehicle {min(hit, default=0)}')
+            needs = needs_of(name, line, half, structures)
+            if goal == 'aside':
+                require(not hit, f'{name} meets parked vehicle {min(hit, default=0)}')
+                require(not needs, f'{name} depends on objective {needs[0]["objective"] if needs else 0}')
+                clear_of_the_roads(name, line, parked_bodies[SPAWN_TYPES[kind]], escorts,
+                                   parked_bodies.get(SPAWN_TYPES['escort'], half))
             avoided = parked_met(variants[0][3], vehicle, parked, half) - hit
             rows.append({'name': name, 'vehicle': vehicle, 'kind': kind, 'goal': goal, 'alternative': alternative,
-                         'needs': needs_of(name, line, half, structures), 'parked': sorted(avoided),
+                         'needs': needs, 'parked': sorted(avoided),
                          'half_extents': list(half), 'points': line.points})
     return rows
 
