@@ -320,3 +320,54 @@ fn a_bot_that_boards_is_shown_whole_to_a_client_that_is_away() {
     assert_eq!(watcher.pending_shared.len(), 3);
     assert_eq!(watcher.pending_shared[1], snapshot);
 }
+
+/// The watcher is sent the player's own last update too, as `apply_shared` does.
+fn relay(engine: &mut Engine<Vec<u8>>) {
+    let last = actor(engine, PLAYER).replication_history.last().cloned();
+    actor(engine, WATCHER).queue_shared(last.unwrap());
+}
+
+/// A client that is still being sent the hospital creates it as it is then, and
+/// reads what waited for it afterwards: a player's change of seat, and so a
+/// bot's after it. Whoever is in it owns the hospital, not only the gunner.
+#[test]
+fn a_client_still_loading_the_hospital_ends_with_its_owner() {
+    for seat in [0, 2] {
+        let (mut engine, [gunner, mate], mut seen) = watched();
+        engine.unseat_bot(gunner, "test", at(310), 1).unwrap();
+        engine.unseat_bot(mate, "test", at(310), 1).unwrap();
+        let watcher = actor(&mut engine, WATCHER);
+        watcher.ready_for_updates = true;
+        deliver(&mut engine, &mut seen, Vec::new());
+        let watcher = actor(&mut engine, WATCHER);
+        watcher.created_bots.clear();
+        let creation = watcher.emplacement_creation.take();
+        assert!(creation.is_some());
+        board(&mut engine, 5, 0, 350);
+        relay(&mut engine);
+        let mut leave = 0x0217_u16.to_be_bytes().to_vec();
+        for word in [0x0d00_0005, 0, 0x0380_0000 | u32::from(PLAYER), 90] {
+            leave.extend(word.to_be_bytes());
+        }
+        crate::spawn_progression::dispatch(&mut engine, &leave, 1500).unwrap();
+        assert_eq!(actor(&mut engine, PLAYER).mounted_seat, None);
+        relay(&mut engine);
+        engine
+            .seat_bot(gunner, 5, seat, "test", at(1600), 1)
+            .unwrap();
+        // It creates the hospital, and is told of its gun as every late join.
+        let now = engine.bunker_ownership_after(5, u16::MAX, None);
+        let late = engine.hospital_turret_late_join(at(1700)).unwrap();
+        let profile = engine.wire_profile;
+        let watcher = actor(&mut engine, WATCHER);
+        watcher.emplacement_creation = creation;
+        watcher.queue_hospital_bootstrap(late);
+        let mut owner = (now.owner, now.turret_owner);
+        for frame in &watcher.pending_shared {
+            if let Some((5, hull, gun)) = decode(frame, profile).and_then(|update| update.bunker) {
+                owner = (hull, gun);
+            }
+        }
+        assert_eq!(owner, (now.owner, now.turret_owner), "seat {seat}");
+    }
+}

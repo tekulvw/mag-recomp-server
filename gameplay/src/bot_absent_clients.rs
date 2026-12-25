@@ -1,8 +1,9 @@
 //! What a client that takes no bot updates now is still told of bots.
 //!
-//! A client on its deploy screen, or back from it but not yet shown a bot anew
-//! ([`Engine::tick_bots`]), gets none of that bot's updates. The players' wait
-//! for it in its queue, so a bot's changes of seat must wait there among them:
+//! A client on its deploy screen, still being sent the hospitals and vehicles,
+//! or back but not yet shown a bot anew ([`Engine::tick_bots`]), gets none of
+//! that bot's updates. The players' wait for it in its queue, so a bot's
+//! changes of seat must wait there among them:
 //! told only at the end that a bot has left, the client would first be told of
 //! a player in the seat it still shows the bot in.
 //!
@@ -29,13 +30,6 @@ impl Gun {
         match seat {
             seated_death::SeatIdentity::Bunker { index, .. } => index.map(Self::Hospital),
             _ => None,
-        }
-    }
-
-    /// Whether `client` has created what the gun is on.
-    fn met_by(self, client: &Active) -> bool {
-        match self {
-            Self::Hospital(_) => client.emplacement_creation.is_some(),
         }
     }
 }
@@ -82,7 +76,11 @@ impl Active {
 impl<W: Write> Engine<W> {
     /// Tell `change` to the clients [`Self::broadcast_bot_state_packet`] does
     /// not reach: `joint` to one that has the bot, and `alone`, which names only
-    /// the gun's owner, to one on its deploy screen that has not.
+    /// the gun's owner, to one that is away and has not.
+    ///
+    /// One that is still being sent the hospitals or vehicles is away too. Its
+    /// queue waits until it has created them, with players' changes in it, and
+    /// is read after the owner the creation names.
     pub(crate) fn tell_absent_clients(
         &mut self,
         change: SeatChange,
@@ -128,7 +126,7 @@ impl<W: Write> Engine<W> {
                     recipient.created_bots.remove(&bot);
                     recipient.queue_uncounted(std::slice::from_ref(&gone));
                 }
-            } else if !admitted && gun.met_by(recipient) {
+            } else if !admitted {
                 recipient.queue_absent(gun, alone);
             }
         }
