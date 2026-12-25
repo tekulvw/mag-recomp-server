@@ -685,7 +685,7 @@ and the position.
 | Character | Judged? |
 |---|---|
 | Human on foot or under a parachute | Yes, at the last position its own client reported. There is no upper height limit, so a parachute drop is never too high. |
-| Bot, also while climbing or under its parachute | Yes, at its simulated position. |
+| Bot outside a seat, also while climbing or under its parachute | Yes, at its simulated position. |
 | Anyone in a vehicle, helicopter insertion or bunker seat | No. The vehicle places its occupants. They can always get out, and are then on foot. |
 | Downed | No. The client's position is not followed while downed; the life ends by bleed-out, give-up or a finishing hit. |
 | Dead, waiting to spawn, loading or on the deploy screen | No. |

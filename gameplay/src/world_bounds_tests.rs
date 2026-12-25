@@ -399,6 +399,45 @@ fn bots_cross_the_border_freely_unless_the_switch_includes_them() {
     }
 }
 
+/// The seat places a bot, as a vehicle places a player: only on foot is it
+/// judged.
+#[test]
+fn a_seated_bot_is_judged_only_once_it_is_on_foot() {
+    use crate::map_border::{Borders, tests::*};
+    // Outside its own outline, and below the kill box.
+    for (feet, cause) in [([5., 0., 5.], "map_border"), ([5., -301., 5.], "kill_box")] {
+        let (mut engine, medic) = bot_world(&[(1, 0, feet, 400)]);
+        let bot = medic + 1;
+        let document = document("synthetic", &[square(500., 900.), square(500., 900.)]);
+        engine.map_border = Some(std::sync::Arc::new(
+            Borders::from_json(&document.to_string()).unwrap(),
+        ));
+        set_border(&mut engine, "all");
+        // Only the bot under test is out there.
+        engine.bot_registry.bots.retain(|&index, _| index == bot);
+        let seat = seated_death::SeatIdentity::Bunker {
+            index: Some(5),
+            seat: 0,
+        };
+        character_seats::tests::sit(&mut engine, bot, seat);
+        for ms in [1000, 9000] {
+            assert!(tick(&mut engine, ms).is_empty(), "{cause}");
+        }
+        let seated = &engine.bot_registry.bots[&bot];
+        assert_eq!((seated.health, seated.firearm_kd.deaths), (400, 0));
+        assert!(seated.seated(), "{cause}");
+        assert!(records(&engine, "out_of_bounds_death").is_empty());
+
+        engine.bot_registry.bots.get_mut(&bot).unwrap().seat = None;
+        tick(&mut engine, 9050);
+        let on_foot = &engine.bot_registry.bots[&bot];
+        assert_eq!((on_foot.health, on_foot.firearm_kd.deaths), (0, 1));
+        let rows = records(&engine, "out_of_bounds_death");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["cause"], cause);
+    }
+}
+
 #[test]
 fn nobody_dies_after_the_match_ended() {
     let mut engine = world();
