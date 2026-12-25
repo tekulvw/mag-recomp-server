@@ -357,8 +357,12 @@ pub(crate) struct Body {
 pub(crate) struct Allowed {
     /// The front of the body must not pass this far along. It never does if
     /// this is at least `along() + half_length + stopping_distance()` when it
-    /// first appears; it means to stand 0.25 m short. A stop at the line's end,
-    /// or past it, changes nothing: the front stops there anyway.
+    /// first appears; it means to stand 0.25 m short.
+    ///
+    /// A stop at the line's end, or past it, changes nothing: the front stops
+    /// there anyway. With one up to 0.1 m before the end it arrives too. If it is
+    /// still a little beside the line there, in a bend, its front can pass that
+    /// stop, but not the end.
     pub stop_at: Option<f64>,
     pub top_speed: f64,
 }
@@ -711,13 +715,13 @@ impl Drive {
     /// While it comes over to the line from beside it, this is the least it can
     /// be. A stop that holds the vehicle always stays ahead of its front by this
     /// count, but the count isn't even: where its way cuts across a bend, the
-    /// real front can be many metres farther along, and this goes up by up to
-    /// 13 m in one step. So a caller passes, in every step, the nearest closed
+    /// real front can be many metres farther along, and this can go up by many
+    /// metres in one step. So a caller passes, in every step, the nearest closed
     /// gate from here to the end of the road, not only one near the vehicle.
     ///
-    /// The real front can also be behind this: at a sharp corner by up to about
-    /// 0.5 m, and in rare places on the way over to the line by 2 m. At the start
-    /// of the line this is below 0 with the nose turned away.
+    /// The real front can also be behind this: a little at a sharp corner, and in
+    /// rare places on the way over to the line by metres. At the start of the
+    /// line this is below 0 with the nose turned away.
     pub(crate) fn along(&self) -> f64 {
         self.joining.at_least(self.now.s)
     }
@@ -825,6 +829,10 @@ impl Drive {
             let stop = match allowed.stop_at {
                 Some(stop) if stop.is_nan() => f64::NEG_INFINITY,
                 Some(stop) if stop >= self.track.length() - NO_ROOM => f64::INFINITY,
+                // As good as the end: near enough to arrive, and short of the stop.
+                Some(stop) if stop >= self.track.length() - WORTH_MOVING => {
+                    self.end() - STOPS_SHORT
+                }
                 Some(stop) => {
                     let short = stop - STOPS_SHORT - self.body.half_length;
                     self.joining.way_before(short)

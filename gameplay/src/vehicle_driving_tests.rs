@@ -996,10 +996,9 @@ fn its_real_front_keeps_to_a_stop_while_it_joins_round_a_bend() {
             let step = drive.step(stop(gate), TICK, flat(20.)).unwrap();
             let front = front_along(&line, BODY, step.pose);
             assert!(front <= gate, "{} m past", front - gate);
-            // What it says of itself is never far ahead of what is so: its nose
-            // on the inside of the corner is not as far along as the road is.
+            // What it says of itself is never ahead of what is so.
             let said = drive.along() + BODY.half_length;
-            assert!(said <= front + 1.2, "{}", said - front);
+            assert!(said <= front + 0.05, "{}", said - front);
             assert!(!step.arrived);
             // Its outline is where it is, and was foreseen before it set off.
             close(drive.outline(drive.along()), body_of(step.pose), 0.01);
@@ -1286,10 +1285,22 @@ fn it_arrives_with_a_stop_kept_at_the_very_end() {
         let Ok(mut drive) = Drive::start(line.clone(), BODY, from) else {
             continue;
         };
-        let steps = until_arrival(&mut drive, |_| stop(line.length()), flat(20.));
+        // At the end, or anything up to 9 cm before it.
+        let before = [0., 1e-5, 1e-3, 0.03, 0.09][i / 2 % 5];
+        let gate = line.length() - before;
+        let steps = until_arrival(&mut drive, |_| stop(gate), flat(20.));
+        let front = front_along(&line, BODY, steps.last().unwrap().pose);
+        // Some begin beside the end, with the front there already.
+        let began = front_along(&line, BODY, from);
+        if i % 2 == 0 {
+            let past = front - gate.max(began);
+            assert!(past < 1e-3, "{past} m past");
+        }
         let end = line.at(line.length() - BODY.half_length);
         let [x, _, z] = minus(place(steps.last().unwrap().pose), end);
-        assert!(x.hypot(z) < 0.6, "{}", x.hypot(z));
+        // 0.35 m short of the end, and what is left of the way over 0.35 m earlier.
+        let within = if before == 0. { 0.6 } else { 0.35 + 0.57 };
+        assert!(x.hypot(z) < within, "{}", x.hypot(z));
         drives += 1;
     }
     assert!(drives > 400, "{drives}");
@@ -1590,7 +1601,8 @@ fn it_joins_every_real_line_from_the_side() {
                 if let Ok(mut drive) = Drive::start(line.clone(), body, from)
                     && line.length() - along < 80.
                 {
-                    until_arrival(&mut drive, |_| stop(line.length()), |p| Some(p[1]));
+                    let gate = line.length() - [0., 1e-5, 1e-3, 0.03, 0.09][to_end % 5];
+                    until_arrival(&mut drive, |_| stop(gate), |p| Some(p[1]));
                     to_end += 1;
                 }
                 let joined = match join(&line, body, from, &mut dice) {
