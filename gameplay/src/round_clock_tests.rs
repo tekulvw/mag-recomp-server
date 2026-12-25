@@ -327,3 +327,239 @@ fn a_zero_round_length_still_sends_no_clock_end() {
     assert!(escalation_start(&engine).is_some());
     assert!(screens.iter().all(|screen| screen.ends.is_empty()));
 }
+
+/// A short clock, so a whole round can run in 50 ms steps.
+const SHORT_CLOCK_MS: u32 = 60_000;
+
+/// A world as the server runs it: one `tick_world` every 50 ms, whose
+/// messages reach the clients beside the replies to their own events.
+struct Live {
+    engine: Engine<Vec<u8>>,
+    now: u64,
+    /// Between their claim and EnterGame: they get messages, report nothing.
+    loading: Vec<Screen>,
+    playing: Vec<Screen>,
+    /// On the results screen of a finished match: they only ask for the time.
+    finished: Vec<Screen>,
+}
+impl Live {
+    fn new(world: &World) -> Self {
+        let mut config = crate::escalation_config::tests::synthetic();
+        config["rules"]["clock_ms"] = json!(SHORT_CLOCK_MS);
+        config["rules"]["quick_victory_ms"] = json!(SHORT_CLOCK_MS);
+        let mut engine = configure(world.engine_with(None, Some(config)));
+        engine.enable_world_ticks();
+        Self {
+            engine,
+            now: 1_000,
+            loading: Vec::new(),
+            playing: Vec::new(),
+            finished: Vec::new(),
+        }
+    }
+    fn receive(&mut self, response: &Response) {
+        for screens in [&mut self.loading, &mut self.playing, &mut self.finished] {
+            collect(screens, response);
+        }
+    }
+    /// `player` sends `payload` now.
+    fn send(&mut self, player: u16, payload: &[u8]) {
+        let response = client(&mut self.engine, player, payload, at(self.now));
+        self.receive(&response);
+    }
+    /// The world tick of this moment.
+    fn tick(&mut self) {
+        let response = self.engine.tick_world(at(self.now), 1, "world".into());
+        self.receive(&ok(response));
+    }
+    /// 50 ms pass; clients send something every half second, then it ticks.
+    fn step(&mut self) {
+        self.now += 50;
+        self.reports();
+        self.tick();
+    }
+    fn reports(&mut self) {
+        if !self.now.is_multiple_of(500) {
+            return;
+        }
+        for i in 0..self.playing.len() {
+            self.playing[i].sequence += 1;
+            let (player, sequence) = (self.playing[i].player, self.playing[i].sequence);
+            let position = CharacterPosition {
+                x: 2.,
+                y: 0.,
+                z: 2.,
+            };
+            let update = character_update(&self.engine, player, sequence, at(self.now), position);
+            self.send(player, &update);
+        }
+        for i in 0..self.finished.len() {
+            self.send(self.finished[i].player, &[0x00, 0x0b, 0, 0, 0, 3]);
+        }
+    }
+    fn run_until(&mut self, until: u64) {
+        while self.now < until {
+            self.step();
+        }
+    }
+    /// Steps until `done`, for two minutes at most.
+    fn step_until(&mut self, done: impl Fn(&Engine<Vec<u8>>) -> bool) {
+        let limit = self.now + 120_000;
+        while !done(&self.engine) {
+            assert!(self.now < limit, "still waiting at {}", self.now);
+            self.step();
+        }
+    }
+    fn claim(&mut self, player: u16, faction: u8) {
+        self.loading.push(Screen {
+            player,
+            sequence: 0,
+            ends: Vec::new(),
+        });
+        let response = claim(&mut self.engine, player, faction, self.now);
+        self.receive(&response);
+    }
+    /// Every loading client gets ready and enters the game (1.6 s).
+    fn enter_game(&mut self) {
+        let players: Vec<_> = self.loading.iter().map(|s| s.player).collect();
+        for (message, wait) in [
+            (&[0x00, 0x06, 0x80][..], 1_500),
+            (&[0x00, 0x0b, 0, 0, 0, 2], 100),
+            (&[0x00, 0x07], 0),
+        ] {
+            for player in &players {
+                self.send(*player, message);
+            }
+            self.run_until(self.now + wait);
+        }
+        self.playing.append(&mut self.loading);
+    }
+    /// `players` join together, one per team; the first asks to spawn.
+    fn first_players(&mut self, players: [u16; 3]) {
+        for (player, faction) in players.into_iter().zip(FACTIONS) {
+            self.claim(player, faction);
+        }
+        self.enter_game();
+        self.run_until(self.now + 5_000);
+        spawn(&mut self.engine, &mut self.playing, players[0], self.now);
+    }
+    /// Runs until the round starts; its end.
+    fn round_start(&mut self) -> u32 {
+        self.step_until(|engine| escalation_start(engine).is_some());
+        escalation_start(&self.engine).unwrap() + SHORT_CLOCK_MS
+    }
+}
+
+#[test]
+fn live_ticks_keep_each_matchs_clock_end_on_its_own_players_screens() {
+    let world = World::new();
+    let mut live = Live::new(&world);
+    live.first_players([0, 1, 2]);
+    let first = live.round_start();
+    // One more client claims 4 s before the end and plays its last seconds.
+    live.run_until(u64::from(first) - 4_000);
+    live.claim(3, FACTIONS[0]);
+    live.enter_game();
+    assert!(live.engine.round.outcome.is_none(), "still running");
+    assert_eq!(live.playing[3].ends, [first]);
+    // The round ends in the tick at the end every screen shows.
+    live.step_until(|engine| engine.round.outcome.is_some());
+    assert_eq!(live.now, u64::from(first).next_multiple_of(50));
+    for screen in &live.playing {
+        assert_eq!(screen.end(), first, "player {}", screen.player);
+    }
+    // The next match is set up while all four stay on their results screens.
+    live.step_until(|engine| engine.match_terminal.is_some());
+    live.run_until(live.now + 5_000);
+    live.finished = std::mem::take(&mut live.playing);
+    let shown: Vec<_> = live.finished.iter().map(|s| s.ends.clone()).collect();
+    ok(live.engine.handle(
+        Request::SelectMatchProfile {
+            v: BRIDGE_VERSION,
+            request_id: "select-next".into(),
+            formation_id: "formation-escalation-next".into(),
+            profile_id: "escalation-synthetic".into(),
+        },
+        at(live.now),
+        1,
+    ));
+    ok(live.engine.handle(
+        Request::ConfigureMatch {
+            v: BRIDGE_VERSION,
+            request_id: "configure-next".into(),
+            minimum_players: 3,
+            minimum_players_per_team: [1, 1, 1].into(),
+            maximum_players: 32,
+            application_id: 20231,
+            protocol: Some(1793),
+        },
+        at(live.now),
+        1,
+    ));
+    live.first_players([4, 5, 6]);
+    let second = live.round_start();
+    assert!(second > first);
+    live.run_until(live.now + 5_000);
+    let retained: usize = live
+        .engine
+        .results_cohorts
+        .values()
+        .map(|cohort| cohort.actors.len())
+        .sum();
+    assert_eq!(retained, 4, "the finished players are still connected");
+    for screen in &live.playing {
+        assert_eq!(screen.end(), second, "player {}", screen.player);
+    }
+    let still: Vec<_> = live.finished.iter().map(|s| s.ends.clone()).collect();
+    assert_eq!(still, shown, "a finished player's clock moved");
+    // Nor did the world publish one to them: ConfigureMatch starts new snapshot
+    // holds, which could keep it from these screens and hide the mistake.
+    let published = records(&live.engine, "results_publications");
+    let clock_end = |message: &Value| message["payload_hex"].as_str().unwrap().starts_with("020e");
+    assert!(
+        !published
+            .iter()
+            .flat_map(|record| record["messages"].as_array().unwrap())
+            .any(clock_end),
+        "a clock end went to a finished player"
+    );
+}
+
+#[test]
+fn a_claim_in_the_tick_that_starts_the_round_gets_its_end() {
+    // The same steps start the round at the same moment in every run.
+    let start = {
+        let world = World::new();
+        let mut live = Live::new(&world);
+        live.first_players([0, 1, 2]);
+        live.round_start();
+        live.now
+    };
+    for before_the_tick in [true, false] {
+        let world = World::new();
+        let mut live = Live::new(&world);
+        live.first_players([0, 1, 2]);
+        live.run_until(start - 50);
+        assert_eq!(escalation_start(&live.engine), None);
+        live.now = start;
+        live.reports();
+        if before_the_tick {
+            live.claim(3, FACTIONS[0]);
+        }
+        live.tick();
+        let end = escalation_start(&live.engine).expect("this tick starts it") + SHORT_CLOCK_MS;
+        if !before_the_tick {
+            live.claim(3, FACTIONS[0]);
+        }
+        live.enter_game();
+        live.run_until(live.now + 2_000);
+        for screen in &live.playing {
+            assert_eq!(
+                screen.end(),
+                end,
+                "player {}, claim before the tick: {before_the_tick}",
+                screen.player
+            );
+        }
+    }
+}

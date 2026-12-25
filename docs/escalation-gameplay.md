@@ -215,9 +215,9 @@ replaces the old end with each new one. It gets:
 
 So everyone's clock reaches 00:00 when the server ends the round. Until the
 round starts, a waiting client's clock already counts down, and it reads too
-low by the time since the client's claim. Interdiction works the same way. Sabotage, Acquisition and
-Domination have no round clock: they end when points run out, and their
-clients' `020E` is not touched.
+low by the time since the client's claim. Interdiction works the same way.
+Sabotage, Acquisition and Domination have no round clock: they end when points
+run out, and their clients' `020E` is not touched.
 
 ## Spawns and waves
 
