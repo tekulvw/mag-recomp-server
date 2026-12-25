@@ -129,6 +129,19 @@ Test("DME port capacity admits a party as a unit or refuses it", DmePortCapacity
 Test("configured registry restarted worker adoption", RegistryAdoptionChecks.Run);
 Test("worker drain notices and subscription options parse strictly", WorkerDrainChecks.Codec);
 Test("configured registry subscription options and worker drain notices", WorkerDrainChecks.Run);
+Test("worker drain ends when a legacy world's worker is replaced, not on a reconnect", WorkerDrainChecks.ReplacedWorker);
+Test("worker drain ends after a refused resume and a second restart", WorkerDrainChecks.ReplacedTwice);
+Test("worker drain ends with an older worker, and capabilities are read again", WorkerDrainChecks.OtherCapabilities);
+Test("worker drain keeps waiting players for the next worker", WorkerDrainChecks.WaitingPlayers);
+Test("worker drain refusal before its notice keeps the player waiting", WorkerDrainChecks.RefusedBeforeNotice);
+Test("worker drain or crash during an admission keeps its players waiting", WorkerDrainChecks.DuringAdmission);
+Test("worker drain during an admission retry keeps the player waiting", WorkerDrainChecks.DuringRetry);
+Test("a stream lost during an admission does not shut the match to other players", WorkerDrainChecks.SameWorkerDuringAdmission);
+Test("a silently replaced worker keeps its players waiting", WorkerDrainChecks.SilentReplacement);
+Test("a silently replaced worker ends a stream resume", WorkerDrainChecks.SilentReplacementInAGap);
+Test("a silently replaced worker ends a stream resume that is already under way", WorkerDrainChecks.SilentReplacementInAReconnect);
+Test("a worker that forgot the formation keeps its players waiting", WorkerDrainChecks.ForgottenFormation);
+Test("worker drain ends with its incarnation in the registry and the operator's drain stays", WorkerDrainChecks.RegistryReplacedWorker);
 Test("bundled server NEWS formatting and bounds", ServerNewsChecks.Formatting);
 Test("bundled server NEWS and EULA wire responses", ServerNewsChecks.Run);
 // The loader fixture must configure its synthetic input before a default MAPS

@@ -360,6 +360,10 @@ internal static partial class LeadershipProgressionChecks
         // Advertise control_plane_rebind_v1 and worker_drain_v1.
         public bool SupportsControlPlane;
         public bool SupportsDrain;
+        // Mark every acknowledgement and heartbeat of a subscriber that asked, as a worker shutting down does.
+        public volatile bool Draining;
+        // Refuse reserves with this error.
+        public volatile string RefuseReservesWith;
         // Advertise admin_kill_v1; AdminKillReply shapes its answer (default: killed).
         public bool SupportsAdminKill;
         public Func<JsonObject, JsonObject> AdminKillReply;
@@ -501,6 +505,7 @@ internal static partial class LeadershipProgressionChecks
                             response["selected_match"] = selected;
                             break;
                         case "reserve":
+                            if (RefuseReservesWith is string refusal) { response["ok"] = false; response["error"] = refusal; break; }
                             Reservations.Enqueue(request);
                             break;
                         case "reserve_party":
@@ -539,16 +544,18 @@ internal static partial class LeadershipProgressionChecks
                             response["party_reservation"] = party;
                             break;
                     }
+                    bool notices = request["drain_notices"]?.GetValue<bool>() == true;
+                    if (op == "subscribe_world" && notices && Draining) response["worker_draining"] = true;
                     await ReplyAsync(response);
                     if (op == "subscribe_world")
-                        await StreamFramesAsync(ReplyAsync, streams.Token);
+                        await StreamFramesAsync(ReplyAsync, notices, streams.Token);
                 }
                 catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
             }
         }
 
         private volatile JsonNode PendingReward;
-        private async Task StreamFramesAsync(Func<JsonObject, Task> reply, CancellationToken streams)
+        private async Task StreamFramesAsync(Func<JsonObject, Task> reply, bool notices, CancellationToken streams)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, streams);
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
@@ -571,7 +578,9 @@ internal static partial class LeadershipProgressionChecks
                     else
                     {
                         if (!await pulse) return;
-                        if (!PauseHeartbeat) await reply(CohortReply());
+                        var heartbeat = CohortReply();
+                        if (notices && Draining) heartbeat["worker_draining"] = true;
+                        if (!PauseHeartbeat) await reply(heartbeat);
                         pulse = timer.WaitForNextTickAsync(linked.Token).AsTask();
                     }
                 }

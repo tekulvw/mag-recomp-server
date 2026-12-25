@@ -135,6 +135,7 @@ namespace Server.Medius
             uint world = 0;
             ulong epoch = 0;
             Server.Dme.Models.World admissionWorld;
+            AdmissionCapabilities capabilities;
             bool Current() => tickets.All(ticket => _humanQueue.IsCurrent(ticket) && ticket.Value.Alive);
             await _admission.WaitAsync();
             try
@@ -169,6 +170,7 @@ namespace Server.Medius
                     provisional = true;
                     epoch = selectedEpoch;
                     admissionWorld = AdmissionWorld;
+                    capabilities = _admissionCapabilities;
                     world = (uint)admissionWorld.WorldId;
                 }
                 await _rewardSettlement.WaitAsync();
@@ -182,7 +184,7 @@ namespace Server.Medius
                         var character = _store.ReadForAccount(session.AuthenticatedAccount).SingleOrDefault(c => c.Id == session.CharacterId);
                         if (character == null || character.Faction != party.Ticket.Human.Faction) return false;
                         var record = character.ToRecord();
-                        var loadouts = GameplayLoadoutAdmission.Project(character, record, _store.LoadoutCatalog, _supportsLoadoutLayoutChanges);
+                        var loadouts = GameplayLoadoutAdmission.Project(character, record, _store.LoadoutCatalog, capabilities.LoadoutLayoutChanges);
                         var allocation = await admissionWorld.OnJoinGameRequest(new MediusServerJoinGameRequest
                         {
                             ConnectInfo = new NetConnectionInfo { SessionKey = session.SessionKey }
@@ -193,7 +195,7 @@ namespace Server.Medius
                         if (admissionWorld.Manager.GetClientByAccessToken(client.Token) != client ||
                             admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) != client) return false;
                         client.ApplicationId = _applicationId;
-                        var prepared = PrepareReservation(session, party.Ticket.Value.Request, member.Notify, character, record, loadouts, client);
+                        var prepared = PrepareReservation(session, party.Ticket.Value.Request, member.Notify, character, record, loadouts, client, capabilities);
                         prepared.Owner.PortLease = leases[stagedClients.Count - 1];
                         // The native queue request belongs to the leader. Every
                         // member still has its own authenticated DME reservation.
