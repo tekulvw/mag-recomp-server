@@ -1441,13 +1441,15 @@ struct Active {
     created_bots: std::collections::BTreeSet<u16>,
     /// FIFO frame numbers of this player's own queued seat changes.
     seat_frames: std::collections::VecDeque<u64>,
-    /// FIFO frame number of this player's last queued respawn into a seat.
-    seated_spawn_frame: Option<u64>,
+    /// FIFO frame number of this player's last queued respawn, and whether it
+    /// is into a seat.
+    queued_respawn: Option<(u64, bool)>,
     /// When the server put the player in its current seat, or, if that had to
     /// wait in the queue, the last event before it was sent.
     seat_since: Option<Duration>,
     /// Health and respawn replies must join the FIFO until scheduled health,
-    /// or the player's own queued seat change or weapon exchange, drains.
+    /// or the player's own queued seat change, respawn into a seat or weapon
+    /// exchange, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
     /// Reliable shared-frame bound for this recipient, from the world size.
