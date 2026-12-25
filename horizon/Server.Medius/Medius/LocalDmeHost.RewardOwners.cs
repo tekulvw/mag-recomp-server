@@ -12,13 +12,15 @@ namespace Server.Medius
         // nothing can name it any more:
         // - the worker acknowledged the release (or refused it for longer than it keeps an idle player);
         // - the retention below has passed since. The worker can still create a reward for a player who
-        //   left only from an effect that was already running, such as healing, which takes seconds;
+        //   left, but only from a heal that was already running, and only for four minutes after that heal
+        //   began (DEPARTED_HEALER_CREDIT in gameplay/src/progression.rs, which must stay the shorter one);
         // - after that, the worker listed every reward it still holds and none of them is for this player.
         // A reservation ID is never used again, so a dropped entry cannot be mistaken for another player's.
         readonly Dictionary<string, Reservation> _rewardOwners = new Dictionary<string, Reservation>(StringComparer.Ordinal);
         TimeSpan _rewardOwnerRetention = TimeSpan.FromMinutes(5);
         DateTime _nextRewardOwnerCheck;
         DateTime _nextRewardOwnerHoldLog;
+        DateTime _nextUnknownRewardOwnerLog;
         Task _rewardOwnerWorker = Task.CompletedTask;
 
         /// <summary>Only a worker whose rewards stay unsettled can fill this: entries leave it within minutes otherwise.</summary>
@@ -39,6 +41,15 @@ namespace Server.Medius
                     $"released={_rewardOwners.Values.Count(r => r.ReleaseSettled != null)} live={_reservations.Count} pending_releases={_pendingReleases.Count}");
             }
             return false;
+        }
+
+        // Called with _gate held. The worker offers such a reward again every second.
+        void LogUnknownRewardOwners(List<string> reservations)
+        {
+            var now = DateTime.UtcNow;
+            if (reservations.Count == 0 || now < _nextUnknownRewardOwnerLog) return;
+            _nextUnknownRewardOwnerLog = now.AddSeconds(30);
+            Logger.Warn($"Gameplay reward rejected: {StreamScope} rewards={reservations.Count} unknown owner reservation={reservations[0]}");
         }
 
         // Called with _gate held from world maintenance.

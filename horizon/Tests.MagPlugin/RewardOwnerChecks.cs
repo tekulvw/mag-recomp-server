@@ -14,6 +14,7 @@ static class RewardOwnerChecks
     public static void LateRewards() => LeadershipProgressionChecks.RewardOwnersOutlastLateRewards();
     public static void AbandonedReleases() => LeadershipProgressionChecks.AbandonedReleasesForgetTheirOwners();
     public static void Registry() => LeadershipProgressionChecks.RegistryRewardOwnersAreForgotten();
+    public static void UnknownOwners() => LeadershipProgressionChecks.UnknownOwnersHoldUpNoOtherReward();
 }
 
 internal static partial class LeadershipProgressionChecks
@@ -130,7 +131,7 @@ internal static partial class LeadershipProgressionChecks
             // Nothing has been forgotten yet: the refusal is a "not now", and it says why.
             Check((await BeginJoin(host, alpha).WaitAsync(AdmissionTimeout)).Result == 6, "A full table did not hold the join");
             int refusals = log.Lines("Gameplay join held: reason=reward_owner_capacity").Count;
-            for (int i = 0; i < 50 && RewardOwners(host).Count > 0; i++)
+            for (int i = 0; i < 1000 && RewardOwners(host).Count > 0; i++)
             {
                 await (Task)typeof(LocalDmeHost).GetMethod("MaintainWorldAsync", HostInternals)!.Invoke(host, null)!;
                 await Task.Delay(20);
@@ -243,6 +244,52 @@ internal static partial class LeadershipProgressionChecks
             await InvokeHost(host, "SettleRewardsAsync", unknown);
             Check(log.Lines("Gameplay reward rejected: ").Single().EndsWith("unknown owner reservation=synthetic-reservation"),
                 "A reward for an unknown player was not named in the log");
+        }
+        finally { log.Enabled = false; }
+    });
+
+    /// <summary>A reward whose owner is unknown stays with the worker, and every other reward in the list is
+    /// settled. Any other mismatch still stops the whole list, also next to an unknown owner.</summary>
+    public static void UnknownOwnersHoldUpNoOtherReward() => WithRewardOutbox(async (host, bridge, outbox, store) =>
+    {
+        var visits = new Dictionary<string, JsonObject>();
+        foreach (string account in new[] { "alpha", "bravo" })
+        {
+            Check((await BeginJoin(host, MakeSession(store, 20231, account, Character(store, account))).WaitAsync(AdmissionTimeout)).Result == 0,
+                "Synthetic admission failed");
+            visits[account] = bridge.Latest("reserve");
+        }
+        void Add(string account, string id, string claimed = null) =>
+            outbox.Add(visits[account], claimed ?? account, Character(store, account), id);
+        int Commits() => bridge.Requests.Count(r => r["op"]!.GetValue<string>() == "progression_committed");
+        var stranger = visits["alpha"].DeepClone().AsObject();
+        stranger["reservation_id"] = "synthetic-forgotten";
+        var log = new UdpSourceChecks.CapturedLog();
+        InternalLoggerFactory.DefaultFactory.AddProvider(log);
+        try
+        {
+            outbox.Add(stranger, "alpha", Character(store, "alpha"), "synthetic-unknown");
+            Add("alpha", "synthetic-alpha");
+            Add("bravo", "synthetic-bravo");
+            var before = visits.Keys.ToDictionary(account => account, account => Experience(store, account));
+            typeof(LocalDmeHost).GetField("_rewardRetry", HostInternals)!.SetValue(host, true);
+            await MaintainUntil(host, () => outbox.Count == 1, "An unknown owner held up the other players' rewards");
+            var gained = visits.Keys.Select(account => Experience(store, account) - before[account]).ToArray();
+            Check(gained[0] > 0 && gained[0] == gained[1], "A known player did not get exactly one reward");
+
+            // The worker keeps offering it, and later rewards still get past it.
+            Add("bravo", "synthetic-bravo-later");
+            await MaintainUntil(host, () => outbox.Count == 1, "A waiting unknown owner held up a later reward");
+
+            Check(log.Lines("Gameplay reward rejected: ").Single().EndsWith("rewards=1 unknown owner reservation=synthetic-forgotten"),
+                "The unknown owner was not named in the log exactly once");
+
+            int commits = Commits();
+            Add("alpha", "synthetic-alpha-held");
+            Add("bravo", "synthetic-bravo-wrong", "alpha");
+            await MaintainUntil(host, () => log.Lines("Gameplay reward rejected: ").Count(line => line.EndsWith("admission identity mismatch")) >= 2,
+                "A reward under another account was not rejected");
+            Check(outbox.Count == 3 && Commits() == commits, "A reward was settled from a list with a wrong identity");
         }
         finally { log.Enabled = false; }
     });

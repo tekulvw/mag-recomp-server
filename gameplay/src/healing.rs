@@ -168,6 +168,9 @@ impl HealingEffect {
     pub fn tick_amount_hp(&self) -> f32 {
         self.tick_amount_hp
     }
+    pub fn age(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.started)
+    }
     pub fn is_due(&self, now: Duration) -> bool {
         now.saturating_sub(self.started)
             .as_secs()
