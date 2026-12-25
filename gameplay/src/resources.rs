@@ -267,6 +267,7 @@ impl<W: Write> Engine<W> {
             v212_noted_players: Default::default(),
             last_wall_secs: 0,
             last_gameplay_denial: None,
+            split_update: None,
             world_epoch: None,
             bot_registry: Default::default(),
             bot_perception: Default::default(),

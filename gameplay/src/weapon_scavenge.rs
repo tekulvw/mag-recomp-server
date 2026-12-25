@@ -1,0 +1,283 @@
+//! Taking a dead character's primary weapon (2.12 worlds), first part: the
+//! client is told which deaths are final, so it can offer the pick-up, and its
+//! requests are recorded. Nobody gets a weapon yet. Off unless
+//! `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` says otherwise; see
+//! docs/retail-v212-integration.md.
+use super::*;
+
+/// How much of weapon scavenging a 2.12 world has
+/// (`MAG_GAMEPLAY_V212_WEAPON_SCAVENGE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WeaponScavenge {
+    /// Unset, empty or `0`: none. Death states and the request's handling are
+    /// as before the feature.
+    #[default]
+    Off,
+    /// `prompt`: other clients learn when a character is finally dead, which
+    /// makes them offer its weapon, and each request is recorded.
+    Prompt,
+}
+impl WeaponScavenge {
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value.unwrap_or("").trim() {
+            "" | "0" => Ok(Self::Off),
+            "prompt" => Ok(Self::Prompt),
+            _ => Err("invalid_v212_weapon_scavenge"),
+        }
+    }
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Prompt => "prompt",
+        }
+    }
+}
+
+/// The 2.12 client's request for a dead character's weapon: one u16, the
+/// Character index of the corpse. v1.0 has no such message.
+pub const REQUEST_MESSAGE: u16 = 0x0230;
+/// The least time between two records of one player's requests.
+const RECORD_INTERVAL: Duration = Duration::from_millis(500);
+
+/// The death stage (first user-data byte of state 7) of a character that can
+/// no longer be revived. Downed characters keep stage 0 from the server.
+const FINAL_DEATH_STAGE: u8 = 3;
+
+/// 0 HP without the downed condition: past reviving.
+pub(crate) fn finally_dead(damage: &replication::CharacterDamage) -> bool {
+    damage.health_quarter_points == 0 && damage.conditions & 2 == 0
+}
+
+/// The death state (7) the server sends. `mark` is
+/// [`Engine::marks_final_deaths`], false for a character's own client.
+pub(crate) fn death_state(mark: bool, finally_dead: bool) -> replication::CharacterState {
+    let stage = if mark && finally_dead {
+        FINAL_DEATH_STAGE
+    } else {
+        0
+    };
+    replication::CharacterState {
+        state: 7,
+        stance: 0,
+        user_data: [stage, 0, 0],
+    }
+}
+
+/// One Character update as each client gets it. A player's own client keeps
+/// the unmarked death: what a server-sent final stage does there is unknown.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CharacterPackets {
+    character: u16,
+    own: Vec<u8>,
+    /// Set only when the other clients get something else.
+    others: Option<Vec<u8>>,
+}
+impl CharacterPackets {
+    /// What `player`'s client gets.
+    pub(crate) fn for_player(&self, player: u16) -> &Vec<u8> {
+        match &self.others {
+            Some(others) if player != self.character => others,
+            _ => &self.own,
+        }
+    }
+    /// What everybody but the character's own client gets.
+    pub(crate) fn shared(&self) -> &Vec<u8> {
+        self.others.as_ref().unwrap_or(&self.own)
+    }
+    pub(crate) fn is_split(&self) -> bool {
+        self.others.is_some()
+    }
+    /// `packet` as `player` gets it: this update in that player's form, any
+    /// other packet unchanged.
+    pub(crate) fn view(&self, packet: &Vec<u8>, player: u16) -> Vec<u8> {
+        if *packet == self.own || self.others.as_ref() == Some(packet) {
+            self.for_player(player).clone()
+        } else {
+            packet.clone()
+        }
+    }
+}
+
+/// When a player's requests were last recorded, and how many were not since.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RequestLog {
+    recorded: Option<Duration>,
+    dropped: u32,
+}
+impl RequestLog {
+    /// `Some(dropped since the last record)` when this request is recorded.
+    fn admit(&mut self, now: Duration) -> Option<u32> {
+        if self
+            .recorded
+            .is_some_and(|last| now.saturating_sub(last) < RECORD_INTERVAL)
+        {
+            self.dropped = self.dropped.saturating_add(1);
+            return None;
+        }
+        self.recorded = Some(now);
+        Some(std::mem::take(&mut self.dropped))
+    }
+}
+
+/// What a request's record says about one character.
+struct Party {
+    kind: &'static str,
+    state: &'static str,
+    team: u8,
+    position: Option<[f64; 3]>,
+    primary_item: Option<u16>,
+    dead_for_ms: Option<u64>,
+}
+
+/// The item in the kit's primary weapon slot.
+fn primary_item(kit: &replication::CharacterLoadout) -> Option<u16> {
+    kit.inventories
+        .get(usize::from(kit.handle.inventory_index))?
+        .slots
+        .get(usize::from(kit.primary.gear_slot))
+        .copied()
+        .flatten()
+}
+
+fn human(actor: &Active) -> Party {
+    Party {
+        kind: "human",
+        state: match actor.life {
+            CharacterLife::AwaitingFirstSpawn => "not_spawned",
+            CharacterLife::Alive { .. } => "alive",
+            CharacterLife::Incapacitated { .. } => "downed",
+            CharacterLife::AwaitingRespawn { .. } => "dead",
+        },
+        team: actor.team(),
+        position: actor
+            .tracking
+            .sample
+            .map(|s| [s.position.x, s.position.y, s.position.z].map(f64::from)),
+        primary_item: actor.equipped_loadout().as_ref().and_then(primary_item),
+        // The server keeps no time of death for humans.
+        dead_for_ms: None,
+    }
+}
+
+fn bot(bot: &bot_registry::WorldBot, now: Duration) -> Party {
+    let runtime = bot.target.runtime;
+    let state = if bot.health > 0 {
+        "alive"
+    } else if bot.downed.is_some() {
+        "downed"
+    } else {
+        "dead"
+    };
+    Party {
+        kind: "bot",
+        state,
+        team: bot.target.squad.team(),
+        position: runtime.map(|r| r.physical_position()),
+        primary_item: primary_item(&bot.target.loadout),
+        dead_for_ms: runtime
+            .filter(|_| state == "dead")
+            .map(|r| now.saturating_sub(r.since).as_millis() as u64),
+    }
+}
+
+impl<W: Write> Engine<W> {
+    /// Whether this world tells clients which deaths are final.
+    pub(crate) fn marks_final_deaths(&self) -> bool {
+        self.v212
+            .is_some_and(|dialect| dialect.config().weapon_scavenge != WeaponScavenge::Off)
+    }
+
+    /// Encode a Character update for its own client and, when it leaves a
+    /// human finally dead in a world that says so, for the others.
+    pub(crate) fn character_packets(
+        &self,
+        update: replication::CharacterDamageUpdate,
+    ) -> Result<CharacterPackets, &'static str> {
+        let others = (self.marks_final_deaths()
+            && finally_dead(&update.damage)
+            && self
+                .actor_for_character(0x0380_0000 | u32::from(update.object_index))
+                .is_some())
+        .then(|| {
+            replication::CharacterDamageUpdate {
+                forced_state: Some(death_state(true, true)),
+                ..update
+            }
+            .encode_with_profile(self.wire_profile)
+        })
+        .transpose()?;
+        Ok(CharacterPackets {
+            character: update.object_index,
+            own: update.encode_with_profile(self.wire_profile)?,
+            others,
+        })
+    }
+
+    /// [`Engine::broadcast_bot_packet`] with each client's own form.
+    pub(crate) fn broadcast_character_packets(&mut self, packets: CharacterPackets) {
+        for recipient in self
+            .peers
+            .values_mut()
+            .chain(self.active.iter_mut())
+            .filter(|a| a.initial_objects.is_some() && a.ready_for_updates)
+        {
+            let packet = packets.for_player(recipient.reservation.player).clone();
+            recipient.queue_shared(packet);
+        }
+    }
+
+    /// Record one request for the weapon of Character `corpse`. It changes
+    /// nothing in the match and gets no reply. False when no admitted player
+    /// sent it.
+    pub(crate) fn record_weapon_scavenge(
+        &mut self,
+        reservation_id: &str,
+        world: u32,
+        player: u16,
+        corpse: u16,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        let Some(actor) = self
+            .active
+            .as_mut()
+            .filter(|actor| actor.reservation.id == reservation_id)
+            .or_else(|| self.peers.get_mut(reservation_id))
+            .filter(|a| a.reservation.player == player && a.reservation.world == world)
+        else {
+            return Ok(false);
+        };
+        let Some(dropped) = actor.weapon_scavenge_log.admit(now) else {
+            return Ok(true);
+        };
+        let seated = actor.is_mounted();
+        let looter = human(actor);
+        let target = self
+            .actor_for_character(0x0380_0000 | u32::from(corpse))
+            .map(human)
+            .or_else(|| self.bot_registry.bots.get(&corpse).map(|b| bot(b, now)));
+        let offset = target
+            .as_ref()
+            .and_then(|t| Some((looter.position?, t.position?)))
+            .map(|(from, to)| [0, 1, 2].map(|i| to[i] - from[i]));
+        self.record(
+            json!({"op":"weapon_scavenge_requested","timestamp_ms":now.as_millis() as u64,
+                "reservation_id":reservation_id,"player_id":player,
+                "looter":{"state":looter.state,"seated":seated,"team":looter.team,
+                    "primary_item":looter.primary_item},
+                "corpse_index":corpse,
+                "corpse":target.as_ref().map(|t| json!({"kind":t.kind,"state":t.state,
+                    "same_team":t.team == looter.team,"dead_for_ms":t.dead_for_ms,
+                    "primary_item":t.primary_item})),
+                "distance_m":offset.map(|d| d.iter().map(|v| v * v).sum::<f64>().sqrt()),
+                "height_difference_m":offset.map(|d| d[1]),
+                "dropped_since_last_record":dropped}),
+            wall,
+        )?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+#[path = "weapon_scavenge_tests.rs"]
+mod tests;

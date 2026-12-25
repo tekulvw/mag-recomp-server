@@ -587,14 +587,14 @@ fn replay_terminal_exit<W: Write>(
             timestamp_ms: ctx.now.as_millis() as u32,
             object_index: active.reservation.player,
             damage: active.last_damage,
-            forced_state: Some(replication::CharacterState {
-                state: 7,
-                stance: 0,
-                user_data: [0; 3],
-            }),
+            // The owner's form; `character_packets` adds the peers'.
+            forced_state: Some(crate::weapon_scavenge::death_state(false, true)),
             seated_exit: exit,
-        }
-        .encode_with_profile(ctx.engine.wire_profile)?;
+        };
+        let update = plan.replication.character_packet(
+            ctx.engine.character_packets(update)?,
+            active.reservation.player,
+        );
         plan.outgoing = Some(update.clone());
         plan.replication.damage_delta = Some(update);
     }

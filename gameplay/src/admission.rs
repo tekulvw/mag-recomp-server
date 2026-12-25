@@ -327,6 +327,7 @@ impl<W: Write> Engine<W> {
             terminal_seat: None,
             last_exit: None,
             ground_exit: None,
+            weapon_scavenge_log: Default::default(),
             match_clock_started: None,
             last_clock_points: self.match_profile().maximum_points[0],
             round_scores: None,

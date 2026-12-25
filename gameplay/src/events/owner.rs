@@ -1514,6 +1514,7 @@ fn plan_update_reply<W: Write>(
                 next_sequence,
                 now,
                 ctx.engine.wire_profile,
+                ctx.engine.marks_final_deaths(),
                 ctx.engine.collision_world.as_ref(),
                 ctx.engine.map_name(),
                 ctx.engine.bot_movement_body(),

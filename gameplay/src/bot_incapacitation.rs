@@ -428,7 +428,10 @@ impl<W: Write> Engine<W> {
             timestamp_ms: now.as_millis() as u32,
             object_index: id,
             damage,
-            forced_state: None,
+            // Without a new state the clients keep the downed one.
+            forced_state: self
+                .marks_final_deaths()
+                .then(|| weapon_scavenge::death_state(true, true)),
         }
         .encode_with_profile(self.wire_profile)?;
         self.record(
@@ -451,4 +454,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bot_incapacitation_tests.rs"]
-mod tests;
+pub(crate) mod tests;
