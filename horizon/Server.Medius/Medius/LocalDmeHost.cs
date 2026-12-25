@@ -86,7 +86,8 @@ namespace Server.Medius
         // refusing this world ID or sending frames that name the old one.
         readonly string _controlPlane = Id();
         bool _supportsControlPlaneRebind;
-        // worker_drain_v1: the worker said it is shutting down; it admits no one.
+        // worker_drain_v1: the connected worker said it is shutting down; it admits no one. A process
+        // never ends its own drain, so only another one's subscription acknowledgement clears this.
         bool _supportsWorkerDrain;
         bool _workerDraining;
         GameplayWorldStreamPosition _worldStreamPosition;
@@ -308,10 +309,17 @@ namespace Server.Medius
             _supportsPartyReservations = hello?.SupportsPartyReservations == true;
             _supportsPartyLateEntry = hello?.SupportsPartyLateEntry == true;
             RequireLoadoutSelectionCapability(hello);
-            _supportsLoadoutLayoutChanges = hello.SupportsLoadoutLayoutChanges;
             InitializeFactionMatchmaking(hello);
             CheckDevelopmentProfilePin();
             _independentMatchCohorts = hello.Capabilities.Contains("independent_match_cohorts_v1", StringComparer.Ordinal);
+            ReadWorkerCapabilities(hello);
+            WorkerContract = MagWorkerContract.From(hello);
+        }
+        /// <summary>What the connected worker process can do. Unlike the match profiles and cohorts this
+        /// world was started with, these belong to the process and are read again for the next one.</summary>
+        void ReadWorkerCapabilities(GameplayBridgeResponse hello)
+        {
+            _supportsLoadoutLayoutChanges = hello.SupportsLoadoutLayoutChanges;
             _supportsFragoKillBonus = hello.Capabilities.Contains("frago_kill_bonus_v1", StringComparer.Ordinal);
             _supportsFragoActionBonus = hello.Capabilities.Contains("frago_action_bonus_v1", StringComparer.Ordinal);
             _supportsFragoObjectiveBonus = hello.Capabilities.Contains("frago_objective_bonus_v1", StringComparer.Ordinal);
@@ -324,7 +332,15 @@ namespace Server.Medius
             _supportsControlPlaneRebind = hello.SupportsControlPlaneRebind;
             _supportsWorkerDrain = hello.SupportsWorkerDrain;
             _supportsAdminKill = hello.SupportsAdminKill;
-            WorkerContract = MagWorkerContract.From(hello);
+        }
+        /// <summary>Read a legacy worker's capabilities again after its stream was lost: another process may
+        /// answer now, older or newer than the last. False when it did not answer; the last known ones stay.</summary>
+        async Task<bool> RefreshWorkerCapabilitiesAsync()
+        {
+            var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" });
+            if (hello?.Ok != true) return false;
+            lock (_gate) ReadWorkerCapabilities(hello);
+            return true;
         }
         public static void RequireLoadoutSelectionCapability(GameplayBridgeResponse hello)
         {
@@ -406,7 +422,13 @@ namespace Server.Medius
             while (true)
             {
                 var outcome = await JoinOnceAsync(session, request, notify, ownerCurrent, attempts);
-                if (outcome.Retry == null) return outcome.Response;
+                if (outcome.Retry == null)
+                {
+                    // A join that a drain interrupts keeps its place in the queue for the next worker.
+                    bool draining; lock (_gate) draining = _workerDraining;
+                    return draining && requeueOnFailure && outcome.Response.Result == 2
+                        ? JoinResponse(request.TransactionId, 6, MagJoinResult212.QueueDisabled) : outcome.Response;
+                }
                 // The unanswered reservation must be released on the worker
                 // before the same account can reserve again.
                 if (!await SettleAdmissionReleaseAsync(outcome.Retry))
@@ -588,6 +610,7 @@ namespace Server.Medius
                     if (admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "match_not_configured")
                         GameplayConfigurationLost();
                     Logger.Warn($"Gameplay admission refused: player={client.DmeId} reason={reservation.ReleaseReason} error={admittedReply?.Error ?? "none"} failure={admittedReply?.Failure.ToString() ?? "Unavailable"} elapsed_ms={admittedReply?.ElapsedMilliseconds ?? -1} ready={readyFlag} world_stream={streamHealthy} attempt={attempts.Used}/{attempts.Total}");
+                    bool drainRefusal = admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "worker_draining";
                     bool terminalRefusal = _independentMatchCohorts && admittedReply?.Failure == GameplayBridgeFailure.None &&
                         admittedReply.Error is "results_cohort_limit" or "match_finished";
                     // The worker did not answer: it may or may not hold the reservation.
@@ -609,9 +632,11 @@ namespace Server.Medius
                         Logger.Warn($"Gameplay admission unanswered after {attempts.Used} attempt(s): player={client.DmeId} result={unansweredReply.Result} queued={attempts.CanRequeue}");
                         return unansweredReply;
                     }
-                    failure.Result212 = !ready ? MagJoinResult212.QueueDisabled :
+                    // The worker started to shut down before its notice arrived; do not ask it again at once.
+                    if (drainRefusal) lock (_gate) _nextFormationAttempt = DateTime.UtcNow.AddSeconds(1);
+                    failure.Result212 = !ready || drainRefusal ? MagJoinResult212.QueueDisabled :
                         admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "match_full" ? MagJoinResult212.Full : MagJoinResult212.Failed;
-                    return terminalRefusal || (InRegistry && !ready) ? JoinResponse(request.TransactionId, 6) : failure;
+                    return terminalRefusal || (InRegistry && !ready) || (drainRefusal && attempts.CanRequeue) ? JoinResponse(request.TransactionId, 6) : failure;
                 }
                 lock (_gate)
                 {
@@ -808,15 +833,22 @@ namespace Server.Medius
         async Task RunWorldStreamAsync()
         {
             var cancellation = _worldStreamCancellation.Token;
+            bool capabilitiesRead = true; // By the hello that started this world.
+            bool withoutRefusedOptions = false;
             while (!cancellation.IsCancellationRequested)
             {
                 await ReleaseExpiredWorldStreamGapAsync();
+                // A registry world never outlives its worker process, and only the same process resumes.
+                bool resuming; lock (_gate) resuming = _worldStreamResuming;
+                if (!InRegistry && !resuming && !capabilitiesRead && !withoutRefusedOptions)
+                    capabilitiesRead = await RefreshWorkerCapabilitiesAsync();
                 // Each (re)connection may reach a new worker process. Legacy matches
                 // configure it before the stream can mark admission ready.
                 bool configured;
                 lock (_gate) configured = UsesFactionMatchmaking || _gameplayConfigured;
                 if (!configured && !await ConfigureGameplayAsync("world_stream_reconnect"))
                 {
+                    capabilitiesRead = withoutRefusedOptions = false;
                     try { await Task.Delay(TimeSpan.FromSeconds(1), cancellation); }
                     catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
                     continue;
@@ -832,7 +864,7 @@ namespace Server.Medius
                     options = new GameplayWorldSubscription(positions, resumeAfter, voiceGroups,
                         _supportsControlPlaneRebind ? _controlPlane : null, _supportsWorkerDrain);
                 }
-                bool acknowledged = false;
+                bool acknowledged = false, unsupported = false;
                 try
                 {
                     await _bridge.SubscribeWorldAsync((uint)World.WorldId, Id(), options, async reply =>
@@ -848,7 +880,7 @@ namespace Server.Medius
                             AdvanceWorldStream(reply, first, resumeAfter);
                             if (!Route(reply)) throw new InvalidDataException("World stream recipient mismatch.");
                             ApplyVoiceGroups(reply);
-                            NoteWorkerDraining(reply);
+                            NoteWorkerDraining(reply, first);
                             _lastWorldFrameTimestamp = _timeProvider.GetTimestamp();
                             _worldStreamHealthy = true;
                             if (_worldStreamResuming)
@@ -866,6 +898,8 @@ namespace Server.Medius
                 {
                     // Another worker process, or frames it no longer holds: the
                     // retained sessions cannot continue without a replication gap.
+                    // Yet another process may answer the next subscription, so configure again.
+                    lock (_gate) _gameplayConfigured = false;
                     await ReleaseWorldStreamReservationsAsync("worker could not replay the missed frames");
                 }
                 catch (Exception error) when (error is IOException || error is InvalidDataException || error is System.Net.Sockets.SocketException || error is OperationCanceledException)
@@ -879,12 +913,12 @@ namespace Server.Medius
                         // The next connection may reach a restarted worker.
                         _gameplayConfigured = false;
                         // A refusal of the request itself, not of this world's state.
-                        bool unsupported = !acknowledged && (error is InvalidDataException ||
+                        unsupported = !acknowledged && (error is InvalidDataException ||
                             error is GameplayWorldSubscriptionRefusedException { Reason: not "subscription_world_mismatch" });
                         if (positions && unsupported)
                         {
                             // A worker without positions refuses the request outright
-                            // (for example after a rollback); stop asking for them.
+                            // (for example after a rollback); stop asking this one for them.
                             _supportsWorldStreamResume = false;
                         }
                         // Likewise a worker rolled back below voice_groups_v1 refuses the request.
@@ -902,6 +936,9 @@ namespace Server.Medius
                     if (InRegistry && _bridge.HasWorkerIdentityFault) break;
                 }
                 finally { lock (_gate) if (_worldSubscription == subscription) _worldSubscription = null; }
+                // A worker that refuses what it has just listed is tried once without it.
+                withoutRefusedOptions = unsupported && capabilitiesRead;
+                capabilitiesRead = false;
                 try { await Task.Delay(TimeSpan.FromSeconds(1), cancellation); }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
             }
@@ -915,11 +952,17 @@ namespace Server.Medius
             (error is GameplayWorldSubscriptionRefusedException refused ? $"refusal={refused.Reason}" : $"reason=\"{error.Message}\"");
         /// <summary>Called with _gate held. A worker that announced its drain admits no one;
         /// close admission here at once instead of waiting for refused reserves.</summary>
-        void NoteWorkerDraining(GameplayBridgeResponse reply)
+        /// <remarks>Only an <paramref name="acknowledgement"/> without the mark ends the drain: it states the
+        /// answering process as it is now, and a process that drains never stops doing so. A later frame
+        /// without the mark proves nothing, because a resume replays frames from before the drain. A worker
+        /// without worker_drain_v1 is not asked for the mark, but it cannot be the one that drained.</remarks>
+        void NoteWorkerDraining(GameplayBridgeResponse reply, bool acknowledgement)
         {
-            if (!reply.WorkerDraining || _workerDraining) return;
-            _workerDraining = true;
-            Logger.Warn($"Gameplay worker draining: {StreamScope} reservations={_reservations.Count}; admission closed until the worker is replaced");
+            if (reply.WorkerDraining == _workerDraining || !reply.WorkerDraining && !acknowledgement) return;
+            _workerDraining = reply.WorkerDraining;
+            Logger.Warn(_workerDraining
+                ? $"Gameplay worker draining: {StreamScope} reservations={_reservations.Count}; admission closed until the worker is replaced"
+                : $"Gameplay worker replaced after its drain: {StreamScope}; its admission is open again");
         }
         /// <summary>Check a frame's position. Called with _gate held. The first reply of a
         /// subscription is its acknowledgement, which names the position the next frame
@@ -974,6 +1017,8 @@ namespace Server.Medius
                 _worldStreamHealthy = false;
                 _worldStreamResuming = false;
                 _worldStreamPosition = null;
+                // Its players are gone, and the next worker process was never told the formation.
+                _formationLost = true;
                 affected = _reservations.Values.ToArray();
                 foreach (var reservation in affected) { reservation.Invalidated = true; reservation.ReleaseReason = "world_stream_gap"; }
             }

@@ -18,7 +18,9 @@ On the first signal the worker:
    asks for `drain_notices` on `subscribe_world`. The subscription
    acknowledgement and every later frame then carry `worker_draining: true`.
    Medius logs `Gameplay worker draining: worker=... world=...` once and closes
-   that world to placement at once. Other worlds keep admitting.
+   that world to placement at once. Other worlds keep admitting. The world opens
+   again with the next worker process; see
+   [when the world opens again](#when-the-world-opens-again).
 3. **Lets the match finish.** It waits up to `--drain-seconds` (default 0) for
    every human to leave. Humans leave when the match ends and its results are
    delivered, or when Medius releases them.
@@ -45,6 +47,36 @@ Rewards that the worker reported but Medius had not confirmed when the process
 exited are lost, as on a crash. Restart adoption logs them (`Gameplay receipt
 lost with worker incarnation`); see
 [configured world registry](configured-world-registry.md#worker-restart-adoption).
+
+## When the world opens again
+
+A draining process never stops draining, so the drain ends with that process.
+Medius needs no restart:
+
+- **Single worlds** (no worker ID: the main world and each extra world). Medius
+  keeps the world and subscribes to whichever worker answers next. While the
+  draining process still answers, its acknowledgement carries
+  `worker_draining: true` and the world stays closed, also after a reconnect. An
+  acknowledgement without the mark comes from another process. Medius then logs
+  `Gameplay worker replaced after its drain: worker=... world=...` and admits
+  players again. A frame without the mark is no such sign, because a resumed
+  stream replays frames from before the drain.
+- **Configured registry worlds.** Every worker process has its own incarnation,
+  and Medius adopts it with a new host that never saw the drain (see
+  [restart adoption](configured-world-registry.md#worker-restart-adoption)). The
+  operator's `draining: true` belongs to the registry row, so it stays in force
+  for the new worker until the row is changed.
+
+After a lost stream a single world also reads the worker's capabilities again,
+so a replacement without `worker_drain_v1` is not asked for drain notices, and
+stream positions and voice groups are asked for again when the next worker lists
+them. Its match profiles are read only when Medius starts.
+
+Players already waiting in a world's queue keep their place during the drain and
+are placed on the next worker. That includes a player whose admission the worker
+refused with `worker_draining` before its notice arrived. A player who asks to
+join a single world during the drain is refused (2.12 shows the queue as
+disabled); a configured registry keeps the player waiting for any open world.
 
 ## Helm values
 

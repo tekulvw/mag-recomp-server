@@ -141,11 +141,23 @@ internal static partial class LeadershipProgressionChecks
         private int _answerAfter = 1;
         private readonly Dictionary<string, int> _attempts = new();
         private bool _refuse;
+        private bool _configured, _selected, _noticesAsked;
+        private bool _stopAfterRefusal;
         public GameplayBridge Client { get; }
         public string Epoch { get { lock (_gate) return $"synthetic-epoch-{_epochNumber:D4}"; } }
         public ulong Sequence { get; private set; }
         public int Replayed { get; private set; }
         public int Refusals { get; private set; }
+        /// <summary>What the current process advertises. It refuses subscription options it does not list.</summary>
+        public volatile string[] Capabilities = { "world_stream_resume_v1", "event_replay_v1" };
+        /// <summary>Optional match profiles; a process then admits only after it selected and configured one.</summary>
+        public Func<JsonArray> Profiles;
+        /// <summary>Shutting down: reserves are refused, and marked on what a subscriber that asked receives.</summary>
+        public volatile bool Draining;
+        /// <summary>The process still admits but refuses the next reserves as draining, before any notice.</summary>
+        public volatile bool RefuseReservesAsDraining;
+        /// <summary>No process is listening: every connection closes unanswered.</summary>
+        public volatile bool Offline;
 
         public ResumableGameplay()
         {
@@ -175,12 +187,16 @@ internal static partial class LeadershipProgressionChecks
             finally { _stream.Release(); }
         }
 
+        /// <summary>The next refused resume also ends the process that refused it.</summary>
+        public void StopAfterNextRefusal() { lock (_gate) _stopAfterRefusal = true; }
+
         public void Restart()
         {
             _stream.Wait();
             try
             {
-                lock (_gate) { _epochNumber++; _attempts.Clear(); }
+                lock (_gate) { _epochNumber++; _attempts.Clear(); _configured = _selected = false; }
+                Draining = RefuseReservesAsDraining = false;
                 Sequence = 0;
                 _journal.Clear();
                 _subscription?.Cancel();
@@ -189,11 +205,14 @@ internal static partial class LeadershipProgressionChecks
             finally { _stream.Release(); }
         }
 
-        string Frame(string requestId, ulong? sequence) => new JsonObject
+        string Frame(string requestId, ulong? sequence)
         {
-            ["v"] = 2, ["request_id"] = requestId, ["ok"] = true, ["error"] = null, ["messages"] = new JsonArray(),
-            ["world_stream"] = new JsonObject { ["epoch"] = Epoch, ["sequence"] = sequence ?? Sequence }
-        }.ToJsonString();
+            var frame = new JsonObject { ["v"] = 2, ["request_id"] = requestId, ["ok"] = true, ["error"] = null, ["messages"] = new JsonArray() };
+            if (Capabilities.Contains("world_stream_resume_v1"))
+                frame["world_stream"] = new JsonObject { ["epoch"] = Epoch, ["sequence"] = sequence ?? Sequence };
+            if (Draining && _noticesAsked) frame["worker_draining"] = true;
+            return frame.ToJsonString();
+        }
 
         // Called with _stream held.
         string Journal()
@@ -251,14 +270,34 @@ internal static partial class LeadershipProgressionChecks
             {
                 try
                 {
+                    if (Offline) return;
                     var request = JsonNode.Parse(await reader.ReadLineAsync(_stop.Token))!.AsObject();
                     string op = request["op"]!.GetValue<string>();
                     string id = request["request_id"]!.GetValue<string>();
                     var response = new JsonObject { ["v"] = 2, ["request_id"] = id, ["ok"] = true, ["error"] = null, ["messages"] = new JsonArray() };
                     lock (_gate) _requests.Add(request);
                     if (op == "hello")
-                        response["capabilities"] = new JsonArray("committed_loadout_selection_v1", "active_loadout_refresh_v1",
-                            "world_stream_resume_v1", "event_replay_v1");
+                    {
+                        response["capabilities"] = new JsonArray(new[] { "committed_loadout_selection_v1", "active_loadout_refresh_v1" }
+                            .Concat(Capabilities).Select(capability => (JsonNode)JsonValue.Create(capability)).ToArray());
+                        if (Profiles != null) response["match_profiles"] = Profiles();
+                    }
+                    if (op == "configure_match") lock (_gate) _configured = true;
+                    if (op == "select_match_profile")
+                    {
+                        lock (_gate) _selected = true;
+                        var profile = Profiles().Single(p => p!["profile_id"]!.GetValue<string>() == request["profile_id"]!.GetValue<string>())!;
+                        response["selected_match"] = new JsonObject { ["formation_id"] = request["formation_id"]!.DeepClone() };
+                        foreach (string key in new[] { "profile_id", "game_type", "attacking_faction", "defending_faction" })
+                            response["selected_match"]![key] = profile[key]!.DeepClone();
+                    }
+                    if (op == "reserve")
+                    {
+                        string error;
+                        lock (_gate) error = !_configured ? "match_not_configured" : Draining || RefuseReservesAsDraining ? "worker_draining" :
+                            Profiles != null && !_selected ? "match_profile_not_selected" : null;
+                        if (error != null) { response["ok"] = false; response["error"] = error; }
+                    }
                     if (op == "event")
                     {
                         bool answer;
@@ -291,6 +330,9 @@ internal static partial class LeadershipProgressionChecks
             {
                 bool refuse; lock (_gate) refuse = _refuse;
                 string error = refuse ? "world_subscription_exists" : null;
+                foreach (var (option, capability) in new[] { ("positions", "world_stream_resume_v1"), ("resume", "world_stream_resume_v1"),
+                    ("voice_groups", "voice_groups_v1"), ("control_plane", "control_plane_rebind_v1"), ("drain_notices", "worker_drain_v1") })
+                    if (request.ContainsKey(option) && !Capabilities.Contains(capability)) error = "invalid_subscription";
                 var resume = request["resume"];
                 List<string> replay = new();
                 ulong acknowledged = Sequence;
@@ -310,8 +352,10 @@ internal static partial class LeadershipProgressionChecks
                 {
                     var refusal = new JsonObject { ["v"] = 2, ["request_id"] = id, ["ok"] = false, ["error"] = error, ["messages"] = new JsonArray() };
                     await writer.WriteLineAsync(refusal.ToJsonString().AsMemory(), _stop.Token);
+                    lock (_gate) if (error == "world_resume_unavailable" && _stopAfterRefusal) { _stopAfterRefusal = false; Offline = true; }
                     return;
                 }
+                _noticesAsked = request["drain_notices"]?.GetValue<bool>() == true;
                 await writer.WriteLineAsync(Frame(id, acknowledged).AsMemory(), _stop.Token);
                 foreach (var line in replay) await writer.WriteLineAsync(line.AsMemory(), _stop.Token);
                 Replayed += replay.Count;

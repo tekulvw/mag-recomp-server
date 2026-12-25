@@ -43,6 +43,8 @@ namespace Server.Medius
         string _formationId;
         bool _formationConfigured;
         bool _formationEverAdmitted;
+        // The world stream ended without a resume since this formation was made.
+        bool _formationLost;
         DateTime _nextQueueNotice;
         DateTime _nextFormationAttempt;
         public bool UsesFactionMatchmaking => _matchProfiles.Count!=0;
@@ -378,6 +380,7 @@ namespace Server.Medius
             _formationConfigured = false;
             _formationAdmissionEpoch = null;
             _formationEverAdmitted = false;
+            _formationLost = false;
             _registryFormationStaged = false;
             _registryExpectedParties = 0;
         }
@@ -416,7 +419,7 @@ namespace Server.Medius
                     PurgeHumanQueue();
                     if(!ReadyForAdmission||_pendingReleases.Values.Any(p=>!IsResultsCohort(p.Reservation))||
                         (!_independentMatchCohorts&&_reservations.Values.Any(r=>r.TerminalMatchId!=null)))return;
-                    if(!InRegistry && (_admissionTerminal||(_formationEverAdmitted&&!_reservations.Values.Any(IsLiveCohort))))ResetFormation();
+                    if(!InRegistry && (_admissionTerminal||((_formationEverAdmitted||_formationLost)&&!_reservations.Values.Any(IsLiveCohort))))ResetFormation();
                     if(_formedProfile==null)
                     {
                         if (InRegistry) return;
