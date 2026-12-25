@@ -27,6 +27,8 @@ namespace Server.Medius
             public MagJoinGameRequest QueueRequest;
             // This human's DME UDP port, held until its transport has stopped.
             public MagDmePortBudget.Lease PortLease;
+            // When the worker acknowledged this reservation's release, or the host gave up on it.
+            public DateTime? ReleaseSettled;
         }
         sealed class PendingRelease { public Reservation Reservation; public string RequestId; public DateTime NextAttempt; public DateTime? FirstRejected; public bool InFlight; }
         static readonly IInternalLogger Logger = InternalLoggerFactory.GetInstance<LocalDmeHost>();
@@ -46,9 +48,6 @@ namespace Server.Medius
         readonly SemaphoreSlim _admission = new SemaphoreSlim(1, 1);
         readonly Dictionary<string, Reservation> _reservations = new Dictionary<string, Reservation>(StringComparer.Ordinal);
         readonly Dictionary<string, PendingRelease> _pendingReleases = new Dictionary<string, PendingRelease>(StringComparer.Ordinal);
-        // Keep admission identities after transport release until pending rewards settle.
-        // Bound them rather than recycling a reservation identity into a new actor.
-        readonly Dictionary<string, Reservation> _rewardOwners = new Dictionary<string, Reservation>(StringComparer.Ordinal);
         readonly HashSet<string> _notifiedRewards = new HashSet<string>(StringComparer.Ordinal);
         readonly SemaphoreSlim _rewardSettlement;
         readonly SemaphoreSlim _rewardAcknowledgements = new SemaphoreSlim(1, 1);
@@ -507,7 +506,7 @@ namespace Server.Medius
                         else if (_reservations.Values.Any(r => r.TerminalMatchId != null)) return JoinResponse(request.TransactionId, 6);
                         if (_pendingReleases.Values.Any(p => !IsResultsCohort(p.Reservation) &&
                             (p.Reservation.TerminalMatchId != null || p.Reservation.Account == session.AuthenticatedAccount))) return JoinResponse(request.TransactionId, 6);
-                        if (_rewardOwners.Count >= 4096 || _reservations.Values.Any(r => IsLiveCohort(r) && r.AccountId == session.AccountId))
+                        if (_reservations.Values.Any(r => IsLiveCohort(r) && r.AccountId == session.AccountId) || !HasRewardOwnerCapacity(1))
                             return JoinResponse(request.TransactionId, 6);
                         if (_reservations.Values.Count(IsLiveCohort) >= _maximumPlayers) return JoinResponse(request.TransactionId, 6, MagJoinResult212.Full);
                         // Every DME port is in use: the same "not now" answer as a
@@ -1176,8 +1175,9 @@ namespace Server.Medius
                     // never an account name supplied by a gameplay/client packet alone.
                     foreach (var reward in reply.Rewards)
                     {
-                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner) ||
-                            reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
+                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner))
+                        { _rewardRetry = true; Logger.Warn($"Gameplay reward rejected: {StreamScope} unknown owner reservation={reward.ReservationId}"); return; }
+                        if (reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
                             reward.AccountId != owner.Account || reward.CharacterId != owner.CharacterId)
                         { _rewardRetry = true; Logger.Warn($"Gameplay reward rejected: {StreamScope} admission identity mismatch"); return; }
                         if (reward.Kind == MagProgressionCatalog.RepairRewardKind && !owner.RepairRewardsEnabled)
@@ -1366,7 +1366,11 @@ namespace Server.Medius
                 lock (_gate)
                 {
                     routed = Route(reply);
-                    if (routed) _pendingReleases.Remove(pending.Reservation.Id);
+                    if (routed)
+                    {
+                        _pendingReleases.Remove(pending.Reservation.Id);
+                        pending.Reservation.ReleaseSettled = DateTime.UtcNow;
+                    }
                     else
                     {
                         var now = DateTime.UtcNow;
@@ -1386,6 +1390,7 @@ namespace Server.Medius
                             if (next == null)
                             {
                                 _pendingReleases.Remove(pending.Reservation.Id);
+                                pending.Reservation.ReleaseSettled = now;
                                 Logger.Warn($"Gameplay release abandoned after rejection grace: player={pending.Reservation.Client.DmeId} error={reply.Error ?? "none"} failure={reply.Failure}");
                             }
                             else
@@ -1409,7 +1414,7 @@ namespace Server.Medius
             try { await refresh.WaitAsync(TimeSpan.FromSeconds(3)); }
             catch (TimeoutException) { Logger.Error("Gameplay character refresh disposal exceeded its bounded RPC deadline."); }
             _worldStreamCancellation.Cancel(); await _worldStreamWorker;
-            try { await Task.WhenAll(_receiptWorker, _releaseWorker, _worldCleanupWorker).WaitAsync(TimeSpan.FromSeconds(5)); }
+            try { await Task.WhenAll(_receiptWorker, _releaseWorker, _worldCleanupWorker, _rewardOwnerWorker).WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (TimeoutException) { Logger.Error("Gameplay outbox disposal exceeded its bounded bridge deadline."); }
             _events.Writer.TryComplete(); _resultsEvents.Writer.TryComplete();
             await Task.WhenAll(_worker, _resultsEventWorker);
