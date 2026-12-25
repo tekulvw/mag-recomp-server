@@ -255,6 +255,7 @@ impl<W: Write> Engine<W> {
             },
             since: now,
         });
+        self.rest_bot_gun(bot, now)?;
         self.install_hospital_turret(index, turret);
         self.broadcast_bot_seat_packets(bot, joint, alone);
         Ok(())
@@ -414,6 +415,7 @@ impl<W: Write> Engine<W> {
         held.seat = None;
         held.stance = 0;
         held.yaw = pose.packed_yaw;
+        self.rest_bot_gun(bot, now)?;
         self.install_hospital_turret(index, turret);
         if outcome == BotExit::Removed {
             self.commit_bot_damage(bot, generation, dead, now)?;
@@ -467,7 +469,7 @@ impl<W: Write> Engine<W> {
         (1..=hospital.passenger_seats).find(|seat| !taken.contains(seat))
     }
 
-    fn hospital_turret(&self, index: u16) -> Option<&hospital_turrets::Runtime> {
+    pub(crate) fn hospital_turret(&self, index: u16) -> Option<&hospital_turrets::Runtime> {
         self.bunker_world.as_ref()?.hospital_turrets.get(&index)
     }
 
@@ -512,6 +514,7 @@ impl<W: Write> Engine<W> {
     /// ([`Self::character_damage_update`]), which must be built first.
     /// It fails only for a hospital index no bot can be seated in.
     pub(crate) fn release_bot_seat(&mut self, bot: u16, now: Duration) -> Result<(), &'static str> {
+        self.rest_bot_gun(bot, now)?;
         if let Some(index) = self.vacate_bot_seat(bot) {
             self.queue_bunker_ownership(index, now)?;
         }

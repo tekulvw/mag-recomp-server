@@ -274,6 +274,9 @@ pub(crate) struct Crews {
     pick_at: Duration,
     /// The bots that found no route to some gun, or did not get to its end.
     unroutable: BTreeMap<u16, Unroutable>,
+    /// The turrets no bot is sent to because the loaded rules cannot fire them,
+    /// and why: still to be recorded.
+    unusable: Vec<(u16, &'static str)>,
 }
 
 /// One life of a bot, and the hospitals it did not get to.
@@ -312,6 +315,7 @@ impl Crews {
             built: true,
             pick_at: Duration::ZERO,
             unroutable: BTreeMap::new(),
+            unusable: Vec::new(),
         }
     }
 
@@ -592,6 +596,14 @@ impl<W: Write> Engine<W> {
             return self.stop_walkers(|_, _| true, "match_ended", now, wall);
         }
         self.build_posts();
+        while let Some(&(index, reason)) = self.bot_crews.unusable.last() {
+            self.record(
+                json!({"op":"bot_crew_unavailable","timestamp_ms":now.as_millis() as u64,
+                    "bunker_index":index,"reason":reason}),
+                wall,
+            )?;
+            self.bot_crews.unusable.pop();
+        }
         let mut routes = ROUTES_PER_TICK;
         for slot in 0..self.bot_crews.posts.len() {
             let mut post = self.bot_crews.posts[slot].clone();
@@ -628,6 +640,14 @@ impl<W: Write> Engine<W> {
         crews
             .posts
             .retain(|post| only.is_none_or(|(sent, _)| post.hospital() == Some(sent)));
+        // Nor is a bot to sit at a gun it could not fire.
+        crews.posts.retain(|post| {
+            let unusable = post
+                .hospital()
+                .and_then(|index| Some((index, self.unusable_bunker_gun(index)?)));
+            crews.unusable.extend(unusable);
+            unusable.is_none()
+        });
         for held in std::mem::take(&mut self.bot_crews.posts) {
             crews.posts.retain(|post| post.seat != held.seat);
             crews.posts.push(held);

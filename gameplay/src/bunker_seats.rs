@@ -473,7 +473,7 @@ impl ExitWorld<'_> {
             return Ok(false);
         }
         for sequences in [self.structures, self.acquisition].into_iter().flatten() {
-            if sequences.blocks_ray(from, to, u32::MAX, &mut budget)? {
+            if sequences.blocks_ray(from, to, u32::MAX, None, &mut budget)? {
                 return Ok(false);
             }
         }

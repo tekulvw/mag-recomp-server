@@ -1048,6 +1048,16 @@ impl RetailBulletProfile {
             .map_err(|_| "unsupported_hospital_primary_bullet")?;
         Ok(Self::from_metadata(qualified.item_id, metadata))
     }
+    /// The primary of a hospital turret itself, for a shot the server fires.
+    pub(crate) fn from_hospital_item(
+        catalog: &RetailCombatCatalog,
+        item_id: u16,
+    ) -> Result<Self, &'static str> {
+        let metadata = catalog
+            .hospital_primary_for_damage(item_id)
+            .map_err(|_| "unsupported_hospital_primary_bullet")?;
+        Ok(Self::from_metadata(item_id, metadata))
+    }
     pub(crate) fn from_ground_primary(
         catalog: &RetailCombatCatalog,
         qualified: crate::ground_turrets::GroundQualifiedPrimary,
@@ -1227,6 +1237,22 @@ pub(crate) mod hospital_primary_tests {
                 "objectiveARedux":0.0,"mine":0.0},
             "effective_range":20.0,"max_range":80.0,"magazine_capacity":9,"initial_magazine_count":2
         })
+    }
+
+    /// SYNTHETIC: a hospital turret's primary with an invented schedule, a
+    /// different damage than the rifle's and room for a few bursts.
+    pub(crate) fn mounted_gun() -> serde_json::Value {
+        let mut gun = combat_catalog_bullet();
+        gun["authored_ref"] = json!("Synthetic:4");
+        gun["name"] = json!("synthetic_mounted_gun");
+        gun["usage"] = json!("hospital_primary");
+        gun["damage"]["character"] = json!(25.);
+        gun["effective_range"] = json!(150.);
+        gun["max_range"] = json!(300.);
+        gun["magazine_capacity"] = json!(30);
+        gun["firearm"] = json!({"initial_fire_mode":"kAuto","refire_seconds":0.12,
+            "reload_seconds":0.6,"infinite_ammo":true});
+        gun
     }
 
     pub(crate) fn combat_catalog() -> RetailCombatCatalog {

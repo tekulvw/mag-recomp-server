@@ -31,6 +31,7 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
     place_hospital(&mut engine, 5, HOSPITAL);
     place_hospital(&mut engine, 6, [40., 0., 40.]);
     engine.collision_world = Some(world(engine.map_name(), &[]));
+    load_gun(&mut engine);
     engine.dynamic_body_resources = hospital_rocket_runtime::tests::tick_fixture()
         .dynamic_body_resources
         .take();
@@ -53,6 +54,25 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
     let id = actor.reservation.id.clone();
     engine.bot_registry.known_for_test(&id).insert(bot);
     (engine, bot)
+}
+
+/// The rules of the hospitals' gun, without which no bot is sent to it.
+fn load_gun(engine: &mut Engine<Vec<u8>>) {
+    let rules = json!({
+        "schema_version":2,"application_id":20231,"status":"synthetic",
+        "authority":{"bullet_damage":true,"armor_reduction":true,"body_damage":true,
+            "grenade_damage":false,"grenade_physics":false,"healing_schedule":false,"ammo_tokens":false},
+        "provenance":{},"armor":{},"grenades":{},"healing":{},"unsupported":{},"limitations":[],
+        "bullets":{"4":retail_combat::hospital_primary_tests::mounted_gun()},
+        "body":(0..16).map(|location| json!({"location":location,"armor_area":0,"multiplier":1.0,
+            "source":{}})).collect::<Vec<_>>()
+    });
+    let rules = retail_combat::RetailCombatCatalog::from_json(&rules.to_string()).unwrap();
+    let items = item_catalog::bunker_test_items::catalog();
+    let items = std::sync::Arc::into_inner(items).unwrap();
+    engine.item_catalog = std::sync::Arc::new(items.with_retail_combat(rules));
+    let muzzles = hospital_rockets::tests::catalog_with_secondary(5);
+    engine.hospital_rockets = Some(std::sync::Arc::new(muzzles));
 }
 
 /// A floor with `slabs`: horizontal surfaces of (min x, min z, max x, max z)

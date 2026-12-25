@@ -1026,7 +1026,9 @@ fn wire_position([x, y, z]: [f64; 3]) -> CharacterPosition {
     }
 }
 
-fn muzzle_pose(
+/// Where the gun of a bunker at `body` has its muzzle, and the turn of its
+/// barrel (+Z), at turret `yaw` and `pitch`. Positive pitch points it down.
+pub(crate) fn muzzle_pose(
     body: vehicle_exit::BunkerTransform,
     muzzle: Muzzle,
     yaw: f32,
@@ -1057,7 +1059,7 @@ fn muzzle_pose(
     Ok((position, rotation))
 }
 
-fn unit(quaternion: [f64; 4]) -> Result<[f64; 4], &'static str> {
+pub(crate) fn unit(quaternion: [f64; 4]) -> Result<[f64; 4], &'static str> {
     let norm = quaternion.into_iter().fold(0.0_f64, f64::hypot);
     if !norm.is_finite() || norm < 1e-6 {
         return Err("invalid_hospital_rocket_rotation");
@@ -1065,7 +1067,7 @@ fn unit(quaternion: [f64; 4]) -> Result<[f64; 4], &'static str> {
     Ok(quaternion.map(|component| component / norm))
 }
 
-fn multiply([x, y, z, w]: [f64; 4], [a, b, c, d]: [f64; 4]) -> [f64; 4] {
+pub(crate) fn multiply([x, y, z, w]: [f64; 4], [a, b, c, d]: [f64; 4]) -> [f64; 4] {
     [
         w * a + x * d + y * c - z * b,
         w * b - x * c + y * d + z * a,
@@ -1074,7 +1076,7 @@ fn multiply([x, y, z, w]: [f64; 4], [a, b, c, d]: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-fn rotate(rotation: [f64; 4], [x, y, z]: [f64; 3]) -> [f64; 3] {
+pub(crate) fn rotate(rotation: [f64; 4], [x, y, z]: [f64; 3]) -> [f64; 3] {
     let [a, b, c, d] = rotation;
     let vector = multiply(multiply(rotation, [x, y, z, 0.]), [-a, -b, -c, d]);
     [vector[0], vector[1], vector[2]]

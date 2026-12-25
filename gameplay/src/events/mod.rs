@@ -19,7 +19,7 @@ mod resuscitate;
 mod seats;
 mod statistics;
 pub(crate) use statistics::{
-    CharacterEffectConsequences, CharacterEffectInput, plan_bot_firearm_assists,
+    BotKilledHuman, CharacterEffectConsequences, CharacterEffectInput, plan_bot_firearm_assists,
     plan_bot_killed_human, plan_character_effect_consequences,
 };
 mod update_actions;

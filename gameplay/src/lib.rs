@@ -56,6 +56,7 @@ mod bot_demolition;
 mod bot_escalation_objectives;
 mod bot_firearm_kd;
 pub mod bot_firearms;
+mod bot_gunners;
 pub mod bot_healing;
 pub mod bot_incapacitation;
 mod bot_interdiction_objectives;
@@ -77,6 +78,7 @@ pub mod bot_resupply;
 pub mod bot_resupply_approach_policy;
 pub mod bot_resupply_catalog;
 mod bot_seats;
+mod bot_shots;
 mod bot_spawn_selection;
 mod bot_squad_orders;
 #[cfg(test)]
@@ -1555,6 +1557,7 @@ pub struct Engine<W: Write> {
     world_epoch: Option<Duration>,
     bot_registry: bot_registry::BotRegistry,
     bot_crews: bot_crews::Crews,
+    bot_gunners: bot_gunners::Gunners,
     bot_perception: bot_perception::World,
     bot_cover: bot_cover::World,
     /// Spawn-route qualification jobs that run off the world tick.

@@ -76,6 +76,11 @@ impl<W: Write> Engine<W> {
             )?);
             messages.extend(timed!(
                 self,
+                Phase::Bots,
+                timed!(self, Phase::BotsGunners, self.tick_bot_gunners(now, wall))
+            )?);
+            messages.extend(timed!(
+                self,
                 Phase::Healing,
                 self.tick_bot_healing(now, wall)
             )?);

@@ -437,6 +437,9 @@ fn another_map_starts_at_its_own_guns() {
         .select_match_profile("synthetic-next".into(), ARMED.into(), 1)
         .unwrap();
     engine.active = Some(player);
+    // The arena has no mode data, from which a map's guns have their muzzles.
+    assert!(engine.hospital_rockets.is_none());
+    engine.hospital_rockets = next.hospital_rockets;
     assert!(engine.bot_registry.bots.is_empty());
     run(&mut engine, 90_000, 90_050, |_| false);
     let rows = records(&engine, "bot_crew_start");

@@ -1,19 +1,19 @@
 # Bot crews
 
 In 2.12 Domination and Acquisition, a bot of the bunker's own side mans the gun on
-top of each bunker. One for each gun starts the match at its bunker; later ones walk
-there. Players always come first: a bot gives its
-seat up to any player who could have it.
+top of each bunker and fires it at enemies on foot. One for each gun starts the match at
+its bunker; later ones walk there. Players always come first: a bot gives its seat up to
+any player who could have it.
 
 Off by default. Turn it on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets` (see the
 settings table in [retail-v212-integration.md](retail-v212-integration.md)).
 Unset, bots never sit down, and packets, records and bot decisions are as
 before.
 
-**State of this feature:** bots choose guns and walk to them by themselves. A bot
-at a gun does not aim or fire yet. Synthetic tests cover the behaviour below on the
-server and runs on the real maps without players ([Measurements](#measurements)). No
-bot has started at or walked to a gun in a real game yet.
+**State of this feature:** bots choose guns, walk to them and fire them by themselves.
+Synthetic tests cover the behaviour below on the server, and runs on the real maps
+without players were counted ([Measurements](#measurements)). No bot has started at or
+walked to a gun, or fired one, in a real game yet.
 
 **What a real game has shown:** one 2.12 client on one map, a defender in
 Acquisition, tried it twice on 2026-12-25, the second time with the rule that a bot
@@ -31,8 +31,8 @@ been tried.
 - **You can't see from outside that a bot is at the gun until it fires.** The
   client showed no figure and no name at the gun from 13 m away, as one client saw
   it on one map **(seen)**. Whether a player at the gun looks the same was not
-  compared. That firing gives the bot away is **(not confirmed)**: bots do not
-  fire yet. The prompt to board is the normal one **(seen)**.
+  compared. Its fire gives it away, as described [below](#how-a-gunner-fights)
+  **(not confirmed)**. The prompt to board is the normal one **(seen)**.
 - **You come near on foot.** If you could be given the gun and come within
   **5 m** of a place to board the bunker, the bot leaves the gun **(seen)**. It
   moves to a passenger seat, or gets out when none is free **(not confirmed)**.
@@ -214,6 +214,53 @@ reset, bots leave it to players.
 A gun that wants a bot and has had none to send for **10 seconds** says why in a
 `bot_crew_unreachable` record.
 
+### How a gunner fights
+
+Everything here is **(not confirmed)** in a real game.
+
+A bot at the gun fires its main weapon at enemies on foot, by the same rules as a bot with
+a rifle: players and bots alike, but nobody who is dead, downed, under a parachute or in
+a seat. It never fires at vehicles, and never fires the gun's rockets.
+
+**What it can hit.** People within **120 m**, or the weapon's own range if that is less, and
+within the arc a gunner turns through: **60°** to either side of straight ahead, **10°** down
+and **30°** up. It must have a free line from the muzzle to the middle of the body. A wall, a
+placed structure or any other person in between holds its fire, and it does not follow
+people through walls. The one exception is the bunker's own gun: the shape of a bunker
+holds it as it stands at rest, so that bunker's shape counts only from **0.5 m** before the
+muzzle on. All other structures, the map and people count from the muzzle.
+
+**How well it fights** is set by the bots' firearm policy (`firearms` in the bot settings),
+which the rifle bots use too: how long it takes to react, how fast it turns, how near to
+the target it must point and how often a shot can hit at which range. The hit chance falls
+over the 120 m. On top of that each shot strays up to **1°** from the barrel, so far targets
+are missed more. Before a target it has lost sight of it needs its whole reaction time
+again.
+
+It looks for people four times a second, at no more than four of them each time, the nearest
+first and the next four at the next look. It keeps its target as long as it can see it, and
+for up to **1 second** while somebody else is in the line. Someone whose line the server
+cannot check does not keep it from looking at the others. The gunners share 8 sight rays per
+tick; those with a target go first, but each gun in its turn comes before all others, so one
+that is still looking always gets to it.
+
+**The gun** fires bursts of **1 second** with **0.8 seconds** between them, one shot per world
+tick (50 ms) at most. Damage, rate of fire, magazine and reload time are the weapon's own from
+the loaded data, never those of the bot's rifle. It has no end of ammunition, and it reloads
+with one round left, so clients never see an empty gun. A kill names the bot and the
+bunker's gun.
+
+**What clients are shown.** The way the gun points and its ammunition, as for a player:
+each shot in one update with the way it went, and a gun that only turns at most ten times a
+second. A client whose queue is more than half full is left out and gets the whole state of
+all guns once it has room. When the bot leaves the gun it stays where it points, and clients
+are shown a full magazine: they keep the last count they saw for the next gunner. A
+player who takes the gun over gets nothing half-finished. The heat a player's client
+reported for the gun is forgotten when a bot gets it: neither the bot's updates nor what
+late joiners are sent hold any until a player reports it again.
+
+A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailable` says so.
+
 ### What a server operator sees
 
 - `match_configured` has `v212_bot_crews`: `["turrets"]`, or `[]` when off. When on it
@@ -274,6 +321,24 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
   as a goal: `object_index`, `generation` and `bunker_index` as above, `exit`, the
   `position` the bot stopped at, and `next`, where it goes instead (`null` for
   nowhere).
+- `bot_crew_unavailable`, once per match for each turret no bot is sent to because the
+  loaded data cannot fire it: `bunker_index` and a `reason`.
+
+  | `reason` | |
+  |---|---|
+  | `turret_muzzle_missing` | no muzzle is loaded for it: it comes with the bunkers' rocket rules |
+  | `unsupported_turret_muzzle_rotation` | its muzzle does not point straight ahead at rest |
+  | `retail_combat_unavailable`, `unsupported_hospital_primary_bullet` | the combat data has no row for its main weapon |
+  | `unsupported_firearm_schedule` | that row has no rate of fire or reload time |
+  | `unsupported_turret_magazine` | its magazine holds a single round |
+- `bot_gunner_shot`, for every shot of a gunner: the fields of `bot_firearm_shot` without the
+  recoil and the reserve, plus `bunker_index`. The records of a hit's consequences are the
+  rifle's own (`bot_firearm_lifecycle_planned`, `bot_firearm_death_planned`).
+- `bot_gunner_blocked`, at most once a second per gun, with `object_index`, `generation`,
+  `bunker_index` and a `reason`: `world_blocked`, `structure_blocked` or `body_blocked` for
+  what was between the muzzle and a person, `geometry_coverage_unknown` where the map data is
+  not verified, or `perception_budget`, `geometry_query_budget` or `body_query_budget` when the
+  gunners' share of the tick was used up and the look waits for the next one.
 - `bot_crew_unreachable`, with `bunker_index` and a `reason`, in three cases:
   - Three bots failed and the gun is left for a minute: `reason` is `tries_failed`, with
     `rest_ms` and `failures`, the three bots with a `reason` each: `no_progress`, or the
@@ -344,8 +409,8 @@ Domination and three Acquisition maps, 6 match profiles for each mode, 300 secon
 each twice with starts at the guns and twice without (24 runs each way). In all of them
 the first bots came in once the bunkers stood. For the runs without starts that took a
 changed build, because with the setting off the server does not wait. **Bots at a gun
-do not fire yet**, so this shows only the effect of those bots being at a gun instead of
-elsewhere.
+did not fire yet then**, so this shows only the effect of those bots being at a gun
+instead of elsewhere.
 
 Guns with a bot, of the guns still standing:
 
@@ -384,3 +449,16 @@ bunker anyway.
   22 to 24 ms in Acquisition (medians), with starts and without alike. A tick is 50 ms
   long, so in Domination that one is late. All this was measured on a machine busy with
   other work.
+
+What gunners do there, counted in 5 simulated minutes without players on each of the 6
+Domination and 6 Acquisition set-ups (one run each):
+
+| | Domination | Acquisition |
+|---|---|---|
+| guns a bot held | 94 | 20 |
+| of those, guns that fired | 94 | 15 |
+| shots, hits, kills | 39,880, 3,525, 572 | 2,382, 197, 32 |
+
+Of the 5 guns that did not fire, 3 had nobody within range and arc whom they looked at,
+and the other 2 saw only people behind parts of the map. Every kill had its death notice.
+No gun checked is walled in: each has free lines over its whole arc, to both sides.
