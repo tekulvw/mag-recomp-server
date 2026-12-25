@@ -69,7 +69,7 @@ impl Active {
 
     /// Whether `packets` now wait for this client. If too much does, `gun`'s
     /// owner is told when it is back.
-    fn queue_absent(&mut self, gun: Gun, packets: &[Vec<u8>]) -> bool {
+    pub(crate) fn queue_absent(&mut self, gun: Gun, packets: &[Vec<u8>]) -> bool {
         let fits = self.absent_frames.len() + packets.len() <= WAITING;
         if fits {
             self.queue_uncounted(packets);
@@ -211,12 +211,17 @@ impl<W: Write> Engine<W> {
             if guns.is_empty() {
                 continue;
             }
-            let packets = guns
-                .into_iter()
-                .map(|gun| match gun {
-                    Gun::Hospital(index) => self.hospital_owner_now(index, now),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut packets = Vec::new();
+            for Gun::Hospital(index) in guns {
+                let held = self
+                    .hospital_turret(index)
+                    .is_some_and(|turret| turret.has_grant());
+                if !held {
+                    // It may have missed that its last gunner, a bot, left it full.
+                    packets.extend(self.gun_at_rest(index, now)?);
+                }
+                packets.push(self.hospital_owner_now(index, now)?);
+            }
             if let Some(recipient) = self
                 .active
                 .iter_mut()

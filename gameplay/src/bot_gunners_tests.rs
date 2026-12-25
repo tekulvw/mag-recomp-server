@@ -1043,6 +1043,68 @@ fn whoever_takes_the_gun_over_finds_it_full_and_where_it_pointed() {
     }
 }
 
+/// A client on its deploy screen through hundreds of gunners who each fire once.
+#[test]
+fn a_client_that_is_away_is_not_disconnected_by_guns_left_half_empty() {
+    let (mut engine, bot, player) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    let away = crate::bot_crews::tests::join(&mut engine, player + 1);
+    let peer = engine.peers.get_mut(&away).unwrap();
+    peer.created_bots = Arc::new([bot].into());
+    peer.ready_for_updates = false;
+    let changes = peer.shared_queue_limit as u64 + 10;
+    engine.unseat_bot(bot, "test", at(1000), 1).unwrap();
+    for change in 0..changes {
+        let since = 1000 + 100 * change;
+        engine
+            .bunker_world
+            .as_mut()
+            .unwrap()
+            .hospital_turrets
+            .get_mut(&GUN)
+            .unwrap()
+            .reset();
+        engine.seat_bot(bot, GUN, 0, "test", at(since), 1).unwrap();
+        // The last one turns the gun, long after the client's updates ran over.
+        let until = since + if change + 1 == changes { 2000 } else { 50 };
+        if change + 1 == changes {
+            walk(&mut engine, [50., 0., 50.]);
+        }
+        run(&mut engine, since, until);
+        engine.bot_gunners.guns.get_mut(&GUN).unwrap().ammo = 5;
+        engine.unseat_bot(bot, "test", at(until), 1).unwrap();
+        clear_queue(&mut engine);
+        engine.active.as_mut().unwrap().state_frames.clear();
+    }
+    let end = 3000 + 100 * changes;
+    engine.tick_bot_gunners(at(end), 1).unwrap();
+    let turned = turret(&engine, GUN).shown();
+    assert!(turned.yaw.unwrap().radians() > 0.5);
+    let version = turret(&engine, GUN).version();
+    let peer = &engine.peers[&away];
+    assert!(!peer.replication_backlogged);
+    assert!(peer.state_frames.is_empty());
+    assert!(peer.pending_shared.len() < peer.shared_queue_limit);
+
+    // Back, it ends with the gun as it is, and nobody at it.
+    engine.peers.get_mut(&away).unwrap().ready_for_updates = true;
+    engine
+        .tell_missed_guns(std::slice::from_ref(&away), at(end))
+        .unwrap();
+    let mut gun = Fields::default();
+    let mut owner = None;
+    for wire in &engine.peers[&away].pending_shared {
+        for (_, fields) in turret_rows(wire, engine.wire_profile) {
+            gun = fields;
+        }
+        let update = crate::seated_death::tests::decode(wire, engine.wire_profile);
+        owner = update.and_then(|update| update.bunker).or(owner);
+    }
+    assert_eq!(gun.primary, Some(primary(version, MAGAZINE, false)));
+    assert_eq!((gun.yaw, gun.pitch), (turned.yaw, turned.pitch));
+    assert_eq!(owner.unwrap().2, u16::MAX);
+}
+
 #[test]
 fn a_gun_taken_over_starts_from_where_it_points() {
     let (mut engine, bot, _) = manned();

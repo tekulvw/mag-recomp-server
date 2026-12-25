@@ -1064,28 +1064,50 @@ impl<W: Write> Engine<W> {
             return Ok(());
         };
         let state = guns.remove(&index).unwrap();
-        // A wrecked turret comes back with a new state of its own.
+        if state.last_aim_sent.is_none() {
+            return Ok(());
+        }
+        let packets = self.gun_at_rest(index, now)?;
+        let gate = self.shared_drain_gate();
+        for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
+            if actor.initial_objects.is_none() || actor.emplacement_creation.is_none() {
+                continue;
+            }
+            if gate.admits(actor) {
+                for packet in &packets {
+                    actor.queue_state_shared(packet.clone());
+                }
+            } else {
+                // Any number of these may wait for one on its deploy screen.
+                actor.queue_absent(bot_absent_clients::Gun::Hospital(index), &packets);
+            }
+        }
+        Ok(())
+    }
+
+    /// The update that shows gun `index` full and where it points, or nothing
+    /// if it does not stand: a wrecked turret comes back with a new state of its
+    /// own.
+    pub(crate) fn gun_at_rest(
+        &self,
+        index: u16,
+        now: Duration,
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
         let stands = self
             .bunker_world
             .as_ref()
             .and_then(|world| world.hospital(index))
             .is_some_and(|hospital| hospital.turret_operational);
-        let (Ok(gun), Some(mut row)) = (self.bunker_gun(index), self.gun_row(index)) else {
-            return Ok(());
+        let (true, Ok(gun), Some(mut row), Some(turret)) = (
+            stands,
+            self.bunker_gun(index),
+            self.gun_row(index),
+            self.hospital_turret(index),
+        ) else {
+            return Ok(Vec::new());
         };
-        if !stands || state.last_aim_sent.is_none() {
-            return Ok(());
-        }
-        row.fields.primary = Some(primary(state.version, gun.gun.magazine, false));
-        let packets = wire::encode_updates(1, now.as_millis() as u32, &[row], self.wire_profile)?;
-        for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
-            if actor.initial_objects.is_some() && actor.emplacement_creation.is_some() {
-                for packet in &packets {
-                    actor.queue_state_shared(packet.clone());
-                }
-            }
-        }
-        Ok(())
+        row.fields.primary = Some(primary(turret.version(), gun.gun.magazine, false));
+        wire::encode_updates(1, now.as_millis() as u32, &[row], self.wire_profile)
     }
 }
 
