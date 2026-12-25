@@ -3224,7 +3224,8 @@ fn a_step_that_cannot_be_recorded_is_not_taken() {
 /// The last walk before a gun rests writes two records.
 #[test]
 fn a_walk_whose_second_record_fails_is_not_over() {
-    let ends: [(&str, fn() -> World); 3] = [
+    type Prepare = fn() -> World;
+    let ends: [(&str, Prepare); 3] = [
         ("no_progress", || {
             let mut engine = staffed(2, &[(16, 18., 30.), (17, 18., 32.), (18, 18., 34.)]);
             destroy(&mut engine, 6);
