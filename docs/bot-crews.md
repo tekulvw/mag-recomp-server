@@ -525,6 +525,14 @@ whole tick without the simulation's own waiting. Each cell has the three runs, i
   match goes differently and bots plan fewer routes. The 99th percentile on map 1 is
   2.3 ms higher with it on (medians of the runs), but the runs with it off differ by 4.6 ms
   among themselves.
+- **Vehicles in the way** were added after these runs. Checking for them costs 0.02 ms or
+  less on average: 0.23 and 0.24 ms with it and 0.24 and 0.23 without on map 1, 0.27 both
+  ways on map 2. Bots don't drive, so the nearest vehicle was 98 m from a gun and hid
+  nobody. With one put 15 m before every gun for the measurement it was 0.25 to 0.30 ms
+  with the check and 0.24 to 0.30 without, and vehicles did hide people.
+- **With the setting off** a tick costs what it did before this feature. The part that
+  handles objectives took 1.04 ms instead of 1.03 on average, and 1.52 ms instead of 1.47
+  at the 99th percentile, in 16 pairs of runs; runs of the same build differ by more.
 - Clients get 4 to 5 % more data, about 0.5 kB/s each. No client was disconnected and no
   tick failed.
 - **Late ticks on one Acquisition map** (over 50 ms) come from bots that look for a way to
