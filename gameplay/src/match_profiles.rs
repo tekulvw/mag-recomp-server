@@ -1192,13 +1192,34 @@ impl Registry {
                 .vehicle_routes
                 .as_ref()
                 .map(|path| {
-                    let grounds = vehicles.as_ref().ok_or_else(|| {
-                        io::Error::other("vehicle_routes_require_ground_vehicles")
-                    })?;
-                    let routes = crate::vehicle_routes::Routes::load(path)?;
+                    let named = |error: &dyn std::fmt::Display| {
+                        let error = format!("{}: {error}", path.display());
+                        profile_error(&source.profile_id, &error)
+                    };
+                    let grounds = vehicles
+                        .as_ref()
+                        .ok_or_else(|| named(&"vehicle_routes_require_ground_vehicles"))?;
+                    let routes =
+                        crate::vehicle_routes::Routes::load(path).map_err(|e| named(&e))?;
                     routes
                         .bind(spawns.map_name(), grounds)
-                        .map_err(io::Error::other)?;
+                        .map_err(|e| named(&e))?;
+                    let objective = |index: u16| {
+                        let mut bound = objectives.iter().flat_map(|c| c.bound_objects());
+                        bound.any(|(_, object)| object == index)
+                            || interdiction
+                                .as_ref()
+                                .is_some_and(|config| config.capture_at(index).is_some())
+                    };
+                    let arrival = |token: u32| {
+                        acquisition.as_ref().is_some_and(|setup| {
+                            let mut chains = setup.controller.chains().iter();
+                            chains.any(|chain| chain.arrival_token == token)
+                        })
+                    };
+                    routes
+                        .check_objectives(objective, arrival)
+                        .map_err(|e| named(&e))?;
                     Ok::<_, io::Error>(Arc::new(routes))
                 })
                 .transpose()?;
@@ -3857,9 +3878,9 @@ mod tests {
         assert!(engine.ground_vehicles.is_some());
         assert!(engine.vehicle_routes.is_none());
 
-        // A file that is named is checked at startup.
-        let start = |map: &str, vehicle: u16, vehicles: bool| {
-            let road = road("main", vehicle, json!("bunker_line"), 0);
+        // A file that is named is checked at startup, and an error says which.
+        let start = |map: &str, vehicle: u16, vehicles: bool, goal: Value| {
+            let road = road("main", vehicle, goal, 0);
             let mut row = routed_profile(&files, Some(document(map, vec![road])));
             if !vehicles {
                 row.as_object_mut().unwrap().remove("ground_vehicles");
@@ -3868,14 +3889,42 @@ mod tests {
                 .err()
                 .map(|error| error.to_string())
         };
-        assert_eq!(start(MAP, 1, true), None);
-        for (map, vehicle, vehicles, error) in [
-            ("synthetic_home_2", 1, true, "vehicle_routes_map_mismatch"),
-            (MAP, 7, true, "vehicle_routes_unknown_vehicle"),
-            (MAP, 1, false, "vehicle_routes_require_ground_vehicles"),
+        let line = || json!("bunker_line");
+        assert_eq!(start(MAP, 1, true, line()), None);
+        for (map, vehicle, vehicles, goal, error) in [
+            ("synthetic_home_2", 1, true, line(), "map_mismatch"),
+            (MAP, 7, true, line(), "unknown_vehicle: road \"main\""),
+            (MAP, 1, false, line(), "require_ground_vehicles"),
+            // The profile has neither objectives nor an Acquisition.
+            (
+                MAP,
+                1,
+                true,
+                json!({"objective":4}),
+                "unknown_objective: road \"main\"",
+            ),
+            (
+                MAP,
+                1,
+                true,
+                json!({"delivery":4}),
+                "unknown_delivery: road \"main\"",
+            ),
         ] {
-            assert_eq!(start(map, vehicle, vehicles).as_deref(), Some(error));
+            let found = start(map, vehicle, vehicles, goal).unwrap();
+            assert!(found.starts_with("match profile routed: "), "{found}");
+            let error = format!("routes.json: vehicle_routes_{error}");
+            assert!(found.ends_with(&error), "{found}");
         }
+        let mut other = document(MAP, vec![road("main", 1, line(), 0)]);
+        other["format"] = json!("mag_map_borders");
+        let row = routed_profile(&files, Some(other));
+        let found = routed_registry(&files, &[row]).err().unwrap().to_string();
+        assert!(found.starts_with("match profile routed: "), "{found}");
+        assert!(
+            found.ends_with("routes.json: invalid_vehicle_routes"),
+            "{found}"
+        );
     }
 
     #[test]
@@ -3885,7 +3934,7 @@ mod tests {
             tests::{MAP, document, road},
         };
         let files = Files::new();
-        let routes = document(MAP, vec![road("main", 1, json!({"objective":4}), 0)]);
+        let routes = document(MAP, vec![road("main", 1, json!("bunker_line"), 0)]);
         let routed = routed_profile(&files, Some(routes));
         let mut plain = routed_profile(&files, None);
         plain["profile_id"] = json!("plain");
@@ -3904,7 +3953,7 @@ mod tests {
             let found = engine
                 .vehicle_routes
                 .iter()
-                .flat_map(|routes| routes.to(1, Goal::Objective(4)))
+                .flat_map(|routes| routes.to(1, Goal::BunkerLine))
                 .count();
             assert_eq!(found, roads, "{profile}");
         }

@@ -1,10 +1,11 @@
-//! SYNTHETIC checks of the route files. Invented roads, vehicles and maps; no
-//! game files.
+//! SYNTHETIC checks of the route files. Invented roads, vehicles and spawns
+//! under the name of a 2.12 level; no game files.
 use super::*;
+use crate::retail_build::{V1, V212};
 use serde_json::{Value, json};
 
 const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
-pub(crate) const MAP: &str = "synthetic_home_1";
+pub(crate) const MAP: &str = V212.levels[0].0;
 /// Where [`catalog`] parks each vehicle, by index.
 pub(crate) const PARKED: [[f32; 3]; 2] = [[10., 1., 10.], [10., 1., 30.]];
 
@@ -23,7 +24,11 @@ pub(crate) fn document(map: &str, routes: Vec<Value>) -> Value {
 }
 /// An Acquisition spawn catalog of [`MAP`] with one spawn, whose pool is verified.
 pub(crate) fn spawns() -> Value {
-    json!({"format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC routes",
+    let (_, archive, clv) = V212.levels[0];
+    let source = json!({"level_archive_sha256":archive,"level_clv_sha256":clv,
+        "pool_census":{"qualification":crate::objective_catalog::V212_POOL_CENSUS,
+            "engine_sha256":V212.engine,"layer_sha256":DIGEST}});
+    json!({"format":"mag_spawn_catalog","schema_version":1,"source":source.to_string(),
         "active":{"map_name":MAP,"squad_index":0,"default_spawn":0,"available":[0]},
         "match_profile":{"game_type":1,"auto_assign_teams":true,"team_capacity":1,"squad_capacity":1,
             "attacking_faction":0,"has_bunkers":false,"has_objectives":false},
@@ -37,17 +42,19 @@ pub(crate) fn spawns() -> Value {
 /// Vehicles 0 and 1 at [`PARKED`], bound to the spawn catalog of this digest.
 pub(crate) fn vehicles(spawn_catalog_sha256: &str) -> Value {
     json!({"format":"mag_ground_vehicles","schema_version":1,
-        "source":{"spawn_catalog_sha256":spawn_catalog_sha256,"native_elf_sha256":DIGEST,
+        "source":{"spawn_catalog_sha256":spawn_catalog_sha256,
+            "native_elf_sha256":V212.engine,"index_basis":"server_rule",
             "native_binding_sha256":DIGEST,"vehicle_properties_sha256":DIGEST},
         "vehicles":(0..2).map(|n| json!({"index":n,"spawn_point_index":n,"spawn_point_token":7 + n,
             "vehicle_type_token":12345,"faction":0,"team":0,"modifier":0,"initial_state":2,
             "position":{"x":PARKED[n][0],"y":PARKED[n][1],"z":PARKED[n][2]},
             "rotation":[0.,0.,0.,1.],"health_quarter_points":600})).collect::<Vec<_>>()})
 }
-fn catalog() -> ground_vehicles::Catalog {
+fn catalog(engine: &str) -> ground_vehicles::Catalog {
     let spawns = crate::spawn_catalog::SpawnCatalog::from_json(&spawns().to_string()).unwrap();
-    let vehicles = vehicles(spawns.source_sha256().unwrap()).to_string();
-    ground_vehicles::Catalog::from_json(&vehicles, &spawns).unwrap()
+    let mut vehicles = vehicles(spawns.source_sha256().unwrap());
+    vehicles["source"]["native_elf_sha256"] = json!(engine);
+    ground_vehicles::Catalog::from_json(&vehicles.to_string(), &spawns).unwrap()
 }
 fn routes(value: &Value) -> Result<Routes, String> {
     Routes::from_json(&value.to_string()).map_err(|error| error.to_string())
@@ -120,6 +127,15 @@ fn a_bad_document_is_refused() {
         edit(&mut value);
         let found = routes(&value).err().unwrap_or_default();
         assert!(found.contains(error), "{what}: {found:?}");
+        // What is wrong with one road says which.
+        if error.contains("vehicle_route") && !error.contains("vehicle_routes") {
+            let road = value["routes"][usize::from(error.starts_with("dup"))]["name"].as_str();
+            assert_eq!(
+                found,
+                format!("{error}: road {:?}", road.unwrap()),
+                "{what}"
+            );
+        }
     };
     let cases: [(&str, &str, Edit); 24] = [
         ("unknown field", "unknown field", |v| v["extra"] = json!(1)),
@@ -224,13 +240,13 @@ fn a_route_file_is_read_up_to_its_limit() {
         too_large.err().unwrap().to_string(),
         "vehicle_routes_too_large"
     );
-    let missing = Routes::load(&path).err().unwrap().to_string();
-    assert!(missing.contains(path.to_str().unwrap()), "{missing}");
+    let missing = Routes::load(&path).err().unwrap();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
 }
 
 #[test]
 fn routes_bind_only_to_their_own_map_and_vehicles() {
-    let vehicles = catalog();
+    let vehicles = catalog(V212.engine);
     let bound = |map: &str, route: Value| {
         routes(&document(map, vec![route]))
             .unwrap()
@@ -248,22 +264,60 @@ fn routes_bind_only_to_their_own_map_and_vehicles() {
     assert_eq!(bound(MAP, shifted(0., 0., 0.)), Ok(()));
     // Only the ground plane counts: a vehicle's origin is above its road.
     assert_eq!(bound(MAP, shifted(2.9, -20., 0.)), Ok(()));
+    let refused = |error: &str| Err(error.to_owned());
     assert_eq!(
         bound(MAP, shifted(0., 0., 3.1)),
-        Err("vehicle_routes_start_elsewhere")
+        refused("vehicle_routes_start_elsewhere: road \"a\"")
     );
     assert_eq!(
         bound("synthetic_home_2", shifted(0., 0., 0.)),
-        Err("vehicle_routes_map_mismatch")
+        refused("vehicle_routes_map_mismatch")
     );
     assert_eq!(
         bound(MAP, road("a", 2, json!("bunker_line"), 0)),
-        Err("vehicle_routes_unknown_vehicle")
+        refused("vehicle_routes_unknown_vehicle: road \"a\"")
     );
     let mut round_an_unknown_one = shifted(0., 0., 0.);
     round_an_unknown_one["parked"] = json!([0, 2]);
     assert_eq!(
         bound(MAP, round_an_unknown_one),
-        Err("vehicle_routes_unknown_vehicle")
+        refused("vehicle_routes_unknown_vehicle: road \"a\"")
     );
+    // Roads from the 2.12 level say nothing about vehicles of another build.
+    let routes = routes(&document(MAP, vec![shifted(0., 0., 0.)])).unwrap();
+    for engine in [V1.engine, DIGEST] {
+        assert_eq!(
+            routes.bind(MAP, &catalog(engine)),
+            refused("vehicle_routes_require_retail_v212_vehicles")
+        );
+    }
+}
+
+#[test]
+fn a_road_names_only_objectives_and_deliveries_of_its_match() {
+    let checked = |goal: Value, needs: Value| {
+        let mut route = road("a", 1, goal, 0);
+        route["needs"] = needs;
+        routes(&document(MAP, vec![route]))
+            .unwrap()
+            .check_objectives(|index| index == 4, |token| token == 4_000_000_000)
+    };
+    let need = |objective: u16| json!([{"objective":objective,"destroyed":true}]);
+    for (goal, needs) in [
+        (json!("bunker_line"), json!([])),
+        (json!({"objective":4}), need(4)),
+        (json!({"delivery":4_000_000_000_u32}), need(4)),
+    ] {
+        assert_eq!(checked(goal, needs), Ok(()));
+    }
+    for (goal, needs, error) in [
+        (json!("bunker_line"), need(5), "unknown_objective"),
+        (json!({"objective":5}), json!([]), "unknown_objective"),
+        (json!({"delivery":4}), json!([]), "unknown_delivery"),
+    ] {
+        assert_eq!(
+            checked(goal, needs),
+            Err(format!("vehicle_routes_{error}: road \"a\""))
+        );
+    }
 }

@@ -333,7 +333,8 @@ compares existing files instead of writing. How the worker uses them is describe
 python3 tools/extraction/project-retail-v212-vehicle-routes.py --study STUDY_ROUTES \
   --ground-catalog GROUND_VEHICLES (--acquisition-control CONTROL | --goals GOALS) \
   (--placed-structures PLACED_JSON | --no-placed-structures) \
-  --half-extents WIDTH LENGTH --output PRIVATE_FILE
+  --half-extents WIDTH LENGTH --parked-body SPAWN_TYPE WIDTH LENGTH [--parked-body ...] \
+  --output PRIVATE_FILE
 ```
 
 writes one map's `mag_vehicle_routes` document for the `vehicle_routes` member of its match
@@ -345,7 +346,7 @@ stand at the start of a match ([headless-simulation.md](headless-simulation.md),
 `MAG_SIM_PLACED_STRUCTURES`) and lists what must hold for the road to be open: an objective that
 crosses the outline must be destroyed, one that carries the wheels must stand. Anything else in the
 way is an error. Roads after the main one name the parked vehicles that stand on it and not on
-them. The tool's own description has the name forms and the exact rules.
+them, each with the size `--parked-body` gives its spawn type. The tool's own description has the name forms and the exact rules.
 
 ### 2.12 Domination Helo
 

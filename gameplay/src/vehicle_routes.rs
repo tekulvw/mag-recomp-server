@@ -6,7 +6,7 @@
 //! file is written by `tools/extraction/project-retail-v212-vehicle-routes.py`
 //! and stays private. Loading and binding check it; nothing here drives.
 #![cfg_attr(not(test), allow(dead_code))] // Read by the bot drivers, which come next.
-use crate::ground_vehicles;
+use crate::{ground_vehicles, retail_build};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
@@ -111,6 +111,11 @@ struct Row {
     points: Vec<[f64; 3]>,
 }
 
+/// An error and the road it is about.
+fn about(error: &str, road: &str) -> String {
+    format!("{error}: road {road:?}")
+}
+
 /// A line a vehicle can be driven along: inside the world, its points neither
 /// on top of each other nor so far apart that the ground between is unknown.
 fn drivable(points: &[[f64; 3]]) -> bool {
@@ -125,7 +130,7 @@ fn drivable(points: &[[f64; 3]]) -> bool {
 }
 
 impl Row {
-    fn route(self) -> Result<Route, &'static str> {
+    fn route(self) -> Result<Route, String> {
         let mut needed = BTreeSet::new();
         let mut round = BTreeSet::from([self.vehicle]);
         if self.name.is_empty()
@@ -136,10 +141,10 @@ impl Row {
             || !self.needs.iter().all(|need| needed.insert(need.objective))
             || !self.parked.iter().all(|&vehicle| round.insert(vehicle))
         {
-            return Err("invalid_vehicle_route");
+            return Err(about("invalid_vehicle_route", &self.name));
         }
         if !drivable(&self.points) {
-            return Err("invalid_vehicle_route_points");
+            return Err(about("invalid_vehicle_route_points", &self.name));
         }
         Ok(Route {
             name: self.name,
@@ -158,8 +163,7 @@ impl Row {
 impl Routes {
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
         let mut text = String::new();
-        std::fs::File::open(path)
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?
+        std::fs::File::open(path)?
             .take(MAX_BYTES + 1)
             .read_to_string(&mut text)?;
         if text.len() as u64 > MAX_BYTES {
@@ -171,7 +175,7 @@ impl Routes {
         let document: Document = serde_json::from_str(text).map_err(io::Error::other)?;
         Self::new(document).map_err(io::Error::other)
     }
-    fn new(document: Document) -> Result<Self, &'static str> {
+    fn new(document: Document) -> Result<Self, String> {
         let digest =
             |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
         let source = &document.source;
@@ -187,10 +191,10 @@ impl Routes {
                 .as_deref()
                 .is_none_or(digest)
         {
-            return Err("invalid_vehicle_routes");
+            return Err("invalid_vehicle_routes".into());
         }
         if document.source_set != SOURCE_SET {
-            return Err("vehicle_routes_are_not_from_retail_v212");
+            return Err("vehicle_routes_are_not_from_retail_v212".into());
         }
         let mut routes: Vec<Arc<Route>> = Vec::with_capacity(document.routes.len());
         for row in document.routes {
@@ -200,7 +204,7 @@ impl Routes {
                     || (other.vehicle, other.goal, other.alternative)
                         == (route.vehicle, route.goal, route.alternative)
             }) {
-                return Err("duplicate_vehicle_route");
+                return Err(about("duplicate_vehicle_route", &route.name));
             }
             routes.push(Arc::new(route));
         }
@@ -211,15 +215,21 @@ impl Routes {
         })
     }
 
-    /// The roads must be this map's, for vehicles it has, and begin where
-    /// those are parked.
+    /// The roads must be this map's, for vehicles its 2.12 catalog has, and
+    /// begin where those are parked. What they lead to and need is checked by
+    /// [`Routes::check_objectives`].
     pub(crate) fn bind(
         &self,
         map: &str,
         vehicles: &ground_vehicles::Catalog,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         if self.map_name != map {
-            return Err("vehicle_routes_map_mismatch");
+            return Err("vehicle_routes_map_mismatch".into());
+        }
+        if !retail_build::by_engine(vehicles.native_elf_sha256())
+            .is_some_and(retail_build::Build::is_v212)
+        {
+            return Err("vehicle_routes_require_retail_v212_vehicles".into());
         }
         for route in &self.routes {
             let vehicle = vehicles
@@ -228,11 +238,37 @@ impl Routes {
                     let mut parked = route.parked.iter();
                     parked.all(|&other| vehicles.vehicle(other).is_some())
                 })
-                .ok_or("vehicle_routes_unknown_vehicle")?;
+                .ok_or_else(|| about("vehicle_routes_unknown_vehicle", &route.name))?;
             let [x, _, z] = route.points[0];
             let place = vehicle.position;
             if (x - f64::from(place.x)).hypot(z - f64::from(place.z)) > START_WITHIN_M {
-                return Err("vehicle_routes_start_elsewhere");
+                return Err(about("vehicle_routes_start_elsewhere", &route.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// The match must have every objective a road leads to or needs, by object
+    /// index, and every delivery, by the token of its Arrival. A loaded profile
+    /// has passed this. Whether an objective can do what a need says (fall, or
+    /// stand under the wheels) is for the reader of [`Need`] to find out.
+    pub(crate) fn check_objectives(
+        &self,
+        objective: impl Fn(u16) -> bool,
+        delivery: impl Fn(u32) -> bool,
+    ) -> Result<(), String> {
+        for route in &self.routes {
+            let needed = route.needs.iter().all(|need| objective(need.objective));
+            let (reached, unknown) = match route.goal {
+                Goal::Delivery(token) => (delivery(token), "vehicle_routes_unknown_delivery"),
+                Goal::Objective(index) => (objective(index), "vehicle_routes_unknown_objective"),
+                Goal::BunkerLine => (true, ""),
+            };
+            if !reached {
+                return Err(about(unknown, &route.name));
+            }
+            if !needed {
+                return Err(about("vehicle_routes_unknown_objective", &route.name));
             }
         }
         Ok(())

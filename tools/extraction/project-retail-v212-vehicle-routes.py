@@ -21,6 +21,7 @@ The structures are those standing at the start of a match, which a headless run 
 
 Parked vehicles. A road that is not the main one names those whose outline, where the ground
 catalog parks them, the main road crosses and it does not. A `_parked` road must cross none.
+They have the size `--parked-body` gives for their spawn type, not that of the vehicle driven.
 
 A road to a place, not to a delivery, whose last 2 m touch a structure ends short of it.
 """
@@ -148,7 +149,7 @@ class Line:
 
     def up_to(self, along):
         kept = [point for point, at in zip(self.points, self.at) if at < along - STEP_MIN_M]
-        return kept + [[round(value, 3) for value in self.point(along)]]
+        return spaced(kept + [[round(value, 3) for value in self.point(along)]])
 
 
 def spaced(points):
@@ -242,9 +243,8 @@ def needs_of(name, line, half, structures):
 
 def short_of_the_goal(line, half, structures):
     """The road without an end that only touches what stands at the goal."""
-    whole = line.length
     blocked, _ = structures.met(line, half)
-    touched = {label for label, along in blocked.items() if along > whole - END_TOUCH_M}
+    touched = {label for label, along in blocked.items() if along > line.length - END_TOUCH_M}
     while touched & structures.met(line, half)[0].keys():
         line = Line(line.up_to(line.length - END_STEP_M))
     return line
@@ -262,8 +262,9 @@ def parked_outline(vehicle, half):
 
 
 def parked_met(line, own, vehicles, half):
+    """The vehicles, parked as (vehicle, half extents) by index, that a body of `half` meets on its way."""
     met = set()
-    bodies = {index: parked_outline(vehicle, half) for index, vehicle in vehicles.items() if index != own}
+    bodies = {index: parked_outline(*vehicle) for index, vehicle in vehicles.items() if index != own}
     for along in line.samples():
         x, _, z = line.point(along)
         fx, _, fz = line.forward(along, half[1])
@@ -314,14 +315,20 @@ class Goals:
 
 # --- Document ---------------------------------------------------------------------------------
 
-def project(study, ground, goals, placed, half):
+def project(study, ground, goals, placed, half, parked_bodies):
     """The route rows of one map, by vehicle, main road and variant."""
     require(study['axes'] == AXES, 'The study has other axes')
     require(ground['source']['native_elf_sha256'] == source_sets.identity(SOURCE_SET, 'engine'),
             f'The ground catalog is not from {SOURCE_SET}')
-    require(len(half) == 2 and all(math.isfinite(value) and value > 0 for value in half),
-            'The half extents must be two lengths above zero')
+    for body in (half, *parked_bodies.values()):
+        require(len(body) == 2 and all(math.isfinite(value) and value > 0 for value in body),
+                'The half extents must be two lengths above zero')
     named = Goals(ground, goals, study['map'])
+    parked = {}
+    for index, vehicle in named.vehicles.items():
+        spawn_type = named.spawn_types.get(index)
+        require(spawn_type in parked_bodies, f'Unknown size of a parked vehicle of spawn type {spawn_type}')
+        parked[index] = vehicle, parked_bodies[spawn_type]
     structures = Structures(placed, study['map'])
     roads = {}
     for route in study['routes']:
@@ -341,11 +348,11 @@ def project(study, ground, goals, placed, half):
     rows = []
     for (vehicle, _), variants in sorted(roads.items(), key=lambda road: (road[0][0], road[1][0][0])):
         for alternative, (variant, (name, kind, goal, line)) in enumerate(sorted(variants.items())):
-            hit = parked_met(line, vehicle, named.vehicles, half)
+            hit = parked_met(line, vehicle, parked, half)
             require(VARIANTS[variant] != '_parked' or not hit, f'{name} meets parked vehicle {min(hit, default=0)}')
-            parked = parked_met(variants[0][3], vehicle, named.vehicles, half) - hit
+            avoided = parked_met(variants[0][3], vehicle, parked, half) - hit
             rows.append({'name': name, 'vehicle': vehicle, 'kind': kind, 'goal': goal, 'alternative': alternative,
-                         'needs': needs_of(name, line, half, structures), 'parked': sorted(parked),
+                         'needs': needs_of(name, line, half, structures), 'parked': sorted(avoided),
                          'half_extents': list(half), 'points': line.points})
     return rows
 
@@ -369,6 +376,9 @@ def main():
     placed.add_argument('--no-placed-structures', action='store_true', help='the mode places none')
     parser.add_argument('--half-extents', type=float, nargs=2, required=True, metavar=('WIDTH', 'LENGTH'),
                         help='half width and half length of the body the study used, in metres')
+    parser.add_argument('--parked-body', type=float, nargs=3, action='append', required=True,
+                        metavar=('SPAWN_TYPE', 'WIDTH', 'LENGTH'),
+                        help='the same of the vehicles parked with that spawn type; one for each type of the catalog')
     parser.add_argument('--output', type=Path, required=True, help='a private file')
     args = parser.parse_args()
     try:
@@ -382,7 +392,8 @@ def main():
         study = read('study_sha256', args.study)
         rows = project(study, read('ground_catalog_sha256', args.ground_catalog),
                        read('goals_sha256', args.acquisition_control or args.goals),
-                       read('placed_structures_sha256', args.placed_structures), args.half_extents)
+                       read('placed_structures_sha256', args.placed_structures), args.half_extents,
+                       {spawn_type: body for spawn_type, *body in args.parked_body})
         args.output.write_bytes(encode({
             'format': FORMAT, 'schema_version': SCHEMA_VERSION, 'source_set': SOURCE_SET, 'map_name': study['map'],
             'source': digests, 'routes': rows}))

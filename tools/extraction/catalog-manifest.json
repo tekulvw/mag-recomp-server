@@ -721,7 +721,7 @@
     {
       "output": "MAP--vehicle-routes.json",
       "status": "external-proof",
-      "command": "project-retail-v212-vehicle-routes.py --study STUDY_ROUTES --ground-catalog GROUND_VEHICLES (--acquisition-control CONTROL | --goals GOALS) (--placed-structures PLACED_JSON | --no-placed-structures) --half-extents WIDTH LENGTH --output OUTPUT",
+      "command": "project-retail-v212-vehicle-routes.py --study STUDY_ROUTES --ground-catalog GROUND_VEHICLES (--acquisition-control CONTROL | --goals GOALS) (--placed-structures PLACED_JSON | --no-placed-structures) --half-extents WIDTH LENGTH --parked-body SPAWN_TYPE WIDTH LENGTH [--parked-body ...] --output OUTPUT",
       "inputs": "An offline study of the 2.12 level collision, the map's ground vehicle and goal catalogs, and the structures a headless run places",
       "dependencies": [
         "Python 3.11+ standard library"

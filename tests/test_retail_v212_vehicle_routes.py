@@ -19,6 +19,7 @@ ROUTES = runpy.run_path(str(TOOL))
 MAP = 'synthetic_valley'
 HALF = [1.5, 3.0]
 ESCORT, APC, TRUCK = 9, 3, 7
+BODIES = {kind: HALF for kind in (ESCORT, APC, TRUCK)}
 
 
 def road(name, z=100.0, start=100.0, length=60.0, step=3.0, y=10.0, needs_breach=False):
@@ -71,10 +72,10 @@ def structures(*rows):
 ONE_APC = ground([(4, 0, APC, 100.0, 100.0)])
 
 
-def project(routes, catalog=ONE_APC, goal_source=None, placed=(), half=HALF):
+def project(routes, catalog=ONE_APC, goal_source=None, placed=(), half=HALF, bodies=BODIES):
     goal_source = goals(O1=7) if goal_source is None else goal_source
     placed = None if placed is None else structures(*placed)
-    return ROUTES['project'](study(*routes), catalog, goal_source, placed, half)
+    return ROUTES['project'](study(*routes), catalog, goal_source, placed, half, bodies)
 
 
 def needs(*placed, **kwargs):
@@ -130,7 +131,7 @@ class VehicleRouteTests(unittest.TestCase):
         other = study(road('T0V4-O1'))
         other['map'] = 'another'
         with self.assertRaisesRegex(ValueError, 'another map'):
-            ROUTES['project'](other, ONE_APC, goals(O1=7), None, HALF)
+            ROUTES['project'](other, ONE_APC, goals(O1=7), None, HALF, BODIES)
         old = json.loads(json.dumps(ONE_APC))
         old['source']['native_elf_sha256'] = source_sets.identity(source_sets.V1, 'engine')
         self.refuses('retail-v2.12', [road('T0V4-O1')], old)
@@ -226,6 +227,29 @@ class VehicleRouteTests(unittest.TestCase):
         self.assertEqual([r['parked'] for r in rows], [[], [5, 7], [5]])
         self.refuses('meets parked vehicle 5', [road('T0V4-O1'), road('T0V4-O1_parked')], apcs)
 
+    def test_a_parked_vehicle_has_its_own_size(self):
+        # The driven body passes 3.2 m beside 5: free of one as wide as itself, not of a wider or longer one.
+        apcs = ground([(4, 0, APC, 100.0, 100.0), (5, 0, TRUCK, 125.0, 103.2)])
+        away = road('T0V4-O1_alt')
+        for n, point in enumerate(away['points'][1:], 1):
+            point[2] = 100.0 - min(3 * n, 9)
+        roads = [road('T0V4-O1'), away]
+        for body, parked in (([1.5, 3.0], []), ([1.8, 3.0], [5])):
+            rows = project(roads, apcs, bodies={APC: HALF, TRUCK: body})
+            self.assertEqual([r['parked'] for r in rows], [[], parked])
+        self.refuses('size of a parked vehicle of spawn type 7', roads, apcs, bodies={APC: HALF})
+        self.refuses('half extents', roads, apcs, bodies={APC: HALF, TRUCK: [1.5, 0.0]})
+
+    def test_a_road_cut_short_keeps_its_step(self):
+        # 4.8 m, then 1.5 m to the end: the cut takes the point between and leaves 5.05 m.
+        line = road('T0V4-O1', length=48.0, step=4.8)
+        line['points'] += [[149.5, 10.0, 100.0]]
+        row, = project([line], placed=[wall('objective-50-1-0', 151.4)])
+        steps = [b[0] - a[0] for a, b in zip(row['points'], row['points'][1:])]
+        self.assertEqual((row['needs'], row['points'][-1]), ([], [148.25, 10.0, 100.0]))
+        self.assertLessEqual(max(steps), 5.0)
+        self.assertGreaterEqual(min(steps), 0.5)
+
     def test_writes_the_same_bytes_and_says_what_it_read(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
@@ -235,7 +259,8 @@ class VehicleRouteTests(unittest.TestCase):
                 (folder / name).write_text(json.dumps(value))
 
             def run(output, *absent, extra=()):
-                command = ['tool', '--half-extents', '1.5', '3', '--output', str(folder / output), *extra]
+                command = ['tool', '--half-extents', '1.5', '3', '--parked-body', '3', '1.5', '3',
+                           '--output', str(folder / output), *extra]
                 for name in files:
                     if name not in absent:
                         command += [f'--{name}', str(folder / name)]
