@@ -167,6 +167,8 @@ struct Way {
     replanned_m: f64,
     /// Where and when the bot first stopped with nobody in its way.
     stopped_at: Option<(replication::CharacterPosition, Duration)>,
+    /// Where the bot was when its way was last planned. There was floor.
+    planned_from: Option<replication::CharacterPosition>,
     /// The exits it found no route to after another was closed.
     no_route: Vec<replication::CharacterPosition>,
 }
@@ -195,8 +197,8 @@ pub(crate) struct Post {
     failures: Vec<Failure>,
     /// How the bot walking here gets on.
     way: Way,
-    /// Exits bots stop short of: no goals until the bunker is rebuilt, or
-    /// the post has rested because none was left.
+    /// Exits bots stop short of: no goals until the bunker is rebuilt, none was
+    /// left, or no bot could be sent for [`EMPTY`].
     closed: Vec<replication::CharacterPosition>,
     /// Since when a bot is wanted here and none can be sent.
     empty_since: Option<Duration>,
@@ -266,21 +268,23 @@ pub(crate) struct Crews {
     built: bool,
     /// When open posts next look for a bot.
     pick_at: Duration,
-    /// The bots no route to some gun was found for.
+    /// The bots that found no route to some gun, or did not get to its end.
     unroutable: BTreeMap<u16, Unroutable>,
 }
 
-/// One life of a bot, and the hospitals no route was found to.
+/// One life of a bot, and the hospitals it did not get to.
 #[derive(Clone, Debug, PartialEq)]
 struct Unroutable {
     generation: u32,
     hospitals: BTreeMap<u16, NoRoute>,
 }
 
-/// Why a bot had no route to a gun from where it stood. It may have one later.
+/// Why a bot had no route to a gun from where it stood, or its walk there ended.
+/// It may get there later.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct NoRoute {
     reason: &'static str,
+    /// When the route was planned, or the walk ended.
     planned_at: Duration,
     /// When it may be planned again.
     again_at: Duration,
@@ -320,7 +324,7 @@ impl Crews {
         }
     }
 
-    /// No route was found for `crew` to the gun of hospital `index`.
+    /// `crew` had no route to the gun of hospital `index`, or did not get there.
     fn note_no_route(&mut self, crew: Crew, index: u16, why: NoRoute) {
         let known = self.unroutable.entry(crew.bot).or_insert(Unroutable {
             generation: crew.generation,
@@ -393,7 +397,7 @@ enum Dropped {
     ExitsClosed,
     /// Its way has not been planned yet: other bots had their turn first.
     NotYetTried,
-    /// No route it may walk was found, for this reason.
+    /// It found no route it may walk, or its last walk ended, for this reason.
     NoRoute(&'static str),
 }
 
@@ -857,12 +861,19 @@ impl<W: Write> Engine<W> {
                     *routes -= 1;
                     post.way.stopped_since = Some(now);
                     post.way.replans += 1;
-                    if let Some(route_m) = self.plan_again(crew, index, goal, now) {
+                    if let Some(route_m) = self.plan_again(post, crew, index, goal, now) {
                         // A longer way round is no step back.
                         post.way.stopped_since = None;
                         post.way.replanned_m = route_m;
                         best_distance_m = route_m;
                         progress_at = now;
+                    } else if best_distance_m.is_infinite() && !self.on_navmesh(crew.bot) {
+                        // It cannot go on to the next exit, but others can. Its
+                        // own work takes it back to where it can walk.
+                        let reason = Dropped::OffNavmesh.name();
+                        self.end_walk(post, crew, reason, now, wall)?;
+                        post.duty = Duty::Open { retry_at: now };
+                        return Ok(());
                     } else if best_distance_m.is_infinite() {
                         // No way to the exit it was to try next.
                         post.way.no_route.push(goal);
@@ -1008,8 +1019,17 @@ impl<W: Write> Engine<W> {
         })
     }
 
-    /// The nearest exit of hospital `index` on the floor `bot` stands on that is
-    /// neither closed nor without a route from there.
+    /// Whether `bot` is where the navmesh has a floor, from which it can walk.
+    fn on_navmesh(&self, bot: u16) -> bool {
+        let runtime = self.bot_registry.bots.get(&bot);
+        let runtime = runtime.and_then(|bot| bot.target.runtime);
+        let floor = |here| self.navmesh_world.as_ref()?.component_id(point(here)).ok();
+        runtime.is_some_and(|runtime| floor(runtime.position).is_some())
+    }
+
+    /// The nearest exit of hospital `index` on the floor `bot` stands on,
+    /// or was on when its way was last planned, that is neither closed nor
+    /// without a route from there.
     fn next_exit(
         &self,
         post: &Post,
@@ -1019,6 +1039,8 @@ impl<W: Write> Engine<W> {
         let mesh = self.navmesh_world.as_ref()?;
         let hospital = self.bunker_world.as_ref()?.hospital(index)?;
         let here = self.bot_registry.bots.get(&bot)?.target.runtime?.position;
+        let last = post.way.planned_from.filter(|_| !self.on_navmesh(bot));
+        let here = last.unwrap_or(here);
         let floor = mesh.component_id(point(here)).ok()?;
         let away = |exit| distance(point(here), point(exit));
         hospital
@@ -1034,6 +1056,7 @@ impl<W: Write> Engine<W> {
     /// getting nearer.
     fn plan_again(
         &mut self,
+        post: &mut Post,
         crew: Crew,
         index: u16,
         goal: replication::CharacterPosition,
@@ -1041,6 +1064,7 @@ impl<W: Write> Engine<W> {
     ) -> Option<f64> {
         let mesh = self.navmesh_world.clone()?;
         let walk = self.plan_walk(crew.bot, index, goal, &mesh, now).ok()?;
+        post.way.planned_from = walk.target.runtime.map(|runtime| runtime.position);
         self.bot_registry.bots.get_mut(&crew.bot)?.target = walk.target;
         Some(walk.route_m)
     }
@@ -1111,7 +1135,8 @@ impl<W: Write> Engine<W> {
     }
 
     /// Record that `crew` stops walking to `post`, and send it back to its
-    /// other work.
+    /// other work. Unless a player came, the others go before it is sent
+    /// there again in this life.
     fn end_walk(
         &mut self,
         post: &Post,
@@ -1122,6 +1147,15 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         self.record_release(post, crew, reason, now, wall)?;
         self.release_walker(crew, now);
+        let for_player = matches!(reason, "player_took_gun" | "player_aboard");
+        if let Some(index) = post.hospital().filter(|_| !for_player) {
+            let ended = NoRoute {
+                reason,
+                planned_at: now,
+                again_at: now,
+            };
+            self.bot_crews.note_no_route(crew, index, ended);
+        }
         Ok(())
     }
 
@@ -1468,18 +1502,18 @@ impl<W: Write> Engine<W> {
                 .empty_told
                 .is_some_and(|(before, when)| before == reason || now.saturating_sub(when) < EMPTY);
             let open = now.saturating_sub(since);
-            if open >= EMPTY && look.dropped.contains_key(&Dropped::ExitsClosed) {
-                // The exits still open are of no use to these bots any more.
+            if open >= EMPTY {
+                // The exits still open are of no use to the bots there are.
                 post.closed.clear();
             }
             if told || open < EMPTY {
                 continue;
             }
-            let dropped: BTreeMap<_, _> = look
-                .dropped
-                .iter()
-                .map(|(why, count)| (why.name(), count))
-                .collect();
+            // Bots can be dropped for the reason another's walk ended.
+            let mut dropped = BTreeMap::<_, usize>::new();
+            for (why, count) in &look.dropped {
+                *dropped.entry(why.name()).or_default() += count;
+            }
             let row = json!({"op":"bot_crew_unreachable","timestamp_ms":now.as_millis() as u64,
                 "bunker_index":post.hospital(),"reason":reason,
                 "open_ms":open.as_millis() as u64,"candidates":look.candidates,
@@ -1540,6 +1574,7 @@ impl<W: Write> Engine<W> {
                 return Ok(false);
             }
         };
+        let planned_from = target.runtime.map(|runtime| runtime.position);
         let mut row = crew_row("bot_crew_assigned", crew, index, now);
         row["squad_index"] = json!(choice.squad);
         row["spawned_there"] = json!(!choice.from_elsewhere);
@@ -1560,6 +1595,7 @@ impl<W: Write> Engine<W> {
         }
         post.way = Way {
             set_out: now,
+            planned_from,
             ..Way::default()
         };
         post.duty = Duty::Walking {

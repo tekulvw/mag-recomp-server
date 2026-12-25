@@ -131,15 +131,18 @@ after the first, with nobody within 1.5 m of the bot, that place is closed for b
 until the bunker is rebuilt or the map changes, and the bot goes on to the nearest other
 one it can walk to. If none is left the gun is left for
 **60 seconds**, and then all its places are open again. The bot has not failed. They
-are also open again when a gun has been empty for 10 seconds and some bot could walk
-only to closed ones.
+are also open again when a gun has wanted a bot for 10 seconds and had none to send,
+for whatever reason. A bot that is stopped for good where the navmesh has no floor
+cannot walk on itself: its walk ends, and the next bot goes to a place still open.
 
 At most two routes are planned in one tick, for all guns together. A bot whose way turns
 out to be longer than 120 m is no choice for that gun until it can have walked the rest
 at 4.5 m/s, and for **5 seconds** at least; one that has no way at all, for 5 seconds.
 It has not failed: it may be nearer later. Bots not yet tried go first,
 also a squad's second gunner; then the others have another turn, the one that has waited
-longest first.
+longest first. A bot whose walk ended before it got to the gun is one of those others,
+and has waited since then, unless its walk ended because of a player. A bot in a new
+life has not been tried yet.
 
 **When it does not get there.** A bot that gets no nearer for **6 seconds** gives up.
 Stopping to fight does not count, and a new route after a stop starts both the distance
@@ -184,6 +187,7 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
   | `player_took_gun`, `player_aboard` | a player has the gun, or is aboard while the bot was on its way |
   | `no_progress` | it got no nearer for 6 seconds, or was under way for 90 |
   | `exits_closed` | bots stop short of every place to get out at it could walk to |
+  | `off_navmesh` | it was stopped where the navmesh has no floor and could not walk on to the next place |
   | `died`, `removed`, `left_bunker` | it died, a joining player has its place, or it was out of the bunker when its 10 seconds were over |
   | `other_work`, `dev_hold`, `dev_placement` | it was given something else, or the test-only placement file moved it or sent another bot |
   | `match_ended` | the match was over before it arrived |
@@ -217,6 +221,7 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
     | `not_yet_tried` | its way has not been planned yet, because other bots had their turn first |
     | `route_too_long` | the way there is longer than 120 m |
     | `route_through_passage`, `exit_off_navmesh`, or the route planner's own code | no other way there was found |
+    | a `reason` of `bot_crew_released` | its last walk there ended for this, and it waits for another turn |
 
     With no bots on that side, `reason` is `no_bots`. It is recorded once, and again only
     after a bot had the gun or when the `reason` is another, at most every 10 seconds. A

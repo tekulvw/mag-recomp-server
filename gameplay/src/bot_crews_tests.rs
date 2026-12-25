@@ -4079,14 +4079,7 @@ fn closed_exits_open_again_when_no_other_is_left_on_a_bots_floor() {
 fn a_bot_passes_over_an_exit_it_finds_no_way_to() {
     // The way on along the first corridor of the `MAZE` is blocked. Of the
     // other two exits the nearer one is 130 m to walk, the other one behind.
-    let mut engine = staffed_on(2, &[(16, 25., 50.)], MAZE);
-    destroy(&mut engine, 6);
-    place_hospital(&mut engine, 5, [20., 9., 20.]);
-    place_exit(&mut engine, 5, [20., 0., 20.]);
-    let [shut, far, behind] = [[35., 0., 50.], [40., 0., 30.], [3., 0., 50.]];
-    let exits = [shut, far, behind].map(|[x, y, z]| [x - 20., y, z - 20.]);
-    place_exits(&mut engine, 5, &exits);
-    obstruct(&mut engine, &[[30., 46., 30.3, 54.]]);
+    let mut engine = three_exits(&[(16, 25., 50.)]);
     let closed = run(&mut engine, 1000, 20_000, |engine| {
         !records(engine, "bot_crew_exit_closed").is_empty()
     });
@@ -4100,5 +4093,231 @@ fn a_bot_passes_over_an_exit_it_finds_no_way_to() {
     assert!(done.is_some());
     let rows = records(&engine, "bot_crew_exit_closed");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["next"], json!(position(far)));
+    assert_eq!(rows[0]["next"], json!(position(FAR)));
+}
+
+#[test]
+fn a_bot_that_cannot_move_lets_the_others_try() {
+    // The nearest bot is walled in, 8 m from the only exit. The other one has
+    // 29 m to walk.
+    let mut engine = staffed(2, &[(16, 30., 20.), (17, 22., 49.)]);
+    destroy(&mut engine, 6);
+    let walls = [
+        [28.8, 18.8, 29., 21.2],
+        [31., 18.8, 31.2, 21.2],
+        [28.8, 18.8, 31.2, 19.],
+        [28.8, 21., 31.2, 21.2],
+    ];
+    obstruct(&mut engine, &walls);
+    let sent = |engine: &World| -> Vec<u16> {
+        let rows = crew_rows(engine, "bot_crew_assigned");
+        rows.into_iter().map(|(_, bot, _)| bot).collect()
+    };
+    let done = run(&mut engine, 1000, 90_000, |engine| {
+        gunner(engine, 5).is_some()
+    });
+    assert_eq!(gunner(&engine, 5), Some(FIRST + 1), "{:?}", sent(&engine));
+    assert_eq!(sent(&engine), [FIRST, FIRST + 1]);
+    // It has not failed: once the others are gone it has another turn.
+    assert!(post(&engine, 5).unfit.is_empty());
+    let other = engine.bot_registry.bots.get_mut(&(FIRST + 1)).unwrap();
+    other.health = 0;
+    let from = done.unwrap() + 50;
+    run(&mut engine, from, from + 15_000, |engine| {
+        walker(engine, 5).is_some()
+    });
+    assert_eq!(walker(&engine, 5), Some(FIRST));
+}
+
+#[test]
+fn a_bot_called_away_goes_behind_the_others_but_not_for_a_player() {
+    for by_a_player in [true, false] {
+        let mut engine = staffed(2, &[(16, 25., 20.), (17, 40., 20.)]);
+        destroy(&mut engine, 6);
+        tick(&mut engine, 1000);
+        assert_eq!(walker(&engine, 5), Some(FIRST));
+        let hold = |engine: &mut World, held| {
+            engine.bot_registry.bots.get_mut(&FIRST).unwrap().dev_held = held;
+        };
+        if by_a_player {
+            board(&mut engine, 5, 3, 1010);
+        } else {
+            hold(&mut engine, true);
+        }
+        tick(&mut engine, 1050);
+        assert_eq!(walker(&engine, 5), None);
+        if by_a_player {
+            leave(&mut engine, 1060);
+            walk_to(&mut engine, [55., 0., 5.]);
+        }
+        hold(&mut engine, false);
+        assert!(at_work(&engine, FIRST));
+        ticks(&mut engine, 1100, 1300);
+        let next = if by_a_player { FIRST } else { FIRST + 1 };
+        assert_eq!(walker(&engine, 5), Some(next));
+    }
+}
+
+/// The [`MAZE`] with `bots`, and a gun out of reach from the ground with three
+/// exits: `NEAR` behind a wall in the first corridor, 130 m to walk from there
+/// to the next one, and `BEHIND` where the corridor began.
+fn three_exits(bots: &[(u16, f32, f32)]) -> World {
+    let mut engine = staffed_on(2, bots, MAZE);
+    destroy(&mut engine, 6);
+    place_hospital(&mut engine, 5, [20., 9., 20.]);
+    place_exit(&mut engine, 5, [20., 0., 20.]);
+    let exits = [NEAR, FAR, BEHIND].map(|[x, y, z]| [x - 20., y, z - 20.]);
+    place_exits(&mut engine, 5, &exits);
+    obstruct(&mut engine, &[[30., 46., 30.3, 54.]]);
+    engine
+}
+const NEAR: [f32; 3] = [35., 0., 50.];
+const FAR: [f32; 3] = [40., 0., 30.];
+const BEHIND: [f32; 3] = [3., 0., 50.];
+
+#[test]
+fn closed_exits_open_again_when_the_others_are_too_far_to_walk() {
+    // The first gunner dies at the gun, or as soon as it has closed an exit.
+    for at_the_gun in [true, false] {
+        let mut engine = three_exits(&[(16, 25., 50.), (17, 20., 50.)]);
+        let hold = |engine: &mut World, bot, held| {
+            engine.bot_registry.bots.get_mut(&bot).unwrap().dev_held = held;
+        };
+        hold(&mut engine, FIRST + 1, true);
+        let gone = run(&mut engine, 1000, 40_000, |engine| {
+            gunner(engine, 5).is_some()
+                || !at_the_gun && !records(engine, "bot_crew_exit_closed").is_empty()
+        });
+        let gone = gone.unwrap();
+        assert_eq!(post(&engine, 5).closed, [position(NEAR)]);
+        engine.bot_registry.bots.get_mut(&FIRST).unwrap().health = 0;
+        // Of the exits still open the nearest to the next one is the far one.
+        put(&mut engine, FIRST + 1, [28., 0.005, 50.]);
+        hold(&mut engine, FIRST + 1, false);
+        let next = (gone + 50..gone + 60_000).step_by(50).find(|&ms| {
+            // The first one has no part in this in its next life.
+            hold(&mut engine, FIRST, true);
+            run(&mut engine, ms, ms, |_| false);
+            gunner(&engine, 5) == Some(FIRST + 1)
+        });
+        let told = records(&engine, "bot_crew_unreachable");
+        assert!(next.is_some(), "{at_the_gun}: {told:?}");
+        assert_eq!(empty(&engine)[0].0, "route_too_long");
+        assert_eq!(crew_rows(&engine, "bot_crew_assigned").len(), 2);
+    }
+}
+
+#[test]
+fn a_walk_stopped_where_there_is_no_floor_leaves_the_open_exits_to_others() {
+    // [`behind_the_shell`], where the floor ends beside the walker's way.
+    let bots = [(16, 40., 20.5), (17, 50., 30.)];
+    let mut engine = staffed_on(2, &bots, &[[1., 19.3, 59., 59.]]);
+    destroy(&mut engine, 6);
+    place_hospital(&mut engine, 5, [20., 9., 20.]);
+    place_exit(&mut engine, 5, [20., 0., 20.]);
+    let exits = [SHUT, OPEN].map(|[x, y, z]| [x - 20., y, z - 20.]);
+    place_exits(&mut engine, 5, &exits);
+    obstruct(&mut engine, &[[25.7, 17., 26., 22.]]);
+    let blocked = run(&mut engine, 1000, 9000, |engine| is_blocked(engine, FIRST)).unwrap();
+    run(&mut engine, blocked + 50, blocked + 2050, |_| false);
+    let again = run(&mut engine, blocked + 2100, blocked + 6000, |engine| {
+        follows_route(engine, FIRST)
+    });
+    // It is pushed off the floor before it stops for good.
+    let here = engine.bot_registry.bots[&FIRST]
+        .target
+        .runtime
+        .unwrap()
+        .position;
+    let off = [here.x, here.y, here.z - 0.9];
+    let mesh = engine.navmesh_world.clone().unwrap();
+    assert!(mesh.component_id(point(here)).is_ok());
+    assert!(mesh.component_id(off.map(f64::from)).is_err(), "{off:?}");
+    stand_walker(&mut engine, FIRST, off);
+    let from = again.unwrap() + 50;
+    let done = run(&mut engine, from, from + 30_000, |engine| {
+        gunner(engine, 5).is_some()
+    });
+    let rows = records(&engine, "bot_crew_exit_closed");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["next"], json!(position(OPEN)));
+    let stopped: replication::CharacterPosition =
+        serde_json::from_value(rows[0]["position"].clone()).unwrap();
+    assert!(mesh.component_id(point(stopped)).is_err(), "{stopped:?}");
+    // It cannot walk from there itself, but has not failed. The next one goes
+    // to the open exit at once, and the gun does not rest.
+    assert!(done.is_some());
+    assert_eq!(gunner(&engine, 5), Some(FIRST + 1));
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, FIRST, "off_navmesh".to_owned())]
+    );
+    assert_eq!(
+        records(&engine, "bot_crew_assigned")[1]["goal"],
+        json!(position(OPEN))
+    );
+    assert!(records(&engine, "bot_crew_unreachable").is_empty());
+    assert!(post(&engine, 5).unfit.is_empty());
+}
+
+/// [`run`], checking that no tick plans more than two routes. Returns the
+/// most any did.
+fn most_routes(engine: &mut World, from: u64, to: u64, mut then: impl FnMut(&mut World)) -> usize {
+    let mut most = 0;
+    for ms in (from..=to).step_by(50) {
+        let before = engine.bot_crews.clone();
+        run(engine, ms, ms, |_| false);
+        let ways = before.posts.iter().zip(&engine.bot_crews.posts);
+        let ways = ways.filter(|(before, post)| {
+            let (before, way) = (&before.way, &post.way);
+            way.set_out == at(ms) && before.set_out != way.set_out
+                || way.set_out == before.set_out
+                    && (way.replans > before.replans || way.no_route.len() > before.no_route.len())
+        });
+        let known = engine.bot_crews.unroutable.values();
+        let in_vain = known
+            .flat_map(|known| known.hospitals.values())
+            .filter(|way| way.planned_at == at(ms) && way.reason == "route_too_long");
+        let routes = ways.count() + in_vain.count();
+        assert!(routes <= 2, "{routes} at {ms}");
+        most = most.max(routes);
+        then(engine);
+    }
+    most
+}
+
+#[test]
+fn guns_no_bot_gets_to_cost_little() {
+    let written = |engine: &World| {
+        let text = String::from_utf8(engine.writer.clone()).unwrap();
+        text.lines()
+            .filter(|row| row.contains("\"bot_crew_"))
+            .count()
+    };
+    // The only way to both guns is walled off. For most bots it is too long.
+    let others = [
+        (16, 57., 30.),
+        (16, 57., 29.),
+        (17, 57., 28.),
+        (18, 57., 27.),
+    ];
+    let mut engine = hopeless(12, &others);
+    obstruct(&mut engine, &[[30., 16., 31., 24.]]);
+    assert_eq!(most_routes(&mut engine, 1000, 301_000, |_| ()), 2);
+    // Every walk ends, and after each few of them the gun rests for a minute.
+    let rows = written(&engine);
+    assert!((10..=60).contains(&rows), "{rows}");
+    // The bot is called away as soon as it has closed an exit, so that none is
+    // ever the last one: ten seconds later the exit is open again.
+    let mut engine = three_exits(&[(16, 28., 50.)]);
+    let mut closed = 0;
+    most_routes(&mut engine, 1000, 121_000, |engine| {
+        let closed_now = records(engine, "bot_crew_exit_closed").len();
+        let bot = engine.bot_registry.bots.get_mut(&FIRST).unwrap();
+        bot.dev_held = closed_now > closed;
+        closed = closed_now;
+    });
+    assert!((5..=12).contains(&closed), "{closed}");
+    let rows = written(&engine);
+    assert!(rows <= 4 * closed + 4, "{closed}: {rows}");
 }
