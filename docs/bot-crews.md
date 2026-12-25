@@ -126,8 +126,10 @@ plans another from where it stands, at most once a second.
 At some bunkers bots cannot get close enough to every place people get out at. When a
 walk to one has stopped **twice within 1 m**, with nobody within 1.5 m of the bot, that
 place is closed for bots until the bunker is rebuilt or the map changes, and the bot
-goes on to the nearest other one it can walk to. If none is left it keeps trying the
-last one until it gives up. A place where a bot boards after all is open again.
+goes on to the nearest other one it can walk to. If none is left the gun is left for
+**60 seconds**, and then all its places are open again. The bot has not failed. They
+are also open again when a gun has been empty for 10 seconds and some bot could walk
+only to closed ones.
 
 At most two routes are planned in one tick, for all guns together. A bot whose way turns
 out to be longer than 120 m is no choice for that gun until it can have walked the rest
@@ -137,10 +139,12 @@ also a squad's second gunner; then the others have another turn, the one that ha
 longest first.
 
 **When it does not get there.** A bot that gets no nearer for **6 seconds** gives up.
-Stopping to fight does not count. It has failed, as has a bot that is refused at the
-gun. A bot that failed is not sent to that gun again in its present life. After a
-refusal the next bot sets out **10 seconds** later at the earliest. After three
-different bots failed, the gun is left for **60 seconds**.
+Stopping to fight does not count, and a new route after a stop starts both the distance
+and the 6 seconds anew. A walk of **90 seconds** ends in any case. The bot has failed,
+as has a bot that is refused at the gun. A bot that failed is not sent to that gun
+again in its present life. After a refusal the next bot sets out **10 seconds** later
+at the earliest. After three different bots failed, the gun is left for
+**60 seconds**.
 
 **What ends it.** A walker or gunner goes back to its other work when its squad starts
 to follow its player leader's order, whatever the order is, when it changes side, and
@@ -175,7 +179,8 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
   | `gun_unavailable` | the turret is wrecked, or no bot can have it now |
   | `gun_refused` | it reached the gun and was refused it; `code` says why |
   | `player_took_gun`, `player_aboard` | a player has the gun, or is aboard while the bot was on its way |
-  | `no_progress` | it got no nearer for 6 seconds |
+  | `no_progress` | it got no nearer for 6 seconds, or was under way for 90 |
+  | `exits_closed` | bots stop short of every place to get out at it could walk to |
   | `died`, `removed`, `left_bunker` | it died, a joining player has its place, or it was out of the bunker when its 10 seconds were over |
   | `other_work`, `dev_hold`, `dev_placement` | it was given something else, or the test-only placement file moved it or sent another bot |
   | `match_ended` | the match was over before it arrived |
@@ -184,10 +189,12 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
   as a goal: `object_index`, `generation` and `bunker_index` as above, `exit`, the
   `position` the bot stopped at, and `next`, where it goes instead (`null` for
   nowhere).
-- `bot_crew_unreachable`, with `bunker_index` and a `reason`, in two cases:
+- `bot_crew_unreachable`, with `bunker_index` and a `reason`, in three cases:
   - Three bots failed and the gun is left for a minute: `reason` is `tries_failed`, with
     `rest_ms` and `failures`, the three bots with a `reason` each: `no_progress`, or the
     code of a refusal at the gun.
+  - A walker had no place to get out at left to walk to and the gun is left for a minute:
+    `reason` is `exits_closed`, with `rest_ms`.
   - The gun has wanted a bot for 10 seconds and there was none to send. `open_ms` is
     how long, `candidates` how many bots the bunker's side has, and `dropped` how many of
     them were out for each cause below. `reason` is the most common cause; of two as

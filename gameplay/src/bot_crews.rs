@@ -71,6 +71,8 @@ const MAX_ROUTE_M: f64 = 120.;
 const BOARD_AT_GOAL_M: f64 = 1.5;
 /// A walk that gets no nearer for this long is given up.
 const STALL: Duration = Duration::from_secs(6);
+/// So is one that has taken this long, however often it was planned again.
+const LONGEST_WALK: Duration = Duration::from_secs(90);
 /// This much nearer is progress.
 const PROGRESS_M: f64 = 0.25;
 /// After this many different bots failed to get to a gun, its post rests.
@@ -144,6 +146,7 @@ struct Failure {
 /// How the way of a bot to a gun goes.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Way {
+    set_out: Duration,
     /// When it was last planned.
     planned_at: Duration,
     /// It was planned, and has not been seen to stop since.
@@ -178,7 +181,8 @@ pub(crate) struct Post {
     failures: Vec<Failure>,
     /// How the bot walking here gets on.
     way: Way,
-    /// Exits bots stop short of: no goals until the bunker is rebuilt.
+    /// Exits bots stop short of: no goals until the bunker is rebuilt, or
+    /// the post has rested because none was left.
     closed: Vec<replication::CharacterPosition>,
     /// Since when a bot is wanted here and none can be sent.
     empty_since: Option<Duration>,
@@ -808,8 +812,11 @@ impl<W: Write> Engine<W> {
                 let stopped = left_m.is_none() && !paused;
                 if stopped
                     && std::mem::take(&mut post.way.under_way)
-                    && let Some(next) = self.stop_short(post, crew, index, goal, now, wall)?
+                    && self.stop_short(post, crew, index, goal, now, wall)?
                 {
+                    let Some(next) = self.next_exit(post, crew.bot, index) else {
+                        return self.rest_without_exits(post, crew, now, wall);
+                    };
                     // To another exit it has another way to go.
                     goal = next;
                     best_distance_m = f64::INFINITY;
@@ -819,21 +826,29 @@ impl<W: Write> Engine<W> {
                 if paused || nearer.is_some() {
                     best_distance_m = nearer.unwrap_or(best_distance_m);
                     progress_at = now;
-                } else if now.saturating_sub(progress_at) >= STALL {
+                }
+                if now.saturating_sub(progress_at) >= STALL
+                    || now.saturating_sub(post.way.set_out) >= LONGEST_WALK
+                {
                     self.end_walk(post, crew, "no_progress", now, wall)?;
                     return self.fail_to_reach(post, crew, "no_progress", now, wall);
                 }
                 if stopped && *routes > 0 && now.saturating_sub(post.way.planned_at) >= REPLAN {
                     *routes -= 1;
                     post.way.planned_at = now;
-                    post.way.under_way = self.plan_again(crew, index, goal, now);
-                    // No way to the exit it was to try next.
-                    if !post.way.under_way && best_distance_m.is_infinite() {
+                    if let Some(route_m) = self.plan_again(crew, index, goal, now) {
+                        // A longer way round is no step back.
+                        post.way.under_way = true;
+                        best_distance_m = route_m;
+                        progress_at = now;
+                    } else if best_distance_m.is_infinite() {
+                        // No way to the exit it was to try next.
                         post.way.no_route.push(goal);
-                        if let Some(next) = self.next_exit(post, crew.bot, index) {
-                            goal = next;
-                            progress_at = now;
-                        }
+                        let Some(next) = self.next_exit(post, crew.bot, index) else {
+                            return self.rest_without_exits(post, crew, now, wall);
+                        };
+                        goal = next;
+                        progress_at = now;
                     }
                 }
             }
@@ -890,8 +905,7 @@ impl<W: Write> Engine<W> {
 
     /// The bot walking to exit `goal` has stopped before it could board. If it
     /// stopped here before, and nobody is in its way, no bot gets nearer: the
-    /// exit is closed. Returns where the bot goes instead, if there is an exit
-    /// left for it.
+    /// exit is closed. Returns whether it is.
     fn stop_short(
         &mut self,
         post: &mut Post,
@@ -900,20 +914,18 @@ impl<W: Write> Engine<W> {
         goal: replication::CharacterPosition,
         now: Duration,
         wall: u64,
-    ) -> Result<Option<replication::CharacterPosition>, &'static str> {
+    ) -> Result<bool, &'static str> {
         let bot = self.bot_registry.bots.get(&crew.bot);
         let Some(runtime) = bot.and_then(|bot| bot.target.runtime) else {
-            return Ok(None);
+            return Ok(false);
         };
         let here = runtime.position;
         if self.someone_beside(crew.bot, here) {
-            return Ok(None);
+            return Ok(false);
         }
         let before = post.way.stopped_at.replace(here);
-        if before.is_none_or(|before| distance(point(before), point(here)) > SAME_STOP_M)
-            || post.closed.contains(&goal)
-        {
-            return Ok(None);
+        if before.is_none_or(|before| distance(point(before), point(here)) > SAME_STOP_M) {
+            return Ok(false);
         }
         post.closed.push(goal);
         post.way.stopped_at = None;
@@ -923,7 +935,30 @@ impl<W: Write> Engine<W> {
         row["position"] = json!(here);
         row["next"] = json!(next);
         self.record(row, wall)?;
-        Ok(next)
+        Ok(true)
+    }
+
+    /// `crew` has no exit of the bunker left to walk to: the post rests, and
+    /// then all its exits are open again. The bot has not failed.
+    fn rest_without_exits(
+        &mut self,
+        post: &mut Post,
+        crew: Crew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let reason = Dropped::ExitsClosed.name();
+        self.end_walk(post, crew, reason, now, wall)?;
+        self.record(
+            json!({"op":"bot_crew_unreachable","timestamp_ms":now.as_millis() as u64,
+                "bunker_index":post.hospital(),"reason":reason,
+                "rest_ms":UNREACHABLE_REST.as_millis() as u64}),
+            wall,
+        )?;
+        post.closed.clear();
+        let retry_at = now.saturating_add(UNREACHABLE_REST);
+        post.duty = Duty::Open { retry_at };
+        Ok(())
     }
 
     /// Whether a living player or another living bot on foot is close enough to
@@ -966,7 +1001,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// Give a walker whose route has stopped a new one from where it stands.
-    /// Returns whether there is one. If not it keeps standing: it is not
+    /// Returns its length, if there is one. If not it keeps standing: it is not
     /// getting nearer.
     fn plan_again(
         &mut self,
@@ -974,17 +1009,11 @@ impl<W: Write> Engine<W> {
         index: u16,
         goal: replication::CharacterPosition,
         now: Duration,
-    ) -> bool {
-        let Some(mesh) = self.navmesh_world.clone() else {
-            return false;
-        };
-        if let Ok(walk) = self.plan_walk(crew.bot, index, goal, &mesh, now)
-            && let Some(bot) = self.bot_registry.bots.get_mut(&crew.bot)
-        {
-            bot.target = walk.target;
-            return true;
-        }
-        false
+    ) -> Option<f64> {
+        let mesh = self.navmesh_world.clone()?;
+        let walk = self.plan_walk(crew.bot, index, goal, &mesh, now).ok()?;
+        self.bot_registry.bots.get_mut(&crew.bot)?.target = walk.target;
+        Some(walk.route_m)
     }
 
     /// How much of the route of `bot` to `goal` is ahead, if it is following
@@ -1045,10 +1074,6 @@ impl<W: Write> Engine<W> {
         self.record(row, wall)?;
         self.board_bot(boarding, reason, now, wall)?;
         self.release_walker(crew, now);
-        if let Duty::Walking { goal, .. } = post.duty {
-            // It got there after all.
-            post.closed.retain(|exit| *exit != goal);
-        }
         // Whoever declined the gun while the bot waited still does.
         post.duty = Duty::Manned(crew);
         post.failures.clear();
@@ -1414,6 +1439,10 @@ impl<W: Write> Engine<W> {
                 .empty_told
                 .is_some_and(|(before, when)| before == reason || now.saturating_sub(when) < EMPTY);
             let open = now.saturating_sub(since);
+            if open >= EMPTY && look.dropped.contains_key(&Dropped::ExitsClosed) {
+                // The exits still open are of no use to these bots any more.
+                post.closed.clear();
+            }
             if told || open < EMPTY {
                 continue;
             }
@@ -1501,6 +1530,7 @@ impl<W: Write> Engine<W> {
             known.hospitals.remove(&index);
         }
         post.way = Way {
+            set_out: now,
             planned_at: now,
             under_way: true,
             ..Way::default()
