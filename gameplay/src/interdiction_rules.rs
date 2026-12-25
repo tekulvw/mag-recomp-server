@@ -273,6 +273,14 @@ impl Interdiction {
             outcome: None,
         }
     }
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+    /// When the running round's clock ends it (`None` before the start).
+    pub fn clock_end_ms(&self) -> Option<u32> {
+        self.started_ms
+            .map(|started| started.saturating_add(self.rules.clock_ms))
+    }
     pub fn start(&mut self, now_ms: u32) -> Result<Step, &'static str> {
         if self.started_ms.is_some() {
             return Err("interdiction_already_started");
@@ -303,7 +311,7 @@ impl Interdiction {
         if self.started_ms.is_none() || self.outcome().is_some() {
             return Err("interdiction_not_running");
         }
-        if now_ms >= self.started_ms.unwrap().saturating_add(self.rules.clock_ms) {
+        if self.clock_end_ms().is_some_and(|end| now_ms >= end) {
             return Err("interdiction_clock_expired");
         }
         let entry = self
@@ -323,13 +331,12 @@ impl Interdiction {
         is_current: impl Fn(Token, Actor) -> bool,
     ) -> Step {
         let mut step = Step::default();
-        let Some(started) = self.started_ms else {
+        let Some(clock_end) = self.clock_end_ms() else {
             return step;
         };
         if self.outcome.is_some() {
             return step;
         }
-        let clock_end = started.saturating_add(self.rules.clock_ms);
         self.bleed_until(now_ms.min(clock_end), &mut step);
         if self.outcome.is_some() {
             return step;

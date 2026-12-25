@@ -68,12 +68,19 @@ pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
 /// `ground`, the GroundVehicle creates arrive once the client's vehicle packs
 /// are resident.
 pub const DEFER_DELAY_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_DELAY_MS";
-/// The round length the 2.12 HUD counts down: GameInfo is followed by
-/// ClockEndGameTime (`020E`) at the match start plus this many seconds.
-/// Default 1200; 0 sends none.
+/// GameInfo is followed by ClockEndGameTime (`020E`) at the match start plus
+/// this many seconds. Escalation and Interdiction, whose rounds end on a
+/// clock, send their rules' clock instead (`round_clock`). Default 1200; 0
+/// sends none in any mode.
 pub const ROUND_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_ROUND_SECONDS";
 /// 2.12 ClockEndGameTime: one u32, the round's end on the server clock (ms).
 pub const CLOCK_END_GAME_TIME: u16 = 0x020e;
+/// The ClockEndGameTime message for a round that ends at `end_ms`.
+pub fn clock_end_game_time(end_ms: u32) -> Vec<u8> {
+    let mut message = CLOCK_END_GAME_TIME.to_be_bytes().to_vec();
+    message.extend(end_ms.to_be_bytes());
+    message
+}
 /// `<owner>,<controller>`: overrides the two team indices 2.12 appends to
 /// every objective's StateActor (by default the catalog's owning team and
 /// the team controlling it now). Each is a number or `attacker` (team 0) /
@@ -1495,6 +1502,9 @@ impl Dialect {
                     .correction_ack(bytes, live_objects::Direction::ToV212)
                     .map(one);
             }
+            // Already a 2.12 message, without a v1.0 form: the engine queues it
+            // for 1793 clients only (`round_clock`).
+            CLOCK_END_GAME_TIME => return Ok(one(bytes.to_vec())),
             PROTOCOL_INFO | CLAIM => return Err("v212_unexpected_server_message"),
             _ => {}
         }
@@ -1578,12 +1588,11 @@ impl Dialect {
         };
         let mut messages: Vec<Vec<u8>> =
             first_match::claim_reply(self.opt_in, &info, client_index)?.into();
-        // The 2.12 HUD counts down to this end time; v1.0 derived it locally.
+        // The 2.12 HUD counts down to this end time in the modes that end on a
+        // clock; the engine puts their round's own end here (`round_clock`).
         if self.config.round_seconds > 0 {
             let end = start.wrapping_add(self.config.round_seconds * 1000);
-            let mut clock = CLOCK_END_GAME_TIME.to_be_bytes().to_vec();
-            clock.extend(end.to_be_bytes());
-            messages.push(clock);
+            messages.push(clock_end_game_time(end));
         }
         Ok(Outbound {
             messages,

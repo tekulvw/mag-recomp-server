@@ -281,6 +281,7 @@ pub mod retail_combat;
 mod retail_firearm_coverage_tests;
 pub mod retail_melee;
 pub mod rotating_log;
+mod round_clock;
 pub mod sabotage_structures;
 mod score_clock;
 mod seated_death;
@@ -2387,6 +2388,9 @@ impl<W: Write> Engine<W> {
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
             let mut out = dialect.outbound(&bytes);
+            if wire == 0x0005 {
+                self.correct_clock_end(&mut out.messages, now);
+            }
             // A recipient's last own StatUpdate before CharacterStatsComplete
             // is its end-of-game sheet, which 2.12 takes again with the
             // trailing bit set just before Complete. The bounded drain can

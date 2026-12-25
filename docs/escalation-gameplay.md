@@ -201,6 +201,24 @@ After **every** committed state change of A, B or C, the server re-evaluates:
   quick victory for the winning team (see [Rewards](#rewards-and-statistics)).
 - The usual post-round flow follows: results, rewards, and the next cohort.
 
+### The match clock
+
+The 20 minutes run from the round's start, which is the first life of the
+match, not from the first join. A 2.12 client shows the time left until the
+last ClockEndGameTime (`020E`) it received, an absolute server time, and it
+replaces the old end with each new one. It gets:
+
+- with GameInfo, the running round's end; before the round starts, a whole
+  clock counted from its own claim, because the end is not known yet;
+- once more when the round starts, the real end. A client still loading then
+  gets it when it is ready.
+
+So everyone's clock reaches 00:00 when the server ends the round. Until the
+round starts, a waiting client's clock already counts down, and it reads too
+low by the time since the client's claim. Interdiction works the same way.
+Sabotage, Acquisition and Domination have no round clock: they end when points
+run out, and their clients' `020E` is not touched.
+
 ## Spawns and waves
 
 - Every team has its own spawn groups, boundary and wave clock. The third
