@@ -342,6 +342,13 @@ namespace Server.Medius
         async Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request,
             Action<MagCharacterRecord> notify, Func<bool> ownerCurrent)
         {
+            var response = await JoinWithRetriesAsync(session, request, notify, ownerCurrent);
+            MagMetrics.Shared.Admission(MetricsWorld, response.Result);
+            return response;
+        }
+        async Task<MagJoinGameResponse> JoinWithRetriesAsync(MagMlsSession session, MagJoinGameRequest request,
+            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent)
+        {
             // A reserve the worker never answered is retried here, up to the
             // policy's attempts: an idle bridge's first exchange can be lost.
             var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts);
@@ -365,8 +372,11 @@ namespace Server.Medius
         /// and is offered to a world again. The direct legacy join has no queue to return to and
         /// keeps the ordinary failure result 2. No reply that returns the retail client from its
         /// queue screen to the lobby has been recovered.</remarks>
-        MagJoinGameResponse UnansweredAdmissionResponse(int transactionId, Func<bool> ownerCurrent) =>
-            JoinResponse(transactionId, ownerCurrent != null ? (byte)6 : (byte)2);
+        MagJoinGameResponse UnansweredAdmissionResponse(int transactionId, Func<bool> ownerCurrent)
+        {
+            MagMetrics.Shared.AdmissionUnanswered(MetricsWorld);
+            return JoinResponse(transactionId, ownerCurrent != null ? (byte)6 : (byte)2);
+        }
 
         /// <summary>Wait, within the admission deadline, for the worker to acknowledge the
         /// release of an unanswered reservation. True once no release for it is pending.</summary>
@@ -555,7 +565,11 @@ namespace Server.Medius
                         reservation.ReleaseReason = HasWorldStreamLease ? "admission_closed" : "world_stream_gap";
                         return InRegistry ? JoinResponse(request.TransactionId, 6) : failure;
                     }
-                    if (!IsResultsCohort(reservation)) reservation.Accepted = true;
+                    if (!IsResultsCohort(reservation))
+                    {
+                        NoteMatchAdmission();
+                        reservation.Accepted = true;
+                    }
                 }
                 if (!reservation.Accepted)
                 {
@@ -582,6 +596,8 @@ namespace Server.Medius
         {
         var progressionCatalog = _store.ProgressionCatalog;
         bool assistRewardsEnabled = _supportsAssistRewards && _applicationId == 20231 && progressionCatalog?.AssistRewardsEnabled == true;
+        string metricsWorld = MetricsWorld;
+        client.RoundTripMeasured = elapsed => MagMetrics.Shared.RoundTrip(metricsWorld, elapsed);
         var reservation = new Reservation {
             Id = Id(), AccountId = character.Id, Account = session.AuthenticatedAccount, CharacterId = character.Id,
             Faction = character.Faction, Notify = notify, Client = client, Deadline = DateTime.UtcNow.AddSeconds(30),
@@ -687,6 +703,7 @@ namespace Server.Medius
                 deliveries.Add((client, message));
             }
             foreach (var delivery in deliveries) delivery.client.EnqueueTcp(delivery.message.ToScertMessage());
+            if (reply.MatchTerminal != null) NoteMatchFinished(reply.MatchTerminal);
             foreach (var r in completed) r.TerminalMatchId = reply.MatchTerminal.MatchId;
             if (_independentMatchCohorts && completed.Any(r => r.Client.DmeWorld == AdmissionWorld)) _admissionTerminal = true;
             NoteReceipts(reply);
@@ -760,6 +777,8 @@ namespace Server.Medius
                     bool retained; int count;
                     lock (_gate)
                     {
+                        // Later attempts to reconnect are the same interruption.
+                        if (_worldStreamHealthy) MagMetrics.Shared.WorldStreamInterrupted(MetricsWorld);
                         _worldStreamHealthy = false;
                         // The next connection may reach a restarted worker.
                         _gameplayConfigured = false;
@@ -1209,6 +1228,9 @@ namespace Server.Medius
                 if (!notifyGameplay) _rewardOwners.Remove(r.Id);
                 if (!Current(r)) return;
                 defer = InRegistry || IsResultsCohort(r);
+                // An admission that never completed is counted as one, not as a player leaving.
+                if (r.Accepted)
+                    MagMetrics.Shared.Released(MetricsWorld, r.TerminalMatchId != null || IsResultsCohort(r), ReleaseCause(r));
                 r.Invalidated = true;
                 _reservations.Remove(r.Id);
                 r.QueueSession = null;
@@ -1225,12 +1247,14 @@ namespace Server.Medius
                 r.Client.DmeWorld.Manager.RemoveClient(r.Client);
                 r.Client.DmeWorld.RemoveLocalClient(r.Client);
             }
-            Logger.Warn($"Gameplay reservation released: {StreamScope} player={r.Client.DmeId} reason={r.ReleaseReason ?? (r.Deadline <= DateTime.UtcNow ? "application_inactivity" : "transport_closed")}");
+            Logger.Warn($"Gameplay reservation released: {StreamScope} player={r.Client.DmeId} reason={ReleaseCause(r)}");
             // The port is free again only once the transport has stopped.
             try { await r.Client.Stop(); }
             finally { r.PortLease?.Dispose(); }
             if (!defer && pending != null) await RetryReleaseAsync(pending);
         }
+        static string ReleaseCause(Reservation r) =>
+            r.ReleaseReason ?? (r.Deadline <= DateTime.UtcNow ? "application_inactivity" : "transport_closed");
         async Task RetryReleaseAsync(PendingRelease pending)
         {
             lock (_gate)

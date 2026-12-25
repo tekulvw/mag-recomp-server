@@ -287,7 +287,7 @@ namespace Server.Dme
                                 var message = new RT_MSG_SERVER_ECHO();
                                 if (!await PassMessageToPlugins(clientChannel, data, message, false))
                                     responses.Add(message);
-                                data.ClientObject.UtcLastServerEchoSent = Utils.GetHighPrecisionUtcTime();
+                                data.ClientObject.OnServerEchoSent(message);
                             }
 
                             // Add client object's send queue to responses
