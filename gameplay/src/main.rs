@@ -1,4 +1,5 @@
 use mag_gameplay::collision::{CollisionLimits, CollisionWorld};
+use mag_gameplay::metrics::{self, WorldMetrics};
 use mag_gameplay::telemetry::{TickRecorder, TickSample};
 use mag_gameplay::worker_identity::{WORKER_ID_ERROR, WorkerIdentity};
 use mag_gameplay::world_stream::{self, EventReplies, Journal, ResumeFrom};
@@ -2493,6 +2494,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         fatal_panic::install(journal_writer.clone());
         let engine = Arc::new(Mutex::new(engine));
         let listener = TcpListener::bind(bind)?;
+        let world_metrics = start_metrics(std::env::var(metrics::LISTEN_VARIABLE).ok())?;
         let started = Instant::now();
         let active = Arc::new(AtomicUsize::new(0));
         let subscriber: SharedSubscriber = Arc::new(Mutex::new(None));
@@ -2504,6 +2506,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             started,
             telemetry.clone(),
             tick_budget_us,
+            world_metrics.clone(),
         );
         worker_shutdown::spawn_monitor(Arc::clone(&engine), drain_policy, journal_writer);
         println!(
@@ -2515,6 +2518,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             started,
             telemetry,
             tick_budget_us,
+            metrics: world_metrics,
             subscriber,
             worker_identity,
             journal,
@@ -2591,6 +2595,7 @@ struct ConnectionContext {
     started: Instant,
     telemetry: Option<TickRecorder>,
     tick_budget_us: Option<u64>,
+    metrics: Option<Arc<WorldMetrics>>,
     subscriber: SharedSubscriber,
     worker_identity: Option<WorkerIdentity>,
     journal: Arc<Mutex<Journal>>,
@@ -2607,6 +2612,7 @@ fn serve(
         started,
         telemetry,
         tick_budget_us,
+        metrics,
         subscriber,
         worker_identity,
         journal,
@@ -2658,6 +2664,7 @@ fn serve(
             let update = telemetry
                 .as_ref()
                 .is_some_and(|_| request.is_gameplay_update());
+            let client_event = matches!(request, Request::Event { .. });
             let waiting = Instant::now();
             let started_us = started.elapsed().as_micros() as u64;
             let (response, wait_us, engine_us) = match engine.lock() {
@@ -2680,6 +2687,9 @@ fn serve(
                     0,
                 ),
             };
+            if let Some(metrics) = metrics.as_ref().filter(|_| client_event) {
+                metrics.record_event(wait_us.saturating_add(engine_us));
+            }
             // The engine lock has been released before telemetry enqueue.
             if let Some(recorder) = telemetry.as_ref() {
                 recorder.record(TickSample::new(
@@ -3096,6 +3106,22 @@ impl Drop for SubscriptionOwner {
     }
 }
 
+/// Serve this worker's metrics when `MAG_METRICS_LISTEN` asks for them (docs/metrics.md).
+fn start_metrics(listen: Option<String>) -> io::Result<Option<Arc<WorldMetrics>>> {
+    let Some(address) = metrics::listen_address(listen)? else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(address).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("{} {address}: {error}", metrics::LISTEN_VARIABLE),
+        )
+    })?;
+    let metrics = Arc::new(WorldMetrics::default());
+    metrics::serve(listener, Arc::clone(&metrics))?;
+    Ok(Some(metrics))
+}
+
 fn spawn_world_scheduler(
     engine: Arc<Mutex<Engine<LogWriter>>>,
     subscriber: SharedSubscriber,
@@ -3103,11 +3129,12 @@ fn spawn_world_scheduler(
     started: Instant,
     telemetry: Option<TickRecorder>,
     budget: Option<u64>,
+    world_metrics: Option<Arc<WorldMetrics>>,
 ) {
     let scheduler = std::thread::Builder::new().name("world-scheduler".into());
     scheduler
         .spawn(move || {
-            let interval = Duration::from_millis(50);
+            let interval = metrics::STEP_INTERVAL;
             let mut deadline = Instant::now() + interval;
             let mut heartbeat = Instant::now();
             loop {
@@ -3115,6 +3142,7 @@ fn spawn_world_scheduler(
                 let now = Instant::now();
                 // Skip missed deadlines: never run an unbounded burst of catch-up steps.
                 deadline += interval;
+                let skipped = metrics::skipped_steps(deadline, now, interval);
                 if deadline <= now {
                     deadline = now + interval;
                 }
@@ -3153,6 +3181,10 @@ fn spawn_world_scheduler(
                 };
                 if let Some(failure) = failure {
                     let _ = writeln!(io::stdout().lock(), "{failure}");
+                }
+                if let Some(metrics) = world_metrics.as_ref() {
+                    metrics.record_step(wait_us, engine_us, response.ok);
+                    metrics.record_skipped(skipped);
                 }
                 if let Some(recorder) = telemetry.as_ref() {
                     recorder.record(

@@ -206,6 +206,11 @@ Test("admin kill replies parse strictly and admin_kill_v1 is read from a hello",
 Test("admin kill reaches only the owning world, refuses each case and needs admin_kill_v1", AdminKillChecks.Run);
 Test("mag-admin character kill acts through the admin API", AdminKillChecks.Cli);
 Test("admin API reports DME ports in use against the cap", AdminApiChecks.DmePorts);
+Test("metrics are off by default and validate their address", MetricsChecks.Settings);
+Test("metrics text escapes labels and fills cumulative buckets", MetricsChecks.Totals);
+Test("metrics status gauges come from the server status", MetricsChecks.Status);
+Test("metrics endpoint serves only GET /metrics", MetricsChecks.Endpoint);
+Test("metrics round trips time each server echo once", MetricsChecks.RoundTrips);
 Test("server status world states and match counts", ServerStatusChecks.Describe);
 Test("server status effective human limit within the DME port cap", ServerStatusChecks.HumanLimit);
 Test("server status versions from the bundled changelogs", ServerStatusChecks.Versions);

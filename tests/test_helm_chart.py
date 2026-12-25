@@ -248,6 +248,39 @@ class ChartTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(message, result.stderr)
 
+    def test_optional_metrics(self):
+        def containers(docs):
+            return {(d['metadata']['name'], c['name']): c for d in docs if d['kind'] == 'Deployment'
+                    for c in d['spec']['template']['spec']['containers']}
+        def exposed(container):
+            env = [e['value'] for e in container.get('env', []) if e['name'] == 'MAG_METRICS_LISTEN']
+            return env, [p for p in container['ports'] if p['name'] == 'metrics']
+        self.assertEqual(render(), render({'metrics': {'enabled': False, 'port': 9999}}), 'metrics change nothing while off')
+        for container in containers(render()).values():
+            self.assertEqual(exposed(container), ([], []))
+
+        for extra in ({}, self.worker_values()):
+            before, docs = render(extra), render({**extra, 'metrics': {'enabled': True}})
+            for (deployment, name), container in containers(docs).items():
+                with self.subTest(deployment=deployment, container=name):
+                    expected = ([], []) if name == 'maps' else (
+                        ['0.0.0.0:9464'], [{'name': 'metrics', 'containerPort': 9464, 'protocol': 'TCP'}])
+                    self.assertEqual(exposed(container), expected)
+            services = lambda rendered: [d['spec'] for d in rendered if d['kind'] == 'Service']
+            self.assertEqual(services(docs), services(before), 'metrics must not reach the LoadBalancer')
+        custom = containers(render({'metrics': {'enabled': True, 'port': 9100}}))
+        self.assertEqual(exposed(custom['test-mag-recomp-server-gameplay', 'gameplay'])[0], ['0.0.0.0:9100'])
+
+        admin = {'enabled': True, 'existingSecret': 'mag-admin-api',
+                 'allowedNamespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'mag-portal'}}}
+        for port, values in ((31000, {}), (10475, {}), (10490, {'adminApi': admin})):
+            with self.subTest(port=port):
+                error = render({**values, 'metrics': {'enabled': True, 'port': port}}, ok=False)
+                self.assertIn('metrics.port', error)
+        for port in (0, 65536, 'metrics'):
+            with self.subTest(port=port):
+                render({'metrics': {'enabled': True, 'port': port}}, ok=False)
+
     def test_optional_starting_level(self):
         def medius_env(docs):
             return [{e['name']: e.get('value') for e in c.get('env', [])}

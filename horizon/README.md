@@ -46,6 +46,7 @@ The MAG adapter switches in `Server.Medius/Config/ServerSettings.cs` remain opt-
 | Training-completion catalog | `MAG_TRAINING_COMPLETION_CATALOG` |
 | Optional starting level for new characters | `MAG_STARTING_LEVEL` |
 | Optional minimum level after completing Training | `MAG_TRAINING_LEVEL` |
+| Optional Prometheus metrics address, main Medius only ([docs/metrics.md](../docs/metrics.md)) | `MAG_METRICS_LISTEN` |
 | Optional minimum respec points every character has ([docs/skill-respec.md](../docs/skill-respec.md)) | `MAG_RESPEC_POINTS_FLOOR` |
 | Optional cap on every respec's fee ([docs/skill-respec.md](../docs/skill-respec.md)) | `MAG_RESPEC_FEE_CAP` |
 | Character store | `MagCharacterStorePath` |

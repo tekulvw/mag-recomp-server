@@ -268,6 +268,7 @@ namespace Server.Medius
                             return false;
                         if (owners.Select(owner => owner.Id).Distinct(StringComparer.Ordinal).Count() != owners.Length ||
                             owners.Any(owner => _reservations.ContainsKey(owner.Id) || _rewardOwners.ContainsKey(owner.Id))) return false;
+                        NoteMatchAdmission();
                         foreach (var owner in owners)
                         {
                             owner.Accepted = true;
@@ -279,6 +280,7 @@ namespace Server.Medius
                         _registryFormationStaged = false;
                         published = true;
                     }
+                    MagMetrics.Shared.Admission(MetricsWorld, 0, owners.Length);
                     Logger.Info($"Retail party admitted: members={owners.Length} late={late} dme_ports={_portBudget.InUse}/{_portBudget.Capacity?.ToString() ?? "unbounded"}");
                     foreach (var party in parties) party.Ticket.Value.CompleteParty(party.Descriptors);
                     return true;
@@ -303,6 +305,9 @@ namespace Server.Medius
                 {
                     if (!published)
                     {
+                        // The whole party returns to the queue.
+                        if (parties.Sum(party => party.Owners.Count) is > 0 and int members)
+                            MagMetrics.Shared.Admission(MetricsWorld, 6, members);
                         foreach (var party in parties.Reverse().Where(party => party.Attempted))
                             await ReconcilePartyReleaseAsync(party, formation, profile.ProfileId, world, epoch);
                         foreach (var client in stagedClients)
