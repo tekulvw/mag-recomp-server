@@ -489,3 +489,63 @@ Domination and 6 Acquisition set-ups (one run each):
 Of the 5 guns that did not fire, 3 had nobody within range and arc whom they looked at,
 and the other 2 saw only people behind parts of the map. Every kill had its death notice.
 No gun checked is walled in: each has free lines over its whole arc, to both sides.
+
+### What it costs
+
+Domination with 224 bots and 32 clients on two maps with 16 turrets each: three runs of
+300 simulated seconds with the setting off and three with it on, in turn, on a Mac busy
+with other work (load 4 to 7.5). The first 20 seconds are left out. Tick work is the
+whole tick without the simulation's own waiting. Each cell has the three runs, in ms:
+
+| | Map 1, off | Map 1, on | Map 2, off | Map 2, on |
+|---|---|---|---|---|
+| Tick work, mean | 7.61, 7.66, 7.70 | 7.61, 7.21, 7.48 | 7.34, 7.71, 7.30 | 6.16, 6.86, 6.06 |
+| ... median | 6.02, 5.97, 6.06 | 6.22, 5.78, 6.20 | 5.97, 6.09, 5.82 | 5.36, 5.93, 5.32 |
+| ... 99th percentile | 22.7, 27.3, 23.3 | 25.6, 26.2, 23.5 | 25.1, 27.0, 24.5 | 20.4, 22.5, 18.7 |
+| Crews and gunners, mean | 0.00 | 0.24, 0.24, 0.23 | 0.00 | 0.26, 0.29, 0.26 |
+| ... 99th percentile | 0.00 | 0.38, 0.36, 0.37 | 0.00 | 0.37, 0.40, 0.38 |
+| ... longest | 0.01 | 12.3, 0.7, 0.8 | 0.01 | 0.4, 0.7, 0.4 |
+| Bots, mean (crews and gunners included) | 4.23, 4.36, 4.37 | 3.99, 3.80, 3.84 | 3.76, 4.11, 3.94 | 2.74, 3.06, 2.75 |
+| Perception, mean | 0.21, 0.21, 0.22 | 0.21, 0.19, 0.21 | 0.25, 0.24, 0.22 | 0.18, 0.21, 0.17 |
+| Rifles, mean | 0.56, 0.55, 0.54 | 0.53, 0.52, 0.55 | 0.61, 0.61, 0.58 | 0.58, 0.63, 0.54 |
+| Sent to all clients, kB/s | 297, 300, 303 | 315, 312, 326 | 304, 300, 307 | 322, 316, 314 |
+
+- **Within the limits** of 0.5 ms on average and 1 ms at the 99th percentile for crews and
+  gunners together. Bots were at a gun in every tick counted, at 14 to 16 guns on average.
+- **The whole tick does not show it.** The means are lower with the setting on, because the
+  match goes differently and bots plan fewer routes. The 99th percentile on map 1 is
+  2.3 ms higher with it on (medians of the runs), but the runs with it off differ by 4.6 ms
+  among themselves.
+- Clients get 4 to 5 % more data, about 0.5 kB/s each. No client was disconnected and no
+  tick failed.
+- **Late ticks on one Acquisition map** (over 50 ms) come from bots that look for a way to
+  an objective they cannot reach on foot, not from crews. It happens with the setting off
+  too. Usually it is a few dozen ticks in the first minutes. Hundreds follow in a round in
+  which one obstacle is never blown up, because then no defender behind it finds a way to
+  the last objective. That was one of six rounds with starts at the guns; keeping the
+  obstacle up on purpose brought it back with the setting off.
+- **One tick is not in this table:** the one that places the first bots, once in a match.
+  It spends about 50 ms on map 1 and 63 ms on map 2 on that with the setting on, and 11 ms
+  with it off. Most of the difference is not the crews. Here the bots come in one tick
+  later, when squads already have objectives and the bunkers stand, and the server then
+  looks for free ground around some 27 start points for the first time. With the setting
+  off and the bots held back by one tick, it took 47 ms on map 1 too, against 60 ms in
+  the matching run with it on.
+
+The same runs show the effect on the match, bots against bots:
+
+| First 300 s | Map 1, off | Map 1, on | Map 2, off | Map 2, on |
+|---|---|---|---|---|
+| Attackers killed | 227, 228, 225 | 324, 372, 315 | 268, 230, 231 | 428, 417, 418 |
+| Defenders killed | 193, 199, 182 | 131, 118, 165 | 281, 212, 231 | 188, 184, 182 |
+| Bunkers destroyed at least once, of 16 | 4, 4, 7 | 3, 2, 4 | 2, 7, 5 | 0, 0, 0 |
+| First bunker destroyed after, s | 99, 95, 96 | 111, 216, 103 | 84, 72, 76 | none |
+
+**So manned guns make the start of a Domination match clearly harder for attacking bots:**
+40 to 80 % more of them are killed, and on map 2 no bunker fell in 5 minutes. How
+people cope with the guns is not known.
+
+Seconds each bunker was destroyed at, for the first time: map 1 off 99, 101, 113, 297 /
+95, 100, 153, 159 / 96, 100, 172, 186, 267, 267, 284; on 111, 121, 140 / 216, 226 / 103,
+111, 141, 162. Map 2 off 84, 174 / 72, 84, 146, 154, 162, 228, 228 / 76, 90, 120, 134,
+148; on none.
