@@ -11,7 +11,7 @@ use crate::human_kill_reward_tests::native_hit;
 use crate::spawn_progression::{ready, reserve, tests::reserve_faction};
 use sha2::{Digest, Sha256};
 
-fn at(ms: u64) -> Duration {
+pub(crate) fn at(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 fn actors(engine: &mut Engine<Vec<u8>>) -> impl Iterator<Item = &mut Active> {
@@ -101,12 +101,12 @@ fn report(
     .unwrap();
     event(engine, log, player, &wire, ms);
 }
-fn kill_self(player: u16) -> Vec<u8> {
+pub(crate) fn kill_self(player: u16) -> Vec<u8> {
     let mut wire = 0x0215u16.to_be_bytes().to_vec();
     wire.extend((0x0380_0000 | u32::from(player)).to_be_bytes());
     wire
 }
-fn blast(engine: &mut Engine<Vec<u8>>, character_id: u32, generation: u32) {
+pub(crate) fn blast(engine: &mut Engine<Vec<u8>>, character_id: u32, generation: u32) {
     let target = acquisition_character_effects::Target {
         character_id,
         generation,
@@ -129,7 +129,7 @@ fn blast(engine: &mut Engine<Vec<u8>>, character_id: u32, generation: u32) {
         .install_acquisition_character_effects(candidate, &mut native)
         .unwrap();
 }
-fn claimed(player: u16) -> Claimed {
+pub(crate) fn claimed(player: u16) -> Claimed {
     Claimed {
         wire: Vec::new(),
         np_identity: [0; 36],
@@ -297,14 +297,17 @@ fn bot_death(how: &str) -> String {
 }
 
 /// SplitMix64.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 impl Rng {
-    fn below(&mut self, bound: usize) -> usize {
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         ((z ^ (z >> 31)) % bound as u64) as usize
+    }
+    pub(crate) fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+        (!from.is_empty()).then(|| from[self.below(from.len())])
     }
 }
 
@@ -390,7 +393,7 @@ fn crowd(seeds: std::ops::Range<u64>) -> String {
                 event(engine, &mut log, 6, &[0, 6, 0x80], now);
                 actor(engine, 6).entered_game = true;
             }
-            let player = players[rng.below(players.len())];
+            let player = rng.pick(&players).unwrap();
             match rng.below(9) {
                 0 | 1 if actor(engine, player).life.is_alive() => {
                     event(engine, &mut log, player, &kill_self(player), now);
@@ -403,8 +406,7 @@ fn crowd(seeds: std::ops::Range<u64>) -> String {
                         .filter(|(_, bot)| bot.health > 0)
                         .map(|(&id, bot)| (id, bot.target.runtime.unwrap().generation, bot.damage))
                         .collect();
-                    if !living.is_empty() {
-                        let (id, generation, last) = living[rng.below(living.len())];
+                    if let Some((id, generation, last)) = rng.pick(&living) {
                         let damage = replication::CharacterDamage {
                             health_quarter_points: 0,
                             conditions: 0,

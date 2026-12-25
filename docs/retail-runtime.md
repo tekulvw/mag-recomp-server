@@ -234,6 +234,9 @@ match policy enables them. The offline validator checks the objective map and
 wire profile before returning success. An entry policy that disables objectives
 does not establish complete original match behavior.
 
+Taking a dead enemy's weapon is off unless `MAG_GAMEPLAY_WEAPON_SCAVENGE` is set
+(see [Taking a dead character's weapon](incapacitation.md#taking-a-dead-characters-weapon)).
+
 Falling damage uses the required retail rules. Other combat behavior remains
 bounded by the authority declarations and implemented paths in the supplied
 combat catalog. Candidate ammo tokens do not become a generally verified live

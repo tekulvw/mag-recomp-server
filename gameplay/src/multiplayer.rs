@@ -218,7 +218,9 @@ impl Active {
         }
         Ok(())
     }
-    pub(super) fn snapshot(&self, now: Duration) -> Result<Vec<u8>, &'static str> {
+    /// The Character as the other clients create it; `mark` is
+    /// [`Engine::marks_final_deaths`].
+    pub(super) fn snapshot(&self, now: Duration, mark: bool) -> Result<Vec<u8>, &'static str> {
         let claimed = self.claimed.as_ref().ok_or("unclaimed_actor")?;
         let c = &self.reservation.character;
         let character = replication::CharacterCreation {
@@ -257,11 +259,10 @@ impl Active {
                 timestamp_ms: now.as_millis() as u32,
                 object_index: self.reservation.player,
                 state: if !self.life.is_alive() {
-                    replication::CharacterState {
-                        state: 7,
-                        stance: 0,
-                        user_data: [0; 3],
-                    }
+                    weapon_scavenge::death_state(
+                        mark,
+                        weapon_scavenge::finally_dead(&self.last_damage),
+                    )
                 } else if let Some(seat) = self.ground_seat {
                     seat.character_state()
                 } else if let Some(seat) = self.helo_seat {
@@ -600,6 +601,7 @@ impl<W: Write> Engine<W> {
         if let Some(actor) = self.active.take() {
             self.peers.insert(actor.reservation.id.clone(), actor);
         }
+        self.split_update = None;
         self.expire_world_peers(now, wall)?;
         if let Request::Reserve {
             reservation_id,
@@ -765,13 +767,14 @@ impl<W: Write> Engine<W> {
             // recipients need those originals, while this new recipient gets
             // only the current snapshot below, once.
             self.queue_projectile_publications_except(now, Some(new_id))?;
-            let snapshot = self.active.as_ref().unwrap().snapshot(now)?;
+            let mark = self.marks_final_deaths();
+            let snapshot = self.active.as_ref().unwrap().snapshot(now, mark)?;
             let existing: Vec<Vec<u8>> = self
                 .peers
                 .values()
                 .filter(|a| a.initial_objects.is_some())
                 .map(|a| {
-                    let mut packets = vec![a.snapshot(now)?];
+                    let mut packets = vec![a.snapshot(now, mark)?];
                     packets.extend(
                         a.projectile_replicas
                             .snapshot_packets(now.as_millis() as u32)?,
@@ -865,12 +868,16 @@ impl<W: Write> Engine<W> {
                 && !own_objective_bootstrap
                 && (mask != 8 || !is_spawn_assignment(&packet, self.wire_profile))
             {
+                let split = self.split_update.take();
                 for peer in self
                     .peers
                     .values_mut()
                     .filter(|a| a.initial_objects.is_some())
                 {
-                    peer.queue_shared(packet.clone());
+                    peer.queue_shared(split.as_ref().map_or_else(
+                        || packet.clone(),
+                        |split| split.view(&packet, peer.reservation.player),
+                    ));
                 }
             }
         }
@@ -1939,7 +1946,7 @@ mod spawned_kit_tests {
         assert!(actor.life.is_alive());
         assert!(actor.current_inventory_handle.is_some());
         let now = Duration::from_millis(101);
-        let before = actor.snapshot(now).unwrap();
+        let before = actor.snapshot(now, false).unwrap();
         // A future validated armory refresh replaces saved rows, while this
         // life must retain the kit already published at its physical spawn.
         actor
@@ -1953,7 +1960,7 @@ mod spawned_kit_tests {
             .item_catalog
             .validate_saved_item_bindings(actor.reservation.character.loadouts.as_ref().unwrap())
             .unwrap();
-        let after = actor.snapshot(now).unwrap();
+        let after = actor.snapshot(now, false).unwrap();
         assert_eq!(
             before, after,
             "saved rows leaked into the live kit snapshot"

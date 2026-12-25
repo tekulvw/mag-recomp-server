@@ -58,6 +58,7 @@ impl SavedLoadouts {
                 reloading: false,
             },
             primary_equipped: true,
+            single: None,
         })
     }
 }

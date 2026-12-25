@@ -213,6 +213,14 @@ impl Catalog {
         })
     }
 
+    /// The variant whoever carries it: an item ID names one faction's item, so
+    /// this only matters for a weapon taken from another faction.
+    pub(crate) fn variant_of_any_faction(&self, host: u16, attachment: u16) -> Option<&Variant> {
+        self.variants
+            .iter()
+            .find(|row| row.host_item_id == host && row.attachment_item_id == attachment)
+    }
+
     pub fn variants(&self) -> &[Variant] {
         &self.variants
     }

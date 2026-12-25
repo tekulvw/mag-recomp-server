@@ -1,5 +1,6 @@
 use mag_gameplay::collision::{CollisionLimits, CollisionWorld};
 use mag_gameplay::telemetry::{TickRecorder, TickSample};
+use mag_gameplay::weapon_scavenge::WeaponScavenge;
 use mag_gameplay::worker_identity::{WORKER_ID_ERROR, WorkerIdentity};
 use mag_gameplay::world_stream::{self, EventReplies, Journal, ResumeFrom};
 use mag_gameplay::{
@@ -755,6 +756,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             ));
         }
     }
+    let weapon_scavenge = WeaponScavenge::from_env().map_err(io::Error::other)?;
     if party_reservations && match_profiles_path.is_none() {
         return Err(io::Error::other(
             "--party-reservations requires --match-profiles",
@@ -2254,6 +2256,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         if owner_skills_record {
             engine = engine.with_owner_skills_record();
         }
+        engine = engine.with_weapon_scavenge(weapon_scavenge);
         if development_grenade_radius {
             engine = engine.with_development_grenade_radius();
         }

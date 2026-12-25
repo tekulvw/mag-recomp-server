@@ -74,6 +74,7 @@ pub(super) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
         handle,
         primary: equipped,
         primary_equipped: true,
+        single: None,
     });
     actor.current_inventory_handle = Some(handle);
     actor.observed_primary = Some(equipped);

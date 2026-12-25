@@ -295,8 +295,7 @@ impl<W: Write> Engine<W> {
                 f64::from(sample.position.z),
             ];
             let carries = a.equipped_loadout().is_some_and(|kit| {
-                kit.inventories
-                    .get(usize::from(kit.handle.inventory_index))
+                kit.current_inventory()
                     .is_some_and(|inventory| inventory.slots.contains(&Some(team_item.id)))
             });
             let d = distance(me, feet);
@@ -428,7 +427,10 @@ impl<W: Write> Engine<W> {
             timestamp_ms: now.as_millis() as u32,
             object_index: id,
             damage,
-            forced_state: None,
+            // Without a new state the clients keep the downed one.
+            forced_state: self
+                .marks_final_deaths()
+                .then(|| weapon_scavenge::death_state(true, true)),
         }
         .encode_with_profile(self.wire_profile)?;
         self.record(

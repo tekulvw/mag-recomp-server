@@ -137,7 +137,7 @@ fn loading_second_human_is_not_evicted_by_bot_traffic_and_resyncs_when_ready() {
     let queued_before = actor(&mut engine, B).unwrap().pending_shared.len();
     let bot = *engine.bot_registry.bots.keys().next().unwrap();
     let delta = engine.bot_registry.bots[&bot]
-        .snapshot(Duration::from_millis(1000), engine.wire_profile)
+        .snapshot(Duration::from_millis(1000), engine.wire_profile, false)
         .unwrap();
     // More than a whole bounded queue of bot deltas while B loads; A keeps draining.
     for burst in 0..10u64 {
@@ -190,7 +190,7 @@ fn second_human_reserve_reply_carries_no_peer_messages() {
     }
     let bot = *engine.bot_registry.bots.keys().next().unwrap();
     let queued = engine.bot_registry.bots[&bot]
-        .snapshot(Duration::from_millis(1000), engine.wire_profile)
+        .snapshot(Duration::from_millis(1000), engine.wire_profile, false)
         .unwrap();
     actor(&mut engine, A).unwrap().queue_shared(queued.clone());
 

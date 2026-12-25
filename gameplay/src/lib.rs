@@ -281,6 +281,8 @@ pub mod turret;
 pub mod underbarrel_launchers;
 pub mod vehicle_collision;
 pub mod vehicle_exit;
+pub mod weapon_scavenge;
+mod weapon_swap;
 pub mod wire_profile;
 pub mod worker_drain;
 pub mod worker_identity;
@@ -1388,7 +1390,8 @@ struct Active {
     /// FIFO frame numbers (counted like `shared_frames_drained`) of queued
     /// objective and spawn state, which nothing re-sends; it has its own bound.
     state_frames: std::collections::VecDeque<u64>,
-    /// Health replies must join the FIFO until scheduled health drains.
+    /// Health and respawn replies must join the FIFO until scheduled health, or
+    /// the player's own queued weapon exchange, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
     /// Reliable shared-frame bound for this recipient, from the world size.
@@ -1411,6 +1414,7 @@ struct Active {
     /// The ground vehicle this character last left, and when. Its own vehicle
     /// cannot run it over for a short grace period after it gets out.
     ground_exit: Option<(u16, Duration)>,
+    weapon_scavenge: weapon_scavenge::PlayerState,
     match_clock_started: Option<Duration>,
     last_clock_points: i16,
     round_scores: Option<[i16; 2]>,
@@ -1475,6 +1479,10 @@ pub struct Engine<W: Write> {
     last_wall_secs: u64,
     /// The last planned event's gameplay denial, read back by `admin_kill`.
     last_gameplay_denial: Option<&'static str>,
+    /// The current event's Character update, when the character's own client
+    /// gets another form of it than its peers (see `weapon_scavenge`).
+    split_update: Option<weapon_scavenge::CharacterPackets>,
+    weapon_scavenge: weapon_scavenge::WeaponScavenge,
     world_epoch: Option<Duration>,
     bot_registry: bot_registry::BotRegistry,
     bot_perception: bot_perception::World,
@@ -1886,6 +1894,12 @@ impl<W: Write> Engine<W> {
         self.owner_skills_record = true;
         self
     }
+    /// Taking a dead character's weapon in retail worlds
+    /// (docs/incapacitation.md); off by default.
+    pub fn with_weapon_scavenge(mut self, setting: weapon_scavenge::WeaponScavenge) -> Self {
+        self.weapon_scavenge = setting;
+        self
+    }
     /// Opt in to a shared-frame allowance per recipient in every reply, and
     /// advertise `reply_budget::CAPABILITY` so Horizon accepts the larger replies.
     pub fn with_per_recipient_reply_budget(mut self) -> Self {
@@ -2014,6 +2028,29 @@ impl<W: Write> Engine<W> {
         }
         if self.refuses_while_draining(&request) {
             return Response::error(request_id, worker_drain::REFUSAL);
+        }
+        if let Some(corpse) = self.weapon_scavenge_corpse(&request)
+            && let Request::Event {
+                reservation_id,
+                world_id,
+                player_id,
+                ..
+            } = &request
+        {
+            match self.request_weapon_scavenge(
+                reservation_id,
+                *world_id,
+                *player_id,
+                corpse,
+                now,
+                wall_secs,
+            ) {
+                Ok(true) => return Response::success(request_id),
+                // Not an admitted player's own message: handled below, as
+                // without the setting.
+                Ok(false) => {}
+                Err(code) => return Response::error(request_id, code),
+            }
         }
         if let Request::AdminKill {
             reservation_id,
@@ -2331,7 +2368,12 @@ impl<W: Write> Engine<W> {
                 {
                     return Err("dummy_slot_conflicts_with_multiplayer");
                 }
-                self.record(json!({"op":"match_configured","application_id":application_id,"object_type_bits":profile.object_type_bits(),"header_bits":profile.header_bits(),"inventory_item_bits":profile.inventory_item_bits(),"stat_encoding":profile.stat_encoding(),"minimum_players":minimum_players,"minimum_players_per_team":minimum_players_per_team,"maximum_players":maximum_players}),wall_secs)?;
+                let mut configured = json!({"op":"match_configured","application_id":application_id,"object_type_bits":profile.object_type_bits(),"header_bits":profile.header_bits(),"inventory_item_bits":profile.inventory_item_bits(),"stat_encoding":profile.stat_encoding(),"minimum_players":minimum_players,"minimum_players_per_team":minimum_players_per_team,"maximum_players":maximum_players});
+                let scavenge = self.weapon_scavenge.for_application(application_id);
+                if scavenge != weapon_scavenge::WeaponScavenge::Off {
+                    configured["weapon_scavenge"] = json!(scavenge.describe());
+                }
+                self.record(configured, wall_secs)?;
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;
                 self.wire_profile = profile;

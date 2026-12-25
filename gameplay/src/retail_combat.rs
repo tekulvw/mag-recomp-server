@@ -964,8 +964,7 @@ impl RetailBulletProfile {
             _ => return Err("unsupported_bullet_weapon"),
         };
         let inventory = kit
-            .inventories
-            .get(usize::from(kit.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_inventory_index")?;
         let weapon = inventory.slots[usize::from(gear)];
         if fire_mode != 0
@@ -1396,6 +1395,7 @@ pub(crate) mod hospital_primary_tests {
             },
             primary: equipped,
             primary_equipped: true,
+            single: None,
         };
         for item in [4, 5, 6] {
             loadout.inventories[0].slots[0] = Some(item);

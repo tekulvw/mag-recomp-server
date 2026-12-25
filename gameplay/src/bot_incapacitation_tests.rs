@@ -60,7 +60,13 @@ pub(crate) fn generation(engine: &Engine<Vec<u8>>, id: u16) -> u32 {
 }
 
 /// Plan and commit one hit of `amount` HP on bot `id`, as the damage paths do.
-fn hit(engine: &mut Engine<Vec<u8>>, id: u16, amount: f32, kinetic: bool, now: Duration) {
+pub(crate) fn hit(
+    engine: &mut Engine<Vec<u8>>,
+    id: u16,
+    amount: f32,
+    kinetic: bool,
+    now: Duration,
+) {
     let damage = bullet(0x0380_0077, kinetic);
     let (model, downed) = engine.plan_bot_damage(id, amount, damage, now).unwrap();
     let generation = generation(engine, id);

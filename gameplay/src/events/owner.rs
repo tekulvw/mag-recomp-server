@@ -353,9 +353,10 @@ fn plan_owner_report<W: Write>(
                     });
                 }
                 if h.sequence > active.latest_owner_sequence && active.life.is_alive() {
-                    plan.combat.observed_primary = fields.primary;
-                    plan.combat.observed_secondary = fields.secondary;
-                    plan.combat.primary_equipped = fields.primary_equipped;
+                    let current = active.without_replaced_weapons(&fields);
+                    plan.combat.observed_primary = current.primary;
+                    plan.combat.observed_secondary = current.secondary;
+                    plan.combat.primary_equipped = current.primary_equipped;
                 }
                 if ctx.engine.source_frag_owner_updates()
                     && ctx.accepted_owner_route
@@ -1494,6 +1495,7 @@ fn plan_update_reply<W: Write>(
                 next_sequence,
                 now,
                 ctx.engine.wire_profile,
+                ctx.engine.marks_final_deaths(),
                 ctx.engine.collision_world.as_ref(),
                 ctx.engine.map_name(),
                 ctx.engine.bot_movement_body(),

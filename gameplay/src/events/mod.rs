@@ -233,6 +233,9 @@ struct ReplicationChanges {
     spawn_delta: Option<Vec<u8>>,
     wave_delta: Option<Vec<u8>>,
     damage_delta: Option<Vec<u8>>,
+    /// `damage_delta` as each client gets it, when the character's own client
+    /// gets another form than its peers.
+    split_update: Option<weapon_scavenge::CharacterPackets>,
     projectile_delta: Option<Vec<u8>>,
     dummy_delta: Option<Vec<u8>>,
     objective_delta: Option<Vec<u8>>,
@@ -250,6 +253,17 @@ struct ReplicationChanges {
 }
 
 impl ReplicationChanges {
+    /// This event's Character update as the acting `player`'s client gets it.
+    /// Its peers' form is kept for them when it differs.
+    fn character_packet(
+        &mut self,
+        packets: weapon_scavenge::CharacterPackets,
+        player: u16,
+    ) -> Vec<u8> {
+        let packet = packets.for_player(player).clone();
+        self.split_update = packets.is_split().then_some(packets);
+        packet
+    }
     fn history_packet(&self) -> Option<&Vec<u8>> {
         if self.ordered_health.is_some() {
             return None;
@@ -440,6 +454,12 @@ fn plan_message<W: Write>(
         }
         Ok(protocol::GameMessage::VehicleReport(report)) => {
             vehicle_collision::plan(ctx, plan, report)
+        }
+        // One of the right size was taken before it became an event.
+        Ok(protocol::GameMessage::Unknown { message_type, body })
+            if body.len() != 2 && ctx.engine.is_weapon_scavenge_message(message_type) =>
+        {
+            Ok(json!({"type":"malformed","error":"invalid_weapon_scavenge_length"}))
         }
         Ok(protocol::GameMessage::Unknown { message_type, body }) => Ok(
             crate::voice_diagnostics::unknown_message(message_type, body),
@@ -1646,9 +1666,15 @@ impl<W: Write> Engine<W> {
                 .chain(self.peers.values_mut())
                 .filter(|a| a.initial_objects.is_some())
             {
-                recipient.queue_shared(packet.clone());
+                let packet = plan.replication.split_update.as_ref().map_or_else(
+                    || packet.clone(),
+                    |split| split.view(&packet, recipient.reservation.player),
+                );
+                recipient.queue_shared(packet);
             }
         }
+        // The relay of this event's update to the peers follows the commit.
+        self.split_update = plan.replication.split_update;
         if let Some((index, turret)) = plan.ground_turret {
             let accepts = !turret.has_grant()
                 || (self.ground_vehicle_is_operational(index)

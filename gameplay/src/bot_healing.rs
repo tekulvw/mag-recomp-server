@@ -106,9 +106,7 @@ pub(crate) fn medkit_slot(
     team: TeamItem,
     kit: &replication::CharacterLoadout,
 ) -> Option<(u8, healing::HealItem)> {
-    let inventory = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?;
+    let inventory = kit.current_inventory()?;
     let slot = inventory.slots.iter().position(|s| *s == Some(team.id))? as u8;
     healing::HealItem::from_loadout_with_catalog(kit, slot, items)
         .ok()
@@ -882,20 +880,17 @@ impl<W: Write> Engine<W> {
                 };
             }
             let kit = &bot.target.loadout;
-            let item = kit
-                .inventories
-                .get(usize::from(kit.handle.inventory_index))
-                .and_then(|inventory| {
-                    inventory.slots.iter().enumerate().find_map(|(slot, _)| {
-                        healing::HealItem::from_loadout_with_catalog(
-                            kit,
-                            slot as u8,
-                            &self.item_catalog,
-                        )
-                        .ok()
-                        .map(|item| (slot as u8, item))
-                    })
-                });
+            let item = kit.current_inventory().and_then(|inventory| {
+                inventory.slots.iter().enumerate().find_map(|(slot, _)| {
+                    healing::HealItem::from_loadout_with_catalog(
+                        kit,
+                        slot as u8,
+                        &self.item_catalog,
+                    )
+                    .ok()
+                    .map(|item| (slot as u8, item))
+                })
+            });
             let equipment = item.map(|(slot, item)| {
                 (
                     kit.handle.update_id,
