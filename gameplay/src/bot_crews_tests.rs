@@ -3289,6 +3289,33 @@ fn ticks(engine: &mut World, from: u64, to: u64) {
     }
 }
 
+/// Nobody asked for this move yet, so it waits rather than cost a client its
+/// connection.
+#[test]
+fn a_gunner_makes_way_only_once_every_client_has_room_for_it() {
+    let (mut engine, bot) = manned(2);
+    let id = join(&mut engine, OTHERS);
+    engine.bot_registry.known_for_test(&id).insert(bot);
+    let peer = engine.peers.get_mut(&id).unwrap();
+    peer.pending_shared.clear();
+    let limit = peer.shared_queue_limit;
+    peer.pending_shared.extend(vec![Vec::new(); limit]);
+    walk(&mut engine, 1.);
+    ticks(&mut engine, 1000, 1200);
+    assert!(!engine.peers[&id].replication_backlogged);
+    assert_eq!(engine.peers[&id].pending_shared.len(), limit);
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+    assert_eq!(records(&engine, "bot_seat_refused").len(), 1, "said once");
+    // One place is enough.
+    let peer = engine.peers.get_mut(&id).unwrap();
+    peer.pending_shared.pop_front();
+    tick(&mut engine, 1200);
+    assert_eq!(bot_seat(&engine, bot), Some(1));
+    let peer = &engine.peers[&id];
+    assert_eq!(peer.pending_shared.len(), limit);
+    assert!(!peer.replication_backlogged);
+}
+
 #[test]
 fn a_gun_nobody_can_be_sent_to_says_why_once() {
     type Change = fn(&mut World);

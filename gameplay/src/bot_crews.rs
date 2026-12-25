@@ -1775,7 +1775,15 @@ impl<W: Write> Engine<W> {
         let Some(index) = post.hospital() else {
             return Ok(false);
         };
-        match self.plan_giving_way(crew.bot, index, may_stay, now) {
+        // Nobody has asked for the seat yet: it can wait for a client whose
+        // queue is full, which would else be disconnected.
+        let room = if may_stay {
+            self.room_for_seat_change()
+        } else {
+            Ok(())
+        };
+        let way = room.and_then(|()| self.plan_giving_way(crew.bot, index, may_stay, now));
+        match way {
             Ok(way) => {
                 if may_stay {
                     self.record_yield((index, crew), &way, reason, now, wall)?;

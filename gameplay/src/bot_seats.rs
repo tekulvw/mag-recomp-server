@@ -455,6 +455,19 @@ impl<W: Write> Engine<W> {
         Ok(WayOut::Outside(Box::new(leaving)))
     }
 
+    /// Whether every client that takes updates now has room for one more.
+    pub(crate) fn room_for_seat_change(&self) -> Result<(), &'static str> {
+        let gate = self.shared_drain_gate();
+        self.check_hospital_turret_queue(
+            self.active
+                .iter()
+                .chain(self.peers.values())
+                .filter(|actor| actor.initial_objects.is_some() && gate.admits(actor)),
+            1,
+            |_| 0,
+        )
+    }
+
     /// Record and take a way planned just before.
     pub(crate) fn give_way(
         &mut self,
