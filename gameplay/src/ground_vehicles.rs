@@ -1209,11 +1209,6 @@ impl Catalog {
     pub(crate) fn batch_count(&self) -> usize {
         self.vehicles.len().div_ceil(16)
     }
-    /// The creation batch vehicle `index` is sent in.
-    fn batch_of(&self, index: u16) -> Option<usize> {
-        let place = self.vehicles.iter().position(|v| v.index == index)?;
-        Some(place / 16)
-    }
     #[cfg(test)]
     pub(crate) fn batch(
         &self,
@@ -1318,18 +1313,6 @@ impl<W: io::Write> crate::Engine<W> {
         let driver = self.bot_driver(index)?;
         self.ground_vehicle_is_operational(index)
             .then_some(driver.bot)
-    }
-
-    /// Whether `actor`'s client has been sent vehicle `index`. Until then a
-    /// change of that vehicle would describe an object it has not created, and
-    /// the creation carries the present state.
-    pub(crate) fn knows_ground_vehicle(&self, actor: &crate::Active, index: u16) -> bool {
-        actor.initial_objects.is_some()
-            && self
-                .ground_vehicles
-                .as_ref()
-                .and_then(|catalog| catalog.batch_of(index))
-                .is_some_and(|batch| batch < actor.ground_vehicle_batch)
     }
 
     pub(crate) fn current_ground_vehicle(&self, index: u16) -> Option<Creation> {

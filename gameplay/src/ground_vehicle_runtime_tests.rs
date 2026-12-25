@@ -1327,7 +1327,16 @@ pub(crate) fn escort_driver_engine() -> Engine<Vec<u8>> {
     escort_driver_engine_from(acquisition_entry::acquisition_spawns())
 }
 
-fn escort_driver_engine_from(mut spawn_input: Value) -> Engine<Vec<u8>> {
+/// The same with a second Escort, 5, that waits to be spawned in the same place.
+pub(crate) fn two_escorts_engine() -> Engine<Vec<u8>> {
+    escorts_engine(acquisition_entry::acquisition_spawns(), true)
+}
+
+fn escort_driver_engine_from(spawn_input: Value) -> Engine<Vec<u8>> {
+    escorts_engine(spawn_input, false)
+}
+
+fn escorts_engine(mut spawn_input: Value, another: bool) -> Engine<Vec<u8>> {
     let mut engine = acquisition_entry::acquisition()
         .with_match_limits(1, 64)
         .unwrap();
@@ -1339,6 +1348,13 @@ fn escort_driver_engine_from(mut spawn_input: Value) -> Engine<Vec<u8>> {
             "index":16,"token":1016,"kind":"unsupported","active":false,
             "position":{"x":100.,"y":3.,"z":100.}
         }));
+    if another {
+        let map = &mut spawn_input["maps"][0];
+        map["spawn_count"] = json!(18);
+        let mut point = map["locations"][16].clone();
+        (point["index"], point["token"]) = (json!(17), json!(1017));
+        map["locations"].as_array_mut().unwrap().push(point);
+    }
     engine.spawn_catalog = Some(spawns(spawn_input).unwrap());
     let mut input = catalog(&engine);
     input["source"]["creation_scope"] = json!("native_vehicle_source_points");
@@ -1359,6 +1375,21 @@ fn escort_driver_engine_from(mut spawn_input: Value) -> Engine<Vec<u8>> {
         "source_family":35,"authored_active":false,"team":0
     }]);
     input["driver_seats"] = json!([{"vehicle_index":4,"seat":0,"maximum_speed_mps":20.}]);
+    if another {
+        for (list, index) in [
+            ("vehicles", "index"),
+            ("vehicle_sources", "vehicle_index"),
+            ("driver_seats", "vehicle_index"),
+        ] {
+            let mut row = input[list][0].clone();
+            row[index] = json!(5);
+            if list != "driver_seats" {
+                row["spawn_point_index"] = json!(17);
+                row["spawn_point_token"] = json!(1017);
+            }
+            input[list].as_array_mut().unwrap().push(row);
+        }
+    }
     let catalog =
         Catalog::from_json(&input.to_string(), engine.spawn_catalog.as_ref().unwrap()).unwrap();
     let source = catalog.vehicle(4).unwrap();

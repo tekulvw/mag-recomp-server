@@ -277,14 +277,18 @@ fn a_client_that_has_not_met_the_bot_is_told_only_who_owns_the_gun() {
             (u16::MAX, (5, 0x105, u16::MAX), None),
         ]
     );
-    // One that has not created the hospital yet is told nothing: its creation
-    // and the late join describe the seat as it is then.
+    // One that has not created the hospital yet is told the same. Its queue
+    // waits for that, and may hold a player's change of the seat before it.
     let (mut engine, bot) = fixture(2);
     engine.bot_registry.known_for_test(&id).clear();
     engine.active.as_mut().unwrap().created_bots.clear();
     engine.active.as_mut().unwrap().emplacement_creation = None;
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
-    assert!(queued(&engine).is_empty());
+    let [update] = &queued(&engine)[..] else {
+        panic!("one update");
+    };
+    assert_eq!(update.bunker, Some((5, bot, bot)));
+    assert!(engine.drain_shared(Vec::new(), 1).unwrap().is_empty());
 }
 
 #[test]

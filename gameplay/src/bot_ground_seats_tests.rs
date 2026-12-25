@@ -17,7 +17,7 @@ use crate::{
             dynamic_bodies::acquisition_gameplay_tests::delivery::delivery_fixture,
             ground_vehicle_runtime::{
                 domination_ground_driver::{driver_engine, ready_on_foot},
-                escort_driver_engine, ground_driver_relay,
+                escort_driver_engine, ground_driver_relay, two_escorts_engine,
             },
         },
     },
@@ -44,10 +44,17 @@ use VehicleFixture::{Apc, Escort};
 /// side on foot who has met everything, and one bot of its side on foot 5 m
 /// from it. Returns the vehicle's and the bot's index.
 pub(crate) fn fixture(kind: VehicleFixture) -> (Engine<Vec<u8>>, u16, u16) {
-    let (mut engine, vehicle) = match kind {
-        Escort => (escort_driver_engine(), 4),
-        Apc => (driver_engine(8), 8),
-    };
+    match kind {
+        Escort => fixture_in(escort_driver_engine(), kind, 4),
+        Apc => fixture_in(driver_engine(8), kind, 8),
+    }
+}
+
+fn fixture_in(
+    mut engine: Engine<Vec<u8>>,
+    kind: VehicleFixture,
+    vehicle: u16,
+) -> (Engine<Vec<u8>>, u16, u16) {
     crate::ground_turrets::tests::opt_in(&mut engine, vehicle);
     if kind == Apc {
         ready_on_foot(&mut engine, 0, 10);
@@ -1640,6 +1647,52 @@ fn a_client_that_stays_away_from_a_vehicle_is_told_whose_its_gun_is_in_the_end()
     assert_eq!(seen[own].guns[&vehicle], bot);
 }
 
+/// A client that is still being sent the vehicles creates them as they are then,
+/// and reads what waited for it afterwards. A player's change of the gun waits
+/// there, so a bot's after it has to as well.
+#[test]
+fn a_client_still_loading_the_vehicles_ends_with_the_guns_owner() {
+    const LOADING: u16 = 9;
+    for kind in [Escort, Apc] {
+        for stays in [true, false] {
+            let (mut engine, vehicle, bot) = fixture(kind);
+            let own = player(&engine);
+            let mut seen = Clients::default();
+            ready_on_foot(&mut engine, LOADING, 11);
+            issue_kits(&mut engine);
+            adopt_population(&mut engine, 8);
+            focus(&mut engine, own);
+            seen.catch_up(&mut engine);
+            let loading = engine.peers.values_mut().next().unwrap();
+            let batches = std::mem::take(&mut loading.ground_vehicle_batch);
+            assert!(batches > 0);
+            walk_to(&mut engine, [104., FLOOR, 96.], 1500);
+            assert_eq!(ask(&mut engine, &mut seen, vehicle, GUN, 1600), None);
+            assert_eq!(get_out(&mut engine, &mut seen, vehicle, GUN, 1700), None);
+            seat_bot(&mut engine, bot, vehicle, GUN, None);
+            if !stays {
+                engine.bot_leaves_vehicle(bot, "test", at(1800), 1).unwrap();
+            }
+            // It creates the vehicles.
+            let owner = gun_owner_now(&engine, vehicle);
+            assert_eq!(owner, if stays { bot } else { NOBODY });
+            let loading = engine.peers.values_mut().next().unwrap();
+            loading.ground_vehicle_batch = batches;
+            seen.0
+                .entry(LOADING)
+                .or_default()
+                .guns
+                .insert(vehicle, owner);
+            for step in 0..3 {
+                seen.catch_up(&mut engine);
+                assert_eq!(gun_owner_now(&engine, vehicle), owner);
+                assert_eq!(seen[LOADING].guns[&vehicle], owner, "{kind:?} {stays}");
+                tick(&mut engine, 1900 + 50 * step);
+            }
+        }
+    }
+}
+
 /// Players and bots take, change and leave seats at random, bots die, are
 /// replaced and come back, and clients come and go from their deploy screens,
 /// reading a little now and then. No client ever reads of two in one seat, none
@@ -1771,11 +1824,14 @@ fn a_client_that_has_not_met_the_bot_is_told_only_whose_gun_it_is() {
     engine.bot_leaves_vehicle(bot, "test", at(1100), 1).unwrap();
     seen.catch_up(&mut engine);
     assert_eq!((seen[0].guns[&vehicle], seen[0].seats.len()), (NOBODY, 0));
-    // One that is still being sent the vehicles is told nothing: they come
-    // with the gun as it is then.
-    engine.active.as_mut().unwrap().ground_vehicle_batch = 0;
+    // One that is still being sent the vehicles reads it once it has them.
+    let batches = std::mem::take(&mut engine.active.as_mut().unwrap().ground_vehicle_batch);
     seat_bot(&mut engine, bot, vehicle, GUN, None);
-    assert!(engine.active.as_ref().unwrap().pending_shared.is_empty());
+    seen.catch_up(&mut engine);
+    assert_eq!(seen[0].guns[&vehicle], NOBODY);
+    engine.active.as_mut().unwrap().ground_vehicle_batch = batches;
+    seen.catch_up(&mut engine);
+    assert_eq!((seen[0].guns[&vehicle], seen[0].seats.len()), (bot, 0));
 }
 
 #[test]
@@ -1918,6 +1974,89 @@ fn a_death_that_is_rolled_back_leaves_the_bot_its_gun() {
     assert_eq!(bot_seat(&engine, bot), Some((GUN, GUN)));
     assert!(gun(&engine, vehicle).bot_grant(bot, generation));
     assert_eq!(gun_owner_now(&engine, vehicle), bot);
+}
+
+/// Work that kills the gunner is prepared, dropped again and only then recorded.
+/// The vehicle's state it puts back was copied after the drop, with the grant.
+#[test]
+fn a_gunner_killed_by_a_volume_or_a_respawn_leaves_no_grant() {
+    for respawn in [false, true] {
+        let (mut engine, vehicle, bot) = fixture_in(two_escorts_engine(), Escort, 4);
+        // Dressed so that it can be hurt.
+        engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
+        let known = engine.bot_registry.bots.get_mut(&bot).unwrap();
+        known.target.loadout.inventories[0].slots[12] = Some(3);
+        seat_bot(&mut engine, bot, vehicle, GUN, None);
+        let place = feet(&engine, bot);
+        let mut native = engine.owned_acquisition_characters();
+        if respawn {
+            // A world with nothing in it that could stop a body.
+            let empty = json!({
+                "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+                "metadata":{"map_name":engine.map_name(),"build":"synthetic",
+                    "coverage":"complete","provenance":["synthetic"],"unknowns":[]},
+                "instances":[]
+            });
+            let empty = empty.to_string();
+            engine.collision_world = Some(
+                collision::CollisionWorld::from_bytes(empty.as_bytes(), Default::default())
+                    .unwrap(),
+            );
+            let runtime = engine.ground_runtime.as_ref().unwrap();
+            let spare = runtime.get(5).unwrap();
+            let request = acquisition_spawn_effects::RespawnRequest {
+                source: spare.key,
+                point: acquisition_ground_runtime::QualifiedRespawn {
+                    spawn_point_index: 17,
+                    spawn_point_token: 1017,
+                    active: true,
+                    pose: Pose {
+                        position: place,
+                        ..spare.pose
+                    },
+                },
+                initial: false,
+                physics: Default::default(),
+                filter_rows: [u32::MAX; 32],
+                now: at(1100),
+            };
+            let prepared = engine
+                .prepare_existing_acquisition_respawn(request, &native)
+                .unwrap();
+            assert!(gun(&engine, vehicle).has_grant());
+            engine
+                .record_existing_acquisition_respawn(prepared, &mut native, 1)
+                .unwrap();
+        } else {
+            let request = acquisition_volume_effects::VolumeRequest {
+                query: dynamic_collision::QueryBox {
+                    pose: dynamic_collision::Pose::at(
+                        [place.x, place.y + 0.9, place.z].map(f64::from),
+                    ),
+                    half_extents: [0.2; 3],
+                    radius: 0.05,
+                },
+                arguments: acquisition_volume_damage::Arguments {
+                    player_damage: -1.,
+                    ground_vehicle_damage: 0.,
+                    mine_damage: 0.,
+                    apply_to_team: -1,
+                },
+                row6: u32::MAX,
+                limits: Default::default(),
+                now: at(1100),
+            };
+            let prepared = engine.prepare_acquisition_volume(request, &native).unwrap();
+            assert!(gun(&engine, vehicle).has_grant());
+            engine
+                .record_acquisition_volume(prepared, &mut native, 1)
+                .unwrap();
+        }
+        assert_eq!(engine.bot_registry.bots[&bot].health, 0, "{respawn}");
+        assert_eq!(bot_seat(&engine, bot), None);
+        assert!(!gun(&engine, vehicle).has_grant(), "{respawn}");
+        assert_eq!(gun_owner_now(&engine, vehicle), NOBODY);
+    }
 }
 
 /// The grant would have to be refused: the bot must not give way for nothing.
