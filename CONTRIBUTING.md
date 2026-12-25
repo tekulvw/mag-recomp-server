@@ -37,6 +37,42 @@ check does not validate every constituent commit or change GitHub's generated
 when using other merge methods. Types such as `docs` and `ci` satisfy the title
 format without necessarily requesting a new artifact release.
 
+## The `v1` maintenance branch
+
+`v1` maintains the server for retail v1.0. It started from the gameplay 0.21.0
+release; `main` continues with retail 2.12 as version 1.0.0 and later. (The `v1`
+in the branch name and image tags is the game version, not a server version.)
+
+**What goes on `v1`:** fixes for retail v1.0, and changes its own CI needs.
+Features, 2.12 work, the portal and the Helm chart go to `main`, which releases
+the portal and the chart for both game versions. A portal or chart change on
+`v1` is checked but never released.
+
+**A fix both lines need** goes to `main` first. Then carry the squashed commit
+over in its own pull request with base `v1`:
+
+```sh
+git fetch origin
+git switch -c fix/NAME-v1 origin/v1
+git cherry-pick -x COMMIT_ON_MAIN
+```
+
+Keep its Conventional Commit title and name the original pull request in the
+body. Leave out changes to version files, changelogs and
+`.release-please-manifest.json`, and any `Release-As` footer. When live v1.0
+players cannot wait, fix `v1` first and open the pull request for `main` the
+same day. A fix only v1.0 needs goes to `v1` alone. Never merge one branch into
+the other: each has its own workflows, versions and changelogs.
+
+**A release** works as on `main`: Release Please keeps one pull request,
+`chore(v1): release patches`, and the maintainer alone reviews and merges it.
+Every commit type bumps only the patch number (gameplay 0.21.x, Medius 0.16.x),
+and `.github/scripts/check-v1-versions.sh` stops the release run on any other
+version. Nothing deploys by itself. See [docs/releasing.md](docs/releasing.md#the-v1-branch)
+for tags, image aliases and caches.
+
+## License
+
 New original project contributions are made under the root MIT license. Third-party
 code keeps its own attribution and terms. No contribution may grant rights in
 game resources that its author does not own.
