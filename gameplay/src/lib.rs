@@ -53,6 +53,7 @@ mod bot_cover;
 mod bot_cover_tests;
 mod bot_crews;
 mod bot_demolition;
+mod bot_vehicles;
 // Filled by the three-team bot work; declared here so it never edits this file.
 mod bot_escalation_objectives;
 mod bot_firearm_kd;
@@ -1568,6 +1569,7 @@ pub struct Engine<W: Write> {
     world_epoch: Option<Duration>,
     bot_registry: bot_registry::BotRegistry,
     bot_crews: bot_crews::Crews,
+    bot_vehicles: bot_vehicles::Vehicles,
     bot_perception: bot_perception::World,
     bot_cover: bot_cover::World,
     /// Spawn-route qualification jobs that run off the world tick.
@@ -3189,6 +3191,7 @@ impl<W: Write> Engine<W> {
                         json!(config.vehicle_wave_deadlines);
                     configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
                     configured["v212_bot_crews"] = json!(config.bot_crews.describe());
+                    self.describe_bot_escorts(config.bot_crews, &mut configured);
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
                     configured["v212_kill_box"] = json!(config.kill_box);

@@ -4374,6 +4374,7 @@ impl<W: Write> Engine<W> {
     /// Bots on their way to a seat stay, and forget it.
     pub(crate) fn clear_seated_bots(&mut self) {
         self.forget_crews();
+        self.forget_vehicles();
         let registry = &mut self.bot_registry;
         let seated: Vec<_> = registry
             .bots
@@ -4394,6 +4395,7 @@ impl<W: Write> Engine<W> {
     pub(super) fn clear_bot_world(&mut self) {
         self.bot_registry.bots.clear();
         self.forget_crews();
+        self.forget_vehicles();
         self.revoke_stale_bot_turrets();
         self.bot_registry.known.clear();
         self.bot_registry.stats_publication = Default::default();

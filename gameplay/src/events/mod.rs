@@ -995,7 +995,15 @@ impl<W: Write> Engine<W> {
             return Err(code);
         }
         let movement = plan.session.owner_movement;
+        let boards = plan
+            .session
+            .new_ground_seat
+            .flatten()
+            .filter(|_| plan.replication.seat_transition.is_some());
         let messages = self.commit_event(&event, decoded, plan, now)?;
+        if let Some(seat) = boards {
+            self.player_took_vehicle_seat(seat, now, wall_secs)?;
+        }
         if let Some(report) = movement {
             self.watch_owner_movement(report, now, wall_secs);
         }

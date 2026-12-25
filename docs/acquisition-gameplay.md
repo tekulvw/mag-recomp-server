@@ -221,7 +221,12 @@ The objective catalog has no interaction for an arrival objective, so the bot
 planner takes its place from this configuration: the centre of the arrival
 trigger the captured vehicle must reach. The side that owned the capture
 defends it, holding guard places around the trigger; the other side heads
-there on its attack places. Bots do not drive the captured vehicle.
+there on its attack places. Bots do not drive the captured vehicle by
+themselves; a test world can have one do it on request
+([bot-crews.md](bot-crews.md#a-bot-drives-an-escort-to-its-delivery)). Its bot
+reports the contact with the trigger as a player's client does, in a row of
+`acquisition_arrival_request` with `bot` instead of `player`, and the delivery
+rules above decide.
 
 A bot whose objective still has no place (no interaction, demolition or
 arrival trigger) backs off for the planner's stall interval and reports

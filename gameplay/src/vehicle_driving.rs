@@ -6,12 +6,15 @@
 //! plane. A vehicle's nose is its own +z, its left side is its own +x and a
 //! facing turns +z towards +x, as in placement requests and in the reports of
 //! a client that drives.
-#![cfg_attr(not(test), allow(dead_code))] // Waits for the tick that drives vehicles.
 use crate::{acquisition_ground_runtime::Pose, replication::CharacterPosition};
 use std::{sync::Arc, time::Duration};
 
 pub(crate) const CRUISE_MPS: f64 = 9.0;
 pub(crate) const WALKING_MPS: f64 = 1.5;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for the crews, which push past teammates")
+)]
 pub(crate) const CREEP_MPS: f64 = 1.0;
 
 /// How it gains and loses speed, m/s².
@@ -266,7 +269,7 @@ fn level_offset(facing: f64, left: f64, front: f64) -> [f64; 2] {
 }
 
 /// Facing, nose up and left side up, in radians, of a unit rotation.
-fn angles([x, y, z, w]: [f64; 4]) -> (f64, f64, f64) {
+pub(crate) fn angles([x, y, z, w]: [f64; 4]) -> (f64, f64, f64) {
     let nose = [
         2. * (x * z + w * y),
         2. * (y * z - w * x),
@@ -701,6 +704,10 @@ impl Drive {
     /// Go back this many metres along the line, then stand. It brakes first if
     /// it moves, goes at walking pace and no farther than the start of the
     /// line; the step after it stands goes forwards again as far as allowed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "for a vehicle whose road is blocked")
+    )]
     pub(crate) fn back_up(&mut self, metres: f64) {
         self.now.back = if metres > 0. {
             Some(metres)

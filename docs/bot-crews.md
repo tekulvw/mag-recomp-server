@@ -257,8 +257,8 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 ## Bots in vehicles
 
 **No bot gets into a vehicle by itself yet.** This is what the server does once one
-is put in an APC or an Escort. It has only synthetic tests **(not confirmed)** in a
-real game.
+is put in an APC or an Escort, by the test-only placement file. It has only synthetic
+tests **(not confirmed)** in a real game.
 
 - **A bot at the wheel drives for the server.** Every client is told that the server
   owns the vehicle, and never that the bot does. The bot at the gun is the gun's owner,
@@ -289,7 +289,49 @@ moves, and `shown_seat` when the bot takes a seat (0 is the wheel, 1 the gun).
 delivery has its `bot_seat` row inside the record of that tick, with `reason`
 `vehicle_let_everyone_out`. `bot_seat_refused` has `vehicle_index` as well.
 
+### A bot drives an Escort to its delivery
+
+Only when the test-only placement file asks
+([Having a bot drive a vehicle](retail-v212-integration.md#having-a-bot-drive-a-vehicle)),
+in Acquisition, with `MAG_GAMEPLAY_V212_BOT_CREWS=escorts`. **(not confirmed)** in a real
+game: it has synthetic tests and headless runs on real maps.
+
+- **It follows the road prepared for the vehicle** and is delivered when its front touches
+  the trigger box, as when a player drives. The road does not change on the way.
+- **It stops** 2 m short of a gate that still stands, of any other structure and of the gap
+  where a bridge is down; 2 m short of a teammate; and 3 m short of another vehicle. It
+  drives on when the way is free. It does not go round anything, and it does not push past a
+  teammate who stays there.
+- **It does not stop for enemies.** It runs them over, if the server has the vehicle
+  collision rules (`--vehicle-collision-rules`).
+- **You can take the wheel at any time**, also at full speed. The bot moves to another seat,
+  and the vehicle is yours where it is and as fast as it is.
+- **You walk up to it.** If you may have the wheel, it slows to walking pace while you come
+  nearer, for at most 10 seconds each time. While you are within 10 m, and for 3 seconds
+  after, the driver is shown in the back, so that your game offers you the wheel. When you
+  get in, it waits 2 seconds. An enemy or a player of another squad's APC does not slow it.
+- **The trip ends** when a player has the wheel, the driver dies or is taken out of the
+  match, the vehicle is destroyed or delivered, or the match has a result. The vehicle then
+  stays where it is.
+
+In the records, `bot_drive` has a `state`:
+
+| `state` | |
+|---|---|
+| `started` | with `length_m`, `closed_by` (the first objective on the road whose gate or bridge is not as it must be, or `null`) and `off_the_line_deg`, how far the vehicle is turned from the road |
+| `waiting` | `waits.for` is `road` (`waits.index` is the objective, `null` for a structure without one), `vehicle`, `teammate`, `player` (slowing for one) or `boarding` |
+| `moving` | nothing holds it any more |
+| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `vehicle_gone`, `stopped` or `match_ended` |
+| `refused` | it could not start; `reason` says why |
+
+All have `vehicle_index`, `generation`, `driver`, `driver_generation`, `route`, `why`
+(`requested`), `along_m` and `speed_mps`. `waiting` and `moving` are recorded at most once a
+second.
+
 ## Measurements
+
+Four Escorts driving at once cost 0.08 ms of a world tick on average and 0.10 ms in the
+99th percentile (`bots.vehicles`; three headless runs of 300 s on one map, on a Mac).
 
 How many guns bots reach on the real maps, and how long they take: not measured
 yet.

@@ -44,7 +44,7 @@ pub(crate) struct ArrivalRequest {
 
 /// The operational Escort of `chain` when its capture is complete and its
 /// Arrival is open; otherwise `None`.
-fn linked_escort(
+pub(crate) fn linked_escort(
     runtime: &Runtime,
     ground: &ground::Runtime,
     chain: &acquisition_control::Chain,
@@ -421,6 +421,94 @@ impl<W: Write> Engine<W> {
             self.acquisition_gameplay = Some(runtime);
         }
         Ok(vec![message])
+    }
+
+    /// The middle of the trigger box of an Arrival on the ground plane.
+    pub(crate) fn arrival_middle(&self, arrival_token: u32) -> Option<[f64; 2]> {
+        let setup = &self.acquisition_gameplay.as_ref()?.setup;
+        let [x, _, z] = setup.arrival_triggers.get(&arrival_token)?.centre;
+        Some([x.into(), z.into()])
+    }
+
+    /// Whether the upright line from `foot` meets the trigger box of an Arrival.
+    pub(crate) fn arrival_box_meets(
+        &self,
+        arrival_token: u32,
+        foot: [f64; 3],
+        height: f64,
+    ) -> bool {
+        let runtime = self.acquisition_gameplay.as_ref();
+        let trigger =
+            runtime.and_then(|runtime| runtime.setup.arrival_triggers.get(&arrival_token));
+        trigger.is_some_and(|trigger| trigger.overlaps_column(foot, height, 0.))
+    }
+
+    /// Whether the server has the container of an Arrival, which decides what
+    /// its delivery asks, and whether that is over a vehicle's origin.
+    pub(crate) fn arrival_container(
+        &self,
+        arrival_token: u32,
+        origin: crate::replication::CharacterPosition,
+    ) -> Option<(bool, bool)> {
+        let setup = &self.acquisition_gameplay.as_ref()?.setup;
+        let trigger = setup.arrival_triggers.get(&arrival_token)?;
+        let mut budget = setup.physics.query_limits.max_support_points;
+        let over = setup.arrival_static.as_ref().is_some_and(|scene| {
+            scene.positive_hit(origin, setup.filter_rows, &mut budget) == Ok(true)
+        });
+        Some((arrival_container_modelled(setup, trigger).ok()?, over))
+    }
+
+    /// Ask for the delivery of an Escort for the bot that drives it, as the
+    /// client of a player asks at the trigger. The request stays until the
+    /// objective tick takes it, so asking again does nothing meanwhile. An
+    /// answer other than the `last` one is recorded.
+    pub(crate) fn file_bot_arrival(
+        &mut self,
+        arrival_token: u32,
+        vehicle: Key,
+        driver: crate::bot_crews::Crew,
+        last: Option<Result<(), &'static str>>,
+        now: Duration,
+        wall: u64,
+    ) -> Result<Result<(), &'static str>, &'static str> {
+        let (runtime, ground) = (self.acquisition_gameplay.as_ref())
+            .zip(self.ground_runtime.as_ref())
+            .ok_or("acquisition_gameplay_unavailable")?;
+        let chains = runtime.setup.controller.chains();
+        let chain = chains.iter().find(|c| c.arrival_token == arrival_token);
+        let answer = match chain {
+            None => Err("acquisition_arrival_unknown"),
+            Some(_) if !runtime.started() => Err("acquisition_gameplay_not_started"),
+            Some(chain) => match linked_escort(runtime, ground, chain)? {
+                None => Err("acquisition_arrival_unavailable"),
+                Some(linked) if linked != vehicle => Err("acquisition_arrival_vehicle_not_linked"),
+                Some(_) => Ok(()),
+            },
+        };
+        if last != Some(answer) {
+            self.record(
+                json!({"op":"acquisition_arrival_request","timestamp_ms":now.as_millis() as u64,
+                    "bot":driver.bot,"bot_generation":driver.generation,
+                    "objective":arrival_token,"accepted":answer.is_ok(),"reason":answer.err(),
+                    "vehicle":vehicle.object_id()}),
+                wall,
+            )?;
+        }
+        if answer.is_ok()
+            && let Some(runtime) = &mut self.acquisition_gameplay
+        {
+            runtime
+                .arrival_requests
+                .entry(arrival_token)
+                .or_insert(ArrivalRequest {
+                    vehicle,
+                    player: driver.bot,
+                    generation: driver.generation,
+                    timestamp_ms: now.as_millis() as u32,
+                });
+        }
+        Ok(answer)
     }
 
     /// Outer errors are configuration faults; inner errors refuse the request.

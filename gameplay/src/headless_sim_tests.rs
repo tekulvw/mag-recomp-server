@@ -1,6 +1,6 @@
 //! Synthetic headless sim: profile selection, draining observers, per-tick
 //! timing and per-observer traffic accounting.
-use crate::headless_sim::{HeadlessSimOptions, MAX_SIM_EVENT_HZ};
+use crate::headless_sim::{DriveRoutes, HeadlessSimOptions, MAX_SIM_EVENT_HZ};
 use crate::tick_timing::Phase;
 use crate::*;
 use std::collections::BTreeMap;
@@ -143,6 +143,7 @@ fn options_default_to_one_observer_and_read_every_setting() {
             ("MAG_SIM_CLOCK", "wall"),
             ("MAG_SIM_STALL", "900@30"),
             ("MAG_SIM_START_MATCH", "1"),
+            ("MAG_SIM_DRIVE_ROUTES", "north, south"),
         ]),
     )
     .unwrap();
@@ -161,8 +162,11 @@ fn options_default_to_one_observer_and_read_every_setting() {
             realtime: false,
             stall: Some((900, 30)),
             start_match: true,
+            drive_routes: Some(DriveRoutes::Named(vec!["north".into(), "south".into()])),
         }
     );
+    let all = HeadlessSimOptions::from_lookup(60, lookup(&[("MAG_SIM_DRIVE_ROUTES", "all")]));
+    assert_eq!(all.unwrap().drive_routes, Some(DriveRoutes::All));
     let realtime =
         HeadlessSimOptions::from_lookup(900, lookup(&[("MAG_SIM_CLOCK", "realtime")])).unwrap();
     assert!(realtime.wall_clock && realtime.realtime);
@@ -186,6 +190,8 @@ fn invalid_options_fail_instead_of_falling_back() {
         ("MAG_SIM_CLOCK", "real"),
         ("MAG_SIM_STALL", "900@30"),
         ("MAG_SIM_START_MATCH", "yes"),
+        ("MAG_SIM_DRIVE_ROUTES", ""),
+        ("MAG_SIM_DRIVE_ROUTES", "north,,south"),
     ] {
         let error = HeadlessSimOptions::from_lookup(60, lookup(&[(name, value)])).unwrap_err();
         assert!(error.contains(name), "{name}={value:?}: {error}");

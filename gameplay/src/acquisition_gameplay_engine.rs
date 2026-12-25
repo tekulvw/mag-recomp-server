@@ -309,6 +309,19 @@ pub(crate) struct Runtime {
     pub(crate) arrival_requests: BTreeMap<u32, crate::acquisition_delivery::ArrivalRequest>,
 }
 impl Runtime {
+    /// LOCAL DIAGNOSTIC (headless simulation and test worlds only): see
+    /// `acquisition_structural::Runtime::queue_scripted_state`.
+    pub(crate) fn queue_structural_state(
+        &mut self,
+        index: u16,
+        state: ObjectiveState,
+    ) -> Result<(), &'static str> {
+        self.structural
+            .as_mut()
+            .ok_or("acquisition_structural_unavailable")?
+            .queue_scripted_state(index, state)
+    }
+
     pub(crate) fn from_setup(setup: Arc<Setup>) -> Self {
         Self {
             state: setup.state.clone(),
@@ -752,9 +765,8 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         self.acquisition_gameplay
             .as_mut()
-            .and_then(|runtime| runtime.structural.as_mut())
             .ok_or("acquisition_structural_unavailable")?
-            .queue_scripted_state(index, state)
+            .queue_structural_state(index, state)
     }
 
     pub(crate) fn tick_acquisition_objectives(

@@ -328,7 +328,6 @@ impl<W: Write> Engine<W> {
     /// Whether `actor` could have `seat` of `vehicle` if it were at the door
     /// and any bot in its way had moved: [`Self::ground_mount_denial`] without
     /// where the player is and what its client still has to confirm.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for bot drivers"))]
     pub(crate) fn may_have_ground_seat(
         &self,
         actor: &Active,

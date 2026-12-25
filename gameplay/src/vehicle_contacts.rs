@@ -6,7 +6,6 @@
 //! body meets the area the vehicle's outline sweeps, and
 //! [`Engine::run_over`] does one of them the damage a player's report would.
 //! See docs/vehicle-impact-damage.md, "Vehicles driven by bots".
-#![cfg_attr(not(test), allow(dead_code))] // Called once bots drive (`docs/superpowers/plans/2026-12-25-bot-drivers.md`, Task 7).
 use crate::{
     actor_collision::{ActorGrid, Bounds},
     bot_crews::Crew,

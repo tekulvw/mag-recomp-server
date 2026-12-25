@@ -205,15 +205,23 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
         OptIn,
         live::{BotCrews, LiveConfig},
     };
-    let turrets = BotCrews { turrets: true };
+    let turrets = BotCrews {
+        turrets: true,
+        ..Default::default()
+    };
+    let escorts = BotCrews {
+        escorts: true,
+        ..Default::default()
+    };
     for (setting, protocol, crews, recorded) in [
         (None, 1793, BotCrews::default(), Some(json!([]))),
         (Some("turrets"), 1793, turrets, Some(json!(["turrets"]))),
+        (Some("escorts"), 1793, escorts, Some(json!(["escorts"]))),
         (Some("turrets"), 1740, BotCrews::default(), None),
     ] {
         let mut engine = engine();
         let config = LiveConfig::default()
-            .with_vehicles(Some("emplacement,turret"), None, None)
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
             .unwrap()
             .with_bot_crews(setting)
             .unwrap();

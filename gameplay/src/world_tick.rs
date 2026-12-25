@@ -52,6 +52,11 @@ impl<W: Write> Engine<W> {
                 Phase::Bots,
                 timed!(self, Phase::BotsCrews, self.tick_bot_crews(now, wall))
             )?;
+            timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsVehicles, self.tick_bot_vehicles(now, wall))
+            )?;
             timed!(self, Phase::Perception, self.tick_bot_perception(now, wall))?;
             timed!(self, Phase::SimWorkerWait, {
                 self.wait_bot_cover_builds();

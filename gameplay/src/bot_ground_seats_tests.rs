@@ -79,7 +79,7 @@ fn fixture_in(
 }
 
 /// A body for people, and one for every ground vehicle of either fixture.
-fn bodies() -> dynamic_collision_runtime::Resources {
+pub(crate) fn bodies() -> dynamic_collision_runtime::Resources {
     use dynamic_collision_runtime::{RuntimeBindings, VehicleBinding};
     let mut donor = delivery_fixture();
     let catalog = donor.dynamic_body_resources.take().unwrap().catalog;
@@ -120,7 +120,7 @@ fn issue_kits(engine: &mut Engine<Vec<u8>>) {
 }
 
 /// Every connected player has been shown `bot`.
-fn meet(engine: &mut Engine<Vec<u8>>, bot: u16) {
+pub(crate) fn meet(engine: &mut Engine<Vec<u8>>, bot: u16) {
     for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
         actor.created_bots.insert(bot);
         let id = &actor.reservation.id;
@@ -129,7 +129,7 @@ fn meet(engine: &mut Engine<Vec<u8>>, bot: u16) {
 }
 
 /// Another bot of the vehicle's side, on foot in the open.
-fn another_bot(engine: &mut Engine<Vec<u8>>, bot: u16, squad: u16) -> u16 {
+pub(crate) fn another_bot(engine: &mut Engine<Vec<u8>>, bot: u16, squad: u16) -> u16 {
     let index = *engine.bot_registry.bots.keys().next_back().unwrap() + 1;
     let mut other = engine.bot_registry.bots[&bot].clone();
     other.target.object_index = index;
@@ -200,12 +200,17 @@ fn no_room(engine: &mut Engine<Vec<u8>>) {
 }
 
 /// The rotation by `degrees` about `axis`.
-fn turned(axis: [f32; 3], degrees: f32) -> [f32; 4] {
+pub(crate) fn turned(axis: [f32; 3], degrees: f32) -> [f32; 4] {
     let (sin, cos) = (degrees.to_radians() / 2.).sin_cos();
     [axis[0] * sin, axis[1] * sin, axis[2] * sin, cos]
 }
 
-fn put_vehicle(engine: &mut Engine<Vec<u8>>, vehicle: u16, at: [f32; 3], rotation: [f32; 4]) {
+pub(crate) fn put_vehicle(
+    engine: &mut Engine<Vec<u8>>,
+    vehicle: u16,
+    at: [f32; 3],
+    rotation: [f32; 4],
+) {
     let runtime = engine.ground_runtime.as_mut().unwrap();
     let key = runtime.get(vehicle).unwrap().key;
     let pose = Pose {
@@ -217,17 +222,17 @@ fn put_vehicle(engine: &mut Engine<Vec<u8>>, vehicle: u16, at: [f32; 3], rotatio
 
 /// What one player's client believes, from what it was sent.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Client {
+pub(crate) struct Client {
     /// Where it shows each character: (vehicle, seat), or None on foot or dead.
     seats: BTreeMap<u16, Option<(u8, u8)>>,
     places: BTreeMap<u16, CharacterPosition>,
     wheels: BTreeMap<u16, u16>,
     guns: BTreeMap<u16, u16>,
-    vehicles: BTreeMap<u16, CharacterPosition>,
+    pub(crate) vehicles: BTreeMap<u16, CharacterPosition>,
 }
 
 impl Client {
-    fn read(&mut self, wire: &[u8], profile: wire_profile::WireProfile) {
+    pub(crate) fn read(&mut self, wire: &[u8], profile: wire_profile::WireProfile) {
         let Ok(update) = ObjectUpdate::decode_with_profile(wire, profile) else {
             return;
         };
@@ -367,11 +372,11 @@ fn read_place(bits: &mut BitReader<'_>) -> CharacterPosition {
     CharacterPosition { x, y, z }
 }
 
-fn player(engine: &Engine<Vec<u8>>) -> u16 {
+pub(crate) fn player(engine: &Engine<Vec<u8>>) -> u16 {
     engine.active.as_ref().unwrap().reservation.player
 }
 
-fn focus(engine: &mut Engine<Vec<u8>>, player: u16) {
+pub(crate) fn focus(engine: &mut Engine<Vec<u8>>, player: u16) {
     let id = format!("synthetic-reservation-{player:04}");
     if engine.active.as_ref().unwrap().reservation.id != id {
         let next = engine.peers.remove(&id).unwrap();
@@ -382,7 +387,7 @@ fn focus(engine: &mut Engine<Vec<u8>>, player: u16) {
 
 /// The clients of all connected players. Reading one that is not there fails.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Clients(BTreeMap<u16, Client>);
+pub(crate) struct Clients(pub(crate) BTreeMap<u16, Client>);
 
 impl std::ops::Index<u16> for Clients {
     type Output = Client;
@@ -432,7 +437,7 @@ fn update(engine: &mut Engine<Vec<u8>>, now: u64) -> Vec<OutboundMessage> {
 }
 
 /// The active player is on foot at `to`, and its client says so.
-fn walk_to(engine: &mut Engine<Vec<u8>>, to: [f32; 3], now: u64) {
+pub(crate) fn walk_to(engine: &mut Engine<Vec<u8>>, to: [f32; 3], now: u64) {
     let actor = engine.active.as_mut().unwrap();
     actor.tracking.server_position(
         position(to),
@@ -502,7 +507,7 @@ fn seat_request(
 }
 
 /// The active player presses the key for `seat`; the refusal, if any.
-fn ask(
+pub(crate) fn ask(
     engine: &mut Engine<Vec<u8>>,
     seen: &mut Clients,
     vehicle: u16,
@@ -522,7 +527,7 @@ fn get_out(
     seat_request(engine, seen, (false, vehicle, seat), now)
 }
 
-fn in_seat(vehicle_index: u16, seat: u8) -> PassengerSeat {
+pub(crate) fn in_seat(vehicle_index: u16, seat: u8) -> PassengerSeat {
     PassengerSeat {
         vehicle_index,
         seat,
@@ -536,12 +541,12 @@ fn seat_bot(engine: &mut Engine<Vec<u8>>, bot: u16, vehicle: u16, seat: u8, show
 }
 
 /// (held, shown) of a bot aboard.
-fn bot_seat(engine: &Engine<Vec<u8>>, bot: u16) -> Option<(u8, u8)> {
+pub(crate) fn bot_seat(engine: &Engine<Vec<u8>>, bot: u16) -> Option<(u8, u8)> {
     let held = engine.bot_registry.bots.get(&bot)?.seat?;
     Some((held.seat.number(), held.shown().number()))
 }
 
-fn own_seat(engine: &Engine<Vec<u8>>) -> Option<u8> {
+pub(crate) fn own_seat(engine: &Engine<Vec<u8>>) -> Option<u8> {
     let actor = engine.active.as_ref().unwrap();
     actor.ground_seat.map(|seat| seat.seat)
 }
@@ -561,7 +566,7 @@ fn gun_owner_now(engine: &Engine<Vec<u8>>, vehicle: u16) -> u16 {
     snapshot.turret_owner.unwrap()
 }
 
-fn feet(engine: &Engine<Vec<u8>>, bot: u16) -> CharacterPosition {
+pub(crate) fn feet(engine: &Engine<Vec<u8>>, bot: u16) -> CharacterPosition {
     engine.bot_registry.bots[&bot]
         .target
         .runtime
@@ -1046,7 +1051,7 @@ fn a_bot_of_the_owning_squad_keeps_its_seat_from_other_squads() {
 
 /// The APC fixture as the insertion of squad 1 only: its eight places are held
 /// for that squad, and the player is of squad 0.
-fn squad_owned() -> (Engine<Vec<u8>>, u16, u16) {
+pub(crate) fn squad_owned() -> (Engine<Vec<u8>>, u16, u16) {
     let mut engine =
         crate::spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::
             squad_owned_apc_engine();

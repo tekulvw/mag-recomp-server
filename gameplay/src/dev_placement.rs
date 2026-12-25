@@ -13,7 +13,7 @@
 //! nothing. Every request gets one `op: dev_placement` record saying what was
 //! done or why it was refused.
 //!
-//! Four modes, each through a placement the server already uses:
+//! Five modes, each through a placement the server already uses:
 //!
 //! - On foot (no `vehicle`): the same push the Acquisition spawn blockers and
 //!   `--development-spawn-correction` send, one ordinary Character update
@@ -37,6 +37,8 @@
 //!   nobody sits in, forced the same way.
 //! - `"bot": {"index": N, "hold_seconds": S}`: holds one bot still, placed
 //!   first if asked (see [`bot`]).
+//! - `"drive": {"vehicle": V, "route": "NAME"}`: a bot drives a vehicle down a
+//!   prepared road (see [`drive`]).
 //!
 //! Map axes: north is +z and west is +x. `yaw_deg` is the facing in degrees
 //! from +z (north) towards +x (west): 0 north, 90 west, 180 south, 270 east.
@@ -113,6 +115,9 @@ pub struct Request {
     /// Bot mode: place the bot ahead of a player instead of at `position`.
     #[serde(default)]
     pub in_front_of_player: Option<bot::InFrontOf>,
+    /// Drive mode: a bot drives a vehicle down a prepared road.
+    #[serde(default)]
+    pub drive: Option<drive::DriveRequest>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -152,6 +157,9 @@ impl Request {
             return Err("invalid_reservation_prefix");
         }
         let targeted = self.player.is_some() || self.reservation_prefix.is_some();
+        if let Some(drive) = &self.drive {
+            return drive.check(self, targeted);
+        }
         if let Some(bot) = self.bot {
             return bot.check(self, targeted);
         }
@@ -345,6 +353,7 @@ enum Plan {
         packet: Vec<u8>,
     },
     Bot(bot::BotPlan),
+    Drive(drive::DrivePlan),
 }
 struct Occupant {
     id: String,
@@ -436,8 +445,12 @@ impl<W: Write> Engine<W> {
             "snap_to_ground":request.snap_to_ground,
             "vehicle":request.vehicle.map(|v| json!({"mode":v.mode,"index":v.index})),
             "timestamp_ms":now.as_millis() as u64});
-        let planned = match request.bot {
-            Some(bot) => {
+        let planned = match (request.bot, &request.drive) {
+            (_, Some(drive)) => {
+                record["drive"] = json!(drive);
+                self.plan_dev_drive(drive, now, &mut record)
+            }
+            (Some(bot), None) => {
                 record["bot"] = json!({"index":bot.index,"hold_seconds":bot.hold_seconds,
                     "release":bot.release});
                 if let Some(gun) = bot.gun {
@@ -450,7 +463,7 @@ impl<W: Write> Engine<W> {
                 );
                 self.plan_dev_bot(request, bot, now, &mut record)
             }
-            None => self.plan_dev_placement(request, now, &mut record),
+            (None, None) => self.plan_dev_placement(request, now, &mut record),
         };
         match planned {
             Err(reason) => {
@@ -462,6 +475,11 @@ impl<W: Write> Engine<W> {
                 record["outcome"] = json!("applied");
                 self.record(record, wall)?;
                 self.commit_dev_bot(plan, request, now, wall)?;
+            }
+            Ok(Plan::Drive(plan)) => {
+                record["outcome"] = json!("applied");
+                self.record(record, wall)?;
+                self.commit_dev_drive(plan, now, wall)?;
             }
             Ok(plan) => {
                 record["outcome"] = json!("applied");
@@ -808,8 +826,8 @@ impl<W: Write> Engine<W> {
                 }
                 self.broadcast_bot_packet(packet);
             }
-            // Committed by `commit_dev_bot`.
-            Plan::Bot(_) => (),
+            // Committed by `commit_dev_bot` and `commit_dev_drive`.
+            Plan::Bot(_) | Plan::Drive(_) => (),
         }
     }
 
@@ -931,6 +949,8 @@ impl<W: Write> Engine<W> {
 
 #[path = "dev_placement_bot.rs"]
 pub mod bot;
+#[path = "dev_placement_drive.rs"]
+pub mod drive;
 
 #[cfg(test)]
 #[path = "dev_placement_tests.rs"]

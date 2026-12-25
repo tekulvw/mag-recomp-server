@@ -8,7 +8,7 @@ pub(crate) fn delivery_fixture() -> Engine<Vec<u8>> {
 }
 
 /// `container` adds the synthetic roof over the first two Arrival triggers.
-fn delivery_fixture_with_container(container: bool) -> Engine<Vec<u8>> {
+pub(crate) fn delivery_fixture_with_container(container: bool) -> Engine<Vec<u8>> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
         "mag-delivery-fixture-{}-{}.json",

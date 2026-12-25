@@ -345,7 +345,8 @@ impl Book {
     }
 }
 
-fn standing(state: Option<replication::ObjectiveState>) -> bool {
+/// Whether a structure in this state stands in the way (or carries a road).
+pub(crate) fn standing(state: Option<replication::ObjectiveState>) -> bool {
     use replication::ObjectiveState::*;
     matches!(
         state,

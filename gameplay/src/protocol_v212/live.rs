@@ -111,8 +111,9 @@ pub const ORDER_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_ORDER_HOLD_MS";
 /// [`LiveConfig::team_damage_scale`]).
 pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// The vehicle and turret crews bots form, `,`-separated: `turrets` (bots man
-/// bunker turrets). Unset or empty: none. `escorts`, `apcs` and `rockets` are
-/// planned but not built, so they refuse startup, as unknown names do (see
+/// bunker turrets), `escorts` (a bot drives an Escort to its delivery when the
+/// test-world placement file asks). Unset or empty: none. `apcs` and `rockets`
+/// are planned but not built, so they refuse startup, as unknown names do (see
 /// [`BotCrews`]).
 pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
 /// `0`: nobody dies for leaving the world (see [`LiveConfig::kill_box`]).
@@ -344,6 +345,8 @@ pub struct LiveConfig {
 pub struct BotCrews {
     /// Bots man bunker turrets.
     pub turrets: bool,
+    /// Bots drive Escorts along prepared roads (`bot_vehicles`).
+    pub escorts: bool,
 }
 impl BotCrews {
     /// Parses [`BOT_CREWS_ENV`] (unset or blank: no crews).
@@ -355,7 +358,8 @@ impl BotCrews {
         for name in list.split(',') {
             match name.trim() {
                 "turrets" => crews.turrets = true,
-                "escorts" | "apcs" | "rockets" => return Err("v212_bot_crews_not_built"),
+                "escorts" => crews.escorts = true,
+                "apcs" | "rockets" => return Err("v212_bot_crews_not_built"),
                 _ => return Err("unknown_v212_bot_crews"),
             }
         }
@@ -363,7 +367,10 @@ impl BotCrews {
     }
     /// The crews switched on, for records.
     pub fn describe(self) -> Vec<&'static str> {
-        self.turrets.then_some("turrets").into_iter().collect()
+        [(self.turrets, "turrets"), (self.escorts, "escorts")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect()
     }
 }
 
@@ -745,12 +752,16 @@ impl LiveConfig {
     }
     /// Selects the crews bots form ([`BotCrews::parse`]). Call it after
     /// [`Self::with_vehicles`]: turret crews need the `emplacement` and
-    /// `turret` families, or no client could show or take the gun.
+    /// `turret` families, or no client could show or take the gun, and drivers
+    /// need the `ground` family.
     pub fn with_bot_crews(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         let crews = BotCrews::parse(value)?;
         let sent = self.indices.vehicles();
         if crews.turrets && !(sent.emplacements() && sent.turrets()) {
             return Err("v212_bot_crews_require_emplacement_and_turret");
+        }
+        if crews.escorts && !sent.ground() {
+            return Err("v212_bot_crews_require_ground");
         }
         self.bot_crews = crews;
         Ok(self)

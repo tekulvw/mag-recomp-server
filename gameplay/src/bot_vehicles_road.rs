@@ -1,0 +1,383 @@
+//! What a vehicle's rays and outline meet on its road: the ground under its
+//! wheels, closed gates, placed structures, teammates and other vehicles.
+//!
+//! Places on the road are given as [`Drive::along`] counts them: the middle of
+//! the body where its front touches. The front itself is half a length farther.
+use super::*;
+use crate::{
+    bot_structure_collision::{StructureObstacles, objective_of},
+    collision::CollisionWorld,
+    vehicle_routes::Need,
+};
+
+pub(crate) type Outline = [[f64; 2]; 4];
+
+/// How far apart the outlines are that it looks between, and how far one look
+/// for people goes: a road hardly bends in that.
+const LOOK_EVERY_M: f64 = 1.0;
+const PEOPLE_EVERY_M: f64 = 3.0;
+/// The rays from the front go this high over the road.
+pub(super) const HEIGHTS_M: [f64; 2] = [0.5, 1.5];
+/// Where ground is looked for, above and below the height of the line.
+const GROUND_ABOVE_M: f64 = 1.5;
+const GROUND_BELOW_M: f64 = 2.5;
+/// The upper edge of the body over the road, for the people it meets.
+pub(super) const BODY_HEIGHT_M: f64 = 2.5;
+/// The strip along the front that must be free of teammates. One who stands
+/// beside the body doesn't hold it.
+const FRONT_STRIP_M: f64 = 0.5;
+/// Vehicles farther up or down than this are on another level.
+const LEVEL_M: f64 = 3.0;
+
+/// A look that couldn't be finished. What is there is unknown.
+pub(super) const NOT_LOOKED: &str = "vehicle_look_out_of_work";
+
+/// The map and the structures that stand on it now.
+#[derive(Clone, Copy)]
+pub(super) struct Level<'a> {
+    pub map: Option<&'a CollisionWorld>,
+    pub structures: Option<&'a StructureObstacles>,
+}
+
+/// The pairs of places between `from` and `to` one look goes from and to. They
+/// lie on a fixed grid, so that a stop stays where it is as the vehicle nears it.
+fn looks(from: f64, to: f64, every: f64) -> impl Iterator<Item = (f64, f64)> {
+    let mut at = from;
+    std::iter::from_fn(move || {
+        let here = at;
+        at = ((here / every + 1e-6).floor() + 1.) * every;
+        (here < to).then_some((here, at))
+    })
+}
+
+fn front_points(drive: &Drive, half_length: f64, s: f64) -> [[f64; 3]; 6] {
+    let [left, right, ..] = drive.outline(s);
+    let floor = drive.track().at(s + half_length)[1];
+    let middle = [(left[0] + right[0]) / 2., (left[1] + right[1]) / 2.];
+    let across = [left, middle, right];
+    std::array::from_fn(|i| {
+        let [x, z] = across[i % 3];
+        [x, floor + HEIGHTS_M[i / 3], z]
+    })
+}
+
+impl Level<'_> {
+    /// The highest ground at a point, near its height.
+    pub fn ground(
+        &self,
+        [x, y, z]: [f64; 3],
+        counts: impl Fn(&str) -> bool,
+        work: &mut usize,
+    ) -> Result<Option<f64>, &'static str> {
+        let (start, end) = ([x, y + GROUND_ABOVE_M, z], [x, y - GROUND_BELOW_M, z]);
+        let map = match self.map {
+            Some(map) => map
+                .raycast_segment_bounded(start, end, work)
+                .map_err(|_| NOT_LOOKED)?
+                .nearest
+                .map(|hit| hit.position[1]),
+            None => None,
+        };
+        let placed = match self.structures {
+            Some(structures) => structures
+                .raycast_among(start, end, work, counts)
+                .map_err(|_| NOT_LOOKED)?
+                .map(|((_, hit, _), _)| hit[1]),
+            None => None,
+        };
+        Ok(map.into_iter().chain(placed).reduce(f64::max))
+    }
+
+    /// What a line meets and where: the map, a structure that `counts`, or both.
+    pub fn crossed(
+        &self,
+        start: [f64; 3],
+        end: [f64; 3],
+        counts: impl Fn(&str) -> bool,
+    ) -> Vec<(String, [f64; 3])> {
+        let map = self.map.and_then(|map| {
+            let mut work = GATE_WORK;
+            let hit = map.raycast_segment_bounded(start, end, &mut work).ok()?;
+            hit.nearest.map(|hit| ("map".to_owned(), hit.position))
+        });
+        let placed = self.structures.and_then(|structures| {
+            let mut work = GATE_WORK;
+            let hit = structures.raycast_among(start, end, &mut work, counts);
+            hit.ok()?.map(|((_, at, _), label)| (label.to_owned(), at))
+        });
+        map.into_iter().chain(placed).collect()
+    }
+
+    /// The first place from `from` to `to` where the front meets a structure
+    /// that `counts`, and the structure's label.
+    fn structure_ahead(
+        &self,
+        drive: &Drive,
+        half_length: f64,
+        [from, to]: [f64; 2],
+        counts: impl Fn(&str) -> bool,
+        work: &mut usize,
+    ) -> Result<Option<(f64, &str)>, &'static str> {
+        let Some(structures) = self.structures else {
+            return Ok(None);
+        };
+        let end = drive.track().length() - half_length;
+        let mut near = front_points(drive, half_length, from);
+        for (here, next) in looks(from, to.min(end), LOOK_EVERY_M) {
+            let next = next.min(end);
+            let far = front_points(drive, half_length, next);
+            let both = || near.iter().chain(&far);
+            let min = std::array::from_fn(|i| both().map(|p| p[i]).fold(f64::INFINITY, f64::min));
+            let max =
+                std::array::from_fn(|i| both().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max));
+            if structures.any_near(min, max) {
+                let mut first: Option<(f64, &str)> = None;
+                for (start, end) in near.iter().zip(far).filter(|(start, end)| *start != end) {
+                    let hit = structures
+                        .raycast_among(*start, end, work, &counts)
+                        .map_err(|_| NOT_LOOKED)?;
+                    if let Some(((part, ..), label)) = hit
+                        && first.is_none_or(|(least, _)| part < least)
+                    {
+                        first = Some((part, label));
+                    }
+                }
+                if let Some((part, label)) = first {
+                    return Ok(Some((here + (next - here) * part, label)));
+                }
+            }
+            near = far;
+        }
+        Ok(None)
+    }
+
+    /// The last place from `from` to `to` before nothing carries the front.
+    fn gap_ahead(
+        &self,
+        drive: &Drive,
+        half_length: f64,
+        [from, to]: [f64; 2],
+        work: &mut usize,
+    ) -> Result<Option<f64>, &'static str> {
+        for (here, next) in looks(from, to, LOOK_EVERY_M) {
+            let front = drive.track().at(next + half_length);
+            if self.ground(front, |_| true, work)?.is_none() {
+                return Ok(Some(here));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Where the closed gates of a road are. Finding them takes a look along the
+/// whole road, so it is done again only when a structure or a need changes.
+#[derive(Debug, Default)]
+pub(super) struct Gates {
+    seen: Option<((u64, u32), Vec<Need>)>,
+    /// By place, nearest first.
+    ahead: Vec<(f64, u16)>,
+    /// A closed one nothing on the road shows the place of.
+    nowhere: Option<u16>,
+}
+
+impl Gates {
+    /// `closed` are the needs that don't hold now.
+    pub fn look(&mut self, level: Level, drive: &Drive, half_length: f64, closed: Vec<Need>) {
+        let key = level.structures.map_or((0, 0), StructureObstacles::key);
+        if self
+            .seen
+            .as_ref()
+            .is_some_and(|(seen, needs)| *needs == closed && (*seen == key || needs.is_empty()))
+        {
+            return;
+        }
+        self.ahead.clear();
+        self.nowhere = None;
+        for need in &closed {
+            let find = |part: [f64; 2]| {
+                let mut work = GATE_WORK;
+                if need.destroyed {
+                    let its = |label: &str| objective_of(label) == Some(need.objective);
+                    level
+                        .structure_ahead(drive, half_length, part, its, &mut work)
+                        .map(|found| found.map(|(place, _)| place))
+                } else {
+                    level.gap_ahead(drive, half_length, part, &mut work)
+                }
+            };
+            let (here, end) = (drive.along(), drive.track().length() - half_length);
+            match find([here, end]) {
+                Ok(Some(place)) => self.ahead.push((place, need.objective)),
+                // Behind the vehicle it holds nobody up any more.
+                Ok(None) if matches!(find([0., here]), Ok(Some(_))) => {}
+                _ => self.nowhere = Some(need.objective),
+            }
+        }
+        self.ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.seen = Some((key, closed));
+    }
+
+    /// The nearest closed one the front hasn't passed.
+    pub fn nearest(&self, along: f64) -> Option<(f64, u16)> {
+        self.ahead
+            .iter()
+            .copied()
+            .find(|(place, _)| *place >= along)
+    }
+
+    pub fn nowhere(&self) -> Option<u16> {
+        self.nowhere
+    }
+}
+
+/// The strip along the front of an outline.
+fn front_strip([left, right, rear_right, rear_left]: Outline) -> Outline {
+    let back = |front: [f64; 2], rear: [f64; 2]| {
+        let (x, z) = (rear[0] - front[0], rear[1] - front[1]);
+        let part = FRONT_STRIP_M / x.hypot(z).max(FRONT_STRIP_M);
+        [front[0] + x * part, front[1] + z * part]
+    };
+    [left, right, back(right, rear_right), back(left, rear_left)]
+}
+
+/// Whether two outlines have a point in common.
+fn overlap(a: &Outline, b: &Outline) -> bool {
+    let apart = |of: &Outline| {
+        (0..4).any(|i| {
+            let (from, to) = (of[i], of[(i + 1) % 4]);
+            let across = [from[1] - to[1], to[0] - from[0]];
+            let reach = |outline: &Outline| {
+                outline
+                    .iter()
+                    .map(|p| p[0] * across[0] + p[1] * across[1])
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| {
+                        (low.min(v), high.max(v))
+                    })
+            };
+            let ((a_low, a_high), (b_low, b_high)) = (reach(a), reach(b));
+            a_high < b_low || b_high < a_low
+        })
+    };
+    !apart(a) && !apart(b)
+}
+
+/// The outline of a body of these half extents in a pose, on the ground plane.
+fn outline_of(pose: Pose, [half_width, half_length]: [f64; 2]) -> Outline {
+    let [x, y, z, w] = pose.rotation.map(f64::from);
+    let facing = (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y));
+    let (sin, cos) = facing.sin_cos();
+    [(1., 1.), (-1., 1.), (-1., -1.), (1., -1.)].map(|(left, front)| {
+        let (left, front) = (left * half_width, front * half_length);
+        [
+            f64::from(pose.position.x) + left * cos + front * sin,
+            f64::from(pose.position.z) + front * cos - left * sin,
+        ]
+    })
+}
+
+impl<W: Write> Engine<W> {
+    pub(super) fn level(&self) -> Level<'_> {
+        let map = self.collision_world.as_ref();
+        Level {
+            map,
+            structures: map.and_then(|map| map.bot_structures()),
+        }
+    }
+
+    /// The needs of a route that don't hold now. An objective nobody knows
+    /// counts as closed.
+    pub(crate) fn closed_needs(&self, route: &Route) -> Vec<Need> {
+        let open = |need: &Need| {
+            let state = self.objective_world.as_ref()?.state(need.objective)?;
+            Some(bot_breach::standing(Some(state)) != need.destroyed)
+        };
+        let needs = route.needs.iter().copied();
+        needs.filter(|need| open(need) != Some(true)).collect()
+    }
+
+    /// What the vehicle must stop short of within its reach: where its front
+    /// must stand (as [`Drive::step`] takes it), and what for.
+    pub(super) fn stops_ahead(
+        &self,
+        trip: &Trip,
+        work: &mut usize,
+    ) -> Result<Option<(f64, Wait)>, &'static str> {
+        let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
+        let here = drive.along();
+        let reach = here + drive.stopping_distance() + LOOKS_BEYOND_M;
+        let gate = trip.gates.nearest(here);
+        let structure = self
+            .level()
+            .structure_ahead(drive, half_length, [here, reach], |_| true, work)?
+            // A bunker or a hulk has no gate to name.
+            .map(|(place, label)| (place, objective_of(label).unwrap_or(u16::MAX)));
+        let road = gate
+            .into_iter()
+            .chain(structure)
+            .map(|(place, objective)| (place - STANDS_SHORT_M, Wait::Road(objective)));
+        let teammate = self
+            .teammate_ahead(trip, [here, reach])
+            .map(|(place, who)| (place - STANDS_SHORT_M, Wait::Teammate(who)));
+        let vehicle = self
+            .vehicle_ahead(trip, [here, reach + VEHICLE_SHORT_M - STANDS_SHORT_M])
+            .map(|(place, which)| (place - VEHICLE_SHORT_M, Wait::Vehicle(which)));
+        Ok(road
+            .chain(teammate)
+            .chain(vehicle)
+            .map(|(place, wait)| (place + half_length, wait))
+            .min_by(|a, b| a.0.total_cmp(&b.0)))
+    }
+
+    fn teammate_ahead(&self, trip: &Trip, [from, to]: [f64; 2]) -> Option<(f64, u16)> {
+        let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
+        let height = |s: f64| drive.track().at(s + half_length)[1];
+        looks(from, to, PEOPLE_EVERY_M).find_map(|(here, next)| {
+            let next = next.min(to);
+            let [near, far] = [here, next].map(|s| front_strip(drive.outline(s)));
+            let floor = height(here).min(height(next));
+            self.people_in_the_way(trip.vehicle.index, near, far, floor, BODY_HEIGHT_M)
+                .into_iter()
+                .find(|person| person.teammate)
+                .map(|person| (here + person.ahead_m.min(next - here), person.character))
+        })
+    }
+
+    /// The first other vehicle on the road, wrecks included, as far as the body
+    /// can go. One it touches already is let be: standing helps neither.
+    fn vehicle_ahead(&self, trip: &Trip, [from, to]: [f64; 2]) -> Option<(f64, u16)> {
+        let drive = &trip.drive;
+        let runtime = self.ground_runtime.as_ref()?;
+        let own = runtime.get(trip.vehicle.index)?.pose;
+        let far = to - from + 2. * trip.route.half_extents[1] + UNKNOWN_BODY[1];
+        let start = drive.outline(from);
+        let others: Vec<_> = runtime
+            .vehicles()
+            .filter(|other| {
+                let (a, b) = (own.position, other.pose.position);
+                other.key.index != trip.vehicle.index
+                    && other.body != ground::Body::Inactive
+                    && f64::from((a.x - b.x).hypot(a.z - b.z)) <= far
+                    && f64::from((a.y - b.y).abs()) <= LEVEL_M + far / 4.
+            })
+            .map(|other| {
+                let index = other.key.index;
+                let known = self.vehicle_routes.as_ref();
+                let extents = known.and_then(|routes| Some(routes.of(index).next()?.half_extents));
+                let outline = outline_of(other.pose, extents.unwrap_or(UNKNOWN_BODY));
+                (index, f64::from(other.pose.position.y), outline)
+            })
+            .filter(|(_, _, outline)| !overlap(&start, outline))
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        looks(from, to, LOOK_EVERY_M).find_map(|(here, next)| {
+            let outline = drive.outline(next);
+            let height = drive.track().at(next)[1] + CLEARANCE_M;
+            others
+                .iter()
+                .find(|(_, y, other)| (y - height).abs() <= LEVEL_M && overlap(&outline, other))
+                .map(|(index, ..)| (here, *index))
+        })
+    }
+}

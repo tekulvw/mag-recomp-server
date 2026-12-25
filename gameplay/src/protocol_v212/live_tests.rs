@@ -1215,28 +1215,36 @@ fn the_order_hold_is_off_by_default_and_bounded() {
 }
 
 #[test]
-fn bot_crews_are_off_by_default_and_refuse_what_is_not_built() {
+fn bot_crews_take_turrets_and_escorts_and_refuse_the_rest() {
     assert_eq!(LiveConfig::default().bot_crews, BotCrews::default());
-    let sent = || {
+    let sending = |families| {
         LiveConfig::default()
-            .with_vehicles(Some("emplacement,turret"), None, None)
+            .with_vehicles(Some(families), None, None)
             .unwrap()
     };
-    for off in [None, Some(""), Some("  ")] {
-        assert!(!sent().with_bot_crews(off).unwrap().bot_crews.turrets);
+    let sent = || sending("emplacement,turret,ground");
+    for (value, turrets, escorts, named) in [
+        (None, false, false, vec![]),
+        (Some(""), false, false, vec![]),
+        (Some("  "), false, false, vec![]),
+        (Some(" turrets "), true, false, vec!["turrets"]),
+        (Some("escorts"), false, true, vec!["escorts"]),
+        (
+            Some("escorts, turrets"),
+            true,
+            true,
+            vec!["turrets", "escorts"],
+        ),
+    ] {
+        let crews = sent().with_bot_crews(value).unwrap().bot_crews;
+        assert_eq!(crews, BotCrews { turrets, escorts }, "{value:?}");
+        assert_eq!(crews.describe(), named, "{value:?}");
     }
-    assert!(
-        sent()
-            .with_bot_crews(Some(" turrets "))
-            .unwrap()
-            .bot_crews
-            .turrets
-    );
     for (value, error) in [
-        ("escorts", "v212_bot_crews_not_built"),
+        ("apcs", "v212_bot_crews_not_built"),
         ("turrets,apcs", "v212_bot_crews_not_built"),
-        ("rockets", "v212_bot_crews_not_built"),
-        ("turret", "unknown_v212_bot_crews"),
+        ("escorts,rockets", "v212_bot_crews_not_built"),
+        ("escort", "unknown_v212_bot_crews"),
         ("turrets,,", "unknown_v212_bot_crews"),
         ("1", "unknown_v212_bot_crews"),
     ] {
@@ -1246,9 +1254,23 @@ fn bot_crews_are_off_by_default_and_refuse_what_is_not_built() {
             "{value}"
         );
     }
-    // A client that is sent no turret could never show or take the gun.
-    assert_eq!(
-        LiveConfig::default().with_bot_crews(Some("turrets")).err(),
-        Some("v212_bot_crews_require_emplacement_and_turret")
-    );
+    // A client that is sent no turret could never show or take the gun, and
+    // one that is sent no vehicle sees nobody drive.
+    for (families, value, error) in [
+        (
+            "ground",
+            "turrets",
+            Some("v212_bot_crews_require_emplacement_and_turret"),
+        ),
+        (
+            "emplacement,turret",
+            "escorts",
+            Some("v212_bot_crews_require_ground"),
+        ),
+        ("emplacement,turret", "turrets", None),
+        ("ground", "escorts", None),
+    ] {
+        let config = sending(families).with_bot_crews(Some(value));
+        assert_eq!(config.err(), error, "{families} {value}");
+    }
 }

@@ -53,6 +53,16 @@ pub struct HeadlessSimOptions {
     /// spawn, which starts them live. Mode rounds, Escalation and
     /// Interdiction (bot captures included) run only on a started clock.
     pub start_match: bool,
+    /// Drive these prepared roads once each when the run is over, and record
+    /// each as `sim_route_survey` (`MAG_SIM_DRIVE_ROUTES`).
+    pub drive_routes: Option<DriveRoutes>,
+}
+
+/// The roads a survey drives: `all`, or names separated by commas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriveRoutes {
+    All,
+    Named(Vec<String>),
 }
 
 impl HeadlessSimOptions {
@@ -70,6 +80,7 @@ impl HeadlessSimOptions {
             realtime: false,
             stall: None,
             start_match: false,
+            drive_routes: None,
         }
     }
 
@@ -159,6 +170,17 @@ impl HeadlessSimOptions {
                 }
                 options.structural_completions.push((index, second));
             }
+        }
+        if let Some(list) = lookup("MAG_SIM_DRIVE_ROUTES") {
+            let names: Vec<_> = list.split(',').map(|name| name.trim().to_owned()).collect();
+            if names.iter().any(String::is_empty) {
+                return Err(format!("invalid MAG_SIM_DRIVE_ROUTES: {list:?}"));
+            }
+            options.drive_routes = Some(if names == ["all"] {
+                DriveRoutes::All
+            } else {
+                DriveRoutes::Named(names)
+            });
         }
         Ok(options)
     }
@@ -773,6 +795,9 @@ impl<W: Write> Engine<W> {
                 .map_err(|e| e.to_string())?;
             }
             now += advance;
+        }
+        if let Some(routes) = &options.drive_routes {
+            self.survey_routes(routes, now, wall0 + now.as_secs())?;
         }
         if options.wall_clock {
             report.tick_interval_ms = Distribution::of(&intervals);

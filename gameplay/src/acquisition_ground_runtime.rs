@@ -539,6 +539,35 @@ impl Runtime {
         })
     }
 
+    /// Moves a vehicle the server drives for a bot. Unlike a client's report it
+    /// is no request: it spends none of a client's movement credit and is not
+    /// bounded by one. The last two poses stay known, so whoever meets the
+    /// vehicle meets it at its real speed ([`Vehicle::driver_motion`]); call it
+    /// for a standing vehicle too.
+    pub(crate) fn drive(
+        &mut self,
+        key: Key,
+        pose: Pose,
+        throttle: f32,
+        brake: bool,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        pose.validate()?;
+        self.mutate(key, |vehicle| {
+            if vehicle.state != 2 || vehicle.is_dead() || vehicle.body != Body::Operational {
+                return Err("ground_vehicle_not_operational");
+            }
+            vehicle.driver_previous_position = vehicle
+                .driver_position_at_ms
+                .map(|at| (vehicle.pose.position, at));
+            vehicle.driver_position_at_ms = Some(now_ms);
+            vehicle.pose = pose;
+            vehicle.driver_controls.throttle = Some(throttle);
+            vehicle.driver_controls.brake = Some(brake);
+            Ok(())
+        })
+    }
+
     /// Accepted authoritative movement only. This is a pose setter, not driving,
     /// collision integration, or admission of client-supplied physics.
     pub fn force_pose(

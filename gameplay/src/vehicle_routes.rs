@@ -5,7 +5,6 @@
 //! worked out offline from the 2.12 level collision for one size of body. The
 //! file is written by `tools/extraction/project-retail-v212-vehicle-routes.py`
 //! and stays private. Loading and binding check it; nothing here drives.
-#![cfg_attr(not(test), allow(dead_code))] // Read by the bot drivers, which come next.
 use crate::{ground_vehicles, retail_build};
 use serde::Deserialize;
 use std::{
@@ -59,6 +58,7 @@ pub(crate) struct Need {
 pub(crate) struct Route {
     pub name: String,
     pub vehicle: u16,
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the APC trips"))]
     pub kind: VehicleKind,
     pub goal: Goal,
     /// 0 for the main road; others in the order to try them.
@@ -279,8 +279,15 @@ impl Routes {
     }
 
     /// The routes of `vehicle` to `goal`, main road first.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "for the crews, which pick a road")
+    )]
     pub(crate) fn to(&self, vehicle: u16, goal: Goal) -> impl Iterator<Item = &Arc<Route>> + '_ {
         self.of(vehicle).filter(move |route| route.goal == goal)
+    }
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Arc<Route>> + '_ {
+        self.routes.iter()
     }
     /// Every route of `vehicle`, main roads first.
     pub(crate) fn of(&self, vehicle: u16) -> impl Iterator<Item = &Arc<Route>> + '_ {
