@@ -28,7 +28,8 @@ use crate::{
     ground_seats::PassengerSeat,
     ground_vehicles::OwnerDynamics,
     protocol_v212::live::BotCrews,
-    vehicle_contacts::RunOver,
+    replication::CharacterPosition,
+    vehicle_contacts::{RunOver, gap},
     vehicle_driving::{Allowed, Body, CRUISE_MPS, Drive, Moved, Track, WALKING_MPS},
     vehicle_routes::{Goal, Route},
     *,
@@ -57,8 +58,10 @@ const UNKNOWN_BODY: [f64; 2] = [1.8, 3.7];
 const COMPANY_M: f32 = 10.0;
 /// The driver is shown at the wheel again this long after the last of them.
 const ALONE_AFTER: Duration = Duration::from_secs(3);
-/// A player whose distance falls this fast (m/s) is coming.
+/// A player who walks towards the vehicle this fast (m/s) is coming.
 const COMES_MPS: f32 = 1.0;
+/// One who stands this near the body may be about to get in.
+const BOARDS_FROM_M: f64 = 2.0;
 /// How long it is measured over.
 const MEASURED_OVER: Duration = Duration::from_millis(250);
 /// How long it goes at walking pace for one approach. The next one begins when
@@ -97,7 +100,8 @@ impl Why {
 }
 
 /// What a trip stands or goes slowly for: a player who gets in, the objective
-/// of a closed gate, another vehicle, a teammate, or a player who comes.
+/// of a closed gate, another vehicle, a teammate, a player who comes, or the
+/// delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wait {
     Boarding(u16),
@@ -105,6 +109,8 @@ pub(crate) enum Wait {
     Vehicle(u16),
     Teammate(u16),
     Player(u16),
+    /// At the end of its road an Escort waits to be delivered.
+    Delivery,
 }
 
 impl Wait {
@@ -115,6 +121,7 @@ impl Wait {
             Self::Vehicle(vehicle) => ("vehicle", vehicle),
             Self::Teammate(character) => ("teammate", character),
             Self::Player(player) => ("player", player),
+            Self::Delivery => ("delivery", NAMELESS),
         };
         json!({"for":what,"index":(index != NAMELESS).then_some(index)})
     }
@@ -123,10 +130,24 @@ impl Wait {
 /// A player on foot near the vehicle who may have its wheel.
 struct Near {
     seen_at: Duration,
-    /// When and how far away it was at the last measurement.
-    measured: (Duration, f32),
-    /// Since when, and when last, it came nearer.
-    coming: Option<(Duration, Duration)>,
+    /// When and where it was at the last measurement.
+    measured: (Duration, CharacterPosition),
+    /// When it last walked towards the vehicle.
+    came_at: Option<Duration>,
+    /// Whether it is within [`BOARDS_FROM_M`] now.
+    beside: bool,
+    /// When it was first one or the other.
+    slows_since: Option<Duration>,
+}
+
+impl Near {
+    fn slows(&self, now: Duration) -> bool {
+        let within = |since: Option<Duration>, time| {
+            since.is_some_and(|since| now.saturating_sub(since) < time)
+        };
+        within(self.slows_since, SLOWS_AT_MOST)
+            && (self.beside || within(self.came_at, ALONE_AFTER))
+    }
 }
 
 pub(crate) struct Trip {
@@ -145,7 +166,6 @@ pub(crate) struct Trip {
     told: (Option<Wait>, Duration),
     near: BTreeMap<u16, Near>,
     company_at: Option<Duration>,
-    boarding: Option<(u16, Duration)>,
     /// When the delivery was last asked for, and the answer.
     asked: Option<(Duration, Result<(), &'static str>)>,
 }
@@ -164,6 +184,9 @@ pub(crate) struct Vehicles {
     starting: VecDeque<Start>,
     /// The trip that is served first in the next tick.
     first: u16,
+    /// The player who was given a seat last and until when the vehicle stands
+    /// for it, by vehicle, whether or not that is on a trip.
+    boarding: BTreeMap<u16, (u16, Duration)>,
     /// Vehicles that moved while a client could not be told, by player.
     missed: BTreeMap<u16, BTreeSet<u16>>,
 }
@@ -360,7 +383,6 @@ impl<W: Write> Engine<W> {
             told: (None, now.saturating_sub(TELLS_EVERY)),
             near: BTreeMap::new(),
             company_at: None,
-            boarding: None,
             asked: None,
         })
     }
@@ -443,10 +465,10 @@ impl<W: Write> Engine<W> {
             if self.bot_vehicles.trips.contains_key(&vehicle) {
                 self.end_trip(vehicle, "player_took_wheel", now, wall)?;
             }
-        } else if let (Some(trip), Some(player)) =
-            (self.bot_vehicles.trips.get_mut(&vehicle), player)
-        {
-            trip.boarding = Some((player, now + BOARDING));
+        } else if let Some(player) = player {
+            let boarding = &mut self.bot_vehicles.boarding;
+            boarding.retain(|_, (_, until)| now < *until);
+            boarding.insert(vehicle, (player, now + BOARDING));
         }
         Ok(())
     }
@@ -567,7 +589,8 @@ impl<W: Write> Engine<W> {
             Err(_) if all => (None, true),
             Err(_) => return Ok(Driven::OutOfWork),
         };
-        let boarding = trip.boarding.filter(|(_, until)| now < *until);
+        let boarding = self.bot_vehicles.boarding.get(&index).copied();
+        let boarding = boarding.filter(|(_, until)| now < *until);
         let holds = if let Some((player, _)) = boarding {
             Some(Wait::Boarding(player))
         } else if let Some(objective) = trip.gates.nowhere() {
@@ -604,7 +627,10 @@ impl<W: Write> Engine<W> {
         let stands = trip.drive.speed() == 0.;
         let waits_for = match moved {
             None => Some(Wait::Road(NAMELESS)),
-            Some(moved) if moved.arrived => None,
+            Some(moved) if moved.arrived => match trip.route.goal {
+                Goal::Delivery(_) => Some(Wait::Delivery),
+                _ => None,
+            },
             Some(_) => holds
                 .or(stop.map(|(_, wait)| wait).filter(|_| stands))
                 .or(slows_for.map(Wait::Player)),
@@ -685,50 +711,57 @@ impl<W: Write> Engine<W> {
         let index = trip.vehicle.index;
         let wheel = self.ground_driver_seat(index)?.seat;
         let place = self.current(trip.vehicle)?.pose.position;
+        let body = trip.drive.outline(trip.drive.along());
+        let far = |at: CharacterPosition| {
+            let across = (at.x - place.x).hypot(at.z - place.z);
+            across.hypot(at.y - place.y)
+        };
+        for near in trip.near.values_mut() {
+            near.beside = false;
+        }
         for actor in self.active.iter().chain(self.peers.values()) {
             let aboard = actor
                 .ground_seat
                 .is_some_and(|seat| seat.vehicle_index == index);
-            let metres = actor
+            let on_foot = actor
                 .tracking
                 .sample
                 .filter(|_| events::on_foot_in_the_world(actor))
-                .map(|sample| {
-                    let at = sample.position;
-                    let across = (at.x - place.x).hypot(at.z - place.z);
-                    across.hypot(at.y - place.y)
-                })
-                .filter(|metres| *metres <= COMPANY_M);
-            if !aboard && metres.is_none() || !self.may_have_ground_seat(actor, index, wheel, now) {
+                .map(|sample| sample.position)
+                .filter(|at| far(*at) <= COMPANY_M);
+            if !aboard && on_foot.is_none() || !self.may_have_ground_seat(actor, index, wheel, now)
+            {
                 continue;
             }
             trip.company_at = Some(now);
-            let Some(metres) = metres else { continue };
+            let Some(at) = on_foot else { continue };
             let near = trip.near.entry(actor.reservation.player).or_insert(Near {
                 seen_at: now,
-                measured: (now, metres),
-                coming: None,
+                measured: (now, at),
+                came_at: None,
+                beside: false,
+                slows_since: None,
             });
             near.seen_at = now;
             let over = now.saturating_sub(near.measured.0);
             if over >= MEASURED_OVER {
-                let nearer = (near.measured.1 - metres) / over.as_secs_f32();
-                near.measured = (now, metres);
+                // Both to where the vehicle is now, so its own way is no part of it.
+                let nearer = (far(near.measured.1) - far(at)) / over.as_secs_f32();
+                near.measured = (now, at);
                 if nearer >= COMES_MPS {
-                    let since = near.coming.map_or(now, |(since, _)| since);
-                    near.coming = Some((since, now));
+                    near.came_at = Some(now);
                 }
+            }
+            near.beside = f64::from((at.y - place.y).abs()) <= road::LEVEL_M
+                && gap(&body, [at.x.into(), at.z.into()]) <= BOARDS_FROM_M;
+            if near.beside || near.came_at == Some(now) {
+                near.slows_since.get_or_insert(now);
             }
         }
         trip.near
             .retain(|_, near| now.saturating_sub(near.seen_at) < ALONE_AFTER);
-        let comes = |near: &Near| {
-            near.coming.is_some_and(|(since, last)| {
-                now.saturating_sub(since) < SLOWS_AT_MOST && now.saturating_sub(last) < ALONE_AFTER
-            })
-        };
         let mut near = trip.near.iter();
-        near.find(|(_, near)| comes(near))
+        near.find(|(_, near)| near.slows(now))
             .map(|(&player, _)| player)
     }
 
@@ -871,19 +904,23 @@ impl<W: Write> Engine<W> {
         let mut missed = std::mem::take(&mut self.bot_vehicles.missed);
         let actors = || self.active.iter().chain(self.peers.values());
         missed.retain(|&player, _| actors().any(|actor| actor.reservation.player == player));
+        let drivers: BTreeMap<_, _> = missed
+            .values()
+            .flatten()
+            .map(|&index| (index, self.ground_driver_owner(index)))
+            .collect();
         for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
             let player = actor.reservation.player;
             if !missed.contains_key(&player) || !has_vehicles(actor, batches) {
                 continue;
             }
-            let own = actor.ground_seat.map(|seat| seat.vehicle_index);
             for index in missed.remove(&player).into_iter().flatten() {
                 let runtime = self.ground_runtime.as_ref();
                 let Some(vehicle) = runtime.and_then(|runtime| runtime.get(index)) else {
                     continue;
                 };
                 // Its own client knows better where a vehicle it drives is.
-                if own == Some(index) && !self.bot_vehicles.trips.contains_key(&index) {
+                if drivers.get(&index) == Some(&Some(player)) {
                     continue;
                 }
                 let present = OwnerDynamics {

@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     bot_structure_collision::{StructureObstacles, objective_of},
     collision::CollisionWorld,
+    vehicle_contacts::InTheWay,
     vehicle_routes::Need,
 };
 
@@ -23,11 +24,11 @@ const GROUND_ABOVE_M: f64 = 1.5;
 const GROUND_BELOW_M: f64 = 2.5;
 /// The upper edge of the body over the road, for the people it meets.
 pub(super) const BODY_HEIGHT_M: f64 = 2.5;
-/// The strip along the front that must be free of teammates. One who stands
-/// beside the body doesn't hold it.
+/// The strip along the front that must be free of teammates, also of those the
+/// body touches already. One it touches anywhere else doesn't hold it.
 const FRONT_STRIP_M: f64 = 0.5;
 /// Vehicles farther up or down than this are on another level.
-const LEVEL_M: f64 = 3.0;
+pub(super) const LEVEL_M: f64 = 3.0;
 
 /// A look that couldn't be finished. What is there is unknown.
 pub(super) const NOT_LOOKED: &str = "vehicle_look_out_of_work";
@@ -262,7 +263,7 @@ fn overlap(a: &Outline, b: &Outline) -> bool {
 }
 
 /// The outline of a body of these half extents in a pose, on the ground plane.
-fn outline_of(pose: Pose, [half_width, half_length]: [f64; 2]) -> Outline {
+pub(super) fn outline_of(pose: Pose, [half_width, half_length]: [f64; 2]) -> Outline {
     let [x, y, z, w] = pose.rotation.map(f64::from);
     let facing = (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y));
     let (sin, cos) = facing.sin_cos();
@@ -328,16 +329,30 @@ impl<W: Write> Engine<W> {
             .min_by(|a, b| a.0.total_cmp(&b.0)))
     }
 
+    /// The first teammate any part of the body would touch: in a bend its side
+    /// comes where the front has not been.
     fn teammate_ahead(&self, trip: &Trip, [from, to]: [f64; 2]) -> Option<(f64, u16)> {
         let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
         let height = |s: f64| drive.track().at(s + half_length)[1];
+        let teammates = |near: Outline, far: Outline, floor: f64| {
+            let met = self.people_in_the_way(trip.vehicle.index, near, far, floor, BODY_HEIGHT_M);
+            met.into_iter().filter(|person| person.teammate)
+        };
+        let body = drive.outline(from);
+        let touched: Vec<_> = teammates(body, body, height(from))
+            .map(|person| person.character)
+            .collect();
         looks(from, to, PEOPLE_EVERY_M).find_map(|(here, next)| {
             let next = next.min(to);
-            let [near, far] = [here, next].map(|s| front_strip(drive.outline(s)));
             let floor = height(here).min(height(next));
-            self.people_in_the_way(trip.vehicle.index, near, far, floor, BODY_HEIGHT_M)
-                .into_iter()
-                .find(|person| person.teammate)
+            let [near, far] = [here, next].map(|s| drive.outline(s));
+            let known = |person: &InTheWay| touched.contains(&person.character);
+            let new = teammates(near, far, floor).find(|person| !known(person));
+            let front = (!touched.is_empty())
+                .then(|| teammates(front_strip(near), front_strip(far), floor).find(known));
+            new.into_iter()
+                .chain(front.flatten())
+                .min_by(|a, b| a.ahead_m.total_cmp(&b.ahead_m))
                 .map(|person| (here + person.ahead_m.min(next - here), person.character))
         })
     }

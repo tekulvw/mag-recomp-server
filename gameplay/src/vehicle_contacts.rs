@@ -265,7 +265,7 @@ impl Sweep {
 }
 
 /// Metres from a point to an outline, 0 inside it.
-fn gap(outline: &Outline, [x, z]: [f64; 2]) -> f64 {
+pub(crate) fn gap(outline: &Outline, [x, z]: [f64; 2]) -> f64 {
     let (mut left, mut right) = (false, false);
     let mut nearest = f64::INFINITY;
     for i in 0..4 {

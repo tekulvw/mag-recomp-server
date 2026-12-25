@@ -631,6 +631,259 @@ fn a_teammate_on_the_road_stops_it_and_an_enemy_is_run_over() {
     assert_eq!(hits[0]["driver"], json!(bot));
 }
 
+/// A road along +x that turns left round a bend of 10 m, on a floor of its own.
+fn bent(engine: &mut Engine<Vec<u8>>, vehicle: u16) -> Arc<Route> {
+    let floor = ([80., 1., 80.], [180., f64::from(FLOOR), 180.]);
+    engine.collision_world = Some(mesh(engine.map_name(), &[floor]));
+    let points: Vec<_> = (0..=44)
+        .map(|n| bend(f64::from(n) * 1.5))
+        .map(|([x, z], _)| [x, f64::from(FLOOR), z])
+        .collect();
+    let straight = Arc::into_inner(route(vehicle, Goal::Aside, &[])).unwrap();
+    Arc::new(Route {
+        points: points.into(),
+        ..straight
+    })
+}
+
+/// The point of that road after so many metres, and the way to its left.
+fn bend(s: f64) -> ([f64; 2], [f64; 2]) {
+    const BEFORE: f64 = 25.;
+    const RADIUS: f64 = 10.;
+    let (x, z) = (f64::from(START) + BEFORE, f64::from(LINE_Z));
+    let turned = ((s - BEFORE) / RADIUS).clamp(0., std::f64::consts::FRAC_PI_2);
+    let (sin, cos) = turned.sin_cos();
+    let past = (s - BEFORE - RADIUS * turned).max(0.);
+    let before = (s - BEFORE).min(0.);
+    let place = [x + before + RADIUS * sin, z + RADIUS * (1. - cos) + past];
+    (place, [-sin, cos])
+}
+
+/// The body in a bend comes where its front has not been.
+#[test]
+fn it_touches_no_teammate_who_stands_in_a_bend() {
+    let mut stopped = 0;
+    for tick in [50, 900] {
+        for (place, aside) in (0..26).flat_map(|n| {
+            [-2.2, -1.8, -1.4, 1.4, 1.8].map(|aside| (8. + 1.5 * f64::from(n), aside))
+        }) {
+            let (mut engine, vehicle, bot) = world();
+            let road = bent(&mut engine, vehicle);
+            let mate = another_bot(&mut engine, bot, 2);
+            let ([x, z], [left_x, left_z]) = bend(place);
+            let there = [x + aside * left_x, f64::from(FLOOR), z + aside * left_z];
+            stand(&mut engine, mate, there.map(|v| v as f32));
+            take_wheel(&mut engine, bot, vehicle);
+            engine
+                .start_trip(vehicle, bot, &road, Why::Requested, at(T0), 1)
+                .unwrap();
+            let shape = |engine: &Engine<Vec<u8>>| road::outline_of(pose(engine, vehicle), HALF);
+            let mut from = shape(&engine);
+            for n in 1..=14_000 / tick.min(100) {
+                step(&mut engine, T0 + n * tick);
+                let to = shape(&engine);
+                let floor = f64::from(FLOOR);
+                let touched = engine.people_in_the_way(vehicle, from, to, floor, 2.5);
+                assert!(touched.is_empty(), "{place} m, {aside} m aside, {tick} ms");
+                from = to;
+                let Some(trip) = engine.bot_vehicles.trips.get(&vehicle) else {
+                    break;
+                };
+                if trip.waits_for == Some(Wait::Teammate(mate)) {
+                    stopped += 1;
+                    break;
+                }
+            }
+        }
+    }
+    // Those 2.2 m aside are only in the way of a part of the bend.
+    assert!(stopped >= 2 * 4 * 26, "{stopped}");
+}
+
+#[test]
+fn a_teammate_against_the_front_holds_it_and_one_against_the_side_does_not() {
+    let front = START + HALF[1] as f32 + 0.2;
+    let side = LINE_Z + HALF[0] as f32 + 0.2;
+    for (place, goes) in [([front, LINE_Z], false), ([START, side], true)] {
+        let (mut engine, vehicle, bot) = world();
+        let mate = another_bot(&mut engine, bot, 2);
+        stand(&mut engine, mate, [place[0], FLOOR, place[1]]);
+        set_off(&mut engine, bot, vehicle, &[]);
+        drive(&mut engine, T0, T0 + 3000, |_, _| {});
+        assert_eq!(x(&engine, vehicle) > START + 2., goes, "{place:?}");
+        assert!(goes || x(&engine, vehicle) == START);
+    }
+}
+
+#[test]
+fn the_nearest_thing_ahead_stops_it() {
+    let (mut engine, vehicle, bot) = world();
+    let mate = another_bot(&mut engine, bot, 2);
+    stand(&mut engine, mate, [140., FLOOR, LINE_Z]);
+    close(&mut engine, 1, 200.);
+    set_off(&mut engine, bot, vehicle, &[(GATE, true)]);
+    drive(&mut engine, T0, T0 + 12_000, |_, _| {});
+    let front = f64::from(x(&engine, vehicle)) + HALF[1];
+    assert!((137. ..=138.).contains(&front), "{front}");
+    let trip = &engine.bot_vehicles.trips[&vehicle];
+    assert_eq!(trip.waits_for, Some(Wait::Teammate(mate)));
+}
+
+#[test]
+fn a_trip_that_starts_while_a_player_boards_waits_too() {
+    let (mut engine, vehicle, bot) = world();
+    let (who, mut seen) = (player(&engine), Clients::default());
+    take_wheel(&mut engine, bot, vehicle);
+    walk_to(&mut engine, [START + 2., FLOOR, LINE_Z + 4.], T0 - 10);
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, 2, T0), None);
+    assert_eq!(own_seat(&engine), Some(2));
+    let route = route(vehicle, Goal::Aside, &[]);
+    engine
+        .start_trip(vehicle, bot, &route, Why::Requested, at(T0 + 50), 1)
+        .unwrap();
+    drive(&mut engine, T0 + 50, T0 + 1950, |engine, _| {
+        assert_eq!(x(engine, vehicle), START);
+        let trip = &engine.bot_vehicles.trips[&vehicle];
+        assert_eq!(trip.waits_for, Some(Wait::Boarding(who)));
+    });
+    drive(&mut engine, T0 + 1950, T0 + 4000, |_, _| {});
+    assert!(x(&engine, vehicle) > START + 2.);
+}
+
+/// Only the player's own steps count as coming.
+#[test]
+fn a_player_who_stands_by_the_road_slows_it_only_within_boarding_reach() {
+    // Beside the line; the body is 1.5 m wide on either side of it.
+    for (aside, slows) in [(6., false), (4., false), (3., true)] {
+        let (mut engine, vehicle, bot) = world();
+        let who = player(&engine);
+        set_off(&mut engine, bot, vehicle, &[]);
+        let now = to_full_speed(&mut engine, vehicle);
+        let place = [x(&engine, vehicle) + 30., FLOOR, LINE_Z + aside];
+        walk_to(&mut engine, place, now + 10);
+        let mut waited = 0;
+        drive(&mut engine, now, now + 6000, |engine, _| {
+            let Some(trip) = engine.bot_vehicles.trips.get(&vehicle) else {
+                return;
+            };
+            waited += u32::from(trip.waits_for == Some(Wait::Player(who)));
+        });
+        assert_eq!(waited > 0, slows, "{aside}");
+        // Behind it again, the player holds nothing up.
+        assert!(waited < 40, "{waited}");
+    }
+}
+
+#[test]
+fn a_player_back_from_the_deploy_screen_is_told_unless_it_drives() {
+    for (seat, poses) in [(WHEEL, 0), (3, 1)] {
+        let (mut engine, vehicle, bot) = world();
+        let who = player(&engine);
+        set_off(&mut engine, bot, vehicle, &[]);
+        engine.active.as_mut().unwrap().ready_for_updates = false;
+        drive(&mut engine, T0, T0 + 1000, |_, _| {});
+        engine
+            .end_trip(vehicle, "stopped", at(T0 + 1010), 1)
+            .unwrap();
+        engine.bot_registry.bots.get_mut(&bot).unwrap().seat = None;
+        let actor = engine.active.as_mut().unwrap();
+        actor.ground_seat = Some(in_seat(vehicle, seat));
+        actor.ready_for_updates = true;
+        step(&mut engine, T0 + 1050);
+        assert_eq!(told(&mut engine, who, vehicle).len(), poses, "{seat}");
+        assert!(engine.bot_vehicles.idle());
+    }
+}
+
+#[test]
+fn a_player_at_the_wheel_takes_back_a_trip_that_has_not_begun() {
+    let (mut engine, vehicle, bot) = world();
+    take_wheel(&mut engine, bot, vehicle);
+    let route = route(vehicle, Goal::Aside, &[]);
+    engine
+        .bot_vehicles
+        .queue(vehicle, bot, route, Why::Requested);
+    engine
+        .player_took_vehicle_seat(in_seat(vehicle, WHEEL), at(T0), 1)
+        .unwrap();
+    assert!(!engine.bot_vehicles.drives(vehicle));
+    step(&mut engine, T0 + 50);
+    assert!(states(&engine).is_empty());
+}
+
+#[test]
+fn a_vehicle_on_another_level_is_not_in_the_way() {
+    let mut engine = crate::spawn_progression::tests::ground_vehicle_runtime::two_escorts_engine();
+    let vehicles = engine.ground_runtime.as_ref().unwrap().vehicles();
+    let [own, other] = vehicles.map(|v| v.key.index).collect::<Vec<_>>()[..] else {
+        panic!("two vehicles")
+    };
+    let bot = crate::character_seats::tests::add_bot(&mut engine, 1, 1);
+    let known = engine.bot_registry.bots.get_mut(&bot).unwrap();
+    known.target.object_index = bot;
+    lay_out(&mut engine, own);
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    let known = runtime.get(other).unwrap();
+    let (key, place) = (
+        known.key,
+        ground::QualifiedRespawn {
+            spawn_point_index: known.source_spawn_point_index,
+            spawn_point_token: known.source_spawn_point_token,
+            pose: known.pose,
+            active: true,
+        },
+    );
+    runtime.respawn_existing(key, place, false).unwrap();
+    runtime.update(key, 0., 0).unwrap();
+    // On a bridge over the road.
+    put_vehicle(&mut engine, other, [140., 9., 101.], [0., 0., 0., 1.]);
+    set_off(&mut engine, bot, own, &[]);
+    drive(&mut engine, T0, T0 + 9000, |_, _| {});
+    assert!(x(&engine, own) > 150., "{}", x(&engine, own));
+}
+
+#[test]
+fn what_it_waits_for_is_recorded_once_a_second_at_most() {
+    let (mut engine, vehicle, bot) = world();
+    set_off(&mut engine, bot, vehicle, &[]);
+    let mut trip = engine.bot_vehicles.trips.remove(&vehicle).unwrap();
+    for n in 0..60 {
+        let wait = (n % 2 == 0).then_some(Wait::Teammate(7));
+        engine
+            .note_wait(&mut trip, wait, at(T0 + 50 * n), 1)
+            .unwrap();
+    }
+    // The start, and one record in each of the three seconds.
+    assert_eq!(states(&engine).len(), 4);
+}
+
+#[test]
+fn an_escort_that_ends_beside_the_box_asks_and_says_it_waits_for_the_delivery() {
+    let mut engine = delivery_fixture_with_container(false);
+    engine.active.as_mut().unwrap().ground_seat = None;
+    let bot = board(&mut engine, 4, WHEEL, None, 3250);
+    let setup = &engine.acquisition_gameplay.as_ref().unwrap().setup;
+    // The box of another Arrival, 90 m to the side and behind the end.
+    let arrival = setup.controller.chains()[3].arrival_token;
+    let route = Arc::new(Route {
+        points: (0..=25)
+            .map(|n| [1000., 2., 1000. + 2. * f64::from(n)])
+            .collect(),
+        ..Arc::into_inner(self::route(4, Goal::Delivery(arrival), &[])).unwrap()
+    });
+    engine
+        .start_trip(4, bot, &route, Why::Requested, at(3250), 1)
+        .unwrap();
+    drive(&mut engine, 3250, 30_250, |_, _| {});
+    let trip = &engine.bot_vehicles.trips[&4];
+    assert_eq!(trip.drive.speed(), 0.);
+    assert!(trip.asked.is_some());
+    assert_eq!(trip.waits_for, Some(Wait::Delivery));
+    let last = records(&engine, "bot_drive").pop().unwrap();
+    assert_eq!(last["state"], "waiting");
+    assert_eq!(last["waits"], json!({"for":"delivery","index":null}));
+}
+
 #[test]
 fn a_player_boards_while_it_pulls_away() {
     let (mut engine, vehicle, bot) = world();
@@ -834,7 +1087,7 @@ fn a_player_who_circles_the_vehicle_does_not_hold_it_for_ever() {
     drive(&mut engine, far + 3000, far + 3500, circles);
     assert!(
         engine.bot_vehicles.trips[&vehicle].near[&who]
-            .coming
+            .came_at
             .is_some()
     );
 }
