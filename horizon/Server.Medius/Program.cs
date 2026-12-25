@@ -404,6 +404,23 @@ namespace Server.Medius
             Logger.Info($"Admin API listening on {AdminApi.LocalEndPoint}.");
         }
 
+        /// <summary>Optional GET /metrics (docs/metrics.md); off unless MAG_METRICS_LISTEN is set.</summary>
+        static MagMetricsEndpoint _metricsEndpoint;
+
+        static void StartMetrics()
+        {
+            var listen = MagMetricsEndpoint.Load(Environment.GetEnvironmentVariable);
+            if (listen == null) return;
+            if (Settings.EnableMagPluginAdapter)
+                throw new ArgumentException($"{MagMetricsEndpoint.ListenVariable} is set for a MAPS process; metrics are served only by the main medius role.");
+            string markers = MagAdminOperations.MarkerDirectory();
+            // Like the status, a scrape reads the registry or local world as it is then.
+            _metricsEndpoint = new MagMetricsEndpoint(listen,
+                () => MagMetrics.Capture(WorldRegistry, LocalDme, DmePortBudget, markers, DateTime.UtcNow, MagMetrics.MediusVersion()), message => Logger.Warn(message));
+            _metricsEndpoint.Start();
+            Logger.Info($"Metrics listening on {_metricsEndpoint.LocalEndPoint}.");
+        }
+
         static async Task StartServerAsync()
         {
             int waitMs = sleepMS;
@@ -424,6 +441,7 @@ namespace Server.Medius
             DmePortBudget = MagDmePortBudget.FromEnvironment();
             StartVoiceSanctions();
             StartAdminApi();
+            StartMetrics();
 
             string registryPath=Environment.GetEnvironmentVariable("MAG_WORLD_REGISTRY");
             if (registryPath!=null && Environment.GetEnvironmentVariable("MAG_LOCAL_DME")!="1")

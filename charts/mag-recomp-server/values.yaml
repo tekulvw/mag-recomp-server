@@ -221,6 +221,12 @@ adminApi:
   # Required when enabled: namespaces whose pods may call the API, for example
   # {matchLabels: {kubernetes.io/metadata.name: mag-portal}}.
   allowedNamespaceSelector: {}
+# Optional Prometheus metrics (docs/metrics.md): GET /metrics on every gameplay worker and on main
+# Medius, as the container port named metrics. Unauthenticated counts with no player names; scrape
+# the Pods directly and never add the port to a Service that leaves the cluster.
+metrics:
+  enabled: false
+  port: 9464
 # Shutdown of every gameplay Pod (docs/worker-shutdown.md; gameplay images with --drain-seconds).
 # On SIGTERM a worker admits no one, tells Medius, waits up to drainSeconds for its humans to
 # leave (the match ends and results are delivered), then up to receiptFlushSeconds for Medius to

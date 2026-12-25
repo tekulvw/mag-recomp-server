@@ -124,6 +124,7 @@ pub mod leadership_progression;
 pub mod leadership_runtime;
 #[cfg(test)]
 mod melee_death_tests;
+pub mod metrics;
 pub mod navmesh;
 mod navmesh_structure_gates;
 #[cfg(test)]

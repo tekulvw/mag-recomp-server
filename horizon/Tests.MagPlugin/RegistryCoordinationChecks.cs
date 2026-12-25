@@ -27,6 +27,9 @@ internal static partial class LeadershipProgressionChecks
             var config=new JsonObject {["format"]="mag_world_registry_v1",["application_id"]=20231,["client_address"]="192.0.2.9",["client_tcp_port"]=12073,["workers"]=new JsonArray(Worker("first",a.Port),Worker("second",b.Port))};
             await using var registry=new MagWorldRegistry(MagWorldRegistryConfig.Parse(config.ToJsonString()),store);
             await registry.InitializeAsync();
+            // The totals are process-wide, so this run is measured against where they stood.
+            string metricsBefore=MagMetrics.Shared.Render();
+            double Counted(string series)=>MetricsChecks.Value(MagMetrics.Shared.Render(),series)-MetricsChecks.Value(metricsBefore,series);
             Check(registry.Worlds.Count==2 && registry.Worlds.All(w=>w.Ready) && registry.Worlds.Select(w=>w.WorldId).Distinct().Count()==2,"Independent registry worlds failed initialization");
             var hosts=((IEnumerable)typeof(MagWorldRegistry).GetField("_slots",HostInternals)!.GetValue(registry)!).Cast<object>().Select(s=>(LocalDmeHost)s.GetType().GetField("Host")!.GetValue(s)!).ToArray();
             MagMlsSession Session(string account)=>MakeSession(store,20231,account,store.ReadForAccount(account).Single().Id);
@@ -59,8 +62,17 @@ internal static partial class LeadershipProgressionChecks
             Check(!b.Requests.Any(r=>r["op"]!.GetValue<string>()=="event"),"Client gameplay crossed worker endpoints");
             Check(!registry.TryBind(client,new RT_MSG_CLIENT_CONNECT_TCP_AUX_UDP {AppId=20231,ARG1=(uint)hosts[1].World.WorldId,SessionKey=client.SessionKey,AccessToken=client.Token}),"A stale/wrong world token crossed registry ownership");
 
+            Check(Counted("mag_admissions_total{world=\"first\",result=\"accepted\"}")==2&&Counted("mag_admissions_total{world=\"second\",result=\"accepted\"}")==2,"Accepted admissions were not counted per world");
+            Check(Counted("mag_queue_wait_seconds_count{mode=\"domination\"}")==4,"Each admitted human's queue wait was not recorded once");
+            var live=MagMetrics.Capture(registry,null,null,null,DateTime.UtcNow,"1.2.3");
+            Check(MetricsChecks.Value(live,"mag_match_humans{world=\"first\",mode=\"domination\",side=\"attacker\"}")+MetricsChecks.Value(live,"mag_match_humans{world=\"first\",mode=\"domination\",side=\"defender\"}")==2,"The running match's sides were not reported");
             await a.PublishAsync(TerminalReply("synthetic-registry-first",a.Reservations.ToArray()));
             await Until(()=>hosts[0].GetAccountOwnership("alpha")==LocalDmeAccountOwnership.Terminal);
+            const string finished="mag_matches_finished_total{world=\"first\",mode=\"domination\",winner=\"attacker\"}";
+            Check(Counted(finished)==1&&Counted("mag_match_duration_seconds_count{world=\"first\",mode=\"domination\"}")==1,"A finished match was not counted and timed");
+            // The same result also answers client events, so it arrives more than once.
+            RouteFixture(hosts[0],TerminalReply("synthetic-registry-first",a.Reservations.ToArray()));
+            Check(Counted(finished)==1,"One match result was counted twice");
             config["workers"]![0]!["draining"]=true; registry.ApplyDrainPolicy(MagWorldRegistryConfig.Parse(config.ToJsonString()));
             var transferred=Queue(alpha); var partner=Queue(Session("echo"));
             await registry.TickAsync(); await Task.Delay(30);
@@ -69,6 +81,8 @@ internal static partial class LeadershipProgressionChecks
             await Until(()=>transferred.IsCompleted&&partner.IsCompleted);
             Check((await transferred).Result==0 && (await transferred).WorldId==(uint)hosts[1].World.WorldId && client.IsDestroyed,"Terminal transfer did not close old transport and reserve the independent next world");
             Check(hosts[0].GetAccountOwnership("bravo")==LocalDmeAccountOwnership.Terminal,"Unrelated old results were removed during transfer");
+            Check(Counted("mag_player_releases_total{world=\"first\",phase=\"results\",reason=\"results_requeue\"}")==1&&
+                !MagMetrics.Shared.Render().Contains("alpha",StringComparison.OrdinalIgnoreCase)&&!MagMetrics.Shared.Render().Contains("synthetic-registry",StringComparison.Ordinal),"A player leaving after the result was miscounted or named");
 
             // An identity fault cannot be cleared by an operator drain toggle;
             // the healthy worker remains selectable for another fresh cohort.
