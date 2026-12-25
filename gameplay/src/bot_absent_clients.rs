@@ -222,6 +222,19 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
+    /// Queue for the active client whose hospital `index` and its gun are now.
+    pub(crate) fn tell_active_whose_gun(
+        &mut self,
+        index: u16,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        let packet = self.hospital_owner_now(index, now)?;
+        if let Some(active) = &mut self.active {
+            active.queue_absent(Gun::Hospital(index), &[packet]);
+        }
+        Ok(())
+    }
+
     /// Who owns hospital `index` and its gun now.
     fn hospital_owner_now(&self, index: u16, now: Duration) -> Result<Vec<u8>, &'static str> {
         let ownership = self.bunker_ownership_after(index, u16::MAX, None);

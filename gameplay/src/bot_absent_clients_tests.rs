@@ -418,3 +418,81 @@ fn a_seat_that_passes_from_a_dead_player_to_a_bot_is_never_shown_twice() {
         assert_eq!(client.guns[&5], bots[0]);
     }
 }
+
+/// Everyone is at hospital 5: the watcher's client is ready too.
+fn all_ready() -> (Engine<Vec<u8>>, [u16; 2], BTreeMap<u16, Shown>) {
+    let (mut engine, bots, seen) = watched();
+    actor(&mut engine, WATCHER).ready_for_updates = true;
+    (engine, bots, seen)
+}
+
+fn leave(engine: &mut Engine<Vec<u8>>, ms: u64) -> Vec<OutboundMessage> {
+    let mut wire = 0x0217_u16.to_be_bytes().to_vec();
+    for word in [0x0d00_0005, 1, 0x0380_0000 | u32::from(PLAYER), 90] {
+        wire.extend(word.to_be_bytes());
+    }
+    crate::spawn_progression::dispatch(engine, &wire, ms).unwrap()
+}
+
+/// A second key press, or a repeated packet, is answered with the update the
+/// player had before. It may name a gunner who has left since.
+#[test]
+fn a_repeated_request_to_board_does_not_bring_the_last_gunner_back() {
+    let (mut engine, [gunner, _], mut seen) = all_ready();
+    let replies = board(&mut engine, 5, 1, 400);
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], gunner);
+    engine.seat_bot(gunner, 5, 3, "test", at(450), 1).unwrap();
+    deliver(&mut engine, &mut seen, Vec::new());
+    let replies = board(&mut engine, 5, 1, 500);
+    assert!(!replies.is_empty(), "the answer is sent again");
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], NOBODY);
+    assert_eq!(seen[&PLAYER].seats[&PLAYER], Some([13, 5, 1]));
+}
+
+#[test]
+fn a_repeated_request_to_get_out_does_not_take_the_gun_from_a_bot() {
+    let (mut engine, [gunner, _], mut seen) = all_ready();
+    let replies = board(&mut engine, 5, 1, 400);
+    deliver(&mut engine, &mut seen, replies);
+    engine.seat_bot(gunner, 5, 3, "test", at(450), 1).unwrap();
+    let replies = leave(&mut engine, 1500);
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], NOBODY);
+    engine.seat_bot(gunner, 5, 0, "test", at(1600), 1).unwrap();
+    deliver(&mut engine, &mut seen, Vec::new());
+    let replies = leave(&mut engine, 1700);
+    assert!(!replies.is_empty(), "the answer is sent again");
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], gunner);
+    assert_eq!(seen[&PLAYER].seats[&PLAYER], None);
+}
+
+/// With the setting off, the answer is the stored update and nothing else.
+#[test]
+fn a_repeated_request_is_answered_as_ever_without_bot_crews() {
+    let (mut engine, bots, _) = all_ready();
+    for bot in bots {
+        engine.unseat_bot(bot, "test", at(350), 1).unwrap();
+    }
+    let config = engine.v212.unwrap().config().with_bot_crews(None).unwrap();
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    ));
+    for request in [
+        |engine: &mut Engine<Vec<u8>>, ms| board(engine, 5, 1, ms),
+        leave,
+    ] {
+        let first = 400 + 1100 * u64::from(actor(&mut engine, PLAYER).is_mounted());
+        request(&mut engine, first);
+        engine.drain_shared(Vec::new(), 1).unwrap();
+        let stored = actor(&mut engine, PLAYER).last_seat_transition().unwrap();
+        let replies = request(&mut engine, first + 100);
+        let sent: Vec<_> = replies.iter().map(|m| &m.payload_hex).collect();
+        assert_eq!(sent, [&protocol::encode_hex(&stored)]);
+        assert!(actor(&mut engine, PLAYER).pending_shared.is_empty());
+        assert!(engine.drain_shared(Vec::new(), 1).unwrap().is_empty());
+    }
+}

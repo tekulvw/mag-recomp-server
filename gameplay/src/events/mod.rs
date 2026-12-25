@@ -97,6 +97,8 @@ struct EventPlan {
     audit: EventAudit,
     messages: Vec<OutboundMessage>,
     outgoing: Option<Vec<u8>>,
+    /// The hospital whose owner now follows `outgoing`, a stored seat update.
+    repeated_bunker: Option<u16>,
     rejection: Option<&'static str>,
     gameplay_denial: Option<&'static str>,
     /// Consumed only after the physical spawn and evidence have committed.
@@ -1926,6 +1928,9 @@ impl<W: Write> Engine<W> {
             if let Some(active) = self.active.as_mut() {
                 active.queue_seat_transition(packet);
             }
+        }
+        if let Some(index) = plan.repeated_bunker {
+            self.tell_active_whose_gun(index, now)?;
         }
         if let Some(active) = self.active.as_mut()
             && active.seat_update_waiting()
