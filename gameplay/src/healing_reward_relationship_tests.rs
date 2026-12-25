@@ -125,19 +125,26 @@ fn remembered(engine: &mut Engine<Vec<u8>>, attacker: u32, source: u32) {
 }
 
 fn tick(engine: &mut Engine<Vec<u8>>) -> Result<Vec<OutboundMessage>, &'static str> {
+    tick_at(engine, 1000)
+}
+
+fn tick_at(
+    engine: &mut Engine<Vec<u8>>,
+    now_ms: u64,
+) -> Result<Vec<OutboundMessage>, &'static str> {
     let wire = replication::ObjectUpdate {
         header: replication::UpdateHeader {
             sequence: engine.active.as_ref().unwrap().latest_owner_sequence + 1,
             nak_sequence: 0,
             client_index: 0,
             object_type_mask: 0,
-            timestamp_ms: 1000,
+            timestamp_ms: now_ms as u32,
         },
         wire: &[],
     }
     .encode_empty_with_profile(engine.wire_profile)
     .unwrap();
-    dispatch(engine, &wire, 1000)
+    dispatch(engine, &wire, now_ms)
 }
 
 fn assert_tick(engine: &mut Engine<Vec<u8>>, credited: bool) {
@@ -243,6 +250,90 @@ fn represented_development_attacker_is_resolved_only_in_its_owners_world() {
         owner.dummy_health = Some(0);
         remembered(&mut engine, 0x0380_0000 | u32::from(id), 0x0380_0000);
         assert_tick(&mut engine, credited);
+    }
+}
+
+fn healer_leaves(engine: &mut Engine<Vec<u8>>, returns: bool) {
+    let mut healer = engine.peers.remove("synthetic-reservation-0000").unwrap();
+    if returns {
+        healer.reservation.id = "synthetic-returned".into();
+        engine.peers.insert(healer.reservation.id.clone(), healer);
+    }
+}
+
+/// The patient stays connected with time requests alone, which run no tick, for as long as it likes.
+#[test]
+fn a_silent_patient_does_not_credit_a_healer_who_left_long_ago() {
+    for (now_ms, left, returns, credited) in [
+        (240_000, true, false, true),
+        (241_000, true, false, false),
+        (600_000, true, false, false),
+        (240_000, true, true, true),
+        (600_000, true, true, false),
+        (600_000, false, false, true),
+    ] {
+        let case = format!("at {now_ms} ms, left: {left}, returned: {returns}");
+        let (mut engine, _) = fixture();
+        remembered(&mut engine, u32::MAX, 0x0380_0000);
+        if left {
+            healer_leaves(&mut engine, returns);
+        }
+        for sent_ms in (30_000..now_ms).step_by(30_000) {
+            let mut request = 0x000au16.to_be_bytes().to_vec();
+            request.extend((sent_ms as u32).to_be_bytes());
+            dispatch(&mut engine, &request, sent_ms).unwrap();
+        }
+        let patient = engine.active.as_ref().unwrap();
+        assert!(patient.last_event + IDLE_TIMEOUT > Duration::from_millis(now_ms));
+        assert!(patient.healing.is_some(), "{case}");
+        assert!(engine.pending_reward_batch().is_empty(), "{case}");
+        tick_at(&mut engine, now_ms).unwrap();
+        let patient = engine.active.as_ref().unwrap();
+        assert_eq!(patient.last_damage.health_quarter_points, 200, "{case}");
+        assert!(patient.healing.is_none(), "{case}");
+        let rewards = engine.pending_reward_batch();
+        assert_eq!(rewards.len(), usize::from(credited), "{case}");
+        assert!(
+            rewards
+                .iter()
+                .all(|r| r.reservation_id == "synthetic-reservation-0000")
+        );
+    }
+}
+
+/// A new round changes the healer's match, not their presence.
+#[test]
+fn a_late_tick_still_credits_a_healer_who_is_in_another_round() {
+    let (mut engine, _) = fixture();
+    remembered(&mut engine, u32::MAX, 0x0380_0000);
+    let healer = engine.peers.get_mut("synthetic-reservation-0000").unwrap();
+    healer.reward_match_id = "synthetic-next".into();
+    tick_at(&mut engine, 900_000).unwrap();
+    assert_eq!(engine.pending_reward_batch().len(), 1);
+}
+
+#[test]
+fn a_late_bot_tick_does_not_credit_a_healer_who_left_long_ago() {
+    for (now_ms, healer_left, credited) in [
+        (240_100, true, true),
+        (240_200, true, false),
+        (240_200, false, true),
+    ] {
+        let (mut engine, bot) = medkit_bot_fixture();
+        let request = medkit_request(&[0x0380_0000 | u32::from(bot)]);
+        dispatch(&mut engine, &request, 100).unwrap();
+        if healer_left {
+            engine.active = engine.peers.remove("synthetic-reservation-0003");
+        }
+        engine
+            .tick_bot_healing(Duration::from_millis(now_ms), 1)
+            .unwrap();
+        assert_eq!(engine.bot_registry.bots[&bot].health, 200);
+        assert_eq!(
+            engine.pending_reward_batch().len(),
+            usize::from(credited),
+            "at {now_ms} ms, healer left: {healer_left}"
+        );
     }
 }
 
