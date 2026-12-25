@@ -170,7 +170,7 @@ pub mod structure_damage;
 #[cfg(test)]
 mod structure_damage_engine_tests;
 pub mod structure_damage_world;
-pub use development_bot_movement::{BotMove, BotMoveMode};
+pub use development_bot_movement::{BotMove, BotMoveMode, set_bot_step_ms};
 mod development_target;
 pub use development_target::BotScript;
 pub mod dummy;
@@ -270,6 +270,7 @@ mod projectile_scene;
 pub mod protocol;
 pub mod protocol_v212;
 pub mod replication;
+mod replication_rings;
 pub mod reply_budget;
 pub mod retail_armory;
 mod retail_build;
@@ -1433,6 +1434,14 @@ struct Active {
     /// player's own queued seat change, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
+    /// `--replication-rings`: far movement this recipient has not been sent
+    /// yet, and when each object's next pose may go (see `replication_rings`).
+    ring_pacing: replication_rings::Pacing,
+    /// Headless simulation only: the position rings measure from for an
+    /// observer that has no body.
+    sim_viewpoint: Option<replication::CharacterPosition>,
+    /// The vehicle this recipient rides, as of the last world tick.
+    ring_mount_viewpoint: Option<replication::CharacterPosition>,
     /// Reliable shared-frame bound for this recipient, from the world size.
     shared_queue_limit: usize,
     objective_delta: Option<Vec<u8>>,
@@ -1572,6 +1581,10 @@ pub struct Engine<W: Write> {
     /// `--coalesce-character-replication`: join consecutive queued Character
     /// deltas into one update per recipient (see `character_coalescing`).
     coalesce_character_replication: bool,
+    /// `--replication-rings`: pace far movement per recipient by distance
+    /// (see `replication_rings`).
+    replication_rings: bool,
+    ring_stats: replication_rings::Stats,
     /// `--owner-skills-record`: write the owner's stored skill record as
     /// Character field20 in its own creation. Off by default until a lab run
     /// shows the client's downed timer is unaffected (docs/incapacitation.md).
@@ -1975,6 +1988,12 @@ impl<W: Write> Engine<W> {
     /// per recipient when the shared queues drain.
     pub fn with_character_replication_coalescing(mut self) -> Self {
         self.coalesce_character_replication = true;
+        self
+    }
+    /// Opt in to distance rings: far Characters' and vehicles' movement goes
+    /// to each recipient at a capped rate (see `replication_rings`).
+    pub fn with_replication_rings(mut self) -> Self {
+        self.replication_rings = true;
         self
     }
     /// Opt in to sending the owner's stored skill record (Character field20)

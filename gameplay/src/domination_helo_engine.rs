@@ -438,6 +438,12 @@ impl<W: Write> Engine<W> {
             flight_state: (old_state != state).then_some(state),
         }
         .encode(2, now.as_millis() as u32, self.wire_profile)?;
+        let paced = self
+            .rings_active()
+            .then(|| crate::replication_rings::Pose::measure(&packet, self.wire_profile))
+            .flatten()
+            .is_some();
+        let position = carrier.current_pose.map(|pose| pose.position);
         for actor in self
             .active
             .iter_mut()
@@ -447,7 +453,19 @@ impl<W: Write> Engine<W> {
             if let Some(ref damage) = damage_packet {
                 actor.queue_shared(damage.clone());
             }
-            actor.queue_shared(packet.clone());
+            if paced {
+                let ring =
+                    crate::replication_rings::Ring::between(actor.ring_viewpoint(), position);
+                actor.queue_paced(
+                    packet.clone(),
+                    crate::replication_rings::Source::Vehicle,
+                    ring,
+                    now,
+                    &mut self.ring_stats,
+                );
+            } else {
+                actor.queue_shared(packet.clone());
+            }
         }
         Ok((true, exited))
     }

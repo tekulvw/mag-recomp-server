@@ -143,6 +143,7 @@ fn options_default_to_one_observer_and_read_every_setting() {
             ("MAG_SIM_CLOCK", "wall"),
             ("MAG_SIM_STALL", "900@30"),
             ("MAG_SIM_START_MATCH", "1"),
+            ("MAG_SIM_RING_VIEWPOINTS", "follow-bots"),
         ]),
     )
     .unwrap();
@@ -161,6 +162,7 @@ fn options_default_to_one_observer_and_read_every_setting() {
             realtime: false,
             stall: Some((900, 30)),
             start_match: true,
+            ring_viewpoints: true,
         }
     );
     let realtime =
@@ -186,6 +188,7 @@ fn invalid_options_fail_instead_of_falling_back() {
         ("MAG_SIM_CLOCK", "real"),
         ("MAG_SIM_STALL", "900@30"),
         ("MAG_SIM_START_MATCH", "yes"),
+        ("MAG_SIM_RING_VIEWPOINTS", "bots"),
     ] {
         let error = HeadlessSimOptions::from_lookup(60, lookup(&[(name, value)])).unwrap_err();
         assert!(error.contains(name), "{name}={value:?}: {error}");

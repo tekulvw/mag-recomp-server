@@ -1409,9 +1409,7 @@ impl Target {
         let Some(pending) = &self.pending_move else {
             return Err("bot_move_state_missing");
         };
-        if now.saturating_sub(runtime.last_update)
-            < Duration::from_millis(pending.movement.update_ms.into())
-        {
+        if now.saturating_sub(runtime.last_update) < step_interval(pending.movement.update_ms) {
             return Ok(None);
         }
         let wall_elapsed = now.saturating_sub(runtime.since).as_millis();
@@ -3435,3 +3433,25 @@ mod capsule_traffic_tests;
 #[cfg(test)]
 #[path = "bot_corridor_settlement_tests.rs"]
 mod settlement_tests;
+
+/// `--bot-step-ms`: an opt-in override of how often a moving bot
+/// advances and publishes its position, in milliseconds (0: each move's own
+/// `update_ms`, 250 ms for registry bots). Position along a move is
+/// interpolated by elapsed time, so the step changes granularity, not speed.
+static BOT_STEP_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Set the `--bot-step-ms` override; `ms` must be 50 to 250 in 50 ms steps.
+pub fn set_bot_step_ms(ms: u32) -> Result<(), &'static str> {
+    if !(50..=250).contains(&ms) || !ms.is_multiple_of(50) {
+        return Err("invalid_bot_step_ms");
+    }
+    BOT_STEP_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+fn step_interval(update_ms: u32) -> Duration {
+    match BOT_STEP_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => Duration::from_millis(update_ms.into()),
+        ms => Duration::from_millis(ms.into()),
+    }
+}
