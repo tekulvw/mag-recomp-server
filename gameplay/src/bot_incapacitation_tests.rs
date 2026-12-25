@@ -51,7 +51,7 @@ fn bullet(attacker: u32, kinetic: bool) -> replication::CharacterDamage {
     }
 }
 
-fn generation(engine: &Engine<Vec<u8>>, id: u16) -> u32 {
+pub(crate) fn generation(engine: &Engine<Vec<u8>>, id: u16) -> u32 {
     engine.bot_registry.bots[&id]
         .target
         .runtime
@@ -60,7 +60,13 @@ fn generation(engine: &Engine<Vec<u8>>, id: u16) -> u32 {
 }
 
 /// Plan and commit one hit of `amount` HP on bot `id`, as the damage paths do.
-fn hit(engine: &mut Engine<Vec<u8>>, id: u16, amount: f32, kinetic: bool, now: Duration) {
+pub(crate) fn hit(
+    engine: &mut Engine<Vec<u8>>,
+    id: u16,
+    amount: f32,
+    kinetic: bool,
+    now: Duration,
+) {
     let damage = bullet(0x0380_0077, kinetic);
     let (model, downed) = engine.plan_bot_damage(id, amount, damage, now).unwrap();
     let generation = generation(engine, id);
@@ -491,7 +497,7 @@ fn a_collapse_after_a_revival_is_a_distinct_kill() {
 }
 
 /// One human with the synthetic rifle against one enemy bot at 30 HP.
-fn shooting_range() -> (Engine<Vec<u8>>, u16) {
+pub(crate) fn shooting_range() -> (Engine<Vec<u8>>, u16) {
     let mut armed = crate::human_kill_reward_tests::fixture();
     let equipped = armed.active.take().unwrap();
     let mut engine = crate::bot_registry::identity_tests::engine("Synthetic Downed Range");
@@ -544,7 +550,7 @@ fn shooting_range() -> (Engine<Vec<u8>>, u16) {
     (engine, target)
 }
 
-fn shoot(engine: &mut Engine<Vec<u8>>, target: u16, now_ms: u64) {
+pub(crate) fn shoot(engine: &mut Engine<Vec<u8>>, target: u16, now_ms: u64) {
     let wire = crate::human_kill_reward_tests::native_hit(0x0380_0000 | u32::from(target), 17);
     dispatch(engine, &wire, now_ms).unwrap();
 }
@@ -593,7 +599,12 @@ fn shooting_a_downed_bot_finishes_it_with_one_kill_at_the_down() {
     assert_eq!(since, at(1300), "the death is final at the finish");
 }
 
-fn queue_grenade(engine: &mut Engine<Vec<u8>>, target: u16, amount_hp: f32, kinetic: bool) {
+pub(crate) fn queue_grenade(
+    engine: &mut Engine<Vec<u8>>,
+    target: u16,
+    amount_hp: f32,
+    kinetic: bool,
+) {
     let generation = generation(engine, target);
     let attacker = 0x0380_0000 | u32::from(engine.active.as_ref().unwrap().reservation.player);
     engine
@@ -619,7 +630,7 @@ fn queue_grenade(engine: &mut Engine<Vec<u8>>, target: u16, amount_hp: f32, kine
         });
 }
 
-fn owner_update(engine: &mut Engine<Vec<u8>>, now_ms: u64) {
+pub(crate) fn owner_update(engine: &mut Engine<Vec<u8>>, now_ms: u64) {
     let sequence = engine.active.as_ref().unwrap().latest_owner_sequence + 1;
     let wire = replication::ObjectUpdate {
         header: replication::UpdateHeader {

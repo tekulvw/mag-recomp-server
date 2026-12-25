@@ -572,7 +572,7 @@ fn owner_current_loading_and_late_peer_receive_the_committed_model() {
         .unwrap();
     assert_eq!(
         damage_field(
-            &owner.snapshot(Duration::from_millis(4800)).unwrap(),
+            &owner.snapshot(Duration::from_millis(4800), false).unwrap(),
             e.wire_profile
         ),
         Some(expected)

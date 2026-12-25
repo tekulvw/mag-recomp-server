@@ -252,16 +252,17 @@ pub(super) fn plan_pending_damage<W: Write>(
                 1,
             ));
         }
-        let packet = ctx
-            .engine
-            .character_damage_update(
-                next_sequence,
-                now.as_millis() as u32,
-                pending.target_character_id as u16,
-                resolved,
-                lethal,
-            )
-            .encode_with_profile(ctx.engine.wire_profile)?;
+        let update = ctx.engine.character_damage_update(
+            next_sequence,
+            now.as_millis() as u32,
+            pending.target_character_id as u16,
+            resolved,
+            lethal,
+        );
+        let packet = plan.replication.character_packet(
+            ctx.engine.character_packets(update)?,
+            active.reservation.player,
+        );
         if pending.target_character_id == (0x03800000 | u32::from(active.reservation.player)) {
             plan.combat.new_damage_model = Some(resolved);
             plan.combat.new_life = Some(human_life.unwrap_or(if lethal {
@@ -616,7 +617,7 @@ pub(super) fn plan_respawn<W: Write>(
         let version = if kit.handle.inventory_index == current.inventory_index {
             current.update_id
         } else {
-            current.update_id.wrapping_add(1).max(1)
+            replication::next_inventory_update_id(current.update_id)
         };
         kit.handle.update_id = version;
         kit.primary.inventory_update_id = version;

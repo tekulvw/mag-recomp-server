@@ -52,7 +52,7 @@ on foot with no reserve ammunition.
    would come back to two people in one seat. A death from the player's own
    request is queued for it like any other. So is one that the world deals in a
    seat: volume, blast and destruction of the vehicle or bunker
-   (`Engine::commit_acquisition_character_effect`). Bot fire passes over seated
+   (`Engine::broadcast_character_packets`). Bot fire passes over seated
    players. A death that the world or a bot deals on foot is not queued.
 5. A seat grant normally goes straight back to the player who asked. If other
    players' updates still wait in that player's queue (such as the death or the
@@ -69,11 +69,12 @@ on foot with no reserve ammunition.
    same event.
 7. A respawn into a vehicle or hospital seat waits as in rule 5 when anything is
    queued for the player, and is recorded as `ordered_health`. A respawn on foot
-   waits only behind one of the player's own queued health or life updates, and
-   a seated one doesn't wait when nothing is queued. The server
-   counts the player as alive and seated at once, so the deploy screen's repeated
-   requests start no second life while the update waits, and the orders for the
-   new life follow it. A player's own queued seat, respawn, health and death
+   waits only behind one of the player's own queued health, life or seat updates
+   or a queued [weapon exchange](incapacitation.md#taking-a-dead-characters-weapon),
+   and a seated one doesn't wait when nothing is queued. The server counts the
+   player as alive and seated at once, so the deploy screen's repeated requests
+   start no second life while the update waits, and the orders for the new life
+   follow it. A player's own queued seat, respawn, health and death
    updates don't count toward the ordinary queue bound, so a queue full of
    ordinary updates doesn't disconnect it for them. They do count toward the
    separate, equally large bound for state that is never sent again.

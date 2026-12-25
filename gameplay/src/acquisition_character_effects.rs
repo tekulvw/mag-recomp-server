@@ -119,7 +119,7 @@ pub struct Plan {
     outcome: Outcome,
     damage: Option<replication::CharacterDamage>,
     life: Option<CharacterLife>,
-    packet: Option<Vec<u8>>,
+    packets: Option<weapon_scavenge::CharacterPackets>,
     consequences: Option<events::CharacterEffectConsequences>,
     notice: Option<death_notifications::CharacterEffectNotice>,
     audit: Value,
@@ -506,7 +506,7 @@ impl<W: Write> Engine<W> {
             outcome: Outcome::NoDamage,
             damage: None,
             life: None,
-            packet: None,
+            packets: None,
             consequences: None,
             notice: None,
             audit: Value::Null,
@@ -666,18 +666,15 @@ impl<W: Write> Engine<W> {
                         audit["projectile_removal_publications_hex"] = json!(removals);
                     }
                 }
-                plan.packet = Some(
-                    self.character_damage_update(
-                        2,
-                        now.as_millis() as u32,
-                        target.character_id as u16,
-                        damage,
-                        damage.health_quarter_points == 0,
-                    )
-                    .encode_with_profile(self.wire_profile)?,
-                );
-                audit["damage_publication_hex"] =
-                    json!(protocol::encode_hex(plan.packet.as_ref().unwrap()));
+                let packets = self.character_packets(self.character_damage_update(
+                    2,
+                    now.as_millis() as u32,
+                    target.character_id as u16,
+                    damage,
+                    damage.health_quarter_points == 0,
+                ))?;
+                audit["damage_publication_hex"] = json!(protocol::encode_hex(packets.shared()));
+                plan.packets = Some(packets);
                 if !rocket && plan.expected.health > 0 && damage.health_quarter_points == 0 {
                     plan.notice = Some(
                         self.plan_character_effect_notice(
@@ -785,24 +782,8 @@ impl<W: Write> Engine<W> {
                 bot.healing = Default::default();
             }
         }
-        if let Some(packet) = plan.packet {
-            // A client on its deploy screen gets one that frees a seat too. The
-            // next one's change into that seat waits in its queue, so without
-            // this it would be back to two people in one seat. It is never sent
-            // again, and so counts toward the separate bound for such state
-            // (`Active::queue_state_shared`), not toward the ordinary one.
-            let dies = plan.damage.is_some_and(|d| d.health_quarter_points == 0);
-            if dies && plan.expected.mounted {
-                for away in self
-                    .peers
-                    .values_mut()
-                    .chain(self.active.iter_mut())
-                    .filter(|a| a.initial_objects.is_some() && !a.ready_for_updates)
-                {
-                    away.queue_state_shared(packet.clone());
-                }
-            }
-            self.broadcast_bot_packet(packet);
+        if let Some(packets) = plan.packets {
+            self.broadcast_character_packets(packets);
         }
         if let Some(notice) = plan.notice {
             notice.commit(self);

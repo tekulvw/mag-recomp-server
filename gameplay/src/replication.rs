@@ -346,6 +346,10 @@ impl CharacterCreation {
                         item.encode(bits)?;
                     }
                 }
+                16 if inventory.is_some_and(|kit| kit.single.is_some()) => {
+                    bits.write(1, 1)?;
+                    inventory.unwrap().single.as_ref().unwrap().encode(bits)?;
+                }
                 17 if inventory.is_some() => {
                     bits.write(1, 1)?;
                     inventory.unwrap().handle.encode(bits)?;
@@ -917,7 +921,14 @@ impl InventoryItem {
         bits.write(u32::from(self.reloading), 1)
     }
 }
-#[derive(Clone, Copy, Debug)]
+/// The version after `update_id`: 0 is never a valid one.
+pub(crate) fn next_inventory_update_id(update_id: u8) -> u8 {
+    update_id.wrapping_add(1).max(1)
+}
+/// The handle index that selects a character's single inventory instead of one
+/// of its five loadouts.
+pub const SINGLE_INVENTORY_INDEX: u8 = 5;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InventoryHandle {
     pub update_id: u8,
     pub inventory_index: u8,
@@ -934,12 +945,21 @@ pub struct CharacterLoadout {
     pub handle: InventoryHandle,
     pub primary: InventoryItem,
     pub primary_equipped: bool,
+    /// The inventory [`SINGLE_INVENTORY_INDEX`] selects: what the character
+    /// carries once its primary weapon was exchanged (`weapon_scavenge`).
+    pub single: Option<CharacterInventory>,
 }
 impl CharacterLoadout {
+    /// The inventory the handle selects, the only one gameplay rules may read.
+    pub fn current_inventory(&self) -> Option<&CharacterInventory> {
+        match self.handle.inventory_index {
+            SINGLE_INVENTORY_INDEX => self.single.as_ref(),
+            index => self.inventories.get(usize::from(index)),
+        }
+    }
     fn validate(&self) -> Result<(), &'static str> {
         let inventory = self
-            .inventories
-            .get(usize::from(self.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_inventory_index")?;
         // Native GetCurrentInventory substitutes handle.updateID into the selected
         // inventory; the item consumer compares against that handle version.
@@ -957,7 +977,7 @@ impl CharacterLoadout {
         Ok(())
     }
 }
-/// Three authored Valor defaults; wire slots 3/4 are empty. No scavenge inventory.
+/// Three authored Valor defaults; wire slots 3/4 are empty. No single inventory.
 /// ItemListData placeholders are retained when resolving global item ordinals.
 pub fn valor_loadout(index: u8) -> Option<CharacterLoadout> {
     crate::item_catalog::bundled().ok()?.valor_loadout(index)
@@ -1143,11 +1163,13 @@ impl CharacterRespawn {
         .encode(&mut bits)?;
         bits.write(1, 1)?;
         bits.write(self.object_index.into(), 16)?;
+        let single = loadout.and_then(|kit| kit.single.as_ref());
         for field in 0..22 {
             bits.write(
                 u32::from(
                     (4..=9).contains(&field)
-                        || (loadout.is_some() && [11, 13, 15, 17].contains(&field)),
+                        || (loadout.is_some() && [11, 13, 15, 17].contains(&field))
+                        || (single.is_some() && field == 16),
                 ),
                 1,
             )?;
@@ -1172,6 +1194,11 @@ impl CharacterRespawn {
                         for inventory in &l.inventories {
                             inventory.encode(&mut bits)?;
                         }
+                    }
+                }
+                16 => {
+                    if let Some(inventory) = single {
+                        inventory.encode(&mut bits)?;
                     }
                 }
                 17 => {

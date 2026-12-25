@@ -402,7 +402,7 @@ fn human_medkit_native_request_heals_living_registry_bot_with_ai_healing_off() {
     assert!(engine.peers["synthetic-reservation-0003"].healing.is_some());
     assert_eq!(engine.bot_registry.bots[&bot].health, 160);
     let creation = engine.bot_registry.bots[&bot]
-        .snapshot(Duration::from_millis(101), engine.wire_profile)
+        .snapshot(Duration::from_millis(101), engine.wire_profile, false)
         .unwrap();
     let healer = engine.active.as_mut().unwrap();
     let before_frames = healer.pending_shared.len();

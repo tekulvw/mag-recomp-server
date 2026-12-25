@@ -471,16 +471,17 @@ pub(super) fn hit<W: Write>(
                         1,
                     ));
                 }
-                let packet = ctx
-                    .engine
-                    .character_damage_update(
-                        next_sequence,
-                        now.as_millis() as u32,
-                        request.defender as u16,
-                        damage,
-                        damage.health_quarter_points == 0,
-                    )
-                    .encode_with_profile(ctx.engine.wire_profile)?;
+                let update = ctx.engine.character_damage_update(
+                    next_sequence,
+                    now.as_millis() as u32,
+                    request.defender as u16,
+                    damage,
+                    damage.health_quarter_points == 0,
+                );
+                let packet = plan.replication.character_packet(
+                    ctx.engine.character_packets(update)?,
+                    active.reservation.player,
+                );
                 applied = Some(json!({"amount_hp":amount,
                     "health_before_quarter_points":target_health,
                     "health_after_quarter_points":damage.health_quarter_points,
@@ -584,10 +585,7 @@ pub(super) fn hit<W: Write>(
         if plan.gameplay_denial.is_some_and(|code| {
             code.starts_with("unsupported_bullet") || code.starts_with("unsupported_retail_bullet")
         }) && let Some(kit) = active.equipped_loadout()
-            && let Some(slots) = active
-                .current_inventory_handle
-                .and_then(|handle| kit.inventories.get(usize::from(handle.inventory_index)))
-                .map(|inventory| inventory.slots)
+            && let Some(slots) = kit.current_inventory().map(|inventory| inventory.slots)
         {
             let attachment_slots: &[usize] = match request.gear_index {
                 0 => &[15, 16, 17],
@@ -673,7 +671,7 @@ pub(super) fn fire_grenade<W: Write>(
     let grenade_item = kit
         .as_ref()
         .filter(|_| grenade_gear)
-        .and_then(|k| k.inventories.get(k.handle.inventory_index as usize))
+        .and_then(|k| k.current_inventory())
         .and_then(|i| i.slots[usize::from(gear)]);
     let gas = grenade_item.is_some_and(|id| {
         ctx.engine
@@ -1165,7 +1163,10 @@ pub(super) fn kill_self<W: Write>(
                 plan.session.server_position =
                     Some((exit.position, player_tracking::PositionOrigin::ServerExit));
             }
-            let update = update.encode_with_profile(ctx.engine.wire_profile)?;
+            let update = plan.replication.character_packet(
+                ctx.engine.character_packets(update)?,
+                active.reservation.player,
+            );
             plan.combat.clear_pending_damage = true;
             plan.helo_runtime = staged_helo;
             plan.hospital_redeploy_ownership = staged_hospital_ownership;
@@ -1228,16 +1229,17 @@ pub(super) fn plan_downed_give_up<W: Write>(
         last_location_and_type: active.last_damage.last_location_and_type & 15,
         ..active.last_damage
     };
-    let update = ctx
-        .engine
-        .character_damage_update(
-            ctx.next_sequence,
-            ctx.now.as_millis() as u32,
-            active.reservation.player,
-            damage,
-            true,
-        )
-        .encode_with_profile(ctx.engine.wire_profile)?;
+    let update = ctx.engine.character_damage_update(
+        ctx.next_sequence,
+        ctx.now.as_millis() as u32,
+        active.reservation.player,
+        damage,
+        true,
+    );
+    let update = plan.replication.character_packet(
+        ctx.engine.character_packets(update)?,
+        active.reservation.player,
+    );
     plan.combat.clear_pending_damage = true;
     plan.combat.new_damage_model = Some(damage);
     plan.combat.new_life = Some(CharacterLife::AwaitingRespawn { generation });

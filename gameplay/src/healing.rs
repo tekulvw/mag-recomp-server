@@ -25,8 +25,7 @@ impl HealItem {
     /// are from the bundled ItemListData, rather than client-supplied amounts.
     pub fn from_loadout(loadout: &CharacterLoadout, slot: u8) -> Result<Self, &'static str> {
         let inventory = loadout
-            .inventories
-            .get(usize::from(loadout.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_healing_inventory")?;
         match inventory.slots.get(usize::from(slot)).copied().flatten() {
             Some(125) => Ok(Self::FirstAidPack),
@@ -42,8 +41,7 @@ impl HealItem {
         catalog: &ItemCatalog,
     ) -> Result<Self, &'static str> {
         let inventory = loadout
-            .inventories
-            .get(usize::from(loadout.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_healing_inventory")?;
         let id = inventory
             .slots

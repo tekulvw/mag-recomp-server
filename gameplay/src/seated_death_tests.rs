@@ -249,6 +249,41 @@ mod hospital {
         assert!(String::from_utf8_lossy(&engine.writer).contains("bunker_seat_not_owned"));
     }
 
+    /// See `death_wire_tests`: a world without weapon scavenging keeps this.
+    #[test]
+    fn what_clients_are_sent_at_a_seated_death_stays_as_it_is() {
+        let mut engine = seated(1);
+        let mut log = crate::death_wire_tests::Transcript::default();
+        for (kind, now) in [(0x0215, 1100), (0x0217, 1200)] {
+            for message in request(&mut engine, kind, 12, now) {
+                log.add(
+                    message.player_id,
+                    &protocol::decode_hex(&message.payload_hex),
+                );
+            }
+        }
+        assert_eq!(log.finish(), "3:818b7b1e8617e6d0");
+    }
+
+    #[test]
+    fn peers_see_a_seated_death_as_final_when_it_happens_and_when_it_is_replayed() {
+        let mut engine = seated(1);
+        engine.weapon_scavenge = weapon_scavenge::WeaponScavenge::Prompt;
+        for (kind, now) in [(0x0215, 1100), (0x0217, 1200)] {
+            let frames = frame_wires(&request(&mut engine, kind, 12, now));
+            let profile = engine.wire_profile;
+            let own = terminal_for(frames.iter().map(Vec::as_slice), 0, profile);
+            assert_eq!(own.state.unwrap().user_data, [0; 3]);
+            let split = engine.split_update.as_ref().unwrap();
+            let peer = decode(split.for_player(1), profile).unwrap();
+            assert_eq!(peer.state.unwrap().user_data, [3, 0, 0]);
+            for terminal in [own, peer] {
+                assert_eq!(terminal.position, Some(EXIT));
+                assert_eq!(terminal.bunker, Some((5, 0x105, u16::MAX)));
+            }
+        }
+    }
+
     fn owner_tick(engine: &mut Engine<Vec<u8>>, timestamp_ms: u32) -> Vec<OutboundMessage> {
         let header = replication::UpdateHeader {
             sequence: engine.active.as_ref().unwrap().latest_owner_sequence + 1,
@@ -756,6 +791,21 @@ mod deploy_screen {
         (victim.mounted_bunker, victim.mounted_seat) = (Some(5), Some(12));
         actor_mut(&mut engine, 2).ready_for_updates = false;
         engine
+    }
+
+    /// With weapon scavenging on, it also learns that the death is final, and
+    /// the dead player's own client is still not told.
+    #[test]
+    fn a_client_that_is_away_learns_that_a_seated_death_is_final() {
+        let mut engine = one_away();
+        engine.weapon_scavenge = weapon_scavenge::WeaponScavenge::Prompt;
+        dies(&mut engine, 0);
+        for (player, stage) in [(0, 0), (1, 3), (2, 3)] {
+            let queue = &actor(&engine, player).pending_shared;
+            assert_eq!(queue.len(), 1, "{player}");
+            let state = decode(&queue[0], engine.wire_profile).unwrap().state;
+            assert_eq!(state.unwrap().user_data, [stage, 0, 0], "{player}");
+        }
     }
 
     /// Nor does it disconnect one whose bounded queue is full, or keep a rocket
