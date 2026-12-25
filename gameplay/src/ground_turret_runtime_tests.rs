@@ -846,11 +846,19 @@ fn in_place_seat_change_into_a_held_driver_seat_is_refused() {
         // Once the driver moves to a passenger seat, the gunner can drive.
         mount(&mut engine, index, 2, 160).unwrap();
         assert_eq!(engine.ground_driver_owner(index), None, "{name}");
+        // The grant waits behind the driver's own move in the gunner's queue.
         focus(&mut engine, gunner);
         assert!(
-            !mount(&mut engine, index, 0, 170).unwrap().is_empty(),
+            mount(&mut engine, index, 0, 170).unwrap().is_empty(),
             "{name}"
         );
+        let queued = engine.active.as_ref().unwrap().pending_shared.back();
+        let wire = queued.unwrap();
+        let mask = crate::replication::ObjectUpdate::decode_with_profile(wire, engine.wire_profile)
+            .unwrap()
+            .header
+            .object_type_mask;
+        assert_eq!(mask, (1 << 1) | (1 << 3), "{name}");
         assert_eq!(engine.ground_driver_owner(index), Some(gunner), "{name}");
         assert_eq!(
             engine.ground_turret_snapshot(index).unwrap().turret_owner,
