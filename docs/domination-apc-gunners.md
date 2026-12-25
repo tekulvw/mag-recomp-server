@@ -15,6 +15,26 @@ profiles and supply `--output` and optional `--proof-output`. Repeat the command
 with `--check` to reproduce existing files byte for byte. Outputs belong outside
 the public checkout.
 
+`--source-set` is required. `retail-v1.0` is the path above. `retail-v2.12`
+reads 2.12 sources only: `--game-archive` and `--main-archive` are the 2.12
+overlays, `--item-catalog` the set's `items`, `--armory` the 2.12 Armory (wire
+IDs) and `--native-witnesses` the 2.12 witnesses with the `apc_seat_pose` and
+`apc_wire_code` sections (`native-targets/v212-wave3-ground.json`). Without
+`--ground-sources` and profiles it writes the three gunner variants only; the
+six profiles need a census-bound 2.12 ground source. The proof lists each
+variant's authored facts: 2.12 APCs author 16 physical seats (driver, the
+`turret_01` gunner, three gunport seats and 11 passenger
+seats, `MaxOccupancy` 16), so the worker's seat2–9/cap8 APC rules do not fit
+them; gunports are reported, not admitted.
+
+The gunports' `turret_index` in the ground sources and the proof is the authored
+`TurretIndex`: which turret definition a seat uses. All three share definition 1
+(one weapon), so all three rows say 1. It is not the number of the turret object.
+The 2.12 client makes one turret per gunner seat, numbered in seat order: the
+main gun (seat 1) is 0 and the gunports (seats 2, 3 and 4) are 1, 2 and 3. That
+number picks the parent's `turret_0..3`, which names the turret's network slot.
+The server sends `turret_0` only.
+
 The input Ground catalogs must already provide the qualified APC driver route,
 current seat visibility and source bindings. Rules bind the exact loaded Ground
 and spawn bytes, original vehicle type, faction weapons and named seat offsets.

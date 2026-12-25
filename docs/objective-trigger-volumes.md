@@ -7,10 +7,12 @@ write it outside the source checkout and never commit it. Public tests use only
 invented values.
 
 ```sh
-python3 tools/extraction/extract-retail-objective-volumes.py --disc DISC [--game-archive GAME] [--map LEVEL]... --output OBJECTIVE_VOLUMES
+python3 tools/extraction/extract-retail-objective-volumes.py --source-set SET --disc DISC [--game-archive GAME] [--map LEVEL]... --output OBJECTIVE_VOLUMES
 ```
 
-`--game-archive` only adds the configured map name, mode and owning faction.
+`--source-set` (`retail-v1.0` or `retail-v2.12`) is required; with 2.12 every level
+archive must be one of the set's pinned clean level overlays and `--game-archive` its
+script overlay. `--game-archive` only adds the configured map name, mode and owning faction.
 `--map` restricts extraction to named levels. `--check` regenerates in memory
 and requires the existing output to be byte-identical.
 
@@ -69,7 +71,7 @@ per `trigger_count`. For a catalog that was already projected, apply the same
 step without re-running the projection:
 
 ```sh
-python3 tools/extraction/apply-objective-trigger-volumes.py --runtime-catalog OBJECTIVE_RUNTIME --catalog OBJECTIVE_METADATA --trigger-volumes OBJECTIVE_VOLUMES --output OBJECTIVE_RUNTIME_WITH_BOXES
+python3 tools/extraction/apply-objective-trigger-volumes.py --source-set SET --runtime-catalog OBJECTIVE_RUNTIME --catalog OBJECTIVE_METADATA --trigger-volumes OBJECTIVE_VOLUMES --output OBJECTIVE_RUNTIME_WITH_BOXES
 ```
 
 `OBJECTIVE_METADATA` must be the exact file recorded in the runtime catalog's

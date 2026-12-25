@@ -454,6 +454,14 @@ fn ring(radius_steps: i32) -> impl Iterator<Item = [f64; 2]> {
 }
 
 impl<W: Write> Engine<W> {
+    /// The team of squad `squad` in this world (a third team's squads are
+    /// 32..48), or `None` for a squad the world does not have.
+    pub(crate) fn bot_squad_team(&self, squad: u16) -> Option<u8> {
+        replication::SquadAddress::from_index_for_teams(self.team_count(), squad)
+            .ok()
+            .map(|s| s.team())
+    }
+
     /// Fixed-region populations keep their bound slots; every other
     /// population with spawn-bound slots follows the active spawn set.
     fn bot_population_follows_active_spawns(&self) -> bool {
@@ -493,7 +501,7 @@ impl<W: Write> Engine<W> {
     /// assigns lanes (a population placed before the match starts) the
     /// squad's authored initial assignment stands in.
     pub(crate) fn bot_defended_lane(&self, squad: u16) -> Option<(u16, [f64; 3])> {
-        let team = replication::SquadAddress::from_index(squad).ok()?.team();
+        let team = self.bot_squad_team(squad)?;
         let lane = self.bot_squad_lane(squad).or_else(|| {
             self.initial_objective_index(squad)
                 .ok()
@@ -525,7 +533,7 @@ impl<W: Write> Engine<W> {
         if !self.bot_spawn_at_current_objective() {
             return self.bot_defended_lane(squad).into_iter().collect();
         }
-        let Ok(team) = replication::SquadAddress::from_index(squad).map(|s| s.team()) else {
+        let Some(team) = self.bot_squad_team(squad) else {
             return Vec::new();
         };
         let lane = self.bot_squad_lane(squad).or_else(|| {
@@ -561,13 +569,11 @@ impl<W: Write> Engine<W> {
         let Some(catalog) = &self.spawn_catalog else {
             return false;
         };
-        let Ok(team) = replication::SquadAddress::from_index(squad).map(|s| s.team()) else {
+        let Some(team) = self.bot_squad_team(squad) else {
             return false;
         };
-        let faction = if team == 0 {
-            self.match_profile().attacking_faction
-        } else {
-            self.match_profile().defending_faction
+        let Some(faction) = self.match_profile().faction_of(team) else {
+            return false;
         };
         catalog
             .available_for_squad(squad)
@@ -698,7 +704,7 @@ impl<W: Write> Engine<W> {
             .get(slot)
             .cloned()
             .ok_or("bot_population_slot")?;
-        let team = replication::SquadAddress::from_index(squad)?.team();
+        let team = self.bot_squad_team(squad).ok_or("invalid_squad_index")?;
         let Some(home) = bound
             .source_spawn
             .filter(|_| self.bot_population_follows_active_spawns())

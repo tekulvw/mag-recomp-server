@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "format": "mag_native_match_targets",
+  "description": "Wave 4 whit lane: how the 2.12 blast damage path uses the vehicle hit-area classification. The 2.12 blast damage function calls the restructured classifier once per vehicle hit; a NonImpact result keeps the radius falloff and any other area takes the unscaled damage (v1.0 always applied the falloff). The places that make that choice, and a new per-occupant multiplier, have no v1.0 instruction and no unique 2.12 role, so only the functions are named here (by v1.0 address); the behaviour is specified in gameplay/src/vehicle_hit_areas.rs. Addresses are v1.0 virtual addresses; no original bytes are recorded here.",
+  "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+  "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "functions": [
+    {
+      "name": "w4whit.debris_damage",
+      "v1_address": "0108b910"
+    },
+    {
+      "name": "w4whit.classifier",
+      "v1_address": "00870a74"
+    },
+    {
+      "name": "w4whit.radius_damage_scale",
+      "v1_address": "007a23d4"
+    },
+    {
+      "name": "w4whit.vehicle_from_target",
+      "v1_address": "00878f9c"
+    },
+    {
+      "name": "w4whit.vehicle_apply_damage",
+      "v1_address": "00876ce0"
+    }
+  ],
+  "sections": {
+    "w4whit_debris_damage": {
+      "debris_damage": "w4whit.debris_damage",
+      "classifier": "w4whit.classifier",
+      "radius_damage_scale": "w4whit.radius_damage_scale",
+      "vehicle_from_target": "w4whit.vehicle_from_target",
+      "vehicle_apply_damage": "w4whit.vehicle_apply_damage"
+    }
+  }
+}

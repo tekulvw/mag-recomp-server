@@ -12,7 +12,9 @@ namespace Server.Medius
     /// <list type="bullet">
     /// <item>Message IDs that carry a ticket or login in either protocol are written as
     /// <c>redacted(credential)</c>: nothing of the body, not even a digest.</item>
-    /// <item>Messages this build parses (and the retail clan messages) keep their hex, as before,
+    /// <item>A 1793 session's Unlocks message (0x0257) is written as <c>redacted(identity)</c>: it
+    /// ends with the console's OpenPSID and the player's SceNpId, so it gets no digest either.</item>
+    /// <item>Messages this build parses in the session's own protocol (and the retail clan messages) keep their hex, as before,
     /// with a nonzero common RSA header zeroed, since those sixteen words are key material.</item>
     /// <item>Anything else up to <see cref="ClearBytes"/> keeps its hex; longer bodies are written
     /// as <c>redacted(unknown,hmac=...)</c>, a keyed digest that matches equal payloads within one
@@ -41,14 +43,25 @@ namespace Server.Medius
         public static bool IsCredentialMessage(int messageId) =>
             messageId >= 0 && messageId <= ushort.MaxValue && Array.IndexOf(CredentialIds, (ushort)messageId) >= 0;
 
-        /// <summary>The loggable form of <paramref name="payload"/>; hex is cut after <paramref name="limit"/> bytes.</summary>
-        public static string Describe(int applicationId, byte[] payload, int limit = int.MaxValue)
+        /// <summary>
+        /// The loggable form of <paramref name="payload"/>; hex is cut after <paramref name="limit"/> bytes.
+        /// <paramref name="protocol"/> is the session's pinned protocol: 1793 reads message IDs as 2.12
+        /// does, anything else as the application's own earlier protocol.
+        /// </summary>
+        public static string Describe(int applicationId, byte[] payload, int limit = int.MaxValue, uint protocol = 0)
         {
             if (payload == null || payload.Length == 0) return "";
             int id = MessageId(payload);
             if (IsCredentialMessage(id)) return "redacted(credential)";
-            bool parsed = MagMessageCodec.TryParseClientForApplication(payload, applicationId, out var message);
-            if (parsed || MagRetailClanCodec.TryReadClanType(payload, applicationId, out _))
+            bool retail212 = MagPayloadCapture.Applies(applicationId, protocol);
+            if (retail212 && MagUnlocks212Codec.IsMessage(payload)) return "redacted(identity)";
+            bool parsed = retail212
+                ? MagMessageCodec.TryParseClientForProtocol(payload, applicationId, protocol, out var message)
+                : MagMessageCodec.TryParseClientForApplication(payload, applicationId, out message);
+            bool clan = retail212
+                ? payload.Length >= 3 && id == MagClan212Codec.RequestMessageType
+                : MagRetailClanCodec.TryReadClanType(payload, applicationId, out _);
+            if (parsed || clan)
             {
                 byte[] written = payload;
                 bool masked = false;
@@ -67,14 +80,14 @@ namespace Server.Medius
         }
 
         /// <summary>The retail MAPS/MAS line for a plugin message that got no reply.</summary>
-        public static string RetailNoReplyLine(int applicationId, byte pluginId, byte[] payload) =>
+        public static string RetailNoReplyLine(int applicationId, byte pluginId, byte[] payload, uint protocol = 0) =>
             $"RETAIL MAG no-reply app={applicationId} plugin={pluginId} appMessage=0x{MessageId(payload) & 0xffff:X4} " +
-            $"length={payload?.Length ?? 0} payload={Describe(applicationId, payload)}";
+            $"length={payload?.Length ?? 0} payload={Describe(applicationId, payload, protocol: protocol)}";
 
         /// <summary>The MLS line for a plugin message refused before any handler.</summary>
-        public static string MlsUnhandledLine(int applicationId, byte pluginId, byte[] payload, string reason) =>
+        public static string MlsUnhandledLine(int applicationId, byte pluginId, byte[] payload, string reason, uint protocol = 0) =>
             $"MAG MLS unhandled plugin type={MessageId(payload) & 0xffff:X4} plugin={pluginId} bytes={payload?.Length ?? 0} " +
-            $"reason={reason} head={Describe(applicationId, payload, 64)}";
+            $"reason={reason} head={Describe(applicationId, payload, 64, protocol)}";
 
         private static string Hex(byte[] payload, int limit) =>
             Convert.ToHexString(payload, 0, Math.Min(payload.Length, Math.Max(0, limit))).ToLowerInvariant() +

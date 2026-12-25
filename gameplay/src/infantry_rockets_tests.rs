@@ -6,6 +6,9 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 
+const RETAIL_ELF_SHA256: &str = crate::retail_build::V1.engine;
+const RETAIL_GAME_SHA256: &str = crate::retail_build::V1.game_archive;
+
 struct Fixture {
     rules: Value,
     items: Value,
@@ -142,11 +145,28 @@ impl Fixture {
     }
 
     fn load(&self) -> Result<Catalog, &'static str> {
-        Catalog::from_bytes(
-            self.rules.to_string().as_bytes(),
-            &self.items(),
-            RETAIL_ELF_SHA256,
-        )
+        self.load_on(RETAIL_ELF_SHA256)
+    }
+
+    fn load_on(&self, native_elf: &str) -> Result<Catalog, &'static str> {
+        Catalog::from_bytes(self.rules.to_string().as_bytes(), &self.items(), native_elf)
+    }
+
+    /// The same rules as a 2.12 projection: the 2.12 engine and game archive,
+    /// and 2.12 combat metadata that binds wire IDs to the Armory.
+    fn v212() -> Self {
+        use crate::retail_build::V212;
+        let mut fixture = Self::new();
+        let source = &mut fixture.rules["source"];
+        source["retail_elf_sha256"] = json!(V212.engine);
+        source["retail_archive_sha256"] = json!(V212.game_archive);
+        fixture.items["build"]["source_archive_sha256"] = json!(V212.game_archive);
+        let bindings = fixture.combat["provenance"]["binding_report_sha256"].clone();
+        let catalog = fixture.combat["provenance"]["catalog_sha256"].clone();
+        fixture.combat["provenance"] = json!({"source_set":"retail-v2.12",
+            "engine_sha256":V212.engine,"source_archive_sha256":V212.game_archive,
+            "catalog_sha256":catalog,"armory_sha256":bindings});
+        fixture
     }
 }
 
@@ -209,6 +229,49 @@ fn mismatched_source_provenance_and_bad_schema_are_refused() {
         Catalog::from_bytes(duplicate.as_bytes(), &fixture.items(), RETAIL_ELF_SHA256).unwrap_err(),
         "invalid_infantry_rocket_rules"
     );
+}
+
+#[test]
+fn a_complete_v212_identity_set_is_accepted_and_never_a_mixed_one() {
+    use crate::retail_build::{V1, V212};
+    assert_eq!(
+        Fixture::v212()
+            .load_on(V212.engine)
+            .unwrap()
+            .variants()
+            .len(),
+        3
+    );
+    // The objective catalog's engine must be the rules' engine.
+    assert!(Fixture::v212().load_on(V1.engine).is_err());
+    assert!(Fixture::new().load_on(V212.engine).is_err());
+    // Each v1.0 identity in an otherwise 2.12 set is refused, and the reverse.
+    for (field, value) in [
+        ("retail_elf_sha256", V1.engine),
+        ("retail_archive_sha256", V1.game_archive),
+    ] {
+        let mut mixed = Fixture::v212();
+        mixed.rules["source"][field] = json!(value);
+        assert!(mixed.load_on(V212.engine).is_err(), "{field}");
+    }
+    let mut mixed = Fixture::v212();
+    mixed.items["build"]["source_archive_sha256"] = json!(V1.game_archive);
+    assert!(mixed.load_on(V212.engine).is_err());
+    let mut mixed = Fixture::new();
+    mixed.rules["source"]["retail_archive_sha256"] = json!(V212.game_archive);
+    mixed.items["build"]["source_archive_sha256"] = json!(V212.game_archive);
+    mixed.combat["provenance"]["source_archive_sha256"] = json!(V212.game_archive);
+    assert!(mixed.load().is_err());
+    // 2.12 rules need 2.12 combat metadata (Armory binding, 2.12 engine).
+    let mut v1_combat = Fixture::v212();
+    v1_combat.combat = Fixture::new().combat;
+    v1_combat.combat["provenance"]["source_archive_sha256"] = json!(V212.game_archive);
+    assert!(v1_combat.load_on(V212.engine).is_err());
+    for key in ["source_set", "engine_sha256", "armory_sha256"] {
+        let mut drift = Fixture::v212();
+        drift.combat["provenance"][key] = json!("e".repeat(64));
+        assert!(drift.load_on(V212.engine).is_err(), "{key}");
+    }
 }
 
 #[test]

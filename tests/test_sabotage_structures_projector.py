@@ -140,3 +140,23 @@ class IndexTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LevelIdentityTests(unittest.TestCase):
+    def test_v212_reads_the_overlay_manifest_and_pins_the_2_12_clv(self):
+        import json
+        import tempfile
+        identity = PROJECTOR['level_identity']
+        clv = PROJECTOR['V212_CLV_SHA256']['mag_kennicott_final']
+        with tempfile.TemporaryDirectory() as raw:
+            level = Path(raw) / 'mag_kennicott_final.psarc'
+            row = {'map': {'map': 'mag_kennicott_final'},
+                   'source': {'archive': level.name, 'archive_sha256': 'cd' * 32, 'referenced_only': True}}
+            (level.parent / 'maps.json').write_text(json.dumps({'maps': [row]}))
+            self.assertEqual(identity(level, b'', 'mag_kennicott_final', 'v212'), ('cd' * 32, clv))
+            with self.assertRaises(ValueError):
+                identity(level, b'', 'synthetic_map', 'v212')
+            row['source']['referenced_only'] = False
+            (level.parent / 'maps.json').write_text(json.dumps({'maps': [row]}))
+            with self.assertRaises(ValueError):
+                identity(level, b'', 'mag_kennicott_final', 'v212')

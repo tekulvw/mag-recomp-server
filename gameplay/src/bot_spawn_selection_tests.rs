@@ -1228,76 +1228,6 @@ fn each_side_starts_its_bots_at_its_own_first_wave() {
 }
 
 #[test]
-fn bots_start_off_the_points_where_their_sides_humans_spawn() {
-    // A human spawns exactly on an on-foot point's authored position and does
-    // not step aside. Slot 0 sits on squad 0's insertion point 0, so a bot
-    // started there and a human of squad 0 spawning a moment later stood
-    // inside each other. With a human on its side the bot starts beside the
-    // point (without one it keeps the slot: see
-    // `authored_default_keeps_the_population_slot`).
-    let mut value = spawns_value();
-    value["active"] = json!({"map_name":"synthetic_arena","squad_index":0,"default_spawn":0,
-        "available":[0,1,3,4,5]});
-    let mut engine = engine_with(serde_json::from_value(value).unwrap());
-    let reserve = engine.handle(
-        Request::Reserve {
-            v: BRIDGE_VERSION,
-            request_id: "synthetic-spawn-point-reserve".into(),
-            reservation_id: "synthetic-spawn-point-human".into(),
-            world_id: 1,
-            player_id: 0,
-            account_id: 1,
-            session_key: "aaaaaaaaaaaaaaaa".into(),
-            access_key: "bbbbbbbbbbbbbbbb".into(),
-            character: serde_json::from_value(json!({"name":"Synthetic Human",
-                "faction":2,"head":0,"voice":0,"universe_id":26,"character_id":1}))
-            .unwrap(),
-        },
-        Duration::ZERO,
-        1,
-    );
-    assert!(reserve.ok, "{:?}", reserve.error);
-    assert_eq!(engine.active.as_ref().unwrap().team(), 0);
-    let clear = |at: replication::CharacterPosition, of: [f64; 3]| {
-        (f64::from(at.x) - of[0]).hypot(f64::from(at.z) - of[2])
-            >= crate::bot_spawn_selection::HUMAN_SPAWN_CLEARANCE_M
-    };
-    let (choice, _) = choose(&mut engine, &Default::default());
-    let spawn = spawned(choice);
-    assert_eq!(spawn.arrival, Arrival::PopulationSlot);
-    assert_eq!(spawn.spawn_point, Some(HOME));
-    assert!(
-        clear(spawn.position, [10., 0., 10.]),
-        "{:?}",
-        spawn.position
-    );
-    // Beside the point: on the floor, within the slot's ring.
-    let p = spawn.position;
-    assert!(
-        p.y.abs() < 0.01 && (p.x - 10.).abs() <= 3. && (p.z - 10.).abs() <= 3.,
-        "{p:?}"
-    );
-    // A bot starting at an authored point keeps off its anchor as well.
-    let mut actors = crate::actor_collision::ActorGrid::default();
-    occupy(&mut actors, 300, spawn.position);
-    for index in [HOME, ALTERNATE] {
-        let (candidates, _) = engine.bot_spawn_candidates_uncached(index).unwrap();
-        let anchor = engine
-            .spawn_catalog
-            .as_ref()
-            .unwrap()
-            .point(index)
-            .unwrap()
-            .position;
-        let placed = engine
-            .free_bot_placement(200, 0, &candidates, &actors)
-            .unwrap()
-            .unwrap();
-        assert!(clear(placed, point(anchor)), "{placed:?} on point {index}");
-    }
-}
-
-#[test]
 fn a_lone_defenders_attackers_start_while_strategics_renew_its_clock() {
     // Strategics renew a side's clock to its next wave once each wave is
     // due, so that wave is always ahead. A lone human's side (20 s initial
@@ -1377,6 +1307,76 @@ fn a_lone_defenders_attackers_start_while_strategics_renew_its_clock() {
     renew(&mut engine, 40);
     reconcile(&mut engine, 41);
     assert_eq!(count(&engine, bots_only), 2);
+}
+
+#[test]
+fn bots_start_off_the_points_where_their_sides_humans_spawn() {
+    // A human spawns exactly on an on-foot point's authored position and does
+    // not step aside. Slot 0 sits on squad 0's insertion point 0, so a bot
+    // started there and a human of squad 0 spawning a moment later stood
+    // inside each other. With a human on its side the bot starts beside the
+    // point (without one it keeps the slot: see
+    // `authored_default_keeps_the_population_slot`).
+    let mut value = spawns_value();
+    value["active"] = json!({"map_name":"synthetic_arena","squad_index":0,"default_spawn":0,
+        "available":[0,1,3,4,5]});
+    let mut engine = engine_with(serde_json::from_value(value).unwrap());
+    let reserve = engine.handle(
+        Request::Reserve {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-spawn-point-reserve".into(),
+            reservation_id: "synthetic-spawn-point-human".into(),
+            world_id: 1,
+            player_id: 0,
+            account_id: 1,
+            session_key: "aaaaaaaaaaaaaaaa".into(),
+            access_key: "bbbbbbbbbbbbbbbb".into(),
+            character: serde_json::from_value(json!({"name":"Synthetic Human",
+                "faction":2,"head":0,"voice":0,"universe_id":26,"character_id":1}))
+            .unwrap(),
+        },
+        Duration::ZERO,
+        1,
+    );
+    assert!(reserve.ok, "{:?}", reserve.error);
+    assert_eq!(engine.active.as_ref().unwrap().team(), 0);
+    let clear = |at: replication::CharacterPosition, of: [f64; 3]| {
+        (f64::from(at.x) - of[0]).hypot(f64::from(at.z) - of[2])
+            >= crate::bot_spawn_selection::HUMAN_SPAWN_CLEARANCE_M
+    };
+    let (choice, _) = choose(&mut engine, &Default::default());
+    let spawn = spawned(choice);
+    assert_eq!(spawn.arrival, Arrival::PopulationSlot);
+    assert_eq!(spawn.spawn_point, Some(HOME));
+    assert!(
+        clear(spawn.position, [10., 0., 10.]),
+        "{:?}",
+        spawn.position
+    );
+    // Beside the point: on the floor, within the slot's ring.
+    let p = spawn.position;
+    assert!(
+        p.y.abs() < 0.01 && (p.x - 10.).abs() <= 3. && (p.z - 10.).abs() <= 3.,
+        "{p:?}"
+    );
+    // A bot starting at an authored point keeps off its anchor as well.
+    let mut actors = crate::actor_collision::ActorGrid::default();
+    occupy(&mut actors, 300, spawn.position);
+    for index in [HOME, ALTERNATE] {
+        let (candidates, _) = engine.bot_spawn_candidates_uncached(index).unwrap();
+        let anchor = engine
+            .spawn_catalog
+            .as_ref()
+            .unwrap()
+            .point(index)
+            .unwrap()
+            .position;
+        let placed = engine
+            .free_bot_placement(200, 0, &candidates, &actors)
+            .unwrap()
+            .unwrap();
+        assert!(clear(placed, point(anchor)), "{placed:?} on point {index}");
+    }
 }
 
 fn lane_receipts(receipts: &[Value]) -> usize {
@@ -1739,5 +1739,26 @@ fn a_squad_on_its_authored_default_queues_no_point_routes() {
             .iter()
             .any(|key| matches!(key, SpawnRouteKey::Point(..))),
         "the population slot comes first: nothing to route"
+    );
+}
+
+#[test]
+fn admission_falls_back_from_a_withdrawn_squad_spawn() {
+    let mut catalog = spawns();
+    assert_eq!(catalog.set_runtime_default_or_available(6), Ok(6));
+    assert_eq!(catalog.default_spawn(), 6);
+    // An objective withdrew the shared spawn: the next available one serves.
+    catalog.set_runtime_point_active(6, 106, false).unwrap();
+    assert_eq!(catalog.set_runtime_default_or_available(6), Ok(7));
+    assert_eq!(catalog.default_spawn(), 7);
+    // Nothing left: still refused.
+    for (index, token) in [(7, 107), (8, 108), (9, 109)] {
+        catalog
+            .set_runtime_point_active(index, token, false)
+            .unwrap();
+    }
+    assert_eq!(
+        catalog.set_runtime_default_or_available(6),
+        Err("unavailable_squad_spawn")
     );
 }

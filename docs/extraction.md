@@ -8,23 +8,23 @@ The full [machine-readable catalog manifest](../tools/extraction/catalog-manifes
 
 ## Direct retail archive extraction
 
-Run commands from the repository root. Capitalized arguments stand for your explicit external paths. Create output parent directories first. The readers are pinned to the original supported retail build; another update or DLC is not silently treated as equivalent.
+Run commands from the repository root. Capitalized arguments stand for your explicit external paths. Create output parent directories first. The readers are pinned to the original supported retail build; another update or DLC is not silently treated as equivalent. Readers that support both retail builds take a required `--source-set retail-v1.0|retail-v2.12` (`SET` below) and accept only that build's pinned inputs ([source sets](native-projectors.md#source-sets-retail-v10-and-212)).
 
 ```sh
-python3 tools/extraction/extract-item-catalog.py --game-archive GAME --output ITEMS
-python3 tools/extraction/extract-retail-rules.py --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE
-python3 tools/extraction/extract-retail-maps.py --disc DISC --game-archive GAME --output MAPS
-python3 tools/extraction/extract-retail-domination.py --disc DISC --game-archive GAME --output DOMINATION_METADATA
-python3 tools/extraction/extract-retail-spawns.py --disc DISC --game-archive GAME --output SPAWN_METADATA_DIRECTORY
-python3 tools/extraction/build-retail-spawn-catalog.py --disc DISC --game-archive GAME --map MAP_NAME --active TEAM/PLATOON/SQUAD --output SPAWNS
-python3 tools/extraction/project-retail-sabotage-objectives.py --disc DISC --game-archive GAME [--map SABOTAGE_MAP] --output OBJECTIVE_METADATA
-python3 tools/extraction/project-retail-sabotage-structures.py --level-archive LEVEL_PSARC [--animated-root-packs ROOTS] --output STRUCTURES_DIRECTORY
-python3 tools/extraction/extract-retail-objective-volumes.py --disc DISC [--game-archive GAME] --output OBJECTIVE_VOLUMES
+python3 tools/extraction/extract-item-catalog.py --source-set SET --game-archive GAME --output ITEMS
+python3 tools/extraction/extract-retail-rules.py --source-set SET --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE
+python3 tools/extraction/extract-retail-maps.py --source-set SET --disc DISC --game-archive GAME --output MAPS
+python3 tools/extraction/extract-retail-domination.py --source-set SET --disc DISC --game-archive GAME --output DOMINATION_METADATA
+python3 tools/extraction/extract-retail-spawns.py --source-set SET --disc DISC --game-archive GAME --output SPAWN_METADATA_DIRECTORY
+python3 tools/extraction/build-retail-spawn-catalog.py --source-set SET --disc DISC --game-archive GAME --map MAP_NAME --active TEAM/PLATOON/SQUAD --output SPAWNS
+python3 tools/extraction/project-retail-sabotage-objectives.py --source-set SET --disc DISC --game-archive GAME [--map SABOTAGE_MAP] --output OBJECTIVE_METADATA
+python3 tools/extraction/project-retail-sabotage-structures.py [--build v212] --level-archive LEVEL_PSARC [--animated-root-packs ROOTS] --output STRUCTURES_DIRECTORY
+python3 tools/extraction/extract-retail-objective-volumes.py --source-set SET --disc DISC [--game-archive GAME] --output OBJECTIVE_VOLUMES
 python3 tools/extraction/project-retail-abilities.py --rules RULES --output ABILITIES
 python3 tools/extraction/extract-retail-mediation-profile.py --elf RETAIL_ELF --output MEDIATION_PROFILE
 ```
 
-`DISC` contains `PS3_GAME/USRDIR/run/mag/ps3/levels/*.psarc`; `GAME` is the externally decrypted global `game.psarc`. `ITEMS` contains namespace-qualified authored identities. It is **not** a complete numeric runtime item binding: retail faction lists restart their local ordinals. The runtime needs qualified numeric bindings and appropriate bootstrap data for those features. Those upstream binding/bootstrap steps remain gaps in this release.
+`DISC` contains `PS3_GAME/USRDIR/run/mag/ps3/levels/*.psarc`; `GAME` is the externally decrypted global `game.psarc`. For `retail-v2.12`, `GAME` is the script overlay (disc game archive with the HDD scripts over it) and `DISC` holds the set's clean level overlays (`tools/collision/overlay_levels.py`) under the same layout; each level archive and its CLV must be the pinned 2.12 identity, and spawn rules come from the map's own level table. `ITEMS` contains namespace-qualified authored identities. It is **not** a complete numeric runtime item binding: retail faction lists restart their local ordinals. The runtime needs qualified numeric bindings and appropriate bootstrap data for those features. Those upstream binding/bootstrap steps remain gaps in this release.
 
 The spawn builder supports Suppression and the three retail Sabotage maps. The archive's map configuration supplies each defender: `mag_cosmodrome_final` (SVER), `mag_kennicott_final` (Valor) and `mag_remote_comms_final` (Raven). Each map therefore has two attacker profiles, and together they cover all six ordered faction pairs. Pass the exact authored map name, an explicit team/platoon/squad selection and `--attacking-faction`. Only the legacy Cosmodrome profile defaults its attacker to Valor. Authored objective counts are pinned per Sabotage map, and a changed count is refused. It preserves authored coordinates before terrain snapping and marks runtime indices unverified. Objectives remain disabled in its match policy. The all-map metadata extractor does not turn authored bunker exit candidates into grounded, collision-safe exits. Unknown objective fields stay typed/raw rather than acquiring guessed meanings. The objective metadata projector inventories a bounded subset of script calls/conditions without executing Lua or reconstructing general branch semantics. `--map` selects one of the three Sabotage maps (default `mag_cosmodrome_final`). Each map pins its level archive and CLV hashes, its configured defender and its authored objective, control, list, platoon, trigger and forward-spawn counts. Live objective slot bindings remain a separate per-map capture: `project-retail-objective-runtime.py` refuses a map without its own qualified `TOKEN_SLOT_BINDINGS`.
 
@@ -54,13 +54,14 @@ The mediation profile extracts a protocol word through ELF load mappings. Its di
 These commands are useful stages but do not acquire or verify the complete upstream native evidence:
 
 ```sh
-python3 tools/extraction/extract-retail-catalogs.py --game-archive GAME --items ITEMS --native-rules STRUCTURE_NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES
+python3 tools/extraction/extract-retail-catalogs.py --source-set retail-v1.0 --game-archive GAME --items ITEMS --native-rules STRUCTURE_NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES
 python3 tools/extraction/extract-retail-progression-catalog.py --game-archive GAME --witness TRAINING_WITNESS --output PROGRESSION
 python3 tools/extraction/project-retail-leadership-passives.py --rules RULES --native-witness LEADERSHIP_WITNESS --output PASSIVES
-python3 tools/extraction/project-retail-leadership-role-policy.py --rules RULES --default-record LOCAL_RECORD --output ROLE_POLICY
+python3 tools/extraction/project-retail-leadership-role-policy.py --source-set SET --rules RULES --default-record LOCAL_RECORD --output ROLE_POLICY
 python3 tools/extraction/extract-retail-armory.py --catalog-dir EXTERNAL_CATALOG_DIRECTORY --output ARMORY
-python3 tools/extraction/project-retail-objective-runtime.py --catalog OBJECTIVE_METADATA --bindings TOKEN_SLOT_BINDINGS --startup-proof STARTUP_WITNESS --rules RULES --output OBJECTIVE_RUNTIME
-python3 tools/extraction/apply-objective-trigger-volumes.py --runtime-catalog OBJECTIVE_RUNTIME --catalog OBJECTIVE_METADATA --trigger-volumes OBJECTIVE_VOLUMES --output OBJECTIVE_RUNTIME_WITH_BOXES
+python3 tools/extraction/project-retail-objective-runtime.py --source-set retail-v1.0 --catalog OBJECTIVE_METADATA --bindings TOKEN_SLOT_BINDINGS --startup-proof STARTUP_WITNESS --rules RULES --output OBJECTIVE_RUNTIME
+python3 tools/extraction/project-retail-objective-runtime.py --source-set retail-v2.12 --catalog OBJECTIVE_METADATA --census-bindings OBJECTIVE_LAYER --rules RULES --output OBJECTIVE_RUNTIME
+python3 tools/extraction/apply-objective-trigger-volumes.py --source-set SET --runtime-catalog OBJECTIVE_RUNTIME --catalog OBJECTIVE_METADATA --trigger-volumes OBJECTIVE_VOLUMES --output OBJECTIVE_RUNTIME_WITH_BOXES
 ```
 
 `STRUCTURE_NATIVE_RULES` is the externally verified `native_rules` object used by the structure loader, including health-condition thresholds, dead/rebuild thresholds and provenance. Its constants cannot be recovered from the selected authored resource tables. The combined skill/structure command requires this object for the structure output; it does not substitute prototype constants for retail.
@@ -71,7 +72,9 @@ python3 tools/extraction/apply-objective-trigger-volumes.py --runtime-catalog OB
 
 The armory projector expects `retail-items.json`, `retail-item-bindings.json`, `retail-all-factions-bootstrap-loadouts.json` and `retail-skill-purchases.json` in the supplied directory. It validates relationships but does not create the missing native bindings or owner-qualified starter records.
 
-`TOKEN_SLOT_BINDINGS` uses format `mag_retail_objective_slot_bindings`, schema version 1, the supported application/map/entity-family identity, qualification `bounded_concurrent_token_slot_capture`, source-image/capture hashes and reviewed `objects` with token, object_index and packed_id. `STARTUP_WITNESS` supplies the separately qualified desired-state mapping and Active-gate dataflow accepted by `project-retail-objective-runtime.py`. Source catalog/cardinality/token/slot consistency is checked; JSON claims are not independent proof of the capture. Add `--include-interactions` for interaction/scoring projection. `--interaction-radius-m` and `--local-end-game-delay-ms` are explicit local policies, not extracted balance witnesses. `project-retail-objective-observer.py` similarly consumes an external spawn-observer configuration and explicit pool/binding/startup witnesses; it writes configuration and never attaches to a running client.
+`TOKEN_SLOT_BINDINGS` uses format `mag_retail_objective_slot_bindings`, schema version 1, the supported application/map/entity-family identity, qualification `bounded_concurrent_token_slot_capture`, source-image/capture hashes and reviewed `objects` with token, object_index and packed_id. `STARTUP_WITNESS` supplies the separately qualified desired-state mapping and Active-gate dataflow accepted by `project-retail-objective-runtime.py`. Source catalog/cardinality/token/slot consistency is checked; JSON claims are not independent proof of the capture. For 2.12, `OBJECTIVE_LAYER` is the `mag_v212_objective_slot_bindings` layer of the pool census ([2.12 pool census consumers](native-projectors.md#212-pool-census-consumers)); its mission-start phase supplies the startup mapping, and the catalog names the 2.12 engine and `v212_pool_census`. Add `--include-interactions` for interaction/scoring projection. `--interaction-radius-m` and `--local-end-game-delay-ms` are explicit local policies, not extracted balance witnesses. `project-retail-objective-observer.py` similarly consumes an external spawn-observer configuration and explicit pool/binding/startup witnesses; it writes configuration and never attaches to a running client.
+
+For 2.12 the token/slot bindings come from a lab pool census of the 2.12 client joined with 2.12 authored catalogs (`join-v212-pool-census.py`, see [native-projectors.md](native-projectors.md#212-pool-census-join)). A catalog built from them records `capture_qualification: "v212_pool_census"` and the 2.12 engine as its source image; the worker refuses that qualification with any other source image. With `initial_load_scope: "pre_mission_start_before_dynamic_creation"` it is an Acquisition or Domination initial-load catalog, held to the same rules as `native_initial_load`. A census-bound Sabotage catalog is token/slot bound; census-bound Acquisition and Domination catalogs are source gameplay, like `native_source_gameplay` on v1.0.
 
 The exact input contracts and checked fields are defined by the included projector functions. No raw captures, game-body/decompiler exports, native evidence reports or automatically generated observer roots are bundled.
 
@@ -126,9 +129,11 @@ When the grid has at most 256 tiles (an 819.2 m square), the bake writes the 256
 The supported application 20231 retail build provides an explicit movement slope profile. Project it from your own exact retail ELF and game archive; the tool verifies the ELF, archive and character-settings member hashes before emitting the external JSON:
 
 ```sh
-python3 tools/navmesh/project-retail-movement-profile.py --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON
-python3 tools/navmesh/project-retail-movement-profile.py --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON --check
+python3 tools/navmesh/project-retail-movement-profile.py --source-set retail-v1.0 --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON
+python3 tools/navmesh/project-retail-movement-profile.py --source-set retail-v1.0 --elf RETAIL_ELF --game-archive GAME_PSARC --output MOVEMENT_JSON --check
 ```
+
+For MAG 2.12 (protocol 1793 test worlds), use `--source-set retail-v2.12` and pass the 2.12 engine and its decrypted HDD script archive (`tpps.psarc`) as `--game-archive`. The tool and the loaders accept only the two exact projections (v1.0 and 2.12). Both author 54 degrees. The 2.12 engine is assumed to read these two angles as v1.0 does; that reading has not been re-verified natively.
 
 Pass `--movement-profile MOVEMENT_JSON` explicitly to `mag-navmesh bake`, `query`, `inspect`, or `component`. Reference `bake-reference`, `inspect-reference` and `query-reference` accept the same option. Use the same projected file for baking and loading. Profiled runtime artifacts use `mag_navmesh_world_v3`, or `mag_navmesh_world_v5` for the wide layout; profiled reference bundles use `mag_navmesh_reference_v2`. Their manifests bind the profile hash, and their binary containers have separate versions. Missing or different rules, a legacy artifact paired with the new rules, or a profiled artifact paired with legacy drop certificates are rejected.
 
@@ -189,6 +194,16 @@ gameplay/target/release/mag-navmesh search-spawn-exits --mesh MESH_WITH_DROP_JSO
 ```
 
 A runtime route query searches at most 16,384 Detour nodes. On a whole-map mesh, a long ground route inside one walking component can exhaust that pool. The runtime then plans the route in stages. At load it groups each tile's polygons into clusters that connect without leaving the tile, and joins neighbouring clusters through one representative crossing per ordered pair. A staged query first orders the clusters from start to goal. It then searches the polygon corridor in pieces of about 96 m along that order, keeps the first half of each piece so the next piece starts inside a locally shortest path, and string-pulls the joined corridor. A direct search whose path outgrows its 1,024 polygons before reaching the goal is staged the same way. One query, including the direct attempt, uses at most four node pools. A staged corridor and its straight path may hold up to 4,096 polygons, which long routes on finely divided meshes (such as the 54-degree movement-profile meshes) need. A route that still cannot complete keeps the direct partial result and reports `out_of_nodes` or `partial`. Routes that fit the pool and 1,024 polygons are unchanged. Staged routes report their piece count as `stages`.
+
+`mag-navmesh discover-drops` finds drops without a seed. It takes a mesh with no drop links and a parameters file with labelled `sources` (spawn points), labelled `goals` (objective points), `max_drop_height_m` and a nonblank `max_drop_height_source`. It snaps every point to the mesh, calls the component holding the most goals the main component, and treats every other component holding a source as an island. For each island it walks the island's open polygon edges (`NavMesh::component_boundary`), nearest to the island's sources first. It probes landings beyond each edge and certifies each candidate with the same physics trace as `add-drop`. A link is kept only if it lands lower on the main component, stays within the height cap, does not physically exclude an accepted link, and a physics replay walks from the source to the launch. Islands that gain links count as connected in later passes, so another island may drop onto them. When an island finds landings only on other unconnected components, up to four of those join the search as intermediate islands (starting from the landing point), so a chain of drops can reach the main component (default 4 passes, at most 6). The output directory holds `world-drops.mag-nav`, `evidence.json` (snapped points, islands, links and failure counts) and `provenance.json`. Optional fields set the links per island (default 3, at most 8; `links_per_source` with `max_links_per_island` gives islands many spawns share more exits), launch spacing, landing spacing (`min_landing_spacing_m`), edge sample spacing, landing distances and headings, the first link ID (IDs are `id_base + 10 * island + n`), the longest approach route, the snap column and the number of passes.
+
+```sh
+gameplay/target/release/mag-navmesh discover-drops --mesh MESH_JSON --collision-world "$world" \
+  --collision-coverage COVERAGE_JSON --movement-profile MOVEMENT_JSON --parameters DISCOVERY_JSON \
+  --output DISCOVERY_DIRECTORY
+```
+
+`tools/navmesh/derive-coverage-sidecar.py` writes a `source_verified` whole-world sidecar instead of an operator assertion when a receipt proves the world holds the level's complete initial static geometry. The receipt is a static root inventory (`--root-inventory`) whose mesh instances and source roots are exactly the world's, or a compiled assembly report (`--assembly`) bound to the world hash with no missing resources. Source meshes the inventory omits are listed in the provenance.
 
 `prepare.py` reports `runtime_grid_tiles` and `runtime_layout` in its manifest and refuses bounds over 512 tiles. The bake prints the chosen format. Bake bounds default to the first verified region: the world's own region, else the sidecar's. `search-spawn-exits` extends the drop links already in the mesh, so add each seed drop first. A drop certificate records the body it was traced with. `add-drop`, `search-spawn-exits` and `replay-drop` take `--movement-profile` and trace with the profiled mesh's body (the retail slope limit), so a profiled mesh (`v3`/`v5`) carries drops certified with its own profile. A mesh refuses a certificate traced with any other body: a profiled mesh refuses default-body certificates, and a 45-degree mesh (`v2`/`v4`) refuses profiled ones. Default-body certificates serialize as before. At runtime, pass the same sidecar with `--collision-coverage` or a match profile's `collision_coverage`.
 

@@ -191,5 +191,103 @@ class MakeCoverageSidecarTests(unittest.TestCase):
             self.assertNotEqual(both.returncode, 0)
 
 
+DERIVE = ROOT / "tools/navmesh/derive-coverage-sidecar.py"
+
+
+def two_root_world():
+    source = world()
+    source["metadata"]["build"] = "synthetic-build"
+    source["instances"] = [
+        {"id": "terrain:a:pack-0:mesh-0", "vertices_xyz": [[0, 2, 0], [0, 2, 18], [18, 2, 0]], "triangles": [[0, 1, 2]]},
+        {"id": "compiled:b:mesh-0", "vertices_xyz": [[2, 2, 2], [2, 4, 2], [4, 2, 2]], "triangles": [[0, 1, 2]]},
+    ]
+    return source
+
+
+def inventory(omitted=(), roots=("terrain:a:pack-0", "compiled:b"), meshes=2):
+    return {"schema": "mag_private_domination_source_root_inventory_v212",
+            "maps": [{"map": "synthetic", "original_clv_sha256": "c" * 64,
+                      "source_membership": {"mesh_instances": meshes, "source_roots": len(roots),
+                                            "source_meshes_omitted": list(omitted)},
+                      "root_inventory": [{"root_id": r} for r in roots]}]}
+
+
+class DerivedCoverageTests(unittest.TestCase):
+    def setUp(self):
+        self.tools = runpy.run_path(str(DERIVE))
+
+    def test_inventory_receipt_derives_a_source_verified_whole_world_box(self):
+        source = two_root_world()
+        value = self.tools["derive"](source, SHA, inventory=inventory(), inventory_sha256="d" * 64)
+        self.assertEqual(value["basis"], "source_verified")
+        box, = value["physics_regions"]
+        self.assertEqual((box["min"], box["max"]), ([0, -1, 0], [18, 7, 18]))
+        self.assertTrue(any("no source mesh omitted" in line for line in value["provenance"]))
+        self.assertTrue(all(line.startswith(("derived:", "written by")) for line in value["provenance"]))
+        omitted = self.tools["derive"](source, SHA, inventory=inventory(
+            omitted=[{"id": "terrain:a:pack-0:mesh-9", "source_triangles": 1}]), inventory_sha256="d" * 64)
+        self.assertTrue(any("terrain:a:pack-0:mesh-9 (1 source triangles)" in line for line in omitted["provenance"]))
+        runpy.run_path(str(PREPARE))["validate_coverage_sidecar"](value, SHA, "synthetic")
+
+    def test_inventory_must_match_the_world_exactly(self):
+        derive = self.tools["derive"]
+        for bad, message in [(inventory(meshes=3), "mesh count"),
+                             (inventory(roots=("terrain:a:pack-0", "compiled:c")), "roots differ"),
+                             (inventory(roots=("terrain:a:pack-0",)), "roots differ"),
+                             (dict(inventory(), schema="other"), "unsupported root inventory")]:
+            with self.assertRaisesRegex(ValueError, message):
+                derive(two_root_world(), SHA, inventory=bad, inventory_sha256="d" * 64)
+        other_map = inventory()
+        other_map["maps"][0]["map"] = "elsewhere"
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            derive(two_root_world(), SHA, inventory=other_map, inventory_sha256="d" * 64)
+
+    def test_assembly_receipt_binds_the_world_hash_and_completeness(self):
+        derive = self.tools["derive"]
+        good = {"schema": "mag_retail_compiled_reuse_v1", "scope": "initial_compiled_static_geometry",
+                "map": "synthetic", "world_sha256": SHA, "missing_resources": [], "instances": 2,
+                "dynamic_exclusions": [{"instance": 1}]}
+        value = derive(two_root_world(), SHA, assembly=good, assembly_sha256="e" * 64)
+        self.assertEqual(value["basis"], "source_verified")
+        self.assertTrue(any("1 moving parent-attached" in line for line in value["provenance"]))
+        for key, bad in [("world_sha256", "b" * 64), ("missing_resources", ["x"]), ("instances", 3),
+                         ("scope", "everything"), ("map", "elsewhere")]:
+            with self.assertRaises(ValueError, msg=key):
+                derive(two_root_world(), SHA, assembly=dict(good, **{key: bad}), assembly_sha256="e" * 64)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            derive(two_root_world(), SHA, inventory=inventory(), inventory_sha256="d" * 64,
+                   assembly=good, assembly_sha256="e" * 64)
+
+    def test_narrowed_bounds_stay_inside_the_extent_and_need_a_reason(self):
+        derive = self.tools["derive"]
+        args = dict(inventory=inventory(), inventory_sha256="d" * 64)
+        value = derive(two_root_world(), SHA, bounds=[1, 0, 1, 10, 5, 10], bounds_reason="dense corner", **args)
+        box, = value["physics_regions"]
+        self.assertEqual((box["min"], box["max"]), ([1, 0, 1], [10, 5, 10]))
+        self.assertTrue(any("dense corner" in line for line in value["provenance"]))
+        with self.assertRaisesRegex(ValueError, "need a reason"):
+            derive(two_root_world(), SHA, bounds=[1, 0, 1, 10, 5, 10], bounds_reason=" ", **args)
+        with self.assertRaisesRegex(ValueError, "inside the whole-world extent"):
+            derive(two_root_world(), SHA, bounds=[-5, 0, 1, 10, 5, 10], bounds_reason="too wide", **args)
+
+    def test_cli_checks_the_world_hash_and_refuses_existing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            source = directory / "world.json"
+            source.write_text(json.dumps(two_root_world()))
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            receipt = directory / "inventory.json"
+            receipt.write_text(json.dumps(inventory()))
+            output = directory / "coverage.json"
+            run = lambda sha: subprocess.run([sys.executable, "-I", str(DERIVE), "--world", str(source),
+                                              "--expected-world-sha256", sha, "--root-inventory", str(receipt),
+                                              "--output", str(output)], capture_output=True, text=True, check=False)
+            self.assertNotEqual(run("b" * 64).returncode, 0)
+            result = run(digest)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(output.read_text())["world_sha256"], digest)
+            self.assertNotEqual(run(digest).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

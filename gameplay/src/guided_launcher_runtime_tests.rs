@@ -278,6 +278,50 @@ fn guided_all_factions_require_owned_skill_and_matching_sight_without_stock_rule
     }
 }
 #[test]
+fn guided_v212_supply_depot_launchers_need_no_skill_but_the_matching_sight() {
+    for faction in 0..3 {
+        let mut e = fixture();
+        let item = (u16::from(faction) + 1) * 1024 + 75;
+        let catalog = e.guided_launchers.take().unwrap();
+        let v = *catalog.variant(faction, item).unwrap();
+        let variants = std::array::from_fn(|f| {
+            *catalog
+                .variant(f as u8, (f as u16 + 1) * 1024 + 75)
+                .unwrap()
+        });
+        e.guided_launchers = Some(Arc::new(crate::guided_launchers::Catalog::synthetic_v212(
+            variants,
+        )));
+        let actor = e.active.as_mut().unwrap();
+        actor.reservation.character.faction = faction;
+        // 2.12 Skill 25 is a modifier: owning it or not changes nothing here.
+        actor.reservation.character.skills = Some([0; 5]);
+        let kit = actor.spawned_loadout.as_mut().unwrap();
+        let inv = usize::from(kit.handle.inventory_index);
+        kit.inventories[inv].slots[3] = Some(v.item_id);
+        kit.inventories[inv].slots[21] = None;
+        e.infantry_rockets = None;
+        let w = wire(&e, 0, u32::MAX);
+        dispatch(&mut e, &w, 1000).unwrap();
+        assert!(!e.active.as_ref().unwrap().infantry_rocket_state.occupies(0));
+        e.drain_shared(Vec::new(), 1).unwrap();
+        e.active
+            .as_mut()
+            .unwrap()
+            .spawned_loadout
+            .as_mut()
+            .unwrap()
+            .inventories[inv]
+            .slots[21] = Some(v.stock_sight_item_id);
+        dispatch(&mut e, &w, 1001).unwrap();
+        assert!(e.active.as_ref().unwrap().infantry_rocket_state.occupies(0));
+        assert!(State::can_resupply_guided(
+            e.active.as_ref().unwrap(),
+            e.guided_launchers.as_ref().unwrap()
+        ));
+    }
+}
+#[test]
 fn guided_unsupported_target_does_not_silently_select_dumb_or_consume_ammo() {
     let mut e = fixture();
     for target in [0x2100_0000, 0x0380_0001, 0x0100_ffff] {

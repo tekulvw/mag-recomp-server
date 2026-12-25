@@ -18,7 +18,7 @@ import struct
 
 from archive import Psarc
 from world import decode_collision_record, bake_vertex, nondegenerate_triangles
-from retail_terrain import ROOT, MAP, TERRAIN, module, require, sha, native_proof
+from retail_terrain import BUILDS, ROOT, MAP, TERRAIN, V1_BUILD, module, require, sha, native_proof
 from retail_placement import verify_placement
 
 
@@ -222,7 +222,9 @@ def export(args):
     placement_proof = verify_placement(args.placement_proof, args.retail_elf)
     manifest_bytes = args.map_manifest.read_bytes()
     manifest = json.loads(manifest_bytes)
-    require(manifest['build'] == 'retail-bcus98110-01.00' and manifest['map'] == map_name, 'wrong retail map')
+    require(manifest['build'] in BUILDS and manifest['map'] == map_name, 'wrong retail map')
+    require(terrain_proof['build'] == manifest['build'] == placement_proof.get('build', V1_BUILD),
+            'proofs and map manifest name different builds')
     if terrain_token is None:
         # The existing target keeps its pinned token; other maps take the
         # manifest's single source-bound type1 terrain resource.

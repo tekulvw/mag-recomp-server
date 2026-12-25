@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "format": "mag_native_match_targets",
+  "description": "Wave 4 areas lane: the 2.12 vehicle hit-area classification. The v1.0 classifier (one coefficient, six areas) was restructured in 2.12; its added places (a coefficient per vehicle kind chosen by two virtual predicates, a non-impact distance field) have no v1.0 instruction, so they are named by 2.12 roles inside the matched 2.12 function or by run-time type names (v212_references). Addresses are v1.0 virtual addresses; no original bytes are recorded here.",
+  "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+  "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "functions": [
+    {
+      "name": "w4areas.classifier",
+      "v1_address": "00870a74"
+    },
+    {
+      "name": "w4areas.debris_damage",
+      "v1_address": "0108b910"
+    },
+    {
+      "name": "w4areas.radius_damage_scale",
+      "v1_address": "007a23d4"
+    },
+    {
+      "name": "w4areas.hulk_body_builder",
+      "v1_address": "0088e424"
+    },
+    {
+      "name": "w4areas.hulk_activation",
+      "v1_address": "0088d31c"
+    },
+    {
+      "name": "w4areas.hulk_restore",
+      "v1_address": "008905a8"
+    },
+    {
+      "name": "w4areas.hulk_destruction",
+      "v1_address": "0088f4d0"
+    },
+    {
+      "name": "w4areas.hulk_blast",
+      "v1_address": "00874208"
+    },
+    {
+      "name": "w4areas.hulk_body_cinfo",
+      "v1_address": "0047b00c"
+    },
+    {
+      "name": "w4areas.turret_replicated_fields",
+      "v1_address": "00fcd0d4"
+    }
+  ],
+  "references": [
+    {
+      "name": "w4areas.v1_coefficient_alignment",
+      "v1_instruction": "00870b4c",
+      "kind": "tocptr_f32x4"
+    },
+    {
+      "name": "w4areas.hulk_initial_filter",
+      "v1_instruction": "0047b1cc",
+      "kind": "simm",
+      "role": {
+        "struct_field": 0,
+        "store_opcode": 36,
+        "within": 8
+      }
+    },
+    {
+      "name": "w4areas.hulk_motion_type",
+      "v1_instruction": "0047b1b4",
+      "kind": "simm",
+      "role": {
+        "struct_field": 180,
+        "store_opcode": 38,
+        "within": 8
+      }
+    },
+    {
+      "name": "w4areas.turret_initial_yaw",
+      "v1_instruction": "00fcd274",
+      "kind": "simm"
+    }
+  ],
+  "data": [
+    {
+      "name": "w4areas.emplacement_destruction_material_penetration",
+      "v1_address": "01b3dc3c",
+      "kind": "toc_f32",
+      "functions": [
+        "00ff44b8",
+        "00ff4b68"
+      ]
+    }
+  ],
+  "v212_references": [
+    {
+      "name": "w4areas.helo_coefficient",
+      "kind": "tocptr_f32x4",
+      "v212_scope": "w4areas.classifier",
+      "v212_role": {
+        "after_predicate": 100,
+        "result": true
+      }
+    },
+    {
+      "name": "w4areas.ground_coefficient",
+      "kind": "tocptr_f32x4",
+      "v212_scope": "w4areas.classifier",
+      "v212_role": {
+        "after_predicate": 92,
+        "result": true
+      }
+    },
+    {
+      "name": "w4areas.other_vehicle_area",
+      "kind": "simm",
+      "v212_scope": "w4areas.classifier",
+      "v212_role": {
+        "after_predicate": 92,
+        "result": false
+      }
+    },
+    {
+      "name": "w4areas.non_impact_field",
+      "kind": "simm",
+      "v212_scope": "w4areas.classifier",
+      "v212_role": {
+        "heap_float_load": true
+      }
+    },
+    {
+      "name": "w4areas.non_impact_field_registration",
+      "kind": "simm",
+      "v212_scope": {
+        "loads_string": "MaxImpactErrorDistance",
+        "indirection": 2
+      },
+      "v212_role": {
+        "registers_string": "MaxImpactErrorDistance",
+        "indirection": 2,
+        "register": 6,
+        "within": 16
+      }
+    },
+    {
+      "name": "w4areas.helo_is_helo",
+      "kind": "virtual_const",
+      "rtti_class": "N7zEntity14SimHeloVehicleE",
+      "displacement": 100
+    },
+    {
+      "name": "w4areas.helo_is_ground",
+      "kind": "virtual_const",
+      "rtti_class": "N7zEntity14SimHeloVehicleE",
+      "displacement": 92
+    },
+    {
+      "name": "w4areas.ground_is_helo",
+      "kind": "virtual_const",
+      "rtti_class": "N7zEntity16SimGroundVehicleE",
+      "displacement": 100
+    },
+    {
+      "name": "w4areas.ground_is_ground",
+      "kind": "virtual_const",
+      "rtti_class": "N7zEntity16SimGroundVehicleE",
+      "displacement": 92
+    },
+    {
+      "name": "w4areas.emplacement_is_helo",
+      "kind": "virtual_const",
+      "rtti_class": "N7zEntity23SimDefensiveEmplacementE",
+      "displacement": 100
+    },
+    {
+      "name": "w4areas.emplacement_is_ground",
+      "kind": "virtual_const",
+      "rtti_class": "N7zEntity23SimDefensiveEmplacementE",
+      "displacement": 92
+    },
+    {
+      "name": "w4areas.operational_layer",
+      "kind": "uimm",
+      "v212_scope": {
+        "rtti_class": "N7zEntity23SimDefensiveEmplacementE",
+        "displacement": 196
+      },
+      "v212_role": {
+        "struct_field": 0,
+        "store_opcode": 36,
+        "within": 4,
+        "opcode": 24
+      }
+    },
+    {
+      "name": "w4areas.operational_motion_type",
+      "kind": "simm",
+      "v212_scope": {
+        "rtti_class": "N7zEntity23SimDefensiveEmplacementE",
+        "displacement": 196
+      },
+      "v212_role": {
+        "stores_to": 372,
+        "store_opcode": 38,
+        "within": 4,
+        "opcode": 14
+      }
+    }
+  ],
+  "sections": {
+    "w4areas_classifier": {
+      "classifier": "w4areas.classifier",
+      "helo_coefficient": "w4areas.helo_coefficient",
+      "ground_coefficient": "w4areas.ground_coefficient",
+      "other_vehicle_area": "w4areas.other_vehicle_area",
+      "non_impact_field": "w4areas.non_impact_field",
+      "non_impact_field_registration": "w4areas.non_impact_field_registration",
+      "helo_is_helo": "w4areas.helo_is_helo",
+      "helo_is_ground": "w4areas.helo_is_ground",
+      "ground_is_helo": "w4areas.ground_is_helo",
+      "ground_is_ground": "w4areas.ground_is_ground",
+      "emplacement_is_helo": "w4areas.emplacement_is_helo",
+      "emplacement_is_ground": "w4areas.emplacement_is_ground"
+    },
+    "w4areas_hospital_hulk": {
+      "destruction_material_penetration": "w4areas.emplacement_destruction_material_penetration",
+      "hulk_initial_filter": "w4areas.hulk_initial_filter",
+      "hulk_motion_type": "w4areas.hulk_motion_type",
+      "operational_layer": "w4areas.operational_layer",
+      "operational_motion_type": "w4areas.operational_motion_type"
+    }
+  }
+}

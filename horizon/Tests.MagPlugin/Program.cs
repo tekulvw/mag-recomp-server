@@ -28,6 +28,61 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 login reply 0x0031 field offsets and round trip", LoginReply212Checks.ReplyOffsets);
+Test("2.12 issued login reply carries the MLS keys at their offsets", LoginReply212Checks.IssuedReply);
+Test("2.12 login request 0x0030 field offsets", LoginReply212Checks.RequestOffsets);
+Test("2.12 Armory, player-card, nominations and respec IDs keep 1740 bodies", Ids212PostLoginChecks.WireIds);
+Test("2.12 MLS answers Armory, player-card and respec requests under 1793 IDs", Ids212PostLoginChecks.Session);
+Test("2.12 payload capture is off by default and limited to 1793 sessions", PayloadCapture212Checks.OffByDefault);
+Test("2.12 payload capture redacts tickets and logins and masks RSA headers", PayloadCapture212Checks.Redaction);
+Test("2.12 payload capture writes per-role daily JSON Lines under a size cap", PayloadCapture212Checks.Files);
+Test("2.12 payload capture disables itself on IO failure without throwing", PayloadCapture212Checks.IoFailure);
+Test("2.12 MLS answers the repeated sign-in and clan queries after login", Mls212PostLoginChecks.Sequence);
+Test("2.12 MLS sign-in refusals answer and 1740 MLS is unchanged", Mls212PostLoginChecks.Refusals);
+Test("2.12 MLS answers wallet and server status and records unlocks after sign-in", Mls212PostLoginChecks.PostSignIn);
+Test("2.12 MLS refuses a queue join without a lobby and takes a cancel", Mls212PostLoginChecks.QueueRefusal);
+Test("2.12 join path translates queue requests for the v1.0 lobby", Join212Checks.Requests);
+Test("2.12 join path writes lobby replies in the 2.12 forms", Join212Checks.Replies);
+Test("2.12 join refusals use the client's own result list; v1.0 results are unchanged", Join212Checks.Refusals);
+Test("2.12 join path names protocol 1793 in configure_match only for a 2.12 world", Join212Checks.ConfigureMatch);
+Test("2.12 DLC join guard reads the owned products from 0x0257", Dlc212JoinGuardChecks.Parse);
+Test("2.12 DLC join guard keeps only the owned indices and no identity bytes", Dlc212JoinGuardChecks.Session);
+Test("2.12 DLC join guard refuses add-on modes without the pack with result 8", Dlc212JoinGuardChecks.Joins);
+Test("2.12 DLC join guard switch is on unless 0", Dlc212JoinGuardChecks.Switch);
+Test("2.12 offline clan requests keep direction and profile", Clan212WireChecks.Requests);
+Test("2.12 offline clan response bodies preserve inverse-reader limits", Clan212WireChecks.ResponseBodies);
+Test("2.12 clan replies stay the accepted no-clan bytes (status 9, never 10)", Clan212WireChecks.LiveReplyPins);
+Test("2.12 offline queue request and response fields", Queue212WireChecks.Requests);
+Test("2.12 offline queue update and confirm fields", Queue212WireChecks.UpdatesAndConfirm);
+Test("2.12 offline full status structure and IEEE bits", Queue212WireChecks.StatusLayout);
+Test("2.12 offline queue boundaries preserve live refusal", Queue212WireChecks.Boundaries);
+Test("2.12 signed16 purchase wire and live dispatch", Purchase212WireChecks.Run);
+Test("2.12 MLS answers a purchase with the store result and full record", Purchase212WireChecks.LiveDenial);
+Test("2.12 bootstrap profile binds catalogs and refuses legacy gameplay inputs", Bootstrap212Checks.Run);
+Test("2.12 character profile binds skill and Training catalogs and fails closed", Character212Checks.Profile);
+Test("2.12 skill trees: parent, prerequisite and level rules, ordinals to 159, respec keeps the starter", Character212Checks.TreePurchasesAndRespec);
+Test("2.12 MLS rewards Training once and answers tree purchases with the 1793 record", Character212Checks.TrainingAndPurchaseOverMls);
+Test("In-match character records go out in each MLS session's own protocol (0x0267 for 2.12, 0x024F for v1.0)", MlsRecordProtocolChecks.PushedRecordUsesSessionProtocol);
+Test("2.12 character record 0x0267 is the v1.0 body plus exactly 256 tail bits", MlsRecordProtocolChecks.RecordTailIsV1BodyPlus256Bits);
+Test("2.12 character profile startup applies Training level and respec floor/cap", Character212Checks.StartupWiring);
+Test("2.12 character profile grants every UnlockTable product item to every character on read", Character212Checks.EntitledItems);
+Test("2.12 Supply Depot codec: s16 item requests, record-on-success replies, 0x027C pair always sent", Economy212Checks.Codec);
+Test("2.12 everything-owned switch grants every depot and pack item per faction and fails closed", Economy212Checks.Profile);
+Test("2.12 MLS answers every depot request: success with the owning record, or an explicit failure", Economy212Checks.Session);
+Test("2.12 everything-owned startup wiring and reset", Economy212Checks.StartupWiring);
+Test("2.12 portal tickets preserve required authentication", Profile212Checks.PortalTickets);
+Test("2.12 MAPS character creation and MAS login sessions", Profile212Checks.Sessions);
+Test("2.12 profile IDs and strict selection", Profile212Checks.WireIds);
+Test("MagAllowedFactions gives one faction mask for matchmaking and the MAPS hello", FactionAvailabilityChecks.Mask);
+Test("MAPS hello offers only allowed factions at character creation (2.12 0x0038, v1.0 unchanged when unset)", FactionAvailabilityChecks.HelloMask);
+Test("Character creation for a faction the world does not serve is refused with Error (1)", FactionAvailabilityChecks.CreateRefusal);
+Test("2.12 character slot create and record layouts", Profile212Checks.CharacterLayouts);
+
+Test("2.12 patch request vector and strict boundaries", Patch212Checks.Request);
+Test("2.12 patch completion split settings and terminal bit", Patch212Checks.Completion);
+
+Test("Medius removes an expired channel once, not on every tick", ChannelRemovalChecks.RemovedOnce);
+Test("Medius channel removal schedule lets each removal through once", ChannelRemovalChecks.Schedule);
 Test("configured world registry validation and placement", ConfiguredRegistryChecks.Run);
 Test("configured registry simultaneous worlds and transfer", RegistryCoordinationChecks.Run);
 if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(RealRegistryWorkerChecks.BinaryVariable)))
@@ -43,15 +98,30 @@ Test("voice diagnostics are off by default, sample bounded and find lab voice bl
 Test("voice relay is off by default and serves every static tier unless MAG_VOICE_RELAY_TIER=squad", VoiceRelayChecks.Options);
 Test("voice_groups frames parse strictly into a relay table", VoiceRelayChecks.Codec);
 Test("voice relay decisions by role, tier, side, binding, budget and proximity", VoiceRelayChecks.Decisions);
+Test("voice relay uses the 2.12 group numbering for 1793 worlds and keeps v1.0 unchanged", VoiceRelayChecks.Numbering212);
 Test("voice_groups are requested on the world stream only when asked", VoiceRelayChecks.Subscription);
 Test("voice group sends parse by their address block, any group number", VoiceForwardingChecks.Parsing);
 Test("the voice listener form carries the talker index and the library message; a removed form switch is ignored", VoiceForwardingChecks.ListenerForms);
 Test("voice routing end to end by tier, side, proximity, mute and budget", VoiceForwardingChecks.Routing);
 Test("voice relay host delivers group sends to bound listeners only", LeadershipProgressionChecks.VoiceRelayHost);
+Test("squad requests are on by default and handed over without the voice relay", SquadRequestChecks.Options);
+Test("squad requests parse by message number, exact size and byte order", SquadRequestChecks.Parsing);
+Test("squad request decisions by match, squad, side, sender, value and rate", SquadRequestChecks.Decisions);
+Test("group sends that are neither voice nor squad requests are counted by number and size", SquadRequestChecks.OtherSends);
+Test("squad request host delivers to the sender's squad only and logs each request", LeadershipProgressionChecks.SquadRequestHost);
 Test("voice sanctions are stored per account, expire, journal and refuse what they must", LeadershipProgressionChecks.VoiceSanctionStore);
 Test("voice sanction cache refreshes on change, checks expiry per lookup and survives a bad read", LeadershipProgressionChecks.VoiceSanctionCacheRefresh);
 Test("voice sanctions through mag-admin and the admin API: dry run, apply, list and refusals", LeadershipProgressionChecks.VoiceSanctionAdmin);
 Test("DME port capacity configuration and leases", DmePortCapacityChecks.Budget);
+Test("DME UDP advertised base translates only the client-visible port", DmePortCapacityChecks.AdvertisedBase);
+Test("DME UDP advertised base reaches the DME from local worlds and the registry", DmePortCapacityChecks.AdvertisedBaseStartPaths);
+Test("DME UDP source refusals are counted and logged at a limited rate", UdpSourceChecks.Counting);
+Test("DME UDP refuses a changed source, a stranger, a replay and flapping, and keeps the bound one", UdpSourceChecks.ChangedSource);
+Test("DME UDP move for good needs a silent known source and one lasting new port", UdpSourceChecks.Moved);
+Test("DME ends a moved client's session like a disconnect and the account can rejoin at once", LeadershipProgressionChecks.MovedUdpSessionEnds);
+Test("DME keeps a session with forged packets, on the results screen or with the switch off", LeadershipProgressionChecks.MovedUdpSessionKept);
+Test("DME ends a moved client's session through the local worlds and the registry", LeadershipProgressionChecks.MovedUdpSessionOwners);
+Test("DME moved-session switch is on unless 0", LeadershipProgressionChecks.MovedUdpSessionSwitch);
 Test("DME port capacity bounds placement and keeps parties whole", DmePortCapacityChecks.Placement);
 Test("DME port capacity refuses standalone admission and frees ports on release", DmePortCapacityChecks.Admission);
 Test("DME port capacity holds registry players until transports release", DmePortCapacityChecks.Registry);
@@ -61,9 +131,52 @@ Test("worker drain notices and subscription options parse strictly", WorkerDrain
 Test("configured registry subscription options and worker drain notices", WorkerDrainChecks.Run);
 Test("bundled server NEWS formatting and bounds", ServerNewsChecks.Formatting);
 Test("bundled server NEWS and EULA wire responses", ServerNewsChecks.Run);
+// The loader fixture must configure its synthetic input before a default MAPS
+// session first initializes the immutable, process-wide bundled NEWS value.
+// The production JSON committer requires Linux directory fsync; no bypass.
+if (OperatingSystem.IsLinux())
+    Test("2.12 TCP MAPS close and fresh MAS create login relogin", MapsMasTransportChecks.Run);
 
 Test("active Armory loadout refresh", ActiveLoadoutRefreshChecks.Run);
 Test("typed worker match profile bridge", MatchProfileBridgeChecks.Run);
+Test("Interdiction native queue mask and status serialization", LeadershipProgressionChecks.InterdictionWireBoundary);
+Test("Interdiction opt-in settings, two-faction profile and bot readiness", LeadershipProgressionChecks.InterdictionSettingsAndProfile);
+Test("Interdiction one human reaches the configured bot-filled local world", LeadershipProgressionChecks.InterdictionOneHumanAdmission);
+Test("2.12 main world serves partial faction pairs within MagAllowedFactions; v1.0 still needs every pair", LeadershipProgressionChecks.MainWorldPartialFactionPairs);
+Test("2.12 main world forms Sabotage on the oldest queued faction and a queued attacker", LeadershipProgressionChecks.MainWorldSelectsByOldestQueuedFaction);
+Test("local-world intent claim wins against a blocked replacement", LeadershipProgressionChecks.LocalWorldClaimWinsAgainstBlockedReplacement);
+Test("local-world intent prunes disconnected and refused sessions", LeadershipProgressionChecks.LocalWorldPrunesDisconnectedAndRejectedIntents);
+Test("local-world intent stale insertion preserves the replacement ticket", LeadershipProgressionChecks.LocalWorldStaleInsertionCannotReplaceCurrentTicket);
+Test("local-world intent exhausted direct fallback fails without claiming a requeue", LeadershipProgressionChecks.LocalWorldUnansweredDirectJoinFailsWithoutRequeue);
+Test("local-world intent preserves claimed humans across mode changes", LeadershipProgressionChecks.LocalWorldPreservesClaimedHuman);
+Test("local-world intent fences a queued admission's late acknowledgement", LeadershipProgressionChecks.LocalWorldSwitchFencesQueuedAcknowledgement);
+Test("local-world intent replaces another mode across sessions", LeadershipProgressionChecks.LocalWorldIntentReplacesOtherModes);
+Test("local-world intent fences cancellation and replacement during direct allocation", LeadershipProgressionChecks.LocalWorldDirectAllocationIsFenced);
+Test("local-world intent rejects allocations missing shared manager registration", LeadershipProgressionChecks.LocalWorldRejectsUnregisteredAllocation);
+Test("Domination development solo bot-filled formation", LeadershipProgressionChecks.DominationSoloBotFill);
+Test("Domination development solo settings", LeadershipProgressionChecks.DominationSoloSettings);
+Test("2.12 development profile pin settings", LeadershipProgressionChecks.DevelopmentProfilePinSettings);
+Test("2.12 development profile pin selection", LeadershipProgressionChecks.DevelopmentProfilePinSelection);
+Test("2.12 development profile pin on a world and from a file", LeadershipProgressionChecks.DevelopmentProfilePinHost);
+Test("2.12 map repeat history and switch", LeadershipProgressionChecks.MapRepeatHistory);
+Test("2.12 map repeat map identity", LeadershipProgressionChecks.MapRepeatMapIdentity);
+Test("2.12 map repeat avoided in every mode", LeadershipProgressionChecks.MapRepeatSelection);
+Test("2.12 map repeat yields to waiting humans, pins and seats", LeadershipProgressionChecks.MapRepeatLimits);
+Test("2.12 map repeat across worlds and late joins", LeadershipProgressionChecks.MapRepeatWorlds);
+Test("2.12 extra local world settings and status merge", LeadershipProgressionChecks.LocalWorldSettings);
+Test("2.12 local worlds route joins by mode and refuse unserved factions at once", LeadershipProgressionChecks.LocalWorldRouting);
+Test("2.12 Escalation world variables, per-faction minima and status rows", LeadershipProgressionChecks.EscalationWorldSettings);
+Test("2.12 Escalation joins (mask 0x2) reach their own world; kind 2 and other worlds refuse", LeadershipProgressionChecks.EscalationWorldRouting);
+Test("2.12 Acquisition world settings, defaults and status merge", LeadershipProgressionChecks.AcquisitionWorldSettings);
+Test("2.12 Acquisition needs one human and no per-side minimum; Domination keeps one per side", LeadershipProgressionChecks.AcquisitionPerTeamMinimum);
+Test("2.12 Acquisition joins (mask 0x4) route to the Acquisition world only when configured", LeadershipProgressionChecks.AcquisitionWorldRouting);
+Test("2.12 Multiqueue chooses one served, allowed and owned mode", LeadershipProgressionChecks.MultiqueueChoice);
+Test("2.12 Multiqueue follows the DLC join guard and refuses with the most useful code", LeadershipProgressionChecks.MultiqueueOwnership);
+Test("2.12 Multiqueue queues, cancels and late-joins on local worlds", LeadershipProgressionChecks.MultiqueueWorlds);
+Test("2.12 queue controls are 86 exact bytes with a row per mode and faction", LeadershipProgressionChecks.QueueControlsWire);
+Test("2.12 queue controls close only what the server never serves", LeadershipProgressionChecks.QueueControlsOpen);
+Test("2.12 queue controls are sent at sign-in, once more, and on a settled change", LeadershipProgressionChecks.QueueControlsTiming);
+Test("2.12 queue controls switch and lab lever", LeadershipProgressionChecks.QueueControlsSettings);
 Test("world capacity codec gates rows above 64 on world_capacity_v1", WorldCapacityChecks.Codec);
 Test("world capacity matchmaking caps humans per side and per world", WorldCapacityChecks.Matchmaking);
 Test("world capacity grouped cohort masks at the human side bound", WorldCapacityChecks.GroupedCohortBound);
@@ -78,6 +191,10 @@ Test("retail party authenticated membership", PartyMembershipChecks.Run);
 Test("retail party squad selection and fairness", PartyMembershipChecks.Matchmaking);
 Test("retail party atomic registry placement", LeadershipProgressionChecks.PartyRegistryPlacement);
 Test("faction matchmaking fairness and role selection", FactionMatchmakingChecks.Run);
+Test("three-faction profile rows and selections decode and encode; two-faction rows unchanged", ThreeFactionChecks.Codec);
+Test("three-team matches end in team_{n}_victory beside the two-team reasons", ThreeFactionChecks.TerminalReasons);
+Test("three-faction matchmaking has no opponent draw and honours per-faction minima", ThreeFactionChecks.Matchmaking);
+Test("configure_match names three team minima for a three-faction world only", ThreeFactionChecks.Configure);
 Test("pending human queue ownership and cancellation", PendingHumanQueueChecks.Run);
 Test("independent terminal cohort transport and requeue", LeadershipProgressionChecks.IndependentMatchCohortAdmission);
 Test("faction cohort formation while previous results are connected", LeadershipProgressionChecks.IndependentFactionCohortFormation);
@@ -149,6 +266,7 @@ Test("leadership terminal award retention and compatibility floor", LeadershipPr
 Test("leadership final context requires an authored catalog", LeadershipProgressionChecks.MissingCatalogRetry);
 Test("leadership admission capability follows the catalog", LeadershipProgressionChecks.AdmissionCapability);
 Test("leadership reconnect admission serializes reward settlement", LeadershipProgressionChecks.AdmissionRewardRace);
+Test("2.12 admission sends the current character record; v1.0 admission sends none", LeadershipProgressionChecks.AdmissionRecord212);
 Test("leadership commit failure, retry, and overflow", LeadershipProgressionChecks.FailedCommit);
 Test("leadership nomination preference wire", LeadershipProgressionChecks.NominationPreferenceWire);
 Test("leadership nomination preference reaches admission", LeadershipProgressionChecks.NominationPreferenceAdmission);
@@ -212,7 +330,9 @@ Test("bounded retail mode capacities", () =>
     Check(LocalDmeHost.SupportedMaximumPlayers(20230, 3) == 8, "Prototype bound");
     Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 1));
     Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 0));
-    Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20231, 4));
+    Check(LocalDmeHost.SupportedMaximumPlayers(20231, 4) == 64, "Retail Escalation bound");
+    Throws<ArgumentException>(() => LocalDmeHost.SupportedMaximumPlayers(20230, 4));
+    Check(LocalDmeHost.SupportedMaximumPlayers(20231, 5) == 64, "Retail Interdiction human bound");
 });
 
 Test("startup team minima share bridge policy and advertised total", () =>
@@ -236,7 +356,7 @@ Test("startup team minima share bridge policy and advertised total", () =>
     var supplied = new[] {1,1};
     var copied = new MagMatchStartupPolicy(1,8,supplied); supplied[0]=8;
     Check(copied.MinimumPlayers == 2, "Policy changed with caller array");
-    foreach (var teams in new[] {new[] {1}, new[] {1,1,1}, new[] {-1,1}, new[] {5,4}, new[] {int.MaxValue,1}})
+    foreach (var teams in new[] {new[] {1}, new[] {1,1,1,1}, new[] {-1,1}, new[] {-1,1,1}, new[] {5,4}, new[] {int.MaxValue,1}})
         Throws<ArgumentException>(() => new MagMatchStartupPolicy(1,8,teams));
     Throws<ArgumentException>(() => new MagMatchStartupPolicy(0,8,null));
     Throws<ArgumentException>(() => new MagMatchStartupPolicy(9,8,null));

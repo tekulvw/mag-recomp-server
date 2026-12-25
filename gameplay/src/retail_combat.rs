@@ -170,7 +170,10 @@ authored_profile!(RetailMeleeMetadata {
     fire_mode: u8,
     category: String,
     damage_type: u8,
-    max_angle: f64,
+    /// Authored per-weapon swipe angle. The 2.12 engine reads none (its weapons
+    /// author a global `MeleeAngleRange`), so 2.12 metadata omits it.
+    #[serde(default)]
+    max_angle: Option<f64>,
     max_height: f64,
     refire_seconds: f64,
 });
@@ -790,7 +793,10 @@ fn validate(value: &CatalogMetadata) -> Result<(), String> {
             ammo(&p.ammo, "hitscan_ammo")?;
             damage(&p.damage)?;
             ranges(p.effective_range, p.max_range)?;
-            nonnegative(&[p.max_angle, p.max_height, p.refire_seconds])?;
+            nonnegative(&[p.max_height, p.refire_seconds])?;
+            if let Some(angle) = p.max_angle {
+                nonnegative(&[angle])?;
+            }
             if p.gear_slot != 2
                 || p.fire_mode != 0
                 || p.category != "kWepCategoryKnife"
@@ -1164,6 +1170,44 @@ mod incapacitated_body_tests {
         }
         metadata.body[0].incapacitated_multiplier = Some(0.0);
         assert!(validate(&metadata).is_ok());
+    }
+    /// SYNTHETIC: a schema 4 knife with or without an authored swipe angle.
+    #[test]
+    fn melee_max_angle_is_optional_but_validated_when_present() {
+        let knife = |angle: Option<f64>| {
+            let mut row = json!({"authored_ref":"Synthetic:2","name":"synthetic_knife",
+                "definition":{},"source":{},"item_source":{},
+                "ammo":{"group":"hitscan_ammo","name":"synthetic_swipe","source":{},
+                    "ammo_token_candidate":78,"ammo_token_verified_for_retail":false},
+                "damage":{"character":40.0,"characterAPierce":0.0,"characterARedux":0.0,
+                    "vehicle":0.0,"vehicleAPierce":0.0,"vehicleARedux":0.0,
+                    "objective":0.0,"objectiveAPierce":0.0,"objectiveARedux":0.0,"mine":0.0},
+                "effective_range":2.0,"max_range":2.0,"gear_slot":2,"fire_mode":0,
+                "category":"kWepCategoryKnife","damage_type":3,"max_height":1.5,"refire_seconds":0.5});
+            if let Some(angle) = angle {
+                row["max_angle"] = json!(angle);
+            }
+            json!({"schema_version":4,"application_id":20231,"status":"synthetic",
+                "authority":{"bullet_damage":true,"melee_damage":true,"armor_reduction":true,
+                    "body_damage":true,"grenade_damage":true,"grenade_physics":false,
+                    "healing_schedule":true,"ammo_tokens":false},
+                "runtime_policy":{"projectile_motion":"authenticated_owner_reports",
+                    "grenade_token_basis":"expected_static_original_resources",
+                    "projectile_expiry_grace_ms":2000,
+                    "healing_tick_policy":"guaranteed_ticks_with_bounded_catch_up",
+                    "healing_tick_seconds":1},
+                "provenance":{},"bullets":{},"melee":{"2":row},
+                "melee_direction":{"front_dot_threshold":-0.5,"back_dot_threshold":0.5,
+                    "front_multiplier":1.0,"side_multiplier":1.0,"back_multiplier":1.6},
+                "armor":{},"grenades":{},"healing":{},"unsupported":{},
+                "body":(0..16).map(|location| json!({"location":location,"armor_area":0,"multiplier":1.0,
+                    "incapacitated_multiplier":1.0,"source":{}})).collect::<Vec<_>>(),"limitations":[]})
+        };
+        for (angle, valid) in [(None, true), (Some(0.9), true), (Some(-1.0), false)] {
+            let metadata: CatalogMetadata = serde_json::from_value(knife(angle)).unwrap();
+            assert_eq!(metadata.melee[&2].max_angle, angle);
+            assert_eq!(validate(&metadata).is_ok(), valid, "{angle:?}");
+        }
     }
 }
 

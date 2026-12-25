@@ -483,3 +483,55 @@ fn a_registry_sabotage_profile_rocket_damages_by_its_own_friendly_fire_rule() {
         "{friendly_damage} vs {enemy_damage}"
     );
 }
+
+/// Interdiction's APCs stop a rocket at the hull and take its vehicle damage;
+/// a wall in front of one takes the hit instead.
+#[test]
+fn a_rocket_damages_an_interdiction_apc_unless_a_wall_covers_it() {
+    use crate::escalation_engine_tests::{
+        World,
+        interdiction_ground::{SIDES, apc, started},
+    };
+    for wall in [false, true] {
+        let files = World::new();
+        let mut engine = started(&files);
+        engine.infantry_rockets = Some(Arc::new(catalog()));
+        let shooter = engine.active.as_mut().unwrap();
+        let team = usize::from(shooter.team());
+        let item = variant(shooter.reservation.character.faction).item_id;
+        equip(shooter, Some(item));
+        let (_, x) = SIDES[1 - team];
+        shooter.tracking.server_position(
+            replication::CharacterPosition { x, y: 0., z: 30. },
+            player_tracking::PositionOrigin::ServerSpawn,
+            900,
+        );
+        let z = if wall { 6. } else { -50. };
+        let x = f64::from(x);
+        engine.collision_world = Some(
+            CollisionWorld::from_bytes(
+                &serde_json::to_vec(&json!({"format":"mag_collision_world","schema_version":1,
+                    "coordinate_space":"world","metadata":{"map_name":engine.map_name(),
+                    "build":"synthetic","coverage":"provisional","provenance":["synthetic"],
+                    "unknowns":["Not a game map"]},"instances":[{"id":"wall",
+                    "vertices_xyz":[[x - 20.,-5.,z],[x + 20.,-5.,z],[x + 20.,30.,z],[x - 20.,30.,z]],
+                    "triangles":[[0,1,2],[0,2,3]]}]}))
+                .unwrap(),
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        let before = apc(&engine, 1 - team).health_quarter_points;
+        // Half a turn about Y: along -Z, towards the APC at z = 0.
+        fire_from(&mut engine, [x as f32, 2., 28.], [0., 1., 0., 0.], 1, 1000);
+        assert_eq!(denials(&engine), Vec::<String>::new());
+        fly(&mut engine, 1000);
+        let terminal = &records(&engine, "infantry_rocket_terminal")[0];
+        assert_eq!(terminal["terminal"], "contact", "{terminal}");
+        let hit = terminal["contact"]["obstacle"].as_str().unwrap();
+        assert_eq!(hit.contains("wall"), wall, "{terminal}");
+        assert_eq!(hit.contains("chassis"), !wall, "{terminal}");
+        let after = apc(&engine, 1 - team).health_quarter_points;
+        assert_eq!(after < before, !wall, "{before} -> {after}");
+    }
+}

@@ -5,6 +5,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, io, path::Path};
 
+/// Provenance basis of a MAG 2.12 bootstrap file: wire IDs from the 2.12
+/// ItemList bank order rather than a native item snapshot.
+const V212_STATIC_BASIS: &str = "retail_v212_static_itemlist";
+/// The 2.12 ItemList holds 696 positions (banks 23/228/215/230).
+const V212_ITEM_POSITIONS: u64 = 696;
+/// The MAG 2.12 retail engine the static ItemList order was read against.
+const V212_ENGINE_SHA256: &str = "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
+
 #[derive(Debug)]
 pub struct BootstrapLoadouts {
     factions: BTreeMap<u8, Faction>,
@@ -52,23 +60,38 @@ impl BootstrapLoadouts {
             return Err(invalid());
         }
         let proof = &file.provenance["verified_binding"];
-        if proof["validated"].as_bool() != Some(true)
-            || proof["positions_compared"].as_u64() != Some(667)
-            || proof["blank_positions_compared"].as_u64() != Some(25)
-            || proof["blank_zero_empirically_verified"].as_bool() != Some(true)
-        {
-            return Err(invalid());
-        }
-        for name in [
-            "original_retail_elf_sha256",
-            "snapshot_sha256",
-            "catalog_sha256",
-            "rules_sha256",
-            "owner_attestation_sha256",
-            "gear_slots_sha256",
-            "comparator_sha256",
-        ] {
-            if !file.provenance[name].as_str().is_some_and(|value| {
+        let hashes: &[&str] = if file.provenance["basis"].as_str() == Some(V212_STATIC_BASIS) {
+            // MAG 2.12: IDs come from the 2.12 ItemList bank order (the lobby
+            // Armory), not from a native snapshot. Bound to the 2.12 engine.
+            if proof["validated"].as_bool() != Some(true)
+                || proof["basis"].as_str() != Some(V212_STATIC_BASIS)
+                || proof["positions_compared"].as_u64() != Some(V212_ITEM_POSITIONS)
+                || proof["native_snapshot"].as_bool() != Some(false)
+                || file.provenance["engine_sha256"].as_str() != Some(V212_ENGINE_SHA256)
+            {
+                return Err(invalid());
+            }
+            &["engine_sha256", "catalog_sha256", "armory_sha256"]
+        } else {
+            if proof["validated"].as_bool() != Some(true)
+                || proof["positions_compared"].as_u64() != Some(667)
+                || proof["blank_positions_compared"].as_u64() != Some(25)
+                || proof["blank_zero_empirically_verified"].as_bool() != Some(true)
+            {
+                return Err(invalid());
+            }
+            &[
+                "original_retail_elf_sha256",
+                "snapshot_sha256",
+                "catalog_sha256",
+                "rules_sha256",
+                "owner_attestation_sha256",
+                "gear_slots_sha256",
+                "comparator_sha256",
+            ]
+        };
+        for name in hashes {
+            if !file.provenance[*name].as_str().is_some_and(|value| {
                 value.len() == 64
                     && value
                         .bytes()
@@ -133,5 +156,66 @@ impl BootstrapLoadouts {
             },
             primary_equipped: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn file(provenance: Value) -> String {
+        let kit = |primary: u16| {
+            json!({"update_id":1,"primary_ammo":30,
+                "items":[primary,1074,1077,null,null,null,null,null,null,null,null,
+                         null,null,null,null,null,null,null,null,null,null,null]})
+        };
+        let empty = json!({"update_id":1,"primary_ammo":0,"items":vec![Value::Null; 22]});
+        json!({"schema_version":1,"application_id":20231,"provenance":provenance,
+            "factions":[{"faction":0,"class_ref":"CharacterClassInfo0",
+                "loadouts":[kit(1079),kit(1082),kit(1085),empty,empty]}]})
+        .to_string()
+    }
+    fn v212(positions: u64, engine: &str) -> Value {
+        json!({"basis":V212_STATIC_BASIS,"engine_sha256":engine,
+            "catalog_sha256":"a".repeat(64),"armory_sha256":"b".repeat(64),
+            "verified_binding":{"validated":true,"basis":V212_STATIC_BASIS,
+                "positions_compared":positions,"native_snapshot":false}})
+    }
+
+    #[test]
+    fn accepts_the_v212_static_itemlist_basis_only_for_its_engine_and_size() {
+        let loaded = BootstrapLoadouts::from_json(&file(v212(696, V212_ENGINE_SHA256))).unwrap();
+        assert_eq!(loaded.default_inventory_index(0), Some(0));
+        assert_eq!(loaded.loadout(0, 0).unwrap().primary.ammo_count, 30);
+        assert!(BootstrapLoadouts::from_json(&file(v212(667, V212_ENGINE_SHA256))).is_err());
+        assert!(BootstrapLoadouts::from_json(&file(v212(696, &"c".repeat(64)))).is_err());
+        let mut missing = v212(696, V212_ENGINE_SHA256);
+        missing.as_object_mut().unwrap().remove("armory_sha256");
+        assert!(BootstrapLoadouts::from_json(&file(missing)).is_err());
+        let mut snapshot = v212(696, V212_ENGINE_SHA256);
+        snapshot["verified_binding"]["native_snapshot"] = json!(true);
+        assert!(BootstrapLoadouts::from_json(&file(snapshot)).is_err());
+    }
+
+    #[test]
+    fn the_v1_native_proof_still_needs_every_v1_hash() {
+        let mut proof = json!({"verified_binding":{"validated":true,"positions_compared":667,
+            "blank_positions_compared":25,"blank_zero_empirically_verified":true}});
+        for name in [
+            "original_retail_elf_sha256",
+            "snapshot_sha256",
+            "catalog_sha256",
+            "rules_sha256",
+            "owner_attestation_sha256",
+            "gear_slots_sha256",
+            "comparator_sha256",
+        ] {
+            proof[name] = json!("d".repeat(64));
+        }
+        assert!(BootstrapLoadouts::from_json(&file(proof.clone())).is_ok());
+        // A v1 proof cannot borrow the 2.12 positions count.
+        proof["verified_binding"]["positions_compared"] = json!(696);
+        assert!(BootstrapLoadouts::from_json(&file(proof)).is_err());
     }
 }

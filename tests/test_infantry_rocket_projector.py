@@ -163,6 +163,22 @@ class InfantryRocketProjectorTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'bootstrap'):
                     self.tool['validate_bootstrap'](changed, 'a' * 64, 'b' * 64)
 
+    def test_2_12_stock_is_the_default_kit_with_an_equipped_heavy_slot(self):
+        bootstrap, items, ids, original = stock()
+        for row in bootstrap['factions']:
+            heavy = row['loadouts'][2]
+            row['loadouts'] = [{'items': [None] * 22}, heavy, {'items': [None] * 22}]
+        rows = self.tool['select_stock'](bootstrap, items, ids, original, self.tool['heavy_kit'])
+        self.assertEqual([(r['faction'], r['item_id'], r['stock_sight_item_id']) for r in rows],
+                         [(0, 150, 151), (1, 250, 251), (2, 350, 351)])
+        bootstrap['factions'][1]['loadouts'].append(bootstrap['factions'][1]['loadouts'][1])
+        with self.assertRaisesRegex(ValueError, 'one 2.12 default kit with a Heavy launcher'):
+            self.tool['select_stock'](bootstrap, items, ids, original, self.tool['heavy_kit'])
+
+    def test_2_12_path_refuses_the_v1_game_archive(self):
+        with self.assertRaisesRegex(ValueError, 'game_archive: input is not the retail-v2.12 source'):
+            self.tool['project_v212'](b'{}', b'{}', b'not the 2.12 overlay', b'', b'', native={})
+
 
 if __name__ == '__main__':
     unittest.main()

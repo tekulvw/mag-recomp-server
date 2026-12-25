@@ -1,7 +1,7 @@
 //! Domination APC driver admission and authenticated owner flow using synthetic sources.
 use super::*;
 
-fn driver_setup(first_apc: u16) -> (Engine<Vec<u8>>, Value) {
+pub(super) fn driver_setup(first_apc: u16) -> (Engine<Vec<u8>>, Value) {
     let (engine, mut value) = domination_apc_setup_at(first_apc);
     let apcs = first_apc..first_apc + 8;
     value["driver_seats"] = json!(
@@ -34,6 +34,8 @@ fn domination_apc_driver_admission_uses_source_kind_in_each_layout() {
         for index in first_apc..first_apc + 8 {
             assert_eq!(catalog.driver_seat(index).unwrap().seat, 0);
             assert_eq!(catalog.seat_occupant_visible(index, 0), Some(false));
+            // A v1.0 APC's seats 2-4 are ordinary passenger seats.
+            assert!((0..=16).all(|seat| !catalog.is_unserved_gunport(index, seat)));
         }
 
         let mut partial = source.clone();

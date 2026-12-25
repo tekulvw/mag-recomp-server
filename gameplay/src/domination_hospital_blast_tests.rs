@@ -360,9 +360,20 @@ fn ordinary_frag_hospital_accumulates_same_event_fuses_into_one_final_batch() {
     );
     crate::spawn_progression::dispatch(&mut engine, &wire, 1100).unwrap();
     let audit = event(&engine);
-    let rows = audit["decoded"]["hospital_grenade_checks"]
+    let checks = audit["decoded"]["hospital_grenade_checks"]
         .as_array()
         .unwrap();
+    // Hospitals near a blast that take no dose are audited with a reason.
+    assert!(
+        checks
+            .iter()
+            .filter(|row| row.get("no_dose").is_some())
+            .all(|row| row["no_dose"].is_string() && row["distance_m"].is_number())
+    );
+    let rows: Vec<_> = checks
+        .iter()
+        .filter(|row| row.get("health_before_quarter_points").is_some())
+        .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["health_before_quarter_points"], 800);
     assert_eq!(rows[0]["health_after_quarter_points"], 672);
@@ -494,4 +505,145 @@ fn ordinary_frag_hospital_defers_lethal_state_until_vehicle_update() {
         .unwrap();
     assert!(rebuild.restores_turret());
     assert_eq!(damage(&engine).health_quarter_points, 800);
+}
+
+/// A hospital's own bunker (a structure whose footprint encloses it) is part
+/// of the target; a structure beside it is still cover.
+#[test]
+fn ordinary_frag_hospital_ignores_its_own_bunker_but_not_other_cover() {
+    let wall = |enclosing: bool| {
+        let mut vertices = vec![[0.75, -2., -3.], [0.75, 4., -3.], [0.75, 1., 3.]];
+        let mut triangles = vec![[0, 1, 2]];
+        if enclosing {
+            // The bunker's floor reaches under the hospital.
+            vertices.extend([[-1.5, -0.5, -2.], [1., -0.5, -2.], [-1.5, -0.5, 2.]]);
+            triangles.push([3, 4, 5]);
+        }
+        collision::CollisionWorld::from_bytes(
+            &serde_json::to_vec(&json!({
+                "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+                "metadata":{"map_name":"synthetic","build":"synthetic","coverage":"provisional",
+                    "provenance":["synthetic"],"unknowns":[]},
+                "instances":[{"id":"bunker","material_index":255,
+                    "vertices_xyz":vertices,"triangles":triangles}]
+            }))
+            .unwrap(),
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let pose = crate::dynamic_collision::Pose {
+        translation: [2., 2.5, 1.],
+        rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+    };
+    for (enclosing, damaged) in [(true, true), (false, false)] {
+        let mut engine = frag_fixture(true);
+        engine
+            .domination_gameplay
+            .as_mut()
+            .unwrap()
+            .state
+            .collisions
+            .synthetic_structure_mesh(9, pose, wall(enclosing), Some(9));
+        let wire = frag_terminal(&engine, 200);
+        crate::spawn_progression::dispatch(&mut engine, &wire, 1100).unwrap();
+        assert_eq!(
+            damage(&engine).health_quarter_points < 800,
+            damaged,
+            "enclosing {enclosing}"
+        );
+        if !damaged {
+            assert_eq!(
+                event(&engine)["decoded"]["hospital_grenade_checks"][0]["no_dose"],
+                "blast_path_blocked"
+            );
+        }
+    }
+}
+
+/// A `_v2` hospital blast catalog (box x -1..1, y 0..2, z -1..1 around the
+/// hospital) indexes only an 11-row 2.12 body table; a direct hit takes the
+/// full damage and a NonImpact hit the radius falloff.
+#[test]
+fn v212_hospital_blast_areas_apply_full_direct_and_falloff_non_impact_damage() {
+    let mut engine = frag_fixture(true);
+    engine
+        .domination_gameplay
+        .as_mut()
+        .unwrap()
+        .state
+        .hospital_blast_areas = Some(Arc::new(
+        crate::hospital_blast_areas::Catalog::synthetic_v212(),
+    ));
+    let actor = engine.active.as_ref().unwrap();
+    let source = LaunchSource {
+        allocation_sequence: actor.allocation_sequence,
+        reservation: actor.reservation.id.clone(),
+        world: actor.reservation.world,
+        round: engine.round_number,
+        match_id: actor.reward_match_id.clone(),
+        character_id: actor.reservation.character.character_id,
+        player: actor.reservation.player,
+        life_generation: actor.life.damage_health().unwrap().0,
+        team: actor.team(),
+        item: 42,
+        projectile_id: 0x1380_0000,
+    };
+    let blast = Blast {
+        vehicle_hp: 80.,
+        character_hp: 1.,
+        objective_hp: 0.,
+        half_radius_m: 2.,
+        outer_radius_m: 5.,
+        material_penetration: 1.25,
+    };
+    let now = Duration::from_millis(1100);
+    let prepare = |engine: &Engine<Vec<u8>>, origin| {
+        let collision = engine
+            .domination_gameplay
+            .as_ref()
+            .unwrap()
+            .frag_blast_collision();
+        engine.prepare_hospital_rocket_hospital_blast(&source, origin, blast, collision, now)
+    };
+    // The v1.0 16-row body table refuses 2.12 areas.
+    assert_eq!(
+        prepare(&engine, [3., 2.5, 1.]).err(),
+        Some("invalid_domination_hospital_hit_location")
+    );
+    engine
+        .bunker_world
+        .as_mut()
+        .unwrap()
+        .damage_catalog_mut()
+        .truncate_body_rows(crate::vehicle_hit_areas::V212_ROWS);
+    let catalog = engine.bunker_world.as_ref().unwrap().damage_catalog();
+    let expected = |area: u8, scale: f32| {
+        crate::item_catalog::apply_vehicle_armor(
+            crate::item_catalog::TargetDamageParameters {
+                amount: 80.,
+                armor_pierce: 0.,
+                armor_redux: 0.,
+            },
+            scale,
+            1.,
+            catalog.armor(1).unwrap(),
+            catalog.body(area).unwrap(),
+        )
+        .unwrap()
+    };
+    let direct_amount = expected(0, 1.);
+    // A direct hit (Front 0) inside the box, 1 m from the hospital: no falloff.
+    let direct = prepare(&engine, [3., 2.5, 1.]).unwrap();
+    assert_eq!(direct.audit[0]["location"], 0);
+    assert_eq!(direct.audit[0]["radial_scale"], 0.75);
+    assert_eq!(direct.audit[0]["amount_hp"], json!(direct_amount));
+    // 3 m away, past MaxImpactErrorDistance: NonImpact 10 with the falloff.
+    let distant = prepare(&engine, [5., 2.5, 1.]).unwrap();
+    assert_eq!(distant.audit[0]["location"], 10);
+    let scale = distant.audit[0]["radial_scale"].as_f64().unwrap() as f32;
+    assert!((scale - 1. / 3.).abs() < 1e-6);
+    assert_eq!(distant.audit[0]["amount_hp"], json!(expected(10, scale)));
+    distant.patch.install(engine.bunker_world.as_mut().unwrap());
+    assert_eq!(damage(&engine).last_location_and_type, 0xaa);
 }

@@ -22,7 +22,6 @@ use std::{
 const MAX_CONFIG_SIZE: u64 = 256 * 1024;
 const MATERIAL_PROJECTION_PROVENANCE: &str =
     "Retail resource subpart material slots and original terrain roots";
-const RETAIL_ELF_SHA256: &str = "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c";
 
 /// Resolve the required map sidecar for a source gameplay provider. The
 /// manifest can be relocated through an explicit absolute path.
@@ -257,6 +256,19 @@ fn hash_ok(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// The map bindings name the v1.0 engine, or the 2.12 engine together with
+/// the map's pinned 2.12 level overlay and CLV.
+fn map_names_one_build(map_name: &str, source: &MapSource) -> bool {
+    use crate::retail_build::{V1, V212};
+    source.retail_elf_sha256 == V1.engine
+        || (source.retail_elf_sha256 == V212.engine
+            && V212.names_level(
+                map_name,
+                &source.level_archive_sha256,
+                &source.level_clv_sha256,
+            ))
+}
+
 fn validate_sources(
     rules: &Rules,
     effects: &Effects,
@@ -316,7 +328,7 @@ fn validate_sources(
     }
     if map.application_id != 20231
         || scene.schema_version != 1
-        || map.source.retail_elf_sha256 != RETAIL_ELF_SHA256
+        || !map_names_one_build(&map.map_name, &map.source)
         || scene.source_elf_sha256 != map.source.retail_elf_sha256
         || scene.map_name != map.map_name
         || scene.source_archive_sha256 != map.source.level_archive_sha256
@@ -802,5 +814,41 @@ mod tests {
         objective.native_class = Some(NativeClass::Structural);
         objective.demolition.as_mut().unwrap().trigger_count = 0;
         assert!(validate_damage_trigger_bindings(rules, std::slice::from_ref(&objective)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::*;
+    use crate::retail_build::{V1, V212};
+
+    #[test]
+    fn map_bindings_name_the_v1_engine_or_a_v212_level_on_the_v212_engine() {
+        let source = |engine: &str, archive: &str, clv: &str| MapSource {
+            retail_elf_sha256: engine.into(),
+            level_archive_sha256: archive.into(),
+            level_clv_sha256: clv.into(),
+            terrain_resource_bank_sha256: String::new(),
+            gameplay_objectives_sha256: String::new(),
+            qualified_objective_poses_sha256: String::new(),
+        };
+        let (voz, level, clv) = (
+            "mag_voz_final",
+            "4fb4c866e0597849baa086aa34edcfb864d5072630d82237f6bfc537fadac72e",
+            "7c881beb633167fff39caef4a5dc968e4f9f822313f73ec35838c5b22a347b88",
+        );
+        let other = "a".repeat(64);
+        assert!(map_names_one_build(voz, &source(V1.engine, &other, &other)));
+        assert!(map_names_one_build(voz, &source(V212.engine, level, clv)));
+        assert!(!map_names_one_build(voz, &source(V212.engine, &other, clv)));
+        assert!(!map_names_one_build(
+            voz,
+            &source(V212.engine, level, &other)
+        ));
+        assert!(!map_names_one_build(
+            "mag_baku_final",
+            &source(V212.engine, level, clv)
+        ));
+        assert!(!map_names_one_build(voz, &source(&other, level, clv)));
     }
 }

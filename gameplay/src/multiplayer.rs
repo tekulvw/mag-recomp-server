@@ -78,6 +78,38 @@ impl Active {
         }
     }
 
+    /// Queues the player's own seat change behind the updates already waiting
+    /// for it. Like other state that is never re-sent, it does not count toward
+    /// the ordinary bound, so taking a seat cannot evict a player whose queue
+    /// is full. The player's later health and life updates wait for it.
+    pub(crate) fn queue_seat_transition(&mut self, packet: Vec<u8>) {
+        let queued = self.pending_shared.len();
+        self.queue_state_shared(packet);
+        if self.pending_shared.len() > queued {
+            self.seat_frames
+                .push_back(self.shared_frames_drained.saturating_add(queued as u64));
+            self.ordered_health_pending = true;
+        }
+    }
+
+    /// Whether an update that seats or unseats this player still waits in its
+    /// own queue: a seat change, or a respawn into a seat.
+    pub(crate) fn seat_update_waiting(&self) -> bool {
+        !self.seat_frames.is_empty()
+            || self
+                .seated_spawn_frame
+                .is_some_and(|frame| frame >= self.shared_frames_drained)
+    }
+
+    /// The player's last seat change, to send again when its request is
+    /// repeated; None while a newer update of its seat waits in the queue.
+    pub(crate) fn last_seat_transition(&self) -> Option<Vec<u8>> {
+        self.seat_transitions
+            .last()
+            .filter(|_| !self.seat_update_waiting())
+            .cloned()
+    }
+
     /// How many bot snapshots may join this recipient's queue now: enough to
     /// fill it to a quarter of its bound. A legacy world's whole roster fits in
     /// one pass from an empty queue, as before. In a full 256-character world a
@@ -225,8 +257,13 @@ impl Active {
             object_index: self.reservation.player,
             owner_index: self.reservation.player,
             info: replication::CharacterInfo {
-                team: replication::SquadAddress::from_index(self.squad_catalog.squad_index())?
-                    .team(),
+                // The catalog bounded the squad by its team count; the
+                // CharacterInfo encoder bounds the team by the wire's width.
+                team: replication::SquadAddress::from_index_for_teams(
+                    crate::teams::TeamCount::THREE,
+                    self.squad_catalog.squad_index(),
+                )?
+                .team(),
                 faction: c.faction,
                 character_class: 21,
                 name: c.name.clone(),
@@ -322,17 +359,22 @@ impl<W: Write> Engine<W> {
         Ok(self)
     }
     pub(super) fn starts_without_quorum(&self) -> bool {
-        self.minimum_players == 1 && self.minimum_players_per_team == [0; 2]
+        self.minimum_players == 1 && self.minimum_players_per_team.iter().all(|n| *n == 0)
     }
+    /// Per-team minima: one per team of the selected world, each within that
+    /// team's human seats and together within the world's maximum.
     pub(super) fn validate_team_quorum(
         &self,
-        minimum: [usize; 2],
+        minimum: crate::teams::PerTeam<usize>,
         maximum: usize,
     ) -> Result<(), &'static str> {
-        if minimum == [0; 2] {
+        let policy = self.match_profile();
+        if minimum.team_count() != policy.team_count {
+            return Err("invalid_team_quorum");
+        }
+        if minimum.iter().all(|n| *n == 0) {
             return Ok(());
         }
-        let policy = self.match_profile();
         let team_capacity = |team: usize| {
             self.spawn_catalog.as_ref().map_or(0, |catalog| {
                 (catalog
@@ -345,7 +387,10 @@ impl<W: Write> Engine<W> {
                     .min(self.human_team_capacity())
             })
         };
-        if minimum[0].saturating_add(minimum[1]) > maximum
+        if minimum
+            .iter()
+            .fold(0_usize, |sum, n| sum.saturating_add(*n))
+            > maximum
             || minimum
                 .iter()
                 .enumerate()
@@ -364,8 +409,8 @@ impl<W: Write> Engine<W> {
         &self,
         now: Duration,
         pending: Option<&Active>,
-    ) -> [usize; 2] {
-        let mut counts = [0; 2];
+    ) -> crate::teams::PerTeam<usize> {
+        let mut counts = crate::teams::PerTeam::filled(self.team_count(), 0);
         let mut accounts = std::collections::BTreeSet::new();
         let mut owners = std::collections::BTreeSet::new();
         for actor in self.peers.values().chain(self.active.iter()).chain(pending) {
@@ -386,7 +431,9 @@ impl<W: Write> Engine<W> {
             {
                 continue;
             }
-            counts[usize::from(actor.team())] += 1;
+            if let Some(count) = counts.get_mut(actor.team()) {
+                *count += 1;
+            }
         }
         counts
     }
@@ -395,8 +442,8 @@ impl<W: Write> Engine<W> {
         counts.iter().sum::<usize>() >= self.minimum_players
             && counts
                 .iter()
-                .zip(self.minimum_players_per_team)
-                .all(|(count, minimum)| *count >= minimum)
+                .zip(self.minimum_players_per_team.iter())
+                .all(|(count, minimum)| count >= minimum)
     }
     pub(super) fn squad_members(&self, squad: u16, include: Option<u16>) -> [u16; 8] {
         let mut ids: Vec<u16> = self
@@ -541,7 +588,7 @@ impl<W: Write> Engine<W> {
             return self.apply(request, decoded, now, wall);
         }
         let development_demolition = matches!(&request, Request::DevelopmentArmDemolition { .. });
-        if self.maximum_players == 1 && self.minimum_players_per_team == [0; 2] {
+        if self.maximum_players == 1 && self.minimum_players_per_team.iter().all(|n| *n == 0) {
             let was_created = self
                 .active
                 .as_ref()
@@ -618,10 +665,12 @@ impl<W: Write> Engine<W> {
                 return Err("invalid_player_slot");
             }
             let policy = self.match_profile();
-            if !(character.faction == policy.defending_faction
-                || (policy.auto_assign_teams && character.faction == policy.attacking_faction))
-                || character.universe_id != 26
-            {
+            let faction_allowed = if policy.auto_assign_teams {
+                policy.factions.contains(&character.faction)
+            } else {
+                character.faction == policy.defending_faction
+            };
+            if !faction_allowed || character.universe_id != 26 {
                 return Err("unsupported_match_character");
             }
             if self.peers.values().any(|p| {
@@ -994,16 +1043,12 @@ impl<W: Write> Engine<W> {
         if !self.match_started && self.quorum_satisfied(now, None) {
             self.record(json!({"op":"match_started","ready_players":self.ready_humans_by_team(now, None).iter().sum::<usize>(),"ready_players_per_team":self.ready_humans_by_team(now, None),"minimum_players":self.minimum_players,"minimum_players_per_team":self.minimum_players_per_team}),wall)?;
             self.match_started = true;
-            let next_waves = [
-                self.team_waves[0]
-                    .map(|clock| clock.next_after(now))
-                    .transpose()?,
-                self.team_waves[1]
-                    .map(|clock| clock.next_after(now))
-                    .transpose()?,
-            ];
-            let mut deadline_packets = [None, None];
-            for team in [0_u8, 1] {
+            let mut next_waves = crate::teams::PerTeam::filled(self.team_waves.team_count(), None);
+            for (next, clock) in next_waves.iter_mut().zip(self.team_waves.iter()) {
+                *next = clock.map(|clock| clock.next_after(now)).transpose()?;
+            }
+            let mut deadline_packets = next_waves.map(|_| None);
+            for team in next_waves.team_count().teams() {
                 deadline_packets[usize::from(team)] = next_waves[usize::from(team)]
                     .map(|deadline| {
                         replication::TeamSpawnDeadline {
@@ -1175,7 +1220,7 @@ impl<W: Write> Engine<W> {
         if any_expired && self.peers.is_empty() && self.active.is_none() {
             self.clear_bot_world();
             self.reset_empty_gameplay_world();
-            self.team_waves = [None; 2];
+            self.team_waves = self.empty_team_waves();
             self.last_published_rosters.clear();
             self.shared_drain_cursor = 0;
             self.world_epoch = None;
@@ -1502,6 +1547,7 @@ impl<W: Write> Engine<W> {
                 wall,
             )?;
         }
+        let mut spawn_corrections_bound = Vec::new();
         for (id, packet, stat, frames) in planned {
             if let Some(stat) = stat {
                 self.commit_shared_statistic(&id, stat);
@@ -1523,9 +1569,20 @@ impl<W: Write> Engine<W> {
                     )
                 })
                 .flatten();
+            // A joined update never carries a seat change either.
+            if frames == 1 && actor.seat_frames.front() == Some(&actor.shared_frames_drained) {
+                actor.seat_frames.pop_front();
+                actor.seat_transitions.push(packet.clone());
+            }
             actor.remember(packet)?;
-            if let Some((sequence, position)) = correction {
-                actor.tracking.bind_correction(sequence, position);
+            if let Some((sequence, position)) = correction
+                && actor.tracking.bind_correction(sequence, position)
+                && actor
+                    .spawn_correction
+                    .as_mut()
+                    .is_some_and(|life| life.bound(sequence))
+            {
+                spawn_corrections_bound.push((id.clone(), actor.reservation.player, sequence));
             }
             for _ in 0..frames {
                 actor.pop_shared();
@@ -1535,6 +1592,8 @@ impl<W: Write> Engine<W> {
             }
         }
         self.shared_drain_cursor = next_cursor;
+        // Only `--development-spawn-correction` pushes are listed here.
+        self.record_spawn_corrections_bound(spawn_corrections_bound, wall)?;
         messages.extend(recipients);
         if !deferred.is_empty() {
             self.report_shared_deferral(
@@ -1834,7 +1893,11 @@ impl<W: Write> Engine<W> {
         let c = &actor.reservation.character;
         let claimed = actor.claimed.as_ref().ok_or("unclaimed_actor")?;
         let info = replication::CharacterInfo {
-            team: replication::SquadAddress::from_index(actor.squad_catalog.squad_index())?.team(),
+            team: replication::SquadAddress::from_index_for_teams(
+                crate::teams::TeamCount::THREE,
+                actor.squad_catalog.squad_index(),
+            )?
+            .team(),
             faction: c.faction,
             character_class: 21,
             name: c.name.clone(),

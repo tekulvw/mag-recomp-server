@@ -19,6 +19,39 @@ ELF_SHA256 = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
 METADATA_SHA256 = 'adcc5bb4a4121b6ce611c5d1e84c840692235172c893e84548482c19be38f465'
 GAME_SHA256 = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 
+# Pinned inputs per retail build. v1.0 reads the disc level archives. 2.12
+# reads clean level overlays (tools/collision/overlay_levels.py: the 2.12 disc
+# archive with the HDD patches on top, referenced blocks only), each checked
+# against the maps.json beside it, and the 2.12 retail-maps catalog, whose CLV
+# identities are the patched 2.12 ones. 2.12 CLVs are version 33, and 2.12 load
+# blocks (the `_overflow` ones and a few regular ones) repeat some mask records:
+# a repeat is skipped only when its header and texture bytes equal the first's.
+BUILDS = {
+    'v1': {
+        'elf': ELF_SHA256,
+        'metadata': {
+            'GameType128': '38703201deb85a4bf836164492658344b109eebb68274b5179b71b53bb93a9ab',
+            'GameType256': METADATA_SHA256,
+        },
+        'games': {GAME_SHA256},
+        'clv_versions': (31,),
+        'overlay': False,
+    },
+    'v212': {
+        'elf': '705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3',
+        'metadata': {
+            'GameType128': 'b884da3bde595bf989999e67425a79dc969abffb7e18322d24fa86f7fb1acb90',
+            'GameType256': 'b884da3bde595bf989999e67425a79dc969abffb7e18322d24fa86f7fb1acb90',
+        },
+        # The 2.12 script overlay (disc game.psarc with tpps on top) or tpps alone:
+        # both carry the same 2.12 materialproperties.zpr.
+        'games': {'be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40',
+                  'f139102f4c51fdf9ea8ce85b8211c30c013dd8cde164fccaccd1b6f17e4f1a40'},
+        'clv_versions': (33,),
+        'overlay': True,
+    },
+}
+
 
 def require(condition, message):
     if not condition:
@@ -86,18 +119,31 @@ def material_tokens(game):
     return result
 
 
-def projection(meta, archive, materials, *, mode='GameType256'):
+def overlay_archive_sha256(archive, name):
+    """The clean overlay identity recorded for `name` in the maps.json beside it."""
+    manifest = json.loads((archive.parent / 'maps.json').read_text())
+    rows = [row['source'] for row in manifest['maps'] if row['map']['map'] == name]
+    require(len(rows) == 1 and rows[0].get('referenced_only') is True
+            and rows[0]['archive'] == archive.name, 'Missing or unqualified clean level overlay')
+    return rows[0]['archive_sha256']
+
+
+def projection(meta, archive, materials, *, mode='GameType256', build='v1'):
+    sources = BUILDS[build]
     source = meta['source']
     name = meta['map']['map']
     require(meta['map']['mode_enum'] == mode, 'Wrong original terrain mode')
     archive_raw = archive.read_bytes()
-    require(sha(archive_raw) == source['archive_sha256'], 'Changed original terrain map archive')
+    archive_sha256 = sha(archive_raw)
+    expected_archive = (overlay_archive_sha256(archive, name) if sources['overlay']
+                        else source['archive_sha256'])
+    require(archive_sha256 == expected_archive, 'Changed original terrain map archive')
     arc = Psarc(archive_raw)
     clv = arc.extract(arc.names.index(source['clv_member']) + 1)
     require(sha(clv) == source['clv_sha256'], 'Changed original terrain CLV')
     version, _, cols, cell_size, count = struct.unpack_from('>IIIfI', clv)
-    require(version == 31 and cols in (8, 16) and cols*cols == count and cols*cell_size == 1024,
-            'Unqualified original terrain grid dimensions')
+    require(version in sources['clv_versions'] and cols in (8, 16) and cols*cols == count
+            and cols*cell_size == 1024, 'Unqualified original terrain grid dimensions')
     end = 20 + 20*count
     rows = list(struct.iter_unpack('>5I', clv[20:end]))
     require(struct.unpack_from('>H', clv, end)[0] == 128, 'Unqualified compiled visibility stride')
@@ -117,6 +163,16 @@ def projection(meta, archive, materials, *, mode='GameType256'):
             if token not in by_token or record['class_token'] != '85ce0660':
                 continue
             header = bytes.fromhex(record['unparsed_resource_header_hex'])
+            if token in found and sources['overlay']:
+                # 2.12 load blocks (`_overflow` ones and some regular ones)
+                # repeat a mask record: skip a repeat only when its resource
+                # header and texture bytes equal the record already projected.
+                gpu = struct.unpack_from('>I', block, record['header_offset']+24)[0]
+                length = mask_width**2 if header[14] == 8 else mask_width**2 // 2
+                require(header == found[token][2] and gpu + length <= sections[8]
+                        and sha(block[sections[7]+gpu:sections[7]+gpu+length]) == found[token][1],
+                        'Repeated original mask differs')
+                continue
             require(token not in found and record['resource_version'] == 5 and len(header) == 36
                     and header[:2] == bytes((1, 1))
                     and struct.unpack_from('>II', header, 6) == (mask_width, mask_width)
@@ -135,13 +191,13 @@ def projection(meta, archive, materials, *, mode='GameType256'):
                 projected = bytes([indices[3]]) * mask_width**2
             else:
                 projected = project_texture(raw, mask_width, indices)
-            found[token] = (projected, sha(raw))
+            found[token] = (projected, sha(raw), header)
     require(found.keys() == by_token.keys(), 'Unresolved original terrain mask')
     result = b''.join(found[f'{row[0]:08x}'][0] for row in rows)
     receipt = {
         'map': name, 'schema': 'mag_domination_terrain_material_grid_v1',
-        'level_archive_sha256': source['archive_sha256'], 'level_clv_sha256': source['clv_sha256'],
-        'retail_elf_sha256': ELF_SHA256, 'columns': cols, 'cell_size': cell_size,
+        'level_archive_sha256': archive_sha256, 'level_clv_sha256': source['clv_sha256'],
+        'retail_elf_sha256': sources['elf'], 'columns': cols, 'cell_size': cell_size,
         'tile_width': mask_width, 'materials_sha256': sha(result), 'byte_count': len(result),
         'pixel_material_counts': dict(Counter(result)),
         'source_tile_sha256': [found[f'{row[0]:08x}'][1] for row in rows],
@@ -151,31 +207,32 @@ def projection(meta, archive, materials, *, mode='GameType256'):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build', choices=tuple(BUILDS), default='v1',
+                        help='Retail build whose pinned inputs are required (default v1)')
     parser.add_argument('--elf', type=Path, required=True, help='Original retail gameplay ELF')
-    parser.add_argument('--metadata', type=Path, required=True, help='Qualified Domination map metadata')
-    parser.add_argument('--levels', type=Path, required=True, help='Directory of original map PSARCs')
+    parser.add_argument('--metadata', type=Path, required=True,
+                        help='Qualified map metadata (v1: Domination metadata or retail maps; v212: retail maps)')
+    parser.add_argument('--levels', type=Path, required=True,
+                        help='Directory of original map PSARCs (v212: clean level overlays with maps.json)')
     parser.add_argument('--game', type=Path, required=True, help='Original shared game PSARC')
     parser.add_argument('--mode', choices=('GameType128', 'GameType256'), default='GameType256')
     parser.add_argument('--output', type=Path, required=True,
                         help='New private directory for per-map JSON and binary material grids')
     args = parser.parse_args()
+    sources = BUILDS[args.build]
     native = args.elf.read_bytes()
-    require(sha(native) == ELF_SHA256, 'Wrong native material authority')
+    require(sha(native) == sources['elf'], 'Wrong native material authority')
     authored = args.metadata.read_bytes()
-    expected_metadata = {
-        'GameType128': '38703201deb85a4bf836164492658344b109eebb68274b5179b71b53bb93a9ab',
-        'GameType256': METADATA_SHA256,
-    }
-    require(sha(authored) == expected_metadata[args.mode], 'Wrong original terrain metadata')
+    require(sha(authored) == sources['metadata'][args.mode], 'Wrong original terrain metadata')
     game = args.game.read_bytes()
-    require(sha(game) == GAME_SHA256, 'Wrong retail game archive')
+    require(sha(game) in sources['games'], 'Wrong retail game archive')
     tokens = material_tokens(Psarc(game))
     args.output.mkdir(parents=True, exist_ok=False)
     for row in json.loads(authored)['maps']:
         if row['map']['mode_enum'] != args.mode:
             continue
         path = args.levels / (row['map']['map'] + '.psarc')
-        name, receipt, payload = projection(row, path, tokens, mode=args.mode)
+        name, receipt, payload = projection(row, path, tokens, mode=args.mode, build=args.build)
         with (args.output / (name + '.bin')).open('xb') as stream:
             stream.write(payload)
         with (args.output / (name + '.json')).open('x') as stream:

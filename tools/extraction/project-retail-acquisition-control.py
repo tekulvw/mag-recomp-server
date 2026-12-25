@@ -5,6 +5,13 @@ The restricted parser accepts ordered state-condition groups and explicit
 objective/damage-volume calls. Trailing calls remain unbound; unsupported grammar
 is an error. The supplied proof is externally qualified evidence, not certified
 by this projector's hash/coherence checks.
+
+`--source-set retail-v1.0` reads the controller graph from an external graph proof.
+`--source-set retail-v2.12` builds the same graph from the 2.12 clean level overlay itself: the
+placed controller registration that calls the Acquisition objective-control script, its twelve
+object parameters (four capture/Arrival pairs, then four volumes) and the capture objectives'
+forward spawn points. The script comes from the 2.12 game archive and the spawn catalog must name
+the same 2.12 level and no v1.0 identity.
 """
 import argparse
 import hashlib
@@ -12,9 +19,14 @@ import json
 from pathlib import Path
 import re
 import runpy
+import sys
 
 TOOLS = Path(__file__).resolve().parent
-GAME_SHA = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+GAME_SHA = source_sets.identity(source_sets.V1, 'game_archive')
+ACQUISITION_MAPS = ('mag_alaska_subpen_final', 'mag_panama_military_base_final', 'mag_voz_final')
+CONTROL_SCRIPT = '/run/mag/ps3/scripts/objective_control/gametype_128.lua'
 IDENT = r'[A-Za-z_][A-Za-z_0-9]*'
 CONDITION = re.compile(r'(if|elseif)\s*\(\s*ZScript\.Mission_GetObjectiveState\(\s*('
                        + IDENT + r')\s*\)\s*==\s*ZScript\.ObjectiveState\.kObjectiveState'
@@ -126,25 +138,37 @@ def parse_script(raw):
     return dict(function=function, parameters=parameters, groups=groups, unbound_calls=unbound)
 
 
-def project(spawn_bytes, proof_bytes, script_bytes):
-    require(len(spawn_bytes) <= 1_048_576 and len(proof_bytes) <= 2_097_152, 'Input exceeds bound')
-    spawn, proof = json.loads(spawn_bytes), json.loads(proof_bytes)
-    require(proof['schema'] == 'mag_acquisition_arrival_adjacent_frontier_v1'
-            and proof['status'] == 'ALL_THREE_MAP_SCRIPT_AND_ESCORT_LINKS_BOUND_RETAIL_ARRIVAL_GUARDS_PARTIAL',
-            'Unsupported graph proof')
+def spawn_source(spawn_bytes):
+    spawn = json.loads(spawn_bytes)
     require(spawn['format'] == 'mag_spawn_catalog' and spawn['schema_version'] == 1
             and len(spawn['maps']) == 1 and spawn['match_profile']['game_type'] == 1, 'Expected Acquisition spawn catalog')
     source = json.loads(spawn['source'])
     map_name = spawn['maps'][0]['name']
     require(spawn['active']['map_name'] == source['map'] == map_name, 'Spawn map mismatch')
+    return spawn, source, map_name
+
+
+def project(spawn_bytes, proof_bytes, script_bytes):
+    require(len(spawn_bytes) <= 1_048_576 and len(proof_bytes) <= 2_097_152, 'Input exceeds bound')
+    proof = json.loads(proof_bytes)
+    require(proof['schema'] == 'mag_acquisition_arrival_adjacent_frontier_v1'
+            and proof['status'] == 'ALL_THREE_MAP_SCRIPT_AND_ESCORT_LINKS_BOUND_RETAIL_ARRIVAL_GUARDS_PARTIAL',
+            'Unsupported graph proof')
+    spawn, source, map_name = spawn_source(spawn_bytes)
     selected = [m for m in proof['maps'] if m['map']['map'] == map_name]
     require(len(selected) == 1, 'Require one selected proof map')
     selected = selected[0]
-    require(selected['map']['mode_enum'] == 'GameType128', 'Wrong authored mode')
     require(source['game_archive_sha256'] == digest(proof['original_game_sha256'])
             and source['level_archive_sha256'] == digest(selected['source']['archive_sha256'])
             and source['level_clv_sha256'] == digest(selected['source']['clv_sha256']), 'Original source mismatch')
     script_hash = digest(proof['scripts']['gametype_128.lua']['sha256'])
+    return project_graph(spawn, spawn_bytes, selected, script_bytes, script_hash, proof['original_game_sha256'],
+                         sha(proof_bytes))
+
+
+def project_graph(spawn, spawn_bytes, selected, script_bytes, script_hash, game_sha, graph_sha):
+    map_name = spawn['maps'][0]['name']
+    require(selected['map']['mode_enum'] == 'GameType128', 'Wrong authored mode')
     require(sha(script_bytes) == script_hash, 'Script fingerprint mismatch')
     parsed = parse_script(script_bytes)
     parameters = selected['parameters']
@@ -194,7 +218,7 @@ def project(spawn_bytes, proof_bytes, script_bytes):
         groups.append(dict(branches=branches))
     return dict(format='mag_acquisition_control', schema_version=1, controller_token=controller,
         source=dict(map_name=map_name, spawn_catalog_sha256=sha(spawn_bytes),
-                    game_archive_sha256=proof['original_game_sha256'], script_sha256=script_hash, graph_proof_sha256=sha(proof_bytes)),
+                    game_archive_sha256=game_sha, script_sha256=script_hash, graph_proof_sha256=graph_sha),
         chains=chains, groups=groups, unbound_calls=parsed['unbound_calls'])
 
 
@@ -212,21 +236,116 @@ def render(spawns, proof, game):
     return project(spawns.read_bytes(), proof_bytes, script)
 
 
+def controller_graph(map_name, graph, bindings, script_bytes):
+    """The controller graph of one level from its placed registration and objective definitions.
+
+    `bindings` are the level's placed script registrations (extract-retail-domination.py
+    `script_bindings`); `graph` is its objective graph (extract-retail-maps.py `objective_graph`)."""
+    calls = [(row, entry) for row in bindings
+             for entry in ([row['immediate']] if row['immediate'] else []) + row['delayed']
+             if entry['member'] == CONTROL_SCRIPT]
+    require(len(calls) == 1, f'Expected one {map_name} objective-control registration')
+    row, entry = calls[0]
+    require(entry['delay_ms'] == 0 and len(entry['parameters']) == 12
+            and all(p['Number'] == 0 and p['Object'] for p in entry['parameters']),
+            'Expected twelve immediate object parameters')
+    labels = parse_script(script_bytes)['parameters']
+    parameters = [dict(index=i, label=label, object_token=p['Object'])
+                  for i, (label, p) in enumerate(zip(labels, entry['parameters']))]
+    definitions = {d['definition_token']: d for d in graph['definitions']}
+    instances = {}
+    for instance in graph['instances']:
+        require(instance['name_token'] not in instances, 'Duplicate objective instance')
+        instances[instance['name_token']] = definitions[instance['definition_token']]
+
+    def definition(value):
+        found = instances.get(value)
+        require(found is not None, f'Controller parameter {value} is not a placed objective')
+        return {'class_name': found['class_name'], 'fields': found['fields']}
+
+    chains = []
+    for i in range(4):
+        capture, arrival = parameters[2 * i]['object_token'], parameters[2 * i + 1]['object_token']
+        capture_definition = definition(capture)
+        forward = capture_definition['fields'].get('ForwardSpawnPoint', {}).get('token')
+        require(forward not in (None, '0x00000000'), 'Capture objective has no forward spawn point')
+        chains.append(dict(chain=str(i // 2 + 1) + ('a' if i % 2 == 0 else 'b'), spawn_objective_token=capture,
+                           arrival_objective_token=arrival, vehicle_spawn_token=forward,
+                           kill_volume_token=parameters[8 + i]['object_token'],
+                           spawn_definition=capture_definition, arrival_definition=definition(arrival)))
+    return dict(map=dict(map=map_name, mode_enum='GameType128'), script_function=entry['function'],
+                script_instance_name_token=row['instance_token'], script_member=CONTROL_SCRIPT,
+                parameters=parameters, chains=chains)
+
+
+def render_v212(spawns, game, level_archive, source_set):
+    """2.12: the graph comes from the clean level overlay, the script from the 2.12 game archive."""
+    spawn_bytes = spawns.read_bytes()
+    require(len(spawn_bytes) <= 1_048_576, 'Input exceeds bound')
+    spawn, source, map_name = spawn_source(spawn_bytes)
+    require(map_name in ACQUISITION_MAPS, f'Unsupported Acquisition map {map_name}')
+    raw = game.read_bytes()
+    game_sha = source_sets.check(source_set, 'game_archive', raw)
+    level_raw = level_archive.read_bytes()
+    level_sha = source_sets.check(source_set, 'level:' + map_name, level_raw)
+    v1 = {row['sha256'] for row in source_sets.get(source_sets.V1)['roles'].values()}
+    require(not any(identity in spawn['source'] for identity in v1), 'Spawn catalog names a v1.0 identity')
+    spawns_tool = runpy.run_path(str(TOOLS / 'extract-retail-spawns.py'))
+    level = spawns_tool['Psarc'](level_raw)
+    member = f'/run/mag/ps3/levels/{map_name}/{map_name}.clv'
+    require(level.names.count(member) == 1, f'Expected one {map_name} CLV member')
+    data = level.extract(level.names.index(member) + 1)
+    require(source.get('game_archive_sha256') == game_sha and source['level_archive_sha256'] == level_sha
+            and source['level_clv_sha256'] == sha(data), f'Spawn catalog is not the {source_set} {map_name} level')
+    archive = spawns_tool['Psarc'](raw)
+    require(archive.names.count(CONTROL_SCRIPT) == 1, 'Missing/ambiguous objective-control script')
+    script = archive.extract(archive.names.index(CONTROL_SCRIPT) + 1)
+    bindings = runpy.run_path(str(TOOLS / 'extract-retail-domination.py'))['script_bindings'](
+        spawns_tool['retail_clv'](data), runpy.run_path(str(TOOLS / 'project-retail-sabotage-objectives.py')),
+        archive, {})
+    objectives = runpy.run_path(str(TOOLS / 'extract-retail-maps.py'))['objective_graph'](
+        data, runpy.run_path(str(TOOLS / 'retail_map_helpers.py')))
+    graph = controller_graph(map_name, objectives, bindings, script)
+    graph['source'] = dict(source_set=source_set, archive_sha256=level_sha, clv_sha256=sha(data),
+                           game_archive_sha256=game_sha)
+    graph_bytes = encode(graph)
+    result = project_graph(spawn, spawn_bytes, graph, script, sha(script), game_sha, sha(graph_bytes))
+    return result, graph_bytes
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('spawn-catalog', 'graph-proof', 'game-archive', 'output'):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
+    for name in ('spawn-catalog', 'game-archive', 'output'):
         parser.add_argument('--'+name, type=Path, required=True)
+    parser.add_argument('--graph-proof', type=Path, help='retail-v1.0: external controller graph proof')
+    parser.add_argument('--level-archive', type=Path, help='retail-v2.12: clean level overlay of the map')
+    parser.add_argument('--graph-out', type=Path, help='retail-v2.12: also write the derived controller graph')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    require(args.output.resolve() not in {p.resolve() for p in
-            (args.spawn_catalog, args.graph_proof, args.game_archive)}, 'Output must not overwrite an input')
+    inputs = [p for p in (args.spawn_catalog, args.graph_proof, args.game_archive, args.level_archive) if p]
+    outputs = [p for p in (args.output, args.graph_out) if p]
     try:
-        raw = encode(render(args.spawn_catalog, args.graph_proof, args.game_archive))
-        if args.check:
-            require(args.output.read_bytes() == raw, 'Controller differs from source reproduction')
+        require(not {p.resolve() for p in outputs} & {p.resolve() for p in inputs}, 'Output must not overwrite an input')
+        writes = []
+        if args.source_set == source_sets.V212:
+            require(args.level_archive is not None and args.graph_proof is None,
+                    '2.12 builds the graph from --level-archive (no --graph-proof)')
+            result, graph = render_v212(args.spawn_catalog, args.game_archive, args.level_archive, args.source_set)
+            writes.append((args.output, encode(result)))
+            if args.graph_out:
+                writes.append((args.graph_out, graph))
         else:
-            args.output.write_bytes(raw)
-    except (KeyError, TypeError, ValueError) as error:
+            require(args.graph_proof is not None and args.level_archive is None and args.graph_out is None,
+                    'v1.0 needs --graph-proof')
+            writes.append((args.output, encode(render(args.spawn_catalog, args.graph_proof, args.game_archive))))
+        for path, raw in writes:
+            if args.check:
+                require(path.read_bytes() == raw, 'Controller differs from source reproduction')
+            else:
+                path.write_bytes(raw)
+            print(json.dumps({'output': str(path), 'sha256': sha(raw), 'check': args.check}))
+    except (KeyError, TypeError, ValueError, OSError) as error:
         parser.exit(1, str(error)+'\n')
 
 

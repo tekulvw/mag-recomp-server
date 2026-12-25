@@ -8,8 +8,15 @@ use std::{
 };
 
 const MAX_BYTES: usize = 4096;
-const SOURCE_RULES_SHA256: &str =
-    "af01772b4d570e6e5c3bbf92a57101c5e066571cc6a586e8b9ed964cd512070a";
+/// The exact projected rules accepted: retail v1.0, then MAG 2.12
+/// (`project-retail-movement-profile.py --build v212`: the 2.12 engine, its
+/// HDD script archive and that archive's `scripts/character.zpr`). Both
+/// author 54 degrees; 2.12's engine reading of the two angles is assumed, not
+/// re-verified natively.
+const SOURCE_RULES_SHA256: [&str; 2] = [
+    "af01772b4d570e6e5c3bbf92a57101c5e066571cc6a586e8b9ed964cd512070a",
+    "8f3bf5dc57fa8683d45d52442d5bae382408a3554caefd01650c49f573241918",
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +80,7 @@ impl MovementProfile {
             return Err(Error("movement_profile_invalid_rules"));
         }
         let digest = sha256(bytes);
-        if digest != SOURCE_RULES_SHA256 {
+        if !SOURCE_RULES_SHA256.contains(&digest.as_str()) {
             return Err(Error("movement_profile_source_mismatch"));
         }
         Ok(Self {

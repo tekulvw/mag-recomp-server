@@ -286,17 +286,224 @@ def project(hospital_raw, hospital_rules, hospital_proof, catalog_raw,
     return rules, proof
 
 
+# --- retail 2.12 --------------------------------------------------------------------------------
+# The shared projectile launch places (section `rocket_launch` of the 2.12 native witnesses); the
+# infantry, underbarrel and guided launcher projectors read the same section.
+LAUNCH_KINDS = {'raw_collision_layer': 'simm', 'family_table': 'toc_u32', 'family_table_offset': 'simm',
+                'family_shift': 'uimm', 'age_grace': 'toc_f32',
+                **{name: 'code' for name in (
+                    'weapon_reflection', 'geometry_and_node_cache', 'secondary_launch_origin',
+                    'barrel_transform_consumer', 'straight_propulsion', 'impact_strategy',
+                    'projectile_filter_and_group', 'projectile_age_and_cleanup', 'debris_explosion',
+                    'debris_damage', 'radius_damage_scale', 'projectile_creation')}}
+# v1.0 launch places without a confident 2.12 counterpart: not witnessed for 2.12, nothing claimed.
+LAUNCH_UNMAPPED = ('token_override_loader (located by its path instead)', 'alternate_feature_selection',
+                   'equipped_external_geometry', 'sphere_filter_pack and its associated group shift')
+TOKEN_OVERRIDE_PATH = '/scripts/tokenoverride.zpr'
+REFLECTED = ('alternate_firepoint', 'use_turret_mesh')
+V212_VARIANTS_FORMAT = 'mag_v212_hospital_rocket_variants'
+V212_PROOFS = {'domination': 'mag_retail_v212_domination_hospital_rocket_proof_v1',
+               'acquisition': 'mag_retail_v212_acquisition_hospital_rocket_proof_v1'}
+
+
+def rlwinm_shift(value):
+    """The rotate amount of a mapped `rlwinm`/`slwi` instruction from its low halfword."""
+    return (value >> 11) & 31
+
+
+def native_launch_v212(witnesses_raw, engine_raw, image=None):
+    """Projectile launch facts re-read from the 2.12 engine (section `rocket_launch`).
+
+    The projectile family table is read at the mapped 2.12 table pointer plus the mapped 2.12
+    displacement; the default token override loader and the reflected weapon fields are located by
+    their names (the loader inside the whole engine, the fields inside the matched 2.12 weapon
+    reflection), and the field offsets are the loads that follow each name.
+    """
+    image = image or HOSPITAL['native_matcher'].Image(engine_raw)
+    nm = HOSPITAL['native_matcher']
+    launch = HOSPITAL['native_values'](witnesses_raw, engine_raw, 'rocket_launch', LAUNCH_KINDS, image)
+    values = launch['values']
+    table = values['family_table'] + values['family_table_offset']
+    families = list(struct.unpack('>4I', image.read(table, 16)))
+    shift = rlwinm_shift(values['family_shift'])
+    require(shift == 24, '2.12 projectile handles do not pack the family at bit 24')
+    require(all(0 < family < 64 for family in families) and len(set(families)) == 4,
+            'invalid 2.12 projectile family slots')
+    loader = HOSPITAL['named_loads'](image, TOKEN_OVERRIDE_PATH)
+    functions = {image.function(address) for address, _ in loader}
+    require(loader and len(functions) == 1, '2.12 default token override loader is not unique')
+    code = values['weapon_reflection']
+    bounds = (int(code['start'], 16), int(code['end_exclusive'], 16))
+    reflected = {}
+    for name in REFLECTED:
+        sites = HOSPITAL['named_loads'](image, name, bounds)
+        require(len(sites) == 1, f'expected one reflected {name} field in the 2.12 weapon reflection')
+        offsets = [load[1] for load in map(HOSPITAL['load_immediate'], image.words(sites[0][0], sites[0][0] + 32))
+                   if load and load[0] == 6]
+        require(offsets, f'no reflected offset for {name}')
+        reflected[name] = {'name_load': nm.hexa(sites[0][0]), 'field_offset': offsets[0]}
+    start, end = next(iter(functions))
+    age_grace = values['age_grace']
+    require(type(age_grace) is float and 0 <= age_grace <= 10, 'invalid 2.12 projectile age grace')
+    return {
+        'retail_elf_sha256': launch['retail_elf_sha256'],
+        'native_witnesses_sha256': launch['native_witnesses_sha256'],
+        'projectile_slot_families': families, 'projectile_family_shift': shift,
+        'raw_collision_layer': values['raw_collision_layer'], 'age_grace_seconds': age_grace,
+        'token_override_loader': {'path': TOKEN_OVERRIDE_PATH, 'name_loads': [nm.hexa(a) for a, _ in loader],
+                                  'function': {'start': nm.hexa(start), 'end_exclusive': nm.hexa(end)}},
+        'reflected_fields': reflected, 'values': values, 'places': launch['places'],
+        'unmapped': list(LAUNCH_UNMAPPED),
+    }
+
+
+def project_v212_variants(turret_variants_raw, catalog_raw, game_raw, main_raw, engine_raw, witnesses_raw,
+                          decode_model=None):
+    """Stage 1 (2.12): the three emplacement rockets from 2.12 inputs, before any profile binding."""
+    turrets = HOSPITAL['require_v212_variants'](turret_variants_raw)
+    read_game, read_main, _ = HOSPITAL['open_v212_archives'](game_raw, main_raw)
+    HOSPITAL['source_sets'].check(HOSPITAL['V212'], 'items', catalog_raw)
+    require(sha(catalog_raw) == turrets['sources']['items_sha256'], 'rockets need the turret variants\' item catalog')
+    native = native_launch_v212(witnesses_raw, engine_raw)
+    require(native['retail_elf_sha256'] == turrets['sources']['retail_elf_sha256'], 'different 2.12 engine')
+    catalog = parse(catalog_raw)
+    models = HOSPITAL['indexed'](turrets['pose']['models'], 'faction')
+    equipment = HOSPITAL['indexed'](turrets['wire']['equipment_by_faction'], 'faction')
+    ammo_names = [equipment[faction]['secondary']['ammo_name'] for faction in sorted(equipment)]
+    token_raw = read_game(TOKEN_OVERRIDE)
+    tokens, override = project_tokens(token_raw, [*ammo_names, FIREPOINT])
+    variants, sources = [], []
+    decode = decode_model or HOSPITAL['read_model']
+    for row in turrets['variants']:
+        faction = row['faction']
+        second = equipment[faction]['secondary']
+        require(second['wire_id'] == row['secondary_item_id'], 'hospital secondary item differs')
+        ammo_name = second['ammo_name']
+        weapon = catalog['definitions']['weapons'][second['name']]['parameters']
+        ammo = catalog['definitions']['projectile_ammo'][ammo_name]['parameters']
+        require(weapon[REFLECTED[0]] == FIREPOINT and weapon[REFLECTED[1]] is True,
+                'unqualified 2.12 secondary rocket firepoint')
+        flight, blast = project_ballistics(weapon, ammo, native['age_grace_seconds'])
+        model = models[faction]
+        body = read_main(model['body_member'])
+        require(sha(body) == model['body_member_sha256'], '2.12 rocket hospital model changed')
+        geometry = decode(body, model['model_token'])
+        muzzle, references = project_muzzle(geometry, weapon['alternate_firepoint'])
+        variants.append({'faction': faction, 'secondary_item_id': second['wire_id'], 'ammo_name': ammo_name,
+                         'ammo_token': tokens[ammo_name], 'muzzle': muzzle, 'weapon': project_weapon(weapon),
+                         'flight': flight, 'blast': blast})
+        for reference in references.values():
+            reference['node_evidence'] = geometry['node_evidence'][reference['node_id']]
+            reference['transform_evidence'] = geometry['transform_evidence'][reference['transform_index']]
+        sources.append({'faction': faction, 'weapon': second, 'model': model, 'reference_nodes': references})
+    document = {'format': V212_VARIANTS_FORMAT, 'schema_version': 1, 'source_set': HOSPITAL['V212'],
+                'turret_variants_sha256': sha(turret_variants_raw),
+                'sources': {'retail_elf_sha256': native['retail_elf_sha256'],
+                            'retail_game_sha256': HOSPITAL['V212_GAME_ARCHIVE_SHA256'],
+                            'retail_main_sha256': HOSPITAL['V212_MAIN_ARCHIVE_SHA256'],
+                            'items_sha256': sha(catalog_raw), 'native_witnesses_sha256': sha(witnesses_raw),
+                            'token_override_sha256': override['sha256']},
+                'native': native, 'token_override': override, 'variants': variants, 'evidence': sources}
+    HOSPITAL['refuse_v1'](encode(document), '2.12 hospital rocket variants')
+    return document
+
+
+def bind_v212(rocket_variants_raw, turret_rules_raw, turret_proof_raw, mode):
+    """Stage 2 (2.12): bind the rocket variants to one mode's census-bound 2.12 turret rules."""
+    schemas = MODES[mode]
+    rockets, turret_rules, turret_proof = map(parse, (rocket_variants_raw, turret_rules_raw, turret_proof_raw))
+    require(rockets.get('format') == V212_VARIANTS_FORMAT and rockets.get('source_set') == HOSPITAL['V212'],
+            'expected 2.12 hospital rocket variants')
+    require(turret_rules['schema'] == schemas['turrets']
+            and turret_proof.get('format') == HOSPITAL['V212_SCHEMAS'][mode][1]
+            and turret_proof['variants_sha256'] == rockets['turret_variants_sha256'],
+            f'{mode} rockets need the {mode} 2.12 hospital turret rules bound from the same variants')
+    base = turret_rules['source']
+    require(base['retail_elf_sha256'] == rockets['sources']['retail_elf_sha256']
+            and base['item_catalog_sha256'] == rockets['sources']['items_sha256']
+            and base['retail_archive_sha256'] == rockets['sources']['retail_game_sha256']
+            and [(row['faction'], row['secondary_item_id']) for row in turret_rules['variants']]
+            == [(row['faction'], row['secondary_item_id']) for row in rockets['variants']],
+            'hospital turret rules differ from the rocket variants')
+    proof = {'format': V212_PROOFS[mode], 'source_set': HOSPITAL['V212'],
+             'hospital_turrets_sha256': sha(turret_rules_raw), 'hospital_turret_proof_sha256': sha(turret_proof_raw),
+             'rocket_variants_sha256': sha(rocket_variants_raw),
+             'retail_archive_sha256': base['retail_archive_sha256'],
+             'retail_main_sha256': rockets['sources']['retail_main_sha256'],
+             'item_catalog_sha256': base['item_catalog_sha256'],
+             'native': rockets['native'], 'token_override': rockets['token_override'],
+             'variants': rockets['evidence']}
+    rules = {'schema': schemas['rockets'],
+             'source': {'retail_elf_sha256': base['retail_elf_sha256'],
+                        'retail_archive_sha256': base['retail_archive_sha256'],
+                        'retail_main_sha256': rockets['sources']['retail_main_sha256'],
+                        'item_catalog_sha256': base['item_catalog_sha256'],
+                        'hospital_turrets_sha256': sha(turret_rules_raw),
+                        'launch_proof_sha256': sha(encode(proof)),
+                        'token_override_sha256': rockets['sources']['token_override_sha256'],
+                        'vehicle_type_token': base['vehicle_type_token']},
+             'variants': rockets['variants']}
+    return rules, proof
+
+
+V212_STAGES = {'variants': ('turret-variants', 'item-catalog', 'game-archive', 'main-archive', 'elf',
+                             'native-witnesses'),
+               'bind': ('rocket-variants', 'hospital-turrets', 'hospital-turret-proof')}
+V212_ARGUMENTS = ('turret-variants', 'native-witnesses', 'rocket-variants', 'hospital-turret-proof')
+
+
+def main_v212(parser, args):
+    names = V212_STAGES.get(args.stage)
+    if names is None:
+        parser.error('retail-v2.12 needs --stage variants or --stage bind')
+    given = [name for name in ('elf', 'game-archive', 'main-archive', 'hospital-turrets', 'item-catalog',
+                               'item-bindings', 'structures', 'hospital-sources', *V212_ARGUMENTS)
+             if getattr(args, name.replace('-', '_')) is not None]
+    if set(given) != set(names) or args.profile:
+        parser.error(f'retail-v2.12 --stage {args.stage} takes exactly ' + ', '.join('--' + n for n in names))
+    if args.stage == 'bind' and args.proof_output is None:
+        parser.error('the bind stage needs --proof-output')
+    inputs = [getattr(args, name.replace('-', '_')) for name in names]
+    outputs = [args.output] + ([args.proof_output] if args.stage == 'bind' else [])
+    HOSPITAL['output_paths'](inputs, outputs)
+    raws = [path.read_bytes() for path in inputs]
+    if args.stage == 'variants':
+        document = project_v212_variants(*raws)
+        HOSPITAL['write_outputs'](inputs, [(args.output, encode(document))], check=args.check)
+        print('Verified three retail 2.12 hospital rocket variants from 2.12 sources')
+        return
+    rules, proof = bind_v212(*raws, args.mode)
+    HOSPITAL['write_outputs'](inputs, [(args.output, encode(rules)), (args.proof_output, encode(proof))],
+                              check=args.check)
+    print(f'Bound three retail 2.12 hospital rocket variants to the {args.mode.capitalize()} turret rules')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    HOSPITAL['source_sets'].add_argument(parser)
     parser.add_argument('--mode', choices=tuple(MODES), default='domination')
+    parser.add_argument('--stage', choices=tuple(V212_STAGES), help='retail-v2.12 only')
     for name in ('elf', 'game-archive', 'main-archive', 'hospital-turrets',
-                 'item-catalog', 'item-bindings', 'structures', 'output', 'proof-output'):
-        parser.add_argument('--' + name, type=Path, required=True)
+                 'item-catalog', 'item-bindings', 'structures', 'output', 'proof-output', *V212_ARGUMENTS):
+        parser.add_argument('--' + name, type=Path)
     parser.add_argument('--hospital-sources', type=Path, help='Domination hospital placer inputs')
     parser.add_argument('--profile', metavar=('SPAWNS', 'HOSPITALS'), type=Path, nargs=2,
-                        required=True, action='append', help='repeat once per profile')
+                        action='append', help='repeat once per profile')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.output is None:
+        parser.error('--output is required')
+    if args.source_set == HOSPITAL['V212']:
+        try:
+            return main_v212(parser, args)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            parser.exit(1, f'{parser.prog}: {error}\n')
+    extra = [name for name in ('stage', *(n.replace('-', '_') for n in V212_ARGUMENTS)) if getattr(args, name) is not None]
+    missing = [name for name in ('elf', 'game_archive', 'main_archive', 'hospital_turrets', 'item_catalog',
+                                 'item_bindings', 'structures', 'proof_output') if getattr(args, name) is None]
+    if extra or missing or not args.profile:
+        parser.error('retail-v1.0 takes --elf, --game-archive, --main-archive, --hospital-turrets, --item-catalog, '
+                     '--item-bindings, --structures, --profile and --proof-output')
     domination = args.mode == 'domination'
     if domination and args.hospital_sources is None:
         parser.error('domination mode requires --hospital-sources')

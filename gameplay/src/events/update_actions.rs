@@ -636,7 +636,11 @@ pub(super) fn plan_respawn<W: Write>(
     // boarding keeps its own refusals for now.)
     let mut mount_failure = None;
     let mut helo_passenger = None;
-    if matches!(point.kind, spawn_catalog::SpawnKind::HeloPassenger) {
+    let helo_point = matches!(point.kind, spawn_catalog::SpawnKind::HeloPassenger);
+    // As below: a 1793 client that was sent no helicopter starts on foot.
+    if helo_point && ctx.engine.v212_helo_hidden() {
+        mount_failure = Some("v212_helo_not_sent");
+    } else if helo_point {
         let candidate = ctx
             .engine
             .domination_gameplay
@@ -699,8 +703,18 @@ pub(super) fn plan_respawn<W: Write>(
         plan.gameplay_denial = Some("ground_vehicle_creation_required");
         return Ok(());
     }
-    let ground_seat = if ground_passenger {
+    // A 1793 client gets only the vehicle families its world sends. A seat in
+    // a vehicle or hospital it never received leaves it with no life on
+    // screen, so such a point starts the life on foot instead.
+    let mut ground_hidden = ground_passenger && ctx.engine.v212_mount_hidden(false);
+    let ground_seat = if ground_passenger && !ground_hidden {
         match ground_spawn_seat(ctx, point.index) {
+            // `MAG_GAMEPLAY_V212_GROUND_ONLY` sends one vehicle: a seat in
+            // another is one the client never received.
+            Ok(seat) if ctx.engine.v212_ground_hidden(seat.vehicle_index) => {
+                ground_hidden = true;
+                None
+            }
             Ok(seat) => Some(seat),
             Err(reason) => {
                 mount_failure = Some(reason);
@@ -710,12 +724,19 @@ pub(super) fn plan_respawn<W: Write>(
     } else {
         None
     };
+    if ground_hidden {
+        mount_failure = Some("v212_ground_vehicle_not_sent");
+    }
     let bunker = matches!(point.kind, spawn_catalog::SpawnKind::BunkerPassenger);
+    let bunker_hidden = bunker && ctx.engine.v212_mount_hidden(true);
+    if bunker_hidden && mount_failure.is_none() {
+        mount_failure = Some("v212_hospital_not_sent");
+    }
     if matches!(point.kind, spawn_catalog::SpawnKind::Parachute) && loadout.is_none() {
         plan.gameplay_denial = Some("parachute_spawn_requires_inventory");
         return Ok(());
     }
-    let indexed = bunker && ctx.engine.indexed_hospital_seats();
+    let indexed = bunker && !bunker_hidden && ctx.engine.indexed_hospital_seats();
     let mut hospital_seat = None;
     if indexed {
         match hospital_spawn_seat(ctx, point.index) {
@@ -781,6 +802,40 @@ pub(super) fn plan_respawn<W: Write>(
         };
         spawn_position = point.parachute_position(ordinal)?;
         plan.parachute_spawn = Some((point.index, deadline, ordinal));
+    }
+    // Test aid: an on-foot life starts at the configured point instead.
+    if on_foot_at_point
+        && point.parachute.is_none()
+        && let Some(dev) = ctx.engine.v212_dev().spawn_point
+    {
+        let target = active
+            .squad_catalog
+            .as_ref()
+            .map_pool()
+            .locations
+            .iter()
+            .find(|location| location.token == dev.token);
+        let [dx, dy, dz] = dev.offset_m();
+        let moved = target.map(|target| {
+            (
+                target.index,
+                replication::CharacterPosition {
+                    x: target.position.x + dx,
+                    y: target.position.y + dy,
+                    z: target.position.z + dz,
+                },
+            )
+        });
+        plan.audit.dev_spawn_point = Some(match moved {
+            Some((index, position)) if position.validate().is_ok() => {
+                spawn_position = position;
+                json!({"token":dev.token,"index":index,
+                    "position":[position.x, position.y, position.z]})
+            }
+            Some((index, _)) => json!({"token":dev.token,"index":index,
+                "reason":"v212_dev_spawn_point_out_of_range"}),
+            None => json!({"token":dev.token,"reason":"v212_dev_spawn_point_unknown"}),
+        });
     }
     let wire_position = if helo_passenger.is_some() {
         domination_helo::mounted_wire_position(spawn_position)

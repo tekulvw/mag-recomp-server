@@ -165,12 +165,10 @@ impl<W: Write> Engine<W> {
         self.archive_terminal_cohort();
         self.reset_objective_world();
         self.clear_bot_world();
-        if let Some(world) = &mut self.bunker_world {
-            world.reset();
-        }
+        self.reset_bunker_world(wall)?;
         self.next_repair.clear();
         self.pending_bunker_damage.clear();
-        self.team_waves = [None; 2];
+        self.team_waves = self.empty_team_waves();
         self.parachute_waves.clear();
         self.shared_drain_cursor = 0;
         self.last_published_rosters.clear();

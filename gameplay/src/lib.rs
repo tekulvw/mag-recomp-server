@@ -51,10 +51,13 @@ mod bot_cover;
 #[cfg(test)]
 mod bot_cover_tests;
 mod bot_demolition;
+// Filled by the three-team bot work; declared here so it never edits this file.
+mod bot_escalation_objectives;
 mod bot_firearm_kd;
 pub mod bot_firearms;
 pub mod bot_healing;
 pub mod bot_incapacitation;
+mod bot_interdiction_objectives;
 pub mod bot_kits;
 mod bot_medic_approach;
 pub mod bot_names;
@@ -94,7 +97,11 @@ mod convex_penetration;
 pub mod correction_ack;
 pub mod damage;
 mod death_notifications;
+pub mod dev_placement;
 mod development_bot_movement;
+pub mod development_hospital_health;
+pub mod development_spawn_correction;
+mod domination_aircraft_links;
 pub mod domination_callbacks;
 pub mod domination_control;
 pub mod domination_fsp;
@@ -112,6 +119,15 @@ pub mod domination_structural_effects;
 pub mod domination_structural_world;
 pub mod dynamic_collision;
 pub mod dynamic_collision_runtime;
+// Escalation (2.12 three-faction mode); filled by the Escalation rules work,
+// declared here so that work never edits this file (docs/three-team-design.md).
+mod escalation_config;
+#[cfg(test)]
+mod escalation_engine_tests;
+mod escalation_match_flow;
+mod escalation_objectives;
+mod escalation_rules;
+mod escalation_spawns;
 #[cfg(test)]
 mod human_kill_reward_tests;
 mod human_static_resupply;
@@ -119,6 +135,9 @@ pub mod incapacitation;
 mod incapacitation_runtime;
 #[cfg(test)]
 mod incapacitation_tests;
+mod interdiction_config;
+mod interdiction_ground;
+mod interdiction_rules;
 pub mod leadership_passives;
 pub mod leadership_progression;
 pub mod leadership_runtime;
@@ -170,7 +189,9 @@ mod objective_counters;
 mod objective_rewards;
 mod repair_rewards;
 mod resources;
+mod vehicle_hit_areas;
 mod verified_read;
+mod world_bounds;
 mod world_tick;
 pub use resources::EngineResources;
 /// Whether two certified drops can never be served at the same time (their
@@ -197,6 +218,7 @@ pub mod flash_grenades;
 #[cfg(test)]
 mod flash_runtime_tests;
 pub mod gas_grenades;
+mod ground_exits;
 mod ground_seats;
 mod ground_turrets;
 pub mod ground_vehicles;
@@ -226,6 +248,7 @@ pub mod loadout_selection;
 #[cfg(test)]
 mod loadout_selection_tests;
 pub mod loadouts;
+mod map_border;
 mod match_cohorts;
 mod match_flow;
 pub mod match_profiles;
@@ -233,6 +256,7 @@ mod multiplayer;
 pub mod objective_catalog;
 pub mod objective_control;
 pub mod objective_range;
+mod owner_movement;
 pub mod owner_update;
 #[cfg(test)]
 mod party_late_entry_tests;
@@ -246,9 +270,11 @@ pub mod projectile_motion;
 pub mod projectile_replication;
 mod projectile_scene;
 pub mod protocol;
+pub mod protocol_v212;
 pub mod replication;
 pub mod reply_budget;
 pub mod retail_armory;
+mod retail_build;
 pub mod retail_combat;
 #[cfg(test)]
 mod retail_firearm_coverage_tests;
@@ -273,6 +299,7 @@ pub mod static_world_frags;
 mod structural_repair_authority;
 pub mod structure_catalog;
 pub mod structures;
+pub mod teams;
 pub mod telemetry;
 pub mod tick_timing;
 pub mod turret;
@@ -481,11 +508,16 @@ pub enum Request {
         v: u8,
         request_id: String,
         minimum_players: usize,
+        /// One entry per team of the selected profile; omitted, two zeros.
         #[serde(default)]
-        minimum_players_per_team: [usize; 2],
+        minimum_players_per_team: teams::PerTeam<usize>,
         maximum_players: usize,
         #[serde(default = "wire_profile::default_application_id")]
         application_id: u32,
+        /// The clients' ProtocolInfo value. Bridges that omit it serve the
+        /// application's legacy protocol (1725 prototype, 1740 retail v1.0).
+        #[serde(default)]
+        protocol: Option<u32>,
     },
     Reserve {
         v: u8,
@@ -915,7 +947,9 @@ impl Request {
                     || minimum_players > maximum_players
                     || *maximum_players > world_capacity::MAX_ADMITTED_HUMANS
                     || minimum_players_per_team.iter().any(|n| n > maximum_players)
-                    || minimum_players_per_team[0].saturating_add(minimum_players_per_team[1])
+                    || minimum_players_per_team
+                        .iter()
+                        .fold(0_usize, |sum, n| sum.saturating_add(*n))
                         > *maximum_players
                 {
                     return Err("invalid_match_limits");
@@ -1360,6 +1394,12 @@ struct Active {
     primary_equipped: bool,
     dummy_created: bool,
     development_target: Option<development_target::Target>,
+    /// This life's `--development-spawn-correction` progress.
+    spawn_correction: Option<development_spawn_correction::LifeCorrection>,
+    /// Whether this life's client has moved its character (2.12 worlds).
+    movement_watch: Option<owner_movement::Watch>,
+    /// Whether this life has been reported inside the world yet (2.12 worlds).
+    bounds_watch: world_bounds::Watch,
     target_commands: std::collections::BTreeMap<
         String,
         (u32, replication::CharacterPosition, Option<BotScript>),
@@ -1386,7 +1426,15 @@ struct Active {
     /// FIFO frame numbers (counted like `shared_frames_drained`) of queued
     /// objective and spawn state, which nothing re-sends; it has its own bound.
     state_frames: std::collections::VecDeque<u64>,
-    /// Health replies must join the FIFO until scheduled health drains.
+    /// FIFO frame numbers of this player's own queued seat changes.
+    seat_frames: std::collections::VecDeque<u64>,
+    /// FIFO frame number of this player's last queued respawn into a seat.
+    seated_spawn_frame: Option<u64>,
+    /// When the server put the player in its current seat, or, if that had to
+    /// wait in the queue, the last event before it was sent.
+    seat_since: Option<Duration>,
+    /// Health replies must join the FIFO until scheduled health, or the
+    /// player's own queued seat change, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
     /// Reliable shared-frame bound for this recipient, from the world size.
@@ -1411,7 +1459,7 @@ struct Active {
     ground_exit: Option<(u16, Duration)>,
     match_clock_started: Option<Duration>,
     last_clock_points: i16,
-    round_scores: Option<[i16; 2]>,
+    round_scores: Option<teams::PerTeam<i16>>,
     pending_notifications: std::collections::VecDeque<match_flow::Publication>,
     end_announced: bool,
     results_announced: bool,
@@ -1433,7 +1481,12 @@ struct Active {
     published_wave_deadline: Option<Duration>,
     entered_game: bool,
     owner_fields: player_tracking::ClientCharacterFields,
+    /// The protocol a refused client's ProtocolInfo named. Set once; the
+    /// reservation's later events are refused without being decoded.
+    refused_protocol: Option<u32>,
 }
+/// Bridge error for a claim the client's profile cannot decode.
+const CLAIM_REFUSED: &str = "claim_refused";
 impl Active {
     fn is_indexed_hospital_gunner(&self) -> bool {
         self.wire_profile.application_id() == 20231
@@ -1460,7 +1513,7 @@ pub struct Engine<W: Write> {
     active: Option<Active>,
     peers: std::collections::BTreeMap<String, Active>,
     minimum_players: usize,
-    minimum_players_per_team: [usize; 2],
+    minimum_players_per_team: teams::PerTeam<usize>,
     maximum_players: usize,
     match_started: bool,
     /// The limits above came from an accepted `configure_match`, not the
@@ -1469,6 +1522,28 @@ pub struct Engine<W: Write> {
     /// Served bridge workers refuse admission until `configure_match` has been
     /// accepted. In-process harnesses keep the singleton default.
     require_match_configuration: bool,
+    /// The operator's `MAG_GAMEPLAY_PROTOCOL_1793=1` opt-in and its explicit
+    /// assumptions. Without it a 1793 `configure_match` stays refused.
+    v212_enabled: Option<(protocol_v212::OptIn, protocol_v212::live::LiveConfig)>,
+    /// The live 1793 transcoder of a world configured for protocol 1793.
+    v212: Option<protocol_v212::live::Dialect>,
+    /// Gameplay messages held per 1793 recipient until it can take them.
+    v212_holds: Option<protocol_v212::hold::Holds<OutboundMessage>>,
+    /// GameState #0 as the engine last set it, per 1793 recipient.
+    v212_game_state:
+        std::collections::BTreeMap<String, protocol_v212::live_objects::GameStateFields>,
+    /// Engine ↔ 2.12 ObjectUpdate sequences per 1793 recipient (identity until
+    /// an update is split).
+    v212_sequences: std::collections::BTreeMap<String, protocol_v212::live::SequenceMap>,
+    /// Each 1793 recipient's last own StatUpdate (v1.0 bytes), sent again as
+    /// its full end-of-game sheet at the next CharacterStatsComplete.
+    v212_final_rows: std::collections::BTreeMap<String, Vec<u8>>,
+    /// How often each (direction, message, reason) was dropped by the 1793
+    /// transcoder.
+    v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
+    /// The (direction, message, reason, player) already recorded: each client's
+    /// first of each is recorded, so one client's note never hides another's.
+    v212_noted_players: std::collections::BTreeSet<(bool, u16, &'static str, u16)>,
     /// Wall time of the request being handled, for records made outside a plan.
     last_wall_secs: u64,
     /// The last planned event's gameplay denial, read back by `admin_kill`.
@@ -1495,7 +1570,7 @@ pub struct Engine<W: Write> {
     match_epoch: Option<Duration>,
     alpha_turret: turret::ClientTurretFields,
     alpha_turret_reporter: Option<(String, u32)>,
-    team_waves: [Option<TeamWaveClock>; 2],
+    team_waves: teams::PerTeam<Option<TeamWaveClock>>,
     shared_drain_cursor: u16,
     shared_deferral: multiplayer::SharedDeferral,
     /// `--coalesce-character-replication`: join consecutive queued Character
@@ -1505,6 +1580,9 @@ pub struct Engine<W: Write> {
     /// Character field20 in its own creation. Off by default until a lab run
     /// shows the client's downed timer is unaffected (docs/incapacitation.md).
     owner_skills_record: bool,
+    /// `--idle-mount-position`: apply the 2.12 mount position rule to v1.0
+    /// worlds too (docs/ground-vehicles.md). 1793 worlds always use it.
+    idle_mount_position: bool,
     /// `--per-recipient-reply-budget`: each recipient gets its own allowance
     /// of shared frames per reply (see `reply_budget`).
     per_recipient_reply_budget: bool,
@@ -1520,6 +1598,12 @@ pub struct Engine<W: Write> {
     development_grenade_radius: bool,
     development_dummy: bool,
     development_dummy_position: Option<replication::CharacterPosition>,
+    /// `--development-spawn-correction`; `None` leaves every output unchanged.
+    development_spawn_correction: Option<development_spawn_correction::Config>,
+    /// `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE`; `None` reads nothing.
+    dev_placement: Option<dev_placement::State>,
+    /// `--development-hospital-health`; `None` leaves every output unchanged.
+    development_hospital_health: Option<development_hospital_health::Config>,
     collision_world: Option<collision::CollisionWorld>,
     navmesh_world: Option<std::sync::Arc<navmesh::NavMesh>>,
     spawn_catalog: Option<spawn_catalog::SpawnCatalog>,
@@ -1528,10 +1612,21 @@ pub struct Engine<W: Write> {
     acquisition_round: Option<acquisition_round::Round>,
     domination_round: Option<acquisition_round::Round>,
     domination_gameplay: Option<domination_gameplay_provider::World>,
+    /// The selected Escalation profile's `escalation_config`; `None` for
+    /// every other world.
+    escalation_config: Option<std::sync::Arc<escalation_config::Config>>,
+    /// The running Escalation match (three-team worlds with a config only).
+    escalation: Option<escalation_match_flow::EscalationMatch>,
+    interdiction_config: Option<std::sync::Arc<interdiction_config::Config>>,
+    /// The selected 2.12 map's team borders (`world_bounds`); no rule without.
+    map_border: Option<std::sync::Arc<map_border::Borders>>,
+    interdiction: Option<interdiction_rules::Interdiction>,
+    /// Interdiction's ground vehicles; `None` unless its profile opts in.
+    interdiction_ground: Option<interdiction_ground::Runtime>,
     /// Collision the Sabotage objectives place in their current states.
     sabotage_structures: Option<sabotage_structures::Runtime>,
-    /// Sabotage static supply points from the selected match profile.
-    sabotage_static_resupply: Option<std::sync::Arc<human_static_resupply::Catalog>>,
+    /// Static supply points a Sabotage, Escalation or Interdiction profile names.
+    profile_static_resupply: Option<std::sync::Arc<human_static_resupply::Catalog>>,
     hospital_rockets: Option<std::sync::Arc<hospital_rockets::Catalog>>,
     infantry_rockets: Option<std::sync::Arc<infantry_rockets::Catalog>>,
     guided_launchers: Option<std::sync::Arc<guided_launchers::Catalog>>,
@@ -1630,7 +1725,9 @@ impl<W: Write> Engine<W> {
     }
     fn ground_gunner_accepts_ground_target(&self, actor: &Active) -> bool {
         match self.ground_gunner_kind(actor) {
-            Some(ground_turrets::PolicyKind::Apc) => self.domination_gameplay.is_some(),
+            Some(ground_turrets::PolicyKind::Apc) => {
+                self.domination_gameplay.is_some() || self.interdiction_ground.is_some()
+            }
             Some(ground_turrets::PolicyKind::Escort) => self.acquisition_gameplay.is_some(),
             None => false,
         }
@@ -1797,6 +1894,14 @@ impl<W: Write> Engine<W> {
             .map(|c| c.match_profile())
             .unwrap_or_default()
     }
+    /// Teams in the selected world: 2, or 3 for an Escalation profile.
+    pub fn team_count(&self) -> teams::TeamCount {
+        self.match_profile().team_count
+    }
+    /// No wave running for any team of the selected world.
+    fn empty_team_waves(&self) -> teams::PerTeam<Option<TeamWaveClock>> {
+        teams::PerTeam::filled(self.team_count(), None)
+    }
     pub fn map_name(&self) -> &str {
         self.spawn_catalog
             .as_ref()
@@ -1884,11 +1989,104 @@ impl<W: Write> Engine<W> {
         self.owner_skills_record = true;
         self
     }
+    /// Opt in to counting a standing v1.0 player's idle updates as proof of
+    /// position when it mounts a ground vehicle.
+    pub fn with_idle_mount_position(mut self) -> Self {
+        self.idle_mount_position = true;
+        self
+    }
+    pub(crate) fn idle_updates_confirm_mount_position(&self) -> bool {
+        self.v212.is_some() || self.idle_mount_position
+    }
     /// Opt in to a shared-frame allowance per recipient in every reply, and
     /// advertise `reply_budget::CAPABILITY` so Horizon accepts the larger replies.
     pub fn with_per_recipient_reply_budget(mut self) -> Self {
         self.per_recipient_reply_budget = true;
         self
+    }
+    /// 2.12 hospitals lose only their turret to damage
+    /// (`MAG_GAMEPLAY_V212_HOSPITAL_TURRET_WRECK`, on by default for 2.12).
+    pub(crate) fn turret_wreck_wire(&self) -> crate::structures::WreckWire {
+        self.v212
+            .map(|dialect| dialect.config().turret_wreck_wire)
+            .unwrap_or_default()
+    }
+    pub(crate) fn hospital_turret_wreck(&self) -> bool {
+        self.v212
+            .is_some_and(|dialect| dialect.config().hospital_turret_wreck)
+    }
+    /// How much further than the server body radius (0.35 m) a 2.12
+    /// Acquisition or Escalation character reaches a capture trigger: the 2.12 client
+    /// prompts from its standing capsule (radius 0.43 m plus 0.07 m keep
+    /// distance, `character.zpr`), so 0.15 m. 0 for v1.0 and other modes.
+    pub(crate) fn v212_capture_reach_m(&self) -> f64 {
+        if self.v212.is_some()
+            && (self.acquisition_gameplay.is_some()
+                || self.escalation.is_some()
+                || self.interdiction.is_some())
+        {
+            0.5 - crate::bot_physics::Body::default().radius
+        } else {
+            0.0
+        }
+    }
+    /// The 2.12 test levers (`MAG_GAMEPLAY_V212_DEV_*`); all off for v1.0.
+    /// The 2.12 order hold (`MAG_GAMEPLAY_V212_ORDER_HOLD_MS`); zero for v1.0.
+    pub(crate) fn v212_order_hold(&self) -> Duration {
+        self.v212
+            .map(|dialect| dialect.config().order_hold)
+            .unwrap_or_default()
+    }
+    /// The 2.12 teammate damage scale set by
+    /// `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE`; `None` when unset or for v1.0.
+    pub(crate) fn v212_team_damage_scale(&self) -> Option<f32> {
+        self.v212
+            .and_then(|dialect| dialect.config().team_damage_scale)
+            .map(protocol_v212::live::TeamDamageScale::get)
+    }
+    /// The state a held Escalation point goes out in
+    /// (`MAG_GAMEPLAY_V212_ESC_HELD_STATE`); the default for v1.0.
+    pub(crate) fn v212_esc_held_state(&self) -> protocol_v212::live::EscHeldState {
+        self.v212
+            .map(|dialect| dialect.config().esc_held_state)
+            .unwrap_or_default()
+    }
+    pub(crate) fn v212_dev(&self) -> protocol_v212::live::DevLevers {
+        self.v212
+            .map(|dialect| dialect.config().dev)
+            .unwrap_or_default()
+    }
+    /// Starts hospitals at the configured health (`--development-hospital-health`).
+    pub fn with_development_hospital_health(
+        mut self,
+        config: development_hospital_health::Config,
+    ) -> Self {
+        if !config.is_empty() {
+            if let Some(world) = &mut self.bunker_world {
+                world.apply_development_health(&config);
+            }
+            self.development_hospital_health = Some(config);
+        }
+        self
+    }
+    /// Resets the hospitals for a new match, then applies
+    /// `--development-hospital-health` and records what it set.
+    pub(crate) fn reset_bunker_world(&mut self, wall: u64) -> Result<(), &'static str> {
+        let Some(world) = &mut self.bunker_world else {
+            return Ok(());
+        };
+        world.reset();
+        if let Some(config) = &self.development_hospital_health {
+            let applied = world.apply_development_health(config);
+            self.record(
+                json!({"op":"development_hospital_health","hospitals":applied.iter()
+                    .map(|(index, points, conditions)| json!({"index":index,
+                        "quarter_points":points,"conditions":conditions}))
+                    .collect::<Vec<_>>()}),
+                wall,
+            )?;
+        }
+        Ok(())
     }
     pub fn with_development_grenade_radius(mut self) -> Self {
         self.development_grenade_radius = true;
@@ -1985,6 +2183,394 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
     pub fn handle(&mut self, request: Request, now: Duration, wall_secs: u64) -> Response {
+        let Some(dialect) = self.v212 else {
+            return self.handle_v1(request, now, wall_secs);
+        };
+        // Horizon accepts gameplay only on these replies. Control operations
+        // must leave due holds queued for the next event or world-stream frame.
+        let carries_messages = matches!(
+            &request,
+            Request::Event { .. }
+                | Request::Release { .. }
+                | Request::ProgressionCommitted { .. }
+                | Request::RefreshProgression { .. }
+                | Request::LoadoutSelectionSettled { .. }
+                | Request::Hello { .. }
+                | Request::AdminKill { .. }
+        );
+        // A Reserve replay keeps the same live transcoder. Reset only after a
+        // new admission succeeds; retirement cleans up at retire_reservation_id.
+        let reset_reservation = match &request {
+            Request::Reserve { reservation_id, .. }
+                if self.reservation_actor(reservation_id).is_none()
+                    && self.results_owner(reservation_id).is_none() =>
+            {
+                Some(reservation_id.clone())
+            }
+            _ => None,
+        };
+        let request = match self.v212_inbound(dialect, request, wall_secs) {
+            Ok(request) => request,
+            Err(response) => return *response,
+        };
+        let entering_reservation = match &request {
+            Request::Event {
+                reservation_id,
+                payload_hex,
+                rt_type: 0x3d,
+                plugin_id: Some(1),
+                ..
+            } if payload_hex == "0007" => Some(reservation_id.clone()),
+            _ => None,
+        };
+        let mut response = self.handle_v1(request, now, wall_secs);
+        if response.ok {
+            // The shared engine validates identity, route and entry readiness.
+            // Raw EnterGame bytes alone must never open a recipient's holds.
+            if let Some(reservation_id) = entering_reservation
+                && self
+                    .reservation_actor(&reservation_id)
+                    .is_some_and(|actor| actor.entered_game)
+                && let Some(holds) = self.v212_holds.as_mut()
+            {
+                holds.entered(&reservation_id);
+            }
+            if let Some(reservation_id) = reset_reservation {
+                self.v212_sequences.remove(&reservation_id);
+                self.v212_game_state.remove(&reservation_id);
+                self.v212_final_rows.remove(&reservation_id);
+                if let Some(holds) = self.v212_holds.as_mut() {
+                    holds.forget(&reservation_id);
+                }
+            }
+            if carries_messages {
+                self.v212_outbound(dialect, &mut response, now, wall_secs);
+            }
+        }
+        response
+    }
+    /// Enables protocol 1793 worlds behind the live transcoder. Call only with
+    /// the operator's `MAG_GAMEPLAY_PROTOCOL_1793=1` opt-in.
+    pub fn enable_protocol_1793(
+        &mut self,
+        opt_in: protocol_v212::OptIn,
+        config: protocol_v212::live::LiveConfig,
+    ) {
+        self.v212_enabled = Some((opt_in, config));
+    }
+    /// Rewrites a 1793 client event to its v1.0 form. A message the engine has
+    /// no counterpart for is answered with success and recorded once by
+    /// number and length; an invalid one is refused. Payload bytes are never
+    /// recorded here, so a 2.12 claim's OpenPSID cannot reach the log.
+    fn v212_inbound(
+        &mut self,
+        dialect: protocol_v212::live::Dialect,
+        mut request: Request,
+        wall_secs: u64,
+    ) -> Result<Request, Box<Response>> {
+        if request.validate().is_err() {
+            return Ok(request);
+        }
+        let Request::Event {
+            request_id,
+            payload_hex,
+            reservation_id,
+            player_id,
+            ..
+        } = &mut request
+        else {
+            return Ok(request);
+        };
+        let bytes = protocol::decode_hex(payload_hex);
+        let wire = bytes
+            .get(..2)
+            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+        match dialect.inbound(&bytes) {
+            Ok(protocol_v212::live::Inbound::Forward(mut v1)) => {
+                // NAKs and correction acknowledgements name 2.12 sequences.
+                if let Some(map) = self.v212_sequences.get(reservation_id.as_str())
+                    && !map.is_identity()
+                {
+                    if let Some((_, nak)) = protocol_v212::live::update_sequences(&v1)
+                        && nak != 0
+                    {
+                        protocol_v212::live::set_update_nak(&mut v1, map.inbound(nak));
+                    }
+                    protocol_v212::live::map_correction_ack_server_sequences(&mut v1, |s| {
+                        map.inbound(s)
+                    });
+                }
+                *payload_hex = protocol::encode_hex(&v1);
+                Ok(request)
+            }
+            Ok(protocol_v212::live::Inbound::Ignore(reason)) => {
+                let (request_id, reservation_id, player_id) =
+                    (request_id.clone(), reservation_id.clone(), *player_id);
+                if let Err(code) = self.note_v212(
+                    true,
+                    wire,
+                    reason,
+                    &reservation_id,
+                    player_id,
+                    bytes.len(),
+                    wall_secs,
+                ) {
+                    return Err(Box::new(Response::error(request_id, code)));
+                }
+                Err(Box::new(Response::success(request_id)))
+            }
+            Err(reason) => {
+                let (request_id, reservation_id, player_id) =
+                    (request_id.clone(), reservation_id.clone(), *player_id);
+                if let Err(code) = self.note_v212(
+                    true,
+                    wire,
+                    reason,
+                    &reservation_id,
+                    player_id,
+                    bytes.len(),
+                    wall_secs,
+                ) {
+                    return Err(Box::new(Response::error(request_id, code)));
+                }
+                Err(Box::new(Response::error(request_id, reason)))
+            }
+        }
+    }
+    /// Rewrites every engine message to its 2.12 form, in order. A message
+    /// with no 2.12 form is dropped and recorded once per number and reason.
+    fn v212_outbound(
+        &mut self,
+        dialect: protocol_v212::live::Dialect,
+        response: &mut Response,
+        now: Duration,
+        wall_secs: u64,
+    ) {
+        // World ticks also use this boundary; an error cannot deliver or consume holds.
+        if !response.ok {
+            return;
+        }
+        let messages = std::mem::take(&mut response.messages);
+        for message in messages {
+            let bytes = protocol::decode_hex(&message.payload_hex);
+            let wire = bytes
+                .get(..2)
+                .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+            let mut out = dialect.outbound(&bytes);
+            // A recipient's last own StatUpdate before CharacterStatsComplete
+            // is its end-of-game sheet, which 2.12 takes again with the
+            // trailing bit set just before Complete. The bounded drain can
+            // split the end-of-game rows over replies, so the row is kept
+            // per recipient rather than looked for in this reply alone.
+            if wire == 0x0204 && bytes.get(2..4) == Some(&message.player_id.to_be_bytes()) {
+                self.v212_final_rows
+                    .insert(message.reservation_id.clone(), bytes.clone());
+            } else if wire == 0x0205
+                && let Some(row) = self.v212_final_rows.remove(&message.reservation_id)
+            {
+                // Its own row already noted any stat without a 2.12 ID.
+                out.messages
+                    .splice(0..0, dialect.final_sheet(&row).messages);
+            }
+            // A split update's parts take consecutive 2.12 sequences; later
+            // updates follow them (identity until the first split).
+            let mut first_sequence = None;
+            if let Some((sequence, _)) = protocol_v212::live::update_sequences(&bytes) {
+                let is_update = |m: &Vec<u8>| m.starts_with(&[0x00, 0x08]);
+                let parts = out.messages.iter().filter(|m| is_update(m)).count().max(1);
+                let map = self
+                    .v212_sequences
+                    .entry(message.reservation_id.clone())
+                    .or_default();
+                let first = map.outbound(sequence, parts as u32);
+                first_sequence = Some(first);
+                let mut next = first;
+                for part in out.messages.iter_mut().filter(|m| is_update(m)) {
+                    protocol_v212::live::set_update_sequence(part, next);
+                    next = next.wrapping_add(1);
+                }
+                for part in out.deferred.iter_mut().filter(|m| is_update(m)) {
+                    protocol_v212::live::set_update_sequence(part, first);
+                }
+            }
+            if dialect.config().hexdump {
+                // ObjectUpdates, CharacterStats(+Complete) and ClockEndGameTime.
+                let dumped = |m: &&Vec<u8>| {
+                    matches!(
+                        m.get(..2),
+                        Some([0x00, 0x08]) | Some([0x02, 0x15 | 0x16 | 0x0e])
+                    )
+                };
+                for payload in out.messages.iter().filter(dumped) {
+                    let _ = self.record(
+                        json!({"op":"v212_update_hex","reservation_id":message.reservation_id,
+                            "player_id":message.player_id,"hex":protocol::encode_hex(payload)}),
+                        wall_secs,
+                    );
+                }
+            }
+            for reason in out.notes {
+                // A full log already stops the engine; the message still goes out.
+                let _ = self.note_v212(
+                    false,
+                    wire,
+                    reason,
+                    &message.reservation_id,
+                    message.player_id,
+                    bytes.len(),
+                    wall_secs,
+                );
+            }
+            for payload in out.messages {
+                let gameplay = !protocol_v212::hold::passes(&payload);
+                let outbound = OutboundMessage {
+                    payload_hex: protocol::encode_hex(&payload),
+                    ..message.clone()
+                };
+                let outbound = match self.v212_holds.as_mut() {
+                    Some(holds) => {
+                        let config = dialect.config();
+                        let state = self
+                            .v212_game_state
+                            .entry(message.reservation_id.clone())
+                            .or_default();
+                        let preview = (payload.starts_with(&[0x00, 0x08])
+                            && state.observe(&bytes, config.squad_entries, &config.indices))
+                        .then(|| {
+                            let mut p = state.full_update(config.game_state_flags);
+                            if let Some(first) = first_sequence {
+                                protocol_v212::live::set_update_sequence(&mut p, first);
+                            }
+                            let size = p.len();
+                            (
+                                OutboundMessage {
+                                    payload_hex: protocol::encode_hex(&p),
+                                    ..message.clone()
+                                },
+                                size,
+                            )
+                        });
+                        holds.offer(
+                            &message.reservation_id,
+                            (outbound, payload.len()),
+                            gameplay,
+                            preview,
+                            now,
+                        )
+                    }
+                    None => Some(outbound),
+                };
+                response.messages.extend(outbound);
+            }
+            for payload in out.deferred {
+                let deferred = OutboundMessage {
+                    payload_hex: protocol::encode_hex(&payload),
+                    ..message.clone()
+                };
+                let now_out = match self.v212_holds.as_mut() {
+                    Some(holds) => holds.defer(&message.reservation_id, (deferred, payload.len())),
+                    None => Some(deferred),
+                };
+                response.messages.extend(now_out);
+            }
+        }
+        let Some(holds) = self.v212_holds.as_mut() else {
+            return;
+        };
+        let bytes: usize = response
+            .messages
+            .iter()
+            .map(|m| m.payload_hex.len() / 2)
+            .sum();
+        let (released, stages) = holds.drain(
+            now,
+            protocol_v212::hold::REPLY_MESSAGES.saturating_sub(response.messages.len()),
+            protocol_v212::hold::REPLY_BYTES.saturating_sub(bytes),
+        );
+        response.messages.extend(released);
+        for stage in stages {
+            let mut record = json!({"op":"v212_snapshot_stage","reservation_id":stage.reservation_id,
+                "stage":stage.stage,"trigger":stage.trigger,"queued":stage.queued});
+            if stage.stage == "gamestate_sent"
+                && let Some(state) = self.v212_game_state.get(&stage.reservation_id)
+            {
+                // Every field as sent: recorded values, else defaults.
+                record["game_state_fields"] = json!(state.describe());
+                record["game_state_flags_override"] = json!(dialect.config().game_state_flags);
+            }
+            let _ = self.record(record, wall_secs);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn note_v212(
+        &mut self,
+        from_client: bool,
+        wire: u16,
+        reason: &'static str,
+        reservation_id: &str,
+        player_id: u16,
+        payload_bytes: usize,
+        wall_secs: u64,
+    ) -> Result<(), &'static str> {
+        let count = self
+            .v212_noted
+            .entry((from_client, wire, reason))
+            .or_default();
+        *count += 1;
+        if !self
+            .v212_noted_players
+            .insert((from_client, wire, reason, player_id))
+        {
+            return Ok(());
+        }
+        self.record(
+            json!({"op":"v212_transcode_note","direction":if from_client {"client"} else {"server"},
+                "message":format!("{wire:#06x}"),"reason":reason,"reservation_id":reservation_id,
+                "player_id":player_id,"payload_bytes":payload_bytes}),
+            wall_secs,
+        )
+    }
+    /// Whether a 1793 world's clients never receive this mount: hospitals
+    /// (emplacements) or ground vehicles, when their family is not sent.
+    /// Whether a 1793 client was never sent ground vehicle `index` (the
+    /// `ground` family off, or `MAG_GAMEPLAY_V212_GROUND_ONLY` naming another).
+    pub(crate) fn v212_ground_hidden(&self, index: u16) -> bool {
+        self.v212
+            .is_some_and(|dialect| !dialect.config().indices.vehicles().ground_sent(index))
+    }
+    /// Whether ground vehicle `index` of a Domination or Interdiction world
+    /// exists only in the simulation, because no client was sent it. Such a
+    /// vehicle keeps its respawn cycle and wave, but has no collision body (so blasts and
+    /// projectiles pass it), and never blasts, moves or crushes a character.
+    /// Objectives and scoring do not read vehicles.
+    pub(crate) fn unsent_ground(&self, index: u16) -> bool {
+        matches!(
+            self.match_profile().game_type,
+            2 | teams::INTERDICTION_GAME_TYPE
+        ) && self.v212_ground_hidden(index)
+    }
+    /// Whether a 1793 world's clients never receive its helicopters (the
+    /// `helo` family off).
+    pub(crate) fn v212_helo_hidden(&self) -> bool {
+        self.v212
+            .is_some_and(|dialect| !dialect.config().indices.vehicles().helos())
+    }
+    pub(crate) fn v212_mount_hidden(&self, hospital: bool) -> bool {
+        self.v212.is_some_and(|dialect| {
+            let families = dialect.config().indices.vehicles();
+            if hospital {
+                !families.emplacements()
+            } else {
+                !families.ground()
+            }
+        })
+    }
+    /// How often the 1793 transcoder dropped or changed something, by
+    /// (from the client, message number, reason).
+    pub fn v212_notes(&self) -> &std::collections::BTreeMap<(bool, u16, &'static str), u64> {
+        &self.v212_noted
+    }
+    fn handle_v1(&mut self, request: Request, now: Duration, wall_secs: u64) -> Response {
         let refresh = matches!(&request, Request::RefreshProgression { .. });
         if !refresh {
             self.last_wall_secs = wall_secs;
@@ -2042,6 +2628,15 @@ impl<W: Write> Engine<W> {
                 Err(code) => Response::error(request_id, code),
             };
         }
+        // A client whose ProtocolInfo named another protocol is never decoded
+        // again: 2.12 reuses v1.0 message numbers for different messages.
+        if let Request::Event { reservation_id, .. } = &request
+            && self
+                .reservation_actor(reservation_id)
+                .is_some_and(|actor| actor.refused_protocol.is_some())
+        {
+            return Response::error(request_id, wire_profile::CLIENT_PROTOCOL_REFUSED);
+        }
         // Public validation above guarantees bounded, valid hex. Own the bytes
         // here so every wrapper and planner can borrow one complete decode.
         let bytes = match &request {
@@ -2066,6 +2661,12 @@ impl<W: Write> Engine<W> {
             }
             _ => None,
         };
+        if let Some(code) = self.refuse_client_protocol(&request, decoded.as_ref(), wall_secs) {
+            return Response::error(request_id, code);
+        }
+        if let Some(code) = self.refuse_undecodable_claim(&request, decoded.as_ref(), wall_secs) {
+            return Response::error(request_id, code);
+        }
         let hello = matches!(&request, Request::Hello { .. });
         let selection = matches!(&request, Request::SelectMatchProfile { .. });
         let terminal_allowed = matches!(
@@ -2121,6 +2722,117 @@ impl<W: Write> Engine<W> {
             Err(code) => Response::error(request_id, code),
         }
     }
+    fn reservation_actor(&self, reservation_id: &str) -> Option<&Active> {
+        self.active
+            .as_ref()
+            .filter(|actor| actor.reservation.id == reservation_id)
+            .or_else(|| self.peers.get(reservation_id))
+    }
+    /// Pins a refusal on a client whose ProtocolInfo (0x0002, the same layout in
+    /// every retail protocol) does not name its profile's protocol. The refusal is
+    /// recorded before it takes effect; every later event from that reservation is
+    /// refused without being decoded.
+    fn refuse_client_protocol(
+        &mut self,
+        request: &Request,
+        decoded: Option<&DecodedEvent<'_>>,
+        wall_secs: u64,
+    ) -> Option<&'static str> {
+        let (
+            Request::Event {
+                reservation_id,
+                world_id,
+                player_id,
+                ..
+            },
+            Some(DecodedEvent {
+                message: Ok(protocol::GameMessage::ProtocolInfo(info)),
+                ..
+            }),
+        ) = (request, decoded)
+        else {
+            return None;
+        };
+        let actor = self.reservation_actor(reservation_id)?;
+        let expected = if self.v212.is_some() {
+            wire_profile::RETAIL_V212_PROTOCOL
+        } else {
+            actor.wire_profile.protocol()
+        };
+        if info.protocol == expected
+            || actor.reservation.world != *world_id
+            || actor.reservation.player != *player_id
+        {
+            return None;
+        }
+        let reason = wire_profile::protocol_refusal(
+            actor.wire_profile.application_id(),
+            Some(info.protocol),
+        )
+        .map_or(
+            wire_profile::CLIENT_PROTOCOL_REFUSED,
+            wire_profile::ProtocolRefusal::code,
+        );
+        if let Err(code) = self.record(
+            json!({"op":"client_protocol_refused","reservation_id":reservation_id,
+                "player_id":player_id,"protocol":info.protocol,"build":info.build,
+                "expected_protocol":expected,"reason":reason}),
+            wall_secs,
+        ) {
+            return Some(code);
+        }
+        let actor = if self
+            .active
+            .as_ref()
+            .is_some_and(|actor| actor.reservation.id == *reservation_id)
+        {
+            self.active.as_mut()
+        } else {
+            self.peers.get_mut(reservation_id)
+        }?;
+        actor.refused_protocol = Some(info.protocol);
+        Some(wire_profile::CLIENT_PROTOCOL_REFUSED)
+    }
+    /// A 2.12-shaped claim that this profile cannot decode is refused and recorded
+    /// by length only. 2.12 appends the console OpenPSID, a hardware identifier
+    /// that must never reach the evidence log, which records every other event's
+    /// raw payload. A v1.0 claim never has that shape, so v1.0 is unchanged.
+    fn refuse_undecodable_claim(
+        &mut self,
+        request: &Request,
+        decoded: Option<&DecodedEvent<'_>>,
+        wall_secs: u64,
+    ) -> Option<&'static str> {
+        let (
+            Request::Event {
+                reservation_id,
+                player_id,
+                ..
+            },
+            Some(DecodedEvent {
+                bytes,
+                message: Err(reason),
+                ..
+            }),
+        ) = (request, decoded)
+        else {
+            return None;
+        };
+        let profile = self.reservation_actor(reservation_id)?.wire_profile;
+        let claim = profile.wire_message_type(0x0003).to_be_bytes();
+        if bytes.get(..2) != Some(&claim[..]) || !protocol_v212::first_match::has_claim_shape(bytes)
+        {
+            return None;
+        }
+        if let Err(code) = self.record(
+            json!({"op":"claim_refused","reservation_id":reservation_id,"player_id":player_id,
+                "payload_bytes":bytes.len(),"reason":reason}),
+            wall_secs,
+        ) {
+            return Some(code);
+        }
+        Some(CLAIM_REFUSED)
+    }
     fn discovery_response(&self, request_id: String) -> Response {
         let mut capabilities = vec![
             match_cohorts::CAPABILITY.into(),
@@ -2153,6 +2865,11 @@ impl<W: Write> Engine<W> {
                 // registry without one keeps its discovery reply unchanged.
                 if registry.has_large_world() {
                     capabilities.push(world_capacity::CAPABILITY.into());
+                }
+                // Only a registry with an Escalation row advertises it, so no
+                // existing world's discovery reply changes.
+                if registry.has_three_faction_profiles() {
+                    capabilities.push(teams::THREE_FACTION_PROFILES_CAPABILITY.into());
                 }
                 if self.party_reservations.enabled() {
                     capabilities.push(party_reservation::CAPABILITY.into());
@@ -2243,7 +2960,7 @@ impl<W: Write> Engine<W> {
             if self.peers.is_empty() {
                 self.reset_empty_gameplay_world();
                 self.clear_bot_world();
-                self.team_waves = [None; 2];
+                self.team_waves = self.empty_team_waves();
                 self.shared_drain_cursor = 0;
                 self.last_published_rosters.clear();
                 self.world_epoch = None;
@@ -2278,8 +2995,83 @@ impl<W: Write> Engine<W> {
                 minimum_players_per_team,
                 maximum_players,
                 application_id,
+                protocol,
                 ..
             } => {
+                // Select by protocol first: 2.12 shares the retail application
+                // ID, and its clients must never reach the v1.0 message table.
+                // With the operator's opt-in, 1793 selects the live transcoder
+                // in front of the v1.0 retail engine.
+                let dialect = match (protocol, self.v212_enabled) {
+                    (Some(wire_profile::RETAIL_V212_PROTOCOL), Some((opt_in, config)))
+                        if application_id == 20231 =>
+                    {
+                        let owners: Vec<(u16, u8)> = self
+                            .objective_catalog
+                            .as_ref()
+                            .map(|catalog| catalog.owner_teams().collect())
+                            .unwrap_or_default();
+                        let acquisition: Vec<(u16, u8, bool)> = self
+                            .acquisition_gameplay
+                            .as_ref()
+                            .map(|runtime| runtime.state.owner_teams().collect())
+                            .unwrap_or_default();
+                        let interdiction_posts: Vec<u16> = self
+                            .interdiction_config
+                            .as_ref()
+                            .filter(|_| {
+                                self.match_profile().game_type == teams::INTERDICTION_GAME_TYPE
+                            })
+                            .map(|config| config.captures().map(|post| post.object_index).collect())
+                            .unwrap_or_default();
+                        Some(
+                            protocol_v212::live::Dialect::new(opt_in, config)
+                                .with_interdiction_objectives(interdiction_posts)
+                                .with_objective_owners(owners)
+                                .with_acquisition_objectives(acquisition)
+                                .with_team_count(self.team_count()),
+                        )
+                    }
+                    _ => None,
+                };
+                if let Some(refusal) = wire_profile::protocol_refusal(application_id, protocol)
+                    && dialect.is_none()
+                {
+                    self.record(
+                        json!({"op":"gameplay_protocol_refused","application_id":application_id,
+                            "protocol":protocol,"reason":refusal.code()}),
+                        wall_secs,
+                    )?;
+                    return Err(refusal.code());
+                }
+                if self.match_profile().game_type == teams::INTERDICTION_GAME_TYPE
+                    && dialect.is_none()
+                {
+                    return Err("interdiction_requires_protocol_1793");
+                }
+                if self.map_border.is_some() && dialect.is_none() {
+                    return Err("map_border_requires_protocol_1793");
+                }
+                // Three teams exist only for a selected Escalation profile on a
+                // 1793 world; anything else is refused here, never at runtime.
+                let teams = self.team_count();
+                if teams != teams::TeamCount::TWO
+                    && (self.match_profiles.is_none()
+                        || self.selected_match.is_none()
+                        || self.match_profile().game_type != teams::ESCALATION_GAME_TYPE
+                        || dialect.is_none())
+                {
+                    self.record(
+                        json!({"op":"gameplay_team_count_refused","application_id":application_id,
+                            "protocol":protocol,"team_count":teams,
+                            "game_type":self.match_profile().game_type}),
+                        wall_secs,
+                    )?;
+                    return Err("three_teams_require_escalation_1793_profile");
+                }
+                if minimum_players_per_team.team_count() != teams {
+                    return Err("invalid_team_quorum");
+                }
                 // A selected bot-filled profile may start with one human; bots
                 // fill both sides. Every other profile keeps one human per side.
                 let bot_filled = self.selected_match.is_some() && self.bot_registry.enabled();
@@ -2309,6 +3101,7 @@ impl<W: Write> Engine<W> {
                     // Profile formations always configure an empty world.
                     if self.match_configured
                         && self.match_profiles.is_none()
+                        && self.v212 == dialect
                         && self.wire_profile.application_id() == application_id
                         && self.minimum_players == minimum_players
                         && self.minimum_players_per_team == minimum_players_per_team
@@ -2319,17 +3112,118 @@ impl<W: Write> Engine<W> {
                     }
                     return Err("match_configuration_locked");
                 }
-                let profile = self.wire_profiles.profile(application_id)?;
+                let profile = self
+                    .wire_profiles
+                    .profile(application_id)?
+                    .with_team_count(teams)?;
                 if application_id == 20231 {
                     self.item_catalog
-                        .validate_bootstrap_faction(self.match_profile().defending_faction)?;
+                        .validate_bootstrap_profile(&self.match_profile())?;
                 }
                 self.validate_objective_configuration(profile)?;
+                // Escalation's match starts with each configured world.
+                let escalation = self
+                    .fresh_escalation_with(dialect.map(|d| d.config().dev).unwrap_or_default())?;
+                let interdiction = self.fresh_interdiction()?;
                 if maximum_players > 1 && self.development_dummy && profile.catalog_item_ids_valid()
                 {
                     return Err("dummy_slot_conflicts_with_multiplayer");
                 }
-                self.record(json!({"op":"match_configured","application_id":application_id,"object_type_bits":profile.object_type_bits(),"header_bits":profile.header_bits(),"inventory_item_bits":profile.inventory_item_bits(),"stat_encoding":profile.stat_encoding(),"minimum_players":minimum_players,"minimum_players_per_team":minimum_players_per_team,"maximum_players":maximum_players}),wall_secs)?;
+                let mut configured = json!({"op":"match_configured","application_id":application_id,"object_type_bits":profile.object_type_bits(),"header_bits":profile.header_bits(),"inventory_item_bits":profile.inventory_item_bits(),"stat_encoding":profile.stat_encoding(),"minimum_players":minimum_players,"minimum_players_per_team":minimum_players_per_team,"maximum_players":maximum_players});
+                if let Some(dialect) = dialect {
+                    let config = dialect.config();
+                    configured["protocol"] = json!(wire_profile::RETAIL_V212_PROTOCOL);
+                    configured["v212_squad_entries"] = json!(config.squad_entries);
+                    configured["v212_role_team"] = json!(config.role_team);
+                    configured["v212_snapshot_types"] = json!(config.snapshot_type_numbers());
+                    configured["v212_hexdump"] = json!(config.hexdump);
+                    configured["v212_snapshot_hold"] = json!(config.hold.describe());
+                    configured["v212_gamestate_flags"] = json!(config.game_state_flags);
+                    configured["v212_fields"] = json!(config.fields.describe());
+                    configured["v212_drop_messages"] = json!(config.dropped_messages());
+                    configured["v212_defer_types"] = json!(config.defer_type_numbers());
+                    configured["v212_defer_delay_ms"] =
+                        json!(config.defer_delay.as_millis() as u64);
+                    configured["v212_round_seconds"] = json!(config.round_seconds);
+                    configured["v212_stateactor_extra"] = json!(config.indices.state_extra());
+                    configured["v212_objective_states"] = json!(config.indices.describe_states());
+                    configured["v212_vehicles"] = json!(config.indices.vehicles().describe());
+                    configured["v212_turret_inventory_slots"] =
+                        json!(config.indices.vehicles().turret_inventory_slots());
+                    configured["v212_turret_create_first"] =
+                        json!(config.indices.vehicles().turret_create_first());
+                    configured["v212_emplacement_only"] =
+                        json!(config.indices.vehicles().emplacement_only());
+                    configured["v212_ground_only"] = json!(config.indices.vehicles().ground_only());
+                    configured["v212_ground_throttle"] =
+                        json!(config.indices.vehicles().ground_throttle());
+                    configured["v212_vehicle_wave_deadlines"] =
+                        json!(config.vehicle_wave_deadlines);
+                    configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
+                    configured["v212_team_damage_scale"] =
+                        json!(config.team_damage_scale.map(|scale| scale.get()));
+                    configured["v212_kill_box"] = json!(config.kill_box);
+                    // `no_data`: this map's profile names no border file.
+                    let no_border = self.map_border.is_none()
+                        && config.map_border != protocol_v212::live::MapBorderRule::Off;
+                    configured["v212_map_border"] = json!(if no_border {
+                        "no_data"
+                    } else {
+                        config.map_border.name()
+                    });
+                    configured["v212_ground_create_fields"] =
+                        json!(config.indices.vehicles().ground_create_fields());
+                    configured["v212_ground_rotation"] =
+                        json!(config.indices.vehicles().ground_rotation());
+                    configured["v212_dev_acq_capture_ms"] = json!(config.dev.acq_capture_ms);
+                    configured["v212_dev_acq_auto_deliver_ms"] =
+                        json!(config.dev.acq_auto_deliver_ms);
+                    configured["v212_dev_spawn_point"] =
+                        json!(config.dev.spawn_point.map(|point| point.describe()));
+                    configured["v212_dev_escalation_prehold"] =
+                        json!(config.dev.escalation_prehold.describe());
+                    configured["v212_dev_squad"] = json!(config.dev.squads.describe());
+                    configured["v212_dev_force_bunker_exit_fallback"] =
+                        json!(config.dev.force_bunker_exit_fallback);
+                    configured["v212_dev_placement_file"] = json!(
+                        self.dev_placement
+                            .as_ref()
+                            .map(|state| state.path().display().to_string())
+                    );
+                    configured["v212_esc_held_state"] = json!(config.esc_held_state.describe());
+                    configured["v212_hospital_turret_wreck"] = json!(config.hospital_turret_wreck);
+                    configured["v212_turret_wreck_wire"] =
+                        json!(config.turret_wreck_wire.describe());
+                    configured["v212_objective_field_overrides"] =
+                        json!(config.indices.describe_objective_field_overrides());
+                    configured["v212_seat_mount_messages"] =
+                        json!(config.seat_mount_messages.describe());
+                    if !config.indices.is_empty() {
+                        use protocol_v212::live_objects::IndexKind;
+                        configured["v212_squad_index_map"] =
+                            json!(config.indices.describe(IndexKind::Squad));
+                        configured["v212_objective_index_map"] =
+                            json!(config.indices.describe(IndexKind::Objective));
+                        configured["v212_emplacement_index_map"] =
+                            json!(config.indices.describe(IndexKind::Emplacement));
+                    }
+                }
+                if teams == teams::TeamCount::THREE {
+                    configured["escalation_rules"] = json!(escalation.is_some());
+                }
+                if self.interdiction_ground.is_some() {
+                    configured["interdiction_ground"] = json!(true);
+                }
+                self.record(configured, wall_secs)?;
+                self.escalation = escalation;
+                // Bunker and helicopter spawns open as the match's objectives say.
+                self.sync_escalation_forward_spawns(now)?;
+                self.interdiction = interdiction;
+                self.v212 = dialect;
+                self.v212_holds = dialect.map(|d| {
+                    protocol_v212::hold::Holds::new(d.config().hold)
+                        .with_deferred_delay(d.config().defer_delay)
+                });
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;
                 self.wire_profile = profile;
@@ -2353,9 +3247,7 @@ impl<W: Write> Engine<W> {
                 }
                 self.validate_objective_configuration(self.wire_profile)?;
                 if self.active.is_none() && self.peers.is_empty() {
-                    if let Some(world) = &mut self.bunker_world {
-                        world.reset();
-                    }
+                    self.reset_bunker_world(wall_secs)?;
                     self.next_repair.clear();
                     self.pending_bunker_damage.clear();
                 }
@@ -2384,7 +3276,7 @@ impl<W: Write> Engine<W> {
                 let shared_spawn = self
                     .squad_spawn_for(squad_catalog.squad_index())
                     .ok_or("missing_squad_spawn")?;
-                squad_catalog.set_runtime_default(shared_spawn)?;
+                let shared_spawn = squad_catalog.set_runtime_default_or_available(shared_spawn)?;
                 let round_number = if self.peers.is_empty() {
                     self.round_number
                         .checked_add(1)
@@ -2592,7 +3484,7 @@ impl<W: Write> Engine<W> {
                     if self.peers.is_empty() {
                         self.reset_empty_gameplay_world();
                         self.clear_bot_world();
-                        self.team_waves = [None; 2];
+                        self.team_waves = self.empty_team_waves();
                         self.shared_drain_cursor = 0;
                         self.last_published_rosters.clear();
                         self.world_epoch = None;

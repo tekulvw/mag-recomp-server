@@ -213,7 +213,7 @@ fn synthetic_spawn_catalog_initial_delay_override_is_bounded_and_isolated() {
     assert_eq!(
         overridden,
         mag_gameplay::spawn_catalog::MatchProfile {
-            initial_spawn_delay_ms: [10000, 10000],
+            initial_spawn_delay_ms: [10000, 10000].into(),
             ..authored
         },
         "only the first-wave delay changes; respawn waves and the rest stay authored"
@@ -233,7 +233,7 @@ fn synthetic_spawn_catalog_initial_delay_override_is_bounded_and_isolated() {
     assert_eq!(
         bare,
         mag_gameplay::spawn_catalog::MatchProfile {
-            initial_spawn_delay_ms: [10000, 10000],
+            initial_spawn_delay_ms: [10000, 10000].into(),
             ..defaults
         }
     );

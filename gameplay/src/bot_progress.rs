@@ -183,6 +183,7 @@ impl<W: Write> Engine<W> {
                 && !bot.has_supply_action()
                 && !covered.contains(&id)
                 && !held.contains(&id)
+                && !bot.dev_held
                 && (walking || short || queued);
             let position = r.physical_position();
             let decision = bot.progress.observe(now, position, expects, queued);

@@ -149,6 +149,7 @@ class StaticSupplyProjectorTests(unittest.TestCase):
 
         module = runpy.run_path(str(SCRIPT))
         source = (SCRIPT.parents[1] / "gameplay/src/bot_resupply_catalog.rs").read_text()
+        source = source.replace("crate::teams::INTERDICTION_GAME_TYPE", "5").replace("crate::teams::ESCALATION_GAME_TYPE", "4")
         rows = re.findall(
             r'MapPins \{\s*map: "([^"]+)",\s*mode: (\d+),\s*level_sha256: "([0-9a-f]{64})",\s*'
             r'clv_sha256: "([0-9a-f]{64})",\s*qualification_sha256: "([0-9a-f]{64})",\s*'
@@ -158,4 +159,57 @@ class StaticSupplyProjectorTests(unittest.TestCase):
             pins = module["map_pins"](name)
             expected.append((name, str(pins["mode"]), pins["level_sha256"], pins["clv_sha256"],
                              pins["qualification_sha256"], str(pins["providers"])))
+        for name in module["V212"]:
+            pins = module["map_pins"](name, "v212")
+            expected.append((name, str(pins["mode"]), pins["level_sha256"], pins["clv_sha256"],
+                             pins["qualification_sha256"], str(pins["providers"])))
         self.assertEqual(rows, expected)
+
+    def test_v212_source_set_keeps_maps_modes_and_selections(self):
+        module = runpy.run_path(str(SCRIPT))
+        added = {"mag_3fsabotage_valor_final": (4, 3), "mag_3fsabotage_raven_final": (4, 3),
+                 "mag_3f_sabotage_sver_final": (4, 3), "mag_interdiction_raven_final": (5, 5),
+                 "mag_interdiction_sver_final": (5, 8), "mag_interdiction_valor_final": (5, 9)}
+        self.assertEqual(module["V212"].keys(), module["QUALIFIED"].keys() | added.keys())
+        for name, (mode, count) in added.items():
+            pins = module["map_pins"](name, "v212")
+            self.assertEqual((pins["mode"], pins["selection"], pins["providers"]), (mode, module["AUTHORED"], count))
+            with self.assertRaises(ValueError):
+                module["map_pins"](name)
+        digests = set()
+        for name in module["QUALIFIED"]:
+            v1, v212 = module["map_pins"](name), module["map_pins"](name, "v212")
+            self.assertEqual((v212["mode"], v212["selection"], v212["member"]),
+                             (v1["mode"], v1["selection"], v1["member"]))
+            self.assertEqual(v212["providers"], v1["providers"] + (name == "mag_voz_final"))
+            for key in ("level_sha256", "clv_sha256", "qualification_sha256"):
+                self.assertNotEqual(v212[key], v1[key])
+                digests.add(v212[key])
+        self.assertEqual(len(digests), 3 * len(module["QUALIFIED"]))
+        with self.assertRaises(ValueError):
+            module["map_pins"]("mag_voz_final", "v2")
+
+    def test_v212_projection_requires_its_qualification_witness(self):
+        import hashlib
+        import json
+
+        module = runpy.run_path(str(SCRIPT))
+        project = module["project"]
+        name = "mag_kennicott_final"
+        pins = module["map_pins"](name, "v212")
+        providers = [{"source_offset": 10 + i, "name_token": 20 + i, "instance_sha256": "a" * 64,
+                      "definition_sha256": "b" * 64} for i in range(pins["providers"])]
+        project.__globals__["select"] = lambda raw, map_name, build: (dict(pins), providers)
+        spawns = {"active": {"map_name": name}, "match_profile": {"game_type": 0}}
+        collision = {"format": "mag_collision_world", "coordinate_space": "world",
+                     "metadata": {"map_name": name}}
+        args = (b"", json.dumps(spawns).encode(), json.dumps(collision).encode(), name, "v212")
+        with self.assertRaises(ValueError):
+            project(*args)
+        witness = module["encode"](module["witness"](name, pins, providers))
+        pins["qualification_sha256"] = hashlib.sha256(witness).hexdigest()
+        result = project(*args)
+        self.assertEqual(result["source"], {"archive_sha256": pins["level_sha256"],
+                                            "clv_sha256": pins["clv_sha256"],
+                                            "qualification_sha256": pins["qualification_sha256"]})
+        self.assertEqual(result["providers"], providers)

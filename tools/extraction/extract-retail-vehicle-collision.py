@@ -6,6 +6,10 @@ archive. The remaining values are scalar operands of the retail server's
 vehicle-character collision handling, read at fixed supported-build addresses
 whose instruction encodings are checked first. No disassembly, game execution
 or runtime capture is performed, and no code is copied.
+
+`--source-set retail-v2.12` reads the 2.12 game archive and takes the engine operands from the
+2.12 native witnesses (`project-retail-native-witnesses.py`, section `vehicle_collision`), re-read
+here from the 2.12 engine; a section without a confident 2.12 counterpart stops the run.
 """
 import argparse
 import hashlib
@@ -17,12 +21,18 @@ import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'collision'))
-from archive import Psarc
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive import Psarc  # noqa: E402
+import native_matcher  # noqa: E402
+import source_sets  # noqa: E402
 
 SOURCES = {
-    'retail': '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c',
-    'archive': 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f',
+    'retail': source_sets.identity(source_sets.V1, 'engine'),
+    'archive': source_sets.identity(source_sets.V1, 'game_archive'),
 }
+WITNESS_KINDS = {'recent_exit_grace_ms': 'simm', 'motion_freshness_ms': 'simm', 'damage_type': 'simm',
+                 'damage_source_type': 'simm', 'catastrophic_damage_hp': 'toc_f32',
+                 'minimum_motion_interval_ms': 'toc_f32'}
 MEMBER = '/run/mag/ps3/settings/server.zpr'
 
 # Supported-build layout: (address, expected high halfword) of each 16-bit
@@ -84,7 +94,7 @@ class Elf:
         return int.from_bytes(self.read(address, 4)[0], 'big')
 
 
-def project(retail, zpr):
+def project(retail, zpr, engine_fields=None, provenance=None):
     parser = runpy.run_path(str(Path(__file__).with_name('extract-item-catalog.py')))
     resource = parser['normalize'](parser['Parser'](zpr.decode('utf-8-sig'), 'server.zpr').parse())
 
@@ -107,16 +117,22 @@ def project(retail, zpr):
         'minimum_velocity_mps': authored('VehicleCollisionDamageMinVelocity'),
         'damage_per_mps': authored('VehicleCollisionDamageFactor'),
     }
-    for name, address in FLOATS.items():
-        value = struct.unpack('>f', retail.read(address, 4)[0])[0]
+    if engine_fields is None:
+        engine_fields = {}
+        for name, address in FLOATS.items():
+            engine_fields[name] = struct.unpack('>f', retail.read(address, 4)[0])[0]
+        for name, (address, high) in IMMEDIATES.items():
+            word = retail.word(address)
+            if word >> 16 != high:
+                raise ValueError('Unexpected native operand encoding for ' + name)
+            engine_fields[name] = word & 0xFFFF
+    for name in FLOATS:
+        value = engine_fields[name]
         if not math.isfinite(value) or value <= 0:
             raise ValueError('Invalid native scalar ' + name)
         config[name] = value
-    for name, (address, high) in IMMEDIATES.items():
-        word = retail.word(address)
-        if word >> 16 != high:
-            raise ValueError('Unexpected native operand encoding for ' + name)
-        config[name] = word & 0xFFFF
+    for name in IMMEDIATES:
+        config[name] = engine_fields[name]
     order = ['schema_version', 'source_build', 'application_id', 'minimum_velocity_mps',
              'damage_per_mps', 'catastrophic_damage_hp', 'recent_exit_grace_ms',
              'motion_freshness_ms', 'minimum_motion_interval_ms', 'damage_type',
@@ -127,12 +143,41 @@ def project(retail, zpr):
             or not 0 < config['motion_freshness_ms'] <= 60000
             or config['recent_exit_grace_ms'] > 60000):
         raise ValueError('Invalid vehicle collision rules')
-    config['provenance'] = {
+    config['provenance'] = provenance or {
         'retail_elf_sha256': SOURCES['retail'],
         'game_archive_sha256': SOURCES['archive'],
-        'server_properties_member': MEMBER,
-        'server_properties_sha256': sha(zpr),
     }
+    config['provenance'].update(server_properties_member=MEMBER, server_properties_sha256=sha(zpr))
+    return config
+
+
+def produce_v212(elf_path, archive_path, witnesses_path):
+    """2.12: engine operands from the native witnesses (re-read here), authored scalars from the archive."""
+    raw = elf_path.read_bytes()
+    engine = source_sets.check(source_sets.V212, 'engine', raw)
+    witnesses_raw = witnesses_path.read_bytes()
+    row = native_matcher.witness_section(json.loads(witnesses_raw), engine, 'vehicle_collision')
+    image = native_matcher.Image(raw)
+    fields = {}
+    for field, kind in WITNESS_KINDS.items():
+        place = row['places'][field]
+        if 'v212_instruction' in place:
+            value, target = native_matcher.Matcher.value(image, int(place['v212_instruction'], 16), kind, {})
+            if target is not None and native_matcher.hexa(target) != place.get('v212_address'):
+                raise ValueError('native witness place differs in the 2.12 engine: ' + field)
+        else:  # a data place agreed by several users
+            value = float(image.scalar(int(place['v212_address'], 16), kind[4:]))
+        if value != row['values'][field]:
+            raise ValueError('native witness disagrees with the 2.12 engine: ' + field)
+        fields[field] = value
+    game = archive_path.read_bytes()
+    archive_sha = source_sets.check(source_sets.V212, 'game_archive', game)
+    archive = Psarc(game)
+    if MEMBER not in archive.names:
+        raise ValueError('Missing server properties member')
+    config = project(None, archive.extract(archive.names.index(MEMBER) + 1), fields, {
+        'source_set': source_sets.V212, 'retail_elf_sha256': engine, 'game_archive_sha256': archive_sha,
+        'native_witnesses_sha256': sha(witnesses_raw)})
     return config
 
 
@@ -149,6 +194,8 @@ def produce(elf_path, archive_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
+    parser.add_argument('--native-witnesses', type=Path, help='2.12 only: project-retail-native-witnesses.py output')
     parser.add_argument('--elf', type=Path, required=True)
     parser.add_argument('--game-archive', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -156,7 +203,18 @@ def main():
     args = parser.parse_args()
     if args.output.resolve() in {args.elf.resolve(), args.game_archive.resolve()}:
         raise ValueError('input_output_collision')
-    payload = (json.dumps(produce(args.elf, args.game_archive), indent=2, allow_nan=False) + '\n').encode()
+    try:
+        if args.source_set == source_sets.V212:
+            if args.native_witnesses is None:
+                parser.error('retail-v2.12 requires --native-witnesses')
+            config = produce_v212(args.elf, args.game_archive, args.native_witnesses)
+        else:
+            if args.native_witnesses is not None:
+                parser.error('--native-witnesses is for the retail-v2.12 source set')
+            config = produce(args.elf, args.game_archive)
+    except ValueError as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    payload = (json.dumps(config, indent=2, allow_nan=False) + '\n').encode()
     if args.check:
         if args.output.read_bytes() != payload:
             raise ValueError('vehicle_collision_rules_differ')

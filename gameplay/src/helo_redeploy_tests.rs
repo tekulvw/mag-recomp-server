@@ -7,7 +7,7 @@ use crate::*;
 
 const PEER: &str = "synthetic-rocket-target";
 
-fn carrier(engine: &mut Engine<Vec<u8>>, index: usize) -> &mut Carrier {
+pub(crate) fn carrier(engine: &mut Engine<Vec<u8>>, index: usize) -> &mut Carrier {
     &mut engine
         .domination_gameplay
         .as_mut()
@@ -30,7 +30,7 @@ fn begin_cycle(carrier: &mut Carrier) {
     carrier.motion.advance(0.).unwrap();
 }
 
-fn fixture() -> (Engine<Vec<u8>>, PassengerSeat, PassengerSeat) {
+pub(crate) fn fixture() -> (Engine<Vec<u8>>, PassengerSeat, PassengerSeat) {
     let mut engine = hospital_rocket_runtime::tests::tick_fixture();
     domination_structural_world::hospital_rocket_helo_damage::tests::install_helo_fixture(
         &mut engine,
@@ -262,4 +262,24 @@ fn helo_redeploy_preserves_both_occupancy_mirrors_when_recording_fails() {
             .passengers()
             .eq([(peer_seat.seat, 1), (seat.seat, 0)])
     );
+}
+
+#[test]
+fn a_1793_world_without_helicopters_starts_a_helicopter_life_on_foot() {
+    // The 2.12 client never receives helicopters while `helo` is off.
+    let (mut engine, _, _) = fixture();
+    let dialect = |vehicles| {
+        let config = crate::protocol_v212::live::LiveConfig::default()
+            .with_vehicles(vehicles, None, None)
+            .unwrap();
+        Some(crate::protocol_v212::live::Dialect::new(
+            crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            config,
+        ))
+    };
+    assert!(!engine.v212_helo_hidden());
+    engine.v212 = dialect(Some("emplacement,turret,ground"));
+    assert!(engine.v212_helo_hidden());
+    engine.v212 = dialect(Some("helo"));
+    assert!(!engine.v212_helo_hidden());
 }

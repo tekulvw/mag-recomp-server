@@ -185,8 +185,14 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
     let mut development_dummy_position = None;
     let mut development_control = false;
     let mut development_grenade_radius = false;
+    let mut development_spawn_correction =
+        mag_gameplay::development_spawn_correction::Config::default();
+    let mut development_spawn_correction_delay = None;
+    let mut development_hospital_health =
+        mag_gameplay::development_hospital_health::Config::default();
     let mut coalesce_character_replication = false;
     let mut owner_skills_record = false;
+    let mut idle_mount_position = false;
     let mut per_recipient_reply_budget = false;
     let mut voice_routing = false;
     let mut args = args.into_iter();
@@ -614,11 +620,42 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 };
                 development_dummy_position = Some(position);
             }
+            "--development-spawn-correction" => {
+                let value = args.next().ok_or_else(|| {
+                    io::Error::other("--development-spawn-correction requires FACTION:x,y,z")
+                })?;
+                let (faction, position) =
+                    mag_gameplay::development_spawn_correction::Config::parse_point(&value)
+                        .map_err(io::Error::other)?;
+                development_spawn_correction = development_spawn_correction
+                    .with_point(faction, position)
+                    .map_err(io::Error::other)?;
+            }
+            "--development-hospital-health" => {
+                let value = args.next().ok_or_else(|| {
+                    io::Error::other(
+                        "--development-hospital-health requires [INDEX:]QUARTER_POINTS",
+                    )
+                })?;
+                development_hospital_health = development_hospital_health
+                    .with_value(&value)
+                    .map_err(io::Error::other)?;
+            }
+            "--development-spawn-correction-delay-ms" => {
+                let value = args.next().ok_or_else(|| {
+                    io::Error::other("--development-spawn-correction-delay-ms requires MS")
+                })?;
+                let ms = value.parse::<u64>().map_err(|_| {
+                    io::Error::other("--development-spawn-correction-delay-ms requires MS")
+                })?;
+                development_spawn_correction_delay = Some(Duration::from_millis(ms));
+            }
             "--development-dummy" => development_dummy = true,
             "--development-control" => development_control = true,
             "--development-grenade-radius" => development_grenade_radius = true,
             "--coalesce-character-replication" => coalesce_character_replication = true,
             "--owner-skills-record" => owner_skills_record = true,
+            "--idle-mount-position" => idle_mount_position = true,
             "--per-recipient-reply-budget" => per_recipient_reply_budget = true,
             "--voice-routing" => voice_routing = true,
             "--worker-id" => {
@@ -685,7 +722,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             }
             _ => {
                 return Err(io::Error::other(
-                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
+                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--development-spawn-correction FACTION:x,y,z ... [--development-spawn-correction-delay-ms MS]] [--development-hospital-health [INDEX:]QUARTER_POINTS ...] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--idle-mount-position] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
                 ));
             }
         }
@@ -823,6 +860,16 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         return Err(io::Error::other(
             "--validate-catalogs cannot be combined with --collision-query",
         ));
+    }
+    if let Some(delay) = development_spawn_correction_delay {
+        if development_spawn_correction.is_empty() {
+            return Err(io::Error::other(
+                "--development-spawn-correction-delay-ms requires --development-spawn-correction",
+            ));
+        }
+        development_spawn_correction = development_spawn_correction
+            .with_delay(delay)
+            .map_err(io::Error::other)?;
     }
     if development_dummy_position.is_some() && !development_dummy {
         return Err(io::Error::other(
@@ -1069,6 +1116,12 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         None => catalog,
     };
     let effective_initial_spawn_delay_ms = catalog.match_profile().initial_spawn_delay_ms;
+    // A third team exists only in a selected Escalation match profile.
+    if catalog.match_profile().team_count != 2 && match_profiles_path.is_none() {
+        return Err(io::Error::other(
+            "three_team_spawn_catalog_requires_match_profiles",
+        ));
+    }
     if ground_vehicles_path
         .as_ref()
         .is_some_and(|path| !path.is_absolute())
@@ -1103,10 +1156,13 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "--dynamic-bodies requires an absolute path",
                 ));
             }
-            if application_id != Some(20231) || !matches!(catalog.match_profile().game_type, 1 | 2)
+            if application_id != Some(20231)
+                || !mag_gameplay::dynamic_collision_runtime::moves_ground_vehicles(
+                    catalog.match_profile().game_type,
+                )
             {
                 return Err(io::Error::other(
-                    "dynamic bodies require retail Acquisition or Domination",
+                    "dynamic bodies require retail Acquisition, Domination or Interdiction",
                 ));
             }
             let bodies = mag_gameplay::dynamic_collision::Catalog::load(path)?;
@@ -1128,10 +1184,13 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "--static-partition requires an absolute path",
                 ));
             }
-            if application_id != Some(20231) || !matches!(catalog.match_profile().game_type, 1 | 2)
+            if application_id != Some(20231)
+                || !mag_gameplay::dynamic_collision_runtime::moves_ground_vehicles(
+                    catalog.match_profile().game_type,
+                )
             {
                 return Err(io::Error::other(
-                    "static partitions require retail Acquisition or Domination",
+                    "static partitions require retail Acquisition, Domination or Interdiction",
                 ));
             }
             mag_gameplay::static_collision_partition::Partition::load(path)
@@ -1196,7 +1255,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 "acquisition_gameplay_requires_nonempty_collision_world",
             ));
         }
-        let (body_catalog, _) = dynamic_bodies
+        let (body_catalog, body_bindings) = dynamic_bodies
             .as_ref()
             .ok_or_else(|| io::Error::other("acquisition_gameplay_requires_dynamic_bodies"))?;
         let vehicles = ground_vehicles
@@ -1220,12 +1279,15 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         setup
             .validate_ground_hulk_templates(body_catalog)
             .map_err(io::Error::other)?;
+        body_bindings
+            .validate_ground_hulks(vehicles, &setup.ground_capabilities)
+            .map_err(io::Error::other)?;
         (Some(config), Some(setup))
     } else {
         if match_profiles_path.is_none()
             && objective_catalog
                 .as_ref()
-                .is_some_and(|o| o.source().capture_qualification == "native_source_gameplay")
+                .is_some_and(|o| o.is_source_gameplay())
         {
             return Err(io::Error::other(
                 if objective_catalog
@@ -1272,7 +1334,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         );
     }
     item_catalog
-        .validate_bootstrap_faction(catalog.match_profile().defending_faction)
+        .validate_bootstrap_profile(&catalog.match_profile())
         .map_err(io::Error::other)?;
     if let Some(combat) = retail_combat_catalog {
         item_catalog = item_catalog.with_retail_combat(combat);
@@ -2004,6 +2066,16 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 .validate_domination_static_partitions(&static_partitions)
                 .map_err(io::Error::other)?;
         }
+        if registry.has_interdiction_ground() {
+            if dynamic_bodies.is_none() {
+                return Err(io::Error::other(
+                    "Interdiction ground vehicles require dynamic bodies",
+                ));
+            }
+            registry
+                .validate_interdiction_static_partitions(&static_partitions)
+                .map_err(io::Error::other)?;
+        }
         registry
             .validate_runtime(
                 &item_catalog,
@@ -2118,10 +2190,16 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 "--validate-catalogs does not open logs; omit --log, --tick-telemetry and log rotation flags",
             ));
         }
-        println!(
-            "{}",
-            serde_json::json!({"event":"catalogs_validated","application_id":application_id,"skill_application_id":skill_catalog.application_id(),"bunkers":bunker_info,"fall_damage_enabled":fall_rules.is_some(),"vehicle_collision_enabled":vehicle_collision_rules.is_some(),"incapacitation_enabled":incapacitation_rules.is_some(),"character_damage_rules_enabled":character_damage_rules.is_some(),"firearm_assists_enabled":firearm_assist_rules.is_some(),"bot_resupply_validated":bot_resupply_catalog.is_some(),"bot_resupply_approach_validated":bot_resupply_approach_policy.is_some(),"bot_resupply_drop_validated":bot_resupply_approach_policy.as_ref().is_some_and(|policy|policy.allowed_drop_id().is_some()),"profile_bot_fill_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_bot_fill()),"dynamic_body_catalog_validated":dynamic_bodies.is_some(),"static_partitions_validated":static_partitions.len(),"acquisition_gameplay_validated":acquisition_setup.is_some(),"acquisition_apc_crew_validated":ground_vehicles.as_ref().is_some_and(|ground|ground.has_acquisition_apc_crew()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_acquisition_apc_crew()),"acquisition_hospital_turrets_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_acquisition_hospital_turrets()),"squad_orders_validated":squad_orders.is_some(),"frago_geometry":frago_geometry_info,"active_abilities_validated":active_abilities.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_active_abilities()),"domination_gameplay_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_domination_gameplay()),"sabotage_structures_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_sabotage_structures()),"guided_launchers_validated":guided_launchers.is_some() ||match_profiles.as_ref().is_some_and(|p|p.has_guided_launchers()),"infantry_rockets_validated":infantry_rockets.is_some() || matches!(static_world_rockets, Some(Ok(_))) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_infantry_rockets() || profiles.has_static_world_rockets()),"flash_grenades_validated":flash_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_flash_grenades()),"gas_grenades_validated":gas_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_gas_grenades()),"smoke_grenades_validated":smoke_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_smoke_grenades()),"static_world_infantry_rockets":static_world_rocket_info,"underbarrel_launchers_validated":underbarrel_launchers.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_underbarrel_launchers()),"hospital_rockets_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rockets()),"hospital_rocket_ground_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rocket_ground()),"hospital_rocket_helo_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rocket_helo()),"frag_character_blast_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.frag_character_blast) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_character_blast()),"static_world_frag_blast":static_world_frag_info,"human_static_resupply_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_human_static_resupply()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_human_static_resupply()),"frag_ground_areas_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_frag_ground_areas()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_ground_areas()),"frag_helo_areas_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_helo_areas()),"hospital_blast_areas_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_blast_areas()),"projectile_contacts_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_projectile_contacts()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_projectile_contacts()),"scope":"schema_and_profile_validation_not_client_acceptance"})
+        let mut validated = serde_json::json!({"event":"catalogs_validated","application_id":application_id,"skill_application_id":skill_catalog.application_id(),"bunkers":bunker_info,"fall_damage_enabled":fall_rules.is_some(),"vehicle_collision_enabled":vehicle_collision_rules.is_some(),"incapacitation_enabled":incapacitation_rules.is_some(),"character_damage_rules_enabled":character_damage_rules.is_some(),"firearm_assists_enabled":firearm_assist_rules.is_some(),"bot_resupply_validated":bot_resupply_catalog.is_some(),"bot_resupply_approach_validated":bot_resupply_approach_policy.is_some(),"bot_resupply_drop_validated":bot_resupply_approach_policy.as_ref().is_some_and(|policy|policy.allowed_drop_id().is_some()),"profile_bot_fill_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_bot_fill()),"dynamic_body_catalog_validated":dynamic_bodies.is_some(),"static_partitions_validated":static_partitions.len(),"acquisition_gameplay_validated":acquisition_setup.is_some(),"acquisition_apc_crew_validated":ground_vehicles.as_ref().is_some_and(|ground|ground.has_acquisition_apc_crew()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_acquisition_apc_crew()),"acquisition_hospital_turrets_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_acquisition_hospital_turrets()),"squad_orders_validated":squad_orders.is_some(),"frago_geometry":frago_geometry_info,"active_abilities_validated":active_abilities.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_active_abilities()),"domination_gameplay_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_domination_gameplay()),"sabotage_structures_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_sabotage_structures()),"guided_launchers_validated":guided_launchers.is_some() ||match_profiles.as_ref().is_some_and(|p|p.has_guided_launchers()),"infantry_rockets_validated":infantry_rockets.is_some() || matches!(static_world_rockets, Some(Ok(_))) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_infantry_rockets() || profiles.has_static_world_rockets()),"flash_grenades_validated":flash_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_flash_grenades()),"gas_grenades_validated":gas_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_gas_grenades()),"smoke_grenades_validated":smoke_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_smoke_grenades()),"static_world_infantry_rockets":static_world_rocket_info,"underbarrel_launchers_validated":underbarrel_launchers.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_underbarrel_launchers()),"hospital_rockets_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rockets()),"hospital_rocket_ground_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rocket_ground()),"hospital_rocket_helo_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rocket_helo()),"frag_character_blast_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.frag_character_blast) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_character_blast()),"static_world_frag_blast":static_world_frag_info,"human_static_resupply_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_human_static_resupply()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_human_static_resupply()),"frag_ground_areas_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_frag_ground_areas()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_ground_areas()),"frag_helo_areas_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_helo_areas()),"hospital_blast_areas_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_blast_areas()),"projectile_contacts_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_projectile_contacts()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_projectile_contacts()),"scope":"schema_and_profile_validation_not_client_acceptance"});
+        validated["map_borders_validated"] = serde_json::json!(
+            match_profiles
+                .as_ref()
+                .is_some_and(|profiles| profiles.has_map_borders())
         );
+        // Authored 2.12 skill modifier kinds the worker loads but does not apply.
+        validated["skill_unmodelled_modifiers"] =
+            serde_json::json!(skill_catalog.unmodelled_modifiers().collect::<Vec<_>>());
+        println!("{validated}");
         return Ok(());
     }
     run_worker_startup(move || {
@@ -2254,11 +2332,30 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         if owner_skills_record {
             engine = engine.with_owner_skills_record();
         }
+        if idle_mount_position {
+            engine = engine.with_idle_mount_position();
+        }
         if development_grenade_radius {
             engine = engine.with_development_grenade_radius();
         }
         if development_dummy {
             engine = engine.with_development_dummy();
+        }
+        if !development_spawn_correction.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"development_spawn_correction_enabled",
+                    "config":development_spawn_correction.describe()})
+            );
+            engine = engine.with_development_spawn_correction(development_spawn_correction);
+        }
+        if !development_hospital_health.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"development_hospital_health_enabled",
+                    "config":development_hospital_health.describe()})
+            );
+            engine = engine.with_development_hospital_health(development_hospital_health);
         }
         if let Some(position) = development_dummy_position {
             engine = engine
@@ -2311,6 +2408,36 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         engine.set_bot_perception_override(bot_perception);
         engine.set_bot_cover_override(bot_cover.map(|c| c.0));
         engine.set_bot_cover_crouch_override(bot_cover.and_then(|c| c.1));
+        // MAG 2.12 worlds exist only with the operator's explicit opt-in (the
+        // headless sim configures its profile for 1793 with it, as Horizon does).
+        if let Ok(opt_in) = mag_gameplay::protocol_v212::OptIn::from_env() {
+            let config = mag_gameplay::protocol_v212::live::LiveConfig::from_env()
+                .map_err(io::Error::other)?;
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"protocol_1793_enabled",
+                    "squad_entries":config.squad_entries,"role_team":config.role_team,
+                    "snapshot_types":config.snapshot_type_numbers(),"hexdump":config.hexdump,
+                    "snapshot_hold":config.hold.describe(),"gamestate_flags":config.game_state_flags,
+                    "vehicles":config.indices.vehicles().describe()})
+            );
+            engine.enable_protocol_1793(opt_in, config);
+            // Test worlds only: off unless set, and acts only in 2.12 worlds.
+            if let Some(path) = mag_gameplay::dev_placement::setting(
+                std::env::var(mag_gameplay::dev_placement::FILE_ENV)
+                    .ok()
+                    .as_deref(),
+            )
+            .map_err(io::Error::other)?
+            {
+                engine = engine.with_dev_placement_file(path);
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"dev_placement_enabled",
+                        "config":engine.dev_placement_describe()})
+                );
+            }
+        }
         if let Some(seconds) = headless_sim_seconds {
             // LOCAL DIAGNOSTIC: a virtual-time match with never-spawning observers.
             let options =
@@ -3382,6 +3509,7 @@ mod subscription_tests {
             let mut frame = frame("01");
             frame.voice_groups = Some(mag_gameplay::voice_routing::VoiceGroups {
                 revision,
+                numbering: Default::default(),
                 members: Vec::new(),
             });
             frame
@@ -3685,6 +3813,68 @@ mod runtime_profile_tests {
     }
 
     #[test]
+    fn development_spawn_correction_flags_are_checked_before_logs() {
+        let files = SyntheticCatalogs::new();
+        let mut valid = files.args();
+        valid.extend(
+            [
+                "--development-spawn-correction",
+                "valor:10,120.5,20",
+                "--development-spawn-correction",
+                "2:30,121,40",
+                // A second Valor point: Valor lives cycle through both.
+                "--development-spawn-correction",
+                "valor:11,120.5,21",
+                "--development-spawn-correction-delay-ms",
+                "2500",
+            ]
+            .map(str::to_owned),
+        );
+        assert!(run(valid).is_ok());
+        let log = files.0.join("spawn-correction.jsonl");
+        for (flags, reason) in [
+            (vec!["3:1,2,3"], "invalid_development_spawn_correction"),
+            (vec!["0:1,2"], "invalid_development_spawn_correction"),
+            (
+                std::iter::repeat_n(["0:1,2,3", "--development-spawn-correction"], 8)
+                    .flatten()
+                    .chain(["valor:4,5,6"])
+                    .collect(),
+                "too_many_development_spawn_correction_points",
+            ),
+            (
+                vec![
+                    "0:1,2,3",
+                    "--development-spawn-correction-delay-ms",
+                    "120001",
+                ],
+                "invalid_development_spawn_correction_delay",
+            ),
+        ] {
+            let mut args = files.runtime_args();
+            args.extend(["--log".into(), log.display().to_string()]);
+            args.push("--development-spawn-correction".into());
+            args.extend(flags.into_iter().map(str::to_owned));
+            let error = run(args).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(!log.exists());
+        }
+        let mut args = files.runtime_args();
+        args.extend(["--log".into(), log.display().to_string()]);
+        args.extend([
+            "--development-spawn-correction-delay-ms".into(),
+            "100".into(),
+        ]);
+        assert!(
+            run(args)
+                .unwrap_err()
+                .to_string()
+                .contains("requires --development-spawn-correction")
+        );
+        assert!(!log.exists());
+    }
+
+    #[test]
     fn offline_retail_cli_validates_only_explicit_synthetic_resources() {
         let files = SyntheticCatalogs::new();
         assert!(run(files.args()).is_ok());
@@ -3792,7 +3982,7 @@ mod runtime_profile_tests {
         files.write("spawns.json", &spawns);
         assert_eq!(
             run(args()).unwrap_err().to_string(),
-            "dynamic bodies require retail Acquisition or Domination"
+            "dynamic bodies require retail Acquisition, Domination or Interdiction"
         );
         let mut relative = files.args();
         relative.extend(["--dynamic-bodies".to_owned(), "bodies.json".to_owned()]);
@@ -4136,6 +4326,30 @@ mod runtime_profile_tests {
         let mut args = files.args();
         args.extend(["--match-profiles".into(), manifest.display().to_string()]);
         assert!(run(args).is_ok());
+    }
+
+    #[test]
+    fn a_profile_can_opt_out_of_leadership_abilities_but_not_name_them_too() {
+        let files = SyntheticCatalogs::new();
+        let manifest = synthetic_match_profile(&files);
+        let mut profiles = files.read("profiles.json");
+        profiles["profiles"][0]["active_abilities_disabled"] = serde_json::json!(true);
+        files.write("profiles.json", &profiles);
+        let registry = mag_gameplay::match_profiles::Registry::load(&manifest).unwrap();
+        assert!(!registry.has_active_abilities());
+        // Opting out while naming a manifest is contradictory and refused.
+        files.write("other-abilities.json", &serde_json::json!({}));
+        profiles["profiles"][0]["active_abilities"] =
+            serde_json::json!(files.0.join("other-abilities.json"));
+        files.write("profiles.json", &profiles);
+        let error = mag_gameplay::match_profiles::Registry::load(&manifest)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("active_abilities_disabled_conflicts_with_manifest"),
+            "{error}"
+        );
     }
 
     #[test]

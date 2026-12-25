@@ -397,7 +397,7 @@ namespace Server.Dme
                             Queue(new RT_MSG_SERVER_INFO_AUX_UDP()
                             {
                                 Ip = Program.SERVER_IP,
-                                Port = (ushort)data.ClientObject.UdpPort
+                                Port = (ushort)Program.Settings.AdvertisedUdpPort(data.ClientObject.UdpPort)
                             }, clientChannel);
                         }
                         break;
@@ -444,7 +444,7 @@ namespace Server.Dme
                         Queue(new RT_MSG_SERVER_INFO_AUX_UDP()
                         {
                             Ip = Program.SERVER_IP,
-                            Port = (ushort)data.ClientObject.UdpPort
+                            Port = (ushort)Program.Settings.AdvertisedUdpPort(data.ClientObject.UdpPort)
                         }, clientChannel);
                         break;
                     }
@@ -477,11 +477,12 @@ namespace Server.Dme
                             Program.LocalGameplay.Connected(data.ClientObject);
                             if (data.ApplicationId == 20231)
                             {
-                                // Retail needs the plugin-id greeting (0x0011) and then a ProtocolInfo (protocol 1740)
-                                // before it sends its reservation claim; the order matters (original retail 0x1C3E20/0x1BFD14).
+                                // Retail needs the plugin-id greeting (0x0011) and then a ProtocolInfo (protocol 1740,
+                                // or 1793 for a 2.12 world) before it sends its reservation claim; the order matters
+                                // (original retail 0x1C3E20/0x1BFD14). Both layouts are the same in 2.12.
                                 var retailGreeting = RT.Models.MAG.MagMessageCodec.ToPluginMessage(new RT.Models.MAG.MagRetailGamePluginGreeting());
                                 retailGreeting.PluginId = 1; Queue(retailGreeting, clientChannel);
-                                var protocolInfo = RT.Models.MAG.MagMessageCodec.ToPluginMessage(new RT.Models.MAG.MagProtocolInfo { ProtocolVersion = 1740, BuildNumber = 0 });
+                                var protocolInfo = RT.Models.MAG.MagMessageCodec.ToPluginMessage(new RT.Models.MAG.MagProtocolInfo { ProtocolVersion = Program.RetailGameplayProtocol, BuildNumber = 0 });
                                 protocolInfo.PluginId = 1; Queue(protocolInfo, clientChannel);
                             }
                             else
@@ -586,9 +587,9 @@ namespace Server.Dme
                         _ = clientChannel.CloseAsync();
                         break;
                     }
-                // Voice relay; with the switch off this case never matches.
-                case RawScertMessage groupSend when Program.LocalGameplay != null && VoiceRelayOptions.Current.Enabled &&
-                    VoiceGroupSend.IsTransport((byte)groupSend.Id):
+                // Voice and squad requests; with both switches off this case never matches.
+                case RawScertMessage groupSend when Program.LocalGameplay != null &&
+                    GroupSend.IsHandled((byte)groupSend.Id, groupSend.Contents):
                     {
                         if (data.LocalStage != 4 || data.ClientObject == null || !data.ClientObject.IsAuthenticated) break;
                         Program.LocalGameplay.Voice(data.ClientObject, "tcp", (byte)groupSend.Id, groupSend.Contents ?? Array.Empty<byte>());

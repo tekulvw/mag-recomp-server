@@ -59,6 +59,15 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(arc.extract(1), content)
         with self.assertRaises(CollisionFormatError):
             Psarc(bytes(data[:-1]))
+        # PSARC 1.0 has the same layout; other versions stay refused.
+        for version, accepted in ((0x10000, True), (0x10002, False), (0x20003, False)):
+            changed = bytearray(data); changed[4:8] = struct.pack('>I', version)
+            with self.subTest(version=hex(version)):
+                if accepted:
+                    self.assertEqual(Psarc(bytes(changed)).extract(1), content)
+                else:
+                    with self.assertRaises(CollisionFormatError):
+                        Psarc(bytes(changed))
 
     def test_collision_catalog_and_join_use_same_explicit_archive(self):
         from catalog import Catalog

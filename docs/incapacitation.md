@@ -49,7 +49,7 @@ inputs. Nothing in the public examples establishes real-client acceptance.
 
 ### Producing the inputs
 
-`tools/extraction/extract-retail-incapacitation-rules.py --game-archive GAME
+`tools/extraction/extract-retail-incapacitation-rules.py --source-set SET --game-archive GAME
 --output RULES` reads the threshold and bleed-out time from the character
 gameplay settings in the hash-checked retail archive and records their member
 digest and JSON pointers in `provenance`. That resource names no physical-state

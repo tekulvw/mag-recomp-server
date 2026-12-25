@@ -73,7 +73,11 @@ pub(super) fn hit<W: Write>(
             }
         });
     }
-    if ground_target && (ctx.engine.acquisition_gameplay.is_some() || domination) {
+    if ground_target
+        && (ctx.engine.acquisition_gameplay.is_some()
+            || domination
+            || ctx.engine.interdiction_ground.is_some())
+    {
         let result = if ctx.accepted_client_route {
             ctx.engine
                 .prepare_acquisition_ground_hit(ctx.active, &request, ctx.now)
@@ -657,7 +661,9 @@ pub(super) fn fire_grenade<W: Write>(
     let owned = request.shooter_id == (0x03800000 | u32::from(active.reservation.player))
         && request.shooter_client_index == active.reservation.player;
     let qualified_route = ctx.accepted_client_route
-        || (ctx.engine.acquisition_gameplay.is_none() && ctx.engine.domination_gameplay.is_none());
+        || (ctx.engine.acquisition_gameplay.is_none()
+            && ctx.engine.domination_gameplay.is_none()
+            && ctx.engine.interdiction_ground.is_none());
     let eligible = qualified_route
         && active.entered_game
         && active.ready_for_updates

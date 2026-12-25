@@ -47,6 +47,12 @@ private data bundle, never in this repository. The tests use invented items.
   heads 0 to 14 and nine voices to every faction. Vocal IDs 9 to 11 belong to
   the faction commanders.
 
+For retail 2.12, `tools/extraction/project-retail-v212-bot-kits.py` builds
+the catalog from the 2.12 item catalog, Armory, class default kits and combat
+metadata alone. It composes every kit from the faction's Armory offers and the
+weapons' authored attachment lists. Role weights, caps, role recipes, heads,
+voices and apparel chances are operator policy declared in the projector.
+
 ## Selection
 
 - **Role.** A bot in a squad role slot that the healing policy makes a medic

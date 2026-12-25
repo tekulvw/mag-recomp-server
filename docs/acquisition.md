@@ -4,7 +4,7 @@ The maintained spawn projector accepts Arulkum's Acquisition profile with an
 explicit opposing attacker:
 
 ```sh
-python3 tools/extraction/build-retail-spawn-catalog.py \
+python3 tools/extraction/build-retail-spawn-catalog.py --source-set retail-v1.0 \
   --disc "$MAG_RETAIL_DISC" --game-archive "$MAG_RETAIL_GAME" \
   --map mag_voz_final --active 1/0/0 --attacking-faction Valor \
   --output "$MAG_ACQUISITION_PROFILE"

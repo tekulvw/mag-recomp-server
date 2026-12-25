@@ -476,3 +476,6 @@ fn cover_off_leaves_a_shot_bot_where_it_stands() {
     let at = position(&engine, bot);
     assert!((at[0] - start[0]).hypot(at[2] - start[2]) < 0.2);
 }
+
+#[path = "dev_placement_bot_tests.rs"]
+mod dev_placement_bot;

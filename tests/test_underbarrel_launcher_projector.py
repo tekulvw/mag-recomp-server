@@ -96,3 +96,43 @@ class UnderbarrelProjectorTests(unittest.TestCase):
                         {key: val for key, val in damage.items() if key != "mine"}):
             with self.subTest(altered=altered), self.assertRaises(ValueError):
                 PROJECTOR["project_damage"](altered)
+
+    def test_2_12_depot_rows_must_agree_with_the_armory_and_name_no_v1_evidence(self):
+        import json
+        engine = PROJECTOR["SOURCE"]["V212_ENGINE_SHA256"]
+        armory = {"source_sha256": {"equipment": "e" * 64},
+                  "items": [{"wire_id": 1092, "available_bit": 68}, {"wire_id": 2115, "available_bit": 67},
+                            {"wire_id": 3141, "available_bit": 69}]}
+        depot = {"schema_version": 1, "application_id": 20231, "engine_sha256": engine,
+                 "source_sha256": {"equipment": "e" * 64},
+                 "factions": [{"faction": f, "items": [
+                     {"name": f"launcher_{f}", "wire_id": wire, "available_bit": bit, "level": 42, "order": 3},
+                     {"name": "pack_token", "wire_id": None, "available_bit": None}]}
+                     for f, (wire, bit) in enumerate(((1092, 68), (2115, 67), (3141, 69)))]}
+        rows = PROJECTOR["depot_rows"](json.dumps(depot).encode(), armory)
+        self.assertEqual(rows[1]["launcher_1"]["wire_id"], 2115)
+        changed = json.loads(json.dumps(depot))
+        changed["factions"][2]["items"][0]["available_bit"] = 70
+        with self.assertRaisesRegex(ValueError, "differs from the Armory"):
+            PROJECTOR["depot_rows"](json.dumps(changed).encode(), armory)
+        stale = dict(depot, engine_sha256=PROJECTOR["SOURCE"]["RETAIL_ELF_SHA256"])
+        with self.assertRaisesRegex(ValueError, "names v1.0 evidence"):
+            PROJECTOR["depot_rows"](json.dumps(stale).encode(), armory)
+
+    def test_depot_host_limit_is_the_worker_limit_and_each_count_has_a_worker_schema(self):
+        import re
+        worker = (TOOL.parents[2] / "gameplay/src/underbarrel_launchers.rs").read_text()
+        limit = int(re.search(r"MAX_VARIANTS_PER_FACTION: usize = (\d+);", worker).group(1))
+        # 2.12 sells four launcher rifles per faction (the stock rifle and three Depot rifles).
+        self.assertEqual(PROJECTOR["MAX_VARIANTS_PER_FACTION"], limit)
+        self.assertGreaterEqual(limit, 4)
+        for count in range(1, limit + 1):
+            self.assertIn(f'"mag_retail_underbarrel_launchers_v{count}"', worker)
+
+    def test_2_12_path_refuses_the_v1_game_archive(self):
+        with self.assertRaisesRegex(ValueError, "game_archive: input is not the retail-v2.12 source"):
+            PROJECTOR["project_v212"](b"{}", b"{}", b"{}", b"v1 archive", b"", b"", native={})
+
+
+if __name__ == "__main__":
+    unittest.main()

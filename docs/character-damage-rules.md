@@ -18,6 +18,13 @@ authored rule pointer and member digest, and verify the selected level/mode.
 Keep the rule value and source provenance external. A separate global default
 is not an implicit replacement for a missing selected-match rule.
 
+Without a rules file, 2.12 Escalation and Interdiction worlds apply their
+authored teammate damage of 0.5 (`docs/escalation-gameplay.md`,
+`docs/interdiction-gameplay.md`) and every other world keeps base one.
+`MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` (a finite value in 0..=1; unset or empty
+keeps that default; anything else refuses startup) replaces it in a 2.12 world.
+A loaded rules file always wins over both.
+
 For ordinary supported retail firearm, melee, grenade and bot-firearm damage:
 
 ```

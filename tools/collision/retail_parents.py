@@ -12,7 +12,7 @@ import struct
 from parent_transforms import (
     Hierarchy, collision_reference_matrix, compact_to_mat44, transform_point,
 )
-from retail_terrain import RETAIL_SHA, require
+from retail_terrain import BUILDS, V1_BUILD, require
 from rigid_hierarchy import parse_rigid_resource, read_compiled_hierarchy
 from zrb_records import parse
 
@@ -60,7 +60,8 @@ def verify_native_proof(proof_path, retail_path):
     require(proof.get('schema') == 'mag_retail_parent_transforms_v1',
             'unsupported external parent witness')
     elf = retail_path.read_bytes()
-    require(sha(elf) == RETAIL_SHA == proof.get('source_elf_sha256'),
+    build = proof.get('build', V1_BUILD)
+    require(build in BUILDS and sha(elf) == BUILDS[build] == proof.get('source_elf_sha256'),
             'parent witness ELF identity mismatch')
     records = proof.get('functions')
     require(isinstance(records, list) and len(records) <= 128,
@@ -78,7 +79,7 @@ def verify_native_proof(proof_path, retail_path):
             and proof.get('scope') == 'compiled_reference_pose',
             'unsupported parent witness scope/composition')
     return {'schema': proof['schema'], 'sha256': sha(raw),
-            'source_elf_sha256': RETAIL_SHA,
+            'source_elf_sha256': BUILDS[build], 'build': build,
             'function_names': sorted(names),
             'verification': 'External analysis identity and source spans checked; '
                             'native analysis is not regenerated.'}

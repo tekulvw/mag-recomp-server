@@ -4,8 +4,8 @@
 //! sees voice audio: the DME relays it. Gameplay only tells the DME, on the world stream, which
 //! relay groups each human DME client listens to and may transmit to.
 //!
-//! - The client's talk-channel selection (message `0x0259`, one byte) is decoded and kept per
-//!   human. It is advisory: it never widens what a player may transmit to.
+//! - The client's talk-channel selection (message `0x0259`, `0x0271` on 2.12, one byte) is
+//!   decoded and kept per human. It is advisory: it never widens what a player may transmit to.
 //! - [`route`] is one pure function from a world's memberships (side, squad placement, held
 //!   leadership role and the world's platoons per side) to per-player listen and transmit sets.
 //!   A later proximity source joins it through [`ProximityAudience`] without changing the frame.
@@ -13,10 +13,16 @@
 //!   sent when a subscriber that asked for them registers (first enable, reconnect or resume)
 //!   and whenever any membership changes, never merely because a tick ran.
 //!
-//! Group numbers follow the client's own: team = side (0, 1); company = 2 + side; platoon =
-//! 4 + platoon (world squad index / 4); platoon broadcast = 12 + platoon; squad = 20 + world
-//! squad index (0..31). Party groups (52..82) are never served. Proximity groups (83..338) are
-//! reserved for the proximity source.
+//! Group numbers follow the client's own ([`Numbering`]). A v1.0 world: team = side (0, 1);
+//! company = 2 + side; platoon = 4 + platoon (world squad index / 4); platoon broadcast =
+//! 12 + platoon; squad = 20 + world squad index (0..31). Party groups (52..82) are never served.
+//! Proximity groups (83..338) are reserved for the proximity source. A 2.12 (protocol 1793)
+//! world allows three teams and 48 squads with new bases: team = side (0..2); company = 3 + side;
+//! platoon = 6 + platoon; platoon broadcast = 18 + platoon; squad = 30 + squad (0..47); party
+//! 78..125 (never served); proximity 126..381. There, side is the team the server gives the
+//! character and squad the squad index the 2.12 client holds (after the transcoder's squad
+//! remap), so the client and the relay compute the same group (mag-recomp
+//! `docs/voice-chat-v212.md`).
 use crate::leadership_passives::HeldLeadershipRole;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -36,6 +42,74 @@ pub const SQUADS_PER_PLATOON: u8 = 4;
 pub const MAX_PLATOONS_PER_SIDE: u8 = SQUADS_PER_SIDE / SQUADS_PER_PLATOON;
 pub const PARTY_GROUPS: RangeInclusive<u16> = 52..=82;
 pub const PROXIMITY_GROUPS: RangeInclusive<u16> = 83..=338;
+
+/// The relay group numbering a world's clients use. v1.0 (protocol 1740) is the default and is
+/// never written into a frame; a 2.12 (protocol 1793) world's frames name `"v212"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Numbering {
+    #[default]
+    V1,
+    V212,
+}
+
+impl Numbering {
+    pub fn is_v1(&self) -> bool {
+        *self == Self::V1
+    }
+    /// Teams the numbering has room for.
+    pub fn teams(self) -> u8 {
+        match self {
+            Self::V1 => 2,
+            Self::V212 => 3,
+        }
+    }
+    /// Squads the numbering has room for, sixteen a team.
+    pub fn squads(self) -> u8 {
+        self.teams() * SQUADS_PER_SIDE
+    }
+    fn platoons(self) -> u16 {
+        u16::from(self.squads() / SQUADS_PER_PLATOON)
+    }
+    pub fn team_group(self, side: u8) -> u16 {
+        u16::from(side)
+    }
+    pub fn company_group(self, side: u8) -> u16 {
+        u16::from(self.teams()) + u16::from(side)
+    }
+    /// `platoon` is the platoon index, squad / 4.
+    pub fn platoon_group(self, platoon: u8) -> u16 {
+        2 * u16::from(self.teams()) + u16::from(platoon)
+    }
+    pub fn platoon_broadcast_group(self, platoon: u8) -> u16 {
+        self.platoon_group(0) + self.platoons() + u16::from(platoon)
+    }
+    pub fn squad_group(self, squad: u8) -> u16 {
+        self.platoon_broadcast_group(0) + self.platoons() + u16::from(squad)
+    }
+    /// The highest static (team, company, platoon, broadcast and squad) group.
+    pub fn last_static_group(self) -> u16 {
+        self.squad_group(self.squads() - 1)
+    }
+    /// Party groups: the client may send to them; the relay never serves them.
+    pub fn party_groups(self) -> RangeInclusive<u16> {
+        match self {
+            Self::V1 => PARTY_GROUPS,
+            Self::V212 => 78..=125,
+        }
+    }
+    /// One proximity group per DME client index (0..255).
+    pub fn proximity_groups(self) -> RangeInclusive<u16> {
+        match self {
+            Self::V1 => PROXIMITY_GROUPS,
+            Self::V212 => 126..=381,
+        }
+    }
+    /// The group a client with no channel names.
+    pub fn no_group(self) -> u16 {
+        self.proximity_groups().end() + 1
+    }
+}
 
 /// The talk channel a client selected, by its wire value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,35 +167,38 @@ impl TalkChannel {
 }
 
 pub fn team_group(side: u8) -> u16 {
-    u16::from(side)
+    Numbering::V1.team_group(side)
 }
 pub fn company_group(side: u8) -> u16 {
-    2 + u16::from(side)
+    Numbering::V1.company_group(side)
 }
 /// `platoon` is the world platoon index, world squad index / 4 (0..7).
 pub fn platoon_group(platoon: u8) -> u16 {
-    4 + u16::from(platoon)
+    Numbering::V1.platoon_group(platoon)
 }
 pub fn platoon_broadcast_group(platoon: u8) -> u16 {
-    12 + u16::from(platoon)
+    Numbering::V1.platoon_broadcast_group(platoon)
 }
 /// `squad` is the world squad index (0..31).
 pub fn squad_group(squad: u8) -> u16 {
-    20 + u16::from(squad)
+    Numbering::V1.squad_group(squad)
 }
 
 /// What routing needs to know about one human.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoiceMembership {
+    numbering: Numbering,
     side: u8,
     squad: Option<u8>,
     role: HeldLeadershipRole,
 }
 
 impl VoiceMembership {
-    /// A human placed in world squad `squad` (0..31); its side follows from the squad.
+    /// A human placed in world squad `squad` (0..31) of a v1.0 world; its side follows from the
+    /// squad.
     pub fn placed(squad: u8, role: HeldLeadershipRole) -> Option<Self> {
         (squad < SQUADS).then_some(Self {
+            numbering: Numbering::V1,
             side: squad / SQUADS_PER_SIDE,
             squad: Some(squad),
             role,
@@ -130,13 +207,33 @@ impl VoiceMembership {
 
     /// A human on `side` without a squad yet. Leadership needs a squad, so it has none.
     pub fn unplaced(side: u8) -> Option<Self> {
-        (side < 2).then_some(Self {
+        Self::unplaced_in(Numbering::V1, side)
+    }
+
+    /// A human of a 2.12 world on team `side` (0..2) in the squad its client holds (0..47).
+    pub fn placed_v212(side: u8, squad: u8, role: HeldLeadershipRole) -> Option<Self> {
+        let numbering = Numbering::V212;
+        (side < numbering.teams() && squad < numbering.squads()).then_some(Self {
+            numbering,
+            side,
+            squad: Some(squad),
+            role,
+        })
+    }
+
+    /// [`Self::unplaced`] in a world that uses `numbering`.
+    pub fn unplaced_in(numbering: Numbering, side: u8) -> Option<Self> {
+        (side < numbering.teams()).then_some(Self {
+            numbering,
             side,
             squad: None,
             role: HeldLeadershipRole::None,
         })
     }
 
+    pub fn numbering(self) -> Numbering {
+        self.numbering
+    }
     pub fn side(self) -> u8 {
         self.side
     }
@@ -158,8 +255,9 @@ pub struct GroupSets {
 /// The retail channel tiers for one player. `platoons_per_side` is the world's platoon count a
 /// side (1 in 64-player modes, which have no OIC and give the platoon leader team broadcast).
 pub fn static_groups(member: VoiceMembership, platoons_per_side: u8) -> GroupSets {
+    let numbering = member.numbering;
     let side = member.side;
-    let team = team_group(side);
+    let team = numbering.team_group(side);
     let Some(squad) = member.squad else {
         // Until placed: nothing to say, and only the side's broadcast to hear.
         return GroupSets {
@@ -168,10 +266,10 @@ pub fn static_groups(member: VoiceMembership, platoons_per_side: u8) -> GroupSet
         };
     };
     let platoon = squad / SQUADS_PER_PLATOON;
-    let own_squad = squad_group(squad);
-    let own_platoon = platoon_group(platoon);
-    let own_broadcast = platoon_broadcast_group(platoon);
-    let own_company = company_group(side);
+    let own_squad = numbering.squad_group(squad);
+    let own_platoon = numbering.platoon_group(platoon);
+    let own_broadcast = numbering.platoon_broadcast_group(platoon);
+    let own_company = numbering.company_group(side);
     let mut listen = vec![own_squad, own_broadcast, team];
     let transmit = match member.role {
         HeldLeadershipRole::None => vec![own_squad],
@@ -234,15 +332,16 @@ pub fn route<K: Ord + Clone>(
         .iter()
         .map(|(key, member)| {
             let mut sets = static_groups(*member, platoons_per_side);
+            let proximity_groups = member.numbering.proximity_groups();
             if let Some(proximity) = proximity {
                 if let Some(&own) = proximity.transmit.get(key)
-                    && PROXIMITY_GROUPS.contains(&own)
+                    && proximity_groups.contains(&own)
                     && sets.transmit.len() < MAX_TRANSMIT_GROUPS
                 {
                     sets.transmit.push(own);
                 }
                 let heard = proximity.listen.get(key).into_iter().flatten().copied();
-                for group in heard.filter(|group| PROXIMITY_GROUPS.contains(group)) {
+                for group in heard.filter(|group| proximity_groups.contains(group)) {
                     if sets.listen.len() >= MAX_LISTEN_GROUPS {
                         break;
                     }
@@ -283,6 +382,9 @@ pub struct VoiceGroupsMember {
 #[serde(deny_unknown_fields)]
 pub struct VoiceGroups {
     pub revision: u64,
+    /// The world's numbering; absent (v1.0) frames stay byte-identical.
+    #[serde(default, skip_serializing_if = "Numbering::is_v1")]
+    pub numbering: Numbering,
     pub members: Vec<VoiceGroupsMember>,
 }
 
@@ -292,7 +394,7 @@ pub struct Publisher {
     subscribed: bool,
     snapshot_due: bool,
     revision: u64,
-    published: Option<Vec<VoiceGroupsMember>>,
+    published: Option<(Numbering, Vec<VoiceGroupsMember>)>,
 }
 
 impl Publisher {
@@ -312,21 +414,32 @@ impl Publisher {
 
     /// The frame to attach to the next world frame, if any: when a snapshot is due or the
     /// table differs from the last one published.
-    pub fn next(&mut self, members: Vec<VoiceGroupsMember>) -> Option<VoiceGroups> {
-        if !self.subscribed || (!self.snapshot_due && self.published.as_ref() == Some(&members)) {
+    pub fn next(
+        &mut self,
+        numbering: Numbering,
+        members: Vec<VoiceGroupsMember>,
+    ) -> Option<VoiceGroups> {
+        if !self.subscribed
+            || (!self.snapshot_due
+                && self
+                    .published
+                    .as_ref()
+                    .is_some_and(|(n, m)| *n == numbering && *m == members))
+        {
             return None;
         }
         self.snapshot_due = false;
         self.revision += 1;
-        self.published = Some(members.clone());
+        self.published = Some((numbering, members.clone()));
         Some(VoiceGroups {
             revision: self.revision,
+            numbering,
             members,
         })
     }
 }
 
-/// Planning context for one decoded `0x0259`.
+/// Planning context for one decoded `0x0259` (`0x0271` on 2.12).
 pub(crate) fn talk_channel_summary(
     channel: TalkChannel,
     squad_index: Option<u16>,
@@ -355,12 +468,34 @@ impl<W: std::io::Write> crate::Engine<W> {
         }
     }
 
-    fn voice_membership(&self, actor: &crate::Active) -> Option<VoiceMembership> {
-        if actor.initial_objects.is_none() {
-            return VoiceMembership::unplaced(actor.team());
+    /// The numbering this world's clients use: 2.12 behind the 1793 transcoder, else v1.0.
+    pub(crate) fn voice_numbering(&self) -> Numbering {
+        if self.v212.is_some() {
+            Numbering::V212
+        } else {
+            Numbering::V1
         }
-        let squad = u8::try_from(actor.squad_catalog.squad_index()).ok()?;
-        VoiceMembership::placed(squad, self.current_held_role(actor))
+    }
+
+    fn voice_membership(&self, actor: &crate::Active) -> Option<VoiceMembership> {
+        let Some(dialect) = self.v212.as_ref() else {
+            if actor.initial_objects.is_none() {
+                return VoiceMembership::unplaced(actor.team());
+            }
+            let squad = u8::try_from(actor.squad_catalog.squad_index()).ok()?;
+            return VoiceMembership::placed(squad, self.current_held_role(actor));
+        };
+        // A 2.12 client computes its groups from the team the server sends it (copied, three
+        // teams included) and the squad index it was sent (after the transcoder's squad remap).
+        if actor.initial_objects.is_none() {
+            return VoiceMembership::unplaced_in(Numbering::V212, actor.team());
+        }
+        let squad = dialect.client_squad(actor.squad_catalog.squad_index());
+        VoiceMembership::placed_v212(
+            actor.team(),
+            u8::try_from(squad).ok()?,
+            self.current_held_role(actor),
+        )
     }
 
     /// The table for every human in the world, ordered by DME client index.
@@ -400,7 +535,8 @@ impl<W: std::io::Write> crate::Engine<W> {
             return None;
         }
         let members = self.voice_members();
-        self.voice.as_mut()?.next(members)
+        let numbering = self.voice_numbering();
+        self.voice.as_mut()?.next(numbering, members)
     }
 }
 
@@ -591,21 +727,39 @@ mod tests {
     fn publisher_sends_a_full_frame_on_subscribe_and_new_revisions_only_on_change() {
         let mut publisher = Publisher::default();
         let table = vec![member(1, vec![0])];
-        assert_eq!(publisher.next(table.clone()), None, "not subscribed");
+        assert_eq!(
+            publisher.next(Numbering::V1, table.clone()),
+            None,
+            "not subscribed"
+        );
         publisher.subscribe(false);
-        assert_eq!(publisher.next(table.clone()), None, "did not ask");
+        assert_eq!(
+            publisher.next(Numbering::V1, table.clone()),
+            None,
+            "did not ask"
+        );
         publisher.subscribe(true);
-        let first = publisher.next(table.clone()).unwrap();
+        let first = publisher.next(Numbering::V1, table.clone()).unwrap();
         assert_eq!((first.revision, first.members.clone()), (1, table.clone()));
-        assert_eq!(publisher.next(table.clone()), None, "unchanged");
+        assert_eq!(
+            publisher.next(Numbering::V1, table.clone()),
+            None,
+            "unchanged"
+        );
         let placed = vec![member(1, vec![0, 12, 20])];
-        assert_eq!(publisher.next(placed.clone()).unwrap().revision, 2);
-        assert_eq!(publisher.next(placed.clone()), None);
+        assert_eq!(
+            publisher
+                .next(Numbering::V1, placed.clone())
+                .unwrap()
+                .revision,
+            2
+        );
+        assert_eq!(publisher.next(Numbering::V1, placed.clone()), None);
         // A leave is a change too.
-        assert_eq!(publisher.next(vec![]).unwrap().revision, 3);
+        assert_eq!(publisher.next(Numbering::V1, vec![]).unwrap().revision, 3);
         // A resumed or new subscription gets the full table again at a new revision.
         publisher.subscribe(true);
-        let resumed = publisher.next(vec![]).unwrap();
+        let resumed = publisher.next(Numbering::V1, vec![]).unwrap();
         assert_eq!((resumed.revision, resumed.members.len()), (4, 0));
         assert_eq!(publisher.revision(), 4);
     }
@@ -614,6 +768,7 @@ mod tests {
     fn frame_serializes_with_the_documented_fields() {
         let frame = VoiceGroups {
             revision: 3,
+            numbering: Numbering::V1,
             members: vec![VoiceGroupsMember {
                 reservation_id: "synthetic-reservation-01".into(),
                 player_id: 4,
@@ -629,5 +784,228 @@ mod tests {
                 "player_id":4,"side":1,"listen":[1,17,41],"transmit":[41]}]})
         );
         assert_eq!(serde_json::from_value::<VoiceGroups>(value).unwrap(), frame);
+    }
+
+    fn v212(side: u8, squad: u8, role: HeldLeadershipRole, platoons: u8) -> GroupSets {
+        static_groups(
+            VoiceMembership::placed_v212(side, squad, role).unwrap(),
+            platoons,
+        )
+    }
+
+    #[test]
+    fn v1_numbering_is_unchanged() {
+        let n = Numbering::V1;
+        assert_eq!((n.teams(), n.squads()), (2, 32));
+        assert_eq!((n.team_group(0), n.team_group(1)), (0, 1));
+        assert_eq!((n.company_group(0), n.company_group(1)), (2, 3));
+        assert_eq!((n.platoon_group(0), n.platoon_group(7)), (4, 11));
+        assert_eq!(
+            (n.platoon_broadcast_group(0), n.platoon_broadcast_group(7)),
+            (12, 19)
+        );
+        assert_eq!((n.squad_group(0), n.squad_group(31)), (20, 51));
+        assert_eq!(n.last_static_group(), 51);
+        assert_eq!(n.party_groups(), 52..=82);
+        assert_eq!(n.proximity_groups(), 83..=338);
+        assert_eq!(n.no_group(), 339);
+        assert_eq!(Numbering::default(), n);
+    }
+
+    #[test]
+    fn v212_numbering_follows_the_client_table() {
+        let n = Numbering::V212;
+        assert_eq!((n.teams(), n.squads()), (3, 48));
+        assert_eq!(
+            (n.team_group(0), n.team_group(1), n.team_group(2)),
+            (0, 1, 2)
+        );
+        assert_eq!(
+            (n.company_group(0), n.company_group(1), n.company_group(2)),
+            (3, 4, 5)
+        );
+        assert_eq!((n.platoon_group(0), n.platoon_group(11)), (6, 17));
+        assert_eq!(
+            (n.platoon_broadcast_group(0), n.platoon_broadcast_group(11)),
+            (18, 29)
+        );
+        assert_eq!((n.squad_group(0), n.squad_group(47)), (30, 77));
+        assert_eq!(n.last_static_group(), 77);
+        assert_eq!(n.party_groups(), 78..=125);
+        assert_eq!(n.proximity_groups(), 126..=381);
+        assert_eq!(n.no_group(), 382);
+        assert!(VoiceMembership::placed_v212(2, 47, MEMBER).is_some());
+        assert!(VoiceMembership::placed_v212(2, 48, MEMBER).is_none());
+        assert!(VoiceMembership::placed_v212(3, 0, MEMBER).is_none());
+        assert!(VoiceMembership::unplaced_in(Numbering::V212, 2).is_some());
+        assert!(VoiceMembership::unplaced_in(Numbering::V212, 3).is_none());
+        assert!(VoiceMembership::unplaced(2).is_none());
+    }
+
+    #[test]
+    fn v212_two_team_world_uses_the_new_bases() {
+        // Side 1, squad 21 (platoon 5): squad 51, broadcast 23, team 1.
+        assert_eq!(
+            v212(1, 21, MEMBER, 4),
+            GroupSets {
+                listen: vec![1, 23, 51],
+                transmit: vec![51],
+            }
+        );
+        assert_eq!(
+            v212(0, 6, SquadLeader, 4),
+            GroupSets {
+                listen: vec![0, 7, 19, 36],
+                transmit: vec![7, 36],
+            }
+        );
+        assert_eq!(
+            v212(0, 6, PlatoonLeader, 2),
+            GroupSets {
+                listen: vec![0, 3, 7, 19, 36],
+                transmit: vec![3, 7, 19, 36],
+            }
+        );
+        assert_eq!(
+            v212(1, 17, PlatoonLeader, 1),
+            GroupSets {
+                listen: vec![1, 4, 10, 22, 47],
+                transmit: vec![1, 10, 47],
+            }
+        );
+        assert_eq!(
+            v212(0, 0, OfficerInCharge, 4),
+            GroupSets {
+                listen: vec![0, 3, 18, 30],
+                transmit: vec![0, 3, 6, 30],
+            }
+        );
+        assert_eq!(
+            static_groups(VoiceMembership::unplaced_in(Numbering::V212, 1).unwrap(), 4),
+            GroupSets {
+                listen: vec![1],
+                transmit: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn v212_third_team_reaches_squad_47_and_its_own_tiers() {
+        // Team 2, squad 47 (platoon 11): squad 77, platoon 17, broadcast 29, company 5, team 2.
+        assert_eq!(
+            v212(2, 47, MEMBER, 4),
+            GroupSets {
+                listen: vec![2, 29, 77],
+                transmit: vec![77],
+            }
+        );
+        assert_eq!(
+            v212(2, 44, OfficerInCharge, 4),
+            GroupSets {
+                listen: vec![2, 5, 29, 74],
+                transmit: vec![2, 5, 17, 74],
+            }
+        );
+        assert_eq!(
+            v212(2, 32, PlatoonLeader, 2),
+            GroupSets {
+                listen: vec![2, 5, 14, 26, 62],
+                transmit: vec![5, 14, 26, 62],
+            }
+        );
+        assert_eq!(
+            static_groups(VoiceMembership::unplaced_in(Numbering::V212, 2).unwrap(), 4),
+            GroupSets {
+                listen: vec![2],
+                transmit: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn v212_every_role_stays_on_its_team_and_never_names_a_party_group() {
+        let n = Numbering::V212;
+        for squad in 0..n.squads() {
+            let side = squad / SQUADS_PER_SIDE;
+            for role in [MEMBER, SquadLeader, PlatoonLeader, OfficerInCharge] {
+                for platoons in 1..=4 {
+                    let s = v212(side, squad, role, platoons);
+                    assert!(s.listen.len() <= 5 && s.transmit.len() <= 4);
+                    for group in s.listen.iter().chain(&s.transmit) {
+                        assert!(*group <= n.last_static_group(), "group {group}");
+                        assert!(!n.party_groups().contains(group));
+                        assert!(*group != n.no_group());
+                        let group_side = match *group {
+                            0..=2 => *group as u8,
+                            3..=5 => (*group - 3) as u8,
+                            6..=17 => ((*group - 6) / 4) as u8,
+                            18..=29 => ((*group - 18) / 4) as u8,
+                            _ => ((*group - 30) / 16) as u8,
+                        };
+                        assert_eq!(group_side, side, "squad {squad} group {group}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v212_proximity_uses_its_own_range() {
+        let members: BTreeMap<u16, VoiceMembership> = [
+            (1, VoiceMembership::placed_v212(0, 0, MEMBER).unwrap()),
+            (2, VoiceMembership::placed_v212(2, 40, MEMBER).unwrap()),
+        ]
+        .into();
+        let audience = ProximityAudience {
+            // 84 is a v1.0 proximity group and a 2.12 party group: never relayed here.
+            transmit: [(1, 127), (2, 84)].into(),
+            listen: [(1, vec![128, 100, 381, 382, 84])].into(),
+        };
+        let routed = route(&members, 4, Some(&audience));
+        assert_eq!(routed[&1].transmit, vec![30, 127]);
+        assert_eq!(routed[&1].listen, vec![0, 18, 30, 128, 381]);
+        assert_eq!(routed[&2].transmit, vec![70]);
+    }
+
+    #[test]
+    fn a_v212_frame_names_its_numbering_and_a_v1_frame_does_not() {
+        let member = VoiceGroupsMember {
+            reservation_id: "synthetic-reservation-01".into(),
+            player_id: 4,
+            side: 2,
+            listen: vec![2, 29, 77],
+            transmit: vec![77],
+        };
+        let frame = VoiceGroups {
+            revision: 1,
+            numbering: Numbering::V212,
+            members: vec![member],
+        };
+        let value = serde_json::to_value(&frame).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"revision":1,"numbering":"v212","members":[{
+                "reservation_id":"synthetic-reservation-01","player_id":4,"side":2,
+                "listen":[2,29,77],"transmit":[77]}]})
+        );
+        assert_eq!(serde_json::from_value::<VoiceGroups>(value).unwrap(), frame);
+        let v1 = VoiceGroups {
+            numbering: Numbering::V1,
+            ..frame
+        };
+        assert!(
+            serde_json::to_value(&v1)
+                .unwrap()
+                .get("numbering")
+                .is_none()
+        );
+
+        // A numbering change alone is a new revision.
+        let mut publisher = Publisher::default();
+        publisher.subscribe(true);
+        assert_eq!(publisher.next(Numbering::V1, vec![]).unwrap().revision, 1);
+        assert_eq!(publisher.next(Numbering::V1, vec![]), None);
+        let next = publisher.next(Numbering::V212, vec![]).unwrap();
+        assert_eq!((next.revision, next.numbering), (2, Numbering::V212));
     }
 }

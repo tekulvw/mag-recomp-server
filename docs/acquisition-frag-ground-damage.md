@@ -43,3 +43,9 @@ repair, reinforcement and respawn consumers handle the resulting health state.
 Original-input projection and scripted Engine replay establish source behavior.
 Native client behavior, exact physics/callback ordering and live-match acceptance
 remain separate. The maintainer reviews the live match and cuts releases manually.
+
+On 2.12 the rules are `mag_acquisition_frag_ground_areas_v2`. They classify with the 2.12 hit-area
+rule: Front 0, Rear 4 and Left 6 / Right 2 between them, or NonImpact 10. A direct hit takes the
+unscaled dose and only a NonImpact hit keeps the radial attenuation. The census-bound ground
+sources replace the fixed v1.0 roster. See
+[native projectors](native-projectors.md#worker-212-hit-areas).

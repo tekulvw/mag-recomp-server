@@ -1,6 +1,7 @@
-//! Ordinary frag Character blast in Sabotage, against the static map world.
+//! Ordinary frag Character blast in Sabotage, Escalation and Interdiction,
+//! against the static map world.
 //!
-//! Sabotage loads no represented projectile scene: no dynamic body catalog,
+//! Those modes load no represented projectile scene: no dynamic body catalog,
 //! collision filter rows or material bindings. A frag that the owner reports
 //! detonated there still owes its authored Character dose. Every living,
 //! on-foot Character whose stance anchor lies inside the authored outer radius
@@ -41,14 +42,14 @@ pub fn qualified_items(
 
 impl<W: Write> Engine<W> {
     /// The static collision world a frag blast uses when the match has no
-    /// represented projectile scene: retail Sabotage with a loaded world for
-    /// its map, after [`Engine::with_static_world_frag_blast`].
+    /// represented projectile scene: retail Sabotage, Escalation or
+    /// Interdiction with a loaded world for its map, after [`Engine::with_static_world_frag_blast`].
     pub(crate) fn static_frag_world(&self) -> Option<&CollisionWorld> {
         if !self.static_world_frag_blast
             || self.acquisition_gameplay.is_some()
             || self.domination_gameplay.is_some()
             || self.wire_profile.application_id() != 20231
-            || self.match_profile().game_type != 0
+            || !crate::teams::static_world_weapons(self.match_profile().game_type)
         {
             return None;
         }
@@ -62,7 +63,7 @@ impl<W: Write> Engine<W> {
         self.frag_character_blast || self.static_frag_world().is_some()
     }
 
-    /// Dose Characters from reported Sabotage frag detonations against the
+    /// Dose Characters from reported frag detonations against the
     /// loaded static collision world. Requires that world, friendly-fire rules
     /// and retail grenade damage metadata.
     pub fn with_static_world_frag_blast(mut self) -> Result<Self, &'static str> {
@@ -76,7 +77,9 @@ impl<W: Write> Engine<W> {
 
     /// Characters in `world` reached by a blast at `origin`. The event's
     /// Character uses its accepted same-event pose; others use their latest
-    /// tracked position and owner stance.
+    /// tracked position and owner stance. Each Character inside the outer
+    /// radius that the blast does not reach is recorded in `misses` (log only).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn collect_static_frag_blast(
         &self,
         scene: &CollisionWorld,
@@ -85,6 +88,7 @@ impl<W: Write> Engine<W> {
         half_radius_m: f32,
         outer_radius_m: f32,
         accepted: OnFootBlastPose,
+        misses: &mut Vec<serde_json::Value>,
     ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
         if !origin.into_iter().all(f64::is_finite)
             || !half_radius_m.is_finite()
@@ -178,11 +182,17 @@ impl<W: Write> Engine<W> {
                 .sqrt();
             let scale = armor::native_radial_scale(distance, half_radius_m, outer_radius_m)?;
             if scale <= 0. {
+                if distance <= outer_radius_m {
+                    misses.push(serde_json::json!({
+                        "character_id": target.character_id, "distance": distance,
+                        "anchor": anchor, "scale": scale, "visibility": "no_falloff_dose",
+                    }));
+                }
                 continue;
             }
             let end = anchor.map(f64::from);
-            if end != origin
-                && scene
+            if end != origin {
+                let query = scene
                     .raycast_row_bounded(
                         origin,
                         end,
@@ -195,11 +205,20 @@ impl<W: Write> Engine<W> {
                         } else {
                             "static_world_frag_blast_query_invalid"
                         }
-                    })?
-                    .nearest
-                    .is_some()
-            {
-                continue;
+                    })?;
+                if let Some(hit) = &query.nearest {
+                    // Cover: the straight line to the anchor crosses a static
+                    // triangle. Record where, and on which instance.
+                    misses.push(serde_json::json!({
+                        "character_id": target.character_id, "distance": distance,
+                        "anchor": anchor, "scale": scale, "visibility": "occluded",
+                        "blocking_hit": {
+                            "position": hit.position, "fraction": hit.fraction,
+                            "instance": hit.instance_id, "triangle": hit.triangle_index,
+                        },
+                    }));
+                    continue;
+                }
             }
             observations.push(CharacterBlastObservation {
                 target,

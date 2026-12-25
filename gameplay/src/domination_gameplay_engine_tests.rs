@@ -1,6 +1,6 @@
 use super::*;
 use crate::{acquisition_round::Rules, protocol};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[path = "domination_bot_capture_tests.rs"]
 mod bot_capture;
@@ -186,10 +186,15 @@ impl ExternalEffects for Spy {
         Ok(())
     }
 
-    fn prepare_vehicles(&mut self, requests: &[VehicleRequest]) -> Result<(), &'static str> {
+    fn prepare_vehicles(
+        &mut self,
+        requests: &[VehicleRequest],
+        completer: Option<u16>,
+    ) -> Result<(), &'static str> {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].point.token, FSP);
-        self.calls.push(("vehicle", 0));
+        // The entry's actor (the completing player), if any.
+        self.calls.push(("vehicle", completer.unwrap_or(u16::MAX)));
         Ok(())
     }
 
@@ -328,7 +333,8 @@ fn staged_mission_uses_committed_entries_and_preserves_qualified_order() {
         accepted.effects.calls,
         [
             ("class_prefix", 0),
-            ("vehicle", 0),
+            // No actor: the FSP vehicle hook has no completing player.
+            ("vehicle", u16::MAX),
             ("class_suffix", 0),
             ("immediate", 0),
             ("assignment", 0),
@@ -583,6 +589,7 @@ fn player_start_and_release_commit_synchronously_with_reply_and_provider_guard()
             ActionTimingModifiers {
                 secure_and_hold: -0.5,
                 demolition: f32::NAN,
+                ..Default::default()
             },
             Spy::default(),
         )
@@ -815,7 +822,8 @@ fn precision_completion_uses_the_normal_entry_and_rolls_back_on_effect_failure()
             ("assignment", 0),
             ("sequence", 0),
             ("class_prefix", 0),
-            ("vehicle", 0),
+            // The completing actor (3) reaches the vehicle hook.
+            ("vehicle", 3),
             ("class_suffix", 0),
             ("explosion", 0),
             ("assignment", 0),
@@ -1172,5 +1180,289 @@ fn domination_sequence_only_publication_respects_sequence_packet_bounds() {
     assert_eq!(
         candidate.objective_packets(116, profile).unwrap_err(),
         "invalid_objective_sequence_links"
+    );
+}
+
+const BAKU: &str = "mag_baku_final";
+const BAKU_LEVEL: &str = "d65df6f53bc824f574de5cd6be8abebe4bd552547ab2b3b8d0206fcaeead55d8";
+const BAKU_CLV: &str = "be77631333ceb10beb67c8a8145b8cc902cbece3a75a35ef1ce68b502dd3247a";
+
+/// A synthetic 2.12 census objective layer for two Baku objectives: an
+/// active Structural point (authored initial state 1) that starts
+/// Deactivated and an active SecureAndHold point (authored 0) that stays
+/// Inactive.
+fn census_layer(metadata: &str) -> Value {
+    json!({
+        "format":"mag_v212_objective_slot_bindings","schema_version":1,"map_name":BAKU,
+        "row":{"mode":"domination"},"client_entity_family":13,
+        "source":{"engine_sha256":crate::retail_build::V212.engine,"census_sha256":["c".repeat(64)],
+            "authored_sha256":{"domination_metadata":[metadata]},
+            "joiner":"tools/extraction/join-v212-pool-census.py","qualification":"v212_pool_census"},
+        "objects":[
+            {"token":"0x0000000a","object_index":0,"packed_id":"0x0d800000","class":"ClientObjectiveDemolitionStructural","triggers":[]},
+            {"token":"0x0000000b","object_index":1,"packed_id":"0x0d800001","class":"ClientObjectiveSecureAndHold","triggers":[]}
+        ],
+        "unbound_authored_tokens":[],"unauthored_entries":[],
+        "ordered_tokens":["0x0000000a","0x0000000b"],
+        "startup":{"desired_mapping":{"0":0,"1":1},"initializer_network_state_request":null,
+            "observed":[
+                {"token":"0x0000000a","object_index":0,"authored_initial_state":1,"authored_active":true,
+                    "level_loaded_state":0,"mission_started_state":1},
+                {"token":"0x0000000b","object_index":1,"authored_initial_state":0,"authored_active":true,
+                    "level_loaded_state":0,"mission_started_state":0}
+            ],"late_changes":null}
+    })
+}
+
+/// Domination setup from a census-bound 2.12 catalog whose binding capture
+/// and startup proof are `layer`, on the level `(archive, clv)`.
+fn census_setup(layer: &Value, level: (&str, &str)) -> Result<Setup, &'static str> {
+    census_setup_with_schedule(layer, level, |_| {})
+}
+
+/// As [`census_setup`], with the Sim schedule changed by `edit` first.
+fn census_setup_with_schedule(
+    layer: &Value,
+    level: (&str, &str),
+    edit: impl Fn(&mut Value),
+) -> Result<Setup, &'static str> {
+    let engine = crate::retail_build::V212.engine;
+    let metadata = "1".repeat(64);
+    let layer_raw = layer.to_string().into_bytes();
+    let census = format!("{:x}", Sha256::digest(&layer_raw));
+    let squads: Vec<_> = (0..32)
+        .map(|s| {
+            json!({"index":s,"team":s/16,"platoon":s%16/4,"squad":s%4,
+            "faction":if s>=16 { Some(0) } else { None },"available":[s/16],"default_spawn":s/16})
+        })
+        .collect();
+    let orders: Vec<_> = (0..32)
+        .map(|s| {
+            json!({"squad_index":s,"team":s/16,"initial_objective_index":65535,
+            "authored_objectives":[{"object_index":0,"order":1},{"object_index":1,"order":2}]})
+        })
+        .collect();
+    let source = json!({"level_archive_sha256":level.0,"level_clv_sha256":level.1}).to_string();
+    let spawns = SpawnCatalog::from_json(&json!({
+        "format":"mag_spawn_catalog","schema_version":1,"source":source,
+        "active":{"map_name":BAKU,"squad_index":0,"default_spawn":0,"available":[0]},
+        "match_profile":{"game_type":2,"auto_assign_teams":true,"team_capacity":16,"squad_capacity":1,
+            "attacking_faction":1,"has_bunkers":false,"has_objectives":true},
+        "maps":[{"name":BAKU,"owner_faction":0,"spawn_count":2,
+            "runtime_indices_verified":true,"runtime_indices_basis":"SYNTHETIC slot proof","squads":squads,
+            "locations":[
+                {"index":0,"token":201,"kind":"insertion","position":{"x":1.,"y":2.,"z":1.}},
+                {"index":1,"token":202,"kind":"insertion","position":{"x":2.,"y":2.,"z":1.}}
+            ],
+        }],
+    }).to_string()).unwrap();
+    let catalog = Arc::new(ObjectiveCatalog::from_json(&json!({
+        "format":"mag_retail_objective_catalog","schema_version":1,"application_id":20231,
+        "protocol":protocol::ProtocolInfo::RETAIL_PROTOCOL,"game_type":2,"map_name":BAKU,
+        "entity_family":12,"network_type":12,
+        "source":{"authored_catalog_sha256":metadata,"binding_capture_sha256":census,
+            "startup_proof_sha256":census,"source_image_sha256":engine,
+            "capture_qualification":"v212_pool_census"},
+        "objects":[
+            {"token":"0x0000000a","object_index":0,"initial_state":0,"native_class":"structural"},
+            {"token":"0x0000000b","object_index":1,"initial_state":0,"native_class":"secure_hold"}
+        ], "squads":orders,
+    }).to_string()).unwrap());
+    let controller = domination_control::Catalog::from_json(json!({
+        "format":"mag_domination_control","schema_version":1,"game_archive_sha256":"2".repeat(64),
+        "metadata_sha256":metadata,"script_sha256":["2".repeat(64)],
+        "maps":[{"name":BAKU,"level_archive_sha256":level.0,"level_clv_sha256":level.1,
+            "bindings":[{"binding_token":77,"entries":[{"delay_ms":0,"rules":[{"conditions":[],
+                "commands":[{"kind":"set_state","objective_token":NEXT,"state":"completed","caller":"none"}]}]}]}],
+            "hooks":[{"objective_token":FIRST,"event":"deactivated","binding_token":77,"resolved":true}]}],
+    }).to_string().as_bytes()).unwrap();
+    let full_squads: Vec<_> = (0..32)
+        .map(|index| {
+            let base = if index < 16 { 201 } else { 202 };
+            json!({"index":index,"points":[base],"category_zero":base})
+        })
+        .collect();
+    let fsp_raw = json!({
+        "format":"mag_domination_fsp_bindings_v1","metadata_sha256":metadata,
+        "spawn_catalog_sha256":spawns.source_sha256().unwrap(),"map_name":BAKU,
+        "points":[{"token":201,"index":0,"team":0,"user_class":0},
+                  {"token":202,"index":1,"team":1,"user_class":0}],
+        "links":[],"squads":full_squads,
+    })
+    .to_string()
+    .into_bytes();
+    let mut schedule = json!({
+        "schema":"mag_domination_structural_sim_schedule_v1",
+        "status":"RETAIL_SIM_SOURCE_ORDER_AND_COMPLETION_PREDICATE_BOUND",
+        "retail_elf_sha256":engine,"metadata_sha256":metadata,"client_source_bindings_sha256":census,
+        "completed_predicate":[5,7],
+        "maps":[{"map":BAKU,"ordered_tokens":["0x0000000a","0x0000000b"]}],
+    });
+    edit(&mut schedule);
+    let schedule = schedule.to_string();
+    Setup::from_sources(
+        catalog,
+        &spawns,
+        &controller,
+        &layer_raw,
+        schedule.as_bytes(),
+        &fsp_raw,
+    )
+}
+
+/// The 2.12 Sim schedule producer
+/// (`tools/extraction/project-retail-v212-domination-sim-schedule.py`) writes
+/// one schedule per census row: the 2.12 engine, the 2.12 metadata and the
+/// census objective layer the catalog is bound by, with its own provenance
+/// blocks beside the fields the worker reads.
+#[test]
+fn census_bound_setup_takes_the_sim_order_from_a_v212_schedule_of_the_same_layer() {
+    let metadata = "1".repeat(64);
+    let level = (BAKU_LEVEL, BAKU_CLV);
+    let setup = census_setup_with_schedule(&census_layer(&metadata), level, |schedule| {
+        schedule["source_set"] = json!("retail-v2.12");
+        schedule["order"] = json!({"basis":"v212_tick_walk_ascending_slot"});
+        schedule["engine"] = json!({"completed_predicate":{"states":[5,7]}});
+    })
+    .unwrap();
+    assert_eq!(setup.update_order, vec![0, 1]);
+    let refused = |field: &str, value: Value| {
+        census_setup_with_schedule(&census_layer(&metadata), level, |schedule| {
+            schedule[field] = value.clone();
+        })
+        .err()
+        .unwrap()
+    };
+    // Another engine (the v1.0 one), metadata or census layer is not this catalog's source.
+    for (field, value) in [
+        ("retail_elf_sha256", json!(crate::retail_build::V1.engine)),
+        ("metadata_sha256", json!("2".repeat(64))),
+        ("client_source_bindings_sha256", json!("e".repeat(64))),
+        ("completed_predicate", json!([5, 8])),
+    ] {
+        assert_eq!(
+            refused(field, value),
+            "domination_gameplay_sim_source_mismatch",
+            "{field}"
+        );
+    }
+    assert_eq!(
+        refused(
+            "maps",
+            json!([{"map":BAKU,"ordered_tokens":["0x0000000b","0x0000000a"]}])
+        ),
+        "domination_gameplay_sim_client_slot_mismatch"
+    );
+}
+
+#[test]
+fn census_startup_supplies_the_mission_start_requests_on_the_v212_level() {
+    let metadata = "1".repeat(64);
+    let setup = census_setup(&census_layer(&metadata), (BAKU_LEVEL, BAKU_CLV)).unwrap();
+    assert_eq!(
+        setup.startup,
+        vec![
+            (0, ObjectiveState::Deactivated),
+            (1, ObjectiveState::Inactive)
+        ]
+    );
+    assert_eq!(setup.classes_by_index[&0], NativeClass::Structural);
+    assert_eq!(setup.classes_by_index[&1], NativeClass::SecureHold);
+    // An authored-inactive objective that stays put gets no request.
+    let mut inactive = census_layer(&metadata);
+    inactive["startup"]["observed"][1]["authored_active"] = json!(false);
+    let setup = census_setup(&inactive, (BAKU_LEVEL, BAKU_CLV)).unwrap();
+    assert_eq!(setup.startup, vec![(0, ObjectiveState::Deactivated)]);
+}
+
+#[test]
+fn census_startup_refuses_foreign_levels_layers_and_unexplained_states() {
+    let metadata = "1".repeat(64);
+    let level = (BAKU_LEVEL, BAKU_CLV);
+    let refused = |layer: &Value, level| census_setup(layer, level).err().unwrap();
+    // Not the map's pinned 2.12 level.
+    let other = "3".repeat(64);
+    assert_eq!(
+        refused(&census_layer(&metadata), (&other, BAKU_CLV)),
+        "domination_gameplay_source_mismatch"
+    );
+    assert_eq!(
+        refused(&census_layer(&metadata), (BAKU_LEVEL, &other)),
+        "domination_gameplay_source_mismatch"
+    );
+    for (pointer, value) in [
+        ("/format", json!("mag_v212_spawn_pool_bindings")),
+        ("/map_name", json!("mag_canal_final")),
+        ("/client_entity_family", json!(12)),
+        (
+            "/source/engine_sha256",
+            json!(crate::retail_build::V1.engine),
+        ),
+        ("/source/qualification", json!("native_source_gameplay")),
+        (
+            "/source/authored_sha256/domination_metadata",
+            json!(["4".repeat(64)]),
+        ),
+    ] {
+        let mut layer = census_layer(&metadata);
+        *layer.pointer_mut(pointer).unwrap() = value;
+        assert_eq!(
+            refused(&layer, level),
+            "domination_gameplay_source_mismatch",
+            "{pointer}"
+        );
+    }
+    let mut no_startup = census_layer(&metadata);
+    no_startup["startup"] = Value::Null;
+    assert_eq!(
+        refused(&no_startup, level),
+        "domination_gameplay_census_startup_missing"
+    );
+    let mut moved = census_layer(&metadata);
+    moved["objects"][1]["object_index"] = json!(2);
+    assert_eq!(
+        refused(&moved, level),
+        "domination_gameplay_startup_inventory_mismatch"
+    );
+    let mut partial = census_layer(&metadata);
+    partial["startup"]["observed"].as_array_mut().unwrap().pop();
+    assert_eq!(
+        refused(&partial, level),
+        "domination_gameplay_startup_inventory_mismatch"
+    );
+    for (field, value, error) in [
+        (
+            "authored_active",
+            Value::Null,
+            "domination_gameplay_census_startup_active_unobserved",
+        ),
+        (
+            "level_loaded_state",
+            json!(1),
+            "domination_gameplay_startup_binding_mismatch",
+        ),
+        (
+            "mission_started_state",
+            json!(7),
+            "domination_gameplay_startup_binding_mismatch",
+        ),
+    ] {
+        let mut layer = census_layer(&metadata);
+        layer["startup"]["observed"][0][field] = value;
+        assert_eq!(refused(&layer, level), error, "{field}");
+    }
+    // 2.12's Neutral state (13) is no startup request the engine supports.
+    let mut neutral = census_layer(&metadata);
+    neutral["startup"]["observed"][0]["authored_initial_state"] = Value::Null;
+    neutral["startup"]["observed"][0]["mission_started_state"] = json!(13);
+    assert_eq!(
+        refused(&neutral, level),
+        "domination_gameplay_unsupported_startup_state"
+    );
+    let mut inactive_moved = census_layer(&metadata);
+    inactive_moved["startup"]["observed"][0]["authored_active"] = json!(false);
+    assert_eq!(
+        refused(&inactive_moved, level),
+        "domination_gameplay_census_inactive_startup_moved"
     );
 }

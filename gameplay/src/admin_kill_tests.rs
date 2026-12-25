@@ -133,6 +133,76 @@ fn the_request_kills_exactly_the_named_character_as_its_own_kill_self() {
 }
 
 #[test]
+fn a_configured_1793_world_applies_the_owned_operator_kill_once() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    let mut engine = engine();
+    engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    let configured = engine.handle(
+        Request::ConfigureMatch {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-admin-1793-configure".into(),
+            minimum_players: 1,
+            minimum_players_per_team: [0; 2].into(),
+            maximum_players: 8,
+            application_id: 20231,
+            protocol: Some(1793),
+        },
+        Duration::ZERO,
+        1,
+    );
+    assert!(configured.ok, "{:?}", configured.error);
+    assert!(engine.v212.is_some());
+    reserve(&mut engine, 0);
+    reserve(&mut engine, 1);
+    for actor in engine.peers.values_mut().chain(engine.active.iter_mut()) {
+        ready(actor);
+        actor.life = CharacterLife::Alive {
+            generation: 1,
+            health_quarter_points: 400,
+        };
+    }
+    // Match the manually readied actors above in the delivery boundary too.
+    if let Some(holds) = engine.v212_holds.as_mut() {
+        holds.entered(FIRST);
+        holds.entered(SECOND);
+    }
+    let response = kill(&mut engine, SECOND, 1000);
+    assert_eq!(outcome(&response), ("killed", None));
+    let victim = find(&engine, SECOND);
+    assert!(matches!(
+        victim.life,
+        CharacterLife::AwaitingRespawn { generation: 1 }
+    ));
+    assert_eq!(victim.reward_statistics.get(&12), Some(&1));
+    assert_eq!(victim.reward_statistics.get(&13), Some(&1));
+    assert!(response.rewards.is_empty());
+    assert!(find(&engine, FIRST).life.is_alive());
+    assert!(
+        response
+            .messages
+            .iter()
+            .any(|message| message.reservation_id == SECOND)
+    );
+    let rows = journal(&engine);
+    assert_eq!(
+        rows.iter().filter(|row| row["op"] == "admin_kill").count(),
+        1
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["op"] == "event" && row["decoded"]["type"] == "kill_self")
+            .count(),
+        1
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row["op"] == "v212_transcode_note" && row["direction"] == "client"),
+        "The server-owned v1 event must not enter the 1793 client decoder"
+    );
+}
+
+#[test]
 fn identity_mismatches_and_unknown_reservations_are_not_in_match() {
     let mut engine = two_alive();
     let written = engine.written;

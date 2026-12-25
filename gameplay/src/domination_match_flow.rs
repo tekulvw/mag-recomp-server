@@ -225,26 +225,38 @@ mod tests {
 
     #[test]
     fn interactive_domination_requires_connected_backend_before_admission() {
-        let mut engine = mode2();
-        let (_, mut objectives) = inputs();
-        objectives["source"]["capture_qualification"] = json!("native_source_gameplay");
-        objectives["source"]
-            .as_object_mut()
-            .unwrap()
-            .remove("initial_load_scope");
-        engine.objective_catalog =
-            Some(objective_catalog::ObjectiveCatalog::from_json(&objectives.to_string()).unwrap());
-        assert_eq!(
-            engine.validate_objective_configuration(engine.wire_profile),
-            Err("domination_gameplay_configuration_required"),
-        );
-        let setup = setup(&engine);
-        let engine = engine.with_domination_round(setup).unwrap();
-        // A score/result clock by itself cannot supply objective entry effects.
-        assert_eq!(
-            engine.validate_objective_configuration(engine.wire_profile),
-            Err("domination_gameplay_configuration_required"),
-        );
+        // v1.0 native source gameplay, and 2.12 census bindings on the 2.12 engine.
+        for (qualification, image) in [
+            ("native_source_gameplay", "3".repeat(64)),
+            (
+                objective_catalog::V212_POOL_CENSUS,
+                objective_catalog::RETAIL_V212_ENGINE_SHA256.to_owned(),
+            ),
+        ] {
+            let mut engine = mode2();
+            let (_, mut objectives) = inputs();
+            objectives["source"]["capture_qualification"] = json!(qualification);
+            objectives["source"]["source_image_sha256"] = json!(image);
+            objectives["source"]
+                .as_object_mut()
+                .unwrap()
+                .remove("initial_load_scope");
+            let catalog =
+                objective_catalog::ObjectiveCatalog::from_json(&objectives.to_string()).unwrap();
+            assert!(catalog.is_domination_gameplay(), "{qualification}");
+            engine.objective_catalog = Some(catalog);
+            assert_eq!(
+                engine.validate_objective_configuration(engine.wire_profile),
+                Err("domination_gameplay_configuration_required"),
+            );
+            let setup = setup(&engine);
+            let engine = engine.with_domination_round(setup).unwrap();
+            // A score/result clock by itself cannot supply objective entry effects.
+            assert_eq!(
+                engine.validate_objective_configuration(engine.wire_profile),
+                Err("domination_gameplay_configuration_required"),
+            );
+        }
     }
 
     #[test]
@@ -376,7 +388,7 @@ mod tests {
         assert!(engine.round.scores.is_none());
         let next_update = next_epoch + Duration::from_secs(1);
         engine.tick_match_clock(next_update, 4).unwrap();
-        assert_eq!(engine.round.scores, Some(START));
+        assert_eq!(engine.round.scores, Some(START.into()));
         engine
             .domination_round
             .as_mut()
@@ -488,7 +500,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(engine.domination_round, prior);
-        assert_eq!(engine.round.scores, Some(START));
+        assert_eq!(engine.round.scores, Some(START.into()));
         assert!(engine.round.outcome.is_none() && engine.match_terminal.is_none());
     }
 }

@@ -8,6 +8,13 @@ impl<W: Write> Engine<W> {
     }
     /// Advances at most once per cadence even when several transports are active.
     pub fn tick_world(&mut self, now: Duration, wall: u64, request_id: String) -> Response {
+        let mut response = self.tick_world_v1(now, wall, request_id);
+        if let Some(dialect) = self.v212 {
+            self.v212_outbound(dialect, &mut response, now, wall);
+        }
+        response
+    }
+    fn tick_world_v1(&mut self, now: Duration, wall: u64, request_id: String) -> Response {
         if !self.world_tick_enabled
             || self.last_world_tick.is_some_and(|last| {
                 now <= last
@@ -35,6 +42,9 @@ impl<W: Write> Engine<W> {
                 Phase::Bots,
                 self.refresh_bot_structure_obstacles(wall)
             )?;
+            // Test-only placements (off by default) go before the bots plan,
+            // so a bot it places or holds is left alone from this tick on.
+            timed!(self, Phase::Support, self.tick_dev_placement(now, wall))?;
             timed!(self, Phase::Perception, self.tick_bot_perception(now, wall))?;
             timed!(self, Phase::SimWorkerWait, {
                 self.wait_bot_cover_builds();
@@ -42,6 +52,12 @@ impl<W: Write> Engine<W> {
             })?;
             timed!(self, Phase::Cover, self.tick_bot_cover(now, wall))?;
             messages.extend(timed!(self, Phase::Bots, self.tick_bots(now, wall))?);
+            // Before the waves, so whoever left the world joins the next one.
+            messages.extend(timed!(
+                self,
+                Phase::Support,
+                self.tick_world_bounds(now, wall)
+            )?);
             timed!(self, Phase::Waves, {
                 self.advance_strategic_player_waves(now, wall)?;
                 self.queue_dead_humans_for_next_wave(now, wall)?;
@@ -66,6 +82,7 @@ impl<W: Write> Engine<W> {
                 self.tick_leadership_auto_repair(now, wall)?;
                 self.tick_leadership_auto_heal(now, wall)?;
                 self.queue_squad_orders(now, wall)?;
+                self.tick_development_spawn_corrections(now, wall)?;
                 self.queue_active_ability_state(now, wall)
             })?;
             messages.extend(timed!(self, Phase::Projectiles, {
@@ -140,6 +157,7 @@ impl<W: Write> Engine<W> {
         if !self.match_started || self.match_terminal.is_some() {
             return Ok(());
         }
+        self.queue_vehicle_wave_deadlines(now, wall)?;
         let mut planned = Vec::new();
         for actor in self.peers.values().chain(self.active.iter()) {
             if !actor.ready_for_updates || !actor.entered_game || actor.initial_objects.is_none()
@@ -195,6 +213,98 @@ impl<W: Write> Engine<W> {
         }
         Ok(())
     }
+    /// 2.12: the vehicle-wave deadlines each player's client uses, sent
+    /// whenever they change (`MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES`). The
+    /// client keeps one deadline per team and looks it up by the team of the
+    /// vehicle waiting for the wave, not by the player's own, so each player
+    /// gets both teams'. Domination and Interdiction send them only while
+    /// ground vehicles are sent (`MAG_GAMEPLAY_V212_VEHICLES`).
+    fn queue_vehicle_wave_deadlines(
+        &mut self,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let Some(config) = self
+            .v212
+            .as_ref()
+            .map(|dialect| dialect.config())
+            .filter(|config| config.vehicle_wave_deadlines)
+        else {
+            return Ok(());
+        };
+        let (waves, published) = if let Some(runtime) = &self.acquisition_gameplay {
+            (&runtime.vehicle_waves, &runtime.published_vehicle_deadlines)
+        } else if let Some(world) = &self.domination_gameplay
+            && config.indices.vehicles().ground()
+        {
+            (
+                &world.state.vehicle_waves,
+                &world.state.published_vehicle_deadlines,
+            )
+        } else if let Some(runtime) = &self.interdiction_ground
+            && config.indices.vehicles().ground()
+        {
+            (&runtime.vehicle_waves, &runtime.published_vehicle_deadlines)
+        } else {
+            return Ok(());
+        };
+        let Some(waves) = waves else {
+            return Ok(());
+        };
+        let deadlines = [waves.next_timestamp(0)?, waves.next_timestamp(1)?];
+        let mut planned = Vec::new();
+        for actor in self.peers.values().chain(self.active.iter()) {
+            if !actor.ready_for_updates || !actor.entered_game || actor.initial_objects.is_none() {
+                continue;
+            }
+            for (team, deadline) in (0u8..).zip(deadlines) {
+                let key = (actor.reservation.id.clone(), team);
+                if published.get(&key) == Some(&deadline) {
+                    continue;
+                }
+                let packet = replication::TeamVehicleSpawnDeadline {
+                    timestamp_ms: now.as_millis() as u32,
+                    object_index: 0,
+                    team,
+                    deadline_ms: deadline,
+                }
+                .encode_with_profile(self.wire_profile)?;
+                planned.push((key, deadline, packet));
+            }
+        }
+        if planned.is_empty() {
+            return Ok(());
+        }
+        self.record(
+            json!({"op":"team_vehicle_wave_deadlines_published",
+            "timestamp_ms":now.as_millis() as u64,
+            "recipients":planned.iter().map(|((id,team),deadline,_)| json!({
+                "reservation_id":id,"team":team,"deadline_ms":deadline
+            })).collect::<Vec<_>>() }),
+            wall,
+        )?;
+        for (key, deadline, packet) in planned {
+            if let Some(actor) = self
+                .peers
+                .values_mut()
+                .chain(self.active.iter_mut())
+                .find(|actor| actor.reservation.id == key.0)
+            {
+                actor.queue_shared(packet);
+            }
+            if let Some(runtime) = self.acquisition_gameplay.as_mut() {
+                runtime.published_vehicle_deadlines.insert(key, deadline);
+            } else if let Some(world) = self.domination_gameplay.as_mut() {
+                world
+                    .state
+                    .published_vehicle_deadlines
+                    .insert(key, deadline);
+            } else if let Some(runtime) = self.interdiction_ground.as_mut() {
+                runtime.published_vehicle_deadlines.insert(key, deadline);
+            }
+        }
+        Ok(())
+    }
     fn world_response(&self, request_id: String, messages: Vec<OutboundMessage>) -> Response {
         Response {
             messages,
@@ -216,3 +326,7 @@ impl<W: Write> Engine<W> {
                 .all(|c| c.terminal.world_id == world_id)
     }
 }
+
+#[cfg(test)]
+#[path = "vehicle_wave_deadline_tests.rs"]
+mod vehicle_wave_deadline_tests;

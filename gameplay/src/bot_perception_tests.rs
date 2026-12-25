@@ -592,3 +592,84 @@ fn a_walking_bot_notices_an_enemy_at_rifle_range_a_little_later_than_a_near_one(
         "farther enemies take longer to notice: {reactions:?}"
     );
 }
+
+/// A copy of `template` as bot `index` of `squad`, standing at (x, z) facing `yaw`.
+fn bot_copy(
+    engine: &mut Engine<Vec<u8>>,
+    template: &crate::bot_registry::WorldBot,
+    index: u16,
+    squad: replication::SquadAddress,
+    x: f64,
+    z: f64,
+    yaw: u16,
+) {
+    let mut b = template.clone();
+    b.target.object_index = index;
+    b.target.squad = squad;
+    b.yaw = yaw;
+    let runtime = b.target.runtime.as_mut().unwrap();
+    let mut motion = runtime.physics_motion.unwrap();
+    motion.position[0] = x;
+    motion.position[2] = z;
+    runtime.physics_motion = Some(motion);
+    runtime.position = replication::CharacterPosition {
+        x: x as f32,
+        y: motion.position[1] as f32,
+        z: z as f32,
+    };
+    engine.bot_registry.bots.insert(index, b);
+}
+
+#[test]
+fn bots_of_three_teams_engage_every_other_team_and_never_their_own() {
+    let (mut engine, bot) = fixture("SP Three");
+    // Only bots: the human is dead, far behind everyone.
+    place_human(&mut engine, 2., 58.);
+    human_dies(&mut engine);
+    let template = engine.bot_registry.bots.remove(&bot).unwrap();
+    let squad = |team| {
+        replication::SquadAddress::new_for_teams(crate::teams::TeamCount::THREE, team, 0, 0)
+            .unwrap()
+    };
+    // Team 0 at the back looking ahead (-Z); its teammate is nearer the
+    // line of fire than the team 2 bot ahead; team 2 looks back (+Z).
+    bot_copy(&mut engine, &template, 20, squad(0), 30., 40., 512);
+    bot_copy(&mut engine, &template, 21, squad(0), 27., 36., 512);
+    bot_copy(&mut engine, &template, 22, squad(2), 33., 30., 0);
+    let team_of = |id: u64| match id {
+        20 | 21 => 0,
+        22 => 2,
+        other => panic!("shot at {other}"),
+    };
+    // Perception and firearms only: publishing a third team's Character is
+    // the 2.12 wire's work.
+    let mut t = 0;
+    while t < 3000 {
+        let now = Duration::from_millis(t);
+        engine.tick_bot_perception(now, 1).unwrap();
+        engine.tick_bot_firearms(now, 1).unwrap();
+        t += 50;
+    }
+    let shots = records(&engine, "bot_firearm_shot");
+    let pairs: Vec<(u64, u64)> = shots
+        .iter()
+        .map(|s| {
+            (
+                s["object_index"].as_u64().unwrap(),
+                s["target"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        pairs.contains(&(20, 22)),
+        "team 0 fires at team 2: {pairs:?}"
+    );
+    assert!(
+        pairs.iter().any(|&(from, _)| from == 22),
+        "team 2 fires back: {pairs:?}"
+    );
+    assert!(
+        pairs.iter().all(|&(from, to)| team_of(from) != team_of(to)),
+        "nobody fires at its own team: {pairs:?}"
+    );
+}

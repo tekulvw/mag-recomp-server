@@ -50,7 +50,7 @@ deployment and a release require their own review.
 `project-retail-ground-seat-visibility.py` reads the original vehicle registry and the exact faction/modifier property member for each admitted seat. It expands authored physical seat counts and requires the runtime passenger/operator role to match the authored slot. The projection stores the original archive, registry and per-property member digests alongside an explicit `occupant_visible` boolean. It accepts the qualified Acquisition and Domination creation scopes; arbitrary scope names remain rejected.
 
 ```sh
-python3 tools/extraction/project-retail-ground-seat-visibility.py \
+python3 tools/extraction/project-retail-ground-seat-visibility.py --source-set retail-v1.0 \
   --ground-catalog /absolute/GROUND.json \
   --game-archive /absolute/game.psarc \
   --output /absolute/UPGRADED-GROUND.json
@@ -67,7 +67,7 @@ Updating a Domination ground catalog changes its bytes. Regenerate the paired gr
 The Domination ground projector can explicitly enable manual driver and passenger entry for the eight source-type3 attacker APCs. Vehicle indices are source allocations: select by kind rather than assuming that APCs occupy the lowest indices. Type7 motor-pool sources receive no new seating or control authority, and turret seat1 remains excluded.
 
 ```sh
-python3 tools/extraction/project-retail-domination-ground.py \
+python3 tools/extraction/project-retail-domination-ground.py --source-set retail-v1.0 \
   --spawn-catalog /absolute/POST-HOSPITAL-SPAWNS.json \
   --ground-sources /absolute/GROUND-SOURCES.json \
   --exits /absolute/QUALIFIED-EXITS.json \
@@ -78,11 +78,40 @@ python3 tools/extraction/project-retail-domination-ground.py \
 
 The explicit flag requires the original game archive. The projector verifies its digest, original registry, unique faction/modifier wheeled-class variant, exact property member, passenger layout, health and occupancy. It emits driver seat0 and immediately verifies original physical roles and visibility for every admitted driver/passenger slot. Outputs must be outside the public source checkout. Without the flag, the existing projection stays byte-identical and does not take an archive argument. Repeat with `--check` to verify reproduction. The enabled projection preserves the final spawn bytes, while ground/lifecycle/config hashes change.
 
+Both tools take a required `--source-set`; `retail-v2.12` is described in
+[native projectors](native-projectors.md#212-ground-vehicle-sources).
+
 The generated limits are conservative replacement policy:8m manual mount distance,750ms position age and25m/s reported driver speed. They are not extracted retail constants. Every original APC variant has an authored occupancy cap8; the Engine conservatively counts all occupants against it. The original can transfer ownership to passengers. This implementation grants motion only to the authenticated operator in seat0 and revokes that grant to server owner0x105 when the driver leaves or loses authority.
 
 An opted-in Domination catalog requires exactly eight source-type3 driver rows, each at physical seat0 with passenger slots2–9 and cap8. Legacy no-driver catalogs retain their previous behavior. Admitted operator visibility is part of the same complete seat inventory required by periodic Structural area effects.
 
-Driving changes dismount qualification for every occupant of that APC. The runtime rechecks the candidate exit against the current rotated vehicle pose, loaded map-matched static scene and current dynamic bodies. Failed clearance retains the seat and driver grant. Reproduce and test all initial poses and moved/rotated exits using the intended collision resources; a stationary source-exit receipt alone does not establish current-pose clearance. Keep each gameplay configuration's collision world and active-ability sidecar digests synchronized when staging data.
+Driving changes dismount qualification for every occupant of that APC. The runtime rechecks the candidate exit against the current rotated vehicle pose, loaded map-matched static scene and current dynamic bodies. When no exit point is clear, the occupant leaves at a clear place nearby or at the squad's on-foot insertion; see [ground vehicle exits](retail-v212-integration.md#ground-vehicle-exits). Only when those are blocked too are the seat and driver grant retained. Reproduce and test all initial poses and moved/rotated exits using the intended collision resources; a stationary source-exit receipt alone does not establish current-pose clearance. Keep each gameplay configuration's collision world and active-ability sidecar digests synchronized when staging data.
+
+## Position age for a mount
+
+A client that moves sends an update every 50ms. One that stands still sends one
+about every 1,050ms and leaves its position out, because it has not changed.
+Turning on the spot leaves it out too. A 750ms limit on the last position
+therefore refuses every player who stops beside a vehicle.
+
+Worlds that run protocol 1793 (retail 2.12) count the age from the client's last
+update. The limit is 2,500ms, or the vehicle's `maximum_mount_position_age_ms`
+if that is longer, so one lost idle update is harmless. Existing bundles need no
+change. The rule covers the driver, gunner and passenger seats. The server still
+answers `ground_mount_position_stale` when:
+
+- no update arrived within the limit;
+- the server placed or corrected the player and the client has not reported a
+  position since;
+- the client reported a position the server did not accept, or more than 15
+  updates in a row were lost (750ms of movement). An accepted position ends this.
+
+Repeated, out-of-order and resend-request updates do not count. The distance
+check is unchanged.
+
+v1.0 clients go quiet in the same way, so v1.0 worlds refuse the same players.
+They keep the old rule unless the worker runs with `--idle-mount-position`, which
+is off by default.
 
 ## Squad-held APC seats
 
@@ -107,8 +136,30 @@ From the driver or gunner seat it can stop on a passenger seat. From a
 passenger seat it skips the other passenger seats. On a vehicle with driver
 seat0, gunner seat1 and passenger seats2–9, changing seats from the gunner seat
 therefore lands in seat2 first, and changing again from there reaches the
-driver seat. The server honours the requested seat and never substitutes
-another one.
+driver seat. The server honours the requested seat, with one exception.
+
+### 2.12 APC gunports
+
+A 2.12 APC has gunports at seats2–4, before its passenger seats5–15, and this
+server does not serve them. The 2.12 client steps through driver, gun, the three
+gunports and then the passenger seats as one step. It offers the driver's seat
+only to the squads whose spawn points include the vehicle's (to anyone if none
+do), so other players go round from the gun. The next seat after the gun is a
+gunport, the client is not told of a refusal, and it would ask for the same seat
+again. In Domination, Acquisition and Interdiction the server therefore answers a
+request for a 2.12 APC gunport like this:
+
+- From the driver's seat, the gun or on foot, the player gets the lowest free
+  passenger seat. The client's next request is then the driver's seat or the gun.
+- With no passenger seat free, or from a passenger seat (the client asks there
+  only when no driver's seat or gun is open to the player), the request is
+  refused with `ground_gunport_not_served` and the player keeps the seat.
+
+Every other check applies to the seat given. The event's `decoded` record has
+the seat asked for in `seat_id` and the one given in `seat_given`. v1.0 APCs and
+Escorts are unaffected: their seats2–4 are passenger seats.
+
+### Effects of a change
 
 An in-place change is handled like a fresh mount of the new seat, without the
 on-foot distance and freshness checks. The old seat is released in the same

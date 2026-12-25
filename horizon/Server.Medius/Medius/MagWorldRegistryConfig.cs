@@ -82,6 +82,10 @@ namespace Server.Medius
                     // One human may start a worker whose profiles advertise bot fill; workers
                     // without it still form only with a human on each side (see MagFactionMatchmaking).
                     int minimum = Integer(row, "minimum_players", 1, 64), maximum = Integer(row, "maximum_players", minimum, MagWorldCapacity.MaximumWorldCharacters);
+                    // Exactly two team minima: registry worlds serve the v1.0 protocol (1740), and the worker
+                    // forms three teams only for a 2.12 (1793) Escalation world, which runs as a 2.12 extra local
+                    // world (MAG_V212_ESCALATION_*), never in the registry. A three-entry row is refused here,
+                    // and a registry worker's three-faction profile row at its hello.
                     var teamRows = row.GetProperty("minimum_players_per_team");
                     if (teamRows.ValueKind != JsonValueKind.Array || teamRows.GetArrayLength() != 2) throw Invalid();
                     var teams = teamRows.EnumerateArray().Select(x => x.TryGetInt32(out int n) && n >= 0 && n <= 32 ? n : throw Invalid()).ToArray();

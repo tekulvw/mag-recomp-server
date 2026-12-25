@@ -34,6 +34,19 @@ namespace Server.Medius
 
         }
 
+        // A 2.12 session gives the lobby only its queue messages, translated to the v1.0 classes.
+        static bool TryParseGameplay(byte[] payload, int applicationId, uint protocol, out RT.Models.MAG.MagMessage message) =>
+            protocol == 1793
+                ? Mag212LobbyTranslation.TryParseLobbyRequest(payload, applicationId, out message)
+                : MagPluginRouting.TryParseClient(payload, applicationId, protocol, out message);
+
+        // The record a reward commit publishes to the player's MLS session: say which encoding it went out
+        // in, or why it was not sent (the next character query repairs a missed one).
+        static void LogRecordSent(string path, MagMlsSession session, RT.Models.MAG.MagCharacterRecord record) =>
+            _logger.Info($"MAG MLS character record sent: path={path} character={record.AccountId} level={record.Level} xp={record.Experience} protocol={session.WireProtocolVersion}");
+        static void LogRecordDropped(string path, MagMlsSession session, RT.Models.MAG.MagCharacterRecord record) =>
+            _logger.Warn($"MAG MLS character record not sent: path={path} character={record.AccountId} level={record.Level} reason=session_not_current state={session.State}");
+
         static void RouteRetailQueueCancellation(IMagGameplayLobby lobby, MagMlsSession session,
             RT.Models.MAG.MagRetailCancelJoinRequest cancel)
         {
@@ -239,8 +252,17 @@ namespace Server.Medius
                         if (!Program.Settings.EnableMagAccountLogin || !MagPluginRouting.IsSelectedApplication(data.ApplicationId) || !data.MagMlsSession.IsBound)
                         { Logger.Warn("UNHANDLED MAG MLS plugin on unbound session."); break; }
                         if (Program.GameplayLobby != null && data.MagMlsSession.State == MagMlsSession.SessionState.Ready &&
-                            plugin.IsValid && MagPluginRouting.IsClientPluginId(data.ApplicationId, plugin.PluginId) && RT.Models.MAG.MagMessageCodec.TryParseClientForApplication(plugin.Payload, data.ApplicationId, out var gameplay))
+                            plugin.IsValid && MagPluginRouting.IsClientPluginId(data.ApplicationId, plugin.PluginId) && TryParseGameplay(plugin.Payload, data.ApplicationId, data.MagMlsSession.WireProtocolVersion, out var gameplay))
                         {
+                            // A 2.12 session's queue messages reach the lobby as the v1.0 classes; whatever it
+                            // sends back is written in the 2.12 forms (see Mag212LobbyTranslation).
+                            bool wire212 = data.MagMlsSession.WireProtocolVersion == 1793;
+                            RT.Models.MAG.MagMessage Wire(RT.Models.MAG.MagMessage lobbyMessage) =>
+                                wire212 ? LogRefusal212(Mag212LobbyTranslation.ToWire(lobbyMessage, (uint)Math.Max(0, Program.Settings.MagMaximumPlayers))) : lobbyMessage;
+                            // These four kinds are answered here and never reach the session handler below.
+                            if (MagPayloadCapture.Current is { } gameplayCapture && MagPayloadCapture.Applies(data.ApplicationId, data.MagMlsSession.WireProtocolVersion) &&
+                                gameplay is RT.Models.MAG.MagRetailPartyMessage or RT.Models.MAG.MagServerStatusRequest or RT.Models.MAG.MagRetailCancelJoinRequest or RT.Models.MAG.MagJoinGameRequest)
+                                gameplayCapture.Record("mls", clientChannel.Id.AsShortText(), plugin.Payload, "gameplay-routed", -1);
                             if (gameplay is RT.Models.MAG.MagRetailPartyMessage party)
                             {
                                 if (Program.GameplayLobby is not MagWorldRegistry registry ||
@@ -249,33 +271,79 @@ namespace Server.Medius
                                 break;
                             }
                             if (gameplay is RT.Models.MAG.MagServerStatusRequest status)
-                            { Queue(MagPluginRouting.ToMlsClient(Program.GameplayLobby.Status(status.TransactionId), data.ApplicationId), clientChannel); break; }
+                            {
+                                uint openQueues = 0;
+                                if (wire212 && Program.V212QueueControls?.StatusRequested(data.MagMlsSession.QueueControls212, magNow, out openQueues) is { } controls)
+                                    QueueControls212(controls, openQueues, "status");
+                                Queue(MagPluginRouting.ToMlsSession(Wire(Program.GameplayLobby.Status(status.TransactionId)), data.ApplicationId, data.MagMlsSession), clientChannel); break;
+                            }
                             if (gameplay is RT.Models.MAG.MagRetailCancelJoinRequest cancel)
                             { RouteRetailQueueCancellation(Program.GameplayLobby, data.MagMlsSession, cancel); break; }
+                            if (wire212 && gameplay is RT.Models.MAG.MagRetailJoinGameRequest join212 &&
+                                RT.Models.MAG.MagMessageCodec.TryParseForProtocol(plugin.Payload, data.ApplicationId, 1793, out var raw212) && raw212 is RT.Models.MAG.MagJoinGame212Request mask212)
+                            {
+                                Logger.Info($"MAG 2.12 join kind={mask212.Kind} mask=0x{mask212.Value0:x} game_type={(join212.Value == Mag212LobbyTranslation.UnmappedMode ? "unmapped" : join212.Value.ToString())} value1={mask212.Value1} clientType={mask212.ClientType} partyId={mask212.PartyId}");
+                                // Multiqueue: several modes in one mask become an ordinary join for one of them
+                                // (MagV212Multiqueue; MAG_V212_MULTIQUEUE=0 turns it off).
+                                if (MagV212Multiqueue.Applies(Program.V212Multiqueue, mask212))
+                                {
+                                    var choice = MagV212Multiqueue.Resolve(Program.GameplayLobby, data.MagMlsSession, Program.V212DlcJoinGuard, mask212,
+                                        System.Security.Cryptography.RandomNumberGenerator.GetInt32);
+                                    Logger.Info(choice.LogLine);
+                                    if (choice.Join == null)
+                                    {
+                                        Queue(MagPluginRouting.ToMlsSession(Wire(MagV212Multiqueue.Refusal(mask212.TransactionId, choice.Refusal)), data.ApplicationId, data.MagMlsSession), clientChannel);
+                                        break;
+                                    }
+                                    gameplay = choice.Join;
+                                }
+                            }
+                            if (wire212 && gameplay is RT.Models.MAG.MagJoinGameRequest guardedJoin)
+                            {
+                                // An add-on mode's join from a client whose Unlocks left that pack out is refused
+                                // as not entitled (MagV212DlcJoinGuard; MAG_V212_DLC_JOIN_GUARD=0 turns it off).
+                                var verdict = MagV212DlcJoinGuard.Evaluate(Program.V212DlcJoinGuard, data.MagMlsSession, guardedJoin);
+                                if (MagV212DlcJoinGuard.LogLine(verdict, data.MagMlsSession.OwnedProducts212) is string guardLine) Logger.Info(guardLine);
+                                if (verdict.Refuse)
+                                {
+                                    Queue(MagPluginRouting.ToMlsSession(Wire(MagV212DlcJoinGuard.Refusal(guardedJoin.TransactionId)), data.ApplicationId, data.MagMlsSession), clientChannel);
+                                    break;
+                                }
+                            }
                             if (gameplay is RT.Models.MAG.MagJoinGameRequest queuedJoin && Program.GameplayLobby.UsesFactionMatchmaking)
                             {
                                 var queuedSession=data.MagMlsSession;var queuedCharacter=queuedSession.CharacterId;var queuedApplication=data.ApplicationId;
                                 bool CurrentQueueSession()=>clientChannel.Active && ReferenceEquals(data.MagMlsSession,queuedSession) &&
                                     queuedSession.CharacterId==queuedCharacter && queuedSession.State==MagMlsSession.SessionState.Ready && !queuedSession.IsExpired(DateTime.UtcNow);
                                 Program.GameplayLobby.QueueJoin(queuedSession,queuedJoin,
-                                    message=>{if(CurrentQueueSession())Queue(MagPluginRouting.ToMlsClient(message,queuedApplication),clientChannel);},
+                                    message=>{if(CurrentQueueSession())Queue(MagPluginRouting.ToMlsSession(Wire(message),queuedApplication,queuedSession),clientChannel);},
                                     CurrentQueueSession,
-                                    record=>{if(CurrentQueueSession()&&record.AccountId==queuedCharacter)Queue(MagPluginRouting.ToMlsClient(
-                                        new RT.Models.MAG.MagCharacterRecordNotification {Record=record},queuedApplication),clientChannel);});
+                                    record=>{if(record.AccountId!=queuedCharacter)return;
+                                        if(!CurrentQueueSession()){LogRecordDropped("queue",queuedSession,record);return;}
+                                        Queue(MagPluginRouting.ToMlsSession(new RT.Models.MAG.MagCharacterRecordNotification {Record=record},queuedApplication,queuedSession),clientChannel);
+                                        LogRecordSent("queue",queuedSession,record);});
                                 break;
                             }
                             if (gameplay is RT.Models.MAG.MagJoinGameRequest join)
                             { if (join is RT.Models.MAG.MagRetailJoinGameRequest retailJoin)
                                 Logger.Info($"MAG retail join preference={retailJoin.Preference} value0={retailJoin.Value} value1={retailJoin.Value1} clientType={retailJoin.ClientType} partyId={retailJoin.PartyId}");
-                              Queue(MagPluginRouting.ToMlsClient(await Program.GameplayLobby.JoinAsync(data.MagMlsSession, join, record => {
+                              var joinSession = data.MagMlsSession;
+                              Queue(MagPluginRouting.ToMlsSession(Wire(await Program.GameplayLobby.JoinAsync(joinSession, join, record => {
+                                // Resolved when the record is published, so a session that signed in again gets its own encoding.
                                 var session = data.MagMlsSession;
-                                if (clientChannel.Active && session.State == MagMlsSession.SessionState.Ready && !session.IsExpired(DateTime.UtcNow) && session.CharacterId == record.AccountId)
-                                    Queue(MagPluginRouting.ToMlsClient(new RT.Models.MAG.MagCharacterRecordNotification { Record = record }, session.ApplicationId), clientChannel);
-                            }), data.ApplicationId), clientChannel); break; }
+                                if (session.CharacterId != record.AccountId) return;
+                                if (!clientChannel.Active || session.State != MagMlsSession.SessionState.Ready || session.IsExpired(DateTime.UtcNow))
+                                { LogRecordDropped("join", session, record); return; }
+                                Queue(MagPluginRouting.ToMlsSession(new RT.Models.MAG.MagCharacterRecordNotification { Record = record }, session.ApplicationId, session), clientChannel);
+                                LogRecordSent("join", session, record);
+                            })), data.ApplicationId, joinSession), clientChannel); break; }
                         }
                         data.MagMlsSession.CharacterStore = Program.CreateCharacterStore();
+                        data.MagMlsSession.PortalTickets = Program.PortalTickets;
+                        data.MagMlsSession.DevelopmentAuthEnabled = Program.Settings.EnableMagDevelopmentAuth;
                         data.MagMlsSession.LoadoutCommitted = (account, character) => Program.GameplayLobby?.ArmoryLoadoutCommitted(account, character);
                         data.MagMlsSession.CanDeleteLoadout = () => Program.GameplayLobby?.SupportsLoadoutLayoutChanges == true;
+                        int signIns = data.MagMlsSession.SignIns212;
                         var replies = data.MagMlsSession.HandleMany(plugin, magNow);
                         if (Program.GameplayLobby is MagWorldRegistry partyRegistry && partyRegistry.PartyMembershipEnabled &&
                             data.MagMlsSession.State == MagMlsSession.SessionState.Ready)
@@ -286,19 +354,33 @@ namespace Server.Medius
                             void SendPartyMessage(RT.Models.MAG.MagMessage reply)
                             {
                                 if (CurrentPartySession())
-                                    Queue(MagPluginRouting.ToMlsClient(reply, partySession.ApplicationId), clientChannel);
+                                    Queue(MagPluginRouting.ToMlsSession(reply, partySession.ApplicationId, partySession), clientChannel);
                             }
                             partyRegistry.RegisterPartySession(partySession, CurrentPartySession, SendPartyMessage, record =>
                             {
-                                if (record.AccountId == partyCharacter)
-                                    SendPartyMessage(new RT.Models.MAG.MagCharacterRecordNotification {Record = record});
+                                if (record.AccountId != partyCharacter) return;
+                                if (!CurrentPartySession()) { LogRecordDropped("party", partySession, record); return; }
+                                SendPartyMessage(new RT.Models.MAG.MagCharacterRecordNotification {Record = record});
+                                LogRecordSent("party", partySession, record);
                             });
                         }
                         if (data.MagMlsSession.LastRefusal != null)
-                            Logger.Warn(MagPayloadLog.MlsUnhandledLine(data.MagMlsSession.ApplicationId, plugin.PluginId, plugin.Payload, data.MagMlsSession.LastRefusal));
+                            Logger.Warn(MagPayloadLog.MlsUnhandledLine(data.MagMlsSession.ApplicationId, plugin.PluginId, plugin.Payload,
+                                data.MagMlsSession.LastRefusal, data.MagMlsSession.WireProtocolVersion));
                         Logger.Info($"MAG MLS plugin type={plugin.ApplicationMessageType:X4} bytes={plugin.Payload?.Length ?? 0} state={data.MagMlsSession.State}/{data.MagMlsSession.StorageStatus} refresh={data.MagMlsSession.LoadoutRefreshStatus} replies={replies.Count}");
+                        if (MagPayloadCapture.Current is { } capture && MagPayloadCapture.Applies(data.ApplicationId, data.MagMlsSession.WireProtocolVersion))
+                            capture.Record("mls", clientChannel.Id.AsShortText(), plugin.Payload,
+                                $"{data.MagMlsSession.State}/{data.MagMlsSession.StorageStatus}" + (data.MagMlsSession.LastRefusal == null ? "" : "/refused=" + data.MagMlsSession.LastRefusal), replies.Count);
                         Queue(replies, clientChannel);
+                        // Every accepted 2.12 sign-in is followed by the open Deploy queues (MagV212QueueControls).
+                        if (data.MagMlsSession.SignIns212 != signIns && Program.V212QueueControls is { } queueControls && Program.GameplayLobby != null)
+                            QueueControls212(queueControls.SignedIn(data.MagMlsSession.QueueControls212, magNow, out uint open), open, "sign-in");
                         break;
+                        void QueueControls212(RT.Models.MAG.MagQueueControls212 message, uint flags, string reason)
+                        {
+                            Queue(MagPluginRouting.ToMlsSession(message, data.ApplicationId, data.MagMlsSession), clientChannel);
+                            Logger.Info($"MAG 2.12 queue controls sent: reason={reason} closed={MagV212QueueControls.Closed(flags)}");
+                        }
                     }
                 case RT_MSG_CLIENT_APP_TOSERVER clientAppToServer:
                     {
@@ -329,6 +411,14 @@ namespace Server.Medius
             return;
         }
 
+
+        // The code a refused 2.12 join is sent, beside the lobby's own line naming the reason.
+        static RT.Models.MAG.MagMessage LogRefusal212(RT.Models.MAG.MagMessage message)
+        {
+            if (message is RT.Models.MAG.MagJoinGame212Response { Result: not 0 } refusal)
+                _logger.Info($"MAG 2.12 join refused: result={refusal.Result} ({(RT.Models.MAG.MagJoinResult212)refusal.Result})");
+            return message;
+        }
 
         protected override Task OnDisconnected(IChannel clientChannel)
         {

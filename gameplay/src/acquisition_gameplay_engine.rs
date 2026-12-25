@@ -95,7 +95,12 @@ impl Setup {
         items: &item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         if let Some(catalog) = &self.human_static_resupply {
-            catalog.bind(spawn, collision, objectives, items)?;
+            catalog.bind(
+                spawn,
+                collision,
+                &objectives.source().source_image_sha256,
+                items,
+            )?;
         }
         Ok(())
     }
@@ -293,7 +298,13 @@ pub(crate) struct Runtime {
     started: bool,
     pub(crate) last_ground_update: Option<Duration>,
     pub(crate) vehicle_waves: Option<acquisition_vehicle_waves::VehicleWaves>,
+    /// The vehicle-wave deadline each 2.12 player last received, by
+    /// reservation and team, so a deadline goes out once per change.
+    pub(crate) published_vehicle_deadlines: BTreeMap<(String, u8), u32>,
     structural: Option<crate::acquisition_structural::Runtime>,
+    /// Arrivals the 2.12 auto-deliver test lever completed without a driver,
+    /// by token: their delivery still costs the defenders its score.
+    pub(crate) driverless_deliveries: std::collections::BTreeSet<u32>,
     /// Admitted client Arrival contacts by Arrival token, consumed by delivery.
     pub(crate) arrival_requests: BTreeMap<u32, crate::acquisition_delivery::ArrivalRequest>,
 }
@@ -309,6 +320,8 @@ impl Runtime {
             started: false,
             last_ground_update: None,
             vehicle_waves: None,
+            published_vehicle_deadlines: BTreeMap::new(),
+            driverless_deliveries: std::collections::BTreeSet::new(),
             arrival_requests: BTreeMap::new(),
         }
     }
@@ -428,7 +441,7 @@ impl<W: Write> Engine<W> {
         if setup.frag_character_blast && self.character_damage_rules.is_none() {
             return Err("acquisition_gameplay_requires_character_damage_rules");
         }
-        if catalog.source().capture_qualification != "native_source_gameplay"
+        if !catalog.is_source_gameplay()
             || setup.rules.starting_points != self.match_profile().maximum_points
             || setup.rules.starting_points.iter().any(|v| *v <= 0)
             || !(0..=100).contains(&setup.rules.major_percent)
@@ -765,6 +778,7 @@ impl<W: Write> Engine<W> {
             .objective_world
             .clone()
             .ok_or("objective_world_unavailable")?;
+        world.set_capture_reach(self.v212_capture_reach_m());
         let mut round = self
             .acquisition_round
             .clone()
@@ -1016,6 +1030,18 @@ impl<W: Write> Engine<W> {
                         Ok(())
                     })?;
                     *round.rates_mut() = rates;
+                    // A delivery needs an actor to score; the auto-deliver
+                    // test lever's driverless one scores as a delivery would.
+                    if state == ObjectiveState::Completed
+                        && actor_index == u16::MAX
+                        && runtime.driverless_deliveries.remove(&token)
+                        && let Some(objective) = runtime.state.objective(token)
+                        && objective.activation_score_value != 0
+                    {
+                        let (team, amount) = (objective.owner_team, objective.activation_score_value as i16);
+                        round.apply_score(ScoreIntent { team, delta: amount.wrapping_neg() })?;
+                        audit.push(json!({"op":"acquisition_driverless_delivery_score","objective":token,"team":team,"amount":amount}));
+                    }
                     for event in &publication.lifecycle {
                         let mask = match event.effect { acquisition_ground_runtime::Effect::ForcePosition(_) => 1 << 25, acquisition_ground_runtime::Effect::ForceRotation(_) => 1 << 26, acquisition_ground_runtime::Effect::DamageReset => 1 << 18, acquisition_ground_runtime::Effect::StateChanged(_) => 1 << 5, _ => 0 };
                         if mask != 0 { *ground_changes.entry(event.vehicle.index).or_default() |= mask; }

@@ -144,34 +144,6 @@ struct GroundLifecycleVehicle {
 }
 
 #[derive(Deserialize)]
-struct AircraftLinks {
-    schema: String,
-    retail_elf_sha256: String,
-    initial_spawn_bindings_sha256: String,
-    maps: Vec<AircraftMap>,
-}
-
-#[derive(Deserialize)]
-struct AircraftMap {
-    map: String,
-    helo_points: Vec<AircraftPoint>,
-    lalo_points: Vec<AircraftPoint>,
-}
-
-#[derive(Deserialize)]
-struct AircraftPoint {
-    point_token: u32,
-    packed_family35_id: u32,
-    spawn_type: u8,
-    server_link: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SpawnBindings {
-    native_spawn_bindings_sha256: String,
-}
-
-#[derive(Deserialize)]
 struct FilterProof {
     schema: String,
     retail_sha256: String,
@@ -666,64 +638,12 @@ impl Configuration {
             native_elf,
         )
         .map_err(io::Error::other)?;
-        let spawn_proof: SpawnBindings =
-            serde_json::from_str(spawns.authored_source()).map_err(io::Error::other)?;
-        let aircraft_links_raw = read(&core.aircraft_links, 128 * 1024)?;
-        let planes: AircraftLinks =
-            serde_json::from_slice(&aircraft_links_raw).map_err(io::Error::other)?;
-        if planes.schema != "mag_private_retail_domination_aircraft_links_v1"
-            || planes.retail_elf_sha256 != *native_elf
-            || planes.initial_spawn_bindings_sha256 != spawn_proof.native_spawn_bindings_sha256
-        {
-            return Err(io::Error::other("domination_aircraft_source_mismatch"));
-        }
-        let mut maps = planes
-            .maps
-            .into_iter()
-            .filter(|map| map.map == spawns.map_name());
-        let map = maps
-            .next()
-            .ok_or_else(|| io::Error::other("missing_domination_aircraft_source_map"))?;
-        if maps.next().is_some() || map.helo_points.len() != 4 || map.lalo_points.len() != 8 {
-            return Err(io::Error::other(
-                "invalid_domination_aircraft_source_coverage",
-            ));
-        }
-        let verify = |row: AircraftPoint, spawn_type: u8| -> io::Result<u16> {
-            let slot = row.packed_family35_id as u16;
-            if row.spawn_type != spawn_type
-                || row.packed_family35_id & 0xffff_0000 != 0x2380_0000
-                || spawns
-                    .point(slot)
-                    .is_none_or(|point| point.token != row.point_token)
-            {
-                return Err(io::Error::other("domination_aircraft_spawn_mismatch"));
-            }
-            if spawn_type == 5
-                && !matches!(
-                    row.server_link.as_deref(),
-                    Some("class3_factory_returns_null" | "absent_registry_returns_null")
-                )
-            {
-                return Err(io::Error::other(
-                    "domination_lalo_missing_null_server_link_proof",
-                ));
-            }
-            Ok(slot)
-        };
-        let helos = map
-            .helo_points
-            .into_iter()
-            .map(|row| verify(row, 4))
-            .collect::<io::Result<BTreeSet<_>>>()?;
-        let lalos = map
-            .lalo_points
-            .into_iter()
-            .map(|row| verify(row, 5))
-            .collect::<io::Result<BTreeSet<_>>>()?;
-        if helos.len() != 4 || lalos.len() != 8 || !helos.is_disjoint(&lalos) {
-            return Err(io::Error::other("duplicate_domination_aircraft_source"));
-        }
+        let (crate::domination_aircraft_links::AircraftPoints { helos, lalos }, aircraft_links_raw) =
+            crate::domination_aircraft_links::load(
+                read(&core.aircraft_links, 128 * 1024),
+                spawns,
+                native_elf,
+            )?;
 
         let poses: Poses = json_file(&core.qualified_poses, 512 * 1024)?;
         let controller = Controller::from_json(&read(&self.controller, 2 * 1024 * 1024)?)
@@ -838,7 +758,7 @@ impl Configuration {
             .transpose()?;
         let mut yaws = BTreeMap::new();
         let mut initial_collisions = SequenceCollisionState::default();
-        for index in 0..16 {
+        for index in bunkers.domination_hospital_indices() {
             let bunker = bunkers
                 .hospital(index)
                 .ok_or_else(|| io::Error::other("domination_hospital_index_missing"))?;
@@ -936,7 +856,7 @@ impl Configuration {
                 .as_deref()
                 .map(|path| load_areas(path, "frag_helo_main_source_missing"))
                 .transpose()?;
-            if frag_areas.is_some() {
+            if let Some(frag_areas) = &frag_areas {
                 let catalog = bunkers.damage_catalog();
                 for faction in 0..3 {
                     let profile = damage.profile(faction).map_err(io::Error::other)?;
@@ -944,7 +864,8 @@ impl Configuration {
                         .armor(profile.armor_type)
                         .map_err(io::Error::other)?;
                 }
-                for area in 1..=6 {
+                // v1.0 areas 1 to 6, or every 2.12 area.
+                for &area in frag_areas.classified_areas() {
                     catalog.body(area).map_err(io::Error::other)?;
                 }
             }
@@ -1001,8 +922,10 @@ impl Configuration {
             .hospital_rocket_ground
             .as_ref()
             .map(|path| {
+                // v1.0 rules stay within 16 KiB; the 2.12 chassis bounds
+                // document is larger (`hospital_rocket_ground`).
                 let rules =
-                    crate::hospital_rocket_ground::Catalog::from_bytes(&read(path, 16 * 1024)?)
+                    crate::hospital_rocket_ground::Catalog::from_bytes(&read(path, 128 * 1024)?)
                         .map_err(io::Error::other)?;
                 rules
                     .validate(
@@ -1077,6 +1000,7 @@ impl Configuration {
                 ground_capabilities: Arc::from(capabilities),
                 ground_material_penetration: lifecycle.material_penetration,
                 vehicle_waves: None,
+                published_vehicle_deadlines: Default::default(),
                 last_ground_update: None,
                 known_empty_vehicle_spawns: Arc::new(lalos),
                 disabled_helo_spawns: Arc::new(disabled_helos),

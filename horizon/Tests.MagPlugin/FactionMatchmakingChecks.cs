@@ -144,5 +144,55 @@ internal static class FactionMatchmakingChecks
         int randomCall = 0;
         Throws<ArgumentOutOfRangeException>(() => MagFactionMatchmaking.Select(pair, Profiles(), 2, 64, new[] { 1, 1 },
             n => randomCall++ == 0 ? 0 : n));
+        QueuedOpponent();
+    }
+
+    // 2.12 local worlds: when the oldest human's faction may face more than one attacker, the opponent
+    // is the faction with humans queued (more humans first, then the older queue), not a draw.
+    static void QueuedOpponent()
+    {
+        // Bot-filled Sabotage on one S.V.E.R. map: Valor and Raven attack, nobody else.
+        var sabotage = new[] { Profile(0, 2) with { BotFillTotal = 16 }, Profile(1, 2) with { BotFillTotal = 16 } };
+        MagFactionSelection Pick(MagQueuedHuman[] queue, bool prefer, Func<int, int> draw) =>
+            MagFactionMatchmaking.Select(queue, sabotage, 1, 64, new[] { 0, 0 }, draw, preferQueuedOpponent: prefer);
+        byte Attacker(MagFactionSelection selection) => selection.Profile.AttackingFaction;
+
+        // The random draw picks Valor (n => 0) or Raven (n => n - 1); only one of them is waiting.
+        var sverThenRaven = new[] { Human("sver", 2, 0), Human("raven", 1, 1) };
+        var bounds = new List<int>();
+        var preferred = Pick(sverThenRaven, true, n => { bounds.Add(n); return 0; });
+        Check(Attacker(preferred) == 1 && preferred.Players.Select(p => p.TicketId).SequenceEqual(new[] { "sver", "raven" }),
+            "An oldest S.V.E.R. human was not matched against the queued Raven attacker");
+        Check(bounds.SequenceEqual(new[] { 1 }), "The queued opponent still consumed an opponent draw");
+        Check(Attacker(Pick(sverThenRaven, false, n => 0)) == 0, "Without the 2.12 preference the opponent is no longer drawn");
+        Check(Attacker(Pick(new[] { Human("sver", 2, 0), Human("valor", 0, 1) }, true, n => n - 1)) == 0,
+            "An oldest S.V.E.R. human was not matched against the queued Valor attacker");
+
+        // More queued humans win; on a tie the older queue does.
+        Check(Attacker(Pick(new[] { Human("sver", 2, 0), Human("valor", 0, 1), Human("raven-a", 1, 2), Human("raven-b", 1, 3) }, true, n => 0)) == 1,
+            "The larger attacker queue lost to an older single human");
+        Check(Attacker(Pick(new[] { Human("sver", 2, 0), Human("raven", 1, 1), Human("valor", 0, 2) }, true, n => 0)) == 1,
+            "On equal queues the older attacker queue lost");
+        Check(Attacker(Pick(new[] { Human("sver", 2, 0), Human("valor", 0, 1), Human("raven", 1, 2) }, true, n => n - 1)) == 0,
+            "On equal queues the older attacker queue lost");
+        // Humans queued for another mode do not count.
+        Check(Attacker(Pick(new[] { Human("sver", 2, 0), Human("raven-other-mode", 1, 1, 1) }, true, n => 0)) == 0,
+            "A human queued for another mode chose the opponent");
+
+        // Nobody else waiting: the opponent is still drawn.
+        foreach (int draw in new[] { 0, 1 })
+        {
+            bounds.Clear();
+            var alone = Pick(new[] { Human("sver", 2, 0) }, true, n => { bounds.Add(n); return n == 2 ? draw : 0; });
+            Check(Attacker(alone) == (draw == 0 ? 0 : 1) && bounds.SequenceEqual(new[] { 2, 1 }), "A lone S.V.E.R. human lost the opponent draw");
+        }
+        // An oldest attacker keeps its own row; the defender queue does not change it.
+        Check(Attacker(Pick(new[] { Human("raven", 1, 0), Human("valor", 0, 1), Human("sver", 2, 2) }, true, n => 0)) == 1,
+            "The oldest attacker did not select its own row");
+
+        // A full matrix world: the opponent with humans queued is chosen, the orientation still drawn.
+        var full = MagFactionMatchmaking.Select(new[] { Human("valor", 0, 0), Human("sver", 2, 1) }, Profiles(), 1, 64, new[] { 0, 0 },
+            n => 0, preferQueuedOpponent: true);
+        Check(full != null && full.Profile.Serves(2) && full.Profile.Serves(0), "A full-matrix world ignored the queued opponent");
     }
 }

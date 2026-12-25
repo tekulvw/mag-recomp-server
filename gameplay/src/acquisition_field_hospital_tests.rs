@@ -115,7 +115,7 @@ mod bound_emplacements {
         actor.pending_spawn_deadline = Some(Duration::from_millis(100));
         actor.mounted_seat = None;
         actor.mounted_bunker = None;
-        actor.round_scores = Some([111, 222]);
+        actor.round_scores = Some([111, 222].into());
         for tick in 100..108 {
             owner_tick(engine, tick);
             if engine.active.as_ref().unwrap().life.is_alive() {
@@ -166,6 +166,41 @@ mod bound_emplacements {
         assert_eq!((actor.mounted_bunker, actor.mounted_seat), (None, None));
         let record = String::from_utf8_lossy(&engine.writer);
         assert!(record.contains("bunker_spawn_not_operational_or_wrong_side"));
+    }
+
+    /// SYNTHETIC: `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT` starts an on-foot life
+    /// at the named point plus its offset, whatever point the life used.
+    #[test]
+    fn a_v212_dev_spawn_point_moves_an_on_foot_life() {
+        let mut engine = acquisition();
+        let target = *engine
+            .active
+            .as_ref()
+            .unwrap()
+            .squad_catalog
+            .as_ref()
+            .map_pool()
+            .locations
+            .iter()
+            .find(|point| point.index != 2)
+            .unwrap();
+        engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+            crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            crate::protocol_v212::live::LiveConfig::default()
+                .with_dev_levers(None, None, Some(&format!("{}@1,2,3", target.token)))
+                .unwrap(),
+        ));
+        await_hospital_respawn(&mut engine, 2);
+        let actor = engine.active.as_ref().unwrap();
+        assert!(actor.life.is_alive(), "{:?}", actor.life);
+        let expected = replication::CharacterPosition {
+            x: target.position.x + 1.,
+            y: target.position.y + 2.,
+            z: target.position.z + 3.,
+        };
+        assert_eq!(actor.tracking.sample.unwrap().position, expected);
+        let record = String::from_utf8_lossy(&engine.writer);
+        assert!(record.contains("\"v212_dev_spawn_point\":{"), "{record}");
     }
 
     #[test]
@@ -302,6 +337,21 @@ mod bound_emplacements {
         Vec<Vec<u8>>,
         Vec<Value>,
     ) {
+        stage_by(engine, native, hospitals, requests, None)
+    }
+
+    /// [`stage`] for an objective entry completed by `completer`.
+    fn stage_by(
+        engine: &mut Engine<Vec<u8>>,
+        native: &BTreeMap<u32, NativeState>,
+        hospitals: &mut Option<crate::structures::BunkerWorld>,
+        requests: &[fsp::VehicleRequest],
+        completer: Option<u16>,
+    ) -> (
+        crate::acquisition_character_effects::Candidate,
+        Vec<Vec<u8>>,
+        Vec<Value>,
+    ) {
         let mut packets = Vec::new();
         let mut rows = Vec::new();
         let mut ground = ground::Runtime::default();
@@ -332,7 +382,7 @@ mod bound_emplacements {
                         now: Duration::from_secs(1),
                     };
                     for &request in requests {
-                        frame.stage_hospital(request, 7)?;
+                        frame.stage_hospital(request, 7, completer)?;
                     }
                     rows = audit.clone();
                     Ok((audit, messages))
@@ -448,6 +498,98 @@ mod bound_emplacements {
         let restored = hospitals.as_ref().unwrap().hospital(5).unwrap();
         assert!(restored.operational && restored.turret_qualified);
         assert!(restored.seat_position(0).is_some());
+    }
+
+    /// SYNTHETIC: on 2.12 the occupants of a hospital its objective destroys
+    /// are killed by the player who completed the objective; without an
+    /// actor, or on v1.0, by the objective as before.
+    #[test]
+    fn a_v212_retired_field_hospital_credits_its_occupant_kills_to_the_completer() {
+        let attacker = |v212: bool, completer: Option<u16>| {
+            let (mut engine, native) = occupant_fixture();
+            if v212 {
+                engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+                    crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+                    crate::protocol_v212::live::LiveConfig::default(),
+                ));
+            }
+            let (candidate, _, _) = stage_by(
+                &mut engine,
+                &native,
+                &mut None,
+                &[request(101, 1, VehicleHook::OnFspDeactivate)],
+                completer,
+            );
+            let rows: Vec<_> = candidate
+                .audit()
+                .iter()
+                .filter(|row| row["op"] == "hospital_occupant_damage")
+                .map(|row| row["last_attacker"].as_u64().unwrap())
+                .collect();
+            assert_eq!(rows.len(), 1);
+            rows[0]
+        };
+        assert_eq!(attacker(true, Some(3)), 0x0380_0003);
+        assert_eq!(attacker(true, None), 0x0c80_0007);
+        assert_eq!(attacker(false, Some(3)), 0x0c80_0007);
+    }
+
+    /// SYNTHETIC: a hospital's occupant kills belong to whoever armed its
+    /// demolition. A fuse completion has no wire actor, so the armer comes
+    /// from the native reward actor (a human) or the bot plant (a bot whose
+    /// allocation is unchanged); a stale bot plant falls back to the wire.
+    #[test]
+    fn demolition_kills_belong_to_the_armer() {
+        use crate::objective_control::{BotPlantSource, NativeClass, NativeEntry};
+        use crate::replication::{ObjectiveControlDelta, ObjectiveState, ObjectiveStateActor};
+        let (engine, _) = occupant_fixture();
+        let entry = |reward_actor: Option<u16>, bot: Option<u16>, wire: u16| NativeEntry {
+            class: NativeClass::Structural,
+            previous: ObjectiveState::Activated,
+            delta: ObjectiveControlDelta {
+                object_index: 7,
+                state_actor: ObjectiveStateActor {
+                    state: ObjectiveState::Completed,
+                    change_time_ms: 1,
+                    actor_index: wire,
+                },
+                expiration_time_ms: 0,
+                deactivation_time_ms: 0,
+                health_percent: 0,
+            },
+            actor_generation: None,
+            reward_actor,
+            active_trigger_index: Some(0),
+            bot_plant: bot.map(|player| BotPlantSource {
+                player,
+                allocation: 9,
+                life: 1,
+                team: 0,
+                world: 1,
+                round: 1,
+            }),
+        };
+        assert_eq!(
+            super::demolition_character(&entry(Some(3), None, u16::MAX), &engine),
+            Some(3)
+        );
+        assert_eq!(
+            super::demolition_character(&entry(None, None, 4), &engine),
+            Some(4)
+        );
+        assert_eq!(
+            super::demolition_character(&entry(None, None, u16::MAX), &engine),
+            None
+        );
+        // No such bot (left, or re-allocated): the wire actor, else nothing.
+        assert_eq!(
+            super::demolition_character(&entry(None, Some(200), u16::MAX), &engine),
+            None
+        );
+        assert_eq!(
+            super::demolition_character(&entry(None, Some(200), 5), &engine),
+            Some(5)
+        );
     }
 
     #[test]

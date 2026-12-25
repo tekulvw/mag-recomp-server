@@ -46,6 +46,20 @@ groups, which the relay never serves. Retail also has 256 proximity groups (83 t
 client, which talks on 83 + its index; see "Proximity room". Retail's "no group" value is 339, which the
 client never sends.
 
+**2.12 worlds (protocol 1793).** The 2.12 client numbers the same tiers for up to three teams and 48
+squads (mag-recomp `docs/voice-chat-v212.md`): team group = side (0, 1, 2); company group = 3 + side;
+platoon group = 6 + platoon; platoon-broadcast group = 18 + platoon; squad group = 30 + squad (30 to
+77). Party groups are 78 to 125 (never served), proximity groups 126 to 381 (126 + the DME client
+index) and "no group" is 382. Side is the team the server sends the character (copied, three teams
+included) and squad the squad index the client was sent, after the transcoder's squad remap. The
+talk-channel message is `0x0271`, which the 1793 transcoder turns into `0x0259`. Gameplay selects
+the numbering by the world's protocol and names it in each frame (`"numbering":"v212"`); a v1.0 world's
+frames carry no numbering and keep the v1.0 numbers above, byte for byte. The DME selects it by its
+world's protocol too, checks a frame's sides and groups in the numbering the frame names, and refuses
+(clears) a table whose numbering is not its world's, so nothing is relayed on mismatched groups. The
+client names the group in the send's address block (whole) and in the voice header (low byte); the
+relay checks the address block's number.
+
 Who hears each channel (the retail delivery rule): Squad chat, the talker's squad; Platoon chat, the
 platoon leader and the platoon's four squad leaders; Company chat, the OIC and the platoon leaders;
 Platoon broadcast, the whole platoon; Team broadcast, the whole side. So each player's listen set is:
@@ -116,13 +130,46 @@ check the transmit set, which only refuses what the menu never offers.
   listener form below, stamped with the talker's index, over the recipient's UDP channel when it has
   one and TCP otherwise. Never to the talker, never across sides except on a proximity group, never
   to party groups. One message is built per packet and queued once per recipient.
-- **Malformed sends.** While the relay is on, a group send that is not one well-formed voice packet
-  (one addressed group, message type 47, a length that matches) is dropped and counted as `malformed`.
+- **Malformed sends.** While the relay is on, a group send of message type 47 that is not one
+  well-formed voice packet (one addressed group, a length that matches) is dropped and counted as
+  `malformed`. Group sends of any other type are not voice; see "Squad requests".
 - **State.** The relay table is the latest `voice_groups` revision. Until a world has received one,
   nothing is relayed. A client that disconnects leaves every set at once; its next revision confirms it.
 - **Counters.** Per world: packets and bytes received, relayed and dropped by reason. A `Voice relay:`
   line logs them at most once a minute, and only after new packets; no per-packet logging outside the
   diagnostic switch.
+
+## Squad requests
+
+"Request Backup", "Request Medic", "Request Pickup" and "Request Repair" travel the same way as voice: a
+group-addressed send to the sender's squad group, on transport message 53 or 54. The DME tells them
+from voice by the message number after the address block, never by the group, which both share.
+
+- **Message.** Five bytes, big-endian like every game message: number `0x05DE`, the sender's character
+  index (two bytes; it equals the DME client index) and the request (one byte: 0 backup, 1 medic,
+  2 pickup, 3 repair). It is the same in v1.0 and 2.12; only the squad group numbers differ. The number,
+  layout and values come from a separate reading of the clients and still need a two-client test.
+- **Checks, in order.** Each failure is a `reason=` in the log: the sender is in a running match
+  (`not_in_match`); the world's relay table lists it (`no_squad_table`); the size is exact (`bad_size`);
+  the send names the group of the sender's own squad and no other (`not_own_squad`); the character is
+  the sender's own, so nobody speaks as somebody else (`not_sender`); the request is one of the four
+  (`unknown_request`: other values never reach another player's client, which may not expect them); and
+  the sender's rate, four at once and then one every 2.5 seconds (`rate_limited`).
+- **Delivery.** To every other connected human of that squad in the same match, whatever their role, as a client
+  app single from the sender's DME client index with the message unchanged (the "Listener form" below).
+  It goes over TCP, unlike voice, because a request is sent once and must not be lost. The sender gets
+  nothing back: its own client already showed the request.
+- **Voice settings.** Requests do not need `MAG_VOICE_RELAY`. They do need the worker's `voice_routing`,
+  because the `voice_groups` table is the only place the DME learns squads from; without it every
+  request is refused as `no_squad_table`. Voice mutes and bans do not apply: they stop speech, and a
+  request carries none.
+- **Log.** `Squad request: worker=... world=1 squad=5 request=1(medic) receivers=2 others=9 via=udp
+  skipped=0`: the sender's squad index, who got it and how many other humans in the match did not.
+  `Squad request refused: ... reason=not_own_squad group=36 size=5 ...` for the rest. The first 20
+  lines of each kind are always written, then one every ten seconds; `skipped` counts those left out.
+- **Anything else.** A group send that is neither voice nor a squad request is dropped and counted by
+  message number and size: `Group sends not relayed: ... 0x0123/9B=4 unreadable/2B=1`. A new kind is
+  logged at once, then the counts at most once a minute. No line has content, names or addresses.
 
 ## Lab findings (2026-11-26)
 
@@ -244,12 +291,13 @@ cool-off, a ban a standing refusal.
 
 | Switch | Where | Default | Effect |
 | --- | --- | --- | --- |
-| `MAG_VOICE_RELAY` | medius (DME) environment | off | relay voice; with it off the DME never parses group sends and they keep today's path (logged as unhandled) |
+| `MAG_VOICE_RELAY` | medius (DME) environment | off | relay voice; with it off voice packets keep today's path (logged as unhandled) |
+| `MAG_SQUAD_REQUESTS` | medius (DME) environment | on | relay squad requests; `0` turns it off (they are then only counted), and any value but `0` or `1` stops Medius at start-up |
 | `MAG_VOICE_RELAY_TIER` | medius (DME) environment | `all` | `all` relays every static tier, the retail channels; `squad` relays squad groups only, for a staged rollout. Any other value stops Medius at start-up |
-| `voice_routing` | gameplay configuration | off | decode `0x0259` into the channel record and publish `voice_groups` |
+| `voice_routing` | gameplay configuration | off | decode `0x0259` into the channel record and publish `voice_groups`; squad requests need it too |
 | `MAG_VOICE_DIAG` | medius and gameplay environment, lab only | off | per-packet receipts (below) |
 
-With every switch off the server behaves as today, except that `0x0259` stays logged as unknown.
+With every switch off (`MAG_SQUAD_REQUESTS=0` included) the server behaves as today, except that `0x0259` stays logged as unknown.
 The default tier was `squad` until the hearing test passed; it is now `all`, since retail serves every
 static tier and the binding decision is retail-exact channels. The counters line names the tier
 (`tier=all`).
@@ -294,5 +342,6 @@ placement and election changes; the `voice_groups` frame round trip; relay check
 muted, banned, wrong group, over budget) with counters; fan-out targets for each tier (never the talker,
 never the other side, never a party group); proximity copies (only the talker's own group, dropped as
 `proximity_off` until gameplay lists it, then to nearby listeners of both sides with their own budget);
-the voice header parser; the diagnostic stream counters; the 8-group cap; and that voice never reaches the gameplay
-event bridge.
+the voice header parser; the diagnostic stream counters; the 8-group cap; that voice never reaches the gameplay
+event bridge; and squad requests: parsing, every refusal, who receives them, the rate, the log lines,
+and that they work with the voice relay off.

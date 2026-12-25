@@ -3,11 +3,21 @@
 
 The private receipt models successful fresh client loading. This command checks
 source joins and inventories and preserves the qualified slots in that receipt.
+
+`--source-set` (required): retail-v1.0 reads that v1.0 receipt (`--bindings`,
+`--native-replay`). retail-v2.12 reads the 2.12 pool-census objective layer
+(`--census-bindings`) against the 2.12 Domination metadata, and the map's 2.12 clean
+level overlay for the authored squad objective lists (`--level-archive`).
 """
 import argparse
 import json
 from pathlib import Path
 import runpy
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_sets  # noqa: E402
+import v212_census  # noqa: E402
 
 COMMON = runpy.run_path(str(Path(__file__).with_name('project-retail-acquisition-initial-objectives.py')))
 RETAIL_SHA = COMMON['RETAIL_SHA']
@@ -122,23 +132,71 @@ def project(metadata_bytes, proof_bytes, native_replay_bytes, map_name):
     )
 
 
+def v212_metadata(metadata_bytes, map_name):
+    """The 2.12 Domination metadata and the selected map's authored row."""
+    metadata = json.loads(metadata_bytes)
+    require(metadata['format'] == 'mag_retail_domination_map_metadata' and metadata['schema_version'] == 1
+            and metadata['mode_enum'] == 'GameType256' and metadata.get('source_set') == source_sets.V212
+            and metadata['source_archive_sha256'] == source_sets.identity(source_sets.V212, 'game_archive'),
+            'Require the 2.12 Domination metadata')
+    rows = [row for row in metadata['maps'] if row['map']['map'] == map_name]
+    require(len(rows) == 1 and rows[0]['source']['clv_sha256'] == source_sets.level_clv(source_sets.V212, map_name),
+            'Map is not a 2.12 Domination level')
+    return metadata, rows[0]
+
+
+def project_v212(metadata_bytes, census_bytes, level_bytes, map_name):
+    """2.12: census slots for every authored Domination objective (triggers excluded)."""
+    require(len(metadata_bytes) <= 32 * 1024**2, 'Input exceeds bound')
+    _, authored = v212_metadata(metadata_bytes, map_name)
+    definitions = unique(authored['objectives']['definitions'], 'definition_token')
+    instances = unique(authored['objectives']['instances'], 'name_token')
+    classes = {token(name): definitions[row['definition_token']]['class_name'] for name, row in instances.items()}
+    eligible = {name: cls for name, cls in classes.items() if cls != TRIGGER_CLASS}
+    require(all(cls in CLASSES for cls in eligible.values()), 'Objective class inventory mismatch')
+    census = v212_census.objective_slots(census_bytes, map_name)
+    objects, by_token = COMMON['census_objects'](census, eligible, CLASSES)
+    squads = COMMON['census_squads'](COMMON['level_squad_lists'](level_bytes, map_name), by_token,
+                                     census['unbound'], 32)
+    return dict(format='mag_retail_objective_catalog', schema_version=1, application_id=20231, protocol=0x6cc,
+                game_type=2, map_name=map_name, entity_family=12, network_type=12,
+                source=COMMON['census_source'](sha(metadata_bytes), census), objects=objects, squads=squads)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('metadata', 'bindings', 'native-replay', 'native-elf', 'output'):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
+    for name in ('metadata', 'native-elf', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    for name, help_text in (('bindings', 'v1.0: initial client binding receipt'),
+                            ('native-replay', 'v1.0: native proof replay'),
+                            ('census-bindings', '2.12: mag_v212_objective_slot_bindings layer'),
+                            ('level-archive', "2.12: the map's clean level overlay")):
+        parser.add_argument('--' + name, type=Path, help=help_text)
     parser.add_argument('--map', choices=sorted(MAPS), required=True)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    v212 = args.source_set == source_sets.V212
+    v212_inputs, v1_inputs = [args.census_bindings, args.level_archive], [args.bindings, args.native_replay]
+    if not all(v212_inputs if v212 else v1_inputs) or any(v1_inputs if v212 else v212_inputs):
+        parser.error('retail-v1.0 needs --bindings and --native-replay; retail-v2.12 needs '
+                     '--census-bindings and --level-archive (and no v1.0 receipt)')
+    evidence = v212_inputs if v212 else v1_inputs
     try:
         output = args.output.resolve()
         require(not output.is_relative_to(Path(__file__).resolve().parents[2]),
                 'Output must be outside the source checkout')
         require(output not in {
-            path.resolve() for path in (args.metadata, args.bindings, args.native_replay, args.native_elf)
+            path.resolve() for path in (args.metadata, args.native_elf, *evidence)
         }, 'Output must not overwrite an input')
-        require(sha(args.native_elf.read_bytes()) == RETAIL_SHA, 'Wrong original retail ELF')
-        raw = encode(project(args.metadata.read_bytes(), args.bindings.read_bytes(),
-                             args.native_replay.read_bytes(), args.map))
+        if v212:
+            source_sets.check(source_sets.V212, 'engine', args.native_elf.read_bytes())
+            raw = encode(project_v212(args.metadata.read_bytes(), args.census_bindings.read_bytes(),
+                                      args.level_archive.read_bytes(), args.map))
+        else:
+            require(sha(args.native_elf.read_bytes()) == RETAIL_SHA, 'Wrong original retail ELF')
+            raw = encode(project(args.metadata.read_bytes(), args.bindings.read_bytes(),
+                                 args.native_replay.read_bytes(), args.map))
         if args.check:
             require(args.output.read_bytes() == raw, 'Initial objectives differ from reproduction')
         else:

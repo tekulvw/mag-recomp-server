@@ -3,6 +3,10 @@
 
 Reuses the qualified manager root and caps of the maintained spawn observer.
 Does not launch an observer, touch guest memory, or activate a runtime catalog.
+
+`--source-set` is required. The observer layout comes from v1.0 engine proofs, so only
+retail-v1.0 is supported; 2.12 objective slots come from the F3 pool census instead
+(tools/extraction/v212_census.py), and a 2.12 run is refused rather than fed v1.0 proofs.
 """
 import argparse
 import copy
@@ -10,8 +14,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/extraction'))
+import source_sets  # noqa: E402
 
 
 def require(condition, message):
@@ -152,6 +159,7 @@ def produce(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--spawn-observer', type=Path, required=True)
     parser.add_argument('--pool-proof', type=Path, required=True)
@@ -160,6 +168,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.source_set != source_sets.V1:
+        parser.error('the objective observer is built from v1.0 engine proofs; 2.12 objective slots '
+                     'come from the pool census (tools/extraction/v212_census.py)')
     try:
         emit(args, produce(args), [args.catalog, args.spawn_observer, args.pool_proof, args.binding_proof,
                                   args.startup_proof, Path(__file__)])

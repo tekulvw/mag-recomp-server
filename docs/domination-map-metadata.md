@@ -5,13 +5,15 @@ Generate the metadata locally from a retail disc dump and decrypted
 file outside both the disc dump and this source checkout.
 
 ```sh
-python3 -B tools/extraction/extract-retail-domination.py \
+python3 -B tools/extraction/extract-retail-domination.py --source-set retail-v1.0 \
   --disc /path/to/retail-dump \
   --game-archive /path/to/game.psarc \
   --output /path/to/private/retail-domination-map-metadata.json
 ```
 
-Repeat with `--check` to compare the output byte for byte against the inputs.
+For 2.12 pass `--source-set retail-v2.12` with the script overlay as `--game-archive`
+and a directory of the set's clean level overlays as `--disc`; the output then records
+`source_set`. Repeat with `--check` to compare the output byte for byte against the inputs.
 The extractor requires all three maps listed under `GameType256` in the
 supported retail settings table. It reads the global rules and the actual
 level archives, then checks that spawn, objective, trigger, and callback

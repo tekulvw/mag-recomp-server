@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "format": "mag_native_match_targets",
+  "description": "Wave 4 Domination lane: v1.0 retail engine places that decide whether an authored spawn point's vehicle type yields a server vehicle: the class enum values, the registry table lookup, the spawn-point create link and the class-to-vehicle factory with its null-data and class gates. Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+  "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+  "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "functions": [
+    {"name": "w4wdom.factory_params", "v1_address": "00880854"},
+    {"name": "w4wdom.spawn_point_level_load", "v1_address": "00699c1c"}
+  ],
+  "references": [
+    {"name": "w4wdom.factory_class_gate", "v1_instruction": "00882e74", "kind": "simm", "block": ["00882e74", "00882f24"]},
+    {"name": "w4wdom.factory_class_field", "v1_instruction": "00882e6c", "kind": "uimm", "scope": "w4wdom.factory_class_gate", "block": ["00882e6c", "00882e7c"]},
+    {"name": "w4wdom.factory_null_data_gate", "v1_instruction": "00882e64", "kind": "simm", "block": ["00882e64", "00882f24"]},
+    {"name": "w4wdom.factory_param_constant", "v1_instruction": "00882e94", "kind": "toc_f32", "block": ["00882e7c", "00882f24"]},
+    {"name": "w4wdom.create_link_token_offset", "v1_instruction": "008599c8", "kind": "simm", "block": ["008599c0", "00859a14"]},
+    {"name": "w4wdom.create_link_lookup_null_gate", "v1_instruction": "008599f0", "kind": "simm", "block": ["008599c0", "00859a14"]},
+    {"name": "w4wdom.create_link_vehicle_slot", "v1_instruction": "00859a08", "kind": "simm", "block": ["008599c0", "00859a14"]},
+    {"name": "w4wdom.registry_types_vector", "v1_instruction": "0047756c", "kind": "simm", "block": ["00477548", "004775ac"]},
+    {"name": "w4wdom.registry_type_token_field", "v1_instruction": "00477580", "kind": "simm", "block": ["00477548", "004775ac"]},
+    {"name": "w4wdom.registry_type_stride", "v1_instruction": "0047759c", "kind": "simm", "block": ["00477548", "004775ac"]},
+    {"name": "w4wdom.vehicle_class_fixedwing", "v1_instruction": "00473d84", "kind": "simm", "role": {"follows_string": "VehicleClass_FixedWing", "indirection": 1, "within": 2, "search": "image"}},
+    {"name": "w4wdom.vehicle_class_defensive_emplacement", "v1_instruction": "00473d94", "kind": "simm", "role": {"follows_string": "VehicleClass_DefensiveEmplacement", "indirection": 1, "within": 2, "search": "image"}}
+  ],
+  "data": [],
+  "sections": {
+    "w4wdom_lalo_factory": {
+      "class_gate": "w4wdom.factory_class_gate",
+      "class_field": "w4wdom.factory_class_field",
+      "null_data_gate": "w4wdom.factory_null_data_gate",
+      "fixed_wing_class": "w4wdom.vehicle_class_fixedwing"
+    },
+    "w4wdom_lalo_create_link": {
+      "token_offset": "w4wdom.create_link_token_offset",
+      "lookup_null_gate": "w4wdom.create_link_lookup_null_gate",
+      "vehicle_slot": "w4wdom.create_link_vehicle_slot"
+    },
+    "w4wdom_lalo_registry_lookup": {
+      "types_vector": "w4wdom.registry_types_vector",
+      "type_token_field": "w4wdom.registry_type_token_field",
+      "type_stride": "w4wdom.registry_type_stride"
+    },
+    "w4wdom_lalo_level_load": {
+      "level_load": "w4wdom.spawn_point_level_load"
+    }
+  }
+}

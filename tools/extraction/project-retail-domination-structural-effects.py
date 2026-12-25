@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Project source-bound retail Structural sequence and blast inputs without running assets."""
+"""Project source-bound retail Structural sequence and blast inputs without running assets.
+
+`--source-set` is required. retail-v1.0 matches the level archive against the metadata rows and
+checks the shared archives against the v1.0 pair. retail-v2.12 takes the set's `retail_maps`
+catalog (Acquisition) or the 2.12 Domination map metadata as `--metadata`, finds the map by its pinned clean level overlay (`level:<map>`, whose CLV
+must be the pinned one), and requires the set's `main_archive` (global resources overlay) and
+`game_archive`: the material penetration costs (`global_resources/global_common.zrb` physics
+records through `scripts/materialproperties.zpr`) and the absent-resource lookups come from those
+2.12 archives, and `collision_lookup_archives` names them. No v1.0 archive is accepted for 2.12.
+"""
 
 import argparse
 import hashlib
@@ -14,6 +23,9 @@ import zlib
 
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+
 SEQUENCE_CLASS = 'f27e3dff'
 MAIN_ARCHIVE_SHA256 = 'a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad'
 STATES = ('Inactive', 'Deactivated', 'Activating', 'Activated', 'Deactivating',
@@ -23,6 +35,7 @@ BLAST_FIELDS = ('FullDamageRadius', 'HalfDamageRadius', 'DamageValue', 'Material
 SEQUENCE_CONTROL = {'PlayDependentSequenceEventDef', 'PlayIndependentSequenceEventDef', 'StopSequencesEventDef'}
 VISUAL_EVENTS = {'PrintEventDef', 'ParticleEventDef', 'SoundEventDef', 'ExplosionEventDef'}
 EVENT_CLASSES = SEQUENCE_CONTROL | VISUAL_EVENTS | {'AnimObjectCreationEventDef'}
+BUILD_LABELS = {source_sets.V1: 'retail-bcus98110-01.00', source_sets.V212: 'retail-bcus98110-02.12'}
 # Acquisition controller objectives whose authored sequences are published,
 # never replayed, by the server.
 PUBLISHED_CLASSES = ('ObjectiveSecureAndHoldProperties', 'ObjectiveArrivalProperties')
@@ -264,15 +277,49 @@ def qualified_objective_classes(metadata, row, mode):
     return classes
 
 
+def v212_row(metadata_raw, metadata, archive_digest):
+    """The 2.12 authored row of the map whose pinned clean level overlay this is.
+
+    The metadata is the set's `retail_maps` catalog (Acquisition) or the 2.12 Domination map
+    metadata (`mag_retail_domination_map_metadata` over the 2.12 game archive): the objective
+    catalog the worker pairs with this document names the same authored catalog.
+    """
+    if metadata.get('format') == 'mag_retail_domination_map_metadata':
+        require(metadata.get('schema_version') == 1 and metadata.get('source_set') == source_sets.V212
+                and metadata.get('source_archive_sha256') == source_sets.identity(source_sets.V212, 'game_archive'),
+                'Domination metadata is not the 2.12 one')
+    else:
+        source_sets.check(source_sets.V212, 'retail_maps', metadata_raw)
+    roles = source_sets.get(source_sets.V212)['roles']
+    names = [role[len('level:'):] for role, row in roles.items()
+             if role.startswith('level:') and row['sha256'] == archive_digest]
+    require(len(names) == 1, 'level archive is not a retail-v2.12 level overlay'
+            + (' (it is a v1.0 input)' if source_sets.set_of('game_archive', archive_digest) else ''))
+    name, = names
+    matches = [row for row in metadata['maps'] if row['map']['map'] == name]
+    require(len(matches) == 1 and matches[0]['source']['clv_sha256'] == source_sets.level_clv(source_sets.V212, name),
+            f'retail maps catalog has no 2.12 row for {name}')
+    row = dict(matches[0])
+    # The clean overlay holds the same CLV as the catalog's disc archive; the overlay is the source.
+    row['source'] = dict(row['source'], archive_sha256=archive_digest)
+    return row
+
+
 def project(archive_path, metadata_path, collision_output=None, main_archive=None,
-            game_archive=None, *, mode='GameType256'):
+            game_archive=None, *, mode='GameType256', source_set=source_sets.V1):
     metadata_raw = metadata_path.read_bytes()
     metadata = json.loads(metadata_raw)
     raw = archive_path.read_bytes()
     archive_digest = sha(raw)
-    matches = [row for row in metadata['maps'] if row['source']['archive_sha256'] == archive_digest]
-    require(len(matches) == 1, 'No unique source archive match')
-    row, = matches
+    v212 = source_set == source_sets.V212
+    if v212:
+        require(main_archive is not None and game_archive is not None,
+                'retail-v2.12 requires the 2.12 main and game archives')
+        row = v212_row(metadata_raw, metadata, archive_digest)
+    else:
+        matches = [row for row in metadata['maps'] if row['source']['archive_sha256'] == archive_digest]
+        require(len(matches) == 1, 'No unique source archive match')
+        row, = matches
     classes = qualified_objective_classes(metadata, row, mode)
     builder = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
     archive = builder['extractor']().Psarc(raw)
@@ -379,12 +426,8 @@ def project(archive_path, metadata_path, collision_output=None, main_archive=Non
     require(not missing_stop_targets or main_archive is not None and game_archive is not None,
             'Original shared archives are required for missing stop sequence targets')
     if main_archive is not None and game_archive is not None:
-        shared = [(main_archive, MAIN_ARCHIVE_SHA256), (game_archive, builder['GAME_ARCHIVE_SHA256'])]
-        archives = [archive]
-        for path, digest in shared:
-            payload = path.read_bytes()
-            require(sha(payload) == digest, 'Wrong original supplemental PSARC')
-            archives.append(builder['extractor']().Psarc(payload))
+        shared, extra = shared_archives(main_archive, game_archive, source_set, builder)
+        archives = [archive, *extra]
         require(set(absent_resources(missing_stop_targets, archives, SEQUENCE_CLASS)) == missing_stop_targets,
                 'Stop sequence target outside the qualified level')
         unresolved = result['unresolved_collision_tokens']
@@ -395,8 +438,25 @@ def project(archive_path, metadata_path, collision_output=None, main_archive=Non
         result['material_penetration_costs'] = penetration_costs(archives[1], archives[2], header_parser)
 
     if collision_output is not None:
-        export_collision(result, data, records, physics, parsed_physics['records'], collision_output)
+        # The worker reads this document strictly; the build label travels as an argument.
+        export_collision(result, data, records, physics, parsed_physics['records'], collision_output,
+                         BUILD_LABELS[source_set])
     return result
+
+
+def shared_archives(main_archive, game_archive, source_set, builder):
+    """The (path, digest) pair and parsed archives of the set's main and game archives."""
+    shared, archives = [], []
+    for path, role in ((main_archive, 'main_archive'), (game_archive, 'game_archive')):
+        payload = path.read_bytes()
+        if source_set == source_sets.V212:
+            digest = source_sets.check(source_sets.V212, role, payload)
+        else:
+            digest = MAIN_ARCHIVE_SHA256 if role == 'main_archive' else builder['GAME_ARCHIVE_SHA256']
+            require(sha(payload) == digest, 'Wrong original supplemental PSARC')
+        shared.append((path, digest))
+        archives.append(builder['extractor']().Psarc(payload))
+    return shared, archives
 
 
 def absent_collisions(tokens, archives):
@@ -417,10 +477,10 @@ def absent_resources(tokens, archives, resource_class):
     return sorted(candidates)
 
 
-def export_collision(projection, globaldata, graphics, physics, records, output):
+def export_collision(projection, globaldata, graphics, physics, records, output, build=BUILD_LABELS[source_sets.V1]):
     """Convert the authored physics packs to neutral mesh-local BVHs."""
     exported, parent_poses = export_collision_packs(
-        projection, globaldata, graphics, physics, records, output)
+        projection, globaldata, graphics, physics, records, output, build)
     index = {
         'schema': 'mag_domination_structural_collision_v1',
         'map': projection['map'],
@@ -433,7 +493,8 @@ def export_collision(projection, globaldata, graphics, physics, records, output)
     (output / 'index.json').write_text(json.dumps(index, indent=2, allow_nan=False) + '\n')
 
 
-def export_collision_packs(projection, globaldata, graphics, physics, records, output):
+def export_collision_packs(projection, globaldata, graphics, physics, records, output,
+                           build=BUILD_LABELS[source_sets.V1]):
     """Write each bound collision pack as a neutral mesh named by its packfile hash.
 
     Returns the pack rows per collision token and the reference pose of every
@@ -481,7 +542,7 @@ def export_collision_packs(projection, globaldata, graphics, physics, records, o
             mesh_document = {
                 'format': 'mag_collision_world', 'schema_version': 1, 'coordinate_space': 'world',
                 'metadata': {
-                    'build': 'retail-bcus98110-01.00', 'map_name': projection['map'],
+                    'build': build, 'map_name': projection['map'],
                     'coverage': 'provisional',
                     'provenance': ['standalone_collision_pack_coordinates', 'packfile_sha256=' + digest],
                     'unknowns': ['The scene is in collision pack coordinates. Runtime parent pose is supplied separately.'],
@@ -535,7 +596,8 @@ def export_collision_packs(projection, globaldata, graphics, physics, records, o
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
     for name in ('level-archive', 'metadata', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--collision-output', type=Path)
@@ -545,13 +607,18 @@ def main():
     args = parser.parse_args()
     if (args.main_archive is None) != (args.game_archive is None):
         parser.error('Supply both original shared archives to verify collision lookup absence')
+    if args.source_set == source_sets.V212 and args.main_archive is None:
+        parser.error('retail-v2.12 requires --main-archive and --game-archive (the 2.12 overlays)')
     outputs = [path.resolve() for path in (args.output, args.collision_output) if path is not None]
     if any(path.exists() or path.is_relative_to(TOOLS.parents[1]) for path in outputs):
         parser.error('Output paths must be new and outside the source checkout')
     if len(outputs) == 2 and any(a.is_relative_to(b) for a, b in (outputs, outputs[::-1])):
         parser.error('Projection and collision output paths must be distinct and separate')
-    result = project(args.level_archive, args.metadata, args.collision_output,
-                     args.main_archive, args.game_archive, mode=args.mode)
+    try:
+        result = project(args.level_archive, args.metadata, args.collision_output,
+                         args.main_archive, args.game_archive, mode=args.mode, source_set=args.source_set)
+    except ValueError as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
     with args.output.open('x') as file:
         file.write(json.dumps(result, indent=2, allow_nan=False) + '\n')
 

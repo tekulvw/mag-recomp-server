@@ -8,6 +8,14 @@ use std::{
 };
 
 const MAX_BYTES: usize = 512 * 1024;
+/// Token/slot bindings joined from a lab pool census of the 2.12 client
+/// (`tools/extraction/join-v212-pool-census.py`). Sabotage catalogs use it in
+/// place of `bounded_concurrent_token_slot_capture`, Acquisition and
+/// Domination catalogs in place of `native_source_gameplay`.
+pub const V212_POOL_CENSUS: &str = "v212_pool_census";
+/// The 2.12 retail engine: the only source image a census-bound catalog names.
+pub const RETAIL_V212_ENGINE_SHA256: &str =
+    "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectiveSource {
@@ -38,6 +46,18 @@ impl ObjectiveSource {
             }
             "native_source_gameplay" => {
                 matches!(game_type, 1 | 2) && self.initial_load_scope.is_none()
+            }
+            // Census bindings for gameplay (any of the three modes), or for an Acquisition or
+            // Domination initial-load catalog (the census taken before mission start).
+            V212_POOL_CENSUS => {
+                self.source_image_sha256 == RETAIL_V212_ENGINE_SHA256
+                    && match self.initial_load_scope.as_deref() {
+                        None => matches!(game_type, 0..=2),
+                        Some(scope) => {
+                            matches!(game_type, 1 | 2)
+                                && scope == "pre_mission_start_before_dynamic_creation"
+                        }
+                    }
             }
             _ => false,
         }
@@ -257,7 +277,29 @@ impl ObjectiveCatalog {
     }
 
     pub fn is_domination_gameplay(&self) -> bool {
-        self.game_type == 2 && self.source.capture_qualification == "native_source_gameplay"
+        self.game_type == 2 && self.is_source_gameplay()
+    }
+
+    /// Acquisition or Domination source gameplay: a v1.0 native source
+    /// qualification, or 2.12 census bindings on an Acquisition or Domination
+    /// catalog. A census-bound Sabotage catalog is not source gameplay.
+    pub fn is_source_gameplay(&self) -> bool {
+        match self.source.capture_qualification.as_str() {
+            "native_source_gameplay" => true,
+            V212_POOL_CENSUS => {
+                matches!(self.game_type, 1 | 2) && self.source.initial_load_scope.is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// An initial-load catalog: network state before mission start only, never
+    /// gameplay (v1.0 `native_initial_load`, or 2.12 census bindings with the
+    /// initial-load scope).
+    fn is_initial_load(&self) -> bool {
+        self.source.capture_qualification == "native_initial_load"
+            || (self.source.capture_qualification == V212_POOL_CENSUS
+                && self.source.initial_load_scope.is_some())
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -288,7 +330,7 @@ impl ObjectiveCatalog {
         }
         // Initial-load network state is not post-script startup or interactive
         // gameplay. A distinct proof is required before applying those effects.
-        if self.source.capture_qualification == "native_initial_load"
+        if self.is_initial_load()
             && (self.objects.iter().any(|o| {
                 o.initial_state != 0
                     || o.interaction.is_some()
@@ -353,8 +395,7 @@ impl ObjectiveCatalog {
         let mut indices = BTreeSet::new();
         let mut previous = None;
         let domination = self.is_domination_gameplay();
-        let acquisition =
-            self.game_type == 1 && self.source.capture_qualification == "native_source_gameplay";
+        let acquisition = self.game_type == 1 && self.is_source_gameplay();
         for object in &self.objects {
             let token = object
                 .token
@@ -408,8 +449,7 @@ impl ObjectiveCatalog {
             if let Some(rule) = &object.interaction {
                 if rule.owner_team > 1
                     || rule.activate_ms == 0
-                    || (rule.complete_ms == 0
-                        && self.source.capture_qualification != "native_source_gameplay")
+                    || (rule.complete_ms == 0 && !self.is_source_gameplay())
                     || rule.deactivate_ms == 0
                     || (self.is_domination_gameplay()
                         && rule.distance_policy != crate::objective_range::AUTHORED_TRIGGER_BOX)
@@ -454,7 +494,7 @@ impl ObjectiveCatalog {
         if let Some(rules) = &self.frago {
             // Acquisition/Domination source-gameplay and Sabotage token/slot
             // captures bind playable objectives; an initial-load receipt does not.
-            if self.source.capture_qualification == "native_initial_load" {
+            if self.is_initial_load() {
                 return Err("frago_source_gameplay_required");
             }
             rules.validate(&self.source, &indices, &self.map_name, self.game_type)?;
@@ -584,6 +624,19 @@ impl ObjectiveCatalog {
     }
     pub fn object_count(&self) -> usize {
         self.objects.len()
+    }
+    /// Each objective's authored owning team, by object index.
+    pub(crate) fn owner_teams(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
+        self.objects.iter().filter_map(|object| {
+            object
+                .scoring
+                .as_ref()
+                .map(|s| s.owner_team)
+                .or_else(|| object.interaction.as_ref().map(|i| i.owner_team))
+                .or_else(|| object.demolition.as_ref().map(|d| d.owner_team))
+                .or_else(|| object.repair.map(|r| r.owner_team))
+                .map(|team| (object.object_index, team))
+        })
     }
     pub(crate) fn bound_objects(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
         self.objects
@@ -910,6 +963,76 @@ mod configuration_tests {
                 "invalid_frago_geometry"
             );
         }
+    }
+
+    #[test]
+    fn census_bound_catalogs_name_the_v212_engine_and_keep_their_mode() {
+        // Domination (mode 2) is covered by the match-flow tests.
+        for game_type in [0_i8, 1] {
+            let mut input = sabotage_with_frago(V212_POOL_CENSUS, game_type);
+            input["source"]["source_image_sha256"] = RETAIL_V212_ENGINE_SHA256.into();
+            input["frago"]["source"]["source_image_sha256"] = RETAIL_V212_ENGINE_SHA256.into();
+            let catalog = ObjectiveCatalog::from_json(&input.to_string()).unwrap();
+            // A census-bound Sabotage catalog is token/slot bound, not source gameplay;
+            // Acquisition and Domination census catalogs are source gameplay.
+            assert_eq!(
+                catalog.is_source_gameplay(),
+                game_type != 0,
+                "mode {game_type}"
+            );
+            assert!(!catalog.is_domination_gameplay());
+            assert!(catalog.has_frago_geometry());
+        }
+        // Any other source image (the v1.0 engine included) is refused.
+        for image in [
+            "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+            &"3".repeat(64),
+        ] {
+            let mut input = sabotage_with_frago(V212_POOL_CENSUS, 0);
+            input["source"]["source_image_sha256"] = image.into();
+            assert_eq!(
+                ObjectiveCatalog::from_json(&input.to_string())
+                    .unwrap_err()
+                    .to_string(),
+                "invalid_objective_catalog_identity"
+            );
+        }
+        // Census bindings with the initial-load scope are an Acquisition or Domination
+        // initial-load catalog: never gameplay, and refused for Sabotage.
+        let mut input = sabotage_with_frago(V212_POOL_CENSUS, 1);
+        input["source"]["source_image_sha256"] = RETAIL_V212_ENGINE_SHA256.into();
+        input["source"]["initial_load_scope"] = "pre_mission_start_before_dynamic_creation".into();
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "initial_objective_load_is_not_gameplay_qualification"
+        );
+        for object in input["objects"].as_array_mut().unwrap() {
+            object["initial_state"] = 0.into();
+        }
+        // Past the identity checks it is held to the initial-load rules, like v1.0's receipt.
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "frago_source_gameplay_required"
+        );
+        input["game_type"] = 0.into();
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "invalid_objective_catalog_identity"
+        );
+        input["game_type"] = 1.into();
+        input["source"]["initial_load_scope"] = "some_other_scope".into();
+        assert_eq!(
+            ObjectiveCatalog::from_json(&input.to_string())
+                .unwrap_err()
+                .to_string(),
+            "invalid_objective_catalog_identity"
+        );
     }
 
     #[test]

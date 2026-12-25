@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "format": "mag_native_match_targets",
+  "description": "Wave 3 ground lane: v1.0 retail engine places whose 2.12 counterparts the ground vehicle, APC/Escort turret, ground lifecycle and Helo damage projectors read. Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+  "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+  "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "functions": [
+    {
+      "name": "apc.ground_field_registration",
+      "v1_address": "0044a85c"
+    },
+    {
+      "name": "apc.vehicle_field_registration",
+      "v1_address": "00445e9c"
+    },
+    {
+      "name": "apc.angle_markup_widths",
+      "v1_address": "0043fc18"
+    },
+    {
+      "name": "apc.client_pool_registration",
+      "v1_address": "00071d58"
+    },
+    {
+      "name": "apc.sim_pool_registration",
+      "v1_address": "00909078"
+    },
+    {
+      "name": "apc.gunner_owner_selection",
+      "v1_address": "00872bf0"
+    },
+    {
+      "name": "apc.turret_owner_setter",
+      "v1_address": "0043d42c"
+    },
+    {
+      "name": "apc.named_seat_lookup",
+      "v1_address": "00701300"
+    },
+    {
+      "name": "apc.primary_inventory_setter",
+      "v1_address": "0087c2a0"
+    },
+    {
+      "name": "apc.inventory_slot_setter",
+      "v1_address": "0043b2a8"
+    },
+    {
+      "name": "apc.empty_inventory_initialization",
+      "v1_address": "00fcd488"
+    },
+    {
+      "name": "apc.equipped_version_gate",
+      "v1_address": "006dbeb8"
+    },
+    {
+      "name": "apc.mounted_shooter_item",
+      "v1_address": "007c7c14"
+    },
+    {
+      "name": "apc.mounted_shooter_gear",
+      "v1_address": "0086fab4"
+    },
+    {
+      "name": "apc.mounted_gear_slot",
+      "v1_address": "0086df20"
+    },
+    {
+      "name": "ground.property_factory_a",
+      "v1_address": "00470c44"
+    },
+    {
+      "name": "ground.property_factory_b",
+      "v1_address": "00470f34"
+    },
+    {
+      "name": "vehicle.property_factory_c",
+      "v1_address": "00ff44b8"
+    },
+    {
+      "name": "vehicle.property_factory_d",
+      "v1_address": "00ff4b68"
+    }
+  ],
+  "references": [],
+  "data": [
+    {
+      "name": "vehicle.destruction_material_penetration",
+      "v1_address": "01b3dc3c",
+      "kind": "toc_f32",
+      "functions": [
+        "00ff44b8",
+        "00ff4b68"
+      ]
+    },
+    {
+      "name": "helo.inherited_max_health",
+      "v1_address": "01b3db34",
+      "kind": "toc_f32"
+    }
+  ],
+  "sections": {
+    "ground_lifecycle": {
+      "destruction_material_penetration": "vehicle.destruction_material_penetration",
+      "property_factory_a": "ground.property_factory_a",
+      "property_factory_b": "ground.property_factory_b"
+    },
+    "helo_damage": {
+      "inherited_max_health": "helo.inherited_max_health",
+      "destruction_material_penetration": "vehicle.destruction_material_penetration"
+    },
+    "apc_seat_pose": {
+      "named_seat_lookup": "apc.named_seat_lookup"
+    },
+    "apc_wire_code": {
+      "ground_field_registration": "apc.ground_field_registration",
+      "vehicle_field_registration": "apc.vehicle_field_registration",
+      "angle_markup_widths": "apc.angle_markup_widths",
+      "client_pool_registration": "apc.client_pool_registration",
+      "sim_pool_registration": "apc.sim_pool_registration",
+      "gunner_owner_selection": "apc.gunner_owner_selection",
+      "turret_owner_setter": "apc.turret_owner_setter",
+      "named_seat_lookup": "apc.named_seat_lookup",
+      "primary_inventory_setter": "apc.primary_inventory_setter",
+      "inventory_slot_setter": "apc.inventory_slot_setter",
+      "empty_inventory_initialization": "apc.empty_inventory_initialization",
+      "equipped_version_gate": "apc.equipped_version_gate",
+      "mounted_shooter_item": "apc.mounted_shooter_item",
+      "mounted_shooter_gear": "apc.mounted_shooter_gear",
+      "mounted_gear_slot": "apc.mounted_gear_slot"
+    }
+  }
+}

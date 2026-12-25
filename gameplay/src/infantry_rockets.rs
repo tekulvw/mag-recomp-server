@@ -6,8 +6,6 @@ use serde_json::Value;
 use std::{collections::BTreeSet, time::Duration};
 
 const RETAIL_APPLICATION: u32 = 20231;
-const RETAIL_ELF_SHA256: &str = "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c";
-const RETAIL_GAME_SHA256: &str = "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f";
 const MAX_RULE_BYTES: usize = 1 << 20;
 const NATIVE_PROJECTILE_AGE_GRACE_SECONDS: f32 = 2.0;
 const STOCK_HEAVY_KIT: u8 = 2;
@@ -285,25 +283,26 @@ pub(crate) fn is_guided_launcher(items: &ItemCatalog, item_id: u16) -> bool {
 }
 
 impl Source {
+    /// Every identity names one build: the v1.0 engine, game archive and
+    /// native binding report, or the 2.12 engine, game archive and Armory.
     fn matches(&self, items: &ItemCatalog, native_elf: &str) -> bool {
         let Ok(combat) = items.retail_combat() else {
             return false;
         };
-        let provenance = combat.provenance();
-        self.retail_elf_sha256 == RETAIL_ELF_SHA256
-            && native_elf == RETAIL_ELF_SHA256
-            && self.retail_archive_sha256 == RETAIL_GAME_SHA256
-            && items.raw()["build"]["source_archive_sha256"].as_str() == Some(RETAIL_GAME_SHA256)
+        let Some(build) = crate::retail_build::by_engine(&self.retail_elf_sha256) else {
+            return false;
+        };
+        native_elf == build.engine
+            && self.retail_archive_sha256 == build.game_archive
+            && items.raw()["build"]["source_archive_sha256"].as_str() == Some(build.game_archive)
             && sha256_syntax(&self.native_proof_sha256)
-            && [
-                ("original_retail_elf_sha256", &self.retail_elf_sha256),
-                ("source_archive_sha256", &self.retail_archive_sha256),
-                ("catalog_sha256", &self.item_catalog_sha256),
-                ("binding_report_sha256", &self.item_bindings_sha256),
-                ("bootstrap_sha256", &self.bootstrap_sha256),
-            ]
-            .into_iter()
-            .all(|(key, value)| sha256_syntax(value) && provenance[key].as_str() == Some(value))
+            && build.combat_binds(
+                combat.provenance(),
+                &self.retail_archive_sha256,
+                &self.item_catalog_sha256,
+                &self.item_bindings_sha256,
+                &self.bootstrap_sha256,
+            )
     }
 }
 

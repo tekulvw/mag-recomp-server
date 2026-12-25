@@ -8,12 +8,24 @@ through direct Acquisition configuration and registered match profiles.
 A Sabotage match profile row sets `human_static_resupply` itself; its path
 resolves relative to the profile manifest, and the row needs its objective
 catalog and collision world.
+A 2.12 Interdiction row sets the same field; the catalog must come from the
+engine its `interdiction_config` source names as `native_image`. Its maps are
+the Raven, S.V.E.R. and Valor add-on levels. A 2.12 Escalation row does too,
+on the three Escalation add-on levels; the catalog must be of the level its
+`escalation_config` source names, and its `attacking_faction` is the faction of
+team 0.
 The supported Sabotage maps are Cosmodrome, Kennicott and Remote Comms. The
 supported Acquisition maps are Alaska Subpen, Panama and VOZ. The
 supported Domination maps are Baku, Canal and Unalaska.
 Omitting the field disables human static resupply. Use offline
 `--validate-catalogs` startup to verify the resource binding. The readiness output
 reports `human_static_resupply_validated`.
+
+A MAG 2.12 (protocol 1793) client names the same providers as family 45
+(`0x2d80_0000 | slot`). The 1793 transcoder renumbers the `0x020b` target to
+family 42 before the engine sees it, so a 2.12 world's catalog also lists
+family-42 targets (`entity_family` 42); a catalog that lists the 2.12 family-45
+IDs is refused.
 
 The worker uses the supplied catalog's exact family-42 target IDs and requires
 the matching map, mode, attacking faction, source ELF, spawn bytes, collision

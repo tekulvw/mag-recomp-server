@@ -13,12 +13,27 @@ import math
 from pathlib import Path
 import re
 import struct
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-RETAIL_SHA = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
-# Both retail ObjectiveProperties constructors load this f32 before the definition
-# property FRAGOBonusRange can replace it, including with an explicit zero.
+sys.path.insert(0, str(ROOT / 'tools/extraction'))
+import native_matcher  # noqa: E402
+import source_sets  # noqa: E402
+
+RETAIL_SHA = source_sets.identity(source_sets.V1, 'engine')
+V212_ENGINE_SHA = source_sets.identity(source_sets.V212, 'engine')
+WITNESS_LIMIT = 4 * 1024**2
+# v1.0: both retail ObjectiveProperties constructors load this f32 before the definition
+# property FRAGOBonusRange can replace it, including with an explicit zero. The 2.12 place
+# comes from the native witnesses (tools/extraction/native-targets, frago.default_radius).
 DEFAULT_RADIUS_VA = 0x1b3be68
+# The 2.12 install's game archive. Its lobby progression catalog is read from the
+# compiled 2.12 patch tables instead of the archive's text scripts. Its objective
+# catalogs are bound to the 2.12 engine by the pool census, never to the v1.0 image.
+V212_GAME_SHA = source_sets.identity(source_sets.V212, 'game_archive')
+V1_QUALIFICATIONS = {0: 'bounded_concurrent_token_slot_capture', 1: 'native_source_gameplay',
+                     2: 'native_source_gameplay'}
+V212_PROGRESSION_SOURCES = ('classes', 'equipment', 'headers')
 CATALOG_LIMIT = 8 * 1024**2
 AUTHORED_LIMIT = 64 * 1024**2
 ELF_LIMIT = 64 * 1024**2
@@ -186,14 +201,21 @@ def objective_position(obj, placement):
     return [authored_float(placement[axis], axis) for axis in axes]
 
 
-def project(objective_raw, authored_raw, progression_raw, default_radius):
-    """Project using a supplied native radius or a reader called on first use."""
+def project(objective_raw, authored_raw, progression_raw, default_radius, unbound=None, source_set=None):
+    """Project using a supplied native radius or a reader called on first use.
+
+    The radius is the selected source set's engine default: v1.0 reads it from the v1.0
+    engine, 2.12 from the 2.12 engine through the native witnesses. `source_set` (the CLI
+    always passes it) must agree with the authored archive's build.
+
+    A 2.12 map may author targets that its objective catalog does not network;
+    their tokens are appended to `unbound` (they cannot be tagged or held).
+    """
     objective = parse_document(objective_raw, CATALOG_LIMIT, 'objective catalog')
     authored = parse_document(authored_raw, AUTHORED_LIMIT, 'authored catalog')
     authored_sha = sha(authored_raw)
     source = objective['source']
     require(source['authored_catalog_sha256'] == authored_sha, 'Wrong authored catalog SHA256')
-    require(source['source_image_sha256'] == RETAIL_SHA, 'Wrong objective catalog source image')
 
     mode = objective['game_type']
     require(type(mode) is int and mode in MODE_CLASSES
@@ -202,9 +224,6 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
             and objective['protocol'] == 0x6cc and objective['entity_family'] == objective['network_type'] == 12,
             'Expected a retail Acquisition, Domination or Sabotage objective catalog')
     qualification = source.get('capture_qualification')
-    require(qualification == ('bounded_concurrent_token_slot_capture' if mode == 0
-                              else 'native_source_gameplay'),
-            'Expected a gameplay-qualified objective catalog')
     name = objective['map_name']
     require(isinstance(name, str) and name, 'Invalid objective catalog map name')
 
@@ -217,8 +236,24 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
             'Wrong retail progression catalog identity')
     archive = digest(authored_maps(authored)[0], 'authored source archive')
     xp_sources = progression['source_sha256']
-    require(xp_sources['game.psarc'] == archive, 'Wrong progression source archive')
-    digest(xp_sources['experience.zpr'], 'progression experience member')
+    require(isinstance(xp_sources, dict), 'Wrong progression source archive')
+    v212 = archive == V212_GAME_SHA
+    require(source_set is None or (source_set == source_sets.V212) == v212,
+            f'Authored archive is not from the {source_set} source set')
+    # The worker binds the FRAGO block to its objective catalog's engine identity: a 2.12 map's
+    # slots come from the 2.12 pool census on the 2.12 engine, a v1.0 map's from v1.0 evidence.
+    require(source['source_image_sha256'] == (V212_ENGINE_SHA if v212 else RETAIL_SHA),
+            'Wrong objective catalog source image')
+    require(qualification == (source_sets.V212_POOL_CENSUS if v212 else V1_QUALIFICATIONS[mode]),
+            'Expected a gameplay-qualified objective catalog')
+    if v212:
+        require(sorted(xp_sources) == list(V212_PROGRESSION_SOURCES),
+                'Wrong progression source archive for 2.12')
+        for member in V212_PROGRESSION_SOURCES:
+            digest(xp_sources[member], f'2.12 progression {member} member')
+    else:
+        require(xp_sources.get('game.psarc') == archive, 'Wrong progression source archive')
+        digest(xp_sources['experience.zpr'], 'progression experience member')
     vehicle_range = nonnegative_float32(progression['table']['FRAGOBonus_VehicleRange'], 'vehicle range')
 
     targets = source_instances(authored, mode, name)
@@ -227,7 +262,12 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
     slots = unique(objective['objects'], lambda row: row['object_index'], 'objective slot')
     require(slots and all(type(index) is int and 0 <= index < 128 for index in slots),
             'Invalid objective slot inventory')
-    require(bindings.keys() == targets.keys(), 'Incomplete or unexpected objective token inventory')
+    if v212:
+        require(bindings.keys() <= targets.keys(), 'Incomplete or unexpected objective token inventory')
+        if unbound is not None:
+            unbound.extend(f'0x{value:08x}' for value in sorted(targets.keys() - bindings.keys()))
+    else:
+        require(bindings.keys() == targets.keys(), 'Incomplete or unexpected objective token inventory')
 
     geometry = []
     for index, obj in sorted(slots.items()):
@@ -238,6 +278,9 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
             radius = authored_float(definition['FRAGOBonusRange'], 'FRAGOBonusRange')
             require(radius >= 0, 'Invalid authored FRAGOBonusRange: expected nonnegative f32')
         else:
+            # The native default comes from the selected build's engine; a 2.12 map without a
+            # selected source set (library use) cannot borrow the v1.0 one.
+            require(not v212 or source_set == source_sets.V212, 'Missing authored FRAGOBonusRange in a 2.12 map')
             if callable(default_radius):
                 default_radius = default_radius()
             radius = nonnegative_float32(default_radius, 'native objective radius')
@@ -247,7 +290,7 @@ def project(objective_raw, authored_raw, progression_raw, default_radius):
         'schema_version': 1, 'map_name': name, 'game_type': mode,
         'source': {'authored_catalog_sha256': authored_sha,
                    'progression_catalog_sha256': sha(progression_raw),
-                   'source_image_sha256': RETAIL_SHA},
+                   'source_image_sha256': source['source_image_sha256']},
         'vehicle_range': vehicle_range,
         'objectives': geometry,
     }
@@ -262,10 +305,22 @@ def read_bounded(path, limit):
     return raw
 
 
+def v212_default_radius(image, witnesses_raw):
+    """The 2.12 engine default, at the place the native witnesses located and re-read here."""
+    row = native_matcher.witness_section(parse_document(witnesses_raw, WITNESS_LIMIT, 'native witnesses'),
+                                         sha(image), 'frago')
+    value = elf_load_f32(image, int(row['places']['default_radius']['v212_address'], 16))
+    require(value == row['values']['default_radius'], 'Native witness radius differs from the 2.12 engine')
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     for name in ('objective-catalog', 'authored-catalog', 'progression-catalog', 'retail-elf', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--native-witnesses', type=Path,
+                        help='2.12 only: project-retail-native-witnesses.py output for this engine')
     parser.add_argument('--check', action='store_true', help='compare the generated bytes with the existing output')
     args = parser.parse_args()
     try:
@@ -274,12 +329,23 @@ def main():
         require(not output.is_relative_to(ROOT) and output not in {path.resolve() for path in inputs},
                 'Output must be outside the public checkout and inputs')
         image = read_bounded(args.retail_elf, ELF_LIMIT)
-        require(sha(image) == RETAIL_SHA, 'Wrong original retail ELF')
+        source_sets.check(args.source_set, 'engine', image)
+        if args.source_set == source_sets.V212:
+            require(args.native_witnesses is not None, '2.12 needs --native-witnesses for the engine default')
+            witnesses = read_bounded(args.native_witnesses, WITNESS_LIMIT)
+            radius = lambda: v212_default_radius(image, witnesses)  # noqa: E731
+        else:
+            require(args.native_witnesses is None, '--native-witnesses is for the 2.12 source set')
+            radius = lambda: elf_load_f32(image, DEFAULT_RADIUS_VA)  # noqa: E731
 
+        unbound = []
         projected = project(read_bounded(args.objective_catalog, CATALOG_LIMIT),
                             read_bounded(args.authored_catalog, AUTHORED_LIMIT),
                             read_bounded(args.progression_catalog, CATALOG_LIMIT),
-                            lambda: elf_load_f32(image, DEFAULT_RADIUS_VA))
+                            radius, unbound, args.source_set)
+        if unbound:
+            print(f'{parser.prog}: 2.12 authored targets absent from the objective catalog: '
+                  + ', '.join(unbound), file=sys.stderr)
         raw = (json.dumps(projected, indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             require(read_bounded(output, len(raw)) == raw, 'FRAGO rules differ from reproduction')

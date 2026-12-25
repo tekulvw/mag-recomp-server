@@ -41,3 +41,7 @@ represented-world query behavior.
 Original-input projection and scripted Engine replay qualify source behavior.
 They do not establish native flight, callback ordering or live-match acceptance.
 The maintainer reviews a live match and cuts releases manually.
+
+On 2.12 the rules are `mag_domination_frag_ground_areas_v2`, with the 2.12 Ground areas and the
+NonImpact-only attenuation. Placement counts come from the census-bound ground sources. See
+[native projectors](native-projectors.md#worker-212-hit-areas).

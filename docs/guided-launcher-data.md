@@ -33,3 +33,6 @@ uses the verified Ground, Helo and Hospital constructor fields. It does not
 claim later native property overwrites or substitute the authored vehicle
 placement offset. The existing stock launcher projector and catalog format are
 unchanged.
+
+For retail 2.12 (Supply Depot launchers, no skill grant, no v1.0 receipts) see
+[native-projectors.md](native-projectors.md), "2.12 guided launchers (Supply Depot)".

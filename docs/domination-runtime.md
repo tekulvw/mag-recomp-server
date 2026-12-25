@@ -9,7 +9,7 @@ which fills all 32 squads. Squad addresses are the same under both policies; see
 [spawn catalog capacity](extraction.md#spawn-catalog-capacity).
 
 ```sh
-python3 tools/extraction/build-retail-spawn-catalog.py \
+python3 tools/extraction/build-retail-spawn-catalog.py --source-set SET \
   --disc DISC --game-archive GAME --map MAP --active 0/0/0 \
   --attacking-faction FACTION --output SPAWNS
 ```
@@ -49,6 +49,17 @@ ordered authored parameters. It does not execute Lua. The Rust
 map-specific event hooks, immediate/delayed invocations and ordered state,
 score-rate and command-ability effects. Missing authored callbacks and empty
 ability targets are explicit diagnostic records.
+
+`--source-set` is required. For `retail-v2.12`:
+
+- The game archive must be the 2.12 script overlay.
+- The metadata must have been projected over that archive.
+- Every map must be the source set's clean level overlay.
+- Metadata that names any v1.0 identity is refused.
+
+The 2.12 scripts add the `MortarBarrage` and `ReconUAV` ability setters. The worker loads and runs
+them, but models neither ability: a toggle is recorded as `domination_ability_unmodelled` and sets no
+bit in the platoon's enabled mask.
 
 `Map::effects` reads the current state supplied by its caller for the entire
 invocation. State-change effects are desired-state requests and do not mutate
@@ -152,6 +163,23 @@ schema version 1, and these explicit source paths:
 
 - `controller`, `mission_start`, `sim_schedule` and `forward_spawns` bind the
   ordered native update and authored callback graph.
+  For a 2.12 catalog bound by a pool census (`capture_qualification:
+  v212_pool_census`), `mission_start` is the census objective layer
+  (`mag_v212_objective_slot_bindings`) the catalog names as both its binding
+  capture and its startup proof. It must come from the 2.12 engine and the
+  census joiner, be joined over the catalog's authored metadata, bind exactly
+  the catalog's objectives, and observe every one at mission start; the spawn
+  catalog's level must be the map's pinned 2.12 overlay and CLV. Each
+  authored-active objective requests the layer's mission-start state
+  (Inactive, Deactivated, Completed or Locked), which the joiner takes from the
+  2.12 engine's rule over the authored start, not from what the client held:
+  a client holds what its server sent. An authored-inactive objective gets no
+  request and must not have moved. A layer
+  without a mission-start phase, an unobserved Active flag, or any other
+  observed state is refused. The `sim_schedule` keeps its format and names
+  the 2.12 engine and the census layer as `client_source_bindings_sha256`;
+  `tools/extraction/project-retail-v212-domination-sim-schedule.py` writes it
+  per census row (see docs/native-projectors.md).
 - `structural_effects` and `sequence_assets` bind both Structural and SecureHold
   sequence collision, explosions and area damage.
 - `initial_assignments` binds initial manual-tag and FRAGO state.

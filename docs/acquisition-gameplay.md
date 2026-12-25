@@ -281,6 +281,9 @@ It writes six new Ground documents, a new APC turret document and an Escort
 document rebound to those new Ground bytes. Keep the inputs and prior output
 directories for reproduction. The projector consumes qualified external
 evidence and does not extract retail vehicle properties itself.
+It takes a required `--source-set`; `retail-v2.12` also requires the 2.12 APC
+turret proof (`--apc-turret-proof`) and takes each faction's passenger seats and
+capacity from its authored facts instead of seats 2–9 and capacity 8.
 
 Seat 0 uses the existing Ground driver authority and bounded motion policy.
 Seat 1 uses turret-zero primary authority. Reinforcement still selects from
@@ -344,6 +347,21 @@ model. Each field hospital takes the lowest free family-13 index in spawn
 order. It also writes the promoted spawn catalog; rebind every resource that
 pins the old catalog's SHA-256. The client's acceptance of these emplacements
 (seating and exits on a live client) remains a lab check.
+
+The tool needs `--source-set`.
+
+- With `retail-v2.12`, `--vehicle-slots` (a `mag_v212_server_vehicle_slots`
+  layer, see [native-projectors.md](native-projectors.md)) replaces the
+  allocation model. Each field hospital takes the emplacement index our server's
+  own numbering gives its spawn point; the client accepts any free one.
+- `--mode allocation` writes only that allocation for one map.
+- The spawn catalog must be bound by a 2.12 pool census. The numbering must have
+  every type-8 point of the catalog, made for the same family-39 spawn slot.
+- The 2.12 Domination mode (and the 2.12 Acquisition mode, when given them
+  instead of `--field-hospitals` / `--seat-reference`) takes the 2.12 placer
+  sources of `project-retail-v212-hospital-placer.py`: placer inputs, static
+  exit clearance and passenger pose. See "2.12 field-hospital placer sources" in
+  `docs/native-projectors.md`.
 
 ### Field-hospital turrets
 
@@ -420,7 +438,7 @@ and nobody can drop. `tools/extraction/project-retail-acquisition-lalo.py`
 promotes them to `kind: "parachute"`:
 
 ```sh
-python3 tools/extraction/project-retail-acquisition-lalo.py \
+python3 tools/extraction/project-retail-acquisition-lalo.py --source-set SET \
   --catalog SPAWNS --source SPAWN_EXTRACTION --output OUTPUT
 ```
 
