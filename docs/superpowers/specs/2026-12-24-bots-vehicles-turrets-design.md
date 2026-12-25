@@ -1,6 +1,6 @@
 # Bots drive vehicles and man turrets, and players can take over
 
-Status: draft for approval. Retail 2.12 only (`codex/retail-v2.12`).
+Status: approved 2026-12-24. Retail 2.12 only (`codex/retail-v2.12`).
 
 ## Why
 
