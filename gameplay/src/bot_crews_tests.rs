@@ -3283,18 +3283,26 @@ fn a_walk_whose_second_record_fails_is_not_over() {
             assert!(now < 60_000, "{reason}");
         }
         now -= 50;
-        // Room for all the records before that one.
         let log = String::from_utf8(engine.writer.clone()).unwrap();
-        let limit = log
+        let before_last: Vec<_> = log
             .split_inclusive('\n')
             .take_while(|line| !line.contains("\"bot_crew_unreachable\""))
-            .map(str::len)
-            .sum::<usize>();
+            .collect();
+        // What the crews wrote in that tick before their last record.
+        let tick_ms = format!("\"timestamp_ms\":{now},");
+        let crews = before_last
+            .iter()
+            .rev()
+            .take_while(|line| line.contains("\"op\":\"bot_crew_") && line.contains(&tick_ms));
+        let room = crews.map(|line| line.len()).sum::<usize>();
+        assert!(before_last.last().unwrap().contains("bot_crew_released"));
         let mut engine = prepare();
         until(&mut engine, now);
         let before = whole(&engine);
         let released = records(&engine, "bot_crew_released").len();
-        engine.max_log = limit as u64;
+        // Room for all but the last record, counted from this run's own log:
+        // other records hold measured times, so the two logs differ in length.
+        engine.max_log = (engine.writer.len() + room) as u64;
         let refused = engine.tick_bot_crews(at(now), 1);
         assert_eq!(refused, Err("log_limit_reached"), "{reason}");
         let rows = records(&engine, "bot_crew_released");
