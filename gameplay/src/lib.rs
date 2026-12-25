@@ -3255,9 +3255,15 @@ impl<W: Write> Engine<W> {
                 self.sync_escalation_forward_spawns(now)?;
                 self.interdiction = interdiction;
                 self.v212 = dialect;
+                // Players still on a finished match's results keep their holds.
+                let old_holds = self.v212_holds.take();
                 self.v212_holds = dialect.map(|d| {
-                    protocol_v212::hold::Holds::new(d.config().hold)
-                        .with_deferred_delay(d.config().defer_delay)
+                    let holds = protocol_v212::hold::Holds::new(d.config().hold)
+                        .with_deferred_delay(d.config().defer_delay);
+                    match old_holds {
+                        Some(old) => holds.with_kept(old, |id| self.results_owner(id).is_some()),
+                        None => holds,
+                    }
                 });
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;

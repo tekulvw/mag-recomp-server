@@ -22,6 +22,8 @@ movement, combat, repair, leadership or spawn request reaches the new world.
 Authenticated time/ping, exact old NAK replay and release remain available.
 Archived event replies use the original wire profile and terminal identity;
 duplicate reward ACKs do not announce a successor's terminal metadata.
+On 2.12 worlds `configure_match` starts new snapshot holds, but a retained actor
+keeps its own: it entered the game before and does not send EnterGame again.
 
 Horizon gives each cohort a separate DME membership and player-slot allocator,
 sharing only the registered wire WorldId, clock and existing worker subscription.

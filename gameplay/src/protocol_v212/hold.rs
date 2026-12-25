@@ -156,6 +156,20 @@ impl<T> Holds<T> {
     pub fn mode(&self) -> Hold {
         self.mode
     }
+    /// Takes over the reservations of `old` that `keep` names, with their
+    /// stage and what still waits for them. A new match starts new holds, but
+    /// players on the results of the finished one entered the game long ago
+    /// and never send EnterGame again.
+    pub fn with_kept(mut self, old: Self, keep: impl Fn(&str) -> bool) -> Self {
+        let kept = old.recipients.into_iter().filter(|(id, _)| keep(id));
+        self.recipients.extend(kept);
+        self
+    }
+    /// The reservations with an entry.
+    #[cfg(test)]
+    pub fn reservations(&self) -> Vec<&str> {
+        self.recipients.keys().map(String::as_str).collect()
+    }
     /// Forget a reservation (a new reserve or a release).
     pub fn forget(&mut self, reservation_id: &str) {
         self.recipients.remove(reservation_id);
@@ -356,6 +370,25 @@ mod tests {
                 Err("invalid_v212_snapshot_delay")
             );
         }
+    }
+
+    #[test]
+    fn a_new_match_keeps_only_the_named_reservations() {
+        let mode = Hold::GameStateThenEnter(ms(1_500));
+        let mut old = Holds::new(mode);
+        for id in ["results", "waiting", "gone"] {
+            old.offer(id, (1, 1), true, None, ms(0));
+        }
+        old.entered("results");
+        old.entered("gone");
+        let mut holds = Holds::new(mode).with_kept(old, |id| id != "gone");
+        assert_eq!(holds.reservations(), ["results", "waiting"]);
+        // What waited goes out first, then new messages at once.
+        assert_eq!(holds.drain(ms(50), 10, 100).0, [1]);
+        assert_eq!(holds.offer("results", (2, 1), true, None, ms(60)), Some(2));
+        // The others wait for their own EnterGame.
+        assert_eq!(holds.offer("waiting", (3, 1), true, None, ms(60)), None);
+        assert_eq!(holds.offer("gone", (4, 1), true, None, ms(60)), None);
     }
 
     #[test]
