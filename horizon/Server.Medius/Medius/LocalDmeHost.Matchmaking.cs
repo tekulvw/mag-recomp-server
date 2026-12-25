@@ -64,6 +64,32 @@ namespace Server.Medius
             }
         }
 
+        // The last map per account, shared by the local worlds (MagMapHistory); null when repeats are not avoided.
+        MagMapHistory _mapHistory;
+
+        /// <summary>Has this world avoid giving a player the map they were last put on when it forms a new match,
+        /// and record the map it admits each player to. Call before start; null leaves the world unchanged.</summary>
+        public void AvoidMapRepeats(MagMapHistory history)
+        {
+            if (history == null) return;
+            lock (_gate)
+            {
+                if (_started) throw new InvalidOperationException("Map history must be set before the world starts.");
+                _mapHistory = history;
+            }
+        }
+
+        // The last map of each queued human, by ticket, for a new formation (under _gate); null when repeats
+        // are not avoided.
+        IReadOnlyDictionary<string,string> QueuedLastMaps()
+        {
+            if (_mapHistory == null) return null;
+            var maps = new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach (var entry in _humanQueue.Snapshot())
+                if (_mapHistory.LastMap(entry.Owner) is { } map) maps[entry.Human.TicketId] = map;
+            return maps;
+        }
+
         // At the worker's hello: a pin must name a profile this world offers, or the world does not start.
         void CheckDevelopmentProfilePin()
         {
@@ -400,7 +426,7 @@ namespace Server.Medius
                         string pin=DevelopmentProfilePin();
                         var selection=MagFactionMatchmaking.Select(_humanQueue.Snapshot().Select(e=>e.Human).ToArray(),
                             _matchProfiles,PlacementStartup.MinimumPlayers,maximum,PlacementTeamMinima,RandomNumberGenerator.GetInt32,
-                            preferQueuedOpponent:_options.GameplayProtocol==1793,pinnedProfileId:pin);
+                            preferQueuedOpponent:_options.GameplayProtocol==1793,pinnedProfileId:pin,lastMaps:QueuedLastMaps());
                         if(selection==null)return;
                         if(!AdvanceTerminalCohort())return;
                         _formedProfile=selection.Profile;_formationId=Id();
@@ -507,7 +533,9 @@ namespace Server.Medius
                     var reply=await JoinAsync(ticket.Value.Session,ticket.Value.Request,ticket.Value.Notify,TicketCurrent);
                     bool current;lock(_gate){current=_humanQueue.IsCurrent(ticket)&&ticket.Value.Alive;
                         if(InRegistry||reply.Result!=6||!current)_humanQueue.Remove(ticket);
-                        if(reply.Result==0){_formationEverAdmitted=true;_registryFormationStaged=false;}}
+                        if(reply.Result==0){_formationEverAdmitted=true;_registryFormationStaged=false;
+                            // Late joiners too: this is the map they are on now.
+                            if(current)_mapHistory?.Record(ticket.Owner,MagFactionMatchmaking.MapKeys(_matchProfiles)[profile.ProfileId]);}}
                     if(!current&&reply.Result==0)
                     {
                         await ReleaseCancelledQueueAdmissionAsync(ticket.Value.Session, ticket.Value.Request);

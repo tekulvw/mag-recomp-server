@@ -1538,6 +1538,35 @@ Acquisition:
   again every 10 s. Each extra world's admin name (kill, status) is its mode
   name above, and the status mode is `local-worlds`.
 
+### No map twice in a row
+
+A player who starts a new match should not get the map they just played. Medius
+remembers, per account, the last map it admitted the player to (forming the match
+or joining it late) and prefers another when a 2.12 local world forms a match
+(`MagMapHistory`, `MagFactionMatchmaking.Select`):
+
+- Among the matches that can form now, those on the oldest queued human's last map
+  are left out. Of the rest, the ones repeating a map for the fewest other seated
+  humans are kept. The opponent, side and Escalation map are then drawn as before.
+- It never delays or refuses a match, and never seats fewer humans: when every
+  match that can form repeats, the map repeats.
+- An opponent faction with humans queued is chosen first; only the map within that
+  pairing is narrowed. A development pin (below) also wins. Joining a running match
+  is unchanged.
+- There is one last map per account across all modes. It is kept in memory for the
+  4096 most recently admitted accounts, and a Medius restart forgets it.
+- A worker's rows do not name their map, so the map is taken from the row. In the
+  two-team modes it is the defending faction's home map in that mode, whichever
+  faction attacks (a worker always sends the map's owner as the defender). When a
+  mode has several rows for one ordered pair, their position among that pair's rows
+  tells the maps apart, so list the maps in the same order for every pair; these
+  rows are then drawn at random instead of the first always being used. Every
+  Escalation row is its own map.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAG_V212_AVOID_MAP_REPEATS` | unset (on) | Unset, empty or `1`: on for the 2.12 local worlds (never with `MAG_WORLD_REGISTRY`, nor for 1740). `0` turns it off: matches are chosen without looking at earlier maps. Any other value refuses to start. Startup logs `2.12 avoid map repeats: on` or `off`. |
+
 ### Development profile pin (opt-in)
 
 Each world picks, at random, among the match profiles that serve the oldest
