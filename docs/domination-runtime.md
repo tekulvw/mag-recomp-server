@@ -250,13 +250,14 @@ A player on foot may board a hospital (bunker) near one of its authored mount
 points. Each has an authored radius. The server knows the player's feet
 position and accepts the request when, for at least one mount point:
 
-- the feet are, measured horizontally, no farther from it than its radius plus
-  1.0 m, and
-- the mount point is on the player's level: not below the feet, and at most 2.7 m
-  above them.
+- the mount point is level with the feet or at most 2.7 m above them, and the
+  feet are, measured horizontally, no farther from it than its radius plus
+  1.0 m, or
+- the feet are above the mount point (in a jump, on a crate) and no farther from
+  it than its radius, measured in a straight line.
 
-So with a radius of 2 m a player may board from up to 3 m away, but not from the
-bunker's roof or from a floor below. Everyone else gets
+So with a radius of 2 m a player may board from up to 3 m away, but not from a
+floor below. Everyone else gets
 `bunker_mount_position_unavailable_or_out_of_range`. A wall in between is not
 checked.
 

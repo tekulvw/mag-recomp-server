@@ -263,9 +263,8 @@ pub struct IndexedHospital<'a> {
 /// client offered it up to 0.4 m past.
 const BOARDING_MARGIN_M: f32 = 1.0;
 /// How high above a player's feet a mount point on the same level may be. The
-/// ground around a bunker is uneven; the bunker's roof is above the point, and a
-/// floor below is farther down than this.
-const MOUNT_ABOVE_FEET_M: std::ops::RangeInclusive<f32> = 0.0..=2.7;
+/// ground around a bunker is uneven; a floor below is farther down than this.
+const MOUNT_ABOVE_FEET_M: f32 = 2.7;
 
 impl IndexedHospital<'_> {
     /// Original hospital passenger seats use the vehicle transform directly
@@ -293,7 +292,8 @@ impl IndexedHospital<'_> {
 
     /// Whether a player with its feet at `position` may board from there: beside
     /// a mount point, no farther than its authored radius and
-    /// [`BOARDING_MARGIN_M`], and on its level ([`MOUNT_ABOVE_FEET_M`]).
+    /// [`BOARDING_MARGIN_M`], and at most [`MOUNT_ABOVE_FEET_M`] below it. With
+    /// the feet above the point (a jump, a crate), they must be within its radius.
     ///
     /// The client decides where it offers boarding, by a rule that is not
     /// known, so this is server policy (docs/domination-runtime.md). It
@@ -302,9 +302,14 @@ impl IndexedHospital<'_> {
         self.mount_points
             .iter()
             .zip(self.mount_radii)
-            .any(|(&[x, y, z], radius)| {
-                (position.x - x).hypot(position.z - z) <= radius + BOARDING_MARGIN_M
-                    && MOUNT_ABOVE_FEET_M.contains(&(y - position.y))
+            .any(|(&[x, y, z], &radius)| {
+                let beside = (position.x - x).hypot(position.z - z);
+                let above_feet = y - position.y;
+                if above_feet < 0. {
+                    beside.hypot(above_feet) <= radius
+                } else {
+                    beside <= radius + BOARDING_MARGIN_M && above_feet <= MOUNT_ABOVE_FEET_M
+                }
             })
     }
 }

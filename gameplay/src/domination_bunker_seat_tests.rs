@@ -260,8 +260,8 @@ fn the_height_of_the_mount_point_does_not_shorten_the_reach_on_the_bunkers_level
 #[test]
 fn a_mount_point_on_another_level_stays_out_of_reach() {
     for game_type in [1, 2] {
-        // From a floor below, then from the bunker's roof or higher ground.
-        for mount_above_feet in [2.72, 3.0, 6.0, -0.02, -0.5, -2.0, -3.5] {
+        // From a floor below, then from high above.
+        for mount_above_feet in [2.72, 3.0, 6.0, -2.02, -2.5, -3.5] {
             for beside in [0., 1.0, 2.38] {
                 assert_eq!(
                     board_from(game_type, beside, mount_above_feet),
@@ -270,6 +270,27 @@ fn a_mount_point_on_another_level_stays_out_of_reach() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_player_with_its_feet_above_the_mount_point_boards_within_the_radius() {
+    for game_type in [1, 2] {
+        // In a jump, or on a crate, a step or a wreck.
+        assert_eq!(board_from(game_type, 1.5, -0.5), Ok(()));
+        assert_eq!(board_from(game_type, 1.7, -1.0), Ok(()));
+        assert_eq!(board_from(game_type, 0., -1.98), Ok(()));
+        // The distance from the feet counts, without the margin.
+        assert_eq!(board_from(game_type, 1.77, -1.0), Err(OUT_OF_RANGE.into()));
+        assert_eq!(board_from(game_type, 2.02, -0.02), Err(OUT_OF_RANGE.into()));
+    }
+}
+
+#[test]
+fn a_player_high_above_the_mount_point_stays_out_of_reach() {
+    for game_type in [1, 2] {
+        assert_eq!(board_from(game_type, 0., -2.5), Err(OUT_OF_RANGE.into()));
+        assert_eq!(board_from(game_type, 1.5, -2.5), Err(OUT_OF_RANGE.into()));
     }
 }
 
