@@ -886,8 +886,11 @@ impl<W: Write> Engine<W> {
                 if now.saturating_sub(progress_at) >= STALL
                     || now.saturating_sub(post.way.set_out) >= LONGEST_WALK
                 {
-                    self.end_walk(post, crew, "no_progress", now, wall)?;
-                    return self.fail_to_reach(post, crew, "no_progress", now, wall);
+                    let reason = "no_progress";
+                    self.record_release(post, crew, reason, now, wall)?;
+                    self.fail_to_reach(post, crew, reason, now, wall)?;
+                    self.walk_ended(post, crew, reason, now);
+                    return Ok(());
                 }
                 let wait = REPLAN[post.way.replans.min(REPLAN.len() - 1)];
                 let since = post.way.stopped_since.unwrap_or(now);
@@ -1023,12 +1026,13 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<(), &'static str> {
         let reason = Dropped::ExitsClosed.name();
-        self.end_walk(post, crew, reason, now, wall)?;
+        self.record_release(post, crew, reason, now, wall)?;
         let world = self.bunker_world.as_ref();
         let hospital = post.hospital().and_then(|index| world?.hospital(index));
         let open = |exit| !post.closed.contains(&exit);
         if hospital.is_some_and(|own| own.exit_policy.candidate_positions().any(open)) {
             post.duty = Duty::Open { retry_at: now };
+            self.walk_ended(post, crew, reason, now);
             return Ok(());
         }
         self.record(
@@ -1040,6 +1044,7 @@ impl<W: Write> Engine<W> {
         post.closed.clear();
         let retry_at = now.saturating_add(UNREACHABLE_REST);
         post.duty = Duty::Open { retry_at };
+        self.walk_ended(post, crew, reason, now);
         Ok(())
     }
 
@@ -1155,8 +1160,8 @@ impl<W: Write> Engine<W> {
                 let mut row = Self::release_row(post, crew, "gun_refused", now);
                 row["code"] = json!(code);
                 self.record(row, wall)?;
-                self.release_walker(crew, now);
                 self.fail_to_reach(post, crew, code, now, wall)?;
+                self.release_walker(crew, now);
                 // The next bot would be refused as well, unless this passes.
                 let after = now.saturating_add(YIELD);
                 if let Duty::Open { retry_at } = &mut post.duty {
@@ -1188,6 +1193,14 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<(), &'static str> {
         self.record_release(post, crew, reason, now, wall)?;
+        self.walk_ended(post, crew, reason, now);
+        Ok(())
+    }
+
+    /// The part of [`Self::end_walk`] after its record. Where a second record
+    /// belongs to the same end, this waits for it: failing, it must not leave
+    /// a bot that has stopped with a post it walks to.
+    fn walk_ended(&mut self, post: &Post, crew: Crew, reason: &'static str, now: Duration) {
         self.release_walker(crew, now);
         let for_player = matches!(reason, "player_took_gun" | "player_aboard");
         if let Some(index) = post.hospital().filter(|_| !for_player) {
@@ -1198,7 +1211,6 @@ impl<W: Write> Engine<W> {
             };
             self.bot_crews.note_no_route(crew, index, ended);
         }
-        Ok(())
     }
 
     fn release_walker(&mut self, crew: Crew, now: Duration) {
@@ -1242,7 +1254,8 @@ impl<W: Write> Engine<W> {
     }
 
     /// `crew` cannot get to `post`: it is not sent there again in this life.
-    /// After [`FAILURES_TO_REST`] bots the post rests.
+    /// After [`FAILURES_TO_REST`] bots the post rests, which is recorded: call
+    /// it before the bot is told.
     fn fail_to_reach(
         &mut self,
         post: &mut Post,

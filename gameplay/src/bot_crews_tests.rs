@@ -3221,6 +3221,78 @@ fn a_step_that_cannot_be_recorded_is_not_taken() {
     }
 }
 
+/// The last walk before a gun rests writes two records.
+#[test]
+fn a_walk_whose_second_record_fails_is_not_over() {
+    let ends: [(&str, fn() -> World); 3] = [
+        ("no_progress", || {
+            let mut engine = staffed(2, &[(16, 18., 30.), (17, 18., 32.), (18, 18., 34.)]);
+            destroy(&mut engine, 6);
+            engine
+        }),
+        ("gun_refused", || {
+            let bots = [
+                (16, 22., 20.),
+                (17, 22., 21.),
+                (18, 21., 20.),
+                (19, 5., 50.),
+            ];
+            let mut engine = staffed(2, &bots);
+            destroy(&mut engine, 6);
+            engine.seat_bot(23, 5, 0, "test", at(900), 1).unwrap();
+            engine
+        }),
+        ("exits_closed", || {
+            let mut engine = behind_the_shell(&[(16, 40., 20.5), (17, 40., 21.)]);
+            obstruct(&mut engine, &[[25.7, 19., 26., 22.], [25., 33., 31., 33.3]]);
+            engine
+        }),
+    ];
+    for (reason, prepare) in ends {
+        // Only these bots move by themselves.
+        let moves = reason == "exits_closed";
+        let until = |engine: &mut World, end: u64| {
+            for ms in (1000..end).step_by(50) {
+                if moves {
+                    run(engine, ms, ms, |_| false);
+                } else {
+                    tick(engine, ms);
+                }
+            }
+        };
+        let mut engine = prepare();
+        let mut now = 1000;
+        while records(&engine, "bot_crew_unreachable").is_empty() {
+            if moves {
+                run(&mut engine, now, now, |_| false);
+            } else {
+                tick(&mut engine, now);
+            }
+            now += 50;
+            assert!(now < 60_000, "{reason}");
+        }
+        now -= 50;
+        // Room for all the records before that one.
+        let log = String::from_utf8(engine.writer.clone()).unwrap();
+        let limit = log
+            .split_inclusive('\n')
+            .take_while(|line| !line.contains("\"bot_crew_unreachable\""))
+            .map(str::len)
+            .sum::<usize>();
+        let mut engine = prepare();
+        until(&mut engine, now);
+        let before = whole(&engine);
+        let released = records(&engine, "bot_crew_released").len();
+        engine.max_log = limit as u64;
+        let refused = engine.tick_bot_crews(at(now), 1);
+        assert_eq!(refused, Err("log_limit_reached"), "{reason}");
+        let rows = records(&engine, "bot_crew_released");
+        assert_eq!(rows.len(), released + 1, "{reason}");
+        assert_eq!(rows[released]["reason"], reason);
+        assert_eq!(whole(&engine), before, "{reason}");
+    }
+}
+
 /// Put `bot` at `to`, on foot, with nothing begun there.
 fn put(engine: &mut World, bot: u16, to: [f32; 3]) {
     stand_walker(engine, bot, to);
