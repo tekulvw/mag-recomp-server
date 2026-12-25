@@ -8,16 +8,8 @@
 //! and of a teammate on foot, and [`VEHICLE_SHORT_M`] short of another vehicle.
 //! Enemies on foot are run over.
 //!
-//! Players come first. One who may have the wheel and is aboard, or within
-//! [`COMPANY_M`] on foot, sees the driver in a seat in the back, because a
-//! client asks for no seat that is taken. One who comes nearer on foot brings
-//! the vehicle to walking pace, at most [`SLOWS_AT_MOST`] per approach, and one
-//! who was just given a seat holds it still for [`BOARDING`]. A player who
-//! takes the wheel ends the trip in the same event.
-//!
-//! The server moves the vehicle, so each client that has it is sent one pose a
-//! tick, and none while it stands. One on its deploy screen gets the present
-//! pose when it is back.
+//! `players` is what it does for the players round the vehicle, `clients` what the
+//! clients are told of it.
 //!
 //! A trip names its vehicle and its driver with their generations and ends when
 //! either is gone. Every step that something depends on is recorded before it is
@@ -39,6 +31,10 @@ use std::{
     sync::Arc,
 };
 
+#[path = "bot_vehicles_clients.rs"]
+mod clients;
+#[path = "bot_vehicles_players.rs"]
+mod players;
 #[path = "bot_vehicles_road.rs"]
 mod road;
 #[path = "bot_vehicles_survey.rs"]
@@ -54,21 +50,6 @@ const VEHICLE_SHORT_M: f64 = 3.0;
 const LOOKS_BEYOND_M: f64 = 3.0;
 /// Half width and half length of a vehicle no road is prepared for.
 const UNKNOWN_BODY: [f64; 2] = [1.8, 3.7];
-/// A player on foot this near may want the wheel.
-const COMPANY_M: f32 = 10.0;
-/// The driver is shown at the wheel again this long after the last of them.
-const ALONE_AFTER: Duration = Duration::from_secs(3);
-/// A player who walks towards the vehicle this fast (m/s) is coming.
-const COMES_MPS: f32 = 1.0;
-/// One who stands this near the body may be about to get in.
-const BOARDS_FROM_M: f64 = 2.0;
-/// How long it is measured over.
-const MEASURED_OVER: Duration = Duration::from_millis(250);
-/// How long it goes at walking pace for one approach. The next one begins when
-/// the player has been farther than [`COMPANY_M`] for [`ALONE_AFTER`].
-const SLOWS_AT_MOST: Duration = Duration::from_secs(10);
-/// How long it stands for a player who was just given a seat.
-const BOARDING: Duration = Duration::from_secs(2);
 /// How often a delivery is asked for.
 const ASKS_EVERY: Duration = Duration::from_secs(1);
 /// The least time between two records of what a trip waits for.
@@ -127,29 +108,6 @@ impl Wait {
     }
 }
 
-/// A player on foot near the vehicle who may have its wheel.
-struct Near {
-    seen_at: Duration,
-    /// When and where it was at the last measurement.
-    measured: (Duration, CharacterPosition),
-    /// When it last walked towards the vehicle.
-    came_at: Option<Duration>,
-    /// Whether it is within [`BOARDS_FROM_M`] now.
-    beside: bool,
-    /// When it was first one or the other.
-    slows_since: Option<Duration>,
-}
-
-impl Near {
-    fn slows(&self, now: Duration) -> bool {
-        let within = |since: Option<Duration>, time| {
-            since.is_some_and(|since| now.saturating_sub(since) < time)
-        };
-        within(self.slows_since, SLOWS_AT_MOST)
-            && (self.beside || within(self.came_at, ALONE_AFTER))
-    }
-}
-
 pub(crate) struct Trip {
     pub vehicle: Key,
     pub driver: Crew,
@@ -164,7 +122,7 @@ pub(crate) struct Trip {
     shown: Option<OwnerDynamics>,
     /// What the last record said it waits for, and when.
     told: (Option<Wait>, Duration),
-    near: BTreeMap<u16, Near>,
+    near: BTreeMap<u16, players::Near>,
     company_at: Option<Duration>,
     /// When the delivery was last asked for, and the answer.
     asked: Option<(Duration, Result<(), &'static str>)>,
@@ -449,30 +407,6 @@ impl<W: Write> Engine<W> {
         self.bot_vehicles = Vehicles::default();
     }
 
-    /// A player was given a seat in this event: the wheel ends the trip, any
-    /// other holds the vehicle until the player is in.
-    pub(crate) fn player_took_vehicle_seat(
-        &mut self,
-        seat: PassengerSeat,
-        now: Duration,
-        wall: u64,
-    ) -> Result<(), &'static str> {
-        let vehicle = seat.vehicle_index;
-        let wheel = self.ground_driver_seat(vehicle).map(|wheel| wheel.seat);
-        let player = self.active.as_ref().map(|actor| actor.reservation.player);
-        if wheel == Some(seat.seat) {
-            self.bot_vehicles.starting.retain(|s| s.vehicle != vehicle);
-            if self.bot_vehicles.trips.contains_key(&vehicle) {
-                self.end_trip(vehicle, "player_took_wheel", now, wall)?;
-            }
-        } else if let Some(player) = player {
-            let boarding = &mut self.bot_vehicles.boarding;
-            boarding.retain(|_, (_, until)| now < *until);
-            boarding.insert(vehicle, (player, now + BOARDING));
-        }
-        Ok(())
-    }
-
     /// The vehicle of a trip while it can be driven.
     fn current(&self, vehicle: Key) -> Option<&ground::Vehicle> {
         let current = self.ground_runtime.as_ref()?.get(vehicle.index)?;
@@ -705,95 +639,6 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    /// Look which players who may have the wheel are aboard or near, and
-    /// return the one it goes slowly for.
-    fn look_for_players(&self, trip: &mut Trip, now: Duration) -> Option<u16> {
-        let index = trip.vehicle.index;
-        let wheel = self.ground_driver_seat(index)?.seat;
-        let place = self.current(trip.vehicle)?.pose.position;
-        let body = trip.drive.outline(trip.drive.along());
-        let far = |at: CharacterPosition| {
-            let across = (at.x - place.x).hypot(at.z - place.z);
-            across.hypot(at.y - place.y)
-        };
-        for near in trip.near.values_mut() {
-            near.beside = false;
-        }
-        for actor in self.active.iter().chain(self.peers.values()) {
-            let aboard = actor
-                .ground_seat
-                .is_some_and(|seat| seat.vehicle_index == index);
-            let on_foot = actor
-                .tracking
-                .sample
-                .filter(|_| events::on_foot_in_the_world(actor))
-                .map(|sample| sample.position)
-                .filter(|at| far(*at) <= COMPANY_M);
-            if !aboard && on_foot.is_none() || !self.may_have_ground_seat(actor, index, wheel, now)
-            {
-                continue;
-            }
-            trip.company_at = Some(now);
-            let Some(at) = on_foot else { continue };
-            let near = trip.near.entry(actor.reservation.player).or_insert(Near {
-                seen_at: now,
-                measured: (now, at),
-                came_at: None,
-                beside: false,
-                slows_since: None,
-            });
-            near.seen_at = now;
-            let over = now.saturating_sub(near.measured.0);
-            if over >= MEASURED_OVER {
-                // Both to where the vehicle is now, so its own way is no part of it.
-                let nearer = (far(near.measured.1) - far(at)) / over.as_secs_f32();
-                near.measured = (now, at);
-                if nearer >= COMES_MPS {
-                    near.came_at = Some(now);
-                }
-            }
-            near.beside = f64::from((at.y - place.y).abs()) <= road::LEVEL_M
-                && gap(&body, [at.x.into(), at.z.into()]) <= BOARDS_FROM_M;
-            if near.beside || near.came_at == Some(now) {
-                near.slows_since.get_or_insert(now);
-            }
-        }
-        trip.near
-            .retain(|_, near| now.saturating_sub(near.seen_at) < ALONE_AFTER);
-        let mut near = trip.near.iter();
-        near.find(|(_, near)| near.slows(now))
-            .map(|(&player, _)| player)
-    }
-
-    /// Show the driver in the back while a player might want the wheel. If it
-    /// can't be shown there now, it is tried again in the next tick.
-    fn show_driver(&mut self, trip: &Trip, now: Duration, wall: u64) -> Result<(), &'static str> {
-        let index = trip.vehicle.index;
-        let company = trip
-            .company_at
-            .is_some_and(|at| now.saturating_sub(at) < ALONE_AFTER);
-        let driver = self.bot_registry.bots.get(&trip.driver.bot);
-        let Some(held) = driver.and_then(|bot| bot.seat) else {
-            return Ok(());
-        };
-        let Some(wheel) = held.ground().filter(|_| held.shown_at.is_some() != company) else {
-            return Ok(());
-        };
-        let back = self.free_ground_passenger_seat(index).filter(|_| company);
-        if back.is_some() != company {
-            return Ok(());
-        }
-        let Ok(change) = self.plan_ground_boarding(trip.driver.bot, wheel, back, now) else {
-            return Ok(());
-        };
-        let reason = if company {
-            "player_near"
-        } else {
-            "nobody_near"
-        };
-        self.take_ground_seat(change, reason, now, wall)
-    }
-
     /// Ask for the delivery as soon as the front or the origin is in the trigger
     /// box, as the client of a player does when its vehicle touches it, and at
     /// the end of the road. The delivery itself checks where the vehicle is.
@@ -864,80 +709,6 @@ impl<W: Write> Engine<W> {
         trip.told = (waits_for, now);
         Ok(())
     }
-
-    /// Queue one update of a vehicle for every client that has it, except the
-    /// one of player `but`. The others are told when they are back.
-    fn show_vehicle(
-        &mut self,
-        update: OwnerDynamics,
-        but: Option<u16>,
-        now: Duration,
-    ) -> Result<(), &'static str> {
-        let packet = update.encode_relay(self.wire_profile, now.as_millis() as u32)?;
-        let batches = self.ground_batches();
-        for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
-            let player = actor.reservation.player;
-            if Some(player) == but {
-                continue;
-            }
-            if has_vehicles(actor, batches) {
-                actor.queue_shared(packet.clone());
-            } else {
-                let missed = self.bot_vehicles.missed.entry(player).or_default();
-                missed.insert(update.index);
-            }
-        }
-        Ok(())
-    }
-
-    fn ground_batches(&self) -> usize {
-        let catalog = self.ground_vehicles.as_ref();
-        catalog.map_or(0, |catalog| catalog.batch_count())
-    }
-
-    /// Send the players who are back where the vehicles they missed are now.
-    fn tell_returned(&mut self, now: Duration) -> Result<(), &'static str> {
-        if self.bot_vehicles.missed.is_empty() {
-            return Ok(());
-        }
-        let batches = self.ground_batches();
-        let mut missed = std::mem::take(&mut self.bot_vehicles.missed);
-        let actors = || self.active.iter().chain(self.peers.values());
-        missed.retain(|&player, _| actors().any(|actor| actor.reservation.player == player));
-        let drivers: BTreeMap<_, _> = missed
-            .values()
-            .flatten()
-            .map(|&index| (index, self.ground_driver_owner(index)))
-            .collect();
-        for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
-            let player = actor.reservation.player;
-            if !missed.contains_key(&player) || !has_vehicles(actor, batches) {
-                continue;
-            }
-            for index in missed.remove(&player).into_iter().flatten() {
-                let runtime = self.ground_runtime.as_ref();
-                let Some(vehicle) = runtime.and_then(|runtime| runtime.get(index)) else {
-                    continue;
-                };
-                // Its own client knows better where a vehicle it drives is.
-                if drivers.get(&index) == Some(&Some(player)) {
-                    continue;
-                }
-                let present = OwnerDynamics {
-                    index,
-                    position: Some(vehicle.pose.position),
-                    rotation_xyzw: Some(vehicle.pose.rotation),
-                    brake: vehicle.driver_controls.brake,
-                    throttle: vehicle.driver_controls.throttle,
-                    smoke_screen: None,
-                };
-                let packet = present.encode_relay(self.wire_profile, now.as_millis() as u32)?;
-                actor.queue_shared(packet);
-            }
-        }
-        self.bot_vehicles.missed = missed;
-        Ok(())
-    }
 }
 
 /// What became of a trip in a tick.
@@ -947,13 +718,6 @@ enum Driven {
     OutOfWork,
     /// It is over, for this reason.
     There(&'static str),
-}
-
-/// Whether a client has every vehicle and takes updates.
-fn has_vehicles(actor: &Active, batches: usize) -> bool {
-    actor.initial_objects.is_some()
-        && actor.ready_for_updates
-        && actor.ground_vehicle_batch >= batches
 }
 
 impl Trip {
