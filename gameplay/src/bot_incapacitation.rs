@@ -116,8 +116,10 @@ impl<W: Write> Engine<W> {
                 && !crate::incapacitation_runtime::kinetic_response(damage)
                 && self.wire_profile.application_id() == 20231
                 && self.bot_incapacitation_policy().is_some()
+                // A seated bot dies outright, like a mounted player.
+                && !bot.seated()
                 && let Some(rules) = &self.incapacitation_rules
-                // Registry bots are always on foot in the ordinary state.
+                // On foot a bot is always in the ordinary state.
                 && let Some(downed) = rules.admit(amount, 1, 0., now)?
             {
                 damage.conditions |= 2;

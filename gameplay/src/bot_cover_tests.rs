@@ -77,7 +77,7 @@ fn place_human(engine: &mut Engine<Vec<u8>>, x: f32, z: f32) {
     );
 }
 
-fn mesh_for(world: &collision::CollisionWorld, map: &str) -> navmesh::NavMesh {
+pub(crate) fn mesh_for(world: &collision::CollisionWorld, map: &str) -> navmesh::NavMesh {
     let (vertices, triangles) = geometry();
     let geometry_sha256 = {
         use sha2::{Digest, Sha256};
@@ -110,10 +110,10 @@ fn mesh_for(world: &collision::CollisionWorld, map: &str) -> navmesh::NavMesh {
     navmesh::NavMesh::load(artifact, world.source_sha256(), map).unwrap()
 }
 
-fn world() -> collision::CollisionWorld {
+pub(crate) fn world(map: &str) -> collision::CollisionWorld {
     let (vertices, triangles) = geometry();
     let floor = json!({"format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
-        "metadata":{"map_name":"synthetic_arena","build":"synthetic","coverage":"provisional",
+        "metadata":{"map_name":map,"build":"synthetic","coverage":"provisional",
             "provenance":["Synthetic cover arena"],"unknowns":["Not a game map"],
             "physics_regions":[{"min":[-1.,-5.,-1.],"max":[61.,8.,61.],"ground_verified":true,
                 "obstacles_verified":true,"provenance":["Synthetic floor and walls"]}]},
@@ -174,7 +174,7 @@ fn fixture(prefix: &str, at: [f64; 2], crouch: bool) -> (Engine<Vec<u8>>, u16) {
         crouch,
         ..Default::default()
     };
-    engine = engine.with_collision_world(world());
+    engine = engine.with_collision_world(world("synthetic_arena"));
     let body = bot_physics::Body::default();
     let terrain =
         bot_physics::WorldTerrain::new(engine.collision_world.as_ref(), engine.map_name()).unwrap();
@@ -235,8 +235,13 @@ fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
 
 /// The human (object 0) hits the bot once.
 fn shoot_bot(engine: &mut Engine<Vec<u8>>, bot: u16) {
+    hit_from(engine, bot, 0);
+}
+
+/// Character `attacker` hits the bot once.
+pub(crate) fn hit_from(engine: &mut Engine<Vec<u8>>, bot: u16, attacker: u16) {
     let b = engine.bot_registry.bots.get_mut(&bot).unwrap();
-    b.damage.last_attacker = 0x0380_0000;
+    b.damage.last_attacker = 0x0380_0000 | u32::from(attacker);
     b.damage_revision += 1;
 }
 
@@ -270,7 +275,7 @@ fn human_sees_bot(engine: &Engine<Vec<u8>>, human: [f64; 3], bot: u16) -> bool {
 
 #[test]
 fn walls_yield_high_spots_with_peeks_and_low_spots() {
-    let world = world();
+    let world = world("synthetic_arena");
     let mesh = mesh_for(&world, "synthetic_arena");
     let map = crate::bot_cover::build_static(&world, &mesh).unwrap();
     // North face of the high wall, protecting toward -Z (the wall).

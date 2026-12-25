@@ -132,18 +132,26 @@ impl<W: Write> Engine<W> {
             self.wire_profile,
         )?;
         let alone = self.bunker_ownership_alone(index, ownership, definition, now)?;
+        // What boarding ends goes in the same record: a second one could fail
+        // with the bot already in the seat.
+        let approaching = held.medic_approach.is_some();
+        let ended: Vec<_> = self
+            .drop_cover_receipt(bot, now)
+            .into_iter()
+            .chain(approaching.then(|| self.medic_approach_receipt(bot, "seated", now)))
+            .collect();
         self.record(
             json!({"op":"bot_seat","timestamp_ms":now.as_millis() as u64,"object_index":bot,
                 "generation":generation,"bunker_index":index,"from_seat":from,"to_seat":seat,
-                "reason":reason,"exit":Value::Null}),
+                "reason":reason,"exit":Value::Null,"ended":ended}),
             wall,
         )?;
 
         // The seat itself shows the bot upright: no stand-up update first.
         self.bot_registry.bots.get_mut(&bot).unwrap().stance = 0;
-        let mut ended = self.drop_cover(bot, now);
-        if self.bot_registry.bots[&bot].medic_approach.is_some() {
-            ended.push(self.end_medic_approach(bot, "seated", now));
+        self.drop_cover(bot, now);
+        if approaching {
+            self.leave_medic_approach(bot, now);
         }
         self.bot_registry
             .place_seated(bot, generation, position, now)?;
@@ -158,9 +166,6 @@ impl<W: Write> Engine<W> {
         });
         self.install_hospital_turret(index, turret);
         self.broadcast_bot_seat_packets(bot, joint, alone);
-        for receipt in ended {
-            self.record(receipt, wall)?;
-        }
         Ok(())
     }
 

@@ -771,7 +771,7 @@ impl<W: Write> Engine<W> {
                 speed: -1.,
             });
         }
-        for bot in self.bot_combat_snapshots() {
+        for bot in self.detectable_bots() {
             targets.push(Target {
                 index: bot.object_index,
                 squad: self.bot_registry.squad_of(bot.object_index),

@@ -1117,6 +1117,18 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// The record of bot `id`'s cover episode ending now.
+    fn cover_end_receipt(&self, id: u16, now: Duration, reason: &'static str) -> Option<Value> {
+        let e = self.bot_cover.episodes.get(&id)?;
+        Some(
+            json!({"op":"bot_cover_end","timestamp_ms":now.as_millis() as u64,
+            "object_index":id,"generation":e.life.1,"reason":reason,"state":e.state,
+            "attacker":e.attacker,"structure":e.spot.structure,"cycles":e.cycle,"bounds":e.bound,
+            "in_cover_ms":e.arrived.map_or(0, |a| now.saturating_sub(a).as_millis() as u64),
+            "episode_ms":now.saturating_sub(e.started).as_millis() as u64}),
+        )
+    }
+
     /// End a bot's cover episode and hand it back to its objective.
     fn end_cover(
         &mut self,
@@ -1126,6 +1138,18 @@ impl<W: Write> Engine<W> {
         policy: &Policy,
         stop: bool,
         receipts: &mut Vec<Value>,
+    ) {
+        receipts.extend(self.cover_end_receipt(id, now, reason));
+        self.leave_cover(id, now, reason, policy, stop);
+    }
+
+    fn leave_cover(
+        &mut self,
+        id: u16,
+        now: Duration,
+        reason: &'static str,
+        policy: &Policy,
+        stop: bool,
     ) {
         let Some(e) = self.bot_cover.episodes.remove(&id) else {
             return;
@@ -1159,13 +1183,6 @@ impl<W: Write> Engine<W> {
             );
         }
         self.bot_perception.calm(id, now, policy.perception_calm_ms);
-        receipts.push(
-            json!({"op":"bot_cover_end","timestamp_ms":now.as_millis() as u64,
-            "object_index":id,"generation":e.life.1,"reason":reason,"state":e.state,
-            "attacker":e.attacker,"structure":e.spot.structure,"cycles":e.cycle,"bounds":e.bound,
-            "in_cover_ms":e.arrived.map_or(0, |a| now.saturating_sub(a).as_millis() as u64),
-            "episode_ms":now.saturating_sub(e.started).as_millis() as u64}),
-        );
     }
 
     /// Crouch or stand a bot and publish its Character stance.
@@ -1220,19 +1237,25 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        for r in self.drop_cover(id, now) {
+        let receipt = self.drop_cover_receipt(id, now);
+        self.drop_cover(id, now);
+        if let Some(r) = receipt {
             self.record(r, wall)?;
         }
         Ok(())
     }
 
-    /// As [`Self::preempt_cover`], but the caller records the receipts.
-    pub(crate) fn drop_cover(&mut self, id: u16, now: Duration) -> Vec<Value> {
-        let mut receipts = Vec::new();
+    /// What [`Self::drop_cover`] would end, for a caller that records it first.
+    pub(crate) fn drop_cover_receipt(&self, id: u16, now: Duration) -> Option<Value> {
+        self.bot_cover_policy()?;
+        self.cover_end_receipt(id, now, "objective_changed")
+    }
+
+    /// As [`Self::preempt_cover`], without the record.
+    pub(crate) fn drop_cover(&mut self, id: u16, now: Duration) {
         if let Some(policy) = self.bot_cover_policy() {
-            self.end_cover(id, now, "objective_changed", &policy, false, &mut receipts);
+            self.leave_cover(id, now, "objective_changed", &policy, false);
         }
-        receipts
     }
 
     pub(crate) fn tick_bot_cover(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {

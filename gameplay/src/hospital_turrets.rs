@@ -244,6 +244,12 @@ pub(crate) struct Runtime {
     pub(crate) rocket_magazine: Option<crate::hospital_rocket_runtime::Magazine>,
 }
 
+/// The version from which a turret is granted to players only. Each grant takes
+/// the next one, a `u8` that only `Runtime::reset` puts back, and at its end
+/// nobody can be granted the gun. Bots that keep changing seats must not use
+/// up the players' share of a round.
+const PLAYERS_ONLY_FROM_VERSION: u8 = 200;
+
 /// Whom a turret is granted to, in one life.
 #[derive(Clone, Debug, PartialEq)]
 enum Gunner {
@@ -305,12 +311,16 @@ impl Runtime {
         })
     }
 
-    /// As [`Self::mount`], for bot `index` in life `generation`.
+    /// As [`Self::mount`], for bot `index` in life `generation`, while there
+    /// are grants to spare.
     pub(crate) fn mount_bot(
         &self,
         index: u16,
         generation: u32,
     ) -> Result<(Self, InventoryDefinition), &'static str> {
+        if self.version >= PLAYERS_ONLY_FROM_VERSION {
+            return Err("hospital_turret_bot_grants_exhausted");
+        }
         self.grant_to(Gunner::Bot { index, generation })
     }
 

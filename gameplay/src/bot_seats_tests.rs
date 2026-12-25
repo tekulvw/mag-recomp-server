@@ -513,6 +513,20 @@ fn a_new_life_starts_out_of_the_seat() {
     assert!(!turret(&engine, 5).has_grant());
 }
 
+/// What a refused or unrecorded seat change must leave as it was.
+fn look(engine: &Engine<Vec<u8>>, bot: u16) -> impl PartialEq + std::fmt::Debug + use<> {
+    let bot_now = &engine.bot_registry.bots[&bot];
+    (
+        (bot_now.seat, bot_now.health, bot_now.stance),
+        bot_now.target.runtime.unwrap().physical_position(),
+        turret(engine, 5).clone(),
+        engine.active.as_ref().unwrap().pending_shared.len(),
+        engine.writer.len(),
+        engine.bot_cover.episode(bot).map(|cover| cover.state()),
+        bot_now.medic_approach.is_some(),
+    )
+}
+
 #[test]
 fn a_failed_record_changes_nothing() {
     // Boarding, changing seat, leaving on foot and being removed.
@@ -525,18 +539,7 @@ fn a_failed_record_changes_nothing() {
         if case == "remove" {
             engine.collision_world = Some(world(engine.map_name(), &[[10., 10., 34., 34.]]));
         }
-        let look = |engine: &Engine<Vec<u8>>| {
-            let bot_now = &engine.bot_registry.bots[&bot];
-            (
-                bot_now.seat,
-                bot_now.health,
-                feet(engine, bot),
-                turret(engine, 5).clone(),
-                engine.active.as_ref().unwrap().pending_shared.len(),
-                engine.writer.len(),
-            )
-        };
-        let before = look(&engine);
+        let before = look(&engine, bot);
         engine.max_log = 0;
         let failed = match case {
             "board" => engine.seat_bot(bot, 5, 0, "test", at(1100), 1),
@@ -544,7 +547,7 @@ fn a_failed_record_changes_nothing() {
             _ => engine.unseat_bot(bot, "test", at(1100), 1).map(|_| ()),
         };
         assert_eq!(failed, Err("log_limit_reached"), "{case}");
-        assert_eq!(look(&engine), before, "{case}");
+        assert_eq!(look(&engine, bot), before, "{case}");
     }
 }
 
@@ -579,6 +582,9 @@ fn a_seated_bot_is_neither_moved_nor_shot_nor_targeted() {
     (actor.mounted_bunker, actor.mounted_seat) = (Some(6), Some(1));
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
     let seat = engine.hospital_seat_position(5, 0).unwrap();
+    // It still fills its Character slot, which detection visits.
+    assert_eq!(engine.bot_combat_snapshot_count(), 2);
+    assert_eq!(engine.bot_combat_snapshots().len(), 1);
     let listed = |engine: &Engine<Vec<u8>>, now| {
         let grid = engine.actor_grid(at(now)).unwrap();
         [
@@ -587,7 +593,6 @@ fn a_seated_bot_is_neither_moved_nor_shot_nor_targeted() {
                 .bot_combat_snapshots()
                 .iter()
                 .any(|b| b.object_index == bot),
-            engine.bot_combat_generations(bot).count() != 0,
             engine.cover_bodies().contains_key(&bot),
         ]
     };
@@ -595,7 +600,7 @@ fn a_seated_bot_is_neither_moved_nor_shot_nor_targeted() {
         let now = 1050 + 50 * step;
         tick(&mut engine, now);
         assert_eq!(feet(&engine, bot), seat);
-        assert_eq!(listed(&engine, now), [false; 4]);
+        assert_eq!(listed(&engine, now), [false; 3]);
         let view = engine.bot_perception.threat_view(shooter, at(now));
         assert_eq!(view.and_then(|view| view.enemy), None);
     }
@@ -614,7 +619,7 @@ fn a_seated_bot_is_neither_moved_nor_shot_nor_targeted() {
     assert_eq!(engine.bot_registry.bots[&bot].health, health);
     // Out of the seat the same bot is in every list, and shot at.
     engine.unseat_bot(bot, "test", at(3200), 1).unwrap();
-    assert_eq!(listed(&engine, 3200), [true; 4]);
+    assert_eq!(listed(&engine, 3200), [true; 3]);
     for step in 0..80 {
         tick(&mut engine, 3250 + 50 * step);
     }
@@ -653,22 +658,66 @@ fn a_seated_bot_does_no_work_and_is_told_apart_from_one_on_foot() {
     assert!(!objective(&engine));
 }
 
-#[test]
-fn boarding_ends_the_bots_cover_and_its_medic_approach() {
+/// A bot crouched behind a low wall from the bot that shot it, then sent to a
+/// downed player. Returns the time too.
+fn in_cover_and_sent_to_a_patient() -> (Engine<Vec<u8>>, u16, u64) {
     let (mut engine, bot) = fixture(2);
-    let held = engine.bot_registry.bots.get_mut(&bot).unwrap();
-    held.stance = 1;
-    held.target.runtime.as_mut().unwrap().phase = development_target::BotPhase::Relocating;
-    held.medic_approach = Some(bot_medic_approach::Approach {
+    arm(&mut engine);
+    engine.bot_registry.config.as_mut().unwrap().cover = bot_cover::Policy {
+        enabled: true,
+        crouch: true,
+        ..Default::default()
+    };
+    let arena = bot_cover_tests::world(engine.map_name());
+    let mesh = bot_cover_tests::mesh_for(&arena, engine.map_name());
+    engine.collision_world = Some(arena);
+    let mut engine = engine.with_navmesh_world(mesh);
+    let shooter = other_side(bot);
+    // At the height the terrain holds a body, so it can walk at once.
+    stand(&mut engine, bot, [48., 0.005, 33.]);
+    stand(&mut engine, shooter, [48., 0.005, 14.]);
+    for bot in engine.bot_registry.bots.values_mut() {
+        bot.move_attempted = true;
+    }
+    let mut now = 1000;
+    tick(&mut engine, now);
+    bot_cover_tests::hit_from(&mut engine, bot, shooter);
+    let hidden = |engine: &Engine<Vec<u8>>| {
+        engine
+            .bot_cover
+            .episode(bot)
+            .is_some_and(|cover| cover.state() == bot_cover::State::Hidden)
+            && engine.bot_registry.bots[&bot].stance == 1
+    };
+    while !hidden(&engine) {
+        now += 50;
+        assert!(now < 9000, "the bot takes cover");
+        tick(&mut engine, now);
+    }
+    engine
+        .bot_registry
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .medic_approach = Some(bot_medic_approach::Approach {
         patient: bot_medic_approach::Patient::Human(0),
         generation: 1,
-        since: at(900),
+        since: at(now - 100),
         best_distance_m: 5.,
-        progress_at: at(900),
+        progress_at: at(now - 100),
         arrived: false,
-        deadline: at(9000),
+        deadline: at(now + 9000),
     });
-    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    clear_queue(&mut engine);
+    (engine, bot, now)
+}
+
+#[test]
+fn boarding_ends_the_bots_cover_and_its_medic_approach() {
+    let (mut engine, bot, now) = in_cover_and_sent_to_a_patient();
+    let written = engine.writer.len();
+    engine.seat_bot(bot, 5, 0, "test", at(now), 1).unwrap();
+    assert!(engine.bot_cover.episode(bot).is_none());
     let held = &engine.bot_registry.bots[&bot];
     assert!(held.medic_approach.is_none() && held.target.pending_move.is_none());
     assert_eq!(held.stance, 0);
@@ -676,14 +725,51 @@ fn boarding_ends_the_bots_cover_and_its_medic_approach() {
         held.target.runtime.unwrap().phase,
         development_target::BotPhase::Complete
     ));
-    assert_eq!(records(&engine, "bot_medic_approach_ended").len(), 1);
-    // The seat is recorded before anything else about it.
-    let ops: Vec<_> = String::from_utf8_lossy(&engine.writer)
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap()["op"].clone())
-        .skip_while(|op| op != "bot_seat")
-        .collect();
-    assert_eq!(ops, ["bot_seat", "bot_medic_approach_ended"]);
+    // One update, and one record that holds everything the boarding ended.
+    let [update] = &queued(&engine)[..] else {
+        panic!("one update")
+    };
+    assert_eq!(seated_update(update), (bot, [13, 5, 0], 5, bot, bot));
+    let rows = String::from_utf8_lossy(&engine.writer[written..]).into_owned();
+    assert_eq!(rows.lines().count(), 1, "{rows}");
+    let row = records(&engine, "bot_seat").pop().unwrap();
+    let [cover, medic] = &row["ended"].as_array().unwrap()[..] else {
+        panic!("{row}")
+    };
+    assert_eq!(
+        (&cover["op"], &cover["reason"], &cover["state"]),
+        (
+            &json!("bot_cover_end"),
+            &json!("objective_changed"),
+            &json!(bot_cover::State::Hidden)
+        )
+    );
+    assert_eq!(
+        (&medic["op"], &medic["reason"], &medic["approach_ms"]),
+        (
+            &json!("bot_medic_approach_ended"),
+            &json!("seated"),
+            &json!(100)
+        )
+    );
+}
+
+#[test]
+fn a_log_with_no_room_for_what_boarding_ends_leaves_the_bot_as_it_was() {
+    let (mut engine, bot, now) = in_cover_and_sent_to_a_patient();
+    engine.seat_bot(bot, 5, 0, "test", at(now), 1).unwrap();
+    let mut row = records(&engine, "bot_seat").pop().unwrap();
+    row.as_object_mut().unwrap().remove("ended");
+    let seat_change_alone = serde_json::to_vec(&row).unwrap().len() as u64 + 1;
+
+    let (mut engine, bot, now) = in_cover_and_sent_to_a_patient();
+    let before = look(&engine, bot);
+    engine.max_log = engine.written + seat_change_alone;
+    assert_eq!(
+        engine.seat_bot(bot, 5, 0, "test", at(now), 1),
+        Err("log_limit_reached")
+    );
+    assert_eq!(look(&engine, bot), before);
 }
 
 /// (owner, turret owner) of hospital `index` in the late join.

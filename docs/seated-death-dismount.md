@@ -52,7 +52,9 @@ on foot with no reserve ammunition.
    and Helo fleet release on KillSelf. These follow the terminal update in the
    same event.
 
-Bots are not seated in this server and keep their existing death updates.
+A bot can hold a hospital seat (`bot_seats.rs`), but nothing seats one in a
+running server yet. A bot removed for want of a clear exit gets the terminal
+exit above. Every other bot death still sends the update of a bot on foot.
 
 ## Checks
 

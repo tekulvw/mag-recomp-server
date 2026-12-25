@@ -1550,11 +1550,20 @@ impl<W: Write> Engine<W> {
     /// Every bot that can be shot or run into, dead ones included: the bots
     /// on foot, since seated people cannot be.
     pub fn bot_combat_snapshots(&self) -> Vec<BotCombatSnapshot> {
+        self.bot_snapshots(|bot| !bot.seated())
+    }
+    /// Every bot that scans and surveillance can find: the
+    /// [`Self::bot_combat_snapshots`] and the seated bots, since seated
+    /// players are found too.
+    pub(crate) fn detectable_bots(&self) -> Vec<BotCombatSnapshot> {
+        self.bot_snapshots(|_| true)
+    }
+    fn bot_snapshots(&self, include: impl Fn(&WorldBot) -> bool) -> Vec<BotCombatSnapshot> {
         let mut result: Vec<_> = self
             .bot_registry
             .bots
             .iter()
-            .filter(|(_, b)| !b.seated())
+            .filter(|(_, b)| include(b))
             .map(|(&object_index, b)| {
                 let r = b.target.runtime.unwrap();
                 BotCombatSnapshot {
@@ -1584,15 +1593,14 @@ impl<W: Write> Engine<W> {
         }
         result
     }
-    /// `(object_index, generation)` of every combat snapshot for Character
-    /// `index`, in [`Self::bot_combat_snapshots`] order, without building the
-    /// snapshot of every other bot.
+    /// The generation of every one of [`Self::detectable_bots`] for Character
+    /// `index`, in that order, without building the snapshot of every other
+    /// bot. Detection identities are made from it.
     pub(crate) fn bot_combat_generations(&self, index: u16) -> impl Iterator<Item = u32> + '_ {
         let bot = self
             .bot_registry
             .bots
             .get(&index)
-            .filter(|b| !b.seated())
             .map(|b| b.target.runtime.unwrap().generation);
         let dummies = self
             .active
@@ -1605,10 +1613,9 @@ impl<W: Write> Engine<W> {
             });
         bot.into_iter().chain(dummies)
     }
-    /// The number of [`Self::bot_combat_snapshots`], with the seated bots.
-    /// Detection visits the Character slots below the world's count of
-    /// characters, and a seated bot still fills its slot: without it the
-    /// highest slot would never be visited.
+    /// The number of [`Self::detectable_bots`]. Detection visits the Character
+    /// slots below the world's count of characters, and a seated bot still
+    /// fills its slot: without it the highest slot would never be visited.
     pub(crate) fn bot_combat_snapshot_count(&self) -> usize {
         self.bot_registry.bots.len()
             + self
@@ -4404,6 +4411,15 @@ pub(crate) mod identity_tests {
         bot.target.runtime = Some(runtime);
         let snapshots = engine.bot_combat_snapshots();
         assert!(snapshots.len() >= 2);
+        assert_eq!(engine.bot_combat_snapshot_count(), snapshots.len());
+        // A bot that sits down stays detectable, under the same identity.
+        let seat = crate::seated_death::SeatIdentity::Bunker {
+            index: Some(5),
+            seat: 1,
+        };
+        crate::character_seats::tests::sit(&mut engine, first, seat);
+        assert_eq!(engine.bot_combat_snapshots().len(), snapshots.len() - 1);
+        assert_eq!(engine.detectable_bots().len(), snapshots.len());
         assert_eq!(engine.bot_combat_snapshot_count(), snapshots.len());
         for index in 0..=u16::from(u8::MAX) {
             let scanned: Vec<_> = snapshots
