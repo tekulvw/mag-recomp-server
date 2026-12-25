@@ -298,6 +298,39 @@ mod hospital {
     }
 
     #[test]
+    fn a_respawn_into_a_hospital_follows_what_is_queued() {
+        let mut engine = seated(1);
+        engine.maximum_players = 2;
+        let profile = engine.wire_profile;
+        // The emplacement's new ownership waits behind this player's death.
+        request(&mut engine, 0x0215, 0, 1100);
+        let actor = engine.active.as_mut().unwrap();
+        let mut queued = actor.pending_shared.clone();
+        assert!(!queued.is_empty());
+        actor.squad_spawn = 1;
+        actor.selected_spawn = Some(protocol::CharacterSpawnSelection {
+            spawn_point_index: 1,
+        });
+        actor.pending_spawn_deadline = Some(Duration::from_millis(1150));
+        for tick in 1200..1210 {
+            let sent = owner_tick(&mut engine, tick);
+            if engine.active.as_ref().unwrap().life.is_alive() {
+                assert!(sent.is_empty(), "{sent:?}");
+                break;
+            }
+        }
+        let actor = engine.active.as_ref().unwrap();
+        assert_eq!(actor.mounted_seat, Some(12));
+        let respawn = actor.spawn_delta.as_ref().unwrap();
+        queued.push_back(respawn.clone());
+        assert_eq!(actor.pending_shared, queued);
+        // Character and bunker, and the kit.
+        let update = ObjectUpdate::decode_with_profile(respawn, profile).unwrap();
+        assert_eq!(update.header.object_type_mask & (1 << 13), 1 << 13);
+        assert!(actor.seat_update_waiting());
+    }
+
+    #[test]
     fn occupants_killed_with_their_emplacement_leave_its_seats() {
         let (mut engine, mut native) = occupant_fixture();
         let candidate = engine

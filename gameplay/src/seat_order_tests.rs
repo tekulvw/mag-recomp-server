@@ -2,8 +2,8 @@
 //! Every map, vehicle and number here is invented.
 use super::*;
 
-const APC: u32 = 0x0100_0008;
-const CHARACTER: u32 = 1 << 3;
+pub(super) const APC: u32 = 0x0100_0008;
+pub(super) const CHARACTER: u32 = 1 << 3;
 
 fn domination_engine() -> Engine<Vec<u8>> {
     domination_ground_driver::driver_engine(8)
@@ -31,12 +31,12 @@ fn seated_again(engine: &mut Engine<Vec<u8>>, seat: u32, now: u64) {
     assert!(!ground_seat_event(engine, true, APC, seat, player, now + 5).is_empty());
 }
 
-fn own_seat(engine: &Engine<Vec<u8>>) -> Option<u8> {
+pub(super) fn own_seat(engine: &Engine<Vec<u8>>) -> Option<u8> {
     engine.active.as_ref().unwrap().ground_seat.map(|s| s.seat)
 }
 
 /// The last recorded player event.
-fn last_event(engine: &Engine<Vec<u8>>) -> Value {
+pub(super) fn last_event(engine: &Engine<Vec<u8>>) -> Value {
     std::str::from_utf8(&engine.writer)
         .unwrap()
         .lines()
@@ -46,7 +46,7 @@ fn last_event(engine: &Engine<Vec<u8>>) -> Value {
         .unwrap()
 }
 
-fn mask(wire: &[u8], profile: wire_profile::WireProfile) -> u32 {
+pub(super) fn mask(wire: &[u8], profile: wire_profile::WireProfile) -> u32 {
     ObjectUpdate::decode_with_profile(wire, profile)
         .unwrap()
         .header
@@ -55,7 +55,7 @@ fn mask(wire: &[u8], profile: wire_profile::WireProfile) -> u32 {
 
 /// One seat request through the bridge, as Horizon sends it: relays go to the
 /// other players' queues and the reply drains them.
-fn bridge(
+pub(super) fn bridge(
     engine: &mut Engine<Vec<u8>>,
     kind: u16,
     words: &[u32],
@@ -97,7 +97,7 @@ fn leave(engine: &mut Engine<Vec<u8>>, seat: u32, player: u16, now: u64) -> Vec<
 }
 
 /// `player`'s object updates in order, as (sequence, bytes).
-fn frames_for(
+pub(super) fn frames_for(
     frames: &[OutboundMessage],
     player: u16,
     profile: wire_profile::WireProfile,
@@ -128,7 +128,7 @@ fn subject(wire: &[u8], profile: wire_profile::WireProfile) -> u32 {
 }
 
 /// Fills the active player's queue to `depth` with updates of player 7.
-fn fill_queue(engine: &mut Engine<Vec<u8>>, depth: usize) {
+pub(super) fn fill_queue(engine: &mut Engine<Vec<u8>>, depth: usize) {
     let filler = ground_seats::transition(
         2,
         30,
@@ -152,7 +152,7 @@ fn fill_queue(engine: &mut Engine<Vec<u8>>, depth: usize) {
 
 /// Ends the active player's life in its seat and starts the next one in the
 /// APC, as a wave would. Returns the seat it gets.
-fn respawn_seated(engine: &mut Engine<Vec<u8>>, now: u64) -> u8 {
+pub(super) fn respawn_seated(engine: &mut Engine<Vec<u8>>, now: u64) -> u8 {
     let actor = engine.active.as_mut().unwrap();
     let player = actor.reservation.player;
     actor.release_seat_on_death();
