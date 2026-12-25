@@ -93,10 +93,10 @@ impl Policy {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Life {
-    id: u16,
-    generation: u32,
-    reservation: Option<String>,
+pub(crate) struct Life {
+    pub(super) id: u16,
+    pub(super) generation: u32,
+    pub(super) reservation: Option<String>,
 }
 pub(super) type EquipmentKey = (u32, u8, u8, u8, u16);
 
@@ -268,13 +268,13 @@ impl State {
 }
 #[derive(Clone)]
 pub(crate) struct Actor {
-    life: Life,
-    team: u8,
-    feet: [f64; 3],
+    pub(super) life: Life,
+    pub(super) team: u8,
+    pub(super) feet: [f64; 3],
     /// Body height: standing, or crouched behind low cover.
-    height: f64,
-    health: u16,
-    armor: Option<armor::ArmorProfile>,
+    pub(super) height: f64,
+    pub(super) health: u16,
+    pub(super) armor: Option<armor::ArmorProfile>,
 }
 
 impl Actor {
@@ -291,7 +291,7 @@ impl Actor {
             },
         )
     }
-    fn bot_stat_life(&self) -> bot_firearm_kd::Life {
+    pub(super) fn bot_stat_life(&self) -> bot_firearm_kd::Life {
         bot_firearm_kd::Life {
             index: self.life.id,
             generation: self.life.generation,
@@ -615,65 +615,7 @@ impl<W: Write> Engine<W> {
             .ok_or("bot_firearm_world_unavailable")?
             .reservation
             .world;
-        let leadership = self.plan_leadership(now)?;
-        let mut actors = Vec::new();
-        for a in self.active.iter().chain(self.peers.values()).filter(|a| {
-            a.reservation.world == world && a.entered_game && a.ready_for_updates && !a.is_mounted()
-        }) {
-            let CharacterLife::Alive {
-                generation,
-                health_quarter_points,
-            } = a.life
-            else {
-                continue;
-            };
-            let Some(sample) = a.tracking.sample else {
-                continue;
-            };
-            let kit = a.equipped_loadout();
-            let armor = kit
-                .and_then(|k| armor::ArmorProfile::from_retail_loadout(&k, catalog).ok())
-                .map(|p| p.with_modifiers(&leadership.modifiers(a)));
-            actors.push(Actor {
-                life: Life {
-                    id: a.reservation.player,
-                    generation,
-                    reservation: Some(a.reservation.id.clone()),
-                },
-                team: a.team(),
-                feet: [
-                    sample.position.x.into(),
-                    sample.position.y.into(),
-                    sample.position.z.into(),
-                ],
-                height: bot_physics::stance_height(
-                    self.bot_movement_body(),
-                    bot_physics::Stance::Standing,
-                ),
-                health: health_quarter_points,
-                armor,
-            });
-        }
-        for (&id, bot) in &self.bot_registry.bots {
-            let r = bot.target.runtime.unwrap();
-            // No bot aims at one under its parachute (bot_parachute), nor at
-            // one in a seat, like the mounted players above.
-            if bot.health == 0 || bot.descent.is_some() || bot.seated() {
-                continue;
-            }
-            actors.push(Actor {
-                life: Life {
-                    id,
-                    generation: r.generation,
-                    reservation: None,
-                },
-                team: bot.target.squad.team(),
-                feet: r.physical_position(),
-                height: self.bot_cover.body_height(id, self.bot_movement_body()),
-                health: bot.health,
-                armor: armor::ArmorProfile::from_retail_loadout(&bot.target.loadout, catalog).ok(),
-            });
-        }
+        let mut actors = self.bot_shot_actors(world, now)?;
         let mut messages = Vec::new();
         let perception_holds = self.bot_perception.held_ids();
         let perception = self.bot_perception_policy();
@@ -1078,130 +1020,28 @@ impl<W: Write> Engine<W> {
             }
 
             // Record before committing ammunition, health, or outgoing packets.
-            let mut pending_damage = None;
-            let mut death_notification = None;
-            let mut bot_kd = None;
-            let mut human_death = None;
-            let mut firearm_assists = None;
-            let mut assist_statistics = None;
+            let mut planned = None;
             if let Some((target, hit, (calculation, amount, resolved), aimed_end)) = shot {
-                let shot_receipt = receipts.len();
-                receipts.push(json!({"op":"bot_firearm_shot","timestamp_ms":now.as_millis() as u64,"object_index":id,"generation":me.life.generation,
+                let mut receipt = json!({"op":"bot_firearm_shot","timestamp_ms":now.as_millis() as u64,"object_index":id,"generation":me.life.generation,
                     "target":target.life.id,"target_generation":target.life.generation,"weapon_item":profile.item_id(),"magazine":state.magazine,"reserve":state.reserve,
                     "origin":from,"destination":target.torso(),"aim_endpoint":aimed_end,"yaw_radians":state.yaw,"pitch_radians":state.pitch,"hit":hit,"amount_hp":if hit {amount} else {0.},"damage_calculation":calculation,
                     "recoil_pitch_degrees":state.recoil.pitch_degrees,"recoil_yaw_degrees":state.recoil.yaw_degrees,"spread_degrees":state.recoil.width_degrees(recoil_profile),"recoil_compensation_per_mille":policy.recoil_compensation_per_mille,
                     "distance_m":length(from,target.torso()),"accuracy_per_mille":policy.accuracy_at(length(from,target.torso()),metadata.max_range),
-                    "health_before":target.health,"health_after":if hit {resolved.map_or(target.health,|d|d.health_quarter_points)} else {target.health}}));
-                if hit
-                    && let Some(assists) = firearm_assists::Plan::prepare(
-                        self,
-                        world,
-                        now,
-                        firearm_assists::Fighter {
-                            index: id,
-                            reservation: None,
-                            generation: me.life.generation,
-                        },
-                        firearm_assists::Fighter {
-                            index: target.life.id,
-                            reservation: target.life.reservation.as_deref(),
-                            generation: target.life.generation,
-                        },
-                        resolved.is_some_and(|damage| damage.health_quarter_points == 0),
-                    )
-                {
-                    receipts[shot_receipt]["firearm_assists"] = json!(assists.audit());
-                    if assists.humans().next().is_some() {
-                        let staged = events::plan_bot_firearm_assists(
-                            self,
-                            &assists,
-                            Some(target.feet.map(|value| value as f32)),
-                        )?;
-                        staged.validate(self)?;
-                        receipts[shot_receipt]["assist_settlement"] = staged.audit();
-                        assist_statistics = Some(staged);
-                    }
-                    firearm_assists = Some(assists);
+                    "health_before":target.health,"health_after":if hit {resolved.map_or(target.health,|d|d.health_quarter_points)} else {target.health}});
+                let mut more = Vec::new();
+                if hit {
+                    let shot = bot_shots::BotShot {
+                        shooter: me.clone(),
+                        weapon: death_notifications::Weapon::Firearm(profile.item_id()),
+                        target,
+                        amount,
+                        resolved,
+                    };
+                    planned =
+                        Some(self.plan_bot_shot(world, shot, &mut receipt, &mut more, now)?);
                 }
-                if hit && let Some(mut damage) = resolved {
-                    let mut human_life = None;
-                    let mut bot_downed = None;
-                    if target.life.reservation.is_none() {
-                        let (model, downed) =
-                            self.plan_bot_damage(target.life.id, amount, damage, now)?;
-                        damage = model;
-                        bot_downed = downed;
-                        if downed.is_some() {
-                            receipts[shot_receipt]["target_downed"] = json!(true);
-                        }
-                    }
-                    if let Some(reservation) = &target.life.reservation {
-                        let victim = self
-                            .active
-                            .iter()
-                            .chain(self.peers.values())
-                            .find(|a| {
-                                a.reservation.id == *reservation && a.reservation.world == world
-                                    && a.reservation.player == target.life.id && a.team() == target.team
-                                    && matches!(a.life, CharacterLife::Alive {generation, health_quarter_points}
-                                        if generation == target.life.generation && health_quarter_points == target.health && health_quarter_points > 0)
-                            })
-                            .ok_or("stale_bot_firearm_target")?;
-                        let (model, life) = self.plan_human_damage(victim, amount, damage, now)?;
-                        damage = model;
-                        human_life = Some(life);
-                        receipts.push(json!({"op":"bot_firearm_lifecycle_planned","reservation_id":reservation,"life":format!("{life:?}"),"conditions":damage.conditions}));
-                        if damage.health_quarter_points == 0 {
-                            for removal in victim.projectile_replicas.clone().take_all_removals() {
-                                removal.encode_with_profile(
-                                    1,
-                                    now.as_millis() as u32,
-                                    victim.wire_profile,
-                                )?;
-                            }
-                            human_death = Some(events::plan_bot_killed_human(
-                                self,
-                                victim,
-                                target.life.generation,
-                            )?);
-                        }
-                    }
-                    death_notification = self.plan_weapon_death(
-                        world,
-                        id,
-                        target.life.id,
-                        death_notifications::Weapon::Firearm(profile.item_id()),
-                        0,
-                        damage,
-                    )?;
-                    if let Some(plan) = &death_notification {
-                        receipts.push(json!({"op":"bot_firearm_death_planned","timestamp_ms":now.as_millis() as u64,"notification":plan.audit()}));
-                    }
-                    if damage.health_quarter_points == 0 {
-                        let plan = bot_firearm_kd::Plan::prepare(
-                            self,
-                            world,
-                            (me.team != target.team).then(|| me.bot_stat_life()),
-                            target
-                                .life
-                                .reservation
-                                .is_none()
-                                .then(|| target.bot_stat_life()),
-                        )?;
-                        receipts[shot_receipt]["bot_firearm_kd"] = json!(plan.audit());
-                        bot_kd = Some(plan);
-                    }
-                    let packet = self
-                        .character_damage_update(
-                            2,
-                            now.as_millis() as u32,
-                            target.life.id,
-                            damage,
-                            damage.health_quarter_points == 0,
-                        )
-                        .encode_with_profile(self.wire_profile)?;
-                    pending_damage = Some((target, damage, human_life, bot_downed, packet));
-                }
+                receipts.push(receipt);
+                receipts.extend(more);
             }
             let fields = player_tracking::ClientCharacterFields {
                 yaw: Some(yaw),
@@ -1224,65 +1064,16 @@ impl<W: Write> Engine<W> {
                     .encode_with_profile(self.wire_profile)
                 })
                 .transpose()?;
-            if let Some(assists) = &firearm_assists {
-                assists.check_before_record(self)?;
+            if let Some(planned) = &planned {
+                planned.check_before_record(self)?;
             }
             for receipt in receipts {
                 self.record(receipt, wall)?;
             }
-            let damage_packet =
-                if let Some((target, damage, human_life, bot_downed, packet)) = pending_damage {
-                    if let Some(reservation) = &target.life.reservation {
-                        if let Some(plan) = death_notification.take() {
-                            self.commit_weapon_death(plan, damage, None, now)?;
-                        } else {
-                            let victim = self
-                                .active
-                                .as_mut()
-                                .filter(|a| a.reservation.id == *reservation)
-                                .or_else(|| self.peers.get_mut(reservation))
-                                .ok_or("stale_bot_firearm_target")?;
-                            victim.apply_peer_damage(target.life.generation, damage, now)?;
-                        }
-                        if let Some(life) = human_life {
-                            let victim = self
-                                .active
-                                .as_mut()
-                                .filter(|a| a.reservation.id == *reservation)
-                                .or_else(|| self.peers.get_mut(reservation))
-                                .ok_or("stale_bot_firearm_target")?;
-                            victim.life = life;
-                        }
-                    } else if let Some(plan) = death_notification.take() {
-                        self.commit_weapon_death(plan, damage, bot_downed, now)?;
-                    } else {
-                        self.commit_planned_bot_damage(
-                            target.life.id,
-                            target.life.generation,
-                            damage,
-                            bot_downed,
-                            now,
-                        )?;
-                    }
-                    if let Some(kd) = bot_kd {
-                        kd.install(self)?;
-                    }
-                    if let Some(death) = human_death {
-                        messages.extend(death.install(self)?);
-                    }
-                    if let Some(actor) = actors.iter_mut().find(|a| a.life == target.life) {
-                        actor.health = damage.health_quarter_points;
-                    }
-                    Some(packet)
-                } else {
-                    None
-                };
-            if let Some(assists) = firearm_assists {
-                assists.install(self)?;
-            }
-            if let Some(statistics) = assist_statistics {
-                messages.extend(statistics.commit(self));
-            }
+            let damage_packet = match planned {
+                Some(planned) => self.commit_bot_shot(planned, &mut actors, &mut messages, now)?,
+                None => None,
+            };
             if resupply_enabled && (servicing || state.is_resupply_dry()) {
                 resupply_observations.insert(
                     id,

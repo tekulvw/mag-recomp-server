@@ -467,7 +467,7 @@ impl<W: Write> Engine<W> {
         (1..=hospital.passenger_seats).find(|seat| !taken.contains(seat))
     }
 
-    fn hospital_turret(&self, index: u16) -> Option<&hospital_turrets::Runtime> {
+    pub(crate) fn hospital_turret(&self, index: u16) -> Option<&hospital_turrets::Runtime> {
         self.bunker_world.as_ref()?.hospital_turrets.get(&index)
     }
 
