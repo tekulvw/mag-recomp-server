@@ -10,6 +10,9 @@
 //! All bots are placed as usual first and those few are then moved, in the same
 //! tick and before any client is told of them. So everybody else starts exactly
 //! where they would have, and the start points of the gunners stay empty.
+//!
+//! A place beside a gun can be told only once the bunkers stand. So the first
+//! bots of a match come in after that, which is a tick after it has started.
 use super::*;
 use crate::{actor_collision::ActorGrid, bunker_seats::occupied_by_body};
 
@@ -33,6 +36,21 @@ enum NoStart {
     Failed(&'static str),
 }
 
+/// How long after a side's first bots were due its guns may still get starters.
+const STARTS_FOR: Duration = Duration::from_secs(5);
+
+/// Where a side is with the start of its gunners. It begins when the first bots
+/// of the side are due, even if players hold all its places, and happens once
+/// in a match.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum GunnerStarts {
+    #[default]
+    Ahead,
+    /// Its first bots are coming in, since then; these guns have had a starter.
+    Since(Duration, BTreeSet<u16>),
+    Over,
+}
+
 impl NoStart {
     fn name(self) -> &'static str {
         match self {
@@ -49,33 +67,109 @@ impl NoStart {
 }
 
 /// A place beside a gun to start at.
+#[derive(Clone, Copy)]
 struct Place {
     /// The authored exit it is at.
     exit: replication::CharacterPosition,
     position: replication::CharacterPosition,
-    packed_yaw: u16,
+    /// None for a bot that is there already.
+    packed_yaw: Option<u16>,
     gun_m: f32,
 }
 
+/// Of those that may be a gunner, a squad's leader is the last choice, then a
+/// second one of a squad, then one from a squad with a player, then one with a
+/// medkit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    leads: bool,
+    squad_gave_one: bool,
+    with_player: bool,
+    medic: bool,
+}
+
+/// A bot that may be a gunner, and where it normally starts.
+struct Choice {
+    rank: Rank,
+    crew: Crew,
+    position: replication::CharacterPosition,
+}
+
+/// Bunkers are start points too: the first choice of the bots that can board
+/// from where they start anyway, by an open exit of `hospital`.
+fn already_there<'a>(
+    hospital: &IndexedHospital<'_>,
+    closed: &[replication::CharacterPosition],
+    choices: &'a [Choice],
+) -> Option<(&'a Choice, Place)> {
+    let exits: Vec<_> = hospital
+        .exit_policy
+        .candidate_positions()
+        .filter(|exit| !closed.contains(exit))
+        .collect();
+    let there = choices
+        .iter()
+        .flat_map(|choice| exits.iter().map(move |&exit| (choice, exit)))
+        .filter(|(choice, exit)| can_board_from(hospital, choice.position, *exit));
+    let away_m = |(choice, exit): &(&Choice, _)| distance(point(choice.position), point(*exit));
+    let (choice, exit) = there.min_by(|a, b| {
+        let by_way = away_m(a).total_cmp(&away_m(b));
+        a.0.rank.cmp(&b.0.rank).then(by_way)
+    })?;
+    let place = Place {
+        exit,
+        position: choice.position,
+        packed_yaw: None,
+        gun_m: hospital.mount_distance(choice.position),
+    };
+    Some((choice, place))
+}
+
 impl<W: Write> Engine<W> {
-    /// Move one of the bots of `team`, which have just had their first lives of
-    /// the match, to each gun of their side.
+    /// Whether bots start this match at its guns.
+    fn gunners_start_at_guns(&self) -> bool {
+        self.crews_have_posts()
+            && self.v212.is_some_and(|dialect| {
+                let config = dialect.config();
+                config.bot_crews.turrets && config.bot_crew_starts
+            })
+    }
+
+    /// Whether the first bots of a match are to wait: some start at its bunkers,
+    /// which its mode puts up in its own first tick, once the match has started.
+    pub(crate) fn first_bots_wait_for_bunkers(&self) -> bool {
+        let stand = || match (&self.acquisition_gameplay, &self.domination_gameplay) {
+            (Some(mode), _) => mode.started(),
+            (None, Some(mode)) => mode.runtime.is_started(),
+            (None, None) => true,
+        };
+        self.gunners_start_at_guns() && !(self.match_started && stand())
+    }
+
+    /// The first bots of `team` in this match are due, and `placed` are the bots
+    /// of all sides that came in this tick. Move one to each gun of the side.
+    /// Unless the side is `complete`, more may come in the next ticks.
     pub(crate) fn start_gunners(
         &mut self,
         team: u8,
+        placed: &BTreeSet<u16>,
+        complete: bool,
         actors: &mut ActorGrid,
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        let on = self.v212.is_some_and(|dialect| {
-            let config = dialect.config();
-            config.bot_crews.turrets && config.bot_crew_starts
-        });
-        if !on || !self.crews_have_posts() {
+        if !self.gunners_start_at_guns() {
             return Ok(());
         }
-        self.create_posts();
-        let (mut guns, mut placed) = (0, 0);
+        let side = usize::from(team);
+        let (since, mut started) = match &self.bot_registry.gunner_starts[side] {
+            GunnerStarts::Ahead => (now, BTreeSet::new()),
+            GunnerStarts::Since(since, guns) => (*since, guns.clone()),
+            GunnerStarts::Over => return Ok(()),
+        };
+        let last = complete || now.saturating_sub(since) >= STARTS_FOR;
+        self.build_posts();
+        let mut guns = 0;
         let mut not_placed = BTreeMap::<_, usize>::new();
         for slot in 0..self.bot_crews.posts.len() {
             let Some(index) = self.bot_crews.posts[slot].hospital().filter(|&index| {
@@ -86,14 +180,17 @@ impl<W: Write> Engine<W> {
                 continue;
             };
             guns += 1;
-            let start = self
-                .place_beside_gun(slot, index)
-                .and_then(|place| Ok((self.starter(index, &place).ok_or(NoStart::NoBot)?, place)));
+            if started.contains(&index) || (placed.is_empty() && !last) {
+                continue;
+            }
+            let start = self.start_for(slot, index, placed);
             match start {
                 Ok((crew, place)) => {
                     self.start_at_gun(slot, crew, &place, actors, now, wall)?;
-                    placed += 1;
+                    started.insert(index);
                 }
+                // Another tick may do better.
+                Err(_) if !last => {}
                 Err(why) => {
                     let reason = why.name();
                     self.record(
@@ -105,19 +202,28 @@ impl<W: Write> Engine<W> {
                 }
             }
         }
-        if guns == 0 {
-            return Ok(());
+        if last && guns > 0 {
+            self.record(
+                json!({"op":"bot_crew_starts","timestamp_ms":now.as_millis() as u64,"team":team,
+                    "guns":guns,"placed":started.len(),"not_placed":not_placed}),
+                wall,
+            )?;
         }
-        self.record(
-            json!({"op":"bot_crew_starts","timestamp_ms":now.as_millis() as u64,"team":team,
-                "guns":guns,"placed":placed,"not_placed":not_placed}),
-            wall,
-        )
+        self.bot_registry.gunner_starts[side] = if last {
+            GunnerStarts::Over
+        } else {
+            GunnerStarts::Since(since, started)
+        };
+        Ok(())
     }
 
-    /// Where a bot can start at the gun of a post: at the exit nearest to it
-    /// that is open, clear and near enough to board from.
-    fn place_beside_gun(&self, slot: usize, index: u16) -> Result<Place, NoStart> {
+    /// Which of `placed` starts at the gun of a post, and where.
+    fn start_for(
+        &self,
+        slot: usize,
+        index: u16,
+        placed: &BTreeSet<u16>,
+    ) -> Result<(Crew, Place), NoStart> {
         let post = &self.bot_crews.posts[slot];
         let world = self.bunker_world.as_ref();
         let hospital = world
@@ -134,6 +240,37 @@ impl<W: Write> Engine<W> {
         if !matches!(post.duty, Duty::Open { .. }) {
             return Err(NoStart::GunUnavailable);
         }
+        let choices = self.choices(&hospital, placed);
+        let there = already_there(&hospital, &post.closed, &choices);
+        if let Some((choice, place)) = there
+            && !(choice.rank.leads || choice.rank.squad_gave_one || choice.rank.with_player)
+        {
+            return Ok((choice.crew, place));
+        }
+        let place = match (self.place_beside_gun(&hospital, &post.closed), there) {
+            // Nobody else has room there.
+            (Err(NoStart::Occupied), Some((choice, place))) => return Ok((choice.crew, place)),
+            (place, _) => place?,
+        };
+        let away_m = |choice: &Choice| distance(point(choice.position), point(place.position));
+        let crew = choices
+            .iter()
+            .min_by(|a, b| {
+                let by_way = away_m(a).total_cmp(&away_m(b));
+                a.rank.cmp(&b.rank).then(by_way).then(a.crew.cmp(&b.crew))
+            })
+            .ok_or(NoStart::NoBot)?
+            .crew;
+        Ok((crew, place))
+    }
+
+    /// Where a bot can start at the gun of `hospital`: at the exit nearest to it
+    /// that is open, clear and near enough to board from.
+    fn place_beside_gun(
+        &self,
+        hospital: &IndexedHospital<'_>,
+        closed: &[replication::CharacterPosition],
+    ) -> Result<Place, NoStart> {
         let scene = self.bunker_exit_scene().map_err(NoStart::Failed)?;
         let bodies = self
             .owned_dynamic_collision_snapshot(u32::MAX, None)
@@ -148,7 +285,7 @@ impl<W: Write> Engine<W> {
         });
         let mut why = NoStart::ExitsClosed;
         for exit in exits {
-            if post.closed.contains(&exit) {
+            if closed.contains(&exit) {
                 continue;
             }
             let [x, y, z] = point(exit);
@@ -156,7 +293,7 @@ impl<W: Write> Engine<W> {
                 why = why.max(NoStart::NoGround);
                 continue;
             };
-            if !can_board_from(&hospital, position, exit) {
+            if !can_board_from(hospital, position, exit) {
                 why = why.max(NoStart::OutOfReach);
             } else if occupied_by_body(&bodies, u16::MAX, position, true)
                 .map_err(NoStart::Failed)?
@@ -166,7 +303,7 @@ impl<W: Write> Engine<W> {
                 return Ok(Place {
                     exit,
                     position,
-                    packed_yaw,
+                    packed_yaw: Some(packed_yaw),
                     gun_m: hospital.mount_distance(position),
                 });
             }
@@ -174,22 +311,18 @@ impl<W: Write> Engine<W> {
         Err(why)
     }
 
-    /// The bot to start at the gun of hospital `index`. Of those that may be
-    /// its gunner, a squad's leader is the last choice, then a second one of a
-    /// squad, then one from a squad with a player, then one with a medkit. Then
-    /// the nearest goes.
-    fn starter(&self, index: u16, place: &Place) -> Option<Crew> {
-        let hospital = self.bunker_world.as_ref()?.hospital(index)?;
-        let gone: BTreeSet<_> = self
-            .bot_crews
-            .posts
-            .iter()
+    /// Those of `placed`, which no client has seen anywhere yet, that may be the
+    /// gunner of `hospital`.
+    fn choices(&self, hospital: &IndexedHospital<'_>, placed: &BTreeSet<u16>) -> Vec<Choice> {
+        let posts = self.bot_crews.posts.iter();
+        let gone: BTreeSet<_> = posts
             .filter_map(|post| self.bot_registry.bots.get(&post.duty.crew()?.bot))
             .map(|bot| bot.target.squad.squad_index())
             .collect();
         let team_item = bot_healing::team_item(&self.item_catalog);
         let mut leaders = BTreeMap::new();
-        let choices = self.bot_registry.bots.iter().filter_map(|(&id, bot)| {
+        let choice = |&id: &u16| {
+            let bot = self.bot_registry.bots.get(&id)?;
             let squad = bot.target.squad;
             if hospital.team != squad.team() || hospital.faction != bot.target.faction {
                 return None;
@@ -202,22 +335,22 @@ impl<W: Write> Engine<W> {
             let medic = team_item.is_some_and(|item| {
                 bot_healing::medkit_slot(&self.item_catalog, item, &bot.target.loadout).is_some()
             });
-            let rank = (
-                leader == id,
-                gone.contains(&squad),
-                self.squad_reservation_count(squad) > 0,
-                medic,
-            );
-            let away_m = distance(point(bot.target.position), point(place.position));
             let crew = Crew {
                 bot: id,
                 generation,
             };
-            Some((rank, away_m, crew))
-        });
-        choices
-            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
-            .map(|(_, _, crew)| crew)
+            Some(Choice {
+                rank: Rank {
+                    leads: leader == id,
+                    squad_gave_one: gone.contains(&squad),
+                    with_player: self.squad_reservation_count(squad) > 0,
+                    medic,
+                },
+                crew,
+                position: bot.target.position,
+            })
+        };
+        placed.iter().filter_map(choice).collect()
     }
 
     /// Put `crew` at `place` and give it the post, as if it had walked there.
@@ -240,11 +373,14 @@ impl<W: Write> Engine<W> {
         self.record(row, wall)?;
         let body = self.bot_movement_body();
         let registry = &mut self.bot_registry;
-        registry.correct_character_position(crew.bot, crew.generation, place.position, now)?;
-        actors.remove(crew.bot);
-        bot_registry::reserve_pose(actors, crew.bot, point(place.position), body)?;
+        if let Some(yaw) = place.packed_yaw {
+            registry.correct_character_position(crew.bot, crew.generation, place.position, now)?;
+            bot_registry::reserve_pose(actors, crew.bot, point(place.position), body)?;
+            if let Some(bot) = registry.bots.get_mut(&crew.bot) {
+                bot.yaw = yaw;
+            }
+        }
         if let Some(bot) = registry.bots.get_mut(&crew.bot) {
-            bot.yaw = place.packed_yaw;
             bot.crew_walk = true;
             bot.move_attempted = true;
         }

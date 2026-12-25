@@ -485,7 +485,8 @@ Added on 2026-12-25 after the user approved it for Acquisition and Domination. W
 
 Behaviour:
 - When a match first places the bots of a side, one per operational turret of that side is put on foot at an exit of its bunker from which it can board, and has the post as if it had walked there. It boards by the rules of Task 8. It is never put into the seat directly.
-- Only the first placement of a match, and again after a map change or in a new match. Later lives, replacements and rebuilt bunkers follow Task 8.
+- Only the first placement of a match, and again after a map change or in a new match. Later lives, replacements and rebuilt bunkers follow Task 8. The first placement of a side begins when its first bots are due, even if players hold all its places, and ends when the side is full, at most 5 s later. Until then a gun without a starter gets one of the bots that came in in the same tick.
+- The first bots of both sides wait until the match has started and its bunkers stand. A bot whose life begins beside a gun anyway is its starter without being moved.
 - Bots Task 8 would allow. A squad's leader goes last, then a second bot of a squad, then a bot of a squad with a player. The choice depends only on the match input.
 - No usable exit, or a player aboard: nobody is put there, one record says why, and Task 8 sends a bot on foot.
 - All other bots start exactly where they would have; the start point of a chosen bot stays empty. Clients meet the bot at the bunker.

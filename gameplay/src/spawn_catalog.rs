@@ -580,6 +580,12 @@ impl SpawnCatalog {
             .get_or_insert_with(Default::default)
             .game_type = Some(game_type);
     }
+    #[cfg(test)]
+    pub(crate) fn set_team_capacity_for_test(&mut self, team_capacity: usize) {
+        self.match_profile
+            .get_or_insert_with(Default::default)
+            .team_capacity = Some(team_capacity);
+    }
     pub fn match_profile(&self) -> MatchProfile {
         let default = MatchProfile::default();
         let file = self.match_profile.clone().unwrap_or_default();

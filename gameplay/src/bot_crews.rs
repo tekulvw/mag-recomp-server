@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "bot_crew_starts.rs"]
 mod starts;
+pub(crate) use starts::GunnerStarts;
 
 /// A player on foot this near to a mount point of the bunker wants the gun.
 pub(crate) const YIELD_RADIUS_M: f32 = 5.0;
@@ -610,17 +611,10 @@ impl<W: Write> Engine<W> {
         matches!(self.match_profile().game_type, 1 | 2)
     }
 
-    /// Give every turret a post once the match has started.
-    fn build_posts(&mut self) {
-        if self.crews_wanted() {
-            self.create_posts();
-        }
-    }
-
     /// Give every turret of the match that clients know a post. One a request
     /// has already put a bot at keeps its own.
-    fn create_posts(&mut self) {
-        if self.bot_crews.built {
+    fn build_posts(&mut self) {
+        if self.bot_crews.built || !self.crews_wanted() {
             return;
         }
         let Some(world) = &self.bunker_world else {
@@ -841,18 +835,6 @@ impl<W: Write> Engine<W> {
             post.last_player = player.or(post.last_player);
             let retry_at = if player.is_some() { NEVER } else { now };
             post.duty = Duty::Open { retry_at };
-            return Ok(());
-        }
-        if !self.match_started {
-            // It was put beside the bunker for the start (`starts`).
-            post.way.set_out = now;
-            progress_at = now;
-            post.duty = Duty::Walking {
-                crew,
-                goal,
-                best_distance_m,
-                progress_at,
-            };
             return Ok(());
         }
         match self.walk_left(crew.bot, index, goal) {

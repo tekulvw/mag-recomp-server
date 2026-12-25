@@ -175,6 +175,8 @@ pub(crate) struct BotRegistry {
     /// waits for its first wave only before then. One entry per possible
     /// team; a two-team world never uses the third.
     pub(super) sides_started: [bool; crate::teams::MAX_TEAMS],
+    /// How far each side is with starting bots at its bunker guns.
+    pub(crate) gunner_starts: [crate::bot_crews::GunnerStarts; crate::teams::MAX_TEAMS],
     /// The structure gates the spawn caches below were routed through.
     pub(super) spawn_route_gates: Option<(u64, u32)>,
     /// Placements per (spawn point, population source spawn).
@@ -3992,10 +3994,12 @@ impl<W: Write> Engine<W> {
             .map(|team| self.bot_team_first_wave(team))
             .collect();
         let sides_started = self.bot_registry.sides_started;
+        let wait = self.first_bots_wait_for_bunkers();
         let started = |team: u8| {
             sides_started[usize::from(team)]
-                || first_waves[usize::from(team)].is_none_or(|due| due <= now)
+                || !wait && first_waves[usize::from(team)].is_none_or(|due| due <= now)
         };
+        let mut placed = BTreeSet::new();
         while self.bot_registry.bots.len() < desired {
             let counts = |team| {
                 humans.iter().filter(|h| h.1 == team).count()
@@ -4216,6 +4220,7 @@ impl<W: Write> Engine<W> {
             }
             self.bot_registry.sides_started[usize::from(team)] = true;
             self.bot_registry.generations.insert(index, generation);
+            placed.insert(index);
             self.bot_registry.bots.insert(
                 index,
                 WorldBot {
@@ -4302,11 +4307,13 @@ impl<W: Write> Engine<W> {
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;
         }
-        for team in teams.teams() {
-            let side = usize::from(team);
-            if self.bot_registry.sides_started[side] && !sides_started[side] {
-                self.start_gunners(team, actors, now, wall)?;
-            }
+        let full = self.bot_registry.bots.len() >= desired;
+        for team in teams.teams().filter(|&team| started(team)) {
+            let bots = self.bot_registry.bots.values();
+            let on_side = humans.iter().filter(|h| h.1 == team).count()
+                + bots.filter(|b| b.target.squad.team() == team).count();
+            let complete = full || on_side >= self.bot_registry.total.div_ceil(teams.len());
+            self.start_gunners(team, &placed, complete, actors, now, wall)?;
         }
         Ok(())
     }
@@ -4357,6 +4364,7 @@ impl<W: Write> Engine<W> {
         self.bot_registry.spawn_candidates = Default::default();
         self.bot_spawn_routes.forget();
         self.bot_registry.sides_started = Default::default();
+        self.bot_registry.gunner_starts = Default::default();
     }
 }
 

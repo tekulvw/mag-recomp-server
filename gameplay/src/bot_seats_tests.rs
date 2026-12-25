@@ -58,16 +58,21 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
 /// A floor with `slabs`: horizontal surfaces of (min x, min z, max x, max z)
 /// at 1.3 m and 2.7 m, between which nobody can stand.
 pub(crate) fn world(map: &str, slabs: &[[f64; 4]]) -> collision::CollisionWorld {
+    let both = |&slab: &[f64; 4]| [(slab, 1.3), (slab, 2.7)];
+    floors(map, &slabs.iter().flat_map(both).collect::<Vec<_>>())
+}
+
+/// The floor, and above it surfaces of (min x, min z, max x, max z), each at
+/// its height.
+pub(crate) fn floors(map: &str, above: &[([f64; 4], f64)]) -> collision::CollisionWorld {
     let mut vertices = vec![[0., 0., 0.], [0., 0., 60.], [60., 0., 60.], [60., 0., 0.]];
-    for [min_x, min_z, max_x, max_z] in slabs {
-        for y in [1.3, 2.7] {
-            vertices.extend([
-                [*min_x, y, *min_z],
-                [*min_x, y, *max_z],
-                [*max_x, y, *max_z],
-                [*max_x, y, *min_z],
-            ]);
-        }
+    for &([min_x, min_z, max_x, max_z], y) in above {
+        vertices.extend([
+            [min_x, y, min_z],
+            [min_x, y, max_z],
+            [max_x, y, max_z],
+            [max_x, y, min_z],
+        ]);
     }
     let triangles: Vec<_> = (0..vertices.len())
         .step_by(4)

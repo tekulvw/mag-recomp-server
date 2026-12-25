@@ -2517,6 +2517,36 @@ impl<W: Write> Engine<W> {
     }
 }
 
+#[cfg(test)]
+impl Registry {
+    /// With the world `engine` plays, and its bots, as `profile_id`.
+    pub(crate) fn with_world_for_test<W: Write>(
+        mut self,
+        profile_id: &str,
+        engine: &Engine<W>,
+        total: usize,
+    ) -> Self {
+        let loaded = self.profiles.get_mut(profile_id).unwrap();
+        loaded.spawns = engine.spawn_catalog.clone().unwrap();
+        loaded.summary.game_type = loaded.spawns.match_profile().game_type;
+        loaded.objectives = engine.objective_catalog.clone();
+        loaded.collision = engine.collision_world.clone();
+        loaded.navmesh = engine.navmesh_world.clone();
+        loaded.bunkers = engine.bunker_world.clone();
+        loaded.damage = None;
+        loaded.bots = Some(ProfileBots {
+            population: engine.bot_registry.config.clone().unwrap(),
+            total: Some(total),
+            names: None,
+            kits: None,
+            resupply: None,
+            approach: None,
+            validated: true,
+        });
+        self
+    }
+}
+
 #[path = "match_profile_static_world.rs"]
 pub(crate) mod static_world;
 

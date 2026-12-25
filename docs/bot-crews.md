@@ -97,17 +97,25 @@ player in that seat **(not confirmed)**.
 
 Everything here is **(not confirmed)** in a real game.
 
-When a match first places the bots of a side, one of them for each of its working guns
-starts beside that bunker instead of at its normal start point: on foot, on the ground,
-at the place people get out nearest to the gun from which it can be boarded. It
+When the first bots of a side come into a match, one of them for each of its working
+guns starts beside that bunker instead of at its normal start point: on foot, on the
+ground, at the place people get out nearest to the gun from which it can be boarded. It
 takes the gun a moment later, by the same rules as a bot that has walked there. So a
 player who stands beside the bunker still has 10 seconds to take the gun first, and a
-bot whose squad follows its player leader's order goes with the squad. Until the match
-starts it waits beside the bunker. No other work takes it away from there.
+bot whose squad follows its player leader's order goes with the squad. No other work
+takes it away from there.
 
-This is only for the first lives of a match, and again after a map change or in a new
-match. Later lives, bots that take the place of a player who left, and rebuilt bunkers
-are as described below.
+**The first bots of both sides come in only once the match has started and its bunkers
+stand.** Usually that is long before their first wave. But while a match still waits for
+more players to start, no bots are there. With the setting off they come in earlier, as
+before.
+
+This is only for a side's first bots of a match, and again after a map change or in a
+new match. If they come in over several ticks, because start points are taken, guns
+still get one of the bots that have just come in for up to **5 seconds**. If players
+hold all the places of a side at that time, nobody starts at its guns, and a bot that
+later takes a player's place starts normally. Later lives and rebuilt bunkers are as
+described below.
 
 **Who.** Any bot a gun could be given to otherwise. The choice is, in this order:
 
@@ -116,6 +124,10 @@ are as described below.
 3. a bot of a squad without a player,
 4. a bot without a medkit,
 5. the bot that would have started nearest.
+
+Bunkers are start points too, so some bots begin their first life beside a gun anyway.
+Such a bot is the one for that gun, and stays where it is, unless it is one of the last
+choices of points 1 to 3. Then it is only if nobody else has room there.
 
 The same match gives the same choice. All the other bots start exactly where they
 would have without this, and the start points of the chosen ones stay empty. A chosen bot
@@ -133,7 +145,7 @@ there, or somebody is there already. A bot is then sent to it on foot.
 Everything here is **(not confirmed)** in a real game.
 
 Every bunker whose turret works and whose data the server knows has one post, from
-the moment the match starts, or its first bots are placed. The test aid
+the moment the match starts. The test aid
 `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` leaves only the bunker it names with one. Posts without a bot look for one at match start
 and then four times a second.
 
@@ -207,12 +219,12 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 - `match_configured` has `v212_bot_crews`: `["turrets"]`, or `[]` when off. When on it
   also has `v212_bot_crew_starts`: whether bots start the match at their guns.
 - `bot_crew_start`, for each bot that starts beside its gun: `object_index`,
-  `generation`, `bunker_index`, `squad_index`, the `exit` it was put at, its `position`
+  `generation`, `bunker_index`, `squad_index`, the `exit` it is at, its `position`
   and `gun_m`, how far that is from the nearest place to board. Its
   `bot_population_spawn` just before still names its normal start point. No
   `bot_crew_assigned` follows; the next record is `bot_crew_boarded` or
   `bot_crew_released`.
-- `bot_crew_no_start`, for each gun nobody starts at: `bunker_index` and a `reason`:
+- `bot_crew_no_start`, for each gun nobody starts at, once that is settled: `bunker_index` and a `reason`:
 
   | `reason` | |
   |---|---|
@@ -227,7 +239,7 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
   When the places to get out at fail for different reasons, the one named is the
   lowest in this table.
-- `bot_crew_starts`, once for each side with guns: `team`, `guns`, `placed`, and
+- `bot_crew_starts`, once a match for each side with guns: `team`, `guns`, `placed`, and
   `not_placed`, how many guns for each `reason`.
 - `bot_crew_assigned`, when a bot sets out for a gun: `object_index`, `generation`,
   `bunker_index`, `squad_index`, `spawned_there` (its life began at that bunker),
@@ -325,40 +337,46 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
 Runs of the server alone on the real maps, with no player taking part: three
 Domination and three Acquisition maps, 6 match profiles for each mode, 300 seconds,
-each twice with starts at the guns and twice without (24 runs each way). **Bots at a
-gun do not fire yet**, so this shows only the effect of those bots being at a gun
-instead of elsewhere.
+each twice with starts at the guns and twice without (24 runs each way). In all of them
+the first bots came in once the bunkers stood. For the runs without starts that took a
+changed build, because with the setting off the server does not wait. **Bots at a gun
+do not fire yet**, so this shows only the effect of those bots being at a gun instead of
+elsewhere.
 
 Guns with a bot, of the guns still standing:
 
 | | 5 s | 30 s | 60 s | 120 s |
 |---|---|---|---|---|
-| Domination, starts at the gun | 192 of 192 | 192 of 192 | 192 of 192 | 167 of 167 |
-| Domination, on foot | 0 of 192 | 0 of 192 | 35 of 192 | 157 of 167 |
-| Acquisition, starts at the gun | 96 of 96 | 96 of 96 | 73 of 73 | 28 of 28 |
-| Acquisition, on foot | 0 of 96 | 0 of 96 | 5 of 74 | 26 of 31 |
+| Domination, starts at the gun | 192 of 192 | 192 of 192 | 192 of 192 | 169 of 169 |
+| Domination, on foot | 43 of 192 | 56 of 192 | 75 of 192 | 162 of 172 |
+| Acquisition, starts at the gun | 96 of 96 | 96 of 96 | 79 of 79 | 37 of 37 |
+| Acquisition, on foot | 65 of 96 | 73 of 96 | 70 of 88 | 45 of 46 |
 
-- Every gun got a bot that started beside it, and each boarded in the second tick.
-  46 of 144 guns are within 2 m of the place it started at. The other 98 are higher up
-  and are boarded from the place people get out at, as after a walk.
-- Bunkers fell at much the same times. With starts and without, 70 and 69 of 192
-  Domination bunkers and 95 and 95 of 96 Acquisition bunkers fell within 300 seconds;
-  the first of a run after 91 and 99 seconds in Domination and after 57 and 58 in
-  Acquisition (medians).
-- The first objective of a run was first armed or held after 37 seconds in Domination
-  and 41 in Acquisition, both ways.
-- Domination may get a little harder for attackers: 1912 of them died with starts and
-  1647 without, more in five of the six profiles, and 330 objectives were completed
-  against 380, fewer in four of the six. Defenders' deaths hardly changed (2327 and
-  2382). Two runs of each profile are too few to be sure.
-- In Acquisition neither changed: 817 and 814 attackers and 1140 and 1141
-  defenders died, and 282 and 277 objectives were completed.
+Without starts many guns have a bot early because some bots begin their first life at a
+bunker anyway.
+
+- Every gun got a bot that started beside it, and each boarded one tick later. The same
+  was so in runs of 60 seconds, six for each profile. In each set of 144 guns, 9 to 38
+  of these bots began there anyway and were not moved.
+- 15 to 35 of the 144 started within 2 m of the nearest place to board. The others
+  are up to 5.8 m away and board from the place people get out at, as after a walk. A
+  third of all stood on a floor 0.3 to 0.7 m above that place.
+- In Domination 64 of 192 bunkers fell within 300 seconds both ways, the first of a run
+  after 95 seconds with starts and 99 without (medians). In Acquisition 95 of 96 fell
+  with starts and 89 without, the first after 58 and 60 seconds.
+- The first objective of a run was first armed or held after 37 seconds with starts and
+  38 without in Domination, and after 42 and 41 in Acquisition (medians).
+- No clear effect on the match: in Domination 1829 attackers died with starts and 1778
+  without, 2378 and 2426 defenders, and 352 and 367 objectives were completed. In
+  Acquisition 826 and 954 attackers and 1191 and 1260 defenders died, and 279 and 247
+  objectives were completed. Two repeats of the same thing differ by as much as that.
 - A bot that started at a gun stayed there until its bunker fell. In Acquisition that
-  was after 87 seconds (median); in Domination 122 of 192 were still there after 300
+  was after 96 seconds (median); in Domination 128 of 192 were still there after 300
   seconds.
 - Crews take 0.03 ms of a server tick in Domination and 0.01 ms in Acquisition on
-  average, and at most 0.06 ms in 99 of 100 ticks: less than when every bot walks
-  (0.05 and 0.02 ms, up to 0.46 ms), because fewer ways are planned. Single ticks took
-  up to 11 ms, as before. Placing the bots at the start of a match takes about 2.5 ms
-  longer in Domination and 0.5 ms in Acquisition, once. This is from one profile of each
-  mode, three runs each way, on a machine busy with other work.
+  average, and at most 0.05 ms in 99 of 100 ticks. Single ticks took up to 13 ms, with
+  starts and without.
+- The one tick that places the first bots spends about 68 ms on it in Domination and
+  22 to 24 ms in Acquisition (medians), with starts and without alike. A tick is 50 ms
+  long, so in Domination that one is late. All this was measured on a machine busy with
+  other work.

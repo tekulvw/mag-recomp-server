@@ -1,7 +1,7 @@
 //! SYNTHETIC first placements of a match: one bot for each bunker gun starts
 //! beside it. Everything here goes through the tick that places the bots.
 use super::*;
-use crate::{protocol_v212::live::LiveConfig, replication::BitReader};
+use crate::{bot_seats::tests::floors, protocol_v212::live::LiveConfig, replication::BitReader};
 
 /// [`staffed`]'s world before its bots are placed: `bots` are only the places
 /// they normally start at. The other side has its own, far from the guns. The
@@ -296,6 +296,204 @@ fn only_the_first_lives_of_a_match_start_at_a_gun() {
 }
 
 #[test]
+fn a_bot_that_takes_a_players_place_late_starts_normally() {
+    // Two on a side, and both defenders are players: no bot defends.
+    let mut engine = opening(2, &[(17, 4., 53.)]);
+    let other = join(&mut engine, OTHERS);
+    place_all(&mut engine);
+    run(&mut engine, 1050, 10_000, |_| false);
+    let defends = |bot: &WorldBot| bot.target.squad.team() == 1;
+    assert!(!engine.bot_registry.bots.values().any(defends));
+    engine.peers.remove(&other).unwrap();
+    run(&mut engine, 600_000, 600_500, |_| false);
+    let (&bot, _) = engine
+        .bot_registry
+        .bots
+        .iter()
+        .find(|(_, bot)| defends(bot))
+        .expect("a replacement");
+    assert_eq!(starters(&engine), []);
+    assert!(away(feet(&engine, bot), normal_place(&engine, bot)) < 4.);
+    assert_eq!(records(&engine, "bot_crew_starts").len(), 1);
+    // The guns had their chance when the side came in.
+    let none = [5, 6].map(|gun| (gun, "no_bot".to_owned()));
+    assert_eq!(unstaffed(&engine), none);
+    // It is sent on foot, as to any open gun.
+    assert_eq!(records(&engine, "bot_crew_assigned").len(), 1);
+}
+
+/// Leave the attackers `places` to start at; the rest are given back by the
+/// returned slots.
+fn block_attackers(engine: &mut World, places: usize) -> Vec<bot_registry::BotSlot> {
+    let slots = &mut engine.bot_registry.config.as_mut().unwrap().slots;
+    let all = slots.clone();
+    let mut kept = 0;
+    slots.retain(|slot| {
+        kept += usize::from(slot.team == 0);
+        slot.team == 1 || kept <= places
+    });
+    all
+}
+
+#[test]
+fn a_gun_gets_its_starter_when_the_first_bots_come_in_over_several_ticks() {
+    // Attackers without room to start hold up everybody after the first
+    // defender.
+    let blocked = |until: u64| {
+        let mut engine = opening(2, &PLACES);
+        let all = block_attackers(&mut engine, 2);
+        place_all(&mut engine);
+        let first = starters(&engine);
+        assert_eq!(engine.bot_registry.bots.len(), 3);
+        assert_eq!(first.len(), 1);
+        run(&mut engine, 1050, until, |_| false);
+        // Nothing is said of the other gun before it is settled.
+        let settled = until >= 6000;
+        assert_eq!(unstaffed(&engine).is_empty(), !settled);
+        assert_eq!(
+            records(&engine, "bot_crew_starts").len(),
+            usize::from(settled)
+        );
+        engine.bot_registry.config.as_mut().unwrap().slots = all;
+        run(&mut engine, until + 50, until + 50, |_| false);
+        assert_eq!(engine.bot_registry.bots.len(), 15);
+        engine
+    };
+    let engine = blocked(5000);
+    let [(5, _), (6, second)] = starters(&engine)[..] else {
+        panic!("{:?}", starters(&engine))
+    };
+    assert!(away(feet(&engine, second), position([42., 0., 40.])) < 0.1);
+    // One of those that have just come in: nobody saw it anywhere else.
+    let shown_at = records(&engine, "bot_crew_start")[1]["timestamp_ms"].clone();
+    assert_eq!(shown_at, 5050);
+    let came_in = records(&engine, "bot_population_spawn");
+    let place = |bot| came_in.iter().position(|row| row["object_index"] == bot);
+    assert!(place(second) >= Some(3));
+    let summary = &records(&engine, "bot_crew_starts")[..];
+    assert_eq!(summary.len(), 1);
+    assert_eq!(
+        (&summary[0]["guns"], &summary[0]["placed"]),
+        (&json!(2), &json!(2))
+    );
+    // Five seconds after the first it is over.
+    let engine = blocked(6000);
+    assert_eq!(starters(&engine).len(), 1);
+    assert_eq!(unstaffed(&engine), [(6, "no_bot".to_owned())]);
+    assert_eq!(
+        records(&engine, "bot_crew_no_start")[0]["timestamp_ms"],
+        6000
+    );
+    assert_eq!(records(&engine, "bot_crew_starts").len(), 1);
+}
+
+#[test]
+fn a_bot_that_came_in_earlier_is_not_moved() {
+    // The second is by far the nearest to gun 6, where the player is in the way.
+    let mut engine = opening(
+        2,
+        &[
+            (17, 4., 53.),
+            (17, 30., 44.),
+            (17, 6., 53.),
+            (17, 8., 53.),
+            (17, 10., 53.),
+        ],
+    );
+    walk_to(&mut engine, [42., 0., 40.]);
+    let all = block_attackers(&mut engine, 3);
+    place_all(&mut engine);
+    let seen: Vec<_> = engine.bot_registry.bots.keys().copied().collect();
+    assert_eq!(seen.len(), 5);
+    assert_eq!(starters(&engine).len(), 1);
+    // He leaves, and the others come in.
+    walk_to(&mut engine, [55., 0., 5.]);
+    engine.bot_registry.config.as_mut().unwrap().slots = all;
+    run(&mut engine, 1050, 1050, |_| false);
+    let [_, (6, bot)] = starters(&engine)[..] else {
+        panic!("{:?}", unstaffed(&engine))
+    };
+    assert!(!seen.contains(&bot));
+}
+
+#[test]
+fn another_map_starts_at_its_own_guns() {
+    use match_profiles::static_world::tests::{ARMED, arena_registry};
+    let mut engine = opening(2, &PLACES);
+    place_all(&mut engine);
+    run(&mut engine, 1050, 3000, |_| false);
+    assert_eq!(starters(&engine).len(), 2);
+    // Its bunkers stand elsewhere.
+    let mut next = opening(2, &PLACES);
+    for (gun, x) in [(5, 14.), (6, 30.)] {
+        place_hospital(&mut next, gun, [x, 1.5, 34.]);
+        place_exit(&mut next, gun, [x, 0., 34.]);
+    }
+    let maps = arena_registry(0.5, None).with_world_for_test(ARMED, &next, 16);
+    engine.match_profiles = Some(maps);
+    // Only the selection resets the world. The player comes back after it.
+    let player = engine.active.take().unwrap();
+    engine
+        .select_match_profile("synthetic-next".into(), ARMED.into(), 1)
+        .unwrap();
+    engine.active = Some(player);
+    assert!(engine.bot_registry.bots.is_empty());
+    run(&mut engine, 90_000, 90_050, |_| false);
+    let rows = records(&engine, "bot_crew_start");
+    assert_eq!(rows.len(), 4);
+    for (row, x) in rows[2..].iter().zip([16., 32.]) {
+        assert_eq!(row["exit"], json!(position([x, 0., 34.])));
+        assert_eq!(row["timestamp_ms"], 90_000);
+        let gun = row["bunker_index"].as_u64().unwrap() as u16;
+        assert_eq!(
+            gunner(&engine, gun).map(u64::from),
+            row["object_index"].as_u64()
+        );
+    }
+}
+
+#[test]
+fn a_client_may_meet_a_starter_only_once_it_has_boarded() {
+    // 31 bots: a client is given 16 of them first, those who came in last.
+    let mut places: Vec<_> = PLACES.to_vec();
+    let far = |i: u8| (1.5 + 1.3 * f32::from(i % 4), 57.3 + 1.3 * f32::from(i / 4));
+    places.extend((0..8).map(far).map(|(x, z)| (19, x, z)));
+    let mut engine = opening(2, &places);
+    let catalog = engine.spawn_catalog.as_mut().unwrap();
+    catalog.set_team_capacity_for_test(16);
+    place_all(&mut engine);
+    assert_eq!(engine.bot_registry.bots.len(), 31);
+    let started = starters(&engine);
+    assert_eq!(started.len(), 2);
+    let mut met = std::collections::BTreeMap::new();
+    for ms in (1050..=1500).step_by(50) {
+        let me = engine.active.as_mut().unwrap();
+        let sent = std::mem::take(&mut me.pending_shared);
+        me.shared_frames_drained += sent.len() as u64;
+        for wire in &sent {
+            for &(gun, bot) in &started {
+                if let Some((state, _)) = shown(&engine, bot, wire) {
+                    let boarded = gunner(&engine, gun) == Some(bot);
+                    assert!(met.insert(bot, (state, boarded)).is_none(), "met twice");
+                } else if let Some(update) = decode(wire, engine.wire_profile) {
+                    // Of a bot it has not met it is told nothing.
+                    let known = met.contains_key(&bot);
+                    assert!(update.character != bot || known, "{update:?}");
+                }
+            }
+        }
+        engine.active.as_mut().unwrap().last_event = at(ms);
+        engine.tick_bot_crews(at(ms), 1).unwrap();
+        engine.tick_bots(at(ms), 1).unwrap();
+    }
+    // One is among the first 16, and is met on foot. The other is met later,
+    // in its seat.
+    let mut met: Vec<_> = met.into_values().collect();
+    met.sort_unstable();
+    assert_eq!(met, [(1, false), (14, true)]);
+}
+
+#[test]
 fn a_new_match_starts_at_the_guns_again() {
     let mut engine = opening(1, &PLACES);
     place_all(&mut engine);
@@ -389,8 +587,9 @@ fn a_medic_goes_only_when_nobody_else_can() {
             }
         }
         set(&mut engine, Some("turrets"), None);
+        let all = engine.bot_registry.bots.keys().copied().collect();
         engine
-            .start_gunners(1, &mut Default::default(), at(1000), 1)
+            .start_gunners(1, &all, true, &mut Default::default(), at(1000), 1)
             .unwrap();
         engine.bot_registry.bots[&starters(&engine)[0].1].slot
     };
@@ -458,7 +657,7 @@ fn a_gun_with_no_place_beside_it_gets_a_bot_on_foot() {
             walk_to(engine, [22., 0., 20.]);
         }),
         ("closed", "exits_closed", false, |engine| {
-            engine.create_posts();
+            engine.build_posts();
             let post = &mut engine.bot_crews.posts[0];
             assert_eq!(post.seat, GUN);
             post.closed.push(position([22., 0., 20.]));
@@ -496,6 +695,55 @@ fn a_gun_with_no_place_beside_it_gets_a_bot_on_foot() {
     place_all(&mut engine);
     let exit = &records(&engine, "bot_crew_start")[0]["exit"];
     assert_eq!(exit, &json!(position([20., 0., 18.])));
+}
+
+#[test]
+fn a_bot_starts_on_the_raised_floor_an_exit_lies_under() {
+    for height in [0.4, 0.7] {
+        // Boarding needs the place itself: the gun is 9 m up.
+        let mut engine = opening(2, &PLACES);
+        place_hospital(&mut engine, 5, [20., 9., 20.]);
+        place_exit(&mut engine, 5, [20., 0., 20.]);
+        engine.collision_world = Some(floors(engine.map_name(), &[([14., 14., 26., 26.], height)]));
+        place_all(&mut engine);
+        let (gun, bot) = starters(&engine)[0];
+        assert_eq!(gun, 5);
+        let above = f64::from(feet(&engine, bot).y) - height;
+        assert!((0.0..0.1).contains(&above), "{above} m above the floor");
+        run(&mut engine, 1050, 1050, |_| false);
+        assert_eq!(gunner(&engine, 5), Some(bot));
+    }
+}
+
+#[test]
+fn a_bot_whose_life_starts_beside_the_gun_is_its_starter() {
+    // Bunkers are start points too. The first member of 17 is not its leader.
+    let mut engine = opening(2, &[(17, 22., 20.), (17, 4., 53.), (17, 6., 53.)]);
+    destroy(&mut engine, 6);
+    place_all(&mut engine);
+    let [(5, bot)] = starters(&engine)[..] else {
+        panic!("{:?}", unstaffed(&engine))
+    };
+    assert_eq!(engine.bot_registry.bots[&bot].slot, 0);
+    // It stays where it is, and nobody else moves.
+    for &bot in engine.bot_registry.bots.keys() {
+        assert_eq!(feet(&engine, bot), normal_place(&engine, bot));
+    }
+    run(&mut engine, 1050, 1050, |_| false);
+    assert_eq!(gunner(&engine, 5), Some(bot));
+    // Its leader there goes only if nobody else has room.
+    let went = |exits: &[[f32; 3]]| {
+        let mut engine = opening(2, &[(17, 4., 53.), (17, 6., 53.), (17, 22., 20.)]);
+        destroy(&mut engine, 6);
+        place_exits(&mut engine, 5, exits);
+        place_all(&mut engine);
+        let [(5, bot)] = starters(&engine)[..] else {
+            panic!("{:?}", unstaffed(&engine))
+        };
+        engine.bot_registry.bots[&bot].slot
+    };
+    assert_eq!(went(&[[2., 0., 0.]]), 2);
+    assert_ne!(went(&[[2., 0., 0.], [0., 0., -2.]]), 2);
 }
 
 #[test]
@@ -555,28 +803,55 @@ fn a_player_at_the_bunker_comes_first() {
     assert_eq!((walker(&engine, 5), gunner(&engine, 5)), (None, None));
 }
 
+/// Not a bot of either side is there.
+fn deserted(engine: &World) -> bool {
+    engine.bot_registry.bots.is_empty() && records(engine, "bot_population_spawn").is_empty()
+}
+
 #[test]
-fn a_bot_beside_its_gun_waits_there_for_the_match_to_start() {
+fn bots_come_in_only_once_the_match_has_started() {
     let mut engine = opening(2, &PLACES);
     engine.match_started = false;
-    place_all(&mut engine);
-    let started = starters(&engine);
-    assert_eq!(started.len(), 2);
-    let places: Vec<_> = started.iter().map(|gun| feet(&engine, gun.1)).collect();
-    // Longer than any walk may take. No other work takes it away.
-    run(&mut engine, 1050, 120_000, |_| false);
-    for (&(gun, bot), place) in started.iter().zip(places) {
-        assert_eq!(walker(&engine, gun), Some(bot));
-        assert!(away(feet(&engine, bot), place) < 0.1);
-        let held = &engine.bot_registry.bots[&bot];
-        assert!(held.target.pending_move.is_none() && held.task.goal.is_none());
-    }
-    assert!(records(&engine, "bot_seat").is_empty());
+    run(&mut engine, 1000, 60_000, |_| false);
+    assert!(deserted(&engine));
     engine.match_started = true;
-    run(&mut engine, 120_050, 120_050, |_| false);
-    for (gun, bot) in started {
-        assert_eq!(gunner(&engine, gun), Some(bot));
-    }
+    run(&mut engine, 60_050, 60_050, |_| false);
+    assert_eq!(engine.bot_registry.bots.len(), 15);
+    assert_eq!(starters(&engine).len(), 2);
+    // Without starts nobody waits.
+    let mut engine = opening(2, &PLACES);
+    set(&mut engine, Some("turrets"), Some("0"));
+    engine.match_started = false;
+    place_all(&mut engine);
+    assert_eq!(engine.bot_registry.bots.len(), 15);
+}
+
+#[test]
+fn bots_come_in_only_once_the_bunkers_stand() {
+    // A mode puts its structures up in its first tick.
+    let mut engine = opening(1, &PLACES);
+    let mut mode = crate::acquisition_structural::connected_tests::fixture()
+        .acquisition_gameplay
+        .take();
+    crate::acquisition_gameplay_engine::test_support::unstart(mode.as_mut().unwrap());
+    engine.acquisition_gameplay = mode;
+    place_all(&mut engine);
+    assert!(deserted(&engine));
+    engine.acquisition_gameplay = None;
+    run(&mut engine, 1050, 1050, |_| false);
+    assert_eq!(starters(&engine).len(), 2);
+
+    let mut engine = opening(2, &PLACES);
+    let mut mode = crate::domination_gameplay_engine::tests::structural_repair::repair_fixture()
+        .domination_gameplay
+        .take();
+    mode.as_mut().unwrap().reset();
+    engine.domination_gameplay = mode;
+    place_all(&mut engine);
+    assert!(deserted(&engine));
+    engine.domination_gameplay = None;
+    run(&mut engine, 1050, 1050, |_| false);
+    assert_eq!(starters(&engine).len(), 2);
 }
 
 #[test]
@@ -608,7 +883,10 @@ fn nobody_else_bumps_into_the_place_a_gunner_left() {
         let here = point(feet(&engine, bot));
         bot_registry::reserve_pose(&mut actors, bot, here, body).unwrap();
     }
-    engine.start_gunners(1, &mut actors, at(1000), 1).unwrap();
+    let all = engine.bot_registry.bots.keys().copied().collect();
+    engine
+        .start_gunners(1, &all, true, &mut actors, at(1000), 1)
+        .unwrap();
     let started = starters(&engine);
     assert_eq!(started.len(), 2);
     for (_, bot) in started {
@@ -620,20 +898,27 @@ fn nobody_else_bumps_into_the_place_a_gunner_left() {
 
 #[test]
 fn a_bot_with_a_goal_of_its_own_does_not_set_out_from_its_gun() {
+    // It waits beside its gun for the player there.
     let mut engine = opening(2, &PLACES);
-    engine.match_started = false;
+    destroy(&mut engine, 6);
+    walk_to(&mut engine, [20., 0., 23.]);
     let config = engine.bot_registry.config.as_mut().unwrap();
     config.autonomous = false;
     for slot in &mut config.slots {
         slot.goal = Some(position([30., 0., 30.]));
     }
+    let walks = |engine: &World, bot: u16| {
+        let target = &engine.bot_registry.bots[&bot].target;
+        target.pending_move.is_some()
+    };
     place_all(&mut engine);
+    let bot = walker(&engine, 5).unwrap();
+    assert_eq!(starters(&engine), [(5, bot)]);
+    assert!(!walks(&engine, bot), "as the others do in the same tick");
+    let mut bots = engine.bot_registry.bots.keys();
+    assert!(bots.any(|&bot| walks(&engine, bot)));
     run(&mut engine, 1050, 3000, |_| false);
-    let started = starters(&engine);
-    assert_eq!(started.len(), 2);
-    let walks = |bot: u16| engine.bot_registry.bots[&bot].target.pending_move.is_some();
-    assert!(started.iter().all(|gun| !walks(gun.1)));
-    assert!(engine.bot_registry.bots.keys().any(|&bot| walks(bot)));
+    assert!(!walks(&engine, bot));
 }
 
 #[test]
