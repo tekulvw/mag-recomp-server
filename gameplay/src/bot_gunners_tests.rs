@@ -1168,30 +1168,57 @@ fn the_bunkers_own_walls_do_not_stop_its_gun_but_hide_what_is_behind_them() {
 fn a_guns_own_barrel_in_the_bunkers_shape_does_not_stop_it() {
     // The bunkers' shapes hold the gun as it stands at rest. Turned to the
     // side, the muzzle is beside that barrel and fires past where it was.
-    let barrel = ([1.2, 2.4, -0.3], [1.3, 2.6, 0.1]);
-    for (place, boxes) in [
-        ([60., 0., 60.], vec![barrel]),
-        ([-20., 0., 60.], vec![barrel]),
-        (AHEAD, vec![barrel]),
+    let barrel = ([1.15, 2.4, -0.5], [1.3, 2.6, 0.3]);
+    let other_side = ([0.5, 2.4, 1.1], [0.65, 2.6, 1.3]);
+    let turned_barrel = ([0.75, 2.3, -0.9], [0.9, 2.7, -0.6]);
+    let mut silent = Vec::new();
+    for (case, place, boxes, rests_at) in [
+        ("right", [60., 0., 60.], vec![barrel], 0.),
+        ("left", [-20., 0., 60.], vec![other_side], 0.),
+        ("ahead", AHEAD, vec![barrel], 0.),
         // A gun that rests turned away sees whoever it could turn to.
-        (AHEAD, vec![([0.9, 2.3, -0.5], [1.1, 2.7, -0.3])]),
+        ("turned away", AHEAD, vec![barrel, turned_barrel], 1.),
     ] {
-        let (mut engine, _, _) = manned();
+        let (mut engine, _, player) = manned();
         let sequences = with_structures(&mut engine);
         let bunker = solid("synthetic", &boxes);
         sequences.synthetic_hospital_mesh(GUN, Pose::at([20., 1.5, 20.]), bunker);
         walk(&mut engine, place);
-        if boxes[0] != barrel {
-            run(&mut engine, 1000, 1050);
-            engine.bot_gunners.guns.get_mut(&GUN).unwrap().yaw = 1.;
+
+        // The barrel is in the line close to the muzzle and nowhere else, both
+        // from where the gun will point and from where one turned away starts.
+        let actors = engine.bot_shot_actors(1, at(1000)).unwrap();
+        let target = actors.iter().find(|actor| actor.life.id == player);
+        let torso = target.unwrap().torso();
+        let gun = engine.bunker_gun(GUN).unwrap();
+        let (yaw, pitch) = gun.aim(torso).unwrap();
+        let structures = engine.bot_sight_structures().unwrap();
+        let at_first = (rests_at != 0.).then_some((rests_at, 0.));
+        for (yaw, pitch) in std::iter::once((yaw, pitch)).chain(at_first) {
+            let (from, _) = muzzle_pose(gun.body, gun.muzzle, yaw as f32, pitch as f32).unwrap();
+            let part = OWN_GUN_M / length(from, torso);
+            let past = [0, 1, 2].map(|axis| from[axis] + (torso[axis] - from[axis]) * part);
+            let mut work = usize::MAX;
+            assert_eq!(
+                structures.blocks(from, past, &mut work),
+                Ok(true),
+                "{case} {yaw}"
+            );
+            assert_eq!(
+                structures.blocks(past, torso, &mut work),
+                Ok(false),
+                "{case} {yaw}"
+            );
         }
+
+        run(&mut engine, 1000, 1050);
+        engine.bot_gunners.guns.get_mut(&GUN).unwrap().yaw = rests_at;
         run(&mut engine, 1050, 4000);
-        assert!(
-            !shots(&engine).is_empty(),
-            "{place:?} {:?}",
-            blocks(&engine)
-        );
+        if shots(&engine).is_empty() {
+            silent.push((case, blocks(&engine)));
+        }
     }
+    assert!(silent.is_empty(), "{silent:?}");
     // What stands farther from the muzzle than the barrel is long still counts,
     // and so do the map and other structures right at it.
     let (mut engine, _, _) = manned();
