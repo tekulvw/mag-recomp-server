@@ -29,6 +29,7 @@ impl<W: Write> Engine<W> {
         // the tick's queries go before off-tick workers' searches.
         let mesh = self.navmesh_world.clone();
         let _foreground = mesh.as_deref().map(crate::navmesh::NavMesh::foreground);
+        self.vehicle_contacts.begin_tick();
         let result = (|| {
             use tick_timing::{Phase, timed};
             let mut messages = timed!(self, Phase::Peers, self.expire_world_peers(now, wall))?;
@@ -123,6 +124,7 @@ impl<W: Write> Engine<W> {
                 self.tick_results_cohorts(now, wall, messages)
             )
         })();
+        self.vehicle_contacts.end_tick();
         match result {
             Ok(messages) => {
                 let mut response = self.world_response(request_id, messages);

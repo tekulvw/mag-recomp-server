@@ -309,6 +309,7 @@ pub mod tick_timing;
 pub mod turret;
 pub mod underbarrel_launchers;
 pub mod vehicle_collision;
+mod vehicle_contacts;
 pub mod vehicle_exit;
 pub mod wire_profile;
 pub mod worker_drain;
@@ -1686,6 +1687,8 @@ pub struct Engine<W: Write> {
     active_ability_damage_team: Option<(u32, u32, u8)>,
     fall_damage_rules: Option<fall_damage::Rules>,
     vehicle_collision_rules: Option<vehicle_collision::Rules>,
+    /// What vehicles driven by bots do to people (`vehicle_contacts`).
+    vehicle_contacts: vehicle_contacts::State,
     incapacitation_rules: Option<incapacitation::Rules>,
     character_damage_rules: Option<character_damage_rules::Rules>,
     firearm_assists: firearm_assists::State,

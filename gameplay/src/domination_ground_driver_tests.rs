@@ -575,4 +575,4 @@ fn an_apc_that_no_squad_spawns_at_seats_anyone_on_its_side() {
 }
 
 #[path = "vehicle_collision_tests.rs"]
-mod vehicle_collision;
+pub(crate) mod vehicle_collision;

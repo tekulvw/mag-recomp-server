@@ -8,8 +8,8 @@ visible in the event log.
 
 ## Who reports a hit
 
-The server does not simulate vehicle-character contact. The retail client of
-the player driving a ground vehicle detects it and sends message `0x020d`:
+For a vehicle a player drives, the server does not simulate contact with
+characters. That player's retail client detects it and sends message `0x020d`:
 
 | Bytes | Field |
 | --- | --- |
@@ -30,6 +30,43 @@ The victim is a human in the same world who is on foot and alive or downed, or
 a registered bot. A character that got out of this same vehicle less than
 `recent_exit_grace_ms` ago is not hit by it (outcome `recent_occupant`), so a
 squad leaving an APC is not run over when the driver pulls away.
+
+## Vehicles driven by bots
+
+No bot drives yet; this is what a vehicle does to people once one does.
+
+A bot has no client to report for it, so the server finds the contacts of its
+vehicle (`gameplay/src/vehicle_contacts.rs`). `people_in_the_way` takes the
+vehicle's outline before and after a move and lists everyone on foot whose body
+meets the area between, with how far the vehicle goes before it touches them.
+
+- A body is 0.4 m round and 1.9 m high. It must share more than 0.1 m of height
+  with the vehicle, so people on a bridge above, under the bridge it drives on,
+  or on its roof are not in the way.
+- The vehicle goes from the first outline to the second in one steady turn. A
+  slow tick passes over nobody, the corners of a turning vehicle count, and a
+  standing vehicle has its own outline.
+- The dead and everyone in a seat are not listed. Downed people are.
+- The list is made once a world tick, from a grid of everyone on foot, and only
+  when a vehicle asks.
+
+`run_over` then does one of them the damage below, as an ordinary collision
+with the bot as the driver. It is the same calculation a player's report uses.
+The differences are:
+
+- **A teammate is never hurt**, whatever the friendly-fire setting:
+  `run_over_teammate`.
+- A person who was just hit is not hit again for one second, by this vehicle or
+  another. That includes a life that begins within that second.
+- A standing vehicle hurts nobody who walks into it.
+- Nothing happens once the bot is dead, has been replaced or has left the
+  wheel, or once the match is over. None of these is an error.
+- If one victim's damage cannot be calculated, the event log gets
+  `bot_run_over_refused` with the reason and the match goes on.
+
+Each hit is logged as `bot_run_over` before anything changes. The bot gets the
+kill and is named in the death notice, and a player's death is counted. As with
+a player's vehicle kill, nobody gets an assist.
 
 ## Damage
 
@@ -107,10 +144,11 @@ These numbers are invented for illustration and are not the retail values.
 
 ## Limits
 
-- The driver's client decides that a contact happened and whether it was
+- A player driver's client decides that a contact happened and whether it was
   catastrophic. The server bounds the driver's reported vehicle speed but does
   not check the contact geometry.
 - Retail also marks a hit victim as recently struck for 1.5 s, which its
   movement verification appears to use to excuse the push. This server has no
   equivalent; the victim's own client moves it.
-- Bots do not drive, so a bot is never the attacker.
+- A bot's vehicle makes ordinary collisions only, never catastrophic ones. If a
+  contact lasts longer than a second, it can hurt the same person again.

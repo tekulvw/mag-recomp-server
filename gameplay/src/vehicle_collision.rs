@@ -8,6 +8,8 @@
 //! amount; against the vehicle's own side it is first divided by the match's
 //! friendly-fire multiplier, so the scaled result still kills a teammate
 //! whenever friendly fire is on at all. The driver is the attacker of record.
+//! A bot has no client to report for it: `vehicle_contacts` finds what a bot's
+//! vehicle hits and applies the same rules.
 //!
 //! All tuning comes from an explicit external rules file
 //! (`--vehicle-collision-rules`); nothing here is a game preset.

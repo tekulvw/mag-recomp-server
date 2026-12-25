@@ -19,11 +19,15 @@ mod resuscitate;
 mod seats;
 mod statistics;
 pub(crate) use statistics::{
-    CharacterEffectConsequences, CharacterEffectInput, plan_bot_firearm_assists,
+    BotKilledHuman, CharacterEffectConsequences, CharacterEffectInput, plan_bot_firearm_assists,
     plan_bot_killed_human, plan_character_effect_consequences,
 };
 mod update_actions;
 mod vehicle_collision;
+pub(crate) use vehicle_collision::{
+    Impact, Source as ImpactSource, Victim as ImpactVictim, on_foot_in_the_world,
+    plan_impact as plan_vehicle_impact,
+};
 
 #[cfg(test)]
 #[path = "../helo_frag_publication_tests.rs"]
