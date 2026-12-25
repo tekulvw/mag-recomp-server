@@ -312,7 +312,8 @@ runtime then uses the Domination hospital insertion unchanged:
   foot at the squad's alternate insertion, else at the point, as described in
   [apc-insertion.md](apc-insertion.md#when-the-apc-cannot-seat-a-new-life);
 - the player leaves by a clear authored exit, nearest the camera heading first;
-  clearance also checks the current Structural sequence bodies;
+  clearance also checks the current Structural sequence bodies, and a blocked
+  bunker has [fallbacks](seat-exits.md#bunkers-hospitals);
 - bots arrive on foot at the same exits
   ([bot-active-spawns.md](bot-active-spawns.md#defending-squads)).
 

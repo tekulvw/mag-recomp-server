@@ -197,6 +197,7 @@ pub mod flash_grenades;
 #[cfg(test)]
 mod flash_runtime_tests;
 pub mod gas_grenades;
+mod ground_exits;
 mod ground_seats;
 mod ground_turrets;
 pub mod ground_vehicles;
@@ -1391,6 +1392,9 @@ struct Active {
     /// FIFO frame number of this player's last queued respawn, and whether it
     /// is into a seat.
     queued_respawn: Option<(u64, bool)>,
+    /// When the server put the player in its current seat, or, if that had to
+    /// wait in the queue, the last event before it was sent.
+    seat_since: Option<Duration>,
     /// The bots this client has created, or will once its queue drains. Unlike
     /// `BotRegistry::known`, a stay on the deploy screen does not end this: the
     /// client keeps them until it is told that they have gone.

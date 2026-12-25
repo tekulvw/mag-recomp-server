@@ -10,13 +10,13 @@ fn domination_engine() -> Engine<Vec<u8>> {
 }
 
 /// Player `player` joins on foot at the vehicles, then takes `seat`.
-fn seated(engine: &mut Engine<Vec<u8>>, player: u16, seat: u32, now: u64) {
+pub(super) fn seated(engine: &mut Engine<Vec<u8>>, player: u16, seat: u32, now: u64) {
     domination_ground_driver::ready_on_foot(engine, player, now);
     seated_again(engine, seat, now);
 }
 
 /// The active player, back at the vehicles, in `seat` of the APC.
-fn seated_again(engine: &mut Engine<Vec<u8>>, seat: u32, now: u64) {
+pub(super) fn seated_again(engine: &mut Engine<Vec<u8>>, seat: u32, now: u64) {
     let actor = engine.active.as_mut().unwrap();
     let player = actor.reservation.player;
     actor.tracking.server_position(
@@ -89,6 +89,12 @@ pub(super) fn bridge(
 fn board(engine: &mut Engine<Vec<u8>>, seat: u32, player: u16, now: u64) -> Vec<OutboundMessage> {
     let character = 0x0380_0000 | u32::from(player);
     bridge(engine, 0x0216, &[APC, seat, character], player, now)
+}
+
+/// A request refused for certain, whose reply carries out part of the queue.
+fn refused(engine: &mut Engine<Vec<u8>>, player: u16, now: u64) -> Vec<OutboundMessage> {
+    let character = 0x0380_0000 | u32::from(player);
+    bridge(engine, 0x0217, &[APC + 1, 9, character, 90], player, now)
 }
 
 fn leave(engine: &mut Engine<Vec<u8>>, seat: u32, player: u16, now: u64) -> Vec<OutboundMessage> {
@@ -249,7 +255,7 @@ fn an_exit_does_not_overtake_a_waiting_respawn_into_the_vehicle() {
     fill_queue(&mut engine, limit - 4);
     // That first seat is delivered, with much still waiting behind it. The
     // player then dies in it and respawns seated, and the respawn waits.
-    leave(&mut engine, 9, 0, 30);
+    refused(&mut engine, 0, 30);
     let actor = engine.active.as_ref().unwrap();
     assert!(actor.seat_frames.is_empty() && !actor.pending_shared.is_empty());
     let seat = respawn_seated(&mut engine, 40);
@@ -257,14 +263,24 @@ fn an_exit_does_not_overtake_a_waiting_respawn_into_the_vehicle() {
     assert!(respawn["ordered_health"].is_string(), "{respawn}");
     assert!(engine.active.as_ref().unwrap().seat_update_waiting());
 
-    // An exit is accepted, and waits behind the respawn.
+    // The old life's exit is refused however long the respawn waits.
+    let other = u32::from(seat) - 1;
+    for now in [50, 3000, 6000] {
+        assert!(ground_seat_event(&mut engine, false, APC, other, 0, now).is_empty());
+        assert_eq!(
+            last_event(&engine)["gameplay_denial"],
+            json!("exit_names_earlier_seat")
+        );
+        assert_eq!(own_seat(&engine), Some(seat));
+    }
+    // One for the same seat is accepted, and waits behind the respawn.
     assert!(ground_seat_event(&mut engine, false, APC, seat.into(), 0, 6010).is_empty());
     assert_eq!(own_seat(&engine), None);
     assert!(last_event(&engine)["ordered_seat"].is_string());
     let mut own = Vec::new();
     let mut now = 6020;
     while !engine.active.as_ref().unwrap().pending_shared.is_empty() {
-        own.extend(frames_for(&leave(&mut engine, 9, 0, now), 0, profile));
+        own.extend(frames_for(&refused(&mut engine, 0, now), 0, profile));
         now += 10;
         assert!(now < 9000);
     }
@@ -293,6 +309,28 @@ fn an_exit_does_not_overtake_a_waiting_respawn_into_the_vehicle() {
 }
 
 #[test]
+fn a_leftover_exit_is_refused_for_two_seconds_after_a_waiting_seat_is_sent() {
+    let mut engine = domination_engine();
+    domination_ground_driver::ready_on_foot(&mut engine, 0, 10);
+    fill_queue(&mut engine, 2);
+    assert!(ground_seat_event(&mut engine, true, APC, 5, 0, 20).is_empty());
+    assert!(engine.active.as_ref().unwrap().seat_update_waiting());
+    // The seat is held from 20 ms on, and sent with this reply.
+    refused(&mut engine, 0, 3000);
+    assert!(!engine.active.as_ref().unwrap().seat_update_waiting());
+    for now in [3010, 4999] {
+        leave(&mut engine, 4, 0, now);
+        assert_eq!(
+            last_event(&engine)["gameplay_denial"],
+            json!("exit_names_earlier_seat")
+        );
+        assert_eq!(own_seat(&engine), Some(5));
+    }
+    leave(&mut engine, 4, 0, 5000);
+    assert_eq!(own_seat(&engine), None);
+}
+
+#[test]
 fn an_exit_does_not_overtake_the_players_own_waiting_grant() {
     let mut engine = domination_engine();
     let profile = engine.wire_profile;
@@ -314,7 +352,7 @@ fn an_exit_does_not_overtake_the_players_own_waiting_grant() {
     // Refused requests of the player carry the rest of the queue out.
     let mut now = 60;
     while !engine.active.as_ref().unwrap().pending_shared.is_empty() {
-        own.extend(frames_for(&leave(&mut engine, 9, 1, now), 1, profile));
+        own.extend(frames_for(&refused(&mut engine, 1, now), 1, profile));
         now += 10;
         assert!(now < 5000);
     }
@@ -348,7 +386,7 @@ fn a_death_after_a_queued_grant_does_not_evict_a_player_whose_queue_is_full() {
             // Without a reply to carry it out yet.
             assert!(ground_seat_event(&mut engine, true, APC, 5, 1, 40).is_empty());
             fill_queue(&mut engine, limit);
-            frames_for(&leave(&mut engine, 9, 1, 45), 1, profile)
+            frames_for(&refused(&mut engine, 1, 45), 1, profile)
         } else {
             frames_for(&board(&mut engine, 5, 1, 40), 1, profile)
         };
@@ -367,7 +405,7 @@ fn a_death_after_a_queued_grant_does_not_evict_a_player_whose_queue_is_full() {
         assert!(last_event(&engine)["ordered_health"].is_string());
         let mut now = 60;
         while !engine.active.as_ref().unwrap().pending_shared.is_empty() {
-            own.extend(frames_for(&leave(&mut engine, 9, 1, now), 1, profile));
+            own.extend(frames_for(&refused(&mut engine, 1, now), 1, profile));
             now += 10;
             assert!(now < 9000);
         }

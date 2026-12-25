@@ -44,7 +44,7 @@ on foot with no reserve ammunition.
    also returns driving authority to the server in the same packet.
 3. Releasing a seat on death always goes through `Active::release_seat_on_death`.
    It clears every seat mirror and remembers which seat was left. A dead
-   character asking to dismount from that seat gets a freshly sequenced copy of
+   character asking to dismount from that vehicle gets a freshly sequenced copy of
    the terminal exit instead of a refusal. The record is cleared by the next
    life.
 4. A client on its deploy screen is told as well. The next occupant's change
@@ -61,7 +61,8 @@ on foot with no reserve ammunition.
    grant or seated respawn, and so do its later health and life updates; none
    of these can disconnect a player whose queue is full of ordinary updates
    (rule 7). While a seat change waits, an exit that names the seat the client
-   still shows is refused.
+   still shows is refused
+   ([seat-exits.md](seat-exits.md#which-seat-an-exit-leaves)).
 6. Other effects keep their existing paths: turret-grant revocation, the
    Hospital and Ground ownership corrections already sent to every recipient,
    and Helo fleet release on KillSelf. These follow the terminal update in the

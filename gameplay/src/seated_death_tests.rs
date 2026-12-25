@@ -234,8 +234,18 @@ mod hospital {
         let record = String::from_utf8_lossy(&engine.writer);
         assert!(!record.contains("bunker_seat_not_owned"));
         assert!(record.contains("\"terminal_exit_replayed\":true"));
-        // Another seat was never this life's seat.
-        request(&mut engine, 0x0217, 11, 1400);
+        // A client that shows another seat of that hospital is still seated
+        // and asks the same way; it gets the same exit.
+        let frames = request(&mut engine, 0x0217, 11, 1400);
+        let wires = frame_wires(&frames);
+        let terminal = terminal_for(wires.iter().map(Vec::as_slice), 0, engine.wire_profile);
+        assert_seated_exit(&terminal);
+        // Another hospital was never this life's vehicle.
+        let mut wire = 0x0217u16.to_be_bytes().to_vec();
+        for word in [0x0d00_0006u32, 12, 0x0380_0000, 90] {
+            wire.extend(word.to_be_bytes());
+        }
+        assert!(dispatch(&mut engine, &wire, 1500).unwrap().is_empty());
         assert!(String::from_utf8_lossy(&engine.writer).contains("bunker_seat_not_owned"));
     }
 

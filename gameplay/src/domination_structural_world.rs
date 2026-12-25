@@ -2442,6 +2442,38 @@ impl SequenceCollisionState {
         self.helos.remove(&index);
     }
 
+    /// Height of the first placed body surface (structures, hulks, hospitals
+    /// and helicopters) met going from `top` down to `bottom` on one vertical.
+    pub(crate) fn highest_surface_below(
+        &self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+        budget: &mut usize,
+    ) -> Result<Option<f64>, &'static str> {
+        let (start, end) = ([x, top, z], [x, bottom, z]);
+        let mut highest: Option<f64> = None;
+        for surface in self
+            .active
+            .values()
+            .flatten()
+            .chain(self.hulks.values())
+            .chain(self.hospitals.values())
+            .chain(self.helos.values())
+        {
+            let ray = surface
+                .mesh
+                .raycast_segment_bounded(surface.local(start), surface.local(end), budget)
+                .map_err(|_| "objective_collision_mesh_surface_failed")?;
+            if let Some(hit) = ray.nearest {
+                let y = top + hit.fraction * (bottom - top);
+                highest = Some(highest.map_or(y, |h| h.max(y)));
+            }
+        }
+        Ok(highest)
+    }
+
     /// Check active objective collision against a world-axis-aligned body box.
     pub fn positive_box_hit(
         &self,
