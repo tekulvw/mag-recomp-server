@@ -438,6 +438,7 @@ to one of them:
 | `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
 | `MAG_GAMEPLAY_V212_KILL_BOX` | `1` | A living character on foot below -300 m, or outside the 0-2048 m world square, dies by its own hand (see [Leaving the world](#leaving-the-world)). `0` turns it off; any other value refuses startup (`invalid_v212_kill_box`). Recorded as `v212_kill_box`. |
 | `MAG_GAMEPLAY_V212_MAP_BORDER` | `1` | On maps whose profile has a `map_border`, a living player on foot outside its own team's border dies by its own hand (see [Crossing the map border](#crossing-the-map-border)). `all` judges bots too, `0` turns it off; any other value refuses startup (`invalid_v212_map_border`). Recorded as `v212_map_border`: `humans`, `humans_and_bots`, `off`, or `no_data` when the selected map has no border file. |
+| `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` | `0` (off) | Players take the primary weapon of a dead enemy (see [Taking a dead character's weapon](#taking-a-dead-characters-weapon)). `prompt` only tells the other clients when a character is finally dead, so that they offer its weapon, and records their requests; `swap` also exchanges the weapons. Unset, empty or `0` is off; any other value refuses startup (`invalid_v212_weapon_scavenge`). Recorded as `v212_weapon_scavenge` (`off`, `prompt` or `swap`). |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 **Vehicle index ranges.** The 2.12 client accepts any free index the server
@@ -763,6 +764,94 @@ The cost is one box comparison per living player on foot and 50 ms tick, and
 for those inside the box one pass over the outline (at most 256 corners, fewer
 than 40 on the retail maps). It grows with the number of players and the
 number of corners, and nothing else.
+
+#### Taking a dead character's weapon
+
+In retail a player can take the primary weapon of a dead enemy: the player's
+own primary stays with the body. `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` turns this
+on in two steps, and only 1793 worlds have it:
+
+- `prompt`: the client offers the weapon, and the worker records who asks for
+  it. Nobody gets one. **Proven with a real 2.12 client**: it shows the prompt.
+- `swap`: a request also exchanges the two weapons. **Proven with two real 2.12
+  clients**: weapons taken from bots and from a player's body, what one player
+  left taken by the other, and a player whose weapon was taken about a second
+  before the respawn wave returning with their own. Not seen with a real client,
+  only in synthetic tests: a body killed by an explosion, and a respawn while
+  the exchange is still waiting to be sent.
+
+**The death stage.** The first of the three user-data bytes of the death state
+(7) is the stage of the death. The client offers the weapon only of another
+character at stage 3. Without the setting the worker always sends stage 0. With
+it, a character that nobody can revive any more goes out at stage 3, with 0 in
+the other two bytes:
+
+| Character | Other clients | Its own client |
+|---|---|---|
+| Downed, human or bot | Stage 0, as without the setting. While a human is downed, its own client's reports are passed on as before. | Unchanged |
+| Killed outright, finished while downed, or giving up | Stage 3 | Unchanged (stage 0) |
+| Downed time over | State 7 at stage 3 in the same update as the health field; without the setting the health field goes out alone | Unchanged (the health field alone) |
+| Finally dead when another client joins | Stage 3 in its snapshot | - |
+
+A player's own client never gets stage 3 from the worker, because what it does
+with it is not known. It reports its own stages as before. Revival, respawn,
+the exit from a seat at death, fall damage and position corrections do not
+change.
+
+**The request.** The client asks with message `0x0230`: one big-endian u16, the
+Character index of the corpse. It never gets a reply. With `prompt` the worker
+changes nothing and writes a `weapon_scavenge_requested` record with the looter
+(alive, downed or dead; seated; team; primary item), the corpse (human or bot;
+alive, downed or dead; same team; primary item; `dead_for_ms`, known for bots
+only), the distance and height difference in metres (corpse minus looter), and
+null for `corpse` when no character has that index. Item IDs are the worker's
+own. Each player gets at most one record per 500 ms; the next one says how many
+were left out (`dropped_since_last_record`). A request of any other size is refused
+(`invalid_v212_weapon_scavenge_length`) and noted once per player, like other
+malformed messages. With the setting off, `0x0230` is noted once per player as
+an unmapped message.
+
+**The swap.** With `swap` the worker checks, in this order, and refuses with the
+first reason that applies:
+
+| `refused` | Meaning |
+|---|---|
+| `no_such_character` | Nobody has that index (any more) |
+| `body_not_finally_dead` | Alive again, or only downed |
+| `same_team` | Not an enemy |
+| `body_without_primary` | The body has no primary weapon |
+| `match_not_running` | Before the start or after the end of the match |
+| `looter_not_alive`, `looter_mounted`, `looter_without_primary` | The player is downed or dead, sits in a vehicle or turret, or has no primary to leave |
+| `position_unknown`, `too_far` | More than 5 m sideways or 3 m in height. The client measures to the falling body, not to the reported position |
+| `too_soon` | Less than 2.5 s since this player's last swap (the client waits 3 s) |
+| `no_weapon_rules` | The worker has no damage rules for that weapon or one of its attachments; `weapon_rules` says which rule refused. The player would get a gun that does no damage |
+
+A refusal changes nothing and sends nothing. It is the
+`weapon_scavenge_requested` record above with `refused`, under the same limit.
+
+Otherwise both characters get a single inventory: a copy of what they carry,
+with the primary weapon and its attachments (slots 0 and 14 to 17) exchanged.
+Their inventory handle selects it (index 5) with the next update ID; 0 is
+skipped. Both characters' single inventory and handle (2.12 fields 17 and 18)
+go to every client, the two players' own included, in one update per character.
+The weapon in hand (field 11) is not sent, because that would empty the
+player's reserve ammunition. A client that joins later gets the single
+inventories in its snapshots. The body can be used again, by the same player or
+by another one.
+
+Every swap gives a full weapon: the worker sets its own magazine count to full
+and starts underbarrel launcher rounds afresh. Hits, kill notices, armor,
+healing, repairs and resupply read the inventory the handle selects. The
+player's reports may still name the old update ID for a moment. Their movement
+counts, their weapon fields are dropped, and there is no correction.
+
+A new life starts with the chosen loadout, or for a bot with its own kit, under
+a new update ID. Nothing is saved. Bots take no weapons.
+
+Each swap writes a `weapon_scavenged` record: `player_id`, `corpse_index`,
+`corpse_kind` (`human` or `bot`), `taken_item`, `left_item`, both new update IDs
+(`looter_update_id`, `corpse_update_id`), `distance_m` and
+`height_difference_m`.
 
 #### Acquisition test levers (2.12 only)
 

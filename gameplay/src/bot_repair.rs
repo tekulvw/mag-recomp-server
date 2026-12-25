@@ -74,8 +74,7 @@ pub(crate) fn engineer_loadout(
 
 pub(crate) fn carries(bot: &bot_registry::WorldBot, tool: u16) -> bool {
     let kit = &bot.target.loadout;
-    kit.inventories
-        .get(usize::from(kit.handle.inventory_index))
+    kit.current_inventory()
         .is_some_and(|inventory| inventory.slots.contains(&Some(tool)))
 }
 

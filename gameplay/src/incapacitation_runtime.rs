@@ -106,16 +106,15 @@ impl<W: Write> Engine<W> {
                     last_location_and_type: victim.last_damage.last_location_and_type & 15,
                     ..victim.last_damage
                 };
-                let packet = replication::CharacterDamageUpdate {
+                let packets = self.character_packets(replication::CharacterDamageUpdate {
                     seated_exit: None,
                     sequence: 2,
                     timestamp_ms: now.as_millis() as u32,
                     object_index: victim.reservation.player,
                     damage,
                     forced_state: None,
-                }
-                .encode_with_profile(victim.wire_profile)?;
-                due.push((victim.reservation.id.clone(), generation, damage, packet));
+                })?;
+                due.push((victim.reservation.id.clone(), generation, damage, packets));
             }
         }
         self.tick_bot_incapacitation(now, wall)?;
@@ -124,7 +123,7 @@ impl<W: Write> Engine<W> {
         }
         self.record(json!({"op":"incapacitation_expired","timestamp_ms":now.as_millis() as u64,
             "patients":due.iter().map(|(id,g,_,_)|json!({"reservation_id":id,"generation":g})).collect::<Vec<_>>() }),wall)?;
-        for (id, generation, damage, packet) in due {
+        for (id, generation, damage, packets) in due {
             let victim = self
                 .active
                 .as_mut()
@@ -133,7 +132,7 @@ impl<W: Write> Engine<W> {
                 .ok_or("stale_incapacitation_expiry")?;
             victim.apply_peer_damage(generation, damage, now)?;
             // Queued shared packets are resequenced per recipient on delivery.
-            self.broadcast_bot_packet(packet);
+            self.broadcast_character_packets(packets);
         }
         Ok(())
     }
@@ -154,7 +153,7 @@ impl Active {
                 ..Default::default()
             },
             CharacterLife::Alive { .. } => {
-                let mut fields = fields.clone();
+                let mut fields = self.without_replaced_weapons(fields);
                 if self.revive_state_pending {
                     fields.state = fields.state.filter(|s| s.state != 7);
                 }

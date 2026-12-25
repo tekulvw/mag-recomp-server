@@ -200,15 +200,16 @@ fn apply<W: Write>(
             rules.damage_source_type,
         )?),
     };
-    let packet = engine
-        .character_damage_update(
-            ctx.next_sequence,
-            now_ms as u32,
-            report.defender as u16,
-            damage,
-            damage.health_quarter_points == 0,
-        )
-        .encode_with_profile(engine.wire_profile)?;
+    let update = engine.character_damage_update(
+        ctx.next_sequence,
+        now_ms as u32,
+        report.defender as u16,
+        damage,
+        damage.health_quarter_points == 0,
+    );
+    let packet = plan
+        .replication
+        .character_packet(engine.character_packets(update)?, active.reservation.player);
 
     // Everything is resolved; stage the effects.
     match &victim {

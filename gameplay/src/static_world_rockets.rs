@@ -105,8 +105,7 @@ impl<W: Write> Engine<W> {
     /// The detailed refusal for a gear-3 item without a launcher row.
     pub(super) fn unqualified_launcher(&self, actor: &Active) -> &'static str {
         let item = actor.equipped_loadout().and_then(|kit| {
-            kit.inventories
-                .get(usize::from(kit.handle.inventory_index))
+            kit.current_inventory()
                 .and_then(|inventory| inventory.slots[usize::from(infantry_rockets::GEAR_SLOT)])
         });
         match item {

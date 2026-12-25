@@ -261,9 +261,13 @@ impl<W: Write> Engine<W> {
         } = victim;
         let character_id = 0x0380_0000 | u32::from(index);
         let damage = cause.damage(character_id, health)?;
-        let packet = self
-            .character_damage_update(2, now.as_millis() as u32, index, damage, true)
-            .encode_with_profile(self.wire_profile)?;
+        let packets = self.character_packets(self.character_damage_update(
+            2,
+            now.as_millis() as u32,
+            index,
+            damage,
+            true,
+        ))?;
         let notice = self.plan_out_of_bounds_death(world, index, cause.source_type())?;
         // A human's death and suicide; a bot has only the death.
         let mut statistics = None;
@@ -313,10 +317,10 @@ impl<W: Write> Engine<W> {
             actor
                 .grenade_damage
                 .retain(|hit| hit.target_character_id != character_id);
-            self.broadcast_bot_packet(packet);
+            self.broadcast_character_packets(packets);
         } else {
             self.commit_bot_damage(index, generation, damage, now)?;
-            self.broadcast_bot_state_packet(index, packet);
+            self.broadcast_bot_state_packet(index, packets.shared().clone());
         }
         if let Some(plan) = bot_death {
             plan.install(self)?;

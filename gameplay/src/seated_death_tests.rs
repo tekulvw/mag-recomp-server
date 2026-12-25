@@ -249,6 +249,30 @@ mod hospital {
         assert!(String::from_utf8_lossy(&engine.writer).contains("bunker_seat_not_owned"));
     }
 
+    #[test]
+    fn peers_see_a_seated_death_as_final_when_it_happens_and_when_it_is_replayed() {
+        use crate::protocol_v212::{OptIn, live};
+        let mut engine = seated(1);
+        let config = live::LiveConfig::default().with_weapon_scavenge(Some("prompt"));
+        engine.v212 = Some(live::Dialect::new(
+            OptIn::from_value(Some("1")).unwrap(),
+            config.unwrap(),
+        ));
+        for (kind, now) in [(0x0215, 1100), (0x0217, 1200)] {
+            let frames = frame_wires(&request(&mut engine, kind, 12, now));
+            let profile = engine.wire_profile;
+            let own = terminal_for(frames.iter().map(Vec::as_slice), 0, profile);
+            assert_eq!(own.state.unwrap().user_data, [0; 3]);
+            let split = engine.split_update.as_ref().unwrap();
+            let peer = decode(split.for_player(1), profile).unwrap();
+            assert_eq!(peer.state.unwrap().user_data, [3, 0, 0]);
+            for terminal in [own, peer] {
+                assert_eq!(terminal.position, Some(EXIT));
+                assert_eq!(terminal.bunker, Some((5, 0x105, u16::MAX)));
+            }
+        }
+    }
+
     fn owner_tick(engine: &mut Engine<Vec<u8>>, timestamp_ms: u32) -> Vec<OutboundMessage> {
         let header = replication::UpdateHeader {
             sequence: engine.active.as_ref().unwrap().latest_owner_sequence + 1,

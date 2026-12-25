@@ -103,8 +103,7 @@ pub(super) type EquipmentKey = (u32, u8, u8, u8, u16);
 pub(super) fn current_equipment_key(bot: &WorldBot) -> Option<EquipmentKey> {
     let kit = &bot.target.loadout;
     let item = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?
+        .current_inventory()?
         .slots
         .get(usize::from(kit.primary.gear_slot))
         .copied()
@@ -1185,15 +1184,13 @@ impl<W: Write> Engine<W> {
                         receipts[shot_receipt]["bot_firearm_kd"] = json!(plan.audit());
                         bot_kd = Some(plan);
                     }
-                    let packet = self
-                        .character_damage_update(
-                            2,
-                            now.as_millis() as u32,
-                            target.life.id,
-                            damage,
-                            damage.health_quarter_points == 0,
-                        )
-                        .encode_with_profile(self.wire_profile)?;
+                    let packet = self.character_packets(self.character_damage_update(
+                        2,
+                        now.as_millis() as u32,
+                        target.life.id,
+                        damage,
+                        damage.health_quarter_points == 0,
+                    ))?;
                     pending_damage = Some((target, damage, human_life, bot_downed, packet));
                 }
             }
@@ -1312,8 +1309,8 @@ impl<W: Write> Engine<W> {
             if let Some(packet) = owner_packet {
                 self.broadcast_bot_state_packet(id, packet);
             }
-            if let Some(packet) = damage_packet {
-                self.broadcast_bot_packet(packet);
+            if let Some(packets) = damage_packet {
+                self.broadcast_character_packets(packets);
             }
         }
         self.tick_bot_resupply(now, wall, &resupply_observations)?;
