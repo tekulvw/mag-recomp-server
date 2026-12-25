@@ -104,6 +104,9 @@ pub(crate) struct CharacterPackets {
     own: Vec<u8>,
     /// Set only when the other clients get something else.
     others: Option<Vec<u8>>,
+    /// The death of a player in a seat, which it leaves. A seated player is
+    /// never downed.
+    frees_seat: bool,
 }
 impl CharacterPackets {
     /// What `player`'s client gets.
@@ -282,23 +285,38 @@ impl<W: Write> Engine<W> {
             .encode_with_profile(self.wire_profile)
         })
         .transpose()?;
+        let frees_seat = update.forced_state.is_some_and(|state| state.state == 7)
+            && self
+                .actor_for_character(0x0380_0000 | u32::from(update.object_index))
+                .is_some_and(Active::is_mounted);
         Ok(CharacterPackets {
             character: update.object_index,
+            frees_seat,
             own: update.encode_with_profile(self.wire_profile)?,
             others,
         })
     }
 
     /// [`Engine::broadcast_bot_packet`] with each client's own form.
+    ///
+    /// A client on its deploy screen gets one that frees a seat too. The next
+    /// one's change into that seat waits in its queue, so without this it would
+    /// be back to two people in one seat. It is never sent again, and so counts
+    /// toward the separate bound for such state (`Active::queue_state_shared`),
+    /// not toward the ordinary one.
     pub(crate) fn broadcast_character_packets(&mut self, packets: CharacterPackets) {
         for recipient in self
             .peers
             .values_mut()
             .chain(self.active.iter_mut())
-            .filter(|a| a.initial_objects.is_some() && a.ready_for_updates)
+            .filter(|a| a.initial_objects.is_some())
         {
-            let packet = packets.for_player(recipient.reservation.player).clone();
-            recipient.queue_shared(packet);
+            let packet = packets.for_player(recipient.reservation.player);
+            if recipient.ready_for_updates {
+                recipient.queue_shared(packet.clone());
+            } else if packets.frees_seat {
+                recipient.queue_state_shared(packet.clone());
+            }
         }
     }
 

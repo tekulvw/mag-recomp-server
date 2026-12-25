@@ -1390,8 +1390,16 @@ struct Active {
     /// FIFO frame numbers (counted like `shared_frames_drained`) of queued
     /// objective and spawn state, which nothing re-sends; it has its own bound.
     state_frames: std::collections::VecDeque<u64>,
+    /// FIFO frame numbers of this player's own queued seat changes.
+    seat_frames: std::collections::VecDeque<u64>,
+    /// FIFO frame number of this player's last queued respawn into a seat.
+    seated_spawn_frame: Option<u64>,
+    /// The bots this client has created, or will once its queue drains. Unlike
+    /// `BotRegistry::known`, a stay on the deploy screen does not end this: the
+    /// client keeps them until it is told that they have gone.
+    created_bots: std::collections::BTreeSet<u16>,
     /// Health and respawn replies must join the FIFO until scheduled health, or
-    /// the player's own queued weapon exchange, drains.
+    /// the player's own queued seat change or weapon exchange, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
     /// Reliable shared-frame bound for this recipient, from the world size.

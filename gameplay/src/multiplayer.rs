@@ -78,6 +78,38 @@ impl Active {
         }
     }
 
+    /// Queues the player's own seat change behind the updates already waiting
+    /// for it. Like other state that is never re-sent, it does not count toward
+    /// the ordinary bound, so taking a seat cannot evict a player whose queue
+    /// is full. The player's later health and life updates wait for it.
+    pub(crate) fn queue_seat_transition(&mut self, packet: Vec<u8>) {
+        let queued = self.pending_shared.len();
+        self.queue_state_shared(packet);
+        if self.pending_shared.len() > queued {
+            self.seat_frames
+                .push_back(self.shared_frames_drained.saturating_add(queued as u64));
+            self.ordered_health_pending = true;
+        }
+    }
+
+    /// Whether an update that seats or unseats this player still waits in its
+    /// own queue: a seat change, or a respawn into a seat.
+    pub(crate) fn seat_update_waiting(&self) -> bool {
+        !self.seat_frames.is_empty()
+            || self
+                .seated_spawn_frame
+                .is_some_and(|frame| frame >= self.shared_frames_drained)
+    }
+
+    /// The player's last seat change, to send again when its request is
+    /// repeated; None while a newer update of its seat waits in the queue.
+    pub(crate) fn last_seat_transition(&self) -> Option<Vec<u8>> {
+        self.seat_transitions
+            .last()
+            .filter(|_| !self.seat_update_waiting())
+            .cloned()
+    }
+
     /// How many bot snapshots may join this recipient's queue now: enough to
     /// fill it to a quarter of its bound. A legacy world's whole roster fits in
     /// one pass from an empty queue, as before. In a full 256-character world a
@@ -1530,6 +1562,11 @@ impl<W: Write> Engine<W> {
                     )
                 })
                 .flatten();
+            // A joined update never carries a seat change either.
+            if frames == 1 && actor.seat_frames.front() == Some(&actor.shared_frames_drained) {
+                actor.seat_frames.pop_front();
+                actor.seat_transitions.push(packet.clone());
+            }
             actor.remember(packet)?;
             if let Some((sequence, position)) = correction {
                 actor.tracking.bind_correction(sequence, position);

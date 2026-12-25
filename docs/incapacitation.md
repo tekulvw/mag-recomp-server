@@ -320,19 +320,14 @@ Any other value refuses startup (`invalid_weapon_scavenge`). Where it is on, the
 has no value for it, so a deployment adds the variable to the gameplay container
 itself.
 
-**Nothing of this has been seen in a match with a real v1.0 client yet.** The
-feature was built for 2.12 on `main`, where two real clients exchanged weapons
-with it. For v1.0 there are only synthetic tests. These numbers were read in the
-v1.0 client, in two separate passes: the request message and its u16, Character
-field 16, index 5 in field 17, slots 0 and 14 to 17, the final death stage 3, the
-pick-up state 33 (`0x21`) and the client's wait of 1 s. Try `prompt` on a test
-server first.
+A real v1.0 client has shown the prompt with the right weapon name, taken a
+weapon and taken its own back, with the right ammunition, firing and reloading,
+and had its loadout's own rifle again after death. The prompt worked with the
+keyboard and with a controller. Not seen with a real client: how a swap looks to
+another player, and the body of someone killed by an explosion.
 
 Known limits and open questions:
 
-- In a rare case a seat change can overtake a respawn that is still queued,
-  because `v1` does not have the ordering `main` got in #692; this can happen
-  without this setting too.
 - It is not known whether a body at stage 3 disappears sooner than one at
   stage 0.
 - It is not known how the client shows a weapon model of another faction in a

@@ -1,7 +1,7 @@
 //! SYNTHETIC record of every byte clients are sent around deaths, bodies and
 //! new lives, and for a message the worker does not know. The digests were
-//! taken before weapon scavenging existed (`weapon_scavenge`), so they show
-//! that a world without that setting sends what it always did.
+//! taken from a worker without weapon scavenging (`weapon_scavenge`), so they
+//! show that a world without that setting sends what it would without it.
 //!
 //! A change that is meant to alter these updates has to update the digests;
 //! the failure prints the new ones. Invented players and positions only.
@@ -456,7 +456,7 @@ fn what_clients_are_sent_around_deaths_stays_as_it_is() {
         ("bot revived", "5:425db7cb94305f66"),
         ("bot blast", "5:202bbdfc1f348519"),
         ("bot external", "5:f8571f32fa1c4e46"),
-        ("crowd", "3560:52e4e5e970fc7762"),
+        ("crowd", "3602:45630ec3f2a87ef4"),
     ];
     let found: Vec<_> = expected
         .iter()

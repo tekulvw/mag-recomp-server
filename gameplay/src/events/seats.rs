@@ -36,7 +36,7 @@ pub(super) fn mount_seat<W: Write>(
     } else if eligible && valid {
         let seat = request.seat_id as u8;
         if active.mounted_seat == Some(seat) {
-            plan.outgoing = active.seat_transitions.last().cloned();
+            plan.outgoing = active.last_seat_transition();
         } else if ctx
             .engine
             .peers
@@ -153,7 +153,7 @@ pub(super) fn dismount_seat<W: Write>(
                     Some((exit.position, player_tracking::PositionOrigin::ServerExit));
             }
         } else if !active.is_mounted() && active.last_exit == Some(request) {
-            plan.outgoing = active.seat_transitions.last().cloned();
+            plan.outgoing = active.last_seat_transition();
         } else {
             plan.gameplay_denial = Some("alpha_seat_not_owned");
         }
@@ -178,7 +178,7 @@ fn helo_dismount<W: Write>(
     if !ctx.accepted_client_route || !ctx.history_available {
         plan.gameplay_denial = Some("domination_helo_exit_route_unavailable");
     } else if !active.is_mounted() && active.last_exit == Some(request) {
-        plan.outgoing = active.seat_transitions.last().cloned();
+        plan.outgoing = active.last_seat_transition();
     } else {
         match ctx
             .engine
@@ -420,7 +420,7 @@ fn ground_dismount<W: Write>(
         plan.gameplay_denial = Some("ground_exit_requires_living_actor");
     } else if !owned {
         if !active.is_mounted() && active.last_exit == Some(request) {
-            plan.outgoing = active.seat_transitions.last().cloned();
+            plan.outgoing = active.last_seat_transition();
         } else {
             plan.gameplay_denial = Some("ground_passenger_seat_not_owned");
         }
