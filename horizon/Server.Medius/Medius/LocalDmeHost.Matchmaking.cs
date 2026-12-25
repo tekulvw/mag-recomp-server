@@ -532,7 +532,8 @@ namespace Server.Medius
                 foreach(var ticket in cohort)
                 {
                     bool TicketCurrent() => _humanQueue.IsCurrent(ticket) && ticket.Value.Alive;
-                    lock(_gate)if(!ReadyForAdmission||_matchmakingCancellation.IsCancellationRequested||!TicketCurrent())continue;
+                    // A lost formation's players stay queued: the next pump forms their match on the worker that answers now.
+                    lock(_gate)if(!ReadyForAdmission||(!InRegistry&&_formationLost)||_matchmakingCancellation.IsCancellationRequested||!TicketCurrent())continue;
                     if (ticket.Value.Party != null) continue;
                     var reply=await JoinAsync(ticket.Value.Session,ticket.Value.Request,ticket.Value.Notify,TicketCurrent);
                     bool current;lock(_gate){current=_humanQueue.IsCurrent(ticket)&&ticket.Value.Alive;

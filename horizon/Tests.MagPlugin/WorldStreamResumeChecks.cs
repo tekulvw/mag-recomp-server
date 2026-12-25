@@ -156,6 +156,10 @@ internal static partial class LeadershipProgressionChecks
         public volatile bool Draining;
         /// <summary>The process still admits but refuses the next reserves as draining, before any notice.</summary>
         public volatile bool RefuseReservesAsDraining;
+        /// <summary>The next reserves that are never answered, as from a process that is gone without closing them.</summary>
+        public int UnansweredReserves;
+        /// <summary>Releases are answered once this completes.</summary>
+        public Task ReleasesAnswered = Task.CompletedTask;
         /// <summary>No process is listening: every connection closes unanswered.</summary>
         public volatile bool Offline;
 
@@ -291,8 +295,10 @@ internal static partial class LeadershipProgressionChecks
                         foreach (string key in new[] { "profile_id", "game_type", "attacking_faction", "defending_faction" })
                             response["selected_match"]![key] = profile[key]!.DeepClone();
                     }
+                    if (op == "release") await ReleasesAnswered.WaitAsync(_stop.Token);
                     if (op == "reserve")
                     {
+                        if (Interlocked.Decrement(ref UnansweredReserves) >= 0) await Task.Delay(Timeout.Infinite, _stop.Token);
                         string error;
                         lock (_gate) error = !_configured ? "match_not_configured" : Draining || RefuseReservesAsDraining ? "worker_draining" :
                             Profiles != null && !_selected ? "match_profile_not_selected" : null;

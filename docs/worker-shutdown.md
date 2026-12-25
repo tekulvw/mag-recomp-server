@@ -70,11 +70,15 @@ Medius needs no restart:
 After a lost stream a single world also reads the worker's capabilities again,
 so a replacement without `worker_drain_v1` is not asked for drain notices, and
 stream positions and voice groups are asked for again when the next worker lists
-them. Its match profiles are read only when Medius starts.
+them. Its match profiles, its party support and whether it keeps finished matches
+apart (`independent_match_cohorts_v1`) are read only when the world starts, so a
+replacement that differs in one of those needs a Medius restart.
 
 Players already waiting in a world's queue keep their place during the drain and
-are placed on the next worker. That includes a player whose admission the worker
-refused with `worker_draining` before its notice arrived. A player who asks to
+are placed on the next worker. That includes a player whose admission was under
+way when the worker drained, crashed or was replaced, or that the worker refused
+with `worker_draining` before its notice arrived. In a configured registry such a
+player goes back to the shared queue. A player who asks to
 join a single world during the drain is refused (2.12 shows the queue as
 disabled); a configured registry keeps the player waiting for any open world.
 

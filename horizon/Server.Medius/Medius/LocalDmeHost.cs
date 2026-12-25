@@ -58,7 +58,6 @@ namespace Server.Medius
         readonly CancellationTokenSource _loadoutRefreshCancellation = new CancellationTokenSource();
         Task _loadoutRefreshWorker = Task.CompletedTask;
         bool _selectionRetry;
-        bool _supportsLoadoutLayoutChanges;
         DateTime _nextSelectionPoll;
         bool _rewardRetry;
         DateTime _nextRewardPoll;
@@ -99,12 +98,11 @@ namespace Server.Medius
         /// <summary>Attempts for one client event when the worker can replay its reply.</summary>
         public const int EventAttempts = 3;
         static readonly TimeSpan EventRetryDelay = TimeSpan.FromMilliseconds(250);
-        bool _supportsFragoKillBonus;
-        bool _supportsFragoActionBonus;
-        bool _supportsFragoObjectiveBonus;
-        bool _supportsExtendedObjectiveRewards;
-        bool _supportsRepairRewards;
-        bool _supportsAssistRewards;
+        // What an admission sends depends on these. Replaced as a whole under _gate when another worker
+        // process may answer; an admission copies them once, under _gate, and uses only its copy.
+        AdmissionCapabilities _admissionCapabilities;
+        readonly record struct AdmissionCapabilities(bool LoadoutLayoutChanges, bool FragoKillBonus, bool FragoActionBonus,
+            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards);
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
         // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
@@ -319,13 +317,10 @@ namespace Server.Medius
         /// world was started with, these belong to the process and are read again for the next one.</summary>
         void ReadWorkerCapabilities(GameplayBridgeResponse hello)
         {
-            _supportsLoadoutLayoutChanges = hello.SupportsLoadoutLayoutChanges;
-            _supportsFragoKillBonus = hello.Capabilities.Contains("frago_kill_bonus_v1", StringComparer.Ordinal);
-            _supportsFragoActionBonus = hello.Capabilities.Contains("frago_action_bonus_v1", StringComparer.Ordinal);
-            _supportsFragoObjectiveBonus = hello.Capabilities.Contains("frago_objective_bonus_v1", StringComparer.Ordinal);
-            _supportsExtendedObjectiveRewards = hello.Capabilities.Contains("extended_objective_rewards_v1", StringComparer.Ordinal);
-            _supportsRepairRewards = hello.Capabilities.Contains("repair_rewards_v1", StringComparer.Ordinal);
-            _supportsAssistRewards = hello.Capabilities.Contains("assist_rewards_v1", StringComparer.Ordinal);
+            bool Lists(string capability) => hello.Capabilities.Contains(capability, StringComparer.Ordinal);
+            _admissionCapabilities = new AdmissionCapabilities(hello.SupportsLoadoutLayoutChanges, Lists("frago_kill_bonus_v1"),
+                Lists("frago_action_bonus_v1"), Lists("frago_objective_bonus_v1"), Lists("extended_objective_rewards_v1"),
+                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"));
             _supportsWorldStreamResume = hello.SupportsWorldStreamResume;
             _supportsEventReplay = hello.SupportsEventReplay;
             _supportsVoiceGroups = hello.SupportsVoiceGroups;
@@ -424,9 +419,10 @@ namespace Server.Medius
                 var outcome = await JoinOnceAsync(session, request, notify, ownerCurrent, attempts);
                 if (outcome.Retry == null)
                 {
-                    // A join that a drain interrupts keeps its place in the queue for the next worker.
-                    bool draining; lock (_gate) draining = _workerDraining;
-                    return draining && requeueOnFailure && outcome.Response.Result == 2
+                    // A queued join keeps its place when the worker, not the player, is why it failed: the world
+                    // is closed, or its worker is another one now that was never told this join's formation.
+                    bool workerLost; lock (_gate) workerLost = !ReadyForAdmission || (!InRegistry && _formationLost);
+                    return workerLost && requeueOnFailure && outcome.Response.Result == 2
                         ? JoinResponse(request.TransactionId, 6, MagJoinResult212.QueueDisabled) : outcome.Response;
                 }
                 // The unanswered reservation must be released on the worker
@@ -518,6 +514,7 @@ namespace Server.Medius
                 try
                 {
                     DmeWorld admissionWorld;
+                    AdmissionCapabilities capabilities;
                     lock (_gate)
                     {
                         if (ownerCurrent != null && !ownerCurrent()) return failure;
@@ -541,6 +538,7 @@ namespace Server.Medius
                             return JoinResponse(request.TransactionId, 6, MagJoinResult212.Full);
                         }
                         admissionWorld = AdmissionWorld;
+                        capabilities = _admissionCapabilities;
                     }
                     StoredCharacter character;
                     try { character = _store.ReadForAccount(session.AuthenticatedAccount).SingleOrDefault(c => c.Id == session.CharacterId); }
@@ -549,12 +547,12 @@ namespace Server.Medius
                     if (UsesFactionMatchmaking ? !_formedProfile.Serves(character.Faction) : !_allowedFactions.Contains(character.Faction)) return JoinResponse(request.TransactionId, 4);
                     var record = character.ToRecord();
                     GameplayAdmissionLoadouts admissionLoadouts;
-                    try { admissionLoadouts = GameplayLoadoutAdmission.Project(character, record, _store.LoadoutCatalog, _supportsLoadoutLayoutChanges); }
+                    try { admissionLoadouts = GameplayLoadoutAdmission.Project(character, record, _store.LoadoutCatalog, capabilities.LoadoutLayoutChanges); }
                     catch (InvalidDataException) { return failure; }
                     var allocation = await admissionWorld.OnJoinGameRequest(new MediusServerJoinGameRequest { ConnectInfo = new NetConnectionInfo { SessionKey = session.SessionKey } });
                     if (allocation.Confirmation != MGCL_ERROR_CODE.MGCL_SUCCESS || !admissionWorld.Clients.TryGetValue(allocation.DmeClientIndex, out client)) return failure;
                     client.ApplicationId = _applicationId;
-                    var prepared = PrepareReservation(session, ownerCurrent == null ? null : request, notify, character, record, admissionLoadouts, client);
+                    var prepared = PrepareReservation(session, ownerCurrent == null ? null : request, notify, character, record, admissionLoadouts, client, capabilities);
                     reservation = prepared.Owner;
                     var admissionCharacter = prepared.Character;
                     var reserve = new { v = 2, request_id = Id(), op = "reserve", reservation_id = reservation.Id,
@@ -618,9 +616,9 @@ namespace Server.Medius
                     bool unanswered = ready && (admittedReply == null || admittedReply.IsTransientFailure);
                     bool retry;
                     lock (_gate) retry = unanswered && (ownerCurrent == null || ownerCurrent()) && attempts.TryTake();
-                    // Terminal rejections precede any Rust reservation. A release
+                    // Terminal and draining rejections precede any Rust reservation. A release
                     // retry would hold the next live admission against an unused ID.
-                    await ReleaseReservationAsync(reservation, !terminalRefusal);
+                    await ReleaseReservationAsync(reservation, !terminalRefusal && !drainRefusal);
                     if (retry)
                     {
                         Logger.Warn($"Gameplay admission retrying: player={client.DmeId} attempt={attempts.Used}/{attempts.Total} after release of the unanswered reservation");
@@ -636,7 +634,7 @@ namespace Server.Medius
                     if (drainRefusal) lock (_gate) _nextFormationAttempt = DateTime.UtcNow.AddSeconds(1);
                     failure.Result212 = !ready || drainRefusal ? MagJoinResult212.QueueDisabled :
                         admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "match_full" ? MagJoinResult212.Full : MagJoinResult212.Failed;
-                    return terminalRefusal || (InRegistry && !ready) || (drainRefusal && attempts.CanRequeue) ? JoinResponse(request.TransactionId, 6) : failure;
+                    return terminalRefusal || (InRegistry && !ready) || (attempts.CanRequeue && (!ready || drainRefusal)) ? JoinResponse(request.TransactionId, 6) : failure;
                 }
                 lock (_gate)
                 {
@@ -693,10 +691,11 @@ namespace Server.Medius
 
         (Reservation Owner, Dictionary<string, object> Character) PrepareReservation(
             MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify,
-            StoredCharacter character, MagCharacterRecord record, GameplayAdmissionLoadouts admissionLoadouts, DmeClient client)
+            StoredCharacter character, MagCharacterRecord record, GameplayAdmissionLoadouts admissionLoadouts, DmeClient client,
+            AdmissionCapabilities capabilities)
         {
         var progressionCatalog = _store.ProgressionCatalog;
-        bool assistRewardsEnabled = _supportsAssistRewards && _applicationId == 20231 && progressionCatalog?.AssistRewardsEnabled == true;
+        bool assistRewardsEnabled = capabilities.AssistRewards && _applicationId == 20231 && progressionCatalog?.AssistRewardsEnabled == true;
         string metricsWorld = MetricsWorld;
         client.RoundTripMeasured = elapsed => MagMetrics.Shared.RoundTrip(metricsWorld, elapsed);
         var reservation = new Reservation {
@@ -704,13 +703,13 @@ namespace Server.Medius
             Faction = character.Faction, Notify = notify, WireProtocol = session.WireProtocolVersion, Client = client, Deadline = DateTime.UtcNow.AddSeconds(30),
             QueueSession = request == null ? null : session,
             QueueRequest = request,
-            FragoActionBonusEnabled = _supportsFragoActionBonus && _applicationId == 20231 && progressionCatalog?.FragoActionBonusEnabled == true,
-            FragoObjectiveBonusEnabled = _supportsFragoObjectiveBonus && _applicationId == 20231 && progressionCatalog?.FragoBonusEnabled == true,
-            ExtendedObjectiveRewardsEnabled = _supportsExtendedObjectiveRewards && _applicationId == 20231 &&
+            FragoActionBonusEnabled = capabilities.FragoActionBonus && _applicationId == 20231 && progressionCatalog?.FragoActionBonusEnabled == true,
+            FragoObjectiveBonusEnabled = capabilities.FragoObjectiveBonus && _applicationId == 20231 && progressionCatalog?.FragoBonusEnabled == true,
+            ExtendedObjectiveRewardsEnabled = capabilities.ExtendedObjectiveRewards && _applicationId == 20231 &&
                 progressionCatalog?.ExtendedObjectiveRewardsEnabled == true,
-            RepairRewardsEnabled = _supportsRepairRewards && _applicationId == 20231 && progressionCatalog?.RepairRewardsEnabled == true,
+            RepairRewardsEnabled = capabilities.RepairRewards && _applicationId == 20231 && progressionCatalog?.RepairRewardsEnabled == true,
             AssistRewardsEnabled = assistRewardsEnabled,
-            AssistFragoBonusEnabled = assistRewardsEnabled && _supportsFragoKillBonus && progressionCatalog?.FragoBonusEnabled == true
+            AssistFragoBonusEnabled = assistRewardsEnabled && capabilities.FragoKillBonus && progressionCatalog?.FragoBonusEnabled == true
         };
         var admissionCharacter = new Dictionary<string, object> {
             ["loadout_account_id"] = reservation.Account,
@@ -723,17 +722,17 @@ namespace Server.Medius
             ["universe_id"] = record.UniverseId, ["loadouts"] = admissionLoadouts
         };
         // Older workers reject unknown character fields even when their value is false.
-        if (_supportsFragoKillBonus)
+        if (capabilities.FragoKillBonus)
             admissionCharacter["frago_bonus_enabled"] = _applicationId == 20231 && progressionCatalog?.FragoBonusEnabled == true;
-        if (_supportsFragoActionBonus)
+        if (capabilities.FragoActionBonus)
             admissionCharacter["frago_action_bonus_enabled"] = reservation.FragoActionBonusEnabled;
-        if (_supportsFragoObjectiveBonus)
+        if (capabilities.FragoObjectiveBonus)
             admissionCharacter["frago_objective_bonus_enabled"] = reservation.FragoObjectiveBonusEnabled;
-        if (_supportsExtendedObjectiveRewards)
+        if (capabilities.ExtendedObjectiveRewards)
             admissionCharacter["extended_objective_rewards_enabled"] = reservation.ExtendedObjectiveRewardsEnabled;
-        if (_supportsRepairRewards)
+        if (capabilities.RepairRewards)
             admissionCharacter["repair_rewards_enabled"] = reservation.RepairRewardsEnabled;
-        if (_supportsAssistRewards)
+        if (capabilities.AssistRewards)
             admissionCharacter["assist_rewards_enabled"] = reservation.AssistRewardsEnabled;
             return (reservation, admissionCharacter);
         }
@@ -1101,11 +1100,11 @@ namespace Server.Medius
         {
             var character = _store.ReadForAccount(target.AccountId).SingleOrDefault(row => row.Id == target.CharacterId);
             if (character == null || _store.LoadoutCatalog == null) throw new InvalidDataException("Current Armory catalog or character unavailable.");
-            return GameplayLoadoutAdmission.Project(character, character.ToRecord(), _store.LoadoutCatalog, _supportsLoadoutLayoutChanges);
+            return GameplayLoadoutAdmission.Project(character, character.ToRecord(), _store.LoadoutCatalog, _admissionCapabilities.LoadoutLayoutChanges);
         }
         public bool SupportsLoadoutLayoutChanges
         {
-            get { lock (_gate) return _applicationId == 20231 && _supportsLoadoutLayoutChanges && ReadyForGameplay; }
+            get { lock (_gate) return _applicationId == 20231 && _admissionCapabilities.LoadoutLayoutChanges && ReadyForGameplay; }
         }
         public void ArmoryLoadoutCommitted(string account, uint characterId)
         {

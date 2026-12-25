@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DotNetty.Common.Internal.Logging;
 using RT.Models.MAG;
 using Server.Medius;
 
@@ -24,13 +25,24 @@ internal static class WorkerDrainChecks
     public static void OtherCapabilities() => LeadershipProgressionChecks.LegacyWorkerCapabilitiesAreReadAgain();
     public static void WaitingPlayers() => LeadershipProgressionChecks.LegacyDrainKeepsTheQueue();
     public static void RefusedBeforeNotice() => LeadershipProgressionChecks.LegacyDrainRefusalKeepsTheQueue();
+    public static void DuringAdmission()
+    {
+        LeadershipProgressionChecks.LegacyReplacementDuringAdmissionKeepsTheQueue(4000, drain: true);
+        LeadershipProgressionChecks.LegacyReplacementDuringAdmissionKeepsTheQueue(4000, drain: false);
+        LeadershipProgressionChecks.LegacyReplacementDuringAdmissionKeepsTheQueue(2000, drain: false);
+    }
+    public static void DuringRetry() => LeadershipProgressionChecks.LegacyDrainDuringARetryKeepsTheQueue();
 
     // A configured registry world.
     public static void RegistryReplacedWorker()
     {
         int previous = Server.Medius.Program.Settings.MagApplicationId;
         Server.Medius.Program.Settings.MagApplicationId = 20231;
-        try { LeadershipProgressionChecks.RegistryDrainEndsWithItsWorker(); }
+        try
+        {
+            LeadershipProgressionChecks.RegistryDrainEndsWithItsWorker();
+            LeadershipProgressionChecks.RegistryDrainRefusalKeepsTheQueue();
+        }
         finally { Server.Medius.Program.Settings.MagApplicationId = previous; }
     }
 
@@ -182,6 +194,14 @@ internal static partial class LeadershipProgressionChecks
     /// a reconnect to it. The next process opens the world without a lobby restart.</summary>
     public static void LegacyDrainEndsWithItsWorker() => WithLegacyWorld(DrainCapabilities, async (host, gameplay, join) =>
     {
+        var log = new UdpSourceChecks.CapturedLog();
+        InternalLoggerFactory.DefaultFactory.AddProvider(log);
+        try { await DrainReconnectAndReplace(host, gameplay, join, () => log.Lines("Gameplay worker replaced after its drain").Count); }
+        finally { log.Enabled = false; }
+    });
+
+    static async Task DrainReconnectAndReplace(LocalDmeHost host, ResumableGameplay gameplay, Func<Task<MagJoinGameResponse>> join, Func<int> reopened)
+    {
         // The drain starts while the stream is broken: the missed frames, replayed after the
         // acknowledgement, are older than the drain and do not carry its mark.
         await WaitUntil(() => Position(host) >= 2);
@@ -190,6 +210,8 @@ internal static partial class LeadershipProgressionChecks
         await WaitUntil(() => gameplay.Replayed >= 2 && host.GetPlacement() is { Ready: true, Draining: true });
         ulong replayed = Position(host);
         await WaitUntil(() => Position(host) > replayed + 2);
+        // The next marked frame would close the world again, so its log line shows a short opening too.
+        Check(reopened() == 0, "A frame from before the drain reopened the draining worker's world");
         var refused = await join();
         Check(!host.IsReady && refused.Result == 2 && refused.Result212 == MagJoinResult212.QueueDisabled, "A draining worker's world admitted a player");
 
@@ -201,15 +223,16 @@ internal static partial class LeadershipProgressionChecks
         Check(!host.IsReady && (await join()).Result == 2 && gameplay.Count("reserve") == 0,
             "A reconnect to the same draining worker reopened its world");
 
+        Check(reopened() == 0, "The draining worker's world was reported open");
         gameplay.Restart();
-        Check(await Opens(host) && gameplay.Refusals == 1 && !host.GetPlacement().Draining, "The replaced worker's world stayed closed");
+        Check(await Opens(host) && gameplay.Refusals == 1 && reopened() == 1 && !host.GetPlacement().Draining, "The replaced worker's world stayed closed");
         Check((await join()).Result == 0, "The replaced worker's world refused a join");
 
         // The next drain closes it again.
         gameplay.Draining = true;
         await WaitUntil(() => !host.IsReady);
         Check(host.GetPlacement().Draining, "A second drain did not close the world");
-    });
+    }
 
     /// <summary>The worker drains and exits; its replacement refuses the resume, stops, and starts once more.</summary>
     public static void LegacyDrainThenTwoRestarts() => WithLegacyWorld(DrainCapabilities, async (host, gameplay, join) =>
@@ -250,8 +273,8 @@ internal static partial class LeadershipProgressionChecks
         await WaitUntil(() => host.GetPlacement().Draining);
     });
 
-    static void WithLegacyQueue(int minimumPlayers, Func<LocalDmeHost, ResumableGameplay, Func<string, (Task<MagJoinGameResponse> Reply, Func<int> Notices)>, Task> test) =>
-        WithDirectory(directory =>
+    static void WithLegacyQueue(int minimumPlayers, Func<LocalDmeHost, ResumableGameplay, Func<string, (Task<MagJoinGameResponse> Reply, Func<int> Notices)>, Task> test,
+        GameplayAdmissionPolicy admission = null) => WithDirectory(directory =>
     {
         var store = AdoptionStore(directory, "queue", ("valor", 0), ("sver", 2), ("late", 0));
         WithMainWorldSettings(1793, null, () =>
@@ -264,7 +287,7 @@ internal static partial class LeadershipProgressionChecks
         {
             await using var gameplay = new ResumableGameplay {
                 Capabilities = DrainCapabilities.Concat(new[] { "match_profiles_v1", "bot_fill_v1" }).ToArray(), Profiles = SabotageProfiles };
-            await using var host = new LocalDmeHost(gameplay.Client, store);
+            await using var host = new LocalDmeHost(gameplay.Client, store) { AdmissionPolicy = admission ?? GameplayAdmissionPolicy.Default };
             await OpenLegacyWorld(host, gameplay);
             Check(host.UsesFactionMatchmaking, "Synthetic worker did not enable faction matchmaking");
             using var stop = new CancellationTokenSource();
@@ -321,6 +344,72 @@ internal static partial class LeadershipProgressionChecks
         var reply = await waiting.Reply.WaitAsync(AdoptionDeadline);
         Check(reply.Result == 0 && gameplay.Count("select_match_profile") == selections + 1,
             "The replaced worker was not given the formation before its first reserve");
+        Check(gameplay.Count("release") == 0, "A reserve the worker refused before storing it was released there");
+    });
+
+    /// <summary>The worker is replaced while it still owes the answer to the first of two reserves. Neither
+    /// player may be sent to the next worker with the old formation, or lose their place.</summary>
+    public static void LegacyReplacementDuringAdmissionKeepsTheQueue(int deadlineMilliseconds, bool drain) => WithLegacyQueue(2, async (host, gameplay, queue) =>
+    {
+        string label = $"deadline={deadlineMilliseconds} drain={drain}";
+        gameplay.UnansweredReserves = 1;
+        var players = new[] { queue("valor"), queue("sver") };
+        await WaitUntil(() => gameplay.Count("reserve") == 1);
+        if (drain)
+        {
+            gameplay.Draining = true;
+            await WaitUntil(() => host.GetPlacement().Draining);
+        }
+        int selections = gameplay.Count("select_match_profile");
+        gameplay.Restart();
+        var replies = await Task.WhenAll(players.Select(player => player.Reply)).WaitAsync(AdoptionDeadline);
+        Check(replies.All(reply => reply.Result == 0),
+            $"{label}: a queued player lost their place: {string.Join(", ", replies.Select(reply => $"{reply.Result}/{reply.Result212}"))}");
+        Check(gameplay.Count("select_match_profile") == selections + 1, $"{label}: the next worker was not given a new formation");
+        // The unanswered reserve, at most one retry of it under the old formation, and one for each player at last.
+        Check(gameplay.Count("reserve") <= 4, $"{label}: the second player was sent to the next worker with the old formation");
+    }, new GameplayAdmissionPolicy(GameplayAdmissionPolicy.DefaultAttempts, TimeSpan.FromMilliseconds(deadlineMilliseconds)));
+
+    /// <summary>A first reserve goes unanswered and the drain is announced before the join tries again.</summary>
+    public static void LegacyDrainDuringARetryKeepsTheQueue() => WithLegacyQueue(1, async (host, gameplay, queue) =>
+    {
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gameplay.UnansweredReserves = 1;
+        gameplay.ReleasesAnswered = released.Task;
+        var waiting = queue("valor");
+        await WaitUntil(() => gameplay.Count("release") == 1);
+        gameplay.Draining = true;
+        await WaitUntil(() => host.GetPlacement().Draining);
+        released.SetResult();
+        await Task.Delay(500);
+        Check(!waiting.Reply.IsCompleted && gameplay.Count("reserve") == 1, "A join retried during a drain lost its place in the queue");
+        gameplay.Restart();
+        Check((await waiting.Reply.WaitAsync(AdoptionDeadline)).Result == 0, "The retried join was not placed on the next worker");
+    }, new GameplayAdmissionPolicy(3, TimeSpan.FromSeconds(1)));
+
+    /// <summary>A solo player the draining registry worker refuses returns to the global queue.</summary>
+    public static void RegistryDrainRefusalKeepsTheQueue() => WithDirectory(directory =>
+    {
+        var store = AdoptionStore(directory, "drain-refused", ("alpha", 0), ("bravo", 1));
+        Run().GetAwaiter().GetResult();
+
+        async Task Run()
+        {
+            await using var worker = new RegistryWorker("first") { Fence = true, SupportsDrain = true, RefuseReservesAsDraining = true };
+            await using var registry = AdoptionRegistry(store, null, AdoptionWorkerRow("first", worker.Port));
+            await registry.InitializeAsync();
+            var queued = new[] { QueueRegistryJoin(registry, store, "alpha", 1), QueueRegistryJoin(registry, store, "bravo", 2) };
+            await TickUntil(registry, () => worker.Requests.Any(r => r["op"]!.GetValue<string>() == "reserve"), "No reserve reached the draining worker");
+            worker.Draining = true;
+            await TickUntil(registry, () => World(registry, "first").Draining, "A draining worker's notice did not close its world");
+            await TickFor(registry, TimeSpan.FromMilliseconds(300));
+            Check(queued.All(t => !t.IsCompleted), "A solo player the draining worker refused lost their place");
+            Check(worker.Requests.All(r => r["op"]!.GetValue<string>() != "release"), "A refused reserve was released on the worker");
+            worker.Draining = worker.RefuseReservesAsDraining = false;
+            await RestartWorker(registry, worker, "first", "fixture-second");
+            await TickUntil(registry, () => queued.All(t => t.IsCompleted), "The refused players were not placed on the next worker");
+            Check(queued.All(t => t.Result.Result == 0), "The next worker's world refused a waiting player");
+        }
     });
 
     /// <summary>A registry world gets a new host for a new incarnation, so a drain ends with its worker. The

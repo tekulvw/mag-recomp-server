@@ -362,6 +362,8 @@ internal static partial class LeadershipProgressionChecks
         public bool SupportsDrain;
         // Mark every acknowledgement and heartbeat of a subscriber that asked, as a worker shutting down does.
         public volatile bool Draining;
+        // Refuse reserves as draining before any notice.
+        public volatile bool RefuseReservesAsDraining;
         // Advertise admin_kill_v1; AdminKillReply shapes its answer (default: killed).
         public bool SupportsAdminKill;
         public Func<JsonObject, JsonObject> AdminKillReply;
@@ -503,6 +505,7 @@ internal static partial class LeadershipProgressionChecks
                             response["selected_match"] = selected;
                             break;
                         case "reserve":
+                            if (RefuseReservesAsDraining) { response["ok"] = false; response["error"] = "worker_draining"; break; }
                             Reservations.Enqueue(request);
                             break;
                         case "reserve_party":
