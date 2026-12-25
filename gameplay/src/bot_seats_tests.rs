@@ -2,6 +2,7 @@
 //! calls the seat operations itself.
 use super::*;
 use crate::{
+    bot_absent_clients::tests::Shown,
     character_seats::{BotSeat, tests::fixture as seats_fixture},
     human_kill_reward_tests,
     replication::{BitReader, CharacterPosition, ObjectUpdate},
@@ -53,6 +54,7 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
     );
     let id = actor.reservation.id.clone();
     engine.bot_registry.known_for_test(&id).insert(bot);
+    engine.active.as_mut().unwrap().created_bots.insert(bot);
     (engine, bot)
 }
 
@@ -280,6 +282,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_who_owns_the_gun() {
     let (mut engine, bot) = fixture(2);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).clear();
+    engine.active.as_mut().unwrap().created_bots.clear();
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
     engine.seat_bot(bot, 5, 2, "test", at(1010), 1).unwrap();
     engine.unseat_bot(bot, "test", at(1020), 1).unwrap();
@@ -303,6 +306,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_who_owns_the_gun() {
     // and the late join describe the seat as it is then.
     let (mut engine, bot) = fixture(2);
     engine.bot_registry.known_for_test(&id).clear();
+    engine.active.as_mut().unwrap().created_bots.clear();
     engine.active.as_mut().unwrap().emplacement_creation = None;
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
     assert!(queued(&engine).is_empty());
@@ -879,6 +883,7 @@ pub(crate) fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
     stand(engine, index, [50., 0., 10.]);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).insert(index);
+    engine.active.as_mut().unwrap().created_bots.insert(index);
     index
 }
 
@@ -1338,11 +1343,14 @@ fn a_client_back_from_its_deploy_screen_is_shown_the_bot_again() {
         let (mut engine, bot) = fixture(2);
         engine.active.as_mut().unwrap().ready_for_updates = false;
         let (state, gunner) = change(&mut engine, bot);
-        // There it is told only whose gun it is.
-        let told = queued(&engine);
-        let last = told.last().unwrap();
-        assert!(told.iter().all(|update| update.state.is_none()));
-        assert_eq!(last.bunker.unwrap().2, gunner);
+        // It keeps the change for when it is back.
+        let mut client = Shown::default();
+        let actor = engine.active.as_ref().unwrap();
+        for wire in &actor.pending_shared {
+            client.read(wire, engine.wire_profile);
+        }
+        assert_eq!(client.seats[&bot], (state == 14).then_some([13, 5, 0]));
+        assert_eq!(client.guns[&5], gunner);
         clear_queue(&mut engine);
         tick(&mut engine, 1050);
         engine.active.as_mut().unwrap().ready_for_updates = true;

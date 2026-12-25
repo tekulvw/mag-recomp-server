@@ -43,6 +43,7 @@ pub mod ballistics;
 pub mod blast_rules;
 pub mod blast_visibility;
 pub mod bootstrap_loadouts;
+mod bot_absent_clients;
 mod bot_armed_objectives;
 mod bot_assault;
 mod bot_blast;
@@ -1444,6 +1445,10 @@ struct Active {
     /// `BotRegistry::known`, a stay on the deploy screen does not end this: the
     /// client keeps them until it is told that they have gone.
     created_bots: std::collections::BTreeSet<u16>,
+    /// FIFO frame numbers of what waits for this client of bots it takes no
+    /// updates of now, and what it was not told: see `bot_absent_clients`.
+    absent_frames: std::collections::VecDeque<u64>,
+    missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
     /// FIFO frame numbers of this player's own queued seat changes.
     seat_frames: std::collections::VecDeque<u64>,
     /// FIFO frame number of this player's last queued respawn into a seat.

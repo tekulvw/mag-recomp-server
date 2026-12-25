@@ -7,6 +7,7 @@
 //! dies or is removed in its seat frees it through [`Engine::release_bot_seat`]
 //! instead, once the caller has recorded that.
 use crate::{
+    bot_absent_clients::{Gun, SeatChange},
     bot_registry::WorldBot,
     character_seats::{BotSeat, Count},
     seated_death::SeatIdentity,
@@ -257,7 +258,13 @@ impl<W: Write> Engine<W> {
         });
         self.rest_bot_gun(bot, now)?;
         self.install_hospital_turret(index, turret);
-        self.broadcast_bot_seat_packets(bot, joint, alone);
+        let change = SeatChange {
+            bot,
+            gun: Gun::Hospital(index),
+            boards: from.is_none(),
+            at: now,
+        };
+        self.broadcast_bot_seat_packets(change, joint, alone)?;
         Ok(())
     }
 
@@ -419,7 +426,13 @@ impl<W: Write> Engine<W> {
         if outcome == BotExit::Removed {
             self.commit_bot_damage(bot, generation, dead, now)?;
         }
-        self.broadcast_bot_seat_packets(bot, joint, alone);
+        let change = SeatChange {
+            bot,
+            gun: Gun::Hospital(index),
+            boards: false,
+            at: now,
+        };
+        self.broadcast_bot_seat_packets(change, joint, alone)?;
         Ok(outcome)
     }
 
@@ -489,7 +502,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// What a client that has not met the bot is told of the change.
-    fn bunker_ownership_alone(
+    pub(crate) fn bunker_ownership_alone(
         &self,
         index: u16,
         ownership: replication::AlphaVehicleOwnership,
@@ -515,7 +528,7 @@ impl<W: Write> Engine<W> {
     pub(crate) fn release_bot_seat(&mut self, bot: u16, now: Duration) -> Result<(), &'static str> {
         self.rest_bot_gun(bot, now)?;
         if let Some(index) = self.vacate_bot_seat(bot) {
-            self.queue_bunker_ownership(index, now)?;
+            self.queue_bot_gun_release(index, now)?;
         }
         Ok(())
     }

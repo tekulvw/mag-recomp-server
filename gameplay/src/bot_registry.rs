@@ -1700,6 +1700,7 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         self.install_bot_damage(id, generation, damage, downed, now)?;
         if damage.health_quarter_points == 0 {
+            self.tell_absent_clients_of_a_seated_death(id, damage, now)?;
             self.release_bot_seat(id, now)?;
         }
         Ok(())
@@ -1886,15 +1887,18 @@ impl<W: Write> Engine<W> {
             recipient.queue_shared(packet.clone());
         }
     }
-    /// A bot's seat change: `joint` for the recipients
+    /// A bot's seat change in a hospital: `joint` for the recipients
     /// [`Self::broadcast_bot_state_packet`] reaches, and `alone`, the hospital
-    /// half, for any other that has created the hospitals.
+    /// half, for any other that has created the hospitals. One that has the bot
+    /// but takes no updates of it now has the change wait in its queue
+    /// ([`Self::tell_absent_clients`]).
     pub(crate) fn broadcast_bot_seat_packets(
         &mut self,
-        index: u16,
+        change: bot_absent_clients::SeatChange,
         joint: Vec<u8>,
         alone: Vec<u8>,
-    ) {
+    ) -> Result<(), &'static str> {
+        let index = change.bot;
         let gate = self.shared_drain_gate();
         let known = &self.bot_registry.known;
         for recipient in self
@@ -1909,11 +1913,13 @@ impl<W: Write> Engine<W> {
                     .is_some_and(|bots| bots.contains(&index))
             {
                 recipient.queue_shared(joint.clone());
-            } else if recipient.emplacement_creation.is_some() {
+            } else if gate.admits(recipient) && !recipient.created_bots.contains(&index) {
                 recipient.queue_shared(alone.clone());
             }
         }
+        self.tell_absent_clients(change, &[joint], &[alone])?;
         self.show_bot_again(index);
+        Ok(())
     }
     /// Give bot `index`'s whole state once more to the clients that know it but
     /// miss an update sent now, such as one on its deploy screen: each gets a
@@ -1997,7 +2003,7 @@ impl<W: Write> Engine<W> {
                         .get(&recipient.reservation.id)
                         .is_some_and(|known| known.contains(&index));
                 if recipient.created_bots.remove(&index) && !current {
-                    recipient.queue_state_shared(packet.clone());
+                    recipient.queue_uncounted(std::slice::from_ref(&packet));
                 }
             }
             for known in self.bot_registry.known.values_mut() {
@@ -2123,6 +2129,7 @@ impl<W: Write> Engine<W> {
         self.bot_registry
             .stats_publication
             .retain_recipients(&recipients);
+        self.tell_missed_guns(&recipients, now)?;
         for id in recipients {
             let recipient = self
                 .active
@@ -5004,6 +5011,13 @@ impl BotRegistry {
     }
 }
 impl BotRegistry {
+    /// Whether the client of `reservation` has bot `index`'s present snapshot,
+    /// or will once its queue drains.
+    pub(crate) fn shown_to(&self, reservation: &str, index: u16) -> bool {
+        self.known
+            .get(reservation)
+            .is_some_and(|bots| bots.contains(&index))
+    }
     pub(crate) fn character_damage_candidate(&self) -> CharacterDamageCandidate {
         CharacterDamageCandidate {
             bots: self.bots.clone(),
