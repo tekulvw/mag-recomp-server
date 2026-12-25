@@ -557,10 +557,20 @@ fn without_ground_it_stands_still_and_says_so() {
 #[test]
 fn it_joins_from_the_side_and_part_way_and_refuses_from_too_far() {
     let points = straight(300.);
-    for (x, facing) in [(205., 0.), (188.5, 0.), (195., 60.), (202., -95.)] {
+    // Its front is less far along with the nose off the road.
+    for (x, facing, along) in [
+        (205., 0., 31.),
+        (188.5, 0., 31.),
+        (195., 60., 29.1),
+        (202., -95., 26.869),
+    ] {
         let from = standing(x, 20.4, 131., facing);
         let mut drive = Drive::start(track(&points), BODY, from).unwrap();
-        assert!((drive.along() - 31.).abs() < 1e-6);
+        let said = drive.along();
+        assert!(
+            (along - 0.05..=along + 1e-3).contains(&said),
+            "{x} {facing} {said} {along}"
+        );
         let steps = until_arrival(&mut drive, |_| FREE, flat(20.));
         Largest::of(from, &steps).assert_smooth();
         // One metre sideways for five along, then on the line for good.
@@ -802,7 +812,8 @@ fn the_outline_is_the_body_on_its_way() {
                 .step(FREE, Duration::from_millis(5), flat(20.))
                 .unwrap();
         }
-        close(drive.outline(s), foreseen, 0.05);
+        // Its nose comes round a little slower than foreseen while it is far off.
+        close(drive.outline(s), foreseen, 0.2);
         let moved = drive.step(FREE, Duration::ZERO, flat(20.)).unwrap();
         close(body_of(moved.pose), foreseen, 0.35);
     }
@@ -933,6 +944,13 @@ fn beside(line: &Track, along: f64, left: f64) -> Pose {
     let (x, z) = (here[0] + left * a.cos(), here[2] - left * a.sin());
     standing(x, here[1], z, a.to_degrees() as f32)
 }
+/// The same place with the nose turned `by` degrees from there.
+fn turned_away(line: &Track, along: f64, left: f64, by: f64) -> Pose {
+    let pose = beside(line, along, left);
+    let [x, y, z] = place(pose);
+    let facing = attitude(pose)[0] + by;
+    standing(x, y - BODY.clearance, z, facing as f32)
+}
 /// How far along the road the middle of the body's front really is.
 fn front_along(line: &Track, body: Body, pose: Pose) -> f64 {
     let nose = nose(pose);
@@ -978,8 +996,10 @@ fn its_real_front_keeps_to_a_stop_while_it_joins_round_a_bend() {
             let step = drive.step(stop(gate), TICK, flat(20.)).unwrap();
             let front = front_along(&line, BODY, step.pose);
             assert!(front <= gate, "{} m past", front - gate);
-            // What it says of itself is never less than what is so.
-            assert!(front <= drive.along() + BODY.half_length + 0.25);
+            // What it says of itself is never far ahead of what is so: its nose
+            // on the inside of the corner is not as far along as the road is.
+            let said = drive.along() + BODY.half_length;
+            assert!(said <= front + 1.2, "{}", said - front);
             assert!(!step.arrived);
             // Its outline is where it is, and was foreseen before it set off.
             close(drive.outline(drive.along()), body_of(step.pose), 0.01);
@@ -1066,8 +1086,12 @@ fn made_up_road(dice: &mut Dice) -> Vec<[f64; 3]> {
 struct Joined {
     /// The farthest the real front went past a stop it could hold.
     past: f64,
-    /// The most the vehicle's own word was behind its real front.
+    /// The most the vehicle's own word was ahead of its real front while it came
+    /// over to the line, and on it.
+    ahead: [f64; 2],
+    /// The most it was behind, and the most it went up in one step.
     behind: f64,
+    jump: f64,
     /// How far from the end the real front stood on arrival, and beside it.
     short: f64,
     beside: f64,
@@ -1110,6 +1134,7 @@ fn join(
             ..FREE
         };
         let step = drive.step(allowed, Duration::from_millis(millis), height)?;
+        joined.jump = joined.jump.max(drive.along() - along);
         let seconds = millis as f64 / 1000.;
         let middle = (speed + step.speed) / 2.;
         // The mean of a longer step hides its two pieces.
@@ -1119,7 +1144,12 @@ fn join(
         }
         let front = front_along(line, body, step.pose);
         joined.past = joined.past.max(front - held.unwrap_or(f64::INFINITY));
-        joined.behind = joined.behind.max(front - drive.along() - body.half_length);
+        let ahead = drive.along() + body.half_length - front;
+        let table = &drive.joining;
+        let joined_at = table.first + (table.least.len().max(2) - 2) as f64 * GRID;
+        let on_line = usize::from(drive.now.s >= joined_at);
+        joined.ahead[on_line] = joined.ahead[on_line].max(ahead);
+        joined.behind = joined.behind.max(-ahead);
         (before, speed) = (step.pose, step.speed);
         if step.arrived {
             joined.short = line.length() - front;
@@ -1140,7 +1170,9 @@ fn joining_made_up_roads_keeps_every_rule() {
         let line = track(&made_up_road(&mut dice));
         let along = dice.roll(0., line.length() - 70.);
         let left = dice.roll(3., 11.9) * dice.roll(-1., 1.).signum();
-        let from = beside(&line, along, left);
+        // Every other one with the nose off the road, up to square to it.
+        let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
+        let from = turned_away(&line, along, left, turn);
         let joined = match join(&line, BODY, from, &mut dice) {
             Ok(joined) => joined,
             // In a bend the nearest road may be another piece, near the end.
@@ -1151,7 +1183,8 @@ fn joining_made_up_roads_keeps_every_rule() {
         };
         joined.largest.assert_smooth();
         assert!(joined.past < 1e-3, "{joined:?}");
-        assert!(joined.behind <= 0.25, "{joined:?}");
+        assert!(joined.ahead[0] < 0.25, "{joined:?}");
+        assert!(joined.ahead[1] <= 0.8, "{joined:?}");
         assert!(
             joined.short.abs() < 0.6 && joined.beside < 0.6,
             "{joined:?}"
@@ -1160,6 +1193,106 @@ fn joining_made_up_roads_keeps_every_rule() {
         drives += 1;
     }
     assert!(drives > 450, "{drives}");
+}
+
+/// Drives with closed gates on the road and a caller that knows them all and in
+/// every step asks for the nearest that it hasn't passed by the vehicle's own
+/// word. Returns how far the real front got past the first gate ahead of it.
+fn past_a_closed_gate(
+    line: &Arc<Track>,
+    body: Body,
+    from: Pose,
+    gates: &[f64],
+    steps: usize,
+) -> Result<f64, &'static str> {
+    let mut drive = Drive::start(line.clone(), body, from)?;
+    let front = front_along(line, body, from);
+    let nearest = |front: f64| {
+        let ahead = gates.iter().copied().filter(|gate| *gate >= front);
+        ahead.fold(f64::INFINITY, f64::min)
+    };
+    let gate = nearest(front);
+    let (mut past, mut stood) = (f64::NEG_INFINITY, 0);
+    for i in 0..steps {
+        let next = nearest(drive.along() + body.half_length);
+        let along = drive.along();
+        let height = |p: [f64; 3]| {
+            let (near, _) = line.nearest_between(p, [along - 30., along + 30.], LEVEL);
+            Some(line.at(near)[1])
+        };
+        let allowed = Allowed {
+            stop_at: next.is_finite().then_some(next),
+            ..FREE
+        };
+        let tick = Duration::from_millis(if i % 7 == 3 { 100 } else { 50 });
+        let step = drive.step(allowed, tick, height)?;
+        past = past.max(front_along(line, body, step.pose) - gate);
+        stood = if step.speed == 0. { stood + 1 } else { 0 };
+        if stood > 20 {
+            break;
+        }
+    }
+    Ok(past)
+}
+
+#[test]
+fn it_never_reads_as_past_a_gate_that_holds_it() {
+    // The corner of a road that it cuts across, with the gate everywhere.
+    for (first, way) in [(13., 1.), (20., 1.), (13., -1.), (20., -1.)] {
+        let line = track(&corner_after(first, way));
+        for turn in [0., 60., -60.] {
+            let from = turned_away(&line, 0., 10. * way, turn);
+            let front = front_along(&line, BODY, from);
+            for i in 0..200 {
+                let gate = front + 0.05 + 0.17 * f64::from(i);
+                let past = past_a_closed_gate(&line, BODY, from, &[gate], 1500).unwrap();
+                assert!(past <= 1e-3, "{past} m past, gate {gate}, front {front}");
+            }
+        }
+    }
+    let mut dice = Dice(5);
+    let mut drives = 0;
+    for _ in 0..1500 {
+        let line = track(&made_up_road(&mut dice));
+        let along = dice.roll(0., line.length() - 70.);
+        let left = dice.roll(1., 11.9) * dice.roll(-1., 1.).signum();
+        let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
+        let from = turned_away(&line, along, left, turn);
+        let gates: Vec<_> = (0..4)
+            .map(|_| along + dice.roll(-5., 60.))
+            .chain([line.length() - 1.])
+            .collect();
+        if let Ok(past) = past_a_closed_gate(&line, BODY, from, &gates, 1500) {
+            assert!(past <= 1e-3, "{past} m past, turned {turn}");
+            drives += 1;
+        }
+    }
+    assert!(drives > 1300, "{drives}");
+}
+
+#[test]
+fn it_arrives_with_a_stop_kept_at_the_very_end() {
+    let mut dice = Dice(9);
+    let mut drives = 0;
+    for i in 0..600 {
+        let line = match i % 2 {
+            0 => track(&straight(150.)),
+            _ => track(&made_up_road(&mut dice)),
+        };
+        let left = dice.roll(0., 11.9) * dice.roll(-1., 1.).signum();
+        // Joined a few metres before the end, or half a metre beside it there.
+        let needs = (5. * left.abs() + dice.roll(-2.6, 3.)).max(0.) + BODY.half_length;
+        let from = beside(&line, line.length() - needs, left);
+        let Ok(mut drive) = Drive::start(line.clone(), BODY, from) else {
+            continue;
+        };
+        let steps = until_arrival(&mut drive, |_| stop(line.length()), flat(20.));
+        let end = line.at(line.length() - BODY.half_length);
+        let [x, _, z] = minus(place(steps.last().unwrap().pose), end);
+        assert!(x.hypot(z) < 0.6, "{}", x.hypot(z));
+        drives += 1;
+    }
+    assert!(drives > 400, "{drives}");
 }
 
 #[test]
@@ -1342,12 +1475,9 @@ fn drive_line(points: &Arc<[[f64; 3]]>, body: Body, turned_by: f64, stops: bool)
         let slow = stops && i % 17 == 0;
         let tick = Duration::from_millis(if slow { 900 } else { 50 });
         let along = drive.along();
-        let (back, ahead) = (line.at(along - 2.), line.at(along + 2.));
-        let way = [ahead[0] - back[0], 0., ahead[2] - back[2]];
-        let here = line.at(along);
         let ground = |p: [f64; 3]| {
-            let front = dot(minus(p, here), way) / size(way);
-            Some(line.at(along + front)[1])
+            let (near, _) = line.nearest_between(p, [along - 30., along + 30.], LEVEL);
+            Some(line.at(near)[1])
         };
         let allowed = Allowed {
             stop_at: held,
@@ -1439,12 +1569,30 @@ fn it_joins_every_real_line_from_the_side() {
     let mut dice = Dice(11);
     let mut refused = std::collections::BTreeMap::<_, (usize, f64)>::new();
     let (mut worst, mut drives, mut failed) = (Joined::default(), 0, 0);
+    let (mut gated, mut through, mut to_end) = (0, 0, 0);
     for (points, body) in real_lines() {
         let line = Arc::new(Track::new(points).unwrap());
         for i in 0..(line.length() / 25.) as usize {
             for side in [-1., 1.] {
                 let along = 25. * i as f64;
-                let from = beside(&line, along, side * dice.roll(1., 12.));
+                let left = side * dice.roll(1., 12.);
+                let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
+                let from = turned_away(&line, along, left, turn);
+                let gates: Vec<_> = (0..3).map(|_| along + dice.roll(-5., 60.)).collect();
+                if let Ok(past) = past_a_closed_gate(&line, body, from, &gates, 1500) {
+                    gated += usize::from(past > -100.);
+                    if past > 1e-3 {
+                        through += 1;
+                        println!("GATE passed by {past:.2} m, turned {turn:.0}");
+                    }
+                }
+                // Straight on to an end that the caller keeps as a stop.
+                if let Ok(mut drive) = Drive::start(line.clone(), body, from)
+                    && line.length() - along < 80.
+                {
+                    until_arrival(&mut drive, |_| stop(line.length()), |p| Some(p[1]));
+                    to_end += 1;
+                }
                 let joined = match join(&line, body, from, &mut dice) {
                     Ok(joined) => joined,
                     Err(reason) => {
@@ -1456,8 +1604,9 @@ fn it_joins_every_real_line_from_the_side() {
                 drives += 1;
                 let l = &joined.largest;
                 let good = joined.past < 1e-3
-                    && joined.behind <= 0.25
-                    && joined.short.abs() < 0.6
+                    && joined.ahead.iter().all(|ahead| *ahead <= 2.5)
+                    // With its nose still off the road at the end it is short.
+                    && (joined.short.abs() < 0.6 || turn != 0.)
                     && joined.beside < 0.6
                     && l.metres <= 0.5
                     && l.yaw <= 3.
@@ -1467,7 +1616,11 @@ fn it_joins_every_real_line_from_the_side() {
                     println!("FAILED {along:.0} of {:.0}: {joined:?}", line.length());
                 }
                 worst.past = worst.past.max(joined.past);
+                for (worst, ahead) in worst.ahead.iter_mut().zip(joined.ahead) {
+                    *worst = worst.max(ahead);
+                }
                 worst.behind = worst.behind.max(joined.behind);
+                worst.jump = worst.jump.max(joined.jump);
                 worst.short = worst.short.max(joined.short.abs());
                 worst.beside = worst.beside.max(joined.beside);
                 let w = &mut worst.largest;
@@ -1482,7 +1635,8 @@ fn it_joins_every_real_line_from_the_side() {
     }
     println!("{drives} joined, {failed} failed, worst {worst:?}");
     println!("refused, with the most road left: {refused:?}");
-    assert!(drives > 0 && failed == 0);
+    println!("{gated} met a closed gate, {through} passed it; {to_end} arrived at a stop");
+    assert!(drives > 0 && failed == 0 && through == 0);
 }
 
 fn real_lines() -> Vec<(Arc<[[f64; 3]]>, Body)> {

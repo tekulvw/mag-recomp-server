@@ -22,6 +22,8 @@ const SIDEWAYS: f64 = 3.0;
 /// The most it turns for each metre driven, radians: a circle of 5 m radius.
 /// Below 1 m/s it turns as fast as at 1 m/s.
 const TURNS_PER_METRE: f64 = 0.2;
+/// How finely the noses it can have on the way are looked at, radians.
+const NOSES: f64 = 0.15;
 /// The slowest it takes a corner that is tighter than that.
 const CORNER_MPS: f64 = 0.4;
 /// Up to this slope it keeps its speed; at the second it does 5 m/s.
@@ -215,6 +217,13 @@ fn askew(off: f64) -> f64 {
     CRUISE_MPS - (CRUISE_MPS - ASKEW_MPS) * part
 }
 
+/// The least a nose this far off comes round for each metre driven: at speed the
+/// sideways limit slows it.
+fn comes_round(off: f64) -> f64 {
+    let fastest = askew(off);
+    (TURNS_PER_METRE * (1. / fastest).max(1.)).min(SIDEWAYS / fastest.powi(2))
+}
+
 /// An angle as the same one within half a turn of zero.
 fn wrap(angle: f64) -> f64 {
     use std::f64::consts::{PI, TAU};
@@ -348,7 +357,8 @@ pub(crate) struct Body {
 pub(crate) struct Allowed {
     /// The front of the body must not pass this far along. It never does if
     /// this is at least `along() + half_length + stopping_distance()` when it
-    /// first appears; it means to stand 0.25 m short.
+    /// first appears; it means to stand 0.25 m short. A stop at the line's end,
+    /// or past it, changes nothing: the front stops there anyway.
     pub stop_at: Option<f64>,
     pub top_speed: f64,
 }
@@ -363,7 +373,10 @@ pub(crate) struct Moved {
     pub throttle: f32,
     /// It is losing speed. Not set while it stands.
     pub brake: bool,
-    /// It stands at the end of the line, and says so as long as it does.
+    /// It stands at the end of the line, and says so as long as it does. This
+    /// says nothing about the nose: one turned far off the road when it began
+    /// close to the end can still be, with the front up to half the body's
+    /// length from the end.
     pub arrived: bool,
 }
 
@@ -390,52 +403,71 @@ struct State {
     pose: Pose,
 }
 
-/// How far along the line the vehicle really is while it comes over to it.
+/// How far along the line the vehicle's front is while it comes over to it, less
+/// half its length.
 ///
 /// It keeps the direction it stood off the line in. Beside a straight road that
 /// is square to it; round a bend it comes to point along the road, and the
 /// vehicle is ahead of (or behind) the point of the line its way is taken from.
+/// Where exactly its nose points on the way isn't known beforehand, so there are
+/// two answers. Stops are kept by the higher one and the caller is told the lower
+/// one, so a gate that holds the vehicle never reads as passed.
 #[derive(Debug, Default)]
 struct Joining {
-    /// How far on its way the first entry is; the next are `GRID` apart. It is
-    /// on the line, and as far along as on its way, from the last.
+    /// How far on its way the first entry is; the next are `GRID` apart. From
+    /// the last it is on the line, as far along as on its way.
     first: f64,
-    /// How far along the line it is there: its front, less half its length.
-    /// Never falls.
-    along: Vec<f64>,
+    /// The least and the most it can be along there. They never fall.
+    least: Vec<f64>,
+    most: Vec<f64>,
 }
 
 impl Joining {
-    fn along(&self, s: f64) -> f64 {
+    /// The entry before `s` and the next, and the part of the way between them.
+    fn around(&self, entries: &[f64], s: f64) -> Option<(f64, f64, f64)> {
         let cell = ((s - self.first) / GRID).max(0.);
         let entry = cell as usize;
-        let (Some(from), Some(to)) = (self.along.get(entry), self.along.get(entry + 1)) else {
-            return s;
-        };
-        if to - from > CUTS_ACROSS {
-            *to // Somewhere between the two.
-        } else {
-            from + (to - from) * cell.fract()
+        Some((*entries.get(entry)?, *entries.get(entry + 1)?, cell.fract()))
+    }
+
+    fn at_least(&self, s: f64) -> f64 {
+        match self.around(&self.least, s) {
+            // It cuts across a bend somewhere between the two.
+            Some((from, to, _)) if to - from > CUTS_ACROSS => from,
+            Some((from, to, part)) => from + (to - from) * part,
+            None => s,
+        }
+    }
+
+    fn at_most(&self, s: f64) -> f64 {
+        match self.around(&self.most, s) {
+            Some((from, to, _)) if to - from > CUTS_ACROSS => to,
+            Some((from, to, part)) => from + (to - from) * part,
+            None => s,
         }
     }
 
     /// How far on its way it is surely not farther along than this.
     fn way_before(&self, along: f64) -> f64 {
-        match self.along.partition_point(|entry| *entry <= along) {
-            all if all == self.along.len() => along,
+        match self.most.partition_point(|entry| *entry <= along) {
+            all if all == self.most.len() => along,
             0 => f64::NEG_INFINITY,
             count => self.first + (count - 1) as f64 * GRID,
         }
     }
 
-    /// How far on its way it gets this far along.
+    /// How far on its way it says it is this far along.
     fn way_to(&self, along: f64) -> f64 {
-        match self.along.partition_point(|entry| *entry < along) {
-            all if all == self.along.len() => along,
+        match self.least.partition_point(|entry| *entry < along) {
+            all if all == self.least.len() => along,
             0 => self.first,
             next => {
-                let (from, to) = (self.along[next - 1], self.along[next]);
-                self.first + ((next - 1) as f64 + (along - from) / (to - from)) * GRID
+                let (from, to) = (self.least[next - 1], self.least[next]);
+                let part = match to - from {
+                    far if far > CUTS_ACROSS => 1.,
+                    far => (along - from) / far,
+                };
+                self.first + ((next - 1) as f64 + part) * GRID
             }
         }
     }
@@ -460,6 +492,10 @@ impl Drive {
     /// "vehicle_joins_route_too_late" (it comes over by 1 m in 5 and would
     /// still be over 0.5 m beside the line at its end), "invalid_vehicle_body",
     /// "invalid_vehicle_pose".
+    ///
+    /// Keep the `Drive` until the trip ends. A new one from where the vehicle is
+    /// on its way over to the line can be refused, for its nose or for the road
+    /// left.
     pub(crate) fn start(track: Arc<Track>, body: Body, pose: Pose) -> Result<Self, &'static str> {
         if ![body.half_width, body.half_length]
             .iter()
@@ -521,65 +557,94 @@ impl Drive {
         Ok(drive)
     }
 
-    /// Works out where it will really be along the line until it is on it with
-    /// its nose the right way.
+    /// Works out how far along the line its front can be until it is on the line
+    /// with its nose the right way.
     fn joining(&self) -> Joining {
         let half = self.body.half_length;
-        let late = wrap(self.now.facing - self.facing(self.from));
         let off = self.off[0].hypot(self.off[2]);
-        let joined = self.from + (off * RUN_IN).max(late.abs() / TURNS_PER_METRE);
-        if joined == self.from {
+        let joined = self.from + off * RUN_IN;
+        let late = wrap(self.now.facing - self.facing(self.from));
+        if off == 0. && late == 0. {
             return Joining::default();
         }
-        // The farthest along of the point its way leads its front to, and of
-        // where its front is with the nose still coming round. Beside a steep
-        // road its height may be another level's, so both count.
-        let along = |s: f64| {
-            let driven = (s - self.from).abs();
-            let around = 1. + half + 3. * (off - driven / RUN_IN).max(0.);
+        // The point its way leads the front to counts for the most, and every
+        // place the front has with a nose off by one of `lates`. Beside a steep
+        // road the front's height may be another level's, so both count.
+        let along = |s: f64, lates: [f64; 2]| {
+            let around = 1. + half + 4. * (off - (s - self.from).abs() / RUN_IN).max(0.);
             let about = [s + half - around, s + half + around];
-            let place = self.path(s);
-            let facing = self.facing(s) + faded(late, driven * TURNS_PER_METRE);
-            let [x, z] = level_offset(facing, 0., half);
-            let mut farthest = f64::NEG_INFINITY;
-            for front in [self.path(s + half), [place[0] + x, place[1], place[2] + z]] {
-                for level in [LEVEL, f64::INFINITY] {
-                    let (near, _) = self.track.nearest_between(front, about, level);
-                    farthest = farthest.max(near - half);
-                }
+            let nearest = |front: [f64; 3]| {
+                [LEVEL, f64::INFINITY]
+                    .map(|level| self.track.nearest_between(front, about, level).0 - half)
+            };
+            let [a, b] = nearest(self.path(s + half));
+            let (mut least, mut most) = (f64::INFINITY, a.max(b));
+            let (place, facing) = (self.path(s), self.facing(s));
+            let noses = ((lates[1] - lates[0]) / NOSES).ceil().max(1.);
+            for nose in 0..=noses as usize {
+                let late = lates[0] + (lates[1] - lates[0]) * nose as f64 / noses;
+                let [x, z] = level_offset(facing + late, 0., half);
+                let [a, b] = nearest([place[0] + x, place[1], place[2] + z]);
+                least = least.min(a.min(b));
+                most = most.max(a.max(b));
             }
-            farthest
+            (least, most)
+        };
+        // How late the nose can be `GRID` on: a fast vehicle turns the least for
+        // each metre, and one that creeps turns at once.
+        let later = |lates: [f64; 2], s: f64, on: f64| {
+            let bends = wrap(self.facing(on) - self.facing(s));
+            let [low, high] = lates.map(|late| {
+                let late = late - bends;
+                faded(late, comes_round(late) * GRID)
+            });
+            [low.min(0.), high.max(0.)]
         };
         let before = (self.from / GRID).ceil() as usize;
         let first = self.from - before as f64 * GRID;
-        let way = |entry: usize| first + entry as f64 * GRID;
-        let mut entries = vec![0.; before + 1];
-        entries[before] = along(self.from);
+        let at = |entry: usize| first + entry as f64 * GRID;
+        let (mut least, mut most) = (vec![0.; before], vec![0.; before]);
+        let mut lates = [late.min(0.), late.max(0.)];
         for entry in (0..before).rev() {
-            entries[entry] = along(way(entry)).min(entries[entry + 1]);
+            lates = later(lates, at(entry + 1), at(entry));
+            (least[entry], most[entry]) = along(at(entry), lates);
         }
-        for entry in before + 1.. {
-            let (s, least) = (way(entry), entries[entry - 1]);
-            if (s >= joined && least <= s) || s >= self.track.length() {
-                entries.push(s.max(least));
+        lates = [late.min(0.), late.max(0.)];
+        let mut highest = f64::NEG_INFINITY;
+        for entry in before.. {
+            let s = at(entry);
+            if entry > before {
+                lates = later(lates, at(entry - 1), s);
+            }
+            let straight = s >= joined && lates[1] - lates[0] <= ASKEW[0];
+            if (straight && highest <= s) || s >= self.track.length() {
+                least.push(s);
+                most.push(highest.max(s));
                 break;
             }
-            entries.push(if s < joined {
-                along(s).max(least)
-            } else {
-                least
-            });
+            let (low, high) = along(s, lates);
+            highest = highest.max(high);
+            least.push(low);
+            most.push(highest);
         }
-        // A nose a few degrees off gets across a bend a little sooner.
-        for entry in 1..entries.len() {
-            if entries[entry] - entries[entry - 1] > CUTS_ACROSS {
-                entries[entry - 1] = entries[entry];
+        for entry in (1..least.len()).rev() {
+            least[entry - 1] = least[entry - 1].min(least[entry]);
+            if entry <= before {
+                most[entry - 1] = most[entry - 1].min(most[entry]);
             }
         }
-        Joining {
-            first,
-            along: entries,
+        // A nose a few degrees off gets across a bend a little sooner or later.
+        for entry in 1..most.len() {
+            if most[entry] - most[entry - 1] > CUTS_ACROSS {
+                most[entry - 1] = most[entry];
+            }
         }
+        for entry in (1..least.len()).rev() {
+            if least[entry] - least[entry - 1] > CUTS_ACROSS {
+                least[entry] = least[entry - 1];
+            }
+        }
+        Joining { first, least, most }
     }
 
     /// `ground(point)` is the height under a point near it, or None. It is
@@ -640,12 +705,21 @@ impl Drive {
         };
     }
 
-    /// How far along the line it is: where its front really is, less half its
-    /// length (on a bend, to 0.25 m), also while it still comes over to the line
-    /// from beside it. There this can grow faster than it drives, and jump where
-    /// its way cuts across a bend.
+    /// How far along the line it is: its front less half its length. The front
+    /// is at `along() + half_length`.
+    ///
+    /// While it comes over to the line from beside it, this is the least it can
+    /// be. A stop that holds the vehicle always stays ahead of its front by this
+    /// count, but the count isn't even: where its way cuts across a bend, the
+    /// real front can be many metres farther along, and this goes up by up to
+    /// 13 m in one step. So a caller passes, in every step, the nearest closed
+    /// gate from here to the end of the road, not only one near the vehicle.
+    ///
+    /// The real front can also be behind this: at a sharp corner by up to about
+    /// 0.5 m, and in rare places on the way over to the line by 2 m. At the start
+    /// of the line this is below 0 with the nose turned away.
     pub(crate) fn along(&self) -> f64 {
-        self.joining.along(self.now.s).max(0.)
+        self.joining.at_least(self.now.s)
     }
 
     pub(crate) fn speed(&self) -> f64 {
@@ -653,16 +727,16 @@ impl Drive {
     }
 
     /// Metres needed to stop from the present speed, as `along()` counts them,
-    /// and the 0.25 m it keeps from a stop. Nothing while it stands.
+    /// and the 0.25 m it keeps from a stop. 0 while it stands on the line; while
+    /// it comes over to it, also at rest, as far as its front can be ahead of
+    /// what `along()` says, which is up to several metres at a bend.
     pub(crate) fn stopping_distance(&self) -> f64 {
         let (s, far) = (self.now.s, self.now.speed.powi(2) / (2. * BRAKES));
-        let (now, then) = (self.joining.along(s), self.joining.along(s + far));
-        if self.now.speed == 0. {
+        let ahead = self.joining.at_most(s + far) - self.joining.at_least(s);
+        if self.now.speed == 0. && ahead <= 0. {
             0.
-        } else if self.now.backwards || (now, then) == (s, s + far) {
-            far + STOPS_SHORT
         } else {
-            then - now + STOPS_SHORT
+            ahead.max(far) + STOPS_SHORT
         }
     }
 
@@ -750,6 +824,7 @@ impl Drive {
         } else {
             let stop = match allowed.stop_at {
                 Some(stop) if stop.is_nan() => f64::NEG_INFINITY,
+                Some(stop) if stop >= self.track.length() - NO_ROOM => f64::INFINITY,
                 Some(stop) => {
                     let short = stop - STOPS_SHORT - self.body.half_length;
                     self.joining.way_before(short)
