@@ -375,8 +375,15 @@ pub(super) struct Task {
     /// The ladder this segment walks to and climbs: its goal is on another
     /// navmesh island (bot_escalation_objectives::ladders).
     pub(super) ladder: Option<crate::bot_escalation_objectives::ladders::Hop>,
+    /// Off the ground since then.
+    airborne_since: Option<Duration>,
 }
 impl Task {
+    /// Whether the bot, if it is off the ground, has only just left it.
+    fn in_short_hop(&self, now: Duration) -> bool {
+        self.airborne_since
+            .is_none_or(|since| now.saturating_sub(since) <= SHORT_HOP)
+    }
     pub(crate) fn is_operator_for(&self, index: u16, generation: u32) -> bool {
         self.operator && self.objective == Some(index) && self.generation == generation
     }
@@ -567,9 +574,13 @@ pub(crate) fn mode_operator_action<'a>(
 }
 pub(crate) fn operator_safe(bot: &crate::bot_registry::WorldBot) -> bool {
     let r = bot.target.runtime.unwrap();
+    r.physics_motion.is_some_and(|m| m.grounded) && operator_free(bot)
+}
+/// [`operator_safe`], but it may be off the ground.
+fn operator_free(bot: &crate::bot_registry::WorldBot) -> bool {
+    let r = bot.target.runtime.unwrap();
     bot.health > 0
         && !bot.has_supply_action()
-        && r.physics_motion.is_some_and(|m| m.grounded)
         && !r.navmesh_state.on_player
         && !bot.drop_committed
         && bot.drop_waiting.is_none()
@@ -593,6 +604,9 @@ fn position(p: [f64; 3]) -> replication::CharacterPosition {
         z: p[2] as f32,
     }
 }
+/// A step or a ledge on the way to an Escort's obstacle takes a planter off
+/// the ground for a moment. It keeps the job for this long.
+const SHORT_HOP: Duration = Duration::from_secs(1);
 /// How long a task's routes may all be out of reach before it walks to the
 /// nearest reachable approach instead (`nearest_approach`).
 const UNREACHABLE_FALLBACK_AFTER: Duration = Duration::from_secs(20);
@@ -3049,6 +3063,7 @@ impl<W: Write> Engine<W> {
                 .director
                 .failed_operators
                 .retain(|_, until| *until > now);
+            let jobs = &self.bot_registry.director.breach.jobs;
             for object in &catalog.objects {
                 let index = object.object_index;
                 let owner = world.interaction_owner(index);
@@ -3064,7 +3079,11 @@ impl<W: Write> Engine<W> {
                     // A medic on its way to a downed teammate is not drafted
                     // for an ordinary interaction; an armed duty releases it.
                     if target_of(id, bot.target.squad.squad_index()) != Some(index)
-                        || !operator_safe(bot)
+                        || !(operator_safe(bot)
+                            || (jobs.works(bot.target.squad.team(), index)
+                                && bot.task.is_operator_for(index, r.generation)
+                                && bot.task.in_short_hop(now)
+                                && operator_free(bot)))
                         || rallies(id, bot.target.squad.squad_index())
                         || (bot.medic_approach.is_some() && !duties.contains_key(&id))
                     {
@@ -3175,6 +3194,11 @@ impl<W: Write> Engine<W> {
                     generation: r.generation,
                     ..Default::default()
                 };
+            }
+            if r.physics_motion.is_some_and(|m| m.grounded) {
+                t.airborne_since = None;
+            } else {
+                t.airborne_since.get_or_insert(now);
             }
             let armed = duties.get(&id).copied();
             let target = target_of(id, bot.target.squad.squad_index());

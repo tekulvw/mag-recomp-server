@@ -260,6 +260,15 @@ impl Jobs {
         self.held.keys().filter_map(|s| self.work_of(*s)).collect()
     }
 
+    /// Whether a squad of `team` works `obstacle` for a job now.
+    pub(crate) fn works(&self, team: u8, obstacle: u16) -> bool {
+        self.held.values().any(|held| {
+            self.roads
+                .get(&held.vehicle)
+                .is_some_and(|r| r.job.team == team && r.work() == Some(obstacle))
+        })
+    }
+
     /// No jobs and nothing left to record.
     pub(crate) fn is_idle(&self) -> bool {
         self.roads.is_empty() && self.changes.is_empty()

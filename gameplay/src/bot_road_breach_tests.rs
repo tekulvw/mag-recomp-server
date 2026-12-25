@@ -565,3 +565,71 @@ fn a_second_squad_joins_after_ninety_seconds_and_a_repair_calls_them_back() {
     ];
     assert_eq!(said, expected);
 }
+
+/// The bot that is to plant, and the way to lift it off the ground.
+fn planter(e: &Engine<Vec<u8>>) -> Option<u16> {
+    let mut all = e.bot_registry.bots.iter();
+    all.find(|(_, b)| b.task.operator && b.task.objective == Some(PLANTED))
+        .map(|(id, _)| *id)
+}
+fn grounded(e: &mut Engine<Vec<u8>>, id: u16, grounded: bool) {
+    let target = &mut e.bot_registry.bots.get_mut(&id).unwrap().target;
+    let runtime = target.runtime.as_mut().unwrap();
+    runtime.physics_motion.as_mut().unwrap().grounded = grounded;
+}
+
+#[test]
+fn a_planter_on_a_road_keeps_the_job_through_a_short_hop() {
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    let id = planter(&e).unwrap();
+    plan_tick(&mut e, 1000);
+    grounded(&mut e, id, false);
+    for ms in [1050, 1300, 2050] {
+        plan_tick(&mut e, ms);
+        assert_eq!(planter(&e), Some(id), "at {ms}");
+    }
+    // Longer than a second is a fall: somebody else goes.
+    plan_tick(&mut e, 2100);
+    assert!(planter(&e).is_some_and(|other| other != id));
+
+    // Each hop has its own second.
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    for (ms, on_ground) in [
+        (200, false),
+        (1100, false),
+        (1150, true),
+        (1200, false),
+        (2150, false),
+    ] {
+        grounded(&mut e, id, on_ground);
+        plan_tick(&mut e, ms);
+        assert_eq!(planter(&e), Some(id), "at {ms}");
+    }
+}
+
+#[test]
+fn a_drop_and_a_planter_without_a_road_are_handed_over_as_before() {
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    let id = planter(&e).unwrap();
+    grounded(&mut e, id, false);
+    e.bot_registry.bots.get_mut(&id).unwrap().drop_committed = true;
+    plan_tick(&mut e, 150);
+    assert_ne!(planter(&e), Some(id), "a drop");
+
+    // The lane's own planter.
+    let mut e = on_road();
+    e.bot_registry.director.breach.jobs = Jobs::default();
+    plan_tick(&mut e, 100);
+    let on_lane = |e: &Engine<Vec<u8>>| {
+        let mut all = e.bot_registry.bots.iter();
+        all.find(|(_, b)| b.task.operator && b.task.objective == Some(LANE))
+            .map(|(id, _)| *id)
+    };
+    let id = on_lane(&e).unwrap();
+    grounded(&mut e, id, false);
+    plan_tick(&mut e, 150);
+    assert_ne!(on_lane(&e), Some(id));
+}

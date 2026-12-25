@@ -141,6 +141,10 @@ defences. The lanes' other attackers leave the obstacle to it, as demolition
 teams do; defenders still hold it. Breach jobs run whether or not the lanes'
 plan is enabled for the mode.
 
+The planter of a job keeps its task while it is off the ground for up to a
+second, for example on a step. Otherwise each step hands the task to another
+bot. An action to drop from a height still ends it.
+
 ## Configuration
 
 The population file's `breach` object. Omitted fields use these defaults:
