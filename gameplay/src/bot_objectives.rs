@@ -361,7 +361,7 @@ pub(super) struct Task {
     pub(super) repair_next_at: Duration,
     /// The bot waits at its squad's rally place before the push (bot_assault).
     pub(super) rally: bool,
-    continuing: bool,
+    pub(super) continuing: bool,
     routed: bool,
     wide: bool,
     unavailable_reported: bool,
@@ -3921,6 +3921,9 @@ impl<W: Write> Engine<W> {
                 && self.bot_registry.director.breach.jobs.work_of(squad) == Some(objective);
             let mut gate_wait = None;
             let mut look_again = None;
+            // On its way again to where it was going, such as its wait spot.
+            let task = &self.bot_registry.bots[&id].task;
+            let resumed = task.continuing && task.goal.is_none();
             let result = (|| {
                 let mut goal = static_goal?;
                 if !recovering
@@ -4184,7 +4187,7 @@ impl<W: Write> Engine<W> {
                     t.shut = look_again;
                     t.attempts = attempt;
                     t.candidate_attempts = candidate_attempt;
-                } else if result.is_ok() && gate_wait.is_none() {
+                } else if result.is_ok() && gate_wait.is_none() && !resumed {
                     t.shut = None;
                 }
                 match result {

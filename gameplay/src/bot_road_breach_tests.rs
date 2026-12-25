@@ -837,6 +837,43 @@ fn supporters_wait_before_a_standing_gate_and_go_on_once_it_is_open() {
 }
 
 #[test]
+fn a_supporter_that_resumes_its_walk_to_the_gate_still_goes_on_once_it_is_open() {
+    let mut e = behind_a_gate(true);
+    for ms in (100..2000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    let spots = supporters(&e);
+    assert_eq!(records(&e, "bot_breach_wait").len(), 2);
+    // One ends a segment of its way to the spot, the other one is revived.
+    let bots = e.bot_registry.bots.values_mut();
+    let mut own = bots.filter(|b| b.target.squad.squad_index() == 0 && !b.task.operator);
+    let walker = own.next().unwrap();
+    walker.task.goal = Some(walker.target.runtime.unwrap().position);
+    walker.task.continuing = true;
+    let revived = own.next().unwrap();
+    revived
+        .task
+        .resume_after_supply(Duration::from_millis(2000));
+    for ms in (2000..3000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    assert_eq!(records(&e, "bot_objective_segment_complete").len(), 1);
+    assert_eq!(supporters(&e), spots, "on their way again");
+    assert_eq!(records(&e, "bot_breach_wait").len(), 2, "to the old spots");
+    let mesh = e.navmesh_world.clone().unwrap();
+    crate::navmesh_structure_gates::install_now(&mesh, None).unwrap();
+    for ms in (3000..4000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    let sent = supporters(&e);
+    assert!(
+        sent.iter().all(|g| g.is_none_or(|g| g[0] > 51.)),
+        "{sent:?}"
+    );
+    assert!(sent.iter().any(Option::is_some), "{sent:?}");
+}
+
+#[test]
 fn a_supporter_already_at_the_gate_stays_there() {
     let mut e = behind_a_gate(true);
     // The spots before the gate are less than 5 m nearer to PLANTED.
