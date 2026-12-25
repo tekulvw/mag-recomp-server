@@ -85,6 +85,21 @@ pub enum Geometry {
     },
 }
 impl Geometry {
+    /// The radius of the sphere around the shape's origin that holds it.
+    fn reach(&self) -> f64 {
+        let from_origin = |points: &[[f64; 3]]| {
+            let length = |p: &[f64; 3]| geometry::dot(*p, *p).sqrt();
+            points.iter().map(length).fold(0., f64::max)
+        };
+        let points = match self {
+            Self::Sphere { .. } => 0.,
+            Self::Capsule { a, b, .. } => from_origin(&[*a, *b]),
+            Self::Box { half_extents, .. } => from_origin(&[*half_extents]),
+            Self::Hull { vertices, .. } => from_origin(vertices),
+            Self::Triangle { vertices, .. } => from_origin(vertices),
+        };
+        points + self.radius()
+    }
     pub fn radius(&self) -> f64 {
         match self {
             Self::Sphere { radius }
@@ -156,6 +171,8 @@ struct Root {
     translation: [f64; 3],
     rotation: Rotation,
     shape: Arc<Geometry>,
+    /// See [`Geometry::reach`].
+    reach: f64,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,7 +271,9 @@ impl Catalog {
                 if total > 262144 {
                     return Err("dynamic_body_catalog_geometry_limit");
                 }
+                let reach = r.shape.reach();
                 roots.push(Root {
+                    reach,
                     id: r.id,
                     layer: r.layer,
                     dead_layer: r.dead_layer,
@@ -281,6 +300,15 @@ impl Catalog {
             runtime_bindings: d.runtime_bindings,
             templates,
         })
+    }
+    /// The radius of the sphere around an entity that holds all its bodies.
+    pub(crate) fn reach(&self, template: &str) -> Option<f64> {
+        let roots = &self.templates.get(template)?.roots;
+        let reach = |root: &Root| {
+            let center = root.translation;
+            geometry::dot(center, center).sqrt() + root.reach
+        };
+        Some(roots.iter().map(reach).fold(0., f64::max))
     }
     pub(crate) fn template_kind(&self, id: &str) -> Option<TargetKind> {
         self.templates.get(id).map(|v| v.kind.target())
@@ -331,6 +359,7 @@ impl Catalog {
                 target,
                 pose: p,
                 shape: Arc::clone(&root.shape),
+                reach: root.reach,
                 layer: if dead {
                     root.dead_layer.unwrap_or(root.layer)
                 } else {
@@ -361,11 +390,34 @@ pub(crate) struct Body {
     pub(crate) target: Target,
     pub(crate) pose: Pose,
     pub(crate) shape: Arc<Geometry>,
+    /// The radius of the sphere around `pose` that holds the shape.
+    pub(crate) reach: f64,
     pub(crate) layer: u8,
     pub(crate) live_layer: u8,
     pub(crate) dead_layer: Option<u8>,
 }
 impl Body {
+    /// How much of the way from `start` to `end` is clear, if the body is in it.
+    pub(crate) fn ray_fraction(
+        &self,
+        start: [f64; 3],
+        end: [f64; 3],
+        limits: QueryLimits,
+        budget: &mut usize,
+    ) -> Result<Option<f64>, &'static str> {
+        let point = Geometry::Box {
+            half_extents: [0.; 3],
+            radius: 0.,
+        };
+        let settings = geometry::SweepLimits {
+            tolerance: limits.boundary_epsilon,
+            extra: 0.,
+            query: limits,
+        };
+        let from = Pose::at(start);
+        let hit = geometry::sweep(&point, from, end, &self.shape, self.pose, settings, budget)?;
+        Ok(hit.map(|(fraction, _)| fraction))
+    }
     pub(crate) fn bot_regional_bounds(
         &self,
         budget: &mut usize,
@@ -521,28 +573,13 @@ impl Snapshot {
         {
             return Err("invalid_dynamic_ray");
         }
-        let point = Geometry::Box {
-            half_extents: [0.; 3],
-            radius: 0.,
-        };
         let mut budget = limits.max_support_points;
         for body in &self.bodies {
             if ignored.contains(&Some(body.target.key.id)) || rows[24] & (1 << body.layer) == 0 {
                 continue;
             }
-            if let Some((fraction, _)) = geometry::sweep(
-                &point,
-                Pose::at(start),
-                end,
-                &body.shape,
-                body.pose,
-                geometry::SweepLimits {
-                    tolerance: limits.boundary_epsilon,
-                    extra: 0.,
-                    query: limits,
-                },
-                &mut budget,
-            )? && fraction > 0.
+            if let Some(fraction) = body.ray_fraction(start, end, limits, &mut budget)?
+                && fraction > 0.
                 && fraction < 1.
             {
                 return Ok(true);

@@ -385,7 +385,8 @@ struct Tick {
 }
 
 /// What a gunner may do with a sight line.
-struct Sight<'a> {
+struct Sight<'a, W: Write> {
+    engine: &'a Engine<W>,
     world: Option<&'a collision::CollisionWorld>,
     structures: Option<Structures<'a>>,
     map: &'a str,
@@ -397,7 +398,7 @@ struct Sight<'a> {
     work: &'a mut usize,
 }
 
-impl Sight<'_> {
+impl<W: Write> Sight<'_, W> {
     /// Whether nothing is between the muzzle at `from` and `to`. It counts as one
     /// ray, though the piece along the gun itself is checked on its own.
     fn clear(&mut self, from: [f64; 3], to: [f64; 3], target: &Life) -> Result<(), &'static str> {
@@ -429,6 +430,9 @@ impl Sight<'_> {
                 &mut 1,
                 self.work,
             )?;
+        }
+        if self.engine.vehicle_between(from, to, self.work)? {
+            return Err("vehicle_blocked");
         }
         Ok(())
     }
@@ -680,6 +684,7 @@ impl<W: Write> Engine<W> {
         let actors = tick.actors.as_deref().unwrap_or_default();
         let team = self.bot_registry.bots[&post.bot].target.squad.team();
         let mut sight = Sight {
+            engine: self,
             world: self.collision_world.as_ref(),
             structures: self.bot_sight_structures(),
             map: &tick.map,
@@ -798,6 +803,7 @@ impl<W: Write> Engine<W> {
             return Ok(Ok(None));
         }
         let mut sight = Sight {
+            engine: self,
             world: self.collision_world.as_ref(),
             structures: self.bot_sight_structures(),
             map: &tick.map,

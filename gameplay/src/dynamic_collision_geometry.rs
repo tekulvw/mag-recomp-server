@@ -7,7 +7,7 @@ pub fn add(a: Point, b: Point) -> Point {
 pub fn sub(a: Point, b: Point) -> Point {
     std::array::from_fn(|i| a[i] - b[i])
 }
-fn scale(a: Point, s: f64) -> Point {
+pub fn scale(a: Point, s: f64) -> Point {
     a.map(|v| v * s)
 }
 pub fn dot(a: Point, b: Point) -> f64 {

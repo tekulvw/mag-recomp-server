@@ -227,8 +227,9 @@ a seat. It never fires at vehicles, and never fires the gun's rockets.
 **What it can hit.** People within **120 m**, or the weapon's own range if that is less, and
 within the arc a gunner turns through: **60°** to either side of straight ahead, **10°** down
 and **30°** up. It must have a free line from the muzzle to the middle of the body. A wall, a
-placed structure or any other person in between holds its fire, and it does not follow
-people through walls. The one exception is the bunker's own gun: the shape of a bunker
+placed structure, a ground vehicle or its wreck, or any other person in between holds its
+fire, and it does not follow people behind walls, structures or vehicles. Rifle bots still look and
+shoot past vehicles. The one exception is the bunker's own gun: the shape of a bunker
 holds it as it stands at rest, so that bunker's shape counts only from **0.5 m** before the
 muzzle on. All other structures, the map and people count from the muzzle.
 
@@ -337,7 +338,7 @@ A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailab
   recoil and the reserve, plus `bunker_index`. The records of a hit's consequences are the
   rifle's own (`bot_firearm_lifecycle_planned`, `bot_firearm_death_planned`).
 - `bot_gunner_blocked`, at most once a second per gun, with `object_index`, `generation`,
-  `bunker_index` and a `reason`: `world_blocked`, `structure_blocked` or `body_blocked` for
+  `bunker_index` and a `reason`: `world_blocked`, `structure_blocked`, `vehicle_blocked` or `body_blocked` for
   what was between the muzzle and a person, `geometry_coverage_unknown` where the map data is
   not verified, or `perception_budget`, `geometry_query_budget` or `body_query_budget` when the
   gunners' share of the tick was used up and the look waits for the next one.

@@ -2,6 +2,7 @@
 //! and what clients see of the gun. Weapon, muzzle and geometry are invented.
 use super::*;
 use crate::{
+    acquisition_ground_runtime as ground,
     bot_seats::tests::{
         at, character, clear_queue, fixture, life, position, qualify_damage, records, stand, turret,
     },
@@ -441,6 +442,175 @@ fn a_structure_or_a_teammate_in_the_line_holds_its_fire() {
     run(&mut engine, 1000, 4000);
     assert!(shots(&engine).is_empty());
     assert_eq!(blocks(&engine)[0], "body_blocked");
+}
+
+/// The one vehicle of [`with_vehicle`].
+const APC: u16 = 0;
+/// Where it stands in the line from the gun to a player at [`AHEAD`].
+const ACROSS: [f32; 3] = [21.25, 2., 35.];
+
+/// Engine with an invented vehicle at `place`, a box of 2.2 m on a wheel. The
+/// others stand where nobody shoots.
+fn with_vehicle(mut engine: World, place: [f32; 3]) -> World {
+    let mut bodies = synthetic_dynamic_collision::fixture();
+    let mut hulk = bodies["templates"][0].clone();
+    hulk["id"] = json!("invented-hulk");
+    bodies["templates"].as_array_mut().unwrap().push(hulk);
+    let vehicles = [(110, 0), (111, 1)].map(|(vehicle_type_token, faction)| {
+        dynamic_collision_runtime::VehicleBinding {
+            vehicle_type_token,
+            faction,
+            template: "invented-vehicle".into(),
+            hulk_template: None,
+        }
+    });
+    let active = engine.active.take();
+    let mut engine = engine
+        .with_dynamic_collision_bodies(
+            dynamic_collision::Catalog::from_json(&bodies.to_string()).unwrap(),
+            dynamic_collision_runtime::RuntimeBindings {
+                character_template: "invented-character".into(),
+                vehicles: vehicles.into(),
+            },
+        )
+        .unwrap();
+    engine.active = active;
+    let (_, catalog) = manual_ground_repair_domination_tests::source_catalogs(0, false);
+    engine.active.as_mut().unwrap().ground_vehicle_batch = catalog.batch_count();
+    engine.ground_runtime = Some(ground::Runtime::from_catalog(&catalog).unwrap());
+    engine.ground_vehicles = Some(catalog);
+    // The clients are sent it.
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .unwrap()
+            .with_bot_crews(Some("turrets"))
+            .unwrap(),
+    ));
+    for index in 0..16 {
+        park(&mut engine, index, [f32::from(index) * 8., 1.5, 100.]);
+    }
+    park(&mut engine, APC, place);
+    engine
+}
+
+fn park(engine: &mut World, index: u16, place: [f32; 3]) {
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let key = ground.get(index).unwrap().key;
+    let pose = ground::Pose {
+        position: position(place),
+        rotation: [0., 0., 0., 1.],
+    };
+    ground.force_pose(key, pose).unwrap();
+}
+
+/// Destroy the vehicle. Vaporized, it leaves no hulk.
+fn destroy_vehicle(engine: &mut World, vaporize: bool) {
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let key = ground.get(APC).unwrap().key;
+    let hulk = ground::Capabilities {
+        destruction: Some(ground::Destruction {
+            damage: 0.,
+            full_radius: 0.,
+            half_radius: 0.,
+        }),
+        hulk_template: Some("invented-hulk".into()),
+        delivered_inert_seconds: None,
+    };
+    ground.configure(key, hulk).unwrap();
+    ground.apply_lethal(key, 0, vaporize).unwrap();
+    for _ in 0..100 {
+        ground.update(key, 0.1, 1_000_000).unwrap();
+        if ground.get(APC).unwrap().body != ground::Body::Operational {
+            return;
+        }
+    }
+    panic!("the vehicle stands");
+}
+
+#[test]
+fn a_vehicle_in_the_line_hides_whoever_is_behind_it() {
+    // It stands in the way, or beside the line.
+    for (place, hides) in [(ACROSS, true), ([24., 2., 35.], false)] {
+        let mut engine = with_vehicle(manned().0, place);
+        run(&mut engine, 1000, 4000);
+        assert_eq!(shots(&engine).is_empty(), hides, "{place:?}");
+        let blocked = blocks(&engine).first().cloned();
+        assert_eq!(blocked, hides.then(|| "vehicle_blocked".to_owned()));
+        assert_eq!(health(&engine) == 400, hides);
+    }
+}
+
+#[test]
+fn a_vehicle_that_drives_into_the_line_stops_the_fire_and_out_of_it_no_longer() {
+    let mut engine = with_vehicle(manned().0, [24., 2., 35.]);
+    policy(&mut engine).accuracy_per_mille = 0;
+    run(&mut engine, 1000, 2100);
+    let before = shots(&engine).len();
+    assert!(before > 0);
+    park(&mut engine, APC, ACROSS);
+    run(&mut engine, 2100, 4000);
+    assert_eq!(shots(&engine).len(), before);
+    park(&mut engine, APC, [24., 2., 35.]);
+    run(&mut engine, 4000, 6000);
+    assert!(shots(&engine).len() > before);
+}
+
+/// As a rocket finds it: a hulk is as solid as its own shape, and a vehicle
+/// that left none is nothing.
+#[test]
+fn a_destroyed_vehicle_hides_nobody_unless_its_hulk_does() {
+    for vaporize in [false, true] {
+        let mut engine = with_vehicle(manned().0, ACROSS);
+        destroy_vehicle(&mut engine, vaporize);
+        run(&mut engine, 1000, 4000);
+        assert_eq!(shots(&engine).is_empty(), !vaporize);
+    }
+}
+
+#[test]
+fn only_what_stops_a_bullet_counts_as_a_vehicle() {
+    // Only its wheel, 1 m below its middle, is in the line.
+    let under = [21.25, 3.95, 35.];
+    let hidden = |change: fn(&mut World)| {
+        let mut engine = with_vehicle(manned().0, under);
+        change(&mut engine);
+        run(&mut engine, 1000, 4000);
+        shots(&engine).is_empty()
+    };
+    assert!(hidden(|_| ()));
+    // The loaded contacts name roots that nothing touches.
+    assert!(!hidden(|engine| {
+        let contacts = domination_projectile_collision::acquisition_tests::acquisition();
+        let raw = serde_json::to_vec(&contacts).unwrap();
+        engine.projectile_contacts = Some(Arc::new(
+            domination_projectile_collision::ContactBindings::from_acquisition_json(&raw).unwrap(),
+        ));
+    }));
+    // The mode's row leaves out the layer of vehicles, or not.
+    assert!(hidden(|engine| {
+        with_structures(engine);
+    }));
+    assert!(!hidden(|engine| {
+        with_structures(engine);
+        let world = engine.domination_gameplay.as_mut().unwrap();
+        world.state.filter_rows[collision::PROJECTILE_QUERY_LAYER] = 1 << 17;
+    }));
+}
+
+#[test]
+fn looking_past_vehicles_is_paid_from_the_ticks_work() {
+    let engine = with_vehicle(manned().0, ACROSS);
+    let line = ([21.25, 1.5, 21.], [21.25, 1.5, 50.]);
+    let mut work = 1000;
+    assert_eq!(engine.vehicle_between(line.0, line.1, &mut work), Ok(true));
+    let cost = 1000 - work;
+    assert!(cost > 1);
+    for work in [0, 1, cost - 1] {
+        let short = engine.vehicle_between(line.0, line.1, &mut { work });
+        assert_eq!(short, Err("body_query_budget"));
+    }
 }
 
 #[test]
