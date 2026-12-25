@@ -53,7 +53,12 @@ Horizon serializes durable store writes against admission snapshots, but does no
 hold that admission gate while waiting for an old progression ACK. Receipt and
 release retry workers cannot stall the ordered stream. Definitive rejected
 prospective reservations are removed from the reward-owner ledger; successful or
-uncertain admissions retain their owner for late receipts.
+uncertain admissions retain their owner for late receipts. An owner is dropped
+five minutes after the worker settled that player's release, once the worker has
+listed all the rewards it still holds and none is for that player. While the
+worker does not answer, or has more rewards waiting than fit in one reply, owners
+stay. At 4096 owners new admissions wait and Horizon logs
+`reason=reward_owner_capacity`.
 
 ## Bounds and remaining acceptance
 
