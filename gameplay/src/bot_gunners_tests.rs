@@ -607,6 +607,12 @@ fn looking_past_vehicles_is_paid_from_the_ticks_work() {
     assert_eq!(engine.vehicle_between(line.0, line.1, &mut work), Ok(true));
     let cost = 1000 - work;
     assert!(cost > 1);
+    // Close to a vehicle, but beside its boxes: one step for each of the 16
+    // vehicles and for the two bodies of this one.
+    let engine_beside = with_vehicle(manned().0, [23., 2., 35.]);
+    let mut work = 1000;
+    let beside = engine_beside.vehicle_between(line.0, line.1, &mut work);
+    assert_eq!((beside, 1000 - work), (Ok(false), 18));
     for work in [0, 1, cost - 1] {
         let short = engine.vehicle_between(line.0, line.1, &mut { work });
         assert_eq!(short, Err("body_query_budget"));

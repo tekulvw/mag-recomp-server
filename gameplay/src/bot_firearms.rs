@@ -360,7 +360,7 @@ fn safe_for(bot: &WorldBot, allow_owned_walk: bool, held: bool) -> bool {
 pub(super) fn length(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
 }
-pub(super) fn intersects(from: [f64; 3], to: [f64; 3], bounds: Bounds) -> bool {
+pub(crate) fn intersects(from: [f64; 3], to: [f64; 3], bounds: Bounds) -> bool {
     let mut lo: f64 = 0.;
     let mut hi: f64 = 1.;
     for i in 0..3 {

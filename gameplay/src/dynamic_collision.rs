@@ -3,6 +3,7 @@
 use crate::{
     acquisition_atomic::WorldKey,
     acquisition_volume_damage::{Target, TargetKind},
+    actor_collision::Bounds,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -85,20 +86,25 @@ pub enum Geometry {
     },
 }
 impl Geometry {
-    /// The radius of the sphere around the shape's origin that holds it.
-    fn reach(&self) -> f64 {
-        let from_origin = |points: &[[f64; 3]]| {
-            let length = |p: &[f64; 3]| geometry::dot(*p, *p).sqrt();
-            points.iter().map(length).fold(0., f64::max)
+    /// The box that holds the shape, in its own axes.
+    fn bounds(&self) -> Bounds {
+        let around = |points: &[[f64; 3]]| {
+            let edge = |i: usize, of: fn(f64, f64) -> f64| {
+                let values = points.iter().map(|point| point[i]);
+                values.reduce(of).unwrap_or(0.)
+            };
+            Bounds {
+                min: std::array::from_fn(|i| edge(i, f64::min) - self.radius()),
+                max: std::array::from_fn(|i| edge(i, f64::max) + self.radius()),
+            }
         };
-        let points = match self {
-            Self::Sphere { .. } => 0.,
-            Self::Capsule { a, b, .. } => from_origin(&[*a, *b]),
-            Self::Box { half_extents, .. } => from_origin(&[*half_extents]),
-            Self::Hull { vertices, .. } => from_origin(vertices),
-            Self::Triangle { vertices, .. } => from_origin(vertices),
-        };
-        points + self.radius()
+        match self {
+            Self::Sphere { .. } => around(&[[0.; 3]]),
+            Self::Capsule { a, b, .. } => around(&[*a, *b]),
+            Self::Box { half_extents, .. } => around(&[*half_extents, half_extents.map(|v| -v)]),
+            Self::Hull { vertices, .. } => around(vertices),
+            Self::Triangle { vertices, .. } => around(vertices),
+        }
     }
     pub fn radius(&self) -> f64 {
         match self {
@@ -171,8 +177,7 @@ struct Root {
     translation: [f64; 3],
     rotation: Rotation,
     shape: Arc<Geometry>,
-    /// See [`Geometry::reach`].
-    reach: f64,
+    bounds: Bounds,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -271,9 +276,9 @@ impl Catalog {
                 if total > 262144 {
                     return Err("dynamic_body_catalog_geometry_limit");
                 }
-                let reach = r.shape.reach();
+                let bounds = r.shape.bounds();
                 roots.push(Root {
-                    reach,
+                    bounds,
                     id: r.id,
                     layer: r.layer,
                     dead_layer: r.dead_layer,
@@ -304,9 +309,11 @@ impl Catalog {
     /// The radius of the sphere around an entity that holds all its bodies.
     pub(crate) fn reach(&self, template: &str) -> Option<f64> {
         let roots = &self.templates.get(template)?.roots;
+        let length = |v: [f64; 3]| geometry::dot(v, v).sqrt();
         let reach = |root: &Root| {
-            let center = root.translation;
-            geometry::dot(center, center).sqrt() + root.reach
+            let Bounds { min, max } = root.bounds;
+            let corner = std::array::from_fn(|i| max[i].abs().max(min[i].abs()));
+            length(root.translation) + length(corner)
         };
         Some(roots.iter().map(reach).fold(0., f64::max))
     }
@@ -359,7 +366,7 @@ impl Catalog {
                 target,
                 pose: p,
                 shape: Arc::clone(&root.shape),
-                reach: root.reach,
+                bounds: root.bounds,
                 layer: if dead {
                     root.dead_layer.unwrap_or(root.layer)
                 } else {
@@ -390,13 +397,28 @@ pub(crate) struct Body {
     pub(crate) target: Target,
     pub(crate) pose: Pose,
     pub(crate) shape: Arc<Geometry>,
-    /// The radius of the sphere around `pose` that holds the shape.
-    pub(crate) reach: f64,
+    /// The box that holds the shape, in the axes of `pose`.
+    bounds: Bounds,
     pub(crate) layer: u8,
     pub(crate) live_layer: u8,
     pub(crate) dead_layer: Option<u8>,
 }
 impl Body {
+    /// Whether the line from `start` to `end` meets the box around the body:
+    /// if not, it does not meet the body.
+    pub(crate) fn ray_is_near(&self, start: [f64; 3], end: [f64; 3]) -> bool {
+        // Rounding must not hide a body that is just touched.
+        const MARGIN_M: f64 = 0.01;
+        let own = |point| {
+            let from_center = geometry::sub(point, self.pose.translation);
+            geometry::local_direction(self.pose, from_center)
+        };
+        let around = Bounds {
+            min: self.bounds.min.map(|v| v - MARGIN_M),
+            max: self.bounds.max.map(|v| v + MARGIN_M),
+        };
+        crate::bot_firearms::intersects(own(start), own(end), around)
+    }
     /// How much of the way from `start` to `end` is clear, if the body is in it.
     pub(crate) fn ray_fraction(
         &self,

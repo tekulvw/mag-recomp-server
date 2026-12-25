@@ -16,7 +16,7 @@ pub fn dot(a: Point, b: Point) -> f64 {
 pub fn rotate(p: Pose, v: Point) -> Point {
     p.rotation.map(|row| dot(row, v))
 }
-fn local_direction(p: Pose, v: Point) -> Point {
+pub fn local_direction(p: Pose, v: Point) -> Point {
     std::array::from_fn(|i| {
         (p.rotation[0][i] * v[0] + p.rotation[1][i] * v[1]) + p.rotation[2][i] * v[2]
     })

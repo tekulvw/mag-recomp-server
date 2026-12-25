@@ -568,7 +568,7 @@ impl<W: Write> Engine<W> {
                 *work = work.checked_sub(1).ok_or("body_query_budget")?;
                 if row & (1 << body.layer) == 0
                     || phantom(&body.root)
-                    || !passes_within(from, to, body.pose.translation, body.reach)
+                    || !body.ray_is_near(from, to)
                 {
                     continue;
                 }
