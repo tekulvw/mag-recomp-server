@@ -1,6 +1,6 @@
 # Taking a dead enemy's weapon: short design
 
-Approved by the user on 2026-12-25. 2.12 first; v1.0 follows as its own change on the `v1` branch.
+2.12 first; v1.0 follows as its own change on the `v1` branch.
 
 ## What the player gets
 At the body of an enemy who is finally dead, the client shows its own on-screen prompt to take the weapon with the action button. Pressing it swaps primaries: the player gets the dead enemy's primary with its attachments and full ammunition, the body gets the player's. The player keeps it until they die; the next life starts with the chosen loadout. Somebody else can take the weapon from the body, and the same player can swap back. There is no limit by faction, class or level. Bots don't take weapons; their bodies can be used.
@@ -18,7 +18,7 @@ At the body of an enemy who is finally dead, the client shows its own on-screen 
 10. **Late joiners** get the single inventory of everyone whose handle is at 5.
 
 ## Setting
-`MAG_GAMEPLAY_V212_WEAPON_SCAVENGE`: unset or `0` off, `prompt` for the prompt and records only, `swap` for everything. Off until the lab test has passed.
+`MAG_GAMEPLAY_V212_WEAPON_SCAVENGE`: unset or `0` off, `prompt` for the prompt and records only, `swap` for everything. Off by default.
 
 ## Approaches
 - **The original's single inventory with index 5 (chosen).** The clients have it built in and set up ammunition, model and animation by themselves.

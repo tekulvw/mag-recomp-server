@@ -773,9 +773,12 @@ on in two steps, and only 1793 worlds have it:
 
 - `prompt`: the client offers the weapon, and the worker records who asks for
   it. Nobody gets one. **Proven with a real 2.12 client**: it shows the prompt.
-- `swap`: a request also exchanges the two weapons. **Checked with synthetic
-  tests only.** No real client has made a swap yet, so what follows about the
-  client's part of it is expected and not seen.
+- `swap`: a request also exchanges the two weapons. **Proven with two real 2.12
+  clients**: weapons taken from bots and from a player's body, what one player
+  left taken by the other, and a player whose weapon was taken about a second
+  before the respawn wave returning with their own. Not seen with a real client,
+  only in synthetic tests: a body killed by an explosion, and a respawn while
+  the exchange is still waiting to be sent.
 
 **The death stage.** The first of the three user-data bytes of the death state
 (7) is the stage of the death. The client offers the weapon only of another
