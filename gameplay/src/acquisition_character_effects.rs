@@ -847,7 +847,7 @@ actor_effect_state! {
     projectile_publications: Vec<ProjectilePublication>,
     grenade_damage: std::collections::VecDeque<PendingDamage>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
-    created_bots: std::collections::BTreeSet<u16>,
+    created_bots: std::sync::Arc<std::collections::BTreeSet<u16>>,
     absent_frames: std::collections::VecDeque<u64>,
     missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
     state_frames: std::collections::VecDeque<u64>,

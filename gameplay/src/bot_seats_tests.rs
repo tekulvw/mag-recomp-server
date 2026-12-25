@@ -54,7 +54,7 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
     );
     let id = actor.reservation.id.clone();
     engine.bot_registry.known_for_test(&id).insert(bot);
-    engine.active.as_mut().unwrap().created_bots.insert(bot);
+    std::sync::Arc::make_mut(&mut engine.active.as_mut().unwrap().created_bots).insert(bot);
     (engine, bot)
 }
 
@@ -282,7 +282,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_who_owns_the_gun() {
     let (mut engine, bot) = fixture(2);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).clear();
-    engine.active.as_mut().unwrap().created_bots.clear();
+    engine.active.as_mut().unwrap().created_bots = Default::default();
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
     engine.seat_bot(bot, 5, 2, "test", at(1010), 1).unwrap();
     engine.unseat_bot(bot, "test", at(1020), 1).unwrap();
@@ -306,7 +306,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_who_owns_the_gun() {
     // waits for that, and may hold a player's change of the seat before it.
     let (mut engine, bot) = fixture(2);
     engine.bot_registry.known_for_test(&id).clear();
-    engine.active.as_mut().unwrap().created_bots.clear();
+    engine.active.as_mut().unwrap().created_bots = Default::default();
     engine.active.as_mut().unwrap().emplacement_creation = None;
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
     let [update] = &queued(&engine)[..] else {
@@ -887,7 +887,7 @@ pub(crate) fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
     stand(engine, index, [50., 0., 10.]);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).insert(index);
-    engine.active.as_mut().unwrap().created_bots.insert(index);
+    std::sync::Arc::make_mut(&mut engine.active.as_mut().unwrap().created_bots).insert(index);
     index
 }
 

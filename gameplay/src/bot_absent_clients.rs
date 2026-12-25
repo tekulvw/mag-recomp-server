@@ -60,6 +60,13 @@ impl Active {
         }
     }
 
+    /// The client has bot `index` no longer. Returns whether it had.
+    pub(crate) fn forget_bot(&mut self, index: u16) -> bool {
+        // Not even a copy for one it never had.
+        self.created_bots.contains(&index)
+            && std::sync::Arc::make_mut(&mut self.created_bots).remove(&index)
+    }
+
     /// Whether `packets` now wait for this client. If too much does, `gun`'s
     /// owner is told when it is back.
     fn queue_absent(&mut self, gun: Gun, packets: &[Vec<u8>]) -> bool {
@@ -123,7 +130,7 @@ impl<W: Write> Engine<W> {
             if recipient.created_bots.contains(&bot) {
                 if !recipient.queue_absent(gun, joint) {
                     // Once for each bot at most: the client has it no longer.
-                    recipient.created_bots.remove(&bot);
+                    recipient.forget_bot(bot);
                     recipient.queue_uncounted(std::slice::from_ref(&gone));
                 }
             } else if !admitted {

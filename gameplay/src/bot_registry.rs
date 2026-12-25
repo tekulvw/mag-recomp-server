@@ -2018,7 +2018,7 @@ impl<W: Write> Engine<W> {
                         .known
                         .get(&recipient.reservation.id)
                         .is_some_and(|known| known.contains(&index));
-                if recipient.created_bots.remove(&index) && !current {
+                if recipient.forget_bot(index) && !current {
                     recipient.queue_uncounted(std::slice::from_ref(&packet));
                 }
             }
@@ -2195,7 +2195,7 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(packet);
                 if recipient.pending_shared.len() > queued {
                     known.insert(index);
-                    recipient.created_bots.insert(index);
+                    std::sync::Arc::make_mut(&mut recipient.created_bots).insert(index);
                     self.bot_registry
                         .stats_publication
                         .register(&id, index, allocation, through);

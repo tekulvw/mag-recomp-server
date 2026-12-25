@@ -1444,7 +1444,8 @@ struct Active {
     /// The bots this client has created, or will once its queue drains. Unlike
     /// `BotRegistry::known`, a stay on the deploy screen does not end this: the
     /// client keeps them until it is told that they have gone.
-    created_bots: std::collections::BTreeSet<u16>,
+    /// Shared, since staged effects capture it for every client in every tick.
+    created_bots: std::sync::Arc<std::collections::BTreeSet<u16>>,
     /// FIFO frame numbers of what waits for this client of bots it takes no
     /// updates of now, and what it was not told: see `bot_absent_clients`.
     absent_frames: std::collections::VecDeque<u64>,

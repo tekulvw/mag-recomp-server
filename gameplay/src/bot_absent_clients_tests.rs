@@ -285,7 +285,7 @@ fn a_bots_change_of_seat_does_not_fill_the_queue_of_a_client_that_is_away() {
 fn a_client_that_is_away_is_told_nothing_of_a_bot_it_has_not_met() {
     let (mut engine, [gunner, mate], mut seen) = watched();
     let watcher = actor(&mut engine, WATCHER);
-    watcher.created_bots.clear();
+    watcher.created_bots = Default::default();
     engine.unseat_bot(mate, "test", at(400), 1).unwrap();
     engine.seat_bot(gunner, 5, 3, "test", at(400), 1).unwrap();
     seen.insert(WATCHER, Shown::default());
@@ -340,7 +340,7 @@ fn a_client_still_loading_the_hospital_ends_with_its_owner() {
         watcher.ready_for_updates = true;
         deliver(&mut engine, &mut seen, Vec::new());
         let watcher = actor(&mut engine, WATCHER);
-        watcher.created_bots.clear();
+        watcher.created_bots = Default::default();
         let creation = watcher.emplacement_creation.take();
         assert!(creation.is_some());
         board(&mut engine, 5, 0, 350);
@@ -495,4 +495,31 @@ fn a_repeated_request_is_answered_as_ever_without_bot_crews() {
         assert!(actor(&mut engine, PLAYER).pending_shared.is_empty());
         assert!(engine.drain_shared(Vec::new(), 1).unwrap().is_empty());
     }
+}
+
+/// Every Domination tick captures each client's state twice, bot crews or not.
+#[test]
+fn staged_effects_do_not_copy_which_bots_the_clients_have() {
+    let (mut engine, [gunner, _], _) = watched();
+    let shared = |engine: &Engine<Vec<u8>>| {
+        let people = engine.active.iter().chain(engine.peers.values());
+        people
+            .map(|actor| std::sync::Arc::as_ptr(&actor.created_bots))
+            .collect::<Vec<_>>()
+    };
+    let before = shared(&engine);
+    let nothing = engine
+        .prepare_acquisition_character_effects(&[], &BTreeMap::new(), at(400))
+        .unwrap();
+    let mut native = BTreeMap::new();
+    engine
+        .install_acquisition_character_effects(nothing, &mut native)
+        .unwrap();
+    assert_eq!(shared(&engine), before);
+    // What the staged work changes is its own.
+    let point = engine.character_effect_savepoint();
+    assert!(actor(&mut engine, WATCHER).forget_bot(gunner));
+    engine.restore_character_effect_savepoint(point).unwrap();
+    assert!(actor(&mut engine, WATCHER).created_bots.contains(&gunner));
+    assert_eq!(shared(&engine), before);
 }
