@@ -187,9 +187,7 @@ pub(crate) struct Launch {
 
 fn equipped<'a>(actor: &Active, catalog: &'a Catalog) -> Option<&'a RocketVariant> {
     let kit = actor.equipped_loadout()?;
-    let inventory = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?;
+    let inventory = kit.current_inventory()?;
     let item = inventory.slots[usize::from(infantry_rockets::GEAR_SLOT)]?;
     catalog.variant(actor.reservation.character.faction, item)
 }
@@ -199,9 +197,7 @@ fn equipped_underbarrel<'a>(
     catalog: &'a underbarrel_launchers::Catalog,
 ) -> Option<&'a underbarrel_launchers::Variant> {
     let kit = actor.equipped_loadout()?;
-    let inventory = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?;
+    let inventory = kit.current_inventory()?;
     catalog.variant(
         actor.reservation.character.faction,
         inventory.slots[0]?,

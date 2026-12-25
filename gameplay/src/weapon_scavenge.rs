@@ -131,8 +131,7 @@ struct Party {
 
 /// The item in the kit's primary weapon slot.
 fn primary_item(kit: &replication::CharacterLoadout) -> Option<u16> {
-    kit.inventories
-        .get(usize::from(kit.handle.inventory_index))?
+    kit.current_inventory()?
         .slots
         .get(usize::from(kit.primary.gear_slot))
         .copied()

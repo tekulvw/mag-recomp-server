@@ -159,6 +159,7 @@ pub(crate) fn equip_synthetic_repair_kit(engine: &mut Engine<Vec<u8>>) -> Repair
         handle,
         primary: repair_item,
         primary_equipped: true,
+        single: None,
     });
     actor.current_inventory_handle = Some(handle);
     actor.observed_primary = Some(repair_item);

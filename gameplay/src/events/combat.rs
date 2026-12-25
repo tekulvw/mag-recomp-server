@@ -589,10 +589,7 @@ pub(super) fn hit<W: Write>(
         if plan.gameplay_denial.is_some_and(|code| {
             code.starts_with("unsupported_bullet") || code.starts_with("unsupported_retail_bullet")
         }) && let Some(kit) = active.equipped_loadout()
-            && let Some(slots) = active
-                .current_inventory_handle
-                .and_then(|handle| kit.inventories.get(usize::from(handle.inventory_index)))
-                .map(|inventory| inventory.slots)
+            && let Some(slots) = kit.current_inventory().map(|inventory| inventory.slots)
         {
             let attachment_slots: &[usize] = match request.gear_index {
                 0 => &[15, 16, 17],
@@ -680,7 +677,7 @@ pub(super) fn fire_grenade<W: Write>(
     let grenade_item = kit
         .as_ref()
         .filter(|_| grenade_gear)
-        .and_then(|k| k.inventories.get(k.handle.inventory_index as usize))
+        .and_then(|k| k.current_inventory())
         .and_then(|i| i.slots[usize::from(gear)]);
     let gas = grenade_item.is_some_and(|id| {
         ctx.engine

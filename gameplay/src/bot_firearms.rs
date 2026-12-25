@@ -103,8 +103,7 @@ pub(super) type EquipmentKey = (u32, u8, u8, u8, u16);
 pub(super) fn current_equipment_key(bot: &WorldBot) -> Option<EquipmentKey> {
     let kit = &bot.target.loadout;
     let item = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?
+        .current_inventory()?
         .slots
         .get(usize::from(kit.primary.gear_slot))
         .copied()

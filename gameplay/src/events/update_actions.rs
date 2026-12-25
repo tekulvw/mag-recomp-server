@@ -616,7 +616,7 @@ pub(super) fn plan_respawn<W: Write>(
         let version = if kit.handle.inventory_index == current.inventory_index {
             current.update_id
         } else {
-            current.update_id.wrapping_add(1).max(1)
+            replication::next_inventory_update_id(current.update_id)
         };
         kit.handle.update_id = version;
         kit.primary.inventory_update_id = version;

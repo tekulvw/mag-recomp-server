@@ -61,8 +61,7 @@ pub(crate) fn initial_grenade_counts(
 ) -> [u8; 2] {
     GRENADE_GEARS.map(|gear| {
         kit.and_then(|kit| {
-            kit.inventories
-                .get(usize::from(kit.handle.inventory_index))
+            kit.current_inventory()
                 .and_then(|inventory| inventory.slots[usize::from(gear)])
         })
         .and_then(|item| grenade_parameters(catalogs, faction, item))

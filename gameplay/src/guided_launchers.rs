@@ -400,10 +400,7 @@ impl Catalog {
 }
 pub(crate) fn equipped<'a>(actor: &crate::Active, catalog: &'a Catalog) -> Option<&'a Variant> {
     let kit = actor.equipped_loadout()?;
-    let slots = &kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?
-        .slots;
+    let slots = &kit.current_inventory()?.slots;
     let v = catalog.variant(actor.reservation.character.faction, slots[3]?)?;
     (slots[21] == Some(v.stock_sight_item_id)).then_some(v)
 }

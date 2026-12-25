@@ -308,6 +308,7 @@ pub mod underbarrel_launchers;
 pub mod vehicle_collision;
 pub mod vehicle_exit;
 pub mod weapon_scavenge;
+mod weapon_swap;
 pub mod wire_profile;
 pub mod worker_drain;
 pub mod worker_identity;

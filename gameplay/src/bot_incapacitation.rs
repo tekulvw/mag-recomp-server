@@ -295,8 +295,7 @@ impl<W: Write> Engine<W> {
                 f64::from(sample.position.z),
             ];
             let carries = a.equipped_loadout().is_some_and(|kit| {
-                kit.inventories
-                    .get(usize::from(kit.handle.inventory_index))
+                kit.current_inventory()
                     .is_some_and(|inventory| inventory.slots.contains(&Some(team_item.id)))
             });
             let d = distance(me, feet);

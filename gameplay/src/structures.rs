@@ -1989,9 +1989,9 @@ impl<W: Write> Engine<W> {
                 let repair_item = w.catalog.repair().item_id;
                 if (retail_hospital_repair && !self.item_catalog.is_retail_repair_tool(repair_item))
                     || observed.inventory_update_id != handle.update_id
-                    || kit.inventories[usize::from(handle.inventory_index)]
-                        .slots
-                        .get(usize::from(observed.gear_slot))
+                    || kit
+                        .current_inventory()
+                        .and_then(|inventory| inventory.slots.get(usize::from(observed.gear_slot)))
                         .copied()
                         .flatten()
                         != Some(repair_item)
