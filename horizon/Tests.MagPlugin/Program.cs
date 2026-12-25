@@ -209,6 +209,7 @@ Test("admin API reports DME ports in use against the cap", AdminApiChecks.DmePor
 Test("metrics are off by default and validate their address", MetricsChecks.Settings);
 Test("metrics text escapes labels and fills cumulative buckets", MetricsChecks.Totals);
 Test("metrics status gauges come from the server status", MetricsChecks.Status);
+Test("metrics name each extra local world", MetricsChecks.ExtraWorldNames);
 Test("metrics endpoint serves only GET /metrics", MetricsChecks.Endpoint);
 Test("metrics round trips time each server echo once", MetricsChecks.RoundTrips);
 Test("server status world states and match counts", ServerStatusChecks.Describe);

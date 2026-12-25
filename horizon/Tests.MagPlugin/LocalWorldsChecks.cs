@@ -421,6 +421,8 @@ internal static partial class LeadershipProgressionChecks
             worlds.QueueJoin(session, join, replies.Add, () => true);
             Check(!replies.Any(reply => reply is MagJoinGameResponse), "The Acquisition join was refused");
             Check(acquisition.Status(1).QueueSizes.Sum(size => (int)size) == 1, "The Acquisition join did not queue in the Acquisition world");
+            Check(MetricsChecks.Value(MagMetrics.Capture(null, null, worlds, null, null, DateTime.UtcNow, null), "mag_queue_humans{mode=\"acquisition\"}") == 1,
+                "A human waiting in an extra world's queue is missing from the metrics");
             // Domination stays unavailable and is still refused at once.
             replies.Clear();
             worlds.QueueJoin(session, new MagRetailJoinGameRequest { Preference = 1, Value = 2, TransactionId = 62 }, replies.Add, () => true);

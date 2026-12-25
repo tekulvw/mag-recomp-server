@@ -23,6 +23,7 @@ namespace Server.Medius
             public MagPartyAdmissionMember[] Party;
             public Func<Func<bool>, bool> WithPartyOwnership;
             public Action<IReadOnlyList<MagJoinGameResponse>> CompleteParty;
+            public readonly long Queued = System.Diagnostics.Stopwatch.GetTimestamp();
             public IEnumerable<string> Accounts => Party == null ? new[] { Account } : Party.Select(member => member.Session.AuthenticatedAccount);
             public bool Alive => Connected() && Session.State==MagMlsSession.SessionState.Ready &&
                 !Session.IsExpired(DateTime.UtcNow) && Session.AuthenticatedAccount==Account && Session.CharacterId==Character;
@@ -536,6 +537,9 @@ namespace Server.Medius
                         if(reply.Result==0){_formationEverAdmitted=true;_registryFormationStaged=false;
                             // Late joiners too: this is the map they are on now.
                             if(current)_mapHistory?.Record(ticket.Owner,MagFactionMatchmaking.MapKeys(_matchProfiles)[profile.ProfileId]);}}
+                    // The registry owns its players' queue and records their whole wait.
+                    if(!InRegistry&&current&&reply.Result==0)
+                        MagMetrics.Shared.QueueWait(ticket.Human.GameType,System.Diagnostics.Stopwatch.GetElapsedTime(ticket.Value.Queued));
                     if(!current&&reply.Result==0)
                     {
                         await ReleaseCancelledQueueAdmissionAsync(ticket.Value.Session, ticket.Value.Request);

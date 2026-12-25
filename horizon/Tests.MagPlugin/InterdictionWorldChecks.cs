@@ -119,7 +119,10 @@ internal static partial class LeadershipProgressionChecks
                 typeof(LocalDmeHost).GetProperty(nameof(LocalDmeHost.World))!.SetValue(extra, new Server.Dme.Models.World(manager, 20231, 32));
                 typeof(LocalDmeHost).GetField("_ready", HostInternals)!.SetValue(extra, true);
                 typeof(LocalDmeHost).GetField("_worldStreamHealthy", HostInternals)!.SetValue(extra, true);
+                extra.MetricsWorld = "interdiction";
                 await using var worlds = IntentWorlds(main, extra, 5);
+                string metricsBefore = MagMetrics.Shared.Render();
+                double Counted(string series) => MetricsChecks.Value(MagMetrics.Shared.Render(), series) - MetricsChecks.Value(metricsBefore, series);
                 var reply = new TaskCompletionSource<MagJoinGameResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var session = MakeSession(store, 20231, "alpha", 1);
                 worlds.QueueJoin(session, Mag212LobbyTranslation.ToLobby(new MagJoinGame212Request { TransactionId = 141, Kind = 1, Value0 = 0x08 }),
@@ -127,6 +130,13 @@ internal static partial class LeadershipProgressionChecks
                 Check((await reply.Task.WaitAsync(AdmissionTimeout)).Result == 0, "One human could not enter the configured bot-filled Interdiction world");
                 Check(main.World == null && extra.World.Clients.Count == 1 && worlds.Status(1).QueueSizes[15] == 1,
                     "Interdiction admission reached the main world or lost its status row");
+                Check(Counted("mag_admissions_total{world=\"interdiction\",result=\"accepted\"}") == 1 &&
+                    Counted("mag_queue_wait_seconds_count{mode=\"interdiction\"}") == 1, "The extra world's admission or queue wait was not counted under its own name");
+                var scrape = MagMetrics.Capture(null, main, worlds, null, null, DateTime.UtcNow, "1.2.3");
+                Check(scrape.Contains("mag_world_open{world=\"gameplay\",") && scrape.Contains("mag_world_open{world=\"interdiction\",") &&
+                    MetricsChecks.Value(scrape, "mag_match_humans{world=\"interdiction\",mode=\"interdiction\",side=\"attacker\"}") +
+                    MetricsChecks.Value(scrape, "mag_match_humans{world=\"interdiction\",mode=\"interdiction\",side=\"defender\"}") == 1,
+                    "The extra world's match is missing from a scrape");
                 var configure = worker.Latest("configure_match");
                 Check(configure["protocol"]!.GetValue<int>() == 1793 && configure["minimum_players"]!.GetValue<int>() == 1 &&
                     configure["minimum_players_per_team"]!.AsArray().All(n => n!.GetValue<int>() == 0), "Interdiction did not configure the solo bot startup policy");
