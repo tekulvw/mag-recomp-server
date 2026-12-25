@@ -14,6 +14,9 @@ pub(super) struct BotShot {
     pub shooter: Actor,
     pub weapon: death_notifications::Weapon,
     pub target: Actor,
+    /// Where it hit: the location `amount` and `resolved` were worked out for.
+    /// The death notice names it.
+    pub location: u8,
     /// The damage, and the target's state after it (None: it changes nothing),
     /// as `damage::resolve_character_hit` gives them.
     pub amount: f32,
@@ -121,9 +124,32 @@ impl<W: Write> Engine<W> {
         Ok(actors)
     }
 
+    /// Whether the bot sits at a bunker's gun and holds its grant.
+    fn bot_mans_a_turret(&self, life: &Life) -> bool {
+        self.bot_registry
+            .bots
+            .get(&life.id)
+            .and_then(|bot| bot.seat)
+            .is_some_and(|held| {
+                matches!(held.seat, seated_death::SeatIdentity::Bunker { index: Some(index), seat: 0 }
+                    if self.hospital_turret(index)
+                        .is_some_and(|turret| turret.bot_grant(life.id, life.generation)))
+            })
+    }
+
     /// Work out what a hit changes. The assists and statistics go into
     /// `receipt`, the caller's record of the shot, and the records that follow
     /// it into `more`.
+    ///
+    /// The caller makes sure of these; each is an error here, and an error in a
+    /// tick stops the world:
+    /// - the match has started and has not ended;
+    /// - `shooter` has the generation, team and health the bot has now, and
+    ///   lives (a bot in a seat is not among [`Engine::bot_shot_actors`]);
+    /// - `target` is from [`Engine::bot_shot_actors`] of this tick, with every
+    ///   hit since then applied by [`Engine::commit_bot_shot`];
+    /// - a shooter with [`death_notifications::Weapon::MountedPrimary`] sits
+    ///   at a turret's gun and holds its grant.
     pub(super) fn plan_bot_shot(
         &self,
         world: u32,
@@ -136,9 +162,16 @@ impl<W: Write> Engine<W> {
             shooter,
             weapon,
             target,
+            location,
             amount,
             resolved,
         } = shot;
+        // Without the grant the death notice would be left out in silence.
+        if matches!(weapon, death_notifications::Weapon::MountedPrimary(_))
+            && !self.bot_mans_a_turret(&shooter.life)
+        {
+            return Err("bot_shot_requires_a_turret_grant");
+        }
         let mut firearm_assists = None;
         let mut assist_statistics = None;
         if let Some(assists) = firearm_assists::Plan::prepare(
@@ -215,8 +248,14 @@ impl<W: Write> Engine<W> {
                     )?);
                 }
             }
-            let death_notification =
-                self.plan_weapon_death(world, shooter.life.id, target.life.id, weapon, 0, damage)?;
+            let death_notification = self.plan_weapon_death(
+                world,
+                shooter.life.id,
+                target.life.id,
+                weapon,
+                location,
+                damage,
+            )?;
             if let Some(plan) = &death_notification {
                 more.push(json!({"op":"bot_firearm_death_planned","timestamp_ms":now.as_millis() as u64,"notification":plan.audit()}));
             }

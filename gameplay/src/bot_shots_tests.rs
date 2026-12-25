@@ -158,6 +158,7 @@ fn a_gunners_hit_changes_nothing_until_it_is_committed() {
             shooter: gunner,
             weapon: Weapon::MountedPrimary(turret_primary()),
             target,
+            location: 0,
             amount: 40.,
             resolved: Some(lethal(bot)),
         };
@@ -195,6 +196,88 @@ fn a_gunners_hit_changes_nothing_until_it_is_committed() {
         // It keeps the gun.
         assert!(turret(&engine, 5).bot_grant(bot, life(&engine, bot)));
     }
+}
+
+/// Plans a lethal hit of `bot` on `victim` with the turret's primary.
+fn lethal_turret_hit(
+    engine: &Engine<Vec<u8>>,
+    bot: u16,
+    victim: u16,
+    location: u8,
+) -> Result<(bot_shots::PlannedBotShot, Vec<Value>), &'static str> {
+    let world = engine.active.as_ref().unwrap().reservation.world;
+    let actors = engine.bot_shot_actors(world, at(1000)).unwrap();
+    let target = actors.iter().find(|actor| actor.life.id == victim);
+    let target = target.unwrap().clone();
+    let shooter = bot_firearms::Actor {
+        life: bot_firearms::Life {
+            id: bot,
+            generation: life(engine, bot),
+            reservation: None,
+        },
+        team: engine.bot_registry.bots[&bot].target.squad.team(),
+        health: engine.bot_registry.bots[&bot].health,
+        ..target.clone()
+    };
+    let shot = BotShot {
+        shooter,
+        weapon: Weapon::MountedPrimary(turret_primary()),
+        target,
+        location,
+        amount: 40.,
+        resolved: Some(lethal(bot)),
+    };
+    let (mut receipt, mut more) = (json!({}), Vec::new());
+    engine
+        .plan_bot_shot(world, shot, &mut receipt, &mut more, at(1000))
+        .map(|planned| (planned, more))
+}
+
+#[test]
+fn a_turret_shot_without_the_turret_is_refused() {
+    let (mut engine, bot, player) = armed();
+    let refused = |engine: &Engine<Vec<u8>>| lethal_turret_hit(engine, bot, player, 0).err();
+    let reason = Some("bot_shot_requires_a_turret_grant");
+    assert_eq!(refused(&engine), reason, "on foot");
+    engine.seat_bot(bot, 5, 1, "test", at(1000), 1).unwrap();
+    assert_eq!(refused(&engine), reason, "in a passenger seat");
+    engine.seat_bot(bot, 5, 0, "test", at(1100), 1).unwrap();
+    assert_eq!(refused(&engine), None);
+}
+
+#[test]
+fn the_death_notice_names_the_hit_location_of_the_shot() {
+    let (mut engine, bot, player) = armed();
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    for location in [0, 3] {
+        let (_, more) = lethal_turret_hit(&engine, bot, player, location).unwrap();
+        let notice = &more.last().unwrap()["notification"];
+        assert_eq!(notice["hit_location"], json!(location), "{notice}");
+    }
+}
+
+#[test]
+fn a_gunners_hit_can_down_a_bot() {
+    let (engine, bot, _) = armed();
+    let rules = incapacitation_tests::rules();
+    let mut engine = engine.with_incapacitation_rules(rules).unwrap();
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    let world = engine.active.as_ref().unwrap().reservation.world;
+    let mut actors = engine.bot_shot_actors(world, at(1000)).unwrap();
+    let (planned, more) = lethal_turret_hit(&engine, bot, bot + 1, 0).unwrap();
+    assert!(engine.bot_registry.bots[&(bot + 1)].downed.is_none());
+    engine
+        .commit_bot_shot(planned, &mut actors, &mut Vec::new(), at(1000))
+        .unwrap();
+    let victim = &engine.bot_registry.bots[&(bot + 1)];
+    assert!(victim.downed.is_some());
+    assert_eq!((victim.health, victim.damage.conditions & 2), (0, 2));
+    // Downed is a kill, with its notice.
+    assert_eq!(engine.bot_registry.bots[&bot].firearm_kd.kills, 1);
+    assert_eq!(
+        more.last().unwrap()["notification"]["weapon_item"],
+        json!(TURRET)
+    );
 }
 
 #[test]

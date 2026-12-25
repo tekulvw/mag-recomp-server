@@ -8,6 +8,10 @@ use crate::bot_registry::WorldBot;
 use crate::development_target::BotPhase;
 use std::collections::BTreeMap;
 
+/// Where a bot's shot hits: bots aim at the middle of the body and choose no
+/// other place. Damage and death notice both use it.
+pub(crate) const HIT_LOCATION: u8 = 0;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
@@ -972,7 +976,11 @@ impl<W: Write> Engine<W> {
                                         policy.accuracy_at(length(from, to), metadata.max_range),
                                     );
                                 let resolved = damage::resolve_character_hit(
-                                    profile.raw_character_damage(length(from, to) as f32, 1., 0)?,
+                                    profile.raw_character_damage(
+                                        length(from, to) as f32,
+                                        1.,
+                                        HIT_LOCATION,
+                                    )?,
                                     target.armor.unwrap().with_incoming_base(
                                         self.character_incoming_base(
                                             0x0380_0000 | u32::from(id),
@@ -1034,6 +1042,7 @@ impl<W: Write> Engine<W> {
                         shooter: me.clone(),
                         weapon: death_notifications::Weapon::Firearm(profile.item_id()),
                         target,
+                        location: HIT_LOCATION,
                         amount,
                         resolved,
                     };
