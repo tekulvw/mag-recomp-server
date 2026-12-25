@@ -21,21 +21,16 @@ const DELTA: u32 = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Gun {
     Hospital(u16),
+    Vehicle(u16),
 }
 
 impl Gun {
-    /// The gun of the hospital that `seat` is in.
+    /// The gun of what `seat` is in.
     fn beside(seat: seated_death::SeatIdentity) -> Option<Self> {
         match seat {
             seated_death::SeatIdentity::Bunker { index, .. } => index.map(Self::Hospital),
-            _ => None,
-        }
-    }
-
-    /// Whether `client` has created what the gun is on.
-    fn met_by(self, client: &Active) -> bool {
-        match self {
-            Self::Hospital(_) => client.emplacement_creation.is_some(),
+            seated_death::SeatIdentity::Ground(seat) => Some(Self::Vehicle(seat.vehicle_index)),
+            seated_death::SeatIdentity::Helo(_) => None,
         }
     }
 }
@@ -111,12 +106,14 @@ impl<W: Write> Engine<W> {
         }
         .encode_with_profile(self.wire_profile)?;
         let gate = self.shared_drain_gate();
+        let met = self.have_met(gun);
         let registry = &self.bot_registry;
-        for recipient in self
+        for (recipient, met) in self
             .peers
             .values_mut()
             .chain(self.active.iter_mut())
-            .filter(|a| a.initial_objects.is_some())
+            .zip(met)
+            .filter(|(a, _)| a.initial_objects.is_some())
         {
             let admitted = gate.admits(recipient);
             if admitted && registry.shown_to(&recipient.reservation.id, bot) {
@@ -128,7 +125,7 @@ impl<W: Write> Engine<W> {
                     recipient.created_bots.remove(&bot);
                     recipient.queue_uncounted(std::slice::from_ref(&gone));
                 }
-            } else if !admitted && gun.met_by(recipient) {
+            } else if !admitted && met {
                 recipient.queue_absent(gun, alone);
             }
         }
@@ -160,6 +157,19 @@ impl<W: Write> Engine<W> {
         self.tell_absent_clients(change, &[death], &[])
     }
 
+    /// Which clients, the peers before the active one, have created what `gun`
+    /// is on.
+    fn have_met(&self, gun: Gun) -> Vec<bool> {
+        self.peers
+            .values()
+            .chain(self.active.iter())
+            .map(|client| match gun {
+                Gun::Hospital(_) => client.emplacement_creation.is_some(),
+                Gun::Vehicle(index) => self.knows_ground_vehicle(client, index),
+            })
+            .collect()
+    }
+
     /// A bot's life or place in the world has ended at hospital `index`: tell
     /// everyone whose the hospital and its gun are now.
     pub(crate) fn queue_bot_gun_release(
@@ -169,19 +179,46 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let ownership = self.bunker_ownership_after(index, u16::MAX, None);
         let packet = self.bunker_ownership_alone(index, ownership, None, now)?;
+        let all = vec![true; self.peers.len() + 1];
+        self.tell_gun_owner(Gun::Hospital(index), &all, &[packet]);
+        Ok(())
+    }
+
+    /// Queue `packets`, whose `gun` is now, for each client that `told` says,
+    /// the peers before the active one.
+    fn tell_gun_owner(&mut self, gun: Gun, told: &[bool], packets: &[Vec<u8>]) {
         let gate = self.shared_drain_gate();
-        for recipient in self
+        for (recipient, _) in self
             .peers
             .values_mut()
             .chain(self.active.iter_mut())
-            .filter(|a| a.initial_objects.is_some())
+            .zip(told)
+            .filter(|(a, told)| **told && a.initial_objects.is_some())
         {
             if gate.admits(recipient) {
-                recipient.queue_shared(packet.clone());
+                for packet in packets {
+                    recipient.queue_shared(packet.clone());
+                }
             } else {
-                recipient.queue_absent(Gun::Hospital(index), std::slice::from_ref(&packet));
+                recipient.queue_absent(gun, packets);
             }
         }
+    }
+
+    /// Tell every client that has vehicle `seat` is in that its gun is free, if
+    /// that is the gun's seat.
+    pub(crate) fn queue_ground_gun_release(
+        &mut self,
+        seat: ground_seats::PassengerSeat,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        let index = seat.vehicle_index;
+        if !self.ground_roles(index, seat.seat.into()).gunner {
+            return Ok(());
+        }
+        let packets = self.ground_turret_revocation_packet(index, now)?;
+        let gun = Gun::Vehicle(index);
+        self.tell_gun_owner(gun, &self.have_met(gun), &packets);
         Ok(())
     }
 
@@ -209,9 +246,11 @@ impl<W: Write> Engine<W> {
             let packets = guns
                 .into_iter()
                 .map(|gun| match gun {
-                    Gun::Hospital(index) => self.hospital_owner_now(index, now),
+                    Gun::Hospital(index) => Ok(vec![self.hospital_owner_now(index, now)?]),
+                    Gun::Vehicle(index) => self.ground_gun_owner_now(index, now),
                 })
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?
+                .concat();
             if let Some(recipient) = self
                 .active
                 .iter_mut()

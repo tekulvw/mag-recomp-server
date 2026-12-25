@@ -114,14 +114,10 @@ fn issue_kits(engine: &mut Engine<Vec<u8>>) {
 
 /// Every connected player has been shown `bot`.
 fn meet(engine: &mut Engine<Vec<u8>>, bot: u16) {
-    let ids: Vec<_> = engine
-        .active
-        .iter()
-        .chain(engine.peers.values())
-        .map(|actor| actor.reservation.id.clone())
-        .collect();
-    for id in ids {
-        engine.bot_registry.known_for_test(&id).insert(bot);
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.created_bots.insert(bot);
+        let id = &actor.reservation.id;
+        engine.bot_registry.known_for_test(id).insert(bot);
     }
 }
 
@@ -477,7 +473,16 @@ fn seat_request(
     if !mount {
         wire.extend(90u32.to_be_bytes());
     }
+    let before = engine.active.as_ref().unwrap().outbound_sequence;
     let frames = dispatch(engine, &wire, now).unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    if actor.outbound_sequence > before {
+        // As `apply_shared` does, the others are told what the player is told.
+        let packet = actor.replication_history.last().unwrap();
+        for peer in engine.peers.values_mut() {
+            peer.queue_shared(packet.clone());
+        }
+    }
     seen.read(engine, frames);
     String::from_utf8_lossy(&engine.writer)
         .lines()
@@ -772,7 +777,11 @@ fn a_seat_a_bot_may_not_have_is_refused_and_nothing_changes() {
         "bot_seat_side_mismatch",
     );
     held(&mut engine, |bot| {
-        (bot.target.faction, bot.task.operator) = (1, true)
+        (bot.target.faction, bot.crew_walk) = (1, true)
+    });
+    refused(&mut engine, in_seat(vehicle, 2), None, "bot_seat_bot_busy");
+    held(&mut engine, |bot| {
+        (bot.crew_walk, bot.task.operator) = (false, true)
     });
     refused(&mut engine, in_seat(vehicle, 2), None, "bot_seat_bot_busy");
     held(&mut engine, |bot| {
@@ -1121,6 +1130,8 @@ fn a_full_vehicle_makes_room_for_a_player_on_foot() {
     assert_eq!((seen[7].seat(7), seen[7].seat(bot)), (Some(3), None));
 }
 
+/// The player is there all the time, or its client is on its deploy screen
+/// until the life is due, and a bot gets out for the player, or before.
 #[test]
 fn a_full_vehicle_makes_room_for_a_player_who_spawns_in_it() {
     use crate::spawn_progression::tests::ground_vehicle_runtime::spawn_apc;
@@ -1130,7 +1141,11 @@ fn a_full_vehicle_makes_room_for_a_player_who_spawns_in_it() {
         (&[WHEEL, GUN, 2, 3, 4, 5, 6, 7], 7, 9),
         (&[WHEEL, GUN, 2, 3, 4, 5, 6, 9], 9, 9),
     ];
-    for (held, leaves, given) in cases {
+    let away = [(false, false), (true, false), (true, true)];
+    for ((held, leaves, given), (away, before)) in cases
+        .into_iter()
+        .flat_map(|case| away.map(|away| (case, away)))
+    {
         let (mut engine, vehicle, bot) = fixture(Apc);
         // The player's first life ends; the next is to start in the same APC.
         spawn_apc(&mut engine, 1, 1, vehicle, 100);
@@ -1145,7 +1160,20 @@ fn a_full_vehicle_makes_room_for_a_player_who_spawns_in_it() {
         actor.objective_needs_clear = false;
         let crew = fill(&mut engine, bot, vehicle, held);
         seen.catch_up(&mut engine);
+        if away {
+            let id = engine.active.as_ref().unwrap().reservation.id.clone();
+            engine.active.as_mut().unwrap().ready_for_updates = false;
+            // As the world's next tick does.
+            engine.bot_registry.known_for_test(&id).clear();
+        }
+        if before {
+            let leaver = held.iter().position(|seat| *seat == leaves).unwrap();
+            engine
+                .bot_leaves_vehicle(crew[leaver], "test", at(4000), 1)
+                .unwrap();
+        }
         let actor = engine.active.as_mut().unwrap();
+        actor.ready_for_updates = true;
         actor.selected_spawn = Some(protocol::CharacterSpawnSelection {
             spawn_point_index: vehicle,
         });
@@ -1154,7 +1182,8 @@ fn a_full_vehicle_makes_room_for_a_player_who_spawns_in_it() {
         update(&mut engine, 4900);
         // Nothing else holds the new life back: only the bot's way out does.
         engine.active.as_mut().unwrap().ordered_health_pending = false;
-        assert_eq!(engine.bots_aboard(vehicle).count(), held.len());
+        let aboard = held.len() - usize::from(before);
+        assert_eq!(engine.bots_aboard(vehicle).count(), aboard);
         let frames = update(&mut engine, 5000);
         assert!(engine.active.as_ref().unwrap().life.is_alive());
         assert_eq!(own_seat(&engine), Some(given));
@@ -1491,49 +1520,240 @@ fn a_client_that_joins_late_sees_the_shown_seat_the_gun_and_the_present_pose() {
     }
 }
 
+fn dies(engine: &mut Engine<Vec<u8>>, bot: u16, now: u64) {
+    let generation = life(engine, bot);
+    let dead = replication::CharacterDamage {
+        health_quarter_points: 0,
+        ..bot_registry::initial_damage()
+    };
+    engine
+        .apply_bot_damage(bot, generation, dead, at(now))
+        .unwrap();
+}
+
+/// Where a client shows `bot`: None if it has no such character.
+fn shown(client: &Client, bot: u16) -> Option<Option<u8>> {
+    let seat = client.seats.get(&bot)?;
+    Some(seat.map(|(_, seat)| seat))
+}
+
+/// The player's client is on its deploy screen while a bot gives up its seat,
+/// and another player takes that seat.
 #[test]
-fn a_client_back_from_its_deploy_screen_is_shown_the_bot_as_it_is_then() {
+fn a_client_back_from_its_deploy_screen_never_sees_two_in_a_seat() {
+    const OTHER: u16 = 9;
     type Change = fn(&mut Engine<Vec<u8>>, u16, u16);
-    // What the bots did meanwhile, and (seat shown, whose gun it is).
-    let changes: [(Change, Option<u8>, bool); 3] = [
-        (
-            |engine, bot, vehicle| seat_bot(engine, bot, vehicle, WHEEL, Some(3)),
-            Some(3),
-            false,
-        ),
-        (
-            |engine, bot, vehicle| seat_bot(engine, bot, vehicle, GUN, None),
-            Some(GUN),
-            true,
-        ),
-        (
-            |engine, bot, vehicle| {
-                seat_bot(engine, bot, vehicle, GUN, None);
-                engine.bot_leaves_vehicle(bot, "test", at(1010), 1).unwrap();
-            },
-            None,
-            false,
-        ),
+    let changes: [(&str, Change); 6] = [
+        ("is shown elsewhere", |engine, bot, vehicle| {
+            seat_bot(engine, bot, vehicle, WHEEL, Some(3));
+        }),
+        ("changes seat", |engine, bot, vehicle| {
+            let gunner = bot_seat(engine, bot) == Some((GUN, GUN));
+            seat_bot(engine, bot, vehicle, if gunner { 3 } else { GUN }, None);
+        }),
+        ("gets out", |engine, bot, _| {
+            engine.bot_leaves_vehicle(bot, "test", at(1010), 1).unwrap();
+        }),
+        ("is removed", |engine, bot, _| {
+            let open = engine.collision_world.take();
+            no_room(engine);
+            engine.bot_leaves_vehicle(bot, "test", at(1010), 1).unwrap();
+            engine.collision_world = open;
+        }),
+        ("dies", |engine, bot, _| dies(engine, bot, 1010)),
+        ("is replaced", |engine, bot, _| {
+            engine.retire_bot_for_human(bot, at(1010), 1).unwrap();
+        }),
     ];
-    for (change, seat, gunner) in changes {
-        let (mut engine, vehicle, bot) = fixture(Escort);
-        issue_kits(&mut engine);
-        let mut seen = Clients::default();
-        seat_bot(&mut engine, bot, vehicle, 2, None);
+    for kind in [Escort, Apc] {
+        for (name, change) in changes {
+            for seat in [WHEEL, GUN, 2] {
+                let (mut engine, vehicle, bot) = fixture(kind);
+                let own = player(&engine);
+                ready_on_foot(&mut engine, OTHER, 11);
+                meet(&mut engine, bot);
+                adopt_population(&mut engine, 8);
+                issue_kits(&mut engine);
+                let mut seen = Clients::default();
+                seat_bot(&mut engine, bot, vehicle, seat, None);
+                seen.catch_up(&mut engine);
+                assert_eq!(shown(&seen[own], bot), Some(Some(seat)));
+
+                focus(&mut engine, own);
+                engine.active.as_mut().unwrap().ready_for_updates = false;
+                change(&mut engine, bot, vehicle);
+                focus(&mut engine, OTHER);
+                walk_to(&mut engine, [104., FLOOR, 96.], 1500);
+                let refused = ask(&mut engine, &mut seen, vehicle, seat, 1600);
+                assert_eq!(refused, None, "{kind:?}: {name} {seat}");
+                seen.catch_up(&mut engine);
+
+                // It reads what waited before the world's next tick, and after.
+                focus(&mut engine, own);
+                engine.active.as_mut().unwrap().ready_for_updates = true;
+                for step in 0..5 {
+                    seen.catch_up(&mut engine);
+                    let client = &seen[own];
+                    assert_eq!(client.seat(OTHER), Some(seat));
+                    let there = engine.bot_registry.bots.contains_key(&bot);
+                    let now = bot_seat(&engine, bot).map(|(_, shown)| shown);
+                    assert_eq!(shown(client, bot), there.then_some(now), "{name} {seat}");
+                    if let Some(gunner) = client.guns.get(&vehicle) {
+                        assert_eq!(*gunner, gun_owner_now(&engine, vehicle));
+                    }
+                    tick(&mut engine, 1700 + 50 * step);
+                }
+            }
+        }
+    }
+}
+
+/// More changes of seat than wait for a client: it is told that the bot has
+/// gone, and later whose the gun is.
+#[test]
+fn a_client_that_stays_away_from_a_vehicle_is_told_whose_its_gun_is_in_the_end() {
+    let (mut engine, vehicle, bot) = fixture(Escort);
+    issue_kits(&mut engine);
+    let own = player(&engine);
+    let mut seen = Clients::default();
+    seat_bot(&mut engine, bot, vehicle, GUN, None);
+    seen.catch_up(&mut engine);
+    engine.active.as_mut().unwrap().ready_for_updates = false;
+    for step in 0..601 {
+        let seat = if step % 2 == 0 { 2 } else { 3 };
+        seat_bot(&mut engine, bot, vehicle, seat, None);
+    }
+    let waiting = engine.active.as_ref().unwrap().pending_shared.len();
+    assert!(waiting < 300, "{waiting}");
+    // The bot and the gun are both free, and then another has it.
+    engine.bot_leaves_vehicle(bot, "test", at(1010), 1).unwrap();
+    seat_bot(&mut engine, bot, vehicle, GUN, None);
+    let actor = engine.active.as_mut().unwrap();
+    assert!(!actor.replication_backlogged);
+    actor.ready_for_updates = true;
+    seen.read(&mut engine, Vec::new());
+    for step in 0..5 {
+        tick(&mut engine, 1100 + 50 * step);
         seen.catch_up(&mut engine);
-        assert_eq!(seen[3].seat(bot), Some(2));
-        engine.active.as_mut().unwrap().ready_for_updates = false;
-        change(&mut engine, bot, vehicle);
-        tick(&mut engine, 1050);
-        engine.active.as_mut().unwrap().ready_for_updates = true;
-        for step in 0..5 {
-            tick(&mut engine, 1100 + 50 * step);
+    }
+    assert_eq!(shown(&seen[own], bot), Some(Some(GUN)));
+    assert_eq!(seen[own].guns[&vehicle], bot);
+}
+
+/// Players and bots take, change and leave seats at random, bots die, are
+/// replaced and come back, and clients come and go from their deploy screens,
+/// reading a little now and then. No client ever reads of two in one seat, none
+/// is disconnected, and in the end each shows what the server holds.
+#[test]
+fn random_games_with_deploy_screens_never_show_two_in_a_seat() {
+    let (mut boarded, mut returns, mut taken) = (0, 0, 0);
+    for seed in 1..=8u64 {
+        let kind = if seed % 2 == 0 { Apc } else { Escort };
+        let (mut engine, vehicle, bot) = fixture(kind);
+        let own = player(&engine);
+        for other in [30, 31] {
+            ready_on_foot(&mut engine, other, 11);
+        }
+        let people = [own, 30, 31];
+        meet(&mut engine, bot);
+        let mut crew = vec![bot];
+        for squad in [1, 2, 3] {
+            crew.push(another_bot(&mut engine, bot, squad));
+        }
+        adopt_population(&mut engine, 16);
+        issue_kits(&mut engine);
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut next = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut seen = Clients::default();
+        let mut now = 1000;
+        for _ in 0..600 {
+            now += 20 + next(300);
+            let who = people[next(3) as usize];
+            focus(&mut engine, who);
+            let there = engine.active.as_ref().unwrap().ready_for_updates;
+            let seat = next(5) as u8;
+            let bot = crew[next(4) as usize];
+            let living = engine.bot_registry.bots[&bot].health > 0;
+            match next(12) {
+                0 | 1 if there => {
+                    if own_seat(&engine).is_none() {
+                        walk_to(&mut engine, [104., FLOOR, 96.], now);
+                    }
+                    let before = engine.bots_aboard(vehicle).count();
+                    if ask(&mut engine, &mut seen, vehicle, seat, now).is_none() {
+                        taken += before - engine.bots_aboard(vehicle).count();
+                    }
+                }
+                2 if there => {
+                    if let Some(seat) = own_seat(&engine) {
+                        get_out(&mut engine, &mut seen, vehicle, seat, now);
+                    }
+                }
+                3 | 4 if own_seat(&engine).is_none() => {
+                    let actor = engine.active.as_mut().unwrap();
+                    actor.ready_for_updates = !there;
+                    returns += usize::from(!there);
+                }
+                5..=7 if living => {
+                    let shown = (seat == WHEEL && next(2) == 0).then_some(3);
+                    let place = in_seat(vehicle, seat);
+                    let done = engine.seat_bot_in_vehicle(bot, place, shown, "test", at(now), 1);
+                    boarded += usize::from(done.is_ok());
+                }
+                8 if engine.bot_registry.bots[&bot].seat.is_some() => {
+                    engine.bot_leaves_vehicle(bot, "test", at(now), 1).unwrap();
+                }
+                9 if living && next(2) == 0 => dies(&mut engine, bot, now),
+                10 if next(2) == 0 => {
+                    // Another bot gets its place, and its index.
+                    let mut other = engine.bot_registry.bots[&bot].clone();
+                    engine.retire_bot_for_human(bot, at(now), 1).unwrap();
+                    other.target.runtime.as_mut().unwrap().generation += 1;
+                    other.seat = None;
+                    engine.bot_registry.bots.insert(bot, other);
+                    stand(&mut engine, bot, [95., FLOOR, 85. + f32::from(bot % 16)]);
+                }
+                11 => {
+                    seen.read(&mut engine, Vec::new());
+                }
+                _ => {
+                    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+                        actor.last_event = at(now);
+                    }
+                    tick(&mut engine, now);
+                }
+            }
+        }
+        for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+            assert!(!actor.replication_backlogged);
+            actor.ready_for_updates = true;
+            actor.last_event = at(now);
+        }
+        for step in 1..20 {
+            tick(&mut engine, now + 50 * step);
             seen.catch_up(&mut engine);
         }
-        assert_eq!(seen[3].seat(bot), seat);
-        let owner = seen[3].guns.get(&vehicle).copied().unwrap_or(NOBODY);
-        assert_eq!(owner == bot, gunner);
+        for who in people {
+            focus(&mut engine, who);
+            let client = &seen[who];
+            for bot in engine.bot_registry.bots.keys() {
+                let now = bot_seat(&engine, *bot).map(|(_, shown)| shown);
+                assert_eq!(shown(client, *bot), Some(now), "{kind:?} {seed}: {bot}");
+            }
+            assert_eq!(client.seat(who), own_seat(&engine));
+            let gunner = client.guns.get(&vehicle).copied().unwrap_or(NOBODY);
+            assert_eq!(gunner, gun_owner_now(&engine, vehicle));
+        }
     }
+    assert!(
+        boarded > 160 && returns > 160 && taken > 16,
+        "{boarded} {returns} {taken}"
+    );
 }
 
 #[test]
@@ -1541,6 +1761,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_whose_gun_it_is() {
     let (mut engine, vehicle, bot) = fixture(Apc);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).clear();
+    engine.active.as_mut().unwrap().created_bots.clear();
     let mut seen = Clients::default();
     for (seat, owner) in [(GUN, bot), (2, NOBODY), (GUN, bot)] {
         seat_bot(&mut engine, bot, vehicle, seat, None);
@@ -1682,6 +1903,122 @@ fn a_turret_grant_never_outlives_the_bots_seat() {
         assert!(!gun(&engine, vehicle).has_grant(), "{why}");
         assert_eq!(gun_owner_now(&engine, vehicle), NOBODY, "{why}");
     }
+}
+
+/// Work that kills the gunner is dropped again.
+#[test]
+fn a_death_that_is_rolled_back_leaves_the_bot_its_gun() {
+    let (mut engine, vehicle, bot) = fixture(Escort);
+    seat_bot(&mut engine, bot, vehicle, GUN, None);
+    let generation = life(&engine, bot);
+    let before = engine.character_effect_savepoint();
+    dies(&mut engine, bot, 1100);
+    assert!(!gun(&engine, vehicle).has_grant());
+    engine.restore_character_effect_savepoint(before).unwrap();
+    assert_eq!(bot_seat(&engine, bot), Some((GUN, GUN)));
+    assert!(gun(&engine, vehicle).bot_grant(bot, generation));
+    assert_eq!(gun_owner_now(&engine, vehicle), bot);
+}
+
+/// The grant would have to be refused: the bot must not give way for nothing.
+#[test]
+fn a_bot_keeps_the_gun_while_another_players_queue_has_no_room_for_the_grant() {
+    for room in [2, 3] {
+        let (mut engine, vehicle, bot) = fixture(Escort);
+        let own = player(&engine);
+        ready_on_foot(&mut engine, 9, 11);
+        focus(&mut engine, own);
+        let mut seen = Clients::default();
+        seat_bot(&mut engine, bot, vehicle, GUN, None);
+        walk_to(&mut engine, [104., FLOOR, 96.], 1500);
+        seen.catch_up(&mut engine);
+        // Its client reads nothing now.
+        let other = engine.peers.values_mut().next().unwrap();
+        other.ready_for_updates = false;
+        while other.ordinary_shared_len() + room < other.shared_queue_limit {
+            other.queue_shared(vec![0]);
+        }
+        let refused = ask(&mut engine, &mut seen, vehicle, GUN, 1600);
+        let moved = room == 3;
+        assert_eq!(refused.is_none(), moved, "{refused:?}");
+        assert_eq!(own_seat(&engine) == Some(GUN), moved);
+        assert_eq!(bot_seat(&engine, bot) == Some((GUN, GUN)), !moved);
+        assert_eq!(
+            records(&engine, "bot_seat_refused").len(),
+            usize::from(!moved)
+        );
+    }
+}
+
+/// A vehicle nobody can drive has the same exits as any other.
+#[test]
+fn a_vehicle_without_a_wheel_lets_nobody_out_into_a_wall_or_another() {
+    let boxes = places().pop().unwrap().3;
+    for walled in [false, true] {
+        let (mut engine, vehicle, bot) = fixture(Apc);
+        engine
+            .ground_vehicles
+            .as_mut()
+            .unwrap()
+            .remove_driver_seats();
+        let around = if walled { &boxes[..] } else { &[] };
+        engine.collision_world = Some(ground(engine.map_name(), 0., around));
+        put_vehicle(
+            &mut engine,
+            vehicle,
+            [100., 3., 100.],
+            turned([0., 1., 0.], 90.),
+        );
+        let creation = engine.current_ground_vehicle(vehicle).unwrap();
+        let exit = |engine: &Engine<Vec<u8>>, given: &[CharacterPosition]| {
+            let catalog = engine.spawn_catalog.as_ref().unwrap();
+            engine
+                .current_ground_exit_with_reserved(&creation, 0, catalog, 1, given)
+                .unwrap()
+                .exit
+                .position
+        };
+        // Without bots in vehicles, the authored one.
+        let authored = creation.exit_policy().unwrap().exit(u32::MAX).unwrap();
+        assert_eq!(exit(&engine, &[]), authored.position);
+        seat_bot(&mut engine, bot, vehicle, 2, None);
+        let first = exit(&engine, &[]);
+        stands_beside(&engine, first, [100., 3., 100.]);
+        let second = exit(&engine, &[first]);
+        assert!(!ground_exits::overlaps(first, second));
+        stands_beside(&engine, second, [100., 3., 100.]);
+        // Nobody is kept in where the map's geometry is not known.
+        engine.collision_world = None;
+        assert_eq!(exit(&engine, &[]), authored.position);
+    }
+}
+
+/// Both exit points are blocked, and others get out at the same moment.
+#[test]
+fn the_search_for_an_exit_avoids_the_places_just_given_to_others() {
+    let mut searched = 0;
+    for (name, rotation, slope, boxes) in places() {
+        let (mut engine, vehicle, bot) = fixture(Escort);
+        engine.collision_world = Some(ground(engine.map_name(), slope, &boxes));
+        put_vehicle(&mut engine, vehicle, [100., 3., 100.], rotation);
+        seat_bot(&mut engine, bot, vehicle, 2, None);
+        let creation = engine.current_ground_vehicle(vehicle).unwrap();
+        let catalog = engine.spawn_catalog.as_ref().unwrap();
+        let mut given = Vec::new();
+        for _ in 0..4 {
+            let found = engine
+                .current_ground_exit_with_reserved(&creation, bot, catalog, 1, &given)
+                .unwrap();
+            let place = found.exit.position;
+            let taken = given
+                .iter()
+                .any(|other| ground_exits::overlaps(*other, place));
+            assert!(!taken, "{name}: {place:?} beside {given:?}");
+            searched += usize::from(found.fallback == Some("nearby_search"));
+            given.push(place);
+        }
+    }
+    assert!(searched > 4, "{searched}");
 }
 
 #[test]

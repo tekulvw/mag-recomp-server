@@ -1905,50 +1905,43 @@ impl<W: Write> Engine<W> {
         self.show_bot_again(index);
         Ok(())
     }
-    /// A bot's change of seat in ground vehicle `vehicle`: `joint` for the
-    /// recipients [`Self::broadcast_bot_state_packet`] reaches, and `alone`,
-    /// what the vehicle itself has of it, for any other that has created the
-    /// vehicle.
+    /// A bot's change of seat in a ground vehicle: `joint` for the recipients
+    /// [`Self::broadcast_bot_state_packet`] reaches, and `alone`, what the
+    /// vehicle itself has of it, for any other that has created the vehicle.
+    /// One that has the bot but takes no updates of it now has the change wait
+    /// in its queue ([`Self::tell_absent_clients`]).
     pub(crate) fn broadcast_bot_ground_packets(
         &mut self,
-        index: u16,
-        vehicle: u16,
-        joint: Vec<Vec<u8>>,
-        alone: Vec<Vec<u8>>,
-    ) {
+        change: bot_absent_clients::SeatChange,
+        joint: &[Vec<u8>],
+        alone: &[Vec<u8>],
+    ) -> Result<(), &'static str> {
         self.bot_registry.ground_seats_used = true;
         let gate = self.shared_drain_gate();
-        let known = &self.bot_registry.known;
-        let reached: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .map(|a| {
-                if gate.admits(a)
-                    && a.initial_objects.is_some()
-                    && known
-                        .get(&a.reservation.id)
-                        .is_some_and(|bots| bots.contains(&index))
-                {
-                    &joint
-                } else if self.knows_ground_vehicle(a, vehicle) {
-                    &alone
-                } else {
-                    const { &Vec::new() }
-                }
-            })
-            .collect();
-        for (recipient, packets) in self
+        // Every admitted client has created all vehicles.
+        for recipient in self
             .peers
             .values_mut()
             .chain(self.active.iter_mut())
-            .zip(reached)
+            .filter(|a| a.initial_objects.is_some() && gate.admits(a))
         {
+            let packets = if self
+                .bot_registry
+                .shown_to(&recipient.reservation.id, change.bot)
+            {
+                joint
+            } else if !recipient.created_bots.contains(&change.bot) {
+                alone
+            } else {
+                &[]
+            };
             for packet in packets {
                 recipient.queue_shared(packet.clone());
             }
         }
-        self.show_bot_again(index);
+        self.tell_absent_clients(change, joint, alone)?;
+        self.show_bot_again(change.bot);
+        Ok(())
     }
     /// Give bot `index`'s whole state once more to the clients that know it but
     /// miss an update sent now, such as one on its deploy screen: each gets a

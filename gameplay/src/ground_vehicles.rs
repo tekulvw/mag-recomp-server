@@ -1115,6 +1115,11 @@ impl Catalog {
             .map(|row| row.occupant_visible)
     }
 
+    #[cfg(test)]
+    pub(crate) fn remove_driver_seats(&mut self) {
+        self.driver_seats.clear();
+    }
+
     pub(crate) fn driver_seat(&self, index: u16) -> Option<DriverSeat> {
         self.driver_seats
             .iter()

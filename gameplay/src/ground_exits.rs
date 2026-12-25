@@ -62,10 +62,12 @@ fn spawn_fallback(kind: SpawnKind) -> &'static str {
 
 impl<W: Write> Engine<W> {
     /// Whether a place is taken, given what the check of the bodies there said.
-    /// Two that just touch are too close to call, and the check fails: people
-    /// who leave one after the other are often just that far apart. Once bots
-    /// have sat in a vehicle such a place counts as taken and the next is
-    /// tried, so that nobody is held inside by a bot beside it.
+    /// Two that just touch are too close to call, and the check fails. That
+    /// takes a body whose radius ends exactly on a ring of the search, as the
+    /// synthetic one of 0.4 m does; the shipped 2.12 body of 0.41 m simply
+    /// overlaps there. Once bots have sat in a vehicle such a place counts as
+    /// taken and the next is tried, so that nobody is held inside by a bot
+    /// beside it.
     pub(crate) fn touching_is_occupied(
         &self,
         occupied: Result<bool, &'static str>,

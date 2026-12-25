@@ -278,6 +278,11 @@ real game.
 - **The vehicle dies or is delivered.** The bots aboard die with it, or get out, as
   players do. Whoever destroyed it is credited once for each.
 
+While your game is on its deploy screen, the bots' changes of seat wait for it with
+the players', at a gun as in a vehicle, and it reads them in order when you are back.
+Once 256 packets of these wait, a bot that moves again is taken out of your game
+until you are back. None of this can disconnect you.
+
 In the records, `bot_seat` has `vehicle_index` instead of `bunker_index` for these
 moves, and `shown_seat` when the bot takes a seat (0 is the wheel, 1 the gun).
 `reason` is `player_took_seat` when it makes room for a player. A bot let out by a

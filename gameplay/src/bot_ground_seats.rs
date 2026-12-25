@@ -6,6 +6,7 @@
 //! clients. A bot at the wheel drives for the server, which stays the owner
 //! clients are sent.
 use crate::{
+    bot_absent_clients::{self as absent, SeatChange},
     bot_crews::Crew,
     bot_seats::{BotExit, QUEUED_SEQUENCE, living},
     character_seats::{BotSeat, Count},
@@ -124,7 +125,9 @@ impl<W: Write> Engine<W> {
             return Err("bot_seat_already_held");
         }
         if from.is_none()
+            // A bot on its way to a hospital's gun would keep that post.
             && (held.dev_held
+                || held.crew_walk
                 || held.descent.is_some()
                 || held.climb.is_some()
                 || dev_placement::bot::busy_with(held).is_some())
@@ -265,8 +268,13 @@ impl<W: Write> Engine<W> {
                 }
             }
         }
-        self.broadcast_bot_ground_packets(bot, seat.vehicle_index, joint, alone);
-        Ok(())
+        let change = SeatChange {
+            bot,
+            gun: absent::Gun::Vehicle(seat.vehicle_index),
+            boards: from.is_none(),
+            at: now,
+        };
+        self.broadcast_bot_ground_packets(change, &joint, &alone)
     }
 
     /// Take `bot` out of its vehicle. It leaves where a player would, but only
@@ -457,7 +465,13 @@ impl<W: Write> Engine<W> {
         if outcome == BotExit::Removed {
             self.commit_bot_damage(bot, generation, dead, now)?;
         }
-        self.broadcast_bot_ground_packets(bot, seat.vehicle_index, joint, alone);
+        let change = SeatChange {
+            bot,
+            gun: absent::Gun::Vehicle(seat.vehicle_index),
+            boards: false,
+            at: now,
+        };
+        self.broadcast_bot_ground_packets(change, &joint, &alone)?;
         Ok(outcome)
     }
 
@@ -502,36 +516,17 @@ impl<W: Write> Engine<W> {
             .min()
     }
 
-    /// Tell every client that has vehicle `seat` is in that its gun is free, if
-    /// that is the gun's seat.
-    pub(crate) fn queue_ground_gun_release(
-        &mut self,
-        seat: PassengerSeat,
+    /// Whose the gun of vehicle `index` is now. Nothing if it has none.
+    pub(crate) fn ground_gun_owner_now(
+        &self,
+        index: u16,
         now: Duration,
-    ) -> Result<(), &'static str> {
-        let index = seat.vehicle_index;
-        if !self.ground_roles(index, seat.seat.into()).gunner {
-            return Ok(());
-        }
-        let packets = self.ground_turret_revocation_packet(index, now)?;
-        let knows: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .map(|actor| self.knows_ground_vehicle(actor, index))
-            .collect();
-        for (actor, _) in self
-            .peers
-            .values_mut()
-            .chain(self.active.iter_mut())
-            .zip(knows)
-            .filter(|(_, knows)| *knows)
-        {
-            for packet in &packets {
-                actor.queue_shared(packet.clone());
-            }
-        }
-        Ok(())
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
+        let gun = self.ground_turret_snapshot(index).map(|gun| {
+            let owner = gun.turret_owner.unwrap_or(u16::MAX);
+            gun_owner(index, owner, gun.definition.filter(|_| owner != u16::MAX))
+        });
+        self.gun_owner_alone(gun, now)
     }
 
     /// What a client that has not met the bot is told of the change.

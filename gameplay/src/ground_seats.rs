@@ -118,22 +118,24 @@ impl<W: Write> Engine<W> {
     ) -> Result<vehicle_exit::BunkerExit, &'static str> {
         let exit = vehicle.exit_policy().ok_or("ground_exit_policy_required")?;
         let mut selected = exit.exit(u32::MAX)?;
-        if self.ground_driver_seat(vehicle.index).is_none() {
-            return Ok(selected);
-        }
         // Existing stationary offsets only identify model candidates. At an
         // Escort's current pose, independently ground and qualify each one.
-        let world = self
-            .collision_world
-            .as_ref()
-            .filter(|scene| {
-                scene.stats().triangles != 0
-                    && self
-                        .spawn_catalog
-                        .as_ref()
-                        .is_some_and(|spawn| spawn.map_name() == scene.metadata().map_name)
-            })
-            .ok_or("ground_exit_current_geometry_required")?;
+        let world = self.collision_world.as_ref().filter(|scene| {
+            scene.stats().triangles != 0
+                && self
+                    .spawn_catalog
+                    .as_ref()
+                    .is_some_and(|spawn| spawn.map_name() == scene.metadata().map_name)
+        });
+        // Nobody drives this one, so its authored exit serves until bots have
+        // sat in vehicles: they may stand there, or leave with others. Without
+        // the map's geometry it still does: nobody is kept in.
+        if self.ground_driver_seat(vehicle.index).is_none()
+            && (world.is_none() || !self.bot_registry.ground_seats_used)
+        {
+            return Ok(selected);
+        }
+        let world = world.ok_or("ground_exit_current_geometry_required")?;
         let dynamic = self
             .dynamic_body_resources
             .as_ref()
