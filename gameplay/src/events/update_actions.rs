@@ -392,6 +392,7 @@ pub(super) fn plan_healing_tick<W: Write>(
         .encode_with_profile(ctx.engine.wire_profile)?;
         if let Some(healer) = &effect.healer
             && healer.reservation_id != active.reservation.id
+            && ctx.engine.heal_earns_credit(effect, now)
             // Heal admission requires equal actual teams and squad selection
             // cannot change sides. This remains the healer's admitted team even
             // if that healer has since left; credit gating does not alter HP.

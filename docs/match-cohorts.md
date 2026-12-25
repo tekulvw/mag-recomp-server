@@ -53,7 +53,18 @@ Horizon serializes durable store writes against admission snapshots, but does no
 hold that admission gate while waiting for an old progression ACK. Receipt and
 release retry workers cannot stall the ordered stream. Definitive rejected
 prospective reservations are removed from the reward-owner ledger; successful or
-uncertain admissions retain their owner for late receipts.
+uncertain admissions retain their owner for late receipts. An owner is dropped
+five minutes after the worker acknowledged that player's release, or after Horizon
+gave up on the release because the worker had refused it for 150 seconds. The
+worker must then also have listed all the rewards it still holds, with none for
+that player. While the
+worker does not answer, or has more rewards waiting than fit in one reply, owners
+stay. The five minutes (`_rewardOwnerRetention`) belong together with the worker's
+240 seconds (`DEPARTED_HEALER_CREDIT`): that long after a heal began, its ticks can
+still earn a healer who has left something. The worker's limit must stay the
+shorter one, or a reward arrives whose owner is forgotten. Horizon leaves such a
+reward with the worker, logs it and settles the others. At 4096 owners new
+admissions wait and Horizon logs `reason=reward_owner_capacity`.
 
 ## Bounds and remaining acceptance
 
