@@ -83,13 +83,6 @@ impl Post {
             self.refused.clear();
         }
     }
-
-    fn crew(&self) -> Option<Crew> {
-        match self.duty {
-            Duty::Manned(crew) | Duty::Yielding { crew, .. } => Some(crew),
-            Duty::Open { .. } => None,
-        }
-    }
 }
 
 /// A move a bot was refused.
@@ -108,7 +101,6 @@ pub(crate) struct Crews {
 impl Crews {
     /// `crew` has just taken `seat`: the post is its own, and whoever declined
     /// the gun under the last crew is asked anew.
-    #[cfg_attr(not(test), expect(dead_code, reason = "nothing sends a gunner yet"))]
     pub(crate) fn man(&mut self, seat: SeatIdentity, crew: Crew) {
         self.posts.retain(|post| post.seat != seat);
         self.posts.push(Post {
@@ -324,8 +316,8 @@ impl<W: Write> Engine<W> {
         Ok(refused.is_none())
     }
 
-    /// Record why `bot` cannot make room for the player who asked, if it has a
-    /// post.
+    /// Record why `bot` cannot make room for the player who asked, if it is a
+    /// post's.
     pub(crate) fn note_refused_request(
         &mut self,
         bot: u16,
@@ -339,7 +331,7 @@ impl<W: Write> Engine<W> {
             .iter()
             .enumerate()
             .find_map(|(slot, post)| {
-                let crew = post.crew().filter(|crew| crew.bot == bot)?;
+                let crew = self.crew_aboard(post).filter(|crew| crew.bot == bot)?;
                 Some((slot, crew, post.clone()))
             });
         if let Some((slot, crew, mut post)) = found {
@@ -475,6 +467,31 @@ impl<W: Write> Engine<W> {
             .and_then(life)
     }
 
+    /// The bot of the post at `seat` of hospital `index`, if it is aboard: at
+    /// the gun, or making way for a player.
+    pub(crate) fn post_bot_aboard(&self, index: u16, seat: u8) -> Option<u16> {
+        let seat = SeatIdentity::Bunker {
+            index: Some(index),
+            seat,
+        };
+        let post = self.bot_crews.posts.iter().find(|post| post.seat == seat)?;
+        self.crew_aboard(post).map(|crew| crew.bot)
+    }
+
+    /// The post's bot, while it is in the post's hospital.
+    fn crew_aboard(&self, post: &Post) -> Option<Crew> {
+        let (Duty::Manned(crew) | Duty::Yielding { crew, .. }) = post.duty else {
+            return None;
+        };
+        let SeatIdentity::Bunker {
+            index: Some(index), ..
+        } = post.seat
+        else {
+            return None;
+        };
+        (self.crew_lives(crew) && self.crew_seat(crew, index).is_some()).then_some(crew)
+    }
+
     fn crew_lives(&self, crew: Crew) -> bool {
         self.bot_registry
             .bots
@@ -496,4 +513,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bot_crews_tests.rs"]
-mod tests;
+pub(crate) mod tests;

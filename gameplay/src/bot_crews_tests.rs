@@ -41,7 +41,7 @@ fn man(engine: &mut World, bot: u16, ms: u64) {
 }
 
 /// Put the active player on foot `distance` metres from the mount point.
-fn walk(engine: &mut World, distance: f32) {
+pub(crate) fn walk(engine: &mut World, distance: f32) {
     let [x, y, z] = MOUNT;
     let actor = engine.active.as_mut().unwrap();
     assert!(!actor.is_mounted());
@@ -62,7 +62,7 @@ fn message(engine: &mut World, kind: u16, words: &[u32], ms: u64) -> Vec<Outboun
 
 /// The active player asks for `seat` of hospital `index`, from right beside it
 /// unless it is seated.
-fn board(engine: &mut World, index: u16, seat: u32, ms: u64) -> Vec<OutboundMessage> {
+pub(crate) fn board(engine: &mut World, index: u16, seat: u32, ms: u64) -> Vec<OutboundMessage> {
     if !engine.active.as_ref().unwrap().is_mounted() {
         walk(engine, 1.);
     }
@@ -90,12 +90,12 @@ fn leave(engine: &mut World, ms: u64) -> Vec<OutboundMessage> {
     )
 }
 
-fn tick(engine: &mut World, ms: u64) {
+pub(crate) fn tick(engine: &mut World, ms: u64) {
     engine.tick_bot_crews(at(ms), 1).unwrap();
 }
 
 /// The bot's seat in hospital 5.
-fn bot_seat(engine: &World, bot: u16) -> Option<u8> {
+pub(crate) fn bot_seat(engine: &World, bot: u16) -> Option<u8> {
     engine.bot_registry.bots[&bot].seat.map(|held| {
         let SeatIdentity::Bunker {
             index: Some(5),
@@ -109,19 +109,19 @@ fn bot_seat(engine: &World, bot: u16) -> Option<u8> {
 }
 
 /// The active player's hospital and seat.
-fn player_seat(engine: &World) -> Option<(u16, u8)> {
+pub(crate) fn player_seat(engine: &World) -> Option<(u16, u8)> {
     let actor = engine.active.as_ref().unwrap();
     actor.mounted_bunker.zip(actor.mounted_seat)
 }
 
-fn duty(engine: &World) -> Duty {
+pub(crate) fn duty(engine: &World) -> Duty {
     let [post] = &engine.bot_crews.posts[..] else {
         panic!("one post")
     };
     post.duty
 }
 
-fn yielding(engine: &World) -> bool {
+pub(crate) fn yielding(engine: &World) -> bool {
     matches!(duty(engine), Duty::Yielding { .. })
 }
 
@@ -135,7 +135,7 @@ fn open_from(engine: &World) -> Duration {
 
 /// Another player of the same side, on foot 20 m from the mount point. Returns
 /// its reservation.
-fn join(engine: &mut World, player: u16) -> String {
+pub(crate) fn join(engine: &mut World, player: u16) -> String {
     let mut actor = fixture_for_mode(2).active.take().unwrap();
     assert!(!engine.bot_registry.bots.contains_key(&player));
     let id = format!("synthetic-crew-{player}");
@@ -209,7 +209,7 @@ fn denial(engine: &World) -> Option<String> {
 
 /// What a move that does not happen must leave as it was. That it was refused
 /// may be remembered.
-fn look(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
+pub(crate) fn look(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
     let bots: Vec<_> = engine
         .bot_registry
         .bots
@@ -376,7 +376,7 @@ fn the_split_admission_rule_keeps_every_code_and_its_order() {
 }
 
 /// The turret of hospital 5 is a wreck; the hospital still stands.
-fn wreck(engine: &mut World) {
+pub(crate) fn wreck(engine: &mut World) {
     empty_health(engine, 5, u32::MAX);
     let hospitals = engine.bunker_world.as_mut().unwrap();
     let [(update, _)] = hospitals

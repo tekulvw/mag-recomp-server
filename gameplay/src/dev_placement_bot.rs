@@ -1,5 +1,6 @@
 //! Bot mode of `MAG_GAMEPLAY_V212_DEV_PLACEMENT_FILE`: hold one bot still,
-//! placed first if asked, so a lab client has a target that stays put.
+//! placed first if asked, so a lab client has a target that stays put; or put
+//! one at a bunker's gun, so a lab client can take it from a bot.
 //!
 //! `{"id":..,"bot":{"index":N,"hold_seconds":S}}` holds bot N (its object
 //! index; its character id is `0x0380_0000 | N`) where it stands for S
@@ -25,8 +26,15 @@
 //! damage reaches it as it reaches any bot. The hold ends, with one
 //! `dev_bot_hold_ended` record, when it expires, is released or replaced,
 //! when the bot is downed or killed, or when the bot leaves the world.
+//!
+//! `{"id":..,"bot":{"index":N,"gun":H}}` seats bot N at the gun of hospital H
+//! and makes it the crew of that gun's post, with `MAG_GAMEPLAY_V212_BOT_CREWS`
+//! naming `turrets`. Only how far away the bot is goes unchecked. It is an
+//! ordinary gunner from then on, not a held bot (`bot_crews`): it yields to
+//! players and goes back. `release` takes it out of the bunker, from whichever
+//! seat it is in.
 use super::*;
-use crate::development_target::BotPhase;
+use crate::{bot_crews::Crew, bot_seats, development_target::BotPhase, seated_death::SeatIdentity};
 
 /// Hold length when a request names none.
 pub const DEFAULT_HOLD_SECONDS: f32 = 60.;
@@ -43,7 +51,10 @@ pub struct BotRequest {
     /// Seconds to hold, (0, 300]; 60 when absent.
     #[serde(default)]
     pub hold_seconds: Option<f32>,
-    /// End this bot's hold instead.
+    /// Seat the bot at the gun of this hospital instead of holding it.
+    #[serde(default)]
+    pub gun: Option<u16>,
+    /// End this bot's hold, or its time in a bunker, instead.
     #[serde(default)]
     pub release: bool,
 }
@@ -62,12 +73,26 @@ impl BotRequest {
         }
         if self.release {
             if self.hold_seconds.is_some()
+                || self.gun.is_some()
                 || request.position.is_some()
                 || request.in_front_of_player.is_some()
                 || request.yaw_deg.is_some()
                 || request.snap_to_ground
             {
                 return Err("release_takes_nothing_else");
+            }
+            return Ok(());
+        }
+        if self.gun.is_some() {
+            if self.hold_seconds.is_some() {
+                return Err("gun_takes_no_hold");
+            }
+            if request.position.is_some()
+                || request.in_front_of_player.is_some()
+                || request.yaw_deg.is_some()
+                || request.snap_to_ground
+            {
+                return Err("gun_takes_no_position");
             }
             return Ok(());
         }
@@ -128,6 +153,56 @@ pub(crate) enum BotPlan {
     Release {
         index: u16,
     },
+    Gun {
+        seat: SeatIdentity,
+        crew: Crew,
+        boarding: Box<bot_seats::Boarding>,
+    },
+    LeaveBunker(Box<bot_seats::Leaving>),
+}
+
+/// The hospital and seat a bot is in, if it is in one.
+fn bunker_seat(bot: &crate::bot_registry::WorldBot) -> Option<(u16, u8)> {
+    match bot.seat?.seat {
+        SeatIdentity::Bunker {
+            index: Some(index),
+            seat,
+        } => Some((index, seat)),
+        _ => None,
+    }
+}
+
+/// Whether a bot is on foot and at nothing a request must not cut into.
+fn free_on_foot(
+    bot: &crate::bot_registry::WorldBot,
+    record: &mut Value,
+) -> Result<(), &'static str> {
+    if bot.climb.is_some() || bot.seated() {
+        return Err("bot_mounted");
+    }
+    if bot.descent.is_some() {
+        return Err("bot_parachuting");
+    }
+    if let Some(busy) = busy_with(bot) {
+        record["busy_with"] = json!(busy);
+        return Err("bot_busy");
+    }
+    Ok(())
+}
+
+/// A refusal of the gunner seat, as this request names it.
+fn gun_refusal(code: &'static str) -> &'static str {
+    match code {
+        "bot_seat_occupied" => "bot_gun_taken",
+        "bot_seat_already_held" => "bot_already_at_gun",
+        "bot_seat_side_mismatch" => "bot_gun_side_mismatch",
+        "bot_seat_turret_destroyed" | "bot_seat_bunker_not_operational" => {
+            "bot_gun_not_operational"
+        }
+        "bot_seat_unknown_bunker" | "bot_seat_turret_unqualified" => "bot_gun_not_found",
+        "bot_seat_bunker_full" => "bot_gun_bunker_full",
+        other => other,
+    }
 }
 
 /// What a bot is doing that a hold, or a seat, must not cut into.
@@ -166,17 +241,26 @@ impl<W: Write> Engine<W> {
         let index = bot.index;
         record["object_index"] = json!(index);
         if bot.release {
-            if !self
+            let plan = if self
                 .dev_placement
                 .as_ref()
                 .is_some_and(|state| state.holds.contains_key(&index))
             {
-                return Err("bot_not_held");
-            }
+                BotPlan::Release { index }
+            } else {
+                let held = self.bot_registry.bots.get(&index);
+                let (bunker, seat) = held.and_then(bunker_seat).ok_or("bot_not_held")?;
+                record["bunker_index"] = json!(bunker);
+                record["from_seat"] = json!(seat);
+                BotPlan::LeaveBunker(Box::new(self.plan_leaving(index, now)?))
+            };
             record["action"] = json!("release");
-            return Ok(Plan::Bot(BotPlan::Release { index }));
+            return Ok(Plan::Bot(plan));
         }
-        record["action"] = json!("hold");
+        record["action"] = json!(if bot.gun.is_some() { "gun" } else { "hold" });
+        if bot.gun.is_some() && !self.v212_bot_crews().turrets {
+            return Err("bot_crews_off");
+        }
         let found = self.bot_registry.bots.get(&index).ok_or("bot_not_found")?;
         let runtime = found.target.runtime.ok_or("bot_not_alive")?;
         record["generation"] = json!(runtime.generation);
@@ -187,16 +271,10 @@ impl<W: Write> Engine<W> {
         {
             return Err("bot_not_alive");
         }
-        if found.climb.is_some() || found.seated() {
-            return Err("bot_mounted");
+        if let Some(bunker) = bot.gun {
+            return self.plan_dev_gun(found, index, bunker, now, record);
         }
-        if found.descent.is_some() {
-            return Err("bot_parachuting");
-        }
-        if let Some(busy) = busy_with(found) {
-            record["busy_with"] = json!(busy);
-            return Err("bot_busy");
-        }
+        free_on_foot(found, record)?;
         record["from"] = json!(runtime.position);
         let (requested, snap, yaw) = match request.in_front_of_player {
             Some(front) => {
@@ -263,6 +341,52 @@ impl<W: Write> Engine<W> {
         }))
     }
 
+    /// Bot `index` to the gun of hospital `bunker`, from on foot anywhere or
+    /// from another seat there. Everything but the way to it is checked as for
+    /// any gunner.
+    fn plan_dev_gun(
+        &self,
+        found: &crate::bot_registry::WorldBot,
+        index: u16,
+        bunker: u16,
+        now: Duration,
+        record: &mut Value,
+    ) -> Result<Plan, &'static str> {
+        const GUN: u8 = 0;
+        let aboard = bunker_seat(found).filter(|(own, _)| *own == bunker);
+        record["bunker_index"] = json!(bunker);
+        record["from_seat"] = json!(aboard.map(|(_, seat)| seat));
+        if aboard.is_none() {
+            free_on_foot(found, record)?;
+            if found.dev_held {
+                record["busy_with"] = json!("dev_hold");
+                return Err("bot_busy");
+            }
+        }
+        let boarding = self
+            .plan_boarding(index, bunker, GUN, now)
+            .map_err(gun_refusal)?;
+        // A bot that is making way for a player is still this gun's own.
+        // Without its post it would sit in its passenger seat for good.
+        if self
+            .post_bot_aboard(bunker, GUN)
+            .is_some_and(|crew| crew != index)
+        {
+            return Err("bot_gun_taken");
+        }
+        Ok(Plan::Bot(BotPlan::Gun {
+            seat: SeatIdentity::Bunker {
+                index: Some(bunker),
+                seat: GUN,
+            },
+            crew: Crew {
+                bot: index,
+                generation: bot_seats::living(found)?,
+            },
+            boarding: Box::new(boarding),
+        }))
+    }
+
     /// Where a bot body fits at `point`: settled out of geometry it overlaps
     /// slightly, refused inside a wall. Unchecked without a collision world.
     fn dev_bot_fit(
@@ -303,6 +427,20 @@ impl<W: Write> Engine<W> {
         let (index, allocation, generation, position, yaw, packet, until) = match plan {
             BotPlan::Release { index } => {
                 return self.end_dev_bot_hold(index, "released", now, wall);
+            }
+            BotPlan::Gun {
+                seat,
+                crew,
+                boarding,
+            } => {
+                self.board_bot(*boarding, "dev_placement", now, wall)?;
+                self.bot_crews.man(seat, crew);
+                return Ok(());
+            }
+            BotPlan::LeaveBunker(leaving) => {
+                return self
+                    .leave_bunker(*leaving, "dev_placement", now, wall)
+                    .map(|_| ());
             }
             BotPlan::Hold {
                 index,

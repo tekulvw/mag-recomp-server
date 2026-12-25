@@ -107,7 +107,7 @@ pub struct Request {
     pub snap_to_ground: bool,
     #[serde(default)]
     pub vehicle: Option<VehicleRequest>,
-    /// Bot mode: the bot to hold (and place), or to release.
+    /// Bot mode: the bot to hold (and place), to put at a gun, or to release.
     #[serde(default)]
     pub bot: Option<bot::BotRequest>,
     /// Bot mode: place the bot ahead of a player instead of at `position`.
@@ -439,6 +439,9 @@ impl<W: Write> Engine<W> {
             Some(bot) => {
                 record["bot"] = json!({"index":bot.index,"hold_seconds":bot.hold_seconds,
                     "release":bot.release});
+                if let Some(gun) = bot.gun {
+                    record["bot"]["gun"] = json!(gun);
+                }
                 record["in_front_of_player"] = json!(
                     request
                         .in_front_of_player

@@ -2,6 +2,8 @@
 //! arena: one armed human, one armed bot of the other team, generated walls.
 //! Invented positions, timings and damage only.
 use super::*;
+use crate::bot_crews::{self, Duty, tests as crews};
+use crate::bot_seats::tests as seats;
 use crate::dev_placement::bot::in_front;
 use crate::dev_placement::tests::{request_path, v212, write};
 use crate::dev_placement::{Request, parse};
@@ -124,6 +126,34 @@ fn bot_requests_parse_and_refuse_bad_combinations() {
             "in_front_of_player_needs_bot",
         ),
         (r#"{"id":"x","player":0}"#, "position_required"),
+        (
+            r#"{"id":"x","bot":{"index":1,"gun":5,"hold_seconds":5}}"#,
+            "gun_takes_no_hold",
+        ),
+        (
+            r#"{"id":"x","bot":{"index":1,"gun":5},"position":[1,2,3]}"#,
+            "gun_takes_no_position",
+        ),
+        (
+            r#"{"id":"x","bot":{"index":1,"gun":5},"in_front_of_player":{"player":0,"distance_m":5}}"#,
+            "gun_takes_no_position",
+        ),
+        (
+            r#"{"id":"x","bot":{"index":1,"gun":5},"yaw_deg":90}"#,
+            "gun_takes_no_position",
+        ),
+        (
+            r#"{"id":"x","bot":{"index":1,"gun":5},"snap_to_ground":true}"#,
+            "gun_takes_no_position",
+        ),
+        (
+            r#"{"id":"x","bot":{"index":1,"gun":5,"release":true}}"#,
+            "release_takes_nothing_else",
+        ),
+        (
+            r#"{"id":"x","player":0,"bot":{"index":1,"gun":5}}"#,
+            "bot_takes_no_other_target",
+        ),
     ] {
         let parsed = parse(text).unwrap();
         assert_eq!(parsed[0].as_ref().unwrap_err().1, reason, "{text}");
@@ -174,6 +204,11 @@ fn in_front_of_player_places_the_bot_ahead_on_the_ground_facing_away() {
     assert_eq!(row["outcome"], "applied", "{row}");
     assert_eq!(row["object_index"], bot);
     assert_eq!(row["action"], "hold");
+    // A hold's record knows nothing of guns.
+    assert_eq!(
+        row["bot"],
+        json!({"index":bot,"hold_seconds":30.0,"release":false})
+    );
     assert_eq!(row["player_packed_yaw"], 256);
     assert_eq!(row["requested_position"], json!([25.5, 0.0, 40.0]));
     assert_eq!(row["ground_snap"]["surface_y"], 0.0);
@@ -444,4 +479,361 @@ fn bot_refusals_name_their_reason_and_change_nothing() {
         "bot_not_alive",
     );
     std::fs::remove_file(path).unwrap();
+}
+
+/// The bunkers of the bot seat tests with crews on, watching a fresh request
+/// file: a bot on foot near bunker 5, and the player 20 m from its gun.
+fn bunkers(name: &str) -> (Engine<Vec<u8>>, u16, std::path::PathBuf) {
+    let (mut engine, bot) = seats::fixture(2);
+    crews::walk(&mut engine, 20.);
+    let path = request_path(name);
+    (engine.with_dev_placement_file(path.clone()), bot, path)
+}
+
+fn place(engine: &mut Engine<Vec<u8>>, path: &std::path::Path, request: &Value, ms: u64) {
+    write(path, request);
+    engine.tick_dev_placement(seats::at(ms), 1).unwrap();
+}
+
+#[test]
+fn a_gun_request_seats_the_bot_and_it_yields_like_any_gunner() {
+    let (mut engine, bot, path) = bunkers("gun");
+    let generation = generation(&engine, bot);
+    place(
+        &mut engine,
+        &path,
+        &json!({"id":"g1","bot":{"index":bot,"gun":5}}),
+        1000,
+    );
+    let row = last(&engine);
+    assert_eq!(
+        row,
+        json!({"op":"dev_placement","request_id":"g1","timestamp_ms":1000,
+            "target":{"player":null,"reservation_prefix":null},"requested_position":null,
+            "yaw_deg":null,"snap_to_ground":false,"vehicle":null,"in_front_of_player":null,
+            "bot":{"index":bot,"hold_seconds":null,"release":false,"gun":5},
+            "object_index":bot,"generation":generation,"action":"gun","bunker_index":5,
+            "from_seat":null,"outcome":"applied",
+            "sequence":row["sequence"],"unix_seconds":1})
+    );
+    let boarded = records(&engine, "bot_seat").pop().unwrap();
+    assert_eq!(
+        (&boarded["to_seat"], &boarded["reason"]),
+        (&json!(0), &json!("dev_placement"))
+    );
+    assert!(row["sequence"].as_u64() < boarded["sequence"].as_u64());
+    assert_eq!(crews::bot_seat(&engine, bot), Some(0));
+    assert!(seats::turret(&engine, 5).bot_grant(bot, generation));
+    let crew = bot_crews::Crew { bot, generation };
+    assert_eq!(crews::duty(&engine), Duty::Manned(crew));
+    // It is no hold: nothing ends it but the rules of the post.
+    assert!(!engine.dev_bot_held(bot) && !engine.bot_registry.bots[&bot].dev_held);
+    crews::tick(&mut engine, 400_000);
+    assert_eq!(crews::bot_seat(&engine, bot), Some(0));
+
+    // A player boards: the bot makes way, and goes back when nobody takes it.
+    crews::board(&mut engine, 5, 12, 401_000);
+    crews::tick(&mut engine, 401_050);
+    assert_eq!(crews::bot_seat(&engine, bot), Some(1));
+    crews::tick(&mut engine, 411_050);
+    assert_eq!(crews::bot_seat(&engine, bot), Some(0));
+    // The player asks for the gun, has it, and the bot is back at work.
+    crews::board(&mut engine, 5, 0, 412_000);
+    assert_eq!(crews::player_seat(&engine), Some((5, 0)));
+    crews::tick(&mut engine, 412_050);
+    assert_eq!(crews::bot_seat(&engine, bot), None);
+    assert!(!engine.bot_registry.bots[&bot].held_still());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_gun_request_is_refused_as_the_seat_itself_would_be() {
+    type Prepare = fn(&mut Engine<Vec<u8>>, u16);
+    fn held(engine: &mut Engine<Vec<u8>>, bot: u16) -> &mut bot_registry::WorldBot {
+        engine.bot_registry.bots.get_mut(&bot).unwrap()
+    }
+    fn player_in(engine: &mut Engine<Vec<u8>>, seat: u8) {
+        let actor = engine.active.as_mut().unwrap();
+        (actor.mounted_bunker, actor.mounted_seat) = (Some(5), Some(seat));
+    }
+    fn turrets(
+        engine: &mut Engine<Vec<u8>>,
+    ) -> &mut std::collections::BTreeMap<u16, hospital_turrets::Runtime> {
+        &mut engine.bunker_world.as_mut().unwrap().hospital_turrets
+    }
+    let cases: &[(&str, u16, Prepare, &str, Option<&str>)] = &[
+        (
+            "the switch is unset",
+            5,
+            |engine, _| engine.v212 = v212(),
+            "bot_crews_off",
+            None,
+        ),
+        (
+            "a dead bot",
+            5,
+            |engine, bot| held(engine, bot).health = 0,
+            "bot_not_alive",
+            None,
+        ),
+        (
+            "a bot at work",
+            5,
+            |engine, bot| held(engine, bot).drop_waiting = Some(3),
+            "bot_busy",
+            Some("passage"),
+        ),
+        (
+            "a held bot",
+            5,
+            |engine, bot| held(engine, bot).dev_held = true,
+            "bot_busy",
+            Some("dev_hold"),
+        ),
+        (
+            "a bot in another bunker",
+            5,
+            |engine, bot| {
+                engine
+                    .seat_bot(bot, 6, 2, "test", seats::at(900), 1)
+                    .unwrap()
+            },
+            "bot_mounted",
+            None,
+        ),
+        ("no such bunker", 7, |_, _| {}, "bot_gun_not_found", None),
+        (
+            "a bunker with no gun",
+            6,
+            |engine, _| {
+                turrets(engine).remove(&6).unwrap();
+            },
+            "bot_gun_not_found",
+            None,
+        ),
+        (
+            "a wrecked turret",
+            5,
+            |engine, _| crews::wreck(engine),
+            "bot_gun_not_operational",
+            None,
+        ),
+        (
+            "a destroyed bunker",
+            5,
+            |engine, _| structures::domination_bunker_seat_tests::destroy_hospital(engine, 5),
+            "bot_gun_not_operational",
+            None,
+        ),
+        (
+            "the other side's bunker",
+            5,
+            |engine, bot| held(engine, bot).target.faction += 1,
+            "bot_gun_side_mismatch",
+            None,
+        ),
+        (
+            "a player has the gun",
+            5,
+            |engine, _| player_in(engine, 0),
+            "bot_gun_taken",
+            None,
+        ),
+        (
+            "another bot has the gun",
+            5,
+            |engine, bot| {
+                let mate = seats::crewmate(engine, bot);
+                engine
+                    .seat_bot(mate, 5, 0, "test", seats::at(900), 1)
+                    .unwrap();
+            },
+            "bot_gun_taken",
+            None,
+        ),
+        (
+            "it is at the gun",
+            5,
+            |engine, bot| {
+                engine
+                    .seat_bot(bot, 5, 0, "test", seats::at(900), 1)
+                    .unwrap()
+            },
+            "bot_already_at_gun",
+            None,
+        ),
+        (
+            "bots had the gun too often",
+            5,
+            |engine, _| {
+                let turret = turrets(engine).get_mut(&5).unwrap();
+                while let Ok((mut next, _)) = turret.mount_bot(1, 1) {
+                    next.revoke();
+                    *turret = next;
+                }
+            },
+            "hospital_turret_bot_grants_exhausted",
+            None,
+        ),
+        (
+            "a client is too far behind",
+            5,
+            |engine, _| engine.active.as_mut().unwrap().replication_backlogged = true,
+            "hospital_turret_publication_budget_exceeded",
+            None,
+        ),
+    ];
+    for &(why, gun, prepare, reason, busy) in cases {
+        let (mut engine, bot, path) = bunkers("gun-refused");
+        prepare(&mut engine, bot);
+        let before = crews::look(&engine);
+        let moves = records(&engine, "bot_seat").len();
+        place(
+            &mut engine,
+            &path,
+            &json!({"id":"r","bot":{"index":bot,"gun":gun}}),
+            1000,
+        );
+        let row = last(&engine);
+        assert_eq!(row["outcome"], "refused", "{why}: {row}");
+        assert_eq!(row["reason"], reason, "{why}: {row}");
+        assert_eq!(row["busy_with"].as_str(), busy, "{why}: {row}");
+        assert_eq!(crews::look(&engine), before, "{why}");
+        assert_eq!(records(&engine, "bot_seat").len(), moves, "{why}");
+        std::fs::remove_file(path).unwrap();
+    }
+    let (mut engine, bot, path) = bunkers("gun-refused");
+    place(
+        &mut engine,
+        &path,
+        &json!({"id":"r","bot":{"index":999,"gun":5}}),
+        1000,
+    );
+    assert_eq!(last(&engine)["reason"], "bot_not_found");
+    // Twelve people aboard, and nobody at the gun.
+    for seat in 1..=12 {
+        let id = crews::join(&mut engine, 200 + u16::from(seat));
+        let actor = engine.peers.get_mut(&id).unwrap();
+        (actor.mounted_bunker, actor.mounted_seat) = (Some(5), Some(seat));
+    }
+    place(
+        &mut engine,
+        &path,
+        &json!({"id":"full","bot":{"index":bot,"gun":5}}),
+        1050,
+    );
+    assert_eq!(last(&engine)["reason"], "bot_gun_bunker_full");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_gunner_making_way_keeps_its_post_and_may_be_sent_back() {
+    let (mut engine, bot, path) = bunkers("gun-yield");
+    let mate = seats::crewmate(&mut engine, bot);
+    let ask = |engine: &mut Engine<Vec<u8>>, id: &str, bot: u16, ms| {
+        place(
+            engine,
+            &path,
+            &json!({"id":id,"bot":{"index":bot,"gun":5}}),
+            ms,
+        );
+        last(engine)
+    };
+    assert_eq!(ask(&mut engine, "y1", bot, 1000)["outcome"], "applied");
+    crews::walk(&mut engine, 4.);
+    crews::tick(&mut engine, 1050);
+    assert_eq!(crews::bot_seat(&engine, bot), Some(1));
+    // Another bot would leave this one in its passenger seat for good.
+    assert_eq!(
+        ask(&mut engine, "y2", mate, 1100)["reason"],
+        "bot_gun_taken"
+    );
+    let row = ask(&mut engine, "y3", bot, 1150);
+    assert_eq!(
+        (&row["outcome"], &row["from_seat"]),
+        (&json!("applied"), &json!(1))
+    );
+    assert_eq!(crews::bot_seat(&engine, bot), Some(0));
+    // The player is still there, and is asked anew.
+    crews::tick(&mut engine, 1200);
+    assert_eq!(crews::bot_seat(&engine, bot), Some(1));
+    assert!(crews::yielding(&engine));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_release_takes_the_bot_out_of_the_bunker() {
+    for yields in [false, true] {
+        let (mut engine, bot, path) = bunkers("gun-release");
+        place(
+            &mut engine,
+            &path,
+            &json!({"id":"s","bot":{"index":bot,"gun":5}}),
+            1000,
+        );
+        if yields {
+            crews::walk(&mut engine, 4.);
+        }
+        crews::tick(&mut engine, 1050);
+        let from = u8::from(yields);
+        assert_eq!(crews::bot_seat(&engine, bot), Some(from));
+        let release = |id: &str| json!({"id":id,"bot":{"index":bot,"release":true}});
+        // A refused record leaves it there.
+        let before = crews::look(&engine);
+        let limit = std::mem::replace(&mut engine.max_log, 0);
+        write(&path, &release("e1"));
+        assert_eq!(
+            engine.tick_dev_placement(seats::at(1100), 1),
+            Err("log_limit_reached")
+        );
+        assert_eq!(crews::look(&engine), before);
+        (engine.max_log, engine.failed) = (limit, false);
+
+        place(&mut engine, &path, &release("e2"), 1150);
+        let row = last(&engine);
+        assert_eq!(row["outcome"], "applied", "{row}");
+        assert_eq!(
+            (&row["action"], &row["bunker_index"], &row["from_seat"]),
+            (&json!("release"), &json!(5), &json!(from))
+        );
+        let left = records(&engine, "bot_seat").pop().unwrap();
+        assert_eq!(left["reason"], "dev_placement");
+        assert_eq!(left["exit"]["outcome"], "on_foot");
+        assert_eq!(crews::bot_seat(&engine, bot), None);
+        assert!(engine.bot_registry.bots[&bot].health > 0);
+        assert!(!seats::turret(&engine, 5).has_grant());
+        // The post is open, once a yield it was in is over.
+        crews::tick(&mut engine, if yields { 11_050 } else { 1200 });
+        assert!(matches!(crews::duty(&engine), Duty::Open { .. }));
+        // It is in no seat now, and nothing holds it.
+        place(&mut engine, &path, &release("e3"), 11_100);
+        assert_eq!(last(&engine)["reason"], "bot_not_held");
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn a_gun_request_that_cannot_be_recorded_changes_nothing() {
+    let (mut engine, bot, path) = bunkers("gun-log");
+    let request = json!({"id":"l","bot":{"index":bot,"gun":5}});
+    place(&mut engine, &path, &request, 1000);
+    let own = serde_json::to_vec(&last(&engine)).unwrap().len() as u64 + 1;
+    std::fs::remove_file(path).unwrap();
+    // No room for the request's record, then none for the bot's after it.
+    for room in [0, own] {
+        let (mut engine, bot, path) = bunkers("gun-log");
+        let before = crews::look(&engine);
+        engine.max_log = engine.written + room;
+        write(&path, &json!({"id":"l","bot":{"index":bot,"gun":5}}));
+        assert_eq!(
+            engine.tick_dev_placement(seats::at(1000), 1),
+            Err("log_limit_reached")
+        );
+        assert_eq!(
+            records(&engine, "dev_placement").len(),
+            usize::from(room > 0)
+        );
+        assert_eq!(crews::look(&engine), before);
+        std::fs::remove_file(path).unwrap();
+    }
 }

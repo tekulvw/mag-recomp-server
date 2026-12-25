@@ -23,6 +23,36 @@ pub(crate) enum BotExit {
     Removed,
 }
 
+/// A bot's move into a seat, checked and encoded but not made.
+pub(crate) struct Boarding {
+    bot: u16,
+    generation: u32,
+    index: u16,
+    from: Option<u8>,
+    seat: u8,
+    position: replication::CharacterPosition,
+    turret: Option<hospital_turrets::Runtime>,
+    joint: Vec<u8>,
+    alone: Vec<u8>,
+}
+
+/// A bot's way out of its seat, checked and encoded but not taken.
+pub(crate) struct Leaving {
+    bot: u16,
+    generation: u32,
+    index: u16,
+    seat: u8,
+    outcome: BotExit,
+    /// The exit as recorded.
+    exit: Value,
+    pose: vehicle_exit::BunkerExit,
+    /// The damage a removal ends the life with.
+    dead: replication::CharacterDamage,
+    turret: Option<hospital_turrets::Runtime>,
+    joint: Vec<u8>,
+    alone: Vec<u8>,
+}
+
 /// The character update reaches clients through their reliable queue, which
 /// numbers it again when it drains. The seat encoder refuses less than this.
 const QUEUED_SEQUENCE: u32 = 5;
@@ -48,6 +78,18 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
+        let boarding = self.plan_boarding(bot, index, seat, now)?;
+        self.board_bot(boarding, reason, now, wall)
+    }
+
+    /// The checks of [`Self::seat_bot`]: the move, or why it is refused.
+    pub(crate) fn plan_boarding(
+        &self,
+        bot: u16,
+        index: u16,
+        seat: u8,
+        now: Duration,
+    ) -> Result<Boarding, &'static str> {
         let held = self.bot_registry.bots.get(&bot).ok_or("bot_not_found")?;
         let generation = living(held)?;
         let hospital = self
@@ -132,9 +174,41 @@ impl<W: Write> Engine<W> {
             self.wire_profile,
         )?;
         let alone = self.bunker_ownership_alone(index, ownership, definition, now)?;
+        Ok(Boarding {
+            bot,
+            generation,
+            index,
+            from,
+            seat,
+            position,
+            turret,
+            joint,
+            alone,
+        })
+    }
+
+    /// Record and make a move planned just before.
+    pub(crate) fn board_bot(
+        &mut self,
+        boarding: Boarding,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let Boarding {
+            bot,
+            generation,
+            index,
+            from,
+            seat,
+            position,
+            turret,
+            joint,
+            alone,
+        } = boarding;
         // What boarding ends goes in the same record: a second one could fail
         // with the bot already in the seat.
-        let approaching = held.medic_approach.is_some();
+        let approaching = self.bot_registry.bots[&bot].medic_approach.is_some();
         let ended: Vec<_> = self
             .drop_cover_receipt(bot, now)
             .into_iter()
@@ -179,6 +253,12 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<BotExit, &'static str> {
+        let leaving = self.plan_leaving(bot, now)?;
+        self.leave_bunker(leaving, reason, now, wall)
+    }
+
+    /// The checks of [`Self::unseat_bot`]: the way out, or why there is none.
+    pub(crate) fn plan_leaving(&self, bot: u16, now: Duration) -> Result<Leaving, &'static str> {
         let held = self.bot_registry.bots.get(&bot).ok_or("bot_not_found")?;
         let Some(
             held_seat @ SeatIdentity::Bunker {
@@ -267,6 +347,42 @@ impl<W: Write> Engine<W> {
             }
             .encode_with_profile(self.wire_profile)?,
         };
+        Ok(Leaving {
+            bot,
+            generation,
+            index,
+            seat,
+            outcome,
+            exit,
+            pose,
+            dead,
+            turret,
+            joint,
+            alone,
+        })
+    }
+
+    /// Record and take a way out planned just before.
+    pub(crate) fn leave_bunker(
+        &mut self,
+        leaving: Leaving,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<BotExit, &'static str> {
+        let Leaving {
+            bot,
+            generation,
+            index,
+            seat,
+            outcome,
+            exit,
+            pose,
+            dead,
+            turret,
+            joint,
+            alone,
+        } = leaving;
         self.record(
             json!({"op":"bot_seat","timestamp_ms":now.as_millis() as u64,"object_index":bot,
                 "generation":generation,"bunker_index":index,"from_seat":seat,"to_seat":Value::Null,

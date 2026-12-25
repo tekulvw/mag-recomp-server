@@ -889,7 +889,7 @@ new id to try again.
 | `yaw_deg` | Optional facing in degrees from +z (north) towards +x (west): 0 north, 90 west, 180 south, 270 east. Sent as the packed yaw `yaw_deg / 360 * 1024` (spawn points use the same convention), or as a vehicle rotation about +y. Without it, a vehicle keeps its rotation. |
 | `snap_to_ground` | Optional. Casts straight down from 2 m above `y` and puts the feet 0.25 m (a vehicle 0.5 m) above the first collision-world surface. To land on the highest surface at x,z, give a high `y`. |
 | `vehicle` | Optional. `{"mode":"driven"}`: the ground vehicle the target drives (an optional `index` must match it). `{"mode":"empty","index":N}`: ground vehicle N, which nobody may sit in; takes no target. |
-| `bot` | Optional. `{"index":N,"hold_seconds":S}` holds bot N; `{"index":N,"release":true}` ends its hold. Takes no `player`, `reservation_prefix` or `vehicle`. |
+| `bot` | Optional. `{"index":N,"hold_seconds":S}` holds bot N; `{"index":N,"gun":H}` puts it at the gun of bunker H ([Putting a bot at a bunker gun](#putting-a-bot-at-a-bunker-gun)); `{"index":N,"release":true}` ends either. Takes no `player`, `reservation_prefix` or `vehicle`. |
 | `in_front_of_player` | Optional, bots only, instead of `position`: `{"player":P,"distance_m":D}` (D from 0.5 to 50). |
 
 Examples:
@@ -1003,8 +1003,9 @@ Refusal reasons:
   `invalid_distance`, `in_front_of_player_needs_bot`, `position_required` (a
   request that is not for a bot);
 - bot: `bot_not_found`, `bot_not_alive` (dead or downed), `bot_mounted` (on a
-  ladder), `bot_parachuting`, `bot_busy` with `busy_with` (`resupply`,
-  `passage`, `objective_operator`, `traffic_yield`), `bot_not_held` (a release);
+  ladder or in a seat), `bot_parachuting`, `bot_busy` with `busy_with`
+  (`resupply`, `passage`, `objective_operator`, `traffic_yield`),
+  `bot_not_held` (a release of a bot that is neither held nor in a bunker seat);
 - player: `player_not_found`, `player_position_unknown`,
   `player_yaw_unknown`;
 - position: as above, and `position_blocked`.
@@ -1016,6 +1017,61 @@ it does at a respawn. None of the three is confirmed on a 2.12 client. If the
 driver's client ignores the pose, its next reports are refused as
 `ground_vehicle_owner_pose_out_of_range`. To bring the server back to the
 client, request the record's `from` position.
+
+##### Putting a bot at a bunker gun
+
+With `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, a bot request with `gun` seats one
+bot at a bunker's gun, so a lab client can try taking it from a bot. This is a
+lab tool: production sets neither the placement file nor such a request.
+
+```json
+{"id":"gun-001","bot":{"index":205,"gun":5}}
+{"id":"gun-002","bot":{"index":205,"release":true}}
+```
+
+`gun-001` puts bot 205 at the gun of bunker 5 (a hospital's family-13 index,
+`bunker_index` in records). The bot goes there from wherever it is on foot: how
+far it is and how it would walk there are the only things not checked. From a
+passenger seat of the same bunker it moves to the gun. From then on it is an
+ordinary gunner. It leaves the gun to players and goes back to it as
+[bot-crews.md](bot-crews.md) describes, starting on the same world tick: a player
+already within 5 m or aboard makes it give way at once, for 10 s.
+
+`gun-002` takes the bot out of the bunker, from the gun or from a passenger seat,
+and leaves the gun without a bot. If there is no place to stand beside the
+bunker, the bot is taken out of the match until its side's next wave
+(`exit.outcome` `removed` in its `bot_seat` record).
+
+`gun` takes no `hold_seconds`: the bot stays until it is released, gives the gun
+up to a player who keeps it, or dies. A held bot must be released before it can
+be sent to a gun, and a bot in a seat cannot be held.
+
+The `dev_placement` record comes first, with `action` `gun` or `release`,
+`object_index`, `bunker_index` and `from_seat` (`null` from on foot), and for a
+gun request the bot's `generation`. An applied request is followed by a
+`bot_seat` record with `reason` `dev_placement`. Refusal reasons:
+
+- request: `gun_takes_no_hold` (with `hold_seconds`), `gun_takes_no_position`
+  (with `position`, `in_front_of_player`, `yaw_deg` or `snap_to_ground`),
+  `release_takes_nothing_else` (`release` with `gun`), and
+  `bot_takes_no_other_target` as above;
+- setting: `bot_crews_off` (`MAG_GAMEPLAY_V212_BOT_CREWS` does not name
+  `turrets`);
+- bot: `bot_not_found`, `bot_not_alive`, `bot_parachuting`, `bot_mounted` (on a
+  ladder, or in a seat of another bunker), `bot_busy` with `busy_with` as above
+  or `dev_hold` (held by this file), `bot_already_at_gun`;
+- gun: `bot_gun_not_found` (no such bunker, or it has no gun),
+  `bot_gun_not_operational` (the turret is wrecked or the bunker destroyed),
+  `bot_gun_side_mismatch` (the other side's bunker), `bot_gun_taken` (a player or
+  another bot is at it, or its own bot is only making way for a player),
+  `bot_gun_bunker_full`;
+- turret: `hospital_turret_bot_grants_exhausted` (bots have taken this turret so
+  often in this match that the rest is kept for players) and
+  `hospital_turret_publication_budget_exceeded` (a client is too far behind to be
+  sent its new owner; try again).
+
+No real client has confirmed yet that it shows the bot at the gun, or that it
+frees the gun when the bot leaves.
 
 #### Players whose own client never moves them
 
