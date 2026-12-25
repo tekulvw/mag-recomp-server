@@ -78,7 +78,9 @@ The downed bot's own wait is unchanged: it still checks for a medic within
 Receipts: `bot_medic_approach_started`, `bot_medic_approach_arrived`,
 `bot_medic_approach_ended` (with `reason`: `patient_revived`,
 `patient_lost`, `medic_down`, `higher_duty`, `supply_action`, `passage`,
-`no_progress` or `disabled`) and `bot_medic_approach_unroutable`.
+`no_progress` or `disabled`) and `bot_medic_approach_unroutable`. A medic that takes
+a bunker seat ends its approach with `reason` `seated`, in the `ended` list of its
+`bot_seat` record instead of a record of its own ([bot-crews.md](bot-crews.md)).
 
 ### Revival
 

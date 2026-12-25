@@ -528,6 +528,10 @@ pub(crate) struct World {
     last_summary: Option<Duration>,
 }
 impl World {
+    /// Whether bot `id` stands to react to a threat now.
+    pub(crate) fn holds(&self, id: u16) -> bool {
+        self.minds.get(&id).is_some_and(Mind::held)
+    }
     pub(crate) fn held_ids(&self) -> BTreeSet<u16> {
         self.minds
             .iter()
@@ -550,6 +554,11 @@ impl World {
         if let Some(mind) = self.minds.get_mut(&id) {
             mind.calm(now, ms);
         }
+    }
+    /// Bot `id` stands to react to a threat from `now` on.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&mut self, id: u16, now: Duration) {
+        self.minds.entry(id).or_default().hold_since = Some(now);
     }
     #[cfg(test)]
     pub(crate) fn stats_rays(&self) -> u64 {

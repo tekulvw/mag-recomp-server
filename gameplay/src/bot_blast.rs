@@ -172,7 +172,7 @@ impl<W: Write> Engine<W> {
             let Some(r) = bot
                 .target
                 .runtime
-                .filter(|_| bot.health > 0 && !bot.seated())
+                .filter(|_| bot.health > 0 && !bot.in_a_crew())
             else {
                 continue;
             };

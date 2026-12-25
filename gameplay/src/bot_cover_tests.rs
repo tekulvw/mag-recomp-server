@@ -127,7 +127,7 @@ pub(crate) fn world(map: &str) -> collision::CollisionWorld {
 
 /// A bot standing at `at` on the arena, armed with the synthetic rifle, with
 /// cover enabled (`crouch` for low cover).
-fn fixture(prefix: &str, at: [f64; 2], crouch: bool) -> (Engine<Vec<u8>>, u16) {
+pub(crate) fn fixture(prefix: &str, at: [f64; 2], crouch: bool) -> (Engine<Vec<u8>>, u16) {
     let mut engine = crate::bot_registry::identity_tests::engine(prefix);
     reserve(&mut engine);
     let source = engine.active.as_mut().unwrap();
@@ -209,7 +209,7 @@ fn fixture(prefix: &str, at: [f64; 2], crouch: bool) -> (Engine<Vec<u8>>, u16) {
     (engine.with_navmesh_world(mesh), bot)
 }
 
-fn tick(engine: &mut Engine<Vec<u8>>, ms: u64) {
+pub(crate) fn tick(engine: &mut Engine<Vec<u8>>, ms: u64) {
     let now = Duration::from_millis(ms);
     engine.tick_bot_perception(now, 1).unwrap();
     engine.tick_bot_cover(now, 1).unwrap();

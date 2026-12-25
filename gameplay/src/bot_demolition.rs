@@ -545,7 +545,7 @@ impl<W: Write> Engine<W> {
                         available: !busy.contains(&id)
                             && !matches!(r.phase, development_target::BotPhase::Dead)
                             && !b.has_supply_action()
-                            && !b.seated(),
+                            && !b.in_a_crew(),
                     })
                 })
                 .collect();

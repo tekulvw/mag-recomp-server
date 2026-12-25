@@ -227,7 +227,10 @@ hidden, exposed and moving, busy time and the slowest tick).
   structure), fire position, threat and enemy.
 - `bot_cover_bound`: from and to.
 - `bot_cover_end`: reason, state, attacker, structure, peek cycles, bounds,
-  time in cover and in the episode.
+  time in cover and in the episode. When a bot takes a bunker seat or sets out for a
+  bunker gun, its cover ends in the `ended` list of that `bot_seat` or
+  `bot_crew_assigned` record, not in a record of its own
+  ([bot-crews.md](bot-crews.md)).
 
 ## Configuration
 

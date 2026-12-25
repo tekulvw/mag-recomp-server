@@ -396,3 +396,16 @@ fn an_attacking_squad_breaks_the_bunker_before_its_point_and_teams_leave_it() {
     engine.refresh_breach(test_time(1050), 1).unwrap();
     assert_eq!(engine.bot_squad_lane(0), Some(1));
 }
+
+#[test]
+fn a_bot_on_its_way_to_a_gun_joins_no_demolition_team_and_is_not_led_away() {
+    let on_duty = |engine: &mut Engine<Vec<u8>>, bot: u16| {
+        engine.bot_registry.bots.get_mut(&bot).unwrap().crew_walk = true;
+    };
+    let (mut engine, bot) = demolition_fixture();
+    on_duty(&mut engine, bot);
+    assert!(plan(&mut engine, 1000).0.is_empty());
+    let (mut engine, bot) = armed_fixture();
+    on_duty(&mut engine, bot);
+    assert!(evacuations(&engine).is_empty());
+}

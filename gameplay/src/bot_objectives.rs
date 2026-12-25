@@ -581,7 +581,7 @@ pub(crate) fn operator_safe(bot: &crate::bot_registry::WorldBot) -> bool {
         && !bot.drop_retreat
         && !bot.drop_reroute
         && bot.traffic_yield.is_none()
-        && !bot.held_still()
+        && !bot.on_crew_duty()
 }
 fn point(p: replication::CharacterPosition) -> [f64; 3] {
     [p.x.into(), p.y.into(), p.z.into()]
@@ -1669,7 +1669,7 @@ impl<W: Write> Engine<W> {
             let Some(b) = self.bot_registry.bots.get_mut(&blocker) else {
                 continue;
             };
-            if b.has_supply_action() || b.held_still() {
+            if b.has_supply_action() || b.on_crew_duty() {
                 continue;
             }
             let r = b.target.runtime.unwrap();
@@ -2982,7 +2982,7 @@ impl<W: Write> Engine<W> {
         };
         // Attacking squads gather before they push into an open point
         // (bot_assault). Only bots working on the squad's objective count:
-        // not downed or seated bots, nor medics on their way to a downed
+        // not downed bots or gunners, nor medics on their way to a downed
         // teammate.
         let assault = self.bot_assault_policy();
         let rallying = {
@@ -2993,7 +2993,7 @@ impl<W: Write> Engine<W> {
                     if bot.health > 0
                         && bot.downed.is_none()
                         && bot.medic_approach.is_none()
-                        && !bot.seated()
+                        && !bot.in_a_crew()
                         && let Some(r) = bot.target.runtime
                         && target_of(id, squad) == assigned[&squad]
                     {
@@ -3160,11 +3160,12 @@ impl<W: Write> Engine<W> {
                 continue;
             }
             // On a ladder a bot keeps its task until it steps off.
-            // A bot in a seat, or held by the dev placement file, takes none.
+            // A bot in or on its way to a seat, or held by the dev placement
+            // file, takes none.
             if bot.has_supply_action()
                 || approaching.contains(&id)
                 || bot.climb.is_some()
-                || bot.held_still()
+                || bot.on_crew_duty()
             {
                 continue;
             }
@@ -3406,11 +3407,12 @@ impl<W: Write> Engine<W> {
             let mut retry = Vec::new();
             for (&id, b) in &self.bot_registry.bots {
                 // Cover owns its bots' movement until it hands them back, a
-                // medic approach owns its medic's and a ladder its climber's.
+                // medic approach owns its medic's, a ladder its climber's and
+                // a crew its gunner's (bot_crews).
                 if covered.contains(&id)
                     || approaching.contains(&id)
                     || b.climb.is_some()
-                    || b.held_still()
+                    || b.on_crew_duty()
                 {
                     continue;
                 }

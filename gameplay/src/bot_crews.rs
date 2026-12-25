@@ -1,12 +1,18 @@
-//! Which bot mans a gun, and when it gives the gun up to a player.
+//! Which bot mans a gun, how it gets there, and when it gives the gun up to a
+//! player.
 //!
-//! A post is one gun with the bot that has it. The bot gives the gun up as soon
-//! as a player who could really be given it boards the bunker or comes within
-//! [`YIELD_RADIUS_M`] on foot: it moves to a passenger seat, or out on foot
-//! when there is none, for [`YIELD`].
+//! A post is one gun with the bot that has it, or is on its way to it. Every
+//! turret of a Domination or Acquisition match has one. [`Crews`] picks a bot
+//! for each open post, which walks to the nearest place people get out of that
+//! bunker at and boards there.
+//!
+//! The bot gives the gun up as soon as a player who could really be given it
+//! boards the bunker or comes within [`YIELD_RADIUS_M`] on foot: it moves to a
+//! passenger seat, or out on foot when there is none, for [`YIELD`].
 //!
 //! It never goes back while such a player is aboard: a client asks for no seat
-//! that is taken, so they could not get the gun from it. Players on foot can
+//! that is taken, so they could not get the gun from it. For the same reason no
+//! bot is sent, and none boards, while one is aboard. Players on foot can
 //! board, so they have the gun left to them for [`YIELD`] and have then
 //! declined it: the bot stays for them until they board, go farther than
 //! [`MOVED_AWAY_M`] or start another life. Whoever gets out of the bunker has
@@ -22,8 +28,18 @@
 //! post asks something else of its bot. Nothing moves once the match has ended.
 //!
 //! The bot can die, be replaced by a player or be reset between two ticks, so a
-//! post names it by index and life, and looks it up each time.
-use crate::{character_seats::Count, seated_death::SeatIdentity, structures::IndexedHospital, *};
+//! post names it by index and life, and looks it up each time. Every step is
+//! recorded before it is taken.
+use crate::{
+    bot_registry::WorldBot,
+    bot_seats::WayOut,
+    character_seats::Count,
+    development_bot_movement::{BotMove, BotMoveMode},
+    development_target::BotPhase,
+    seated_death::SeatIdentity,
+    structures::{BunkerWorld, IndexedHospital},
+    *,
+};
 use std::collections::BTreeSet;
 
 /// A player on foot this near to a mount point of the bunker wants the gun.
@@ -35,9 +51,28 @@ pub(crate) const YIELD: Duration = Duration::from_secs(10);
 /// `retry_at` of a post no bot can have: a player is at the gun, or the turret
 /// has no grants left for bots before its next reset.
 const NEVER: Duration = Duration::MAX;
+/// How often posts without a bot look for one.
+const PICK_EVERY: Duration = Duration::from_millis(250);
+/// The most bots tried for posts in one tick: each may need a route.
+const TRIES_PER_TICK: usize = 2;
+/// The longest walk to a gun.
+const MAX_ROUTE_M: f64 = 120.;
+/// A bot this near to its goal boards, wherever the mount point is: a turret's
+/// can be too high to reach from the ground, while people also get out here.
+const BOARD_AT_GOAL_M: f64 = 1.5;
+/// A walk that gets no nearer for this long is given up.
+const STALL: Duration = Duration::from_secs(6);
+/// This much nearer is progress.
+const PROGRESS_M: f64 = 0.25;
+/// After this many different bots failed to get to a gun, its post rests.
+const FAILURES_TO_REST: usize = 3;
+/// For this long.
+const UNREACHABLE_REST: Duration = Duration::from_secs(60);
+/// The gun's seat.
+const GUN_SEAT: u8 = 0;
 
 /// A bot in one of its lives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Crew {
     pub bot: u16,
     pub generation: u32,
@@ -50,11 +85,21 @@ pub(crate) enum Place {
     Aboard,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Duty {
     /// No bot has the post. None is to be sent before `retry_at`, which says
     /// nothing about players aboard: no bot may board while one wants the gun.
     Open { retry_at: Duration },
+    /// The bot is on its way to the bunker, or beside it until the players on
+    /// foot there have had their time to take the gun.
+    Walking {
+        crew: Crew,
+        /// Where people get out of the bunker.
+        goal: replication::CharacterPosition,
+        /// The least it had left to walk, and since when.
+        best_distance_m: f64,
+        progress_at: Duration,
+    },
     /// The bot is at the gun, or in a passenger seat from which it goes back as
     /// soon as nobody aboard wants the gun.
     Manned(Crew),
@@ -66,8 +111,27 @@ pub(crate) enum Duty {
 /// A player in one of its lives.
 type Life = (u16, u32);
 
+impl Duty {
+    /// The bot that has the post, or is on its way to it.
+    fn crew(&self) -> Option<Crew> {
+        match self {
+            Self::Open { .. } => None,
+            Self::Walking { crew, .. } | Self::Manned(crew) | Self::Yielding { crew, .. } => {
+                Some(*crew)
+            }
+        }
+    }
+}
+
+/// Why a bot did not get to a gun.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Failure {
+    crew: Crew,
+    reason: &'static str,
+}
+
 /// One gun, and who mans it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Post {
     /// The seat this post's role fills.
     pub seat: SeatIdentity,
@@ -82,9 +146,38 @@ pub(crate) struct Post {
     asked: Option<&'static str>,
     /// The refusals recorded since that last changed.
     refused: BTreeSet<&'static str>,
+    /// Until when the bot beside the bunker leaves the gun to players on foot.
+    waits_until: Option<Duration>,
+    /// The bots that could not get here in the life they are in.
+    unfit: BTreeSet<Crew>,
+    /// Those of them since a bot last boarded or the post last rested.
+    failures: Vec<Failure>,
 }
 
 impl Post {
+    fn new(seat: SeatIdentity, duty: Duty) -> Self {
+        Self {
+            seat,
+            duty,
+            declined: BTreeSet::new(),
+            aboard: BTreeSet::new(),
+            last_player: None,
+            asked: None,
+            refused: BTreeSet::new(),
+            waits_until: None,
+            unfit: BTreeSet::new(),
+            failures: Vec::new(),
+        }
+    }
+
+    /// The hospital the gun is on.
+    fn hospital(&self) -> Option<u16> {
+        match self.seat {
+            SeatIdentity::Bunker { index, .. } => index,
+            _ => None,
+        }
+    }
+
     /// The post now wants its bot to move for `reason`, or to stay.
     fn ask(&mut self, reason: Option<&'static str>) {
         if self.asked != reason {
@@ -112,25 +205,51 @@ struct Refusal {
 }
 
 /// Every post of the world.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Crews {
     posts: Vec<Post>,
+    /// The match's turrets have their posts.
+    built: bool,
+    /// When open posts next look for a bot.
+    pick_at: Duration,
 }
 
 impl Crews {
+    /// One open post for every turret of `world`.
+    pub(crate) fn for_world(world: &BunkerWorld) -> Self {
+        let guns = world
+            .hospitals()
+            .filter(|hospital| hospital.turret_qualified)
+            .map(|hospital| SeatIdentity::Bunker {
+                index: Some(hospital.index),
+                seat: GUN_SEAT,
+            });
+        let duty = Duty::Open {
+            retry_at: Duration::ZERO,
+        };
+        Self {
+            posts: guns.map(|seat| Post::new(seat, duty)).collect(),
+            built: true,
+            pick_at: Duration::ZERO,
+        }
+    }
+
     /// `crew` has just taken `seat`: the post is its own, and whoever declined
     /// the gun under the last crew is asked anew.
     pub(crate) fn man(&mut self, seat: SeatIdentity, crew: Crew) {
-        self.posts.retain(|post| post.seat != seat);
-        self.posts.push(Post {
-            seat,
-            duty: Duty::Manned(crew),
-            declined: BTreeSet::new(),
-            aboard: BTreeSet::new(),
-            last_player: None,
-            asked: None,
-            refused: BTreeSet::new(),
-        });
+        let post = Post::new(seat, Duty::Manned(crew));
+        match self.posts.iter_mut().find(|post| post.seat == seat) {
+            Some(own) => *own = post,
+            None => self.posts.push(post),
+        }
+    }
+
+    /// The post `bot` is at the gun or in a passenger seat of.
+    fn manned_by(&self, bot: u16) -> Option<(u16, Crew)> {
+        self.posts.iter().find_map(|post| match post.duty {
+            Duty::Manned(crew) if crew.bot == bot => Some((post.hospital()?, crew)),
+            _ => None,
+        })
     }
 
     /// `bot` was moved from its gun for a player.
@@ -147,6 +266,90 @@ impl Crews {
             }
         }
     }
+}
+
+/// A bot a post may have.
+struct Choice {
+    /// The post.
+    slot: usize,
+    crew: Crew,
+    squad: u16,
+    /// Its life did not start at the post's bunker.
+    from_elsewhere: bool,
+    /// It carries what heals others.
+    medic: bool,
+    /// As the crow flies, to the nearest exit.
+    distance_m: f64,
+}
+
+/// A bot's way to a gun, planned but not begun.
+struct Walk {
+    /// The bot, with its route.
+    target: development_target::Target,
+    goal: replication::CharacterPosition,
+    route_m: f64,
+}
+
+/// The life of a bot that has nothing to do that a walk to a gun, or the seat,
+/// must not cut into.
+fn free_for_crew(bot: &WorldBot) -> Option<u32> {
+    let runtime = bot.target.runtime?;
+    let free = !bot.on_crew_duty()
+        && bot.descent.is_none()
+        && bot.climb.is_none()
+        && dev_placement::bot::busy_with(bot).is_none()
+        && bot.medic_approach.is_none()
+        && bot.task.armed.is_none()
+        && bot.task.repair.is_none()
+        && !matches!(runtime.phase, BotPhase::Dead)
+        && runtime.physics_motion.is_some_and(|motion| motion.grounded)
+        && !runtime.navmesh_state.on_player
+        && !bot.target.registry_ground_recovery();
+    bot_seats::living(bot).ok().filter(|_| free)
+}
+
+/// Whether a bot with its feet at `position` may take the gun from there.
+fn can_board_from(
+    hospital: &IndexedHospital<'_>,
+    position: replication::CharacterPosition,
+    goal: replication::CharacterPosition,
+) -> bool {
+    hospital.within_mount_range(position)
+        || distance(point(position), point(goal)) <= BOARD_AT_GOAL_M
+}
+
+fn point(at: replication::CharacterPosition) -> [f64; 3] {
+    [at.x.into(), at.y.into(), at.z.into()]
+}
+
+fn position_of([x, y, z]: [f64; 3]) -> replication::CharacterPosition {
+    replication::CharacterPosition {
+        x: x as f32,
+        y: y as f32,
+        z: z as f32,
+    }
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (a - b).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Whether a gun refused with `code` can only not be had yet.
+fn must_wait(code: &str) -> bool {
+    matches!(
+        code,
+        "bot_seat_bot_busy" | "hospital_turret_publication_budget_exceeded"
+    )
+}
+
+/// The start of a record of what `crew` does at the gun of hospital `index`.
+fn crew_row(op: &str, crew: Crew, index: u16, now: Duration) -> Value {
+    json!({"op":op,"timestamp_ms":now.as_millis() as u64,"object_index":crew.bot,
+        "generation":crew.generation,"bunker_index":index})
 }
 
 /// The life a player is in, downed or not.
@@ -175,12 +378,11 @@ fn place(hospital: &IndexedHospital<'_>, actor: &Active, radius: f32) -> Option<
 }
 
 impl<W: Write> Engine<W> {
-    /// Bring every post up to date with where the players and its bot are now.
-    /// A post changes only once its bot's move is recorded and made.
+    /// Bring every post up to date with where the players and its bot are now,
+    /// then send bots to the open ones. A post changes only once its bot's move
+    /// is recorded and made.
     pub(crate) fn tick_bot_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
-        if self.bot_crews.posts.is_empty()
-            || !self.v212_bot_crews().turrets
-            || self.match_terminal.is_some()
+        if !self.v212_bot_crews().turrets
             || !self
                 .peers
                 .values()
@@ -189,12 +391,56 @@ impl<W: Write> Engine<W> {
         {
             return Ok(());
         }
+        if self.match_terminal.is_some() {
+            return self.stop_walkers(|_, _| true, "match_ended", now, wall);
+        }
+        self.build_posts();
         for slot in 0..self.bot_crews.posts.len() {
             let mut post = self.bot_crews.posts[slot].clone();
             self.advance_post(&mut post, now, wall)?;
             self.bot_crews.posts[slot] = post;
         }
-        Ok(())
+        self.send_gunners(now, wall)
+    }
+
+    /// Whether bots go to guns by themselves now.
+    fn crews_wanted(&self) -> bool {
+        self.match_started && matches!(self.match_profile().game_type, 1 | 2)
+    }
+
+    /// Give every turret of the match that clients know a post. One a request
+    /// has already put a bot at keeps its own.
+    fn build_posts(&mut self) {
+        if self.bot_crews.built || !self.crews_wanted() {
+            return;
+        }
+        let Some(world) = &self.bunker_world else {
+            return;
+        };
+        let mut crews = Crews::for_world(world);
+        // MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY: clients are sent one bunker.
+        let only = self
+            .v212
+            .and_then(|dialect| dialect.config().indices.vehicles().emplacement_only());
+        crews
+            .posts
+            .retain(|post| only.is_none_or(|(sent, _)| post.hospital() == Some(sent)));
+        for held in std::mem::take(&mut self.bot_crews.posts) {
+            crews.posts.retain(|post| post.seat != held.seat);
+            crews.posts.push(held);
+        }
+        crews.posts.sort_by_key(Post::hospital);
+        self.bot_crews = crews;
+    }
+
+    /// Forget every post, with the walks to them: the world is starting anew.
+    pub(crate) fn forget_crews(&mut self) {
+        self.bot_crews = Crews::default();
+        for bot in self.bot_registry.bots.values_mut() {
+            if std::mem::take(&mut bot.crew_walk) {
+                bot.target.stop_registry_move();
+            }
+        }
     }
 
     fn advance_post(
@@ -211,15 +457,42 @@ impl<W: Write> Engine<W> {
             return Ok(());
         };
         self.forget_declined(post, index);
-        let mut seated = None;
-        match post.duty {
-            Duty::Manned(crew) | Duty::Yielding { crew, .. } if self.crew_lives(crew) => {
-                seated = self.crew_seat(crew, index).map(|seat| (crew, seat));
+        if matches!(post.duty, Duty::Walking { .. }) {
+            self.advance_walk(post, (index, gun), now, wall)?;
+            if self.player_at(index, gun).is_none() {
+                self.rest_open_post(post, index, now);
             }
-            // The place it had given up stays the player's until then.
-            Duty::Yielding { until, .. } => post.duty = Duty::Open { retry_at: until },
-            Duty::Manned(_) => post.duty = Duty::Open { retry_at: now },
-            Duty::Open { .. } => {}
+            return Ok(());
+        }
+        let mut seated = None;
+        if let Duty::Manned(crew) | Duty::Yielding { crew, .. } = post.duty {
+            let lives = self.crew_lives(crew);
+            seated = self
+                .crew_seat(crew, index)
+                .filter(|_| lives)
+                .map(|seat| (crew, seat));
+            let open_from = match post.duty {
+                // It got out as it yielded. That time is still running.
+                Duty::Yielding { .. } if lives => None,
+                // The place it had given up stays the player's until then.
+                Duty::Yielding { until, .. } => Some(until),
+                _ => Some(now.saturating_add(YIELD)),
+            };
+            if let Some(retry_at) = open_from.filter(|_| seated.is_none()) {
+                self.record_release(post, crew, self.crew_loss(crew), now, wall)?;
+                post.duty = Duty::Open { retry_at };
+            }
+        }
+        if let Some((crew, _)) = seated
+            && let Some(reason) = self.dismissal(crew, index)
+        {
+            post.ask(Some(reason));
+            if !self.crew_gives_way(post, crew, false, reason, now, wall)? {
+                return Ok(());
+            }
+            let retry_at = now.saturating_add(YIELD);
+            post.duty = Duty::Open { retry_at };
+            seated = None;
         }
         if let Some(player) = self.player_at(index, gun) {
             post.last_player = Some(player);
@@ -228,6 +501,11 @@ impl<W: Write> Engine<W> {
                 && !self.crew_gives_way(post, crew, false, "player_took_gun", now, wall)?
             {
                 return Ok(());
+            }
+            if seated.is_none()
+                && let Some(crew) = post.duty.crew()
+            {
+                self.record_release(post, crew, "player_took_gun", now, wall)?;
             }
             post.duty = Duty::Open { retry_at: NEVER };
             return Ok(());
@@ -243,22 +521,21 @@ impl<W: Write> Engine<W> {
             kept_off,
         } = self.wanted(post, index, gun, now);
         let yielding_anew = now.saturating_add(YIELD);
-        if let Duty::Yielding { crew, until } = &mut post.duty {
+        if let Duty::Yielding { crew, until } = post.duty {
             if got_out {
-                *until = yielding_anew;
-            } else if *until <= now {
+                let until = yielding_anew;
+                post.duty = Duty::Yielding { crew, until };
+            } else if until <= now {
                 post.declined.extend(near.iter().copied());
-                post.duty = match seated {
-                    Some(_) => Duty::Manned(*crew),
-                    None => Duty::Open { retry_at: now },
-                };
+                if seated.is_some() {
+                    post.duty = Duty::Manned(crew);
+                } else {
+                    self.record_release(post, crew, self.crew_loss(crew), now, wall)?;
+                    post.duty = Duty::Open { retry_at: now };
+                }
             }
         }
         match (post.duty, seated) {
-            (Duty::Manned(_), None) => {
-                post.ask(None);
-                post.duty = Duty::Open { retry_at: now };
-            }
             (Duty::Manned(crew), Some((_, seat))) => {
                 let near_wants = near.iter().any(|player| !post.declined.contains(player));
                 let wanted = near_wants || kept_off;
@@ -281,10 +558,545 @@ impl<W: Write> Engine<W> {
                     self.return_to_gun(post, crew, (index, gun), now, wall)?;
                 }
             }
-            (Duty::Yielding { .. } | Duty::Open { .. }, _) => post.ask(None),
+            _ => post.ask(None),
         }
         self.rest_open_post(post, index, now);
         Ok(())
+    }
+
+    /// Why a bot seated in hospital `index` must go back to its other work.
+    fn dismissal(&self, crew: Crew, index: u16) -> Option<&'static str> {
+        let bot = self.bot_registry.bots.get(&crew.bot)?;
+        let hospital = self.bunker_world.as_ref()?.hospital(index)?;
+        let squad = bot.target.squad;
+        if hospital.team != squad.team() || hospital.faction != bot.target.faction {
+            Some("side_changed")
+        } else if self.follows_order(squad.squad_index()) {
+            Some("squad_order")
+        } else if !hospital.turret_operational {
+            Some("gun_unavailable")
+        } else {
+            None
+        }
+    }
+
+    /// Whether `squad` is following its player leader's order.
+    fn follows_order(&self, squad: u16) -> bool {
+        let orders = &self.bot_registry.director.squad_orders;
+        orders.ordered.contains(&squad)
+    }
+
+    /// How a post lost a bot that is no longer in its seat or on its way.
+    fn crew_loss(&self, crew: Crew) -> &'static str {
+        match self.bot_registry.bots.get(&crew.bot) {
+            None => "removed",
+            Some(bot) if bot_seats::living(bot) != Ok(crew.generation) => "died",
+            Some(_) => "left_bunker",
+        }
+    }
+
+    /// Follow a post's bot to the bunker, until it boards or its walk ends.
+    fn advance_walk(
+        &mut self,
+        post: &mut Post,
+        (index, gun): (u16, u8),
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let Duty::Walking {
+            crew,
+            goal,
+            mut best_distance_m,
+            mut progress_at,
+        } = post.duty
+        else {
+            return Ok(());
+        };
+        let Wanted { near, kept_off, .. } = self.wanted(post, index, gun, now);
+        let player = self.player_at(index, gun);
+        let players = match player {
+            Some(_) => Some("player_took_gun"),
+            None => kept_off.then_some("player_aboard"),
+        };
+        if let Some(reason) = self.walk_end(crew, index, now).or(players) {
+            self.end_walk(post, crew, reason, now, wall)?;
+            post.last_player = player.or(post.last_player);
+            let retry_at = if player.is_some() { NEVER } else { now };
+            post.duty = Duty::Open { retry_at };
+            return Ok(());
+        }
+        match self.walk_left(crew.bot, index, goal) {
+            Some(left_m) => {
+                // Stopping to fight is not being stuck.
+                let paused = self.bot_perception.holds(crew.bot);
+                if paused || left_m + PROGRESS_M < best_distance_m {
+                    best_distance_m = best_distance_m.min(left_m);
+                    progress_at = now;
+                } else if now.saturating_sub(progress_at) >= STALL {
+                    self.end_walk(post, crew, "no_progress", now, wall)?;
+                    return self.fail_to_reach(post, crew, "no_progress", now, wall);
+                }
+            }
+            None => {
+                progress_at = now;
+                if let Some(bot) = self.bot_registry.bots.get_mut(&crew.bot) {
+                    bot.target.stop_registry_move();
+                }
+                let asked = |post: &Post| near.iter().any(|player| !post.declined.contains(player));
+                if asked(post) {
+                    let until = *post.waits_until.get_or_insert(now.saturating_add(YIELD));
+                    if until <= now {
+                        post.declined.extend(near.iter().copied());
+                    }
+                }
+                if !asked(post) {
+                    return self.board_gun(post, crew, (index, gun), now, wall);
+                }
+            }
+        }
+        post.duty = Duty::Walking {
+            crew,
+            goal,
+            best_distance_m,
+            progress_at,
+        };
+        Ok(())
+    }
+
+    /// Why a bot on its way to the gun of hospital `index` must give it up,
+    /// whatever the players there do.
+    fn walk_end(&self, crew: Crew, index: u16, now: Duration) -> Option<&'static str> {
+        if !self.crew_lives(crew) {
+            return Some(self.crew_loss(crew));
+        }
+        let bot = self.bot_registry.bots.get(&crew.bot)?;
+        let spent = self
+            .bunker_world
+            .as_ref()
+            .and_then(|world| world.hospital_turrets.get(&index))
+            .is_none_or(hospital_turrets::Runtime::bot_grants_exhausted);
+        if bot.dev_held {
+            Some("dev_hold")
+        } else if !self.round_combat_allowed(now) {
+            Some("match_ended")
+        } else if dev_placement::bot::busy_with(bot).is_some() {
+            Some("other_work")
+        } else if spent {
+            Some("gun_unavailable")
+        } else {
+            self.dismissal(crew, index)
+        }
+    }
+
+    /// How far `bot` still has to walk to `goal`, or None where it can board.
+    fn walk_left(&self, bot: u16, index: u16, goal: replication::CharacterPosition) -> Option<f64> {
+        let hospital = self.bunker_world.as_ref()?.hospital(index)?;
+        let target = &self.bot_registry.bots.get(&bot)?.target;
+        let position = target.runtime?.position;
+        (!can_board_from(&hospital, position, goal)).then(|| {
+            let straight = distance(point(position), point(goal));
+            target.registry_route_remaining().unwrap_or(straight)
+        })
+    }
+
+    /// Seat a bot that has reached the bunker at its gun.
+    fn board_gun(
+        &mut self,
+        post: &mut Post,
+        crew: Crew,
+        (index, gun): (u16, u8),
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let reason = "sent_to_gun";
+        post.ask(Some(reason));
+        let boarding = match self.plan_boarding(crew.bot, index, gun, now) {
+            Ok(boarding) => boarding,
+            Err(code) if must_wait(code) => {
+                let refusal = Refusal {
+                    to_seat: Some(gun),
+                    reason,
+                    code,
+                };
+                return self.note_refusal(post, crew, &refusal, now, wall);
+            }
+            Err(_) => {
+                self.end_walk(post, crew, "gun_unavailable", now, wall)?;
+                let retry_at = now.saturating_add(YIELD);
+                post.duty = Duty::Open { retry_at };
+                return Ok(());
+            }
+        };
+        let row = crew_row("bot_crew_boarded", crew, index, now);
+        self.record(row, wall)?;
+        self.board_bot(boarding, reason, now, wall)?;
+        self.release_walker(crew, now);
+        // Whoever declined the gun while the bot waited still does.
+        post.duty = Duty::Manned(crew);
+        post.failures.clear();
+        Ok(())
+    }
+
+    /// Record that `crew` stops walking to `post`, and send it back to its
+    /// other work.
+    fn end_walk(
+        &mut self,
+        post: &Post,
+        crew: Crew,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        self.record_release(post, crew, reason, now, wall)?;
+        self.release_walker(crew, now);
+        Ok(())
+    }
+
+    fn release_walker(&mut self, crew: Crew, now: Duration) {
+        let registry = &mut self.bot_registry;
+        let autonomous = registry.config.as_ref().is_some_and(|c| c.autonomous);
+        let Some(bot) = registry.bots.get_mut(&crew.bot).filter(|bot| {
+            let runtime = bot.target.runtime;
+            runtime.is_some_and(|runtime| runtime.generation == crew.generation)
+        }) else {
+            return;
+        };
+        bot.crew_walk = false;
+        if bot.health > 0 {
+            bot.target.stop_registry_move();
+            bot.task.resume_after_supply(now);
+            // A bot of a fixed-goal population walks to its own goal again.
+            bot.move_attempted = autonomous;
+        }
+    }
+
+    /// End every walk `ends` picks.
+    pub(crate) fn stop_walkers(
+        &mut self,
+        ends: impl Fn(SeatIdentity, Crew) -> bool,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        for slot in 0..self.bot_crews.posts.len() {
+            let Duty::Walking { crew, .. } = self.bot_crews.posts[slot].duty else {
+                continue;
+            };
+            if ends(self.bot_crews.posts[slot].seat, crew) {
+                let mut post = self.bot_crews.posts[slot].clone();
+                self.end_walk(&post, crew, reason, now, wall)?;
+                post.duty = Duty::Open { retry_at: now };
+                self.bot_crews.posts[slot] = post;
+            }
+        }
+        Ok(())
+    }
+
+    /// `crew` cannot get to `post`: it is not sent there again in this life.
+    /// After [`FAILURES_TO_REST`] bots the post rests.
+    fn fail_to_reach(
+        &mut self,
+        post: &mut Post,
+        crew: Crew,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        post.unfit.insert(crew);
+        post.failures.retain(|failure| failure.crew.bot != crew.bot);
+        post.failures.push(Failure { crew, reason });
+        post.duty = Duty::Open { retry_at: now };
+        if post.failures.len() < FAILURES_TO_REST {
+            return Ok(());
+        }
+        let failures: Vec<_> = post
+            .failures
+            .drain(..)
+            .map(|Failure { crew, reason }| {
+                json!({"object_index":crew.bot,"generation":crew.generation,"reason":reason})
+            })
+            .collect();
+        self.record(
+            json!({"op":"bot_crew_unreachable","timestamp_ms":now.as_millis() as u64,
+                "bunker_index":post.hospital(),"failures":failures,
+                "rest_ms":UNREACHABLE_REST.as_millis() as u64}),
+            wall,
+        )?;
+        let retry_at = now.saturating_add(UNREACHABLE_REST);
+        post.duty = Duty::Open { retry_at };
+        Ok(())
+    }
+
+    /// Send a bot to each open post, trying no more than [`TRIES_PER_TICK`].
+    /// A squad gives a second gunner only to a post no other squad has one for.
+    fn send_gunners(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
+        if now < self.bot_crews.pick_at || !self.crews_wanted() || !self.round_combat_allowed(now) {
+            return Ok(());
+        }
+        let Some(mesh) = self.navmesh_world.clone() else {
+            return Ok(());
+        };
+        let choices = self.gunner_choices(now);
+        let mut squads: BTreeSet<_> = self
+            .bot_crews
+            .posts
+            .iter()
+            .filter_map(|post| self.bot_registry.bots.get(&post.duty.crew()?.bot))
+            .map(|bot| bot.target.squad.squad_index())
+            .collect();
+        let mut sent = BTreeSet::new();
+        let mut tries = 0;
+        for second_gunner in [false, true] {
+            for choice in &choices {
+                let post = &self.bot_crews.posts[choice.slot];
+                if !matches!(post.duty, Duty::Open { retry_at } if retry_at <= now)
+                    || post.unfit.contains(&choice.crew)
+                    || sent.contains(&choice.crew.bot)
+                    || (!second_gunner && squads.contains(&choice.squad))
+                {
+                    continue;
+                }
+                if tries == TRIES_PER_TICK {
+                    // The rest have their turn in the next tick.
+                    return Ok(());
+                }
+                tries += 1;
+                let mut post = post.clone();
+                if self.send_gunner(&mut post, choice, &mesh, now, wall)? {
+                    squads.insert(choice.squad);
+                    sent.insert(choice.crew.bot);
+                }
+                self.bot_crews.posts[choice.slot] = post;
+            }
+        }
+        self.bot_crews.pick_at = now.saturating_add(PICK_EVERY);
+        Ok(())
+    }
+
+    /// The bots each open post may have, best first.
+    fn gunner_choices(&mut self, now: Duration) -> Vec<Choice> {
+        let slots: Vec<_> = (0..self.bot_crews.posts.len())
+            .filter(|&slot| self.awaits_gunner(&self.bot_crews.posts[slot], now))
+            .collect();
+        for &slot in &slots {
+            let mut unfit = std::mem::take(&mut self.bot_crews.posts[slot].unfit);
+            unfit.retain(|&crew| self.crew_lives(crew));
+            self.bot_crews.posts[slot].unfit = unfit;
+        }
+        let Some(world) = self.bunker_world.as_ref().filter(|_| !slots.is_empty()) else {
+            return Vec::new();
+        };
+        let posts: Vec<_> = slots
+            .iter()
+            .filter_map(|&slot| {
+                Some((
+                    slot,
+                    world.hospital(self.bot_crews.posts[slot].hospital()?)?,
+                ))
+            })
+            .collect();
+        let busy: BTreeSet<_> = self
+            .bot_crews
+            .posts
+            .iter()
+            .filter_map(|post| Some(post.duty.crew()?.bot))
+            .collect();
+        let team_item = bot_healing::team_item(&self.item_catalog);
+        let mut choices = Vec::new();
+        for (&id, bot) in &self.bot_registry.bots {
+            let squad = bot.target.squad;
+            let Some(generation) = free_for_crew(bot)
+                .filter(|_| !busy.contains(&id) && !self.follows_order(squad.squad_index()))
+            else {
+                continue;
+            };
+            let crew = Crew {
+                bot: id,
+                generation,
+            };
+            let here = point(bot.target.position);
+            // Medkits are looked for only in kits that matter.
+            let mut medic = None;
+            for (slot, hospital) in &posts {
+                if hospital.team != squad.team()
+                    || hospital.faction != bot.target.faction
+                    || self.bot_crews.posts[*slot].unfit.contains(&crew)
+                {
+                    continue;
+                }
+                let distance_m = hospital
+                    .exit_policy
+                    .candidate_positions()
+                    .map(|exit| distance(here, point(exit)))
+                    .fold(f64::INFINITY, f64::min);
+                if distance_m > MAX_ROUTE_M {
+                    continue;
+                }
+                let medic = *medic.get_or_insert_with(|| {
+                    team_item.is_some_and(|item| {
+                        bot_healing::medkit_slot(&self.item_catalog, item, &bot.target.loadout)
+                            .is_some()
+                    })
+                });
+                choices.push(Choice {
+                    slot: *slot,
+                    crew,
+                    squad: squad.squad_index(),
+                    from_elsewhere: bot.life_spawn != Some(hospital.spawn_index),
+                    medic,
+                    distance_m,
+                });
+            }
+        }
+        choices.sort_by(|a, b| {
+            (a.from_elsewhere, a.medic)
+                .cmp(&(b.from_elsewhere, b.medic))
+                .then(a.distance_m.total_cmp(&b.distance_m))
+                .then((a.crew.bot, a.slot).cmp(&(b.crew.bot, b.slot)))
+        });
+        choices
+    }
+
+    /// Whether a bot may be sent to `post` now.
+    fn awaits_gunner(&self, post: &Post, now: Duration) -> bool {
+        let SeatIdentity::Bunker {
+            index: Some(index),
+            seat: gun,
+        } = post.seat
+        else {
+            return false;
+        };
+        let Some(world) = &self.bunker_world else {
+            return false;
+        };
+        let Some(hospital) = world.hospital(index) else {
+            return false;
+        };
+        // A turret without grants left for bots keeps its post at `NEVER`.
+        matches!(post.duty, Duty::Open { retry_at } if retry_at <= now)
+            && hospital.turret_operational
+            && self.bunker_occupants(index, Count::Everyone).count()
+                < usize::from(hospital.max_occupancy)
+            && !self
+                .players_wanting(index, gun, now)
+                .any(|(_, place)| place == Place::Aboard)
+    }
+
+    /// Set the chosen bot on its way to `post`. Returns whether it went.
+    fn send_gunner(
+        &mut self,
+        post: &mut Post,
+        choice: &Choice,
+        mesh: &std::sync::Arc<navmesh::NavMesh>,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        let Some(index) = post.hospital() else {
+            return Ok(false);
+        };
+        let crew = choice.crew;
+        let Walk {
+            target,
+            goal,
+            route_m,
+        } = match self.plan_walk(crew.bot, index, mesh, now) {
+            Ok(walk) => walk,
+            Err(reason) => {
+                self.fail_to_reach(post, crew, reason, now, wall)?;
+                return Ok(false);
+            }
+        };
+        let mut row = crew_row("bot_crew_assigned", crew, index, now);
+        row["squad_index"] = json!(choice.squad);
+        row["spawned_there"] = json!(!choice.from_elsewhere);
+        row["goal"] = json!(goal);
+        row["route_m"] = json!(route_m);
+        // As for a seat, what the walk ends goes in the same record.
+        let ended: Vec<_> = self.drop_cover_receipt(crew.bot, now).into_iter().collect();
+        row["ended"] = json!(ended);
+        self.record(row, wall)?;
+        self.drop_cover(crew.bot, now);
+        if let Some(bot) = self.bot_registry.bots.get_mut(&crew.bot) {
+            bot.target = target;
+            bot.crew_walk = true;
+            bot.move_attempted = true;
+        }
+        post.duty = Duty::Walking {
+            crew,
+            goal,
+            best_distance_m: route_m,
+            progress_at: now,
+        };
+        post.declined.clear();
+        post.waits_until = None;
+        post.ask(None);
+        Ok(true)
+    }
+
+    /// The way of `bot` to the nearest place people get out of hospital `index`
+    /// at that it can walk to, or why there is none.
+    fn plan_walk(
+        &self,
+        bot: u16,
+        index: u16,
+        mesh: &std::sync::Arc<navmesh::NavMesh>,
+        now: Duration,
+    ) -> Result<Walk, &'static str> {
+        let world = self.bunker_world.as_ref().ok_or("bunker_missing")?;
+        let hospital = world.hospital(index).ok_or("bunker_missing")?;
+        let held = self.bot_registry.bots.get(&bot).ok_or("removed")?;
+        let position = held.target.runtime.ok_or("died")?.position;
+        let here = point(position);
+        let mut exits: Vec<_> = hospital.exit_policy.candidate_positions().collect();
+        exits.sort_by(|a, b| distance(here, point(*a)).total_cmp(&distance(here, point(*b))));
+        let own = mesh.component_id(here).map_err(|_| "bot_off_navmesh")?;
+        let goal = exits
+            .into_iter()
+            .find(|exit| matches!(mesh.component_id(point(*exit)), Ok(id) if id == own))
+            .ok_or("no_exit_on_foot")?;
+        let mut target = held.target.clone();
+        target.stop_registry_move();
+        if can_board_from(&hospital, position, goal) {
+            let route_m = 0.;
+            return Ok(Walk {
+                target,
+                goal,
+                route_m,
+            });
+        }
+        let config = self.bot_registry.config.as_ref();
+        let slot = config.and_then(|config| config.slots.get(held.slot));
+        target.begin_registry_move(
+            mesh.clone(),
+            self.map_name(),
+            BotMove {
+                mode: BotMoveMode::Navmesh,
+                destination: goal,
+                duration_ms: 120_000,
+                update_ms: 250,
+                yaw: None,
+                sprint: slot.is_some_and(|slot| slot.sprint),
+            },
+            now,
+            held.health,
+            self.fall_damage_rules.as_ref(),
+        )?;
+        let route = target.registry_route().ok_or("no_route")?;
+        let route_m = route.length_m;
+        // It would hold no permit for a passage, and wait at it for good.
+        if route.waypoint_drop_ids.iter().any(Option::is_some) {
+            Err("route_through_passage")
+        } else if route_m > MAX_ROUTE_M {
+            Err("route_too_long")
+        } else if !can_board_from(&hospital, position_of(route.projected_goal), goal) {
+            Err("exit_off_navmesh")
+        } else {
+            Ok(Walk {
+                target,
+                goal,
+                route_m,
+            })
+        }
     }
 
     /// Look for the players who want the post's gun, and remember who is aboard.
@@ -315,9 +1127,12 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<(), &'static str> {
         let reason = "gun_not_taken";
-        let code = match self.seat_bot(crew.bot, index, gun, reason, now, wall) {
-            Ok(()) => return Ok(()),
-            Err(code) if self.failed => return Err(code),
+        let code = match self.plan_boarding(crew.bot, index, gun, now) {
+            Ok(boarding) => {
+                let row = crew_row("bot_crew_returned", crew, index, now);
+                self.record(row, wall)?;
+                return self.board_bot(boarding, reason, now, wall);
+            }
             Err(code) => code,
         };
         let refusal = Refusal {
@@ -326,17 +1141,18 @@ impl<W: Write> Engine<W> {
             code,
         };
         self.note_refusal(post, crew, &refusal, now, wall)?;
-        let must_wait = matches!(
-            code,
-            "bot_seat_bot_busy" | "hospital_turret_publication_budget_exceeded"
-        );
-        if !must_wait && self.crew_gives_way(post, crew, false, "gun_unavailable", now, wall)? {
-            post.duty = Duty::Open { retry_at: now };
+        if !must_wait(code)
+            && self.crew_gives_way(post, crew, false, "gun_unavailable", now, wall)?
+        {
+            let retry_at = now.saturating_add(YIELD);
+            post.duty = Duty::Open { retry_at };
         }
         Ok(())
     }
 
-    /// [`Self::bot_gives_way`] for a post's bot. Returns whether it moved.
+    /// Move a post's bot off its seat for `reason`: to a free passenger seat if
+    /// it `may_stay`, else out on foot, where its duty is over. Returns whether
+    /// it moved.
     fn crew_gives_way(
         &mut self,
         post: &mut Post,
@@ -346,22 +1162,76 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<bool, &'static str> {
-        let SeatIdentity::Bunker {
-            index: Some(index), ..
-        } = post.seat
-        else {
+        let Some(index) = post.hospital() else {
             return Ok(false);
         };
-        let refused = self.bot_gives_way(crew.bot, index, may_stay, reason, now, wall)?;
-        if let Some(code) = refused {
-            let refusal = Refusal {
-                to_seat: None,
-                reason,
-                code,
-            };
-            self.note_refusal(post, crew, &refusal, now, wall)?;
+        match self.plan_giving_way(crew.bot, index, may_stay, now) {
+            Ok(way) => {
+                if may_stay {
+                    self.record_yield((index, crew), &way, reason, now, wall)?;
+                } else {
+                    self.record_release(post, crew, reason, now, wall)?;
+                }
+                self.give_way(way, reason, now, wall)?;
+                Ok(true)
+            }
+            Err(code) => {
+                let refusal = Refusal {
+                    to_seat: None,
+                    reason,
+                    code,
+                };
+                self.note_refusal(post, crew, &refusal, now, wall)?;
+                Ok(false)
+            }
         }
-        Ok(refused.is_none())
+    }
+
+    /// Record that a post's bot, if `bot` is one, leaves the gun by `way` for
+    /// the player who asked.
+    pub(crate) fn record_requested_yield(
+        &mut self,
+        bot: u16,
+        way: &WayOut,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        match self.bot_crews.manned_by(bot) {
+            Some(post) => self.record_yield(post, way, reason, now, wall),
+            None => Ok(()),
+        }
+    }
+
+    fn record_yield(
+        &mut self,
+        (index, crew): (u16, Crew),
+        way: &WayOut,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let mut row = crew_row("bot_crew_yielded", crew, index, now);
+        row["to_seat"] = json!(way.seat());
+        row["reason"] = json!(reason);
+        self.record(row, wall)
+    }
+
+    /// Record that `crew` no longer has `post`.
+    fn record_release(
+        &mut self,
+        post: &Post,
+        crew: Crew,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let Some(index) = post.hospital() else {
+            return Ok(());
+        };
+        let mut row = crew_row("bot_crew_released", crew, index, now);
+        row["reason"] = json!(reason);
+        self.record(row, wall)
     }
 
     /// Record why `bot` cannot make room for the player who asked, if it is a
@@ -404,10 +1274,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        let SeatIdentity::Bunker {
-            index: Some(index), ..
-        } = post.seat
-        else {
+        let Some(index) = post.hospital() else {
             return Ok(());
         };
         if post.refused.contains(refusal.code) {
@@ -531,12 +1398,7 @@ impl<W: Write> Engine<W> {
         let (Duty::Manned(crew) | Duty::Yielding { crew, .. }) = post.duty else {
             return None;
         };
-        let SeatIdentity::Bunker {
-            index: Some(index), ..
-        } = post.seat
-        else {
-            return None;
-        };
+        let index = post.hospital()?;
         (self.crew_lives(crew) && self.crew_seat(crew, index).is_some()).then_some(crew)
     }
 

@@ -1,14 +1,16 @@
-//! SYNTHETIC gunners who make room for players. Nothing sends a bot to a gun
-//! yet, so each test gives it the post itself.
+//! SYNTHETIC gunners who walk to their guns and make room for players. Without
+//! a navmesh nothing sends a bot to a gun: tests of what happens there give a
+//! bot the post themselves (`man`).
 use super::*;
 use crate::{
     bot_seats::tests::{
-        at, clear_queue, crewmate, fixture, life as bot_life, position, records, turret, world,
+        at, clear_queue, crewmate, fixture, life as bot_life, position, records, stand, turret,
+        world,
     },
     seated_death::tests::{Terminal, decode},
     spawn_progression::dispatch,
     structures::domination_bunker_seat_tests::{
-        destroy_hospital as destroy, empty_health, fixture_for_mode, place_exit,
+        destroy_hospital as destroy, empty_health, fixture_for_mode, place_exit, place_hospital,
     },
 };
 
@@ -28,6 +30,7 @@ type World = Engine<Vec<u8>>;
 fn manned(game_type: u8) -> (World, u16) {
     let (mut engine, bot) = fixture(game_type);
     walk(&mut engine, 20.);
+    engine.build_posts();
     man(&mut engine, bot, 900);
     clear_queue(&mut engine);
     (engine, bot)
@@ -114,11 +117,23 @@ pub(crate) fn player_seat(engine: &World) -> Option<(u16, u8)> {
     actor.mounted_bunker.zip(actor.mounted_seat)
 }
 
+/// What the bot of hospital 5's gun does.
 pub(crate) fn duty(engine: &World) -> Duty {
-    let [post] = &engine.bot_crews.posts[..] else {
-        panic!("one post")
-    };
-    post.duty
+    post(engine, 5).duty
+}
+
+/// The post at the gun of hospital `index`.
+fn post(engine: &World, index: u16) -> &Post {
+    let mut own = engine.bot_crews.posts.iter().filter(|post| {
+        let gun = SeatIdentity::Bunker {
+            index: Some(index),
+            seat: 0,
+        };
+        post.seat == gun
+    });
+    let found = own.next().expect("a post");
+    assert!(own.next().is_none(), "one post for hospital {index}");
+    found
 }
 
 pub(crate) fn yielding(engine: &World) -> bool {
@@ -534,7 +549,12 @@ fn within_five_metres_on_foot_the_bot_yields_and_beyond_it_does_not() {
         walk(&mut engine, distance);
         change(&mut engine);
         tick(&mut engine, 1000);
-        let seat = if yields { Some(1) } else { Some(0) };
+        let seat = match who {
+            // There is nothing to man there.
+            "at a wrecked turret" | "at a destroyed bunker" => None,
+            _ if yields => Some(1),
+            _ => Some(0),
+        };
         assert_eq!(bot_seat(&engine, bot), seat, "{who}");
         assert_eq!(yielding(&engine), yields, "{who}");
     }
@@ -775,7 +795,14 @@ fn a_bot_that_had_to_get_out_stays_out_while_players_are_aboard() {
     let (mut engine, bot, _) = full(11, false);
     board(&mut engine, 5, 12, 1000);
     assert_eq!(bot_seat(&engine, bot), None);
-    keeps_off(&mut engine, bot, None, 1050, 30_000);
+    keeps_off(&mut engine, bot, None, 1050, 11_000);
+    // Its time to come back is over: the post is no longer its own.
+    tick(&mut engine, 11_000);
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, bot, "left_bunker".into())]
+    );
+    keeps_off(&mut engine, bot, None, 11_050, 30_000);
     // It is at work, and the post has no bot, also once a seat is free.
     assert!(matches!(duty(&engine), Duty::Open { .. }));
     leave(&mut engine, 30_000);
@@ -1225,7 +1252,7 @@ fn a_yielding_bot_stays_out_when_a_player_took_the_gun() {
         assert_eq!(open_from(&engine), at(due), "{stops_at} m");
         assert_eq!(bot_seat(&engine, bot), None, "nothing sends it back");
         // It is over: the same player no longer holds the post up.
-        assert_eq!(engine.bot_crews.posts[0].last_player, None);
+        assert_eq!(post(&engine, 5).last_player, None);
     }
     // A player who moves to a passenger seat has left the gun, but is not away.
     let (mut engine, _) = manned(2);
@@ -1352,7 +1379,7 @@ fn a_refused_record_changes_no_seat_grant_post_or_queue() {
 #[test]
 fn a_post_whose_bot_is_gone_is_open() {
     type Loss = fn(&mut World, u16);
-    let losses: [(&str, Loss); 4] = [
+    let losses: [(&str, Loss); 3] = [
         ("dead", |engine, bot| {
             let generation = bot_life(engine, bot);
             let dead = replication::CharacterDamage {
@@ -1372,13 +1399,12 @@ fn a_post_whose_bot_is_gone_is_open() {
             let held = engine.bot_registry.bots.get_mut(&bot).unwrap();
             held.target.runtime.as_mut().unwrap().generation += 1;
         }),
-        ("reset", |engine, _| engine.clear_seated_bots()),
     ];
     for (why, lose) in losses {
         let (mut engine, bot) = manned(2);
         lose(&mut engine, bot);
         tick(&mut engine, 2050);
-        assert_eq!(open_from(&engine), at(2050), "{why}");
+        assert_eq!(open_from(&engine), at(12_050), "{why}");
         // While it yields, the gun is still left to the player until the end.
         let (mut engine, bot) = manned(2);
         walk(&mut engine, 4.);
@@ -1808,5 +1834,1333 @@ fn every_client_sees_the_bot_leave_before_the_player_sits_down() {
     assert!(left < seated, "{order:?}");
     for id in [&ready, &loading] {
         assert_eq!(told(id).last().unwrap().bunker, Some((5, PLAYER, PLAYER)));
+    }
+}
+
+// ---- Going to a gun ------------------------------------------------------
+
+/// The first of [`staffed`]'s bots.
+const FIRST: u16 = 20;
+/// [`staffed`]'s objective.
+const LANE: u16 = 10;
+/// Where bots of the bunkers' side stand: three squads, all over the floor.
+pub(crate) const DEFENDERS: [(u16, f32, f32); 6] = [
+    (16, 8., 20.),
+    (16, 8., 24.),
+    (17, 30., 30.),
+    (17, 30., 34.),
+    (18, 10., 40.),
+    (18, 10., 44.),
+];
+const ATTACKERS: [(u16, f32, f32); 2] = [(0, 55., 55.), (0, 55., 50.)];
+
+/// Hospitals 5 at (20, 20) and 6 at (40, 40), whose exits are 2 m along +x and
+/// whose mount points are 1.5 m up, on a floor bots can walk. `bots` stand on
+/// it as (squad, x, z), numbered from [`FIRST`]. Every squad's objective is at
+/// (50, 10). The player is on foot, far from both.
+pub(crate) fn staffed(game_type: u8, bots: &[(u16, f32, f32)]) -> World {
+    staffed_on(game_type, bots, &[[1., 1., 59., 59.]])
+}
+
+/// [`staffed`], with bots walking only on `patches`: (min x, min z, max x,
+/// max z).
+fn staffed_on(game_type: u8, bots: &[(u16, f32, f32)], patches: &[[f32; 4]]) -> World {
+    let (mut engine, donor) = fixture(game_type);
+    for (hospital, x) in [(5, 20.), (6, 40.)] {
+        place_hospital(&mut engine, hospital, [x, 1.5, x]);
+        place_exit(&mut engine, hospital, [x, 0., x]);
+    }
+    let map = engine.map_name().to_owned();
+    let mesh = floor_mesh(engine.collision_world.as_ref().unwrap(), &map, patches);
+    let mut engine = engine.with_navmesh_world(mesh);
+    let donor = engine.bot_registry.bots.remove(&donor).unwrap();
+    engine.bot_registry.bots.clear();
+    for (slot, &(squad, x, z)) in bots.iter().enumerate() {
+        let index = FIRST + slot as u16;
+        let mut bot = donor.clone();
+        bot.target.object_index = index;
+        bot.target.squad = replication::SquadAddress::from_index(squad).unwrap();
+        bot.slot = slot;
+        assert!(engine.bot_registry.bots.insert(index, bot).is_none());
+        // At the height the terrain holds a body, so it can walk at once.
+        stand(&mut engine, index, [x, 0.005, z]);
+    }
+    // No more places than bots, so none joins them.
+    bot_registry::identity_tests::adopt_population(&mut engine, 16);
+    let slots: Vec<_> = bots
+        .iter()
+        .map(|&(squad, x, z)| {
+            json!({"team":squad / 16,"squad":squad,"position":{"x":x,"y":0.,"z":z}})
+        })
+        .collect();
+    let mut config: bot_registry::BotPopulation = serde_json::from_value(json!({
+        "format":"mag_bot_population_v1","map_name":map,"autonomous":true,
+        "firearms":{"enabled":false},"slots":slots}))
+    .unwrap();
+    let mut policy = bot_objectives::ObjectivePolicy::bundled();
+    // What bots do must not depend on how fast this machine is.
+    policy.planning_slice_us = u64::MAX;
+    policy.wave_planning_slice_us = u64::MAX;
+    config.objective_policy = Some(policy);
+    engine.bot_registry.config = Some(config);
+    let catalog = objectives(&map, game_type);
+    engine.objective_world = Some(objective_control::ObjectiveWorld::new(&catalog));
+    engine.objective_catalog = Some(catalog);
+    walk_to(&mut engine, [55., 0., 5.]);
+    clear_queue(&mut engine);
+    engine
+}
+
+fn objectives(map: &str, game_type: u8) -> objective_catalog::ObjectiveCatalog {
+    let squads: Vec<_> = (0..32)
+        .map(|squad| {
+            json!({"team":squad / 16,"squad_index":squad,"initial_objective_index":LANE,
+                "authored_objectives":[{"object_index":LANE,"order":1}]})
+        })
+        .collect();
+    serde_json::from_value(
+        json!({"schema_version":1,"format":"mag_retail_objective_catalog",
+        "application_id":20231,"protocol":protocol::ProtocolInfo::RETAIL_PROTOCOL,
+        "game_type":game_type,"map_name":map,"entity_family":12,"network_type":12,
+        "source":{"authored_catalog_sha256":"0".repeat(64),
+            "binding_capture_sha256":"1".repeat(64),"startup_proof_sha256":"2".repeat(64),
+            "source_image_sha256":"3".repeat(64),
+            "capture_qualification":"bounded_concurrent_token_slot_capture"},
+        "objects":[{"token":"0x0000000a","object_index":LANE,"initial_state":1,
+            "interaction":{"owner_team":1,"activate_ms":100,"complete_ms":20_000,
+                "deactivate_ms":100,"can_deactivate":true,"position":[50.,0.,10.],
+                "trigger_count":1,"maximum_distance_m":3.,
+                "distance_policy":"development_point_distance"}}],
+        "squads":squads}),
+    )
+    .unwrap()
+}
+
+/// A navmesh of the flat `patches` alone.
+fn floor_mesh(
+    world: &collision::CollisionWorld,
+    map: &str,
+    patches: &[[f32; 4]],
+) -> navmesh::NavMesh {
+    use sha2::{Digest, Sha256};
+    let vertices: Vec<[f32; 3]> = patches
+        .iter()
+        .flat_map(|&[min_x, min_z, max_x, max_z]| {
+            [
+                [min_x, 0., min_z],
+                [max_x, 0., min_z],
+                [max_x, 0., max_z],
+                [min_x, 0., max_z],
+            ]
+        })
+        .collect();
+    let triangles: Vec<_> = (0..vertices.len() as u32)
+        .step_by(4)
+        .flat_map(|i| [[i, i + 2, i + 1], [i, i + 3, i + 2]])
+        .collect();
+    let mut hash = Sha256::new();
+    hash.update(b"MAG-NAV-GEOMETRY-v1\0");
+    hash.update((vertices.len() as u32).to_le_bytes());
+    hash.update((triangles.len() as u32).to_le_bytes());
+    for x in vertices.iter().flatten() {
+        hash.update(x.to_le_bytes());
+    }
+    for index in triangles.iter().flatten() {
+        hash.update(index.to_le_bytes());
+    }
+    let artifact = navmesh::bake(navmesh::BakeInput {
+        format: "mag_navmesh_bake_input_v1".into(),
+        map_name: map.into(),
+        world_sha256: world.source_sha256().into(),
+        geometry_sha256: format!("{:x}", hash.finalize()),
+        bounds: navmesh::Bounds {
+            min: [-1., -1., -1.],
+            max: [61., 4., 61.],
+        },
+        physics_regions: world.metadata().physics_regions.clone(),
+        vertices,
+        triangles,
+    })
+    .unwrap();
+    navmesh::NavMesh::load(artifact, world.source_sha256(), map).unwrap()
+}
+
+/// Put the active player on foot at `to`.
+fn walk_to(engine: &mut World, to: [f32; 3]) {
+    let [x, y, z] = MOUNT;
+    walk(engine, 0.);
+    let actor = engine.active.as_mut().unwrap();
+    assert_eq!(
+        actor.tracking.sample.unwrap().position,
+        position([x, y, z]),
+        "on foot"
+    );
+    actor.tracking.server_position(
+        position(to),
+        player_tracking::PositionOrigin::ServerSpawn,
+        1,
+    );
+}
+
+/// Everything bots do in a world tick, every 50 ms from `from` to `to`, until
+/// `done`. Returns when it was.
+fn run(engine: &mut World, from: u64, to: u64, done: impl Fn(&World) -> bool) -> Option<u64> {
+    for ms in (from..=to).step_by(50) {
+        // A player that keeps sending is not idle.
+        engine.active.as_mut().unwrap().last_event = at(ms);
+        engine.tick_bot_crews(at(ms), 1).unwrap();
+        engine.tick_bot_perception(at(ms), 1).unwrap();
+        engine.tick_bot_cover(at(ms), 1).unwrap();
+        engine.tick_bots(at(ms), 1).unwrap();
+        engine.tick_bot_firearms(at(ms), 1).unwrap();
+        // The client takes what it is sent.
+        engine.active.as_mut().unwrap().pending_shared.clear();
+        if done(engine) {
+            return Some(ms);
+        }
+    }
+    None
+}
+
+/// The bot walking to the gun of hospital `index`.
+pub(crate) fn walker(engine: &World, index: u16) -> Option<u16> {
+    match post(engine, index).duty {
+        Duty::Walking { crew, .. } => {
+            assert_eq!(crew.generation, bot_life(engine, crew.bot));
+            assert!(engine.bot_registry.bots[&crew.bot].crew_walk);
+            Some(crew.bot)
+        }
+        _ => None,
+    }
+}
+
+/// The bot at the gun of hospital `index`.
+pub(crate) fn gunner(engine: &World, index: u16) -> Option<u16> {
+    let Duty::Manned(crew) = post(engine, index).duty else {
+        return None;
+    };
+    let gun = SeatIdentity::Bunker {
+        index: Some(index),
+        seat: 0,
+    };
+    let held = engine.bot_registry.bots[&crew.bot].seat;
+    (held.is_some_and(|held| held.seat == gun)
+        && turret(engine, index).bot_grant(crew.bot, crew.generation))
+    .then_some(crew.bot)
+}
+
+fn squad(engine: &World, bot: u16) -> u16 {
+    engine.bot_registry.bots[&bot].target.squad.squad_index()
+}
+
+/// The bots of the crew records `op`, with their reasons.
+pub(crate) fn crew_rows(engine: &World, op: &str) -> Vec<(u16, u16, String)> {
+    records(engine, op)
+        .iter()
+        .map(|row| {
+            (
+                row["bunker_index"].as_u64().unwrap() as u16,
+                row["object_index"].as_u64().unwrap() as u16,
+                row["reason"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Bot `bot` is on foot, alive and free for its other work.
+fn at_work(engine: &World, bot: u16) -> bool {
+    let bot = &engine.bot_registry.bots[&bot];
+    bot.health > 0 && !bot.on_crew_duty()
+}
+
+#[test]
+fn every_turret_gets_one_gunner_from_its_own_side() {
+    for game_type in [2, 1] {
+        let bots = [&DEFENDERS[..], &ATTACKERS].concat();
+        let mut engine = staffed(game_type, &bots);
+        let manned = |engine: &World| gunner(engine, 5).and(gunner(engine, 6)).is_some();
+        let done = run(&mut engine, 1000, 20_000, manned);
+        assert!(done.is_some(), "{:?}", engine.bot_crews.posts);
+        let gunners = [5, 6].map(|index| gunner(&engine, index).unwrap());
+        assert_ne!(squad(&engine, gunners[0]), squad(&engine, gunners[1]));
+        assert!(gunners.iter().all(|&bot| squad(&engine, bot) >= 16));
+        // Both were sent in the first tick, once each, and nobody else.
+        let assigned = records(&engine, "bot_crew_assigned");
+        assert_eq!(assigned.len(), 2);
+        for (row, (index, bot)) in assigned.iter().zip([5, 6].into_iter().zip(gunners)) {
+            assert_eq!(
+                (&row["bunker_index"], &row["object_index"]),
+                (&json!(index), &json!(bot))
+            );
+            assert_eq!(row["timestamp_ms"], 1000);
+            assert_eq!(row["generation"], bot_life(&engine, bot));
+            assert_eq!(row["squad_index"], squad(&engine, bot));
+            assert!(row["route_m"].as_f64().unwrap() > 1., "{row}");
+            assert_eq!(row["ended"], json!([]));
+        }
+        let seats: BTreeSet<_> = records(&engine, "bot_seat")
+            .iter()
+            .map(|row| {
+                assert_eq!(
+                    (&row["to_seat"], &row["from_seat"]),
+                    (&json!(0), &json!(null))
+                );
+                assert_eq!(row["reason"], "sent_to_gun");
+                (
+                    row["bunker_index"].as_u64().unwrap() as u16,
+                    row["object_index"].as_u64().unwrap() as u16,
+                )
+            })
+            .collect();
+        assert_eq!(seats, BTreeSet::from([(5, gunners[0]), (6, gunners[1])]));
+        assert_eq!(crew_rows(&engine, "bot_crew_boarded").len(), 2);
+        // They stay, and the rest go on with their work.
+        assert_eq!(
+            run(&mut engine, 20_050, 30_000, |engine| !manned(engine)),
+            None
+        );
+        assert_eq!(records(&engine, "bot_crew_assigned").len(), 2);
+        assert!(crew_rows(&engine, "bot_crew_released").is_empty());
+        for (bot, held) in &engine.bot_registry.bots {
+            assert_eq!(held.on_crew_duty(), gunners.contains(bot), "bot {bot}");
+        }
+    }
+}
+
+#[test]
+fn a_squad_gives_two_gunners_only_when_no_other_squad_can() {
+    // Squad 16 has the two best bots; 17 is farther from both guns.
+    let near = [(16, 19., 22.), (16, 39., 42.), (17, 5., 55.)];
+    let mut engine = staffed(2, &near);
+    tick(&mut engine, 1000);
+    let sent = [5, 6].map(|index| walker(&engine, index).unwrap());
+    assert_eq!(sent.map(|bot| squad(&engine, bot)), [16, 17]);
+    let mut engine = staffed(2, &near[..2]);
+    tick(&mut engine, 1000);
+    assert_eq!(
+        [5, 6].map(|index| walker(&engine, index).unwrap()),
+        [20, 21]
+    );
+}
+
+/// The bot chosen for hospital 5 among `bots`, after `change`.
+fn chosen(bots: &[(u16, f32, f32)], change: impl FnOnce(&mut World)) -> Option<u16> {
+    let mut engine = staffed(2, bots);
+    change(&mut engine);
+    tick(&mut engine, 1000);
+    walker(&engine, 5)
+}
+
+#[test]
+fn the_bot_that_spawned_there_goes_first_then_one_without_a_medkit_then_the_nearest() {
+    let bots = [(16, 18., 24.), (16, 18., 30.), (16, 18., 45.)];
+    let set = |engine: &mut World, bot: u16, spawn: Option<u16>| {
+        engine.bot_registry.bots.get_mut(&bot).unwrap().life_spawn = spawn;
+    };
+    assert_eq!(chosen(&bots, |_| {}), Some(20));
+    // Hospital 5 is spawn point 1, and hospital 6 is point 2.
+    assert_eq!(chosen(&bots, |engine| set(engine, 22, Some(1))), Some(22));
+    assert_eq!(chosen(&bots, |engine| set(engine, 22, Some(2))), Some(20));
+    let medics = |engine: &mut World, who: &[u16]| {
+        let items = bot_registry::identity_tests::bootstrap_items()
+            .with_retail_combat(bot_teammate_healing_tests::medic_combat());
+        engine.item_catalog = std::sync::Arc::new(items);
+        for bot in who {
+            let bot = engine.bot_registry.bots.get_mut(bot).unwrap();
+            let kit = bot.target.loadout.clone();
+            bot.target.loadout =
+                bot_teammate_healing_tests::with_item(kit, bot_teammate_healing_tests::MEDKIT);
+        }
+    };
+    assert_eq!(chosen(&bots, |engine| medics(engine, &[20])), Some(21));
+    assert_eq!(
+        chosen(&bots, |engine| medics(engine, &[20, 21, 22])),
+        Some(20)
+    );
+    let spawned_medic = |engine: &mut World| {
+        medics(engine, &[22]);
+        set(engine, 22, Some(1));
+    };
+    assert_eq!(chosen(&bots, spawned_medic), Some(22));
+}
+
+#[test]
+fn only_a_free_bot_of_the_bunkers_side_is_chosen() {
+    type Change = fn(&mut World, &mut bot_registry::WorldBot);
+    let cases: [(&str, Change); 13] = [
+        ("dead", |_, bot| bot.health = 0),
+        ("in the air", |_, bot| {
+            let runtime = bot.target.runtime.as_mut().unwrap();
+            runtime.physics_motion.as_mut().unwrap().grounded = false;
+        }),
+        ("on another body", |_, bot| {
+            let runtime = bot.target.runtime.as_mut().unwrap();
+            runtime.navmesh_state.on_player = true;
+        }),
+        ("held", |_, bot| bot.dev_held = true),
+        ("seated", |engine, bot| {
+            let generation = bot.target.runtime.unwrap().generation;
+            let _ = (engine, generation);
+            bot.seat = Some(character_seats::BotSeat {
+                seat: SeatIdentity::Bunker {
+                    index: Some(6),
+                    seat: 3,
+                },
+                since: Duration::ZERO,
+            });
+        }),
+        ("an operator", |_, bot| bot.task.operator = true),
+        ("in a passage", |_, bot| bot.drop_waiting = Some(1)),
+        ("repairing", |_, bot| bot.task.repair = Some(LANE)),
+        ("at an armed objective", |_, bot| {
+            bot.task.armed = Some(bot_armed_objectives::Assignment {
+                objective: LANE,
+                duty: bot_armed_objectives::Duty::Converge,
+                slot: 0,
+            });
+        }),
+        ("a medic on its way", |_, bot| {
+            bot.medic_approach = Some(bot_medic_approach::Approach {
+                patient: bot_medic_approach::Patient::Human(PLAYER),
+                generation: 1,
+                since: at(0),
+                best_distance_m: 5.,
+                progress_at: at(1000),
+                arrived: false,
+                deadline: at(30_000),
+            });
+        }),
+        ("in a squad with an order", |engine, bot| {
+            let orders = &mut engine.bot_registry.director.squad_orders;
+            orders.ordered.insert(bot.target.squad.squad_index());
+        }),
+        ("on the other side", |_, bot| {
+            bot.target.squad = replication::SquadAddress::from_index(1).unwrap();
+        }),
+        ("of another faction", |_, bot| bot.target.faction += 1),
+    ];
+    for (what, change) in cases {
+        let mut engine = staffed(2, &[(16, 18., 24.), (17, 18., 50.)]);
+        let mut bot = engine.bot_registry.bots.remove(&FIRST).unwrap();
+        change(&mut engine, &mut bot);
+        engine.bot_registry.bots.insert(FIRST, bot);
+        destroy(&mut engine, 6);
+        tick(&mut engine, 1000);
+        assert_eq!(walker(&engine, 5), Some(FIRST + 1), "{what}");
+    }
+}
+
+#[test]
+fn the_gunner_walks_to_the_exit_and_boards_there_when_the_mount_point_is_out_of_reach() {
+    // Coming from -x it passes under the mount point on its way to the exit.
+    for (mount_y, boards_at) in [(1.5, 18.0..18.6), (2.4, 20.4..22.1)] {
+        let mut engine = staffed(2, &[(16, 5., 20.)]);
+        place_hospital(&mut engine, 5, [20., mount_y, 20.]);
+        place_exit(&mut engine, 5, [20., 0., 20.]);
+        destroy(&mut engine, 6);
+        tick(&mut engine, 1000);
+        let Duty::Walking { goal, .. } = duty(&engine) else {
+            panic!("{:?}", duty(&engine))
+        };
+        assert_eq!(goal, position([22., 0., 20.]));
+        let mut last = position([0.; 3]);
+        for ms in (1050..20_000).step_by(50) {
+            let target = &engine.bot_registry.bots[&FIRST].target;
+            last = target.runtime.unwrap().position;
+            if run(&mut engine, ms, ms, |engine| gunner(engine, 5).is_some()).is_some() {
+                break;
+            }
+        }
+        assert_eq!(gunner(&engine, 5), Some(FIRST), "{mount_y} m");
+        assert!(boards_at.contains(&last.x), "{mount_y} m: {last:?}");
+        assert!((last.z - 20.).abs() < 0.5);
+    }
+}
+
+/// The log `writer` holds, without how long the server took for things.
+fn untimed(writer: &[u8]) -> String {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.retain(|name, _| !name.ends_with("_us"));
+                fields.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut log = String::new();
+    for line in std::str::from_utf8(writer).unwrap().lines() {
+        let mut row = serde_json::from_str(line).unwrap();
+        strip(&mut row);
+        log += &format!("{row}\n");
+    }
+    log
+}
+
+#[test]
+fn with_the_switch_off_no_post_exists_and_no_record_is_written() {
+    let log = |crews: Option<Option<&str>>| {
+        let mut engine = staffed(2, &[&DEFENDERS[..], &ATTACKERS].concat());
+        let config = protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), None, None)
+            .unwrap();
+        let config = match crews {
+            Some(value) => config.with_bot_crews(value).unwrap(),
+            None => config,
+        };
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            config,
+        ));
+        run(&mut engine, 1000, 11_000, |_| false);
+        (untimed(&engine.writer), engine)
+    };
+    let (absent, _) = log(None);
+    assert!(!absent.is_empty());
+    for value in [None, Some("")] {
+        let (off, engine) = log(Some(value));
+        assert_eq!(off, absent);
+        assert_eq!(engine.bot_crews, Crews::default());
+        assert!(
+            engine
+                .bot_registry
+                .bots
+                .values()
+                .all(|bot| !bot.on_crew_duty())
+        );
+        assert!(!off.contains("bot_crew") && !off.contains("bot_seat"));
+    }
+    // The setting is all that kept them away.
+    let (on, _) = log(Some(Some("turrets")));
+    assert!(on.contains("bot_crew_boarded"));
+}
+
+#[test]
+fn guns_wait_for_the_match_and_only_two_modes_have_posts() {
+    let mut engine = staffed(2, &DEFENDERS);
+    engine.match_started = false;
+    tick(&mut engine, 1000);
+    assert_eq!(engine.bot_crews, Crews::default());
+    engine.match_started = true;
+    tick(&mut engine, 1050);
+    assert!(walker(&engine, 5).and(walker(&engine, 6)).is_some());
+
+    let mut engine = staffed(2, &DEFENDERS);
+    engine
+        .spawn_catalog
+        .as_mut()
+        .unwrap()
+        .set_game_type_for_test(0);
+    tick(&mut engine, 1000);
+    assert_eq!(engine.bot_crews, Crews::default());
+}
+
+#[test]
+fn a_bunker_the_clients_are_not_sent_has_no_post() {
+    // Dev test aid: only hospital 5 goes to the clients.
+    let mut engine = staffed(2, &DEFENDERS);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), None, None)
+            .unwrap()
+            .with_bot_crews(Some("turrets"))
+            .unwrap()
+            .with_emplacement_only(Some("5:2"))
+            .unwrap(),
+    ));
+    tick(&mut engine, 1000);
+    let [only] = &engine.bot_crews.posts[..] else {
+        panic!("{:?}", engine.bot_crews.posts)
+    };
+    assert_eq!(only.seat, GUN);
+}
+
+/// Squad `squad` starts following its player leader's order.
+fn order(engine: &mut World, squad: u16) {
+    engine
+        .bot_registry
+        .director
+        .squad_orders
+        .ordered
+        .insert(squad);
+}
+
+#[test]
+fn a_leaders_order_takes_the_gunner_and_the_post_picks_another_squad() {
+    // On its way.
+    let mut engine = staffed(2, &DEFENDERS);
+    destroy(&mut engine, 6);
+    tick(&mut engine, 1000);
+    let first = walker(&engine, 5).unwrap();
+    let ordered = squad(&engine, first);
+    order(&mut engine, ordered);
+    tick(&mut engine, 1050);
+    assert!(at_work(&engine, first));
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, first, "squad_order".into())]
+    );
+    tick(&mut engine, 1300);
+    let next = walker(&engine, 5).unwrap();
+    assert_ne!(squad(&engine, next), ordered);
+
+    // At the gun, and in the passenger seat it yielded to.
+    for yields in [false, true] {
+        let mut engine = staffed(2, &DEFENDERS);
+        destroy(&mut engine, 6);
+        let done = run(&mut engine, 1000, 15_000, |engine| {
+            gunner(engine, 5).is_some()
+        })
+        .unwrap();
+        let first = gunner(&engine, 5).unwrap();
+        let mut now = done + 50;
+        if yields {
+            walk(&mut engine, 4.);
+            tick(&mut engine, now);
+            assert_eq!(bot_seat(&engine, first), Some(1));
+            walk_to(&mut engine, [55., 0., 5.]);
+            now += 50;
+        }
+        let ordered = squad(&engine, first);
+        order(&mut engine, ordered);
+        tick(&mut engine, now);
+        assert_eq!(bot_seat(&engine, first), None);
+        assert!(at_work(&engine, first) && !turret(&engine, 5).has_grant());
+        let left = records(&engine, "bot_seat").pop().unwrap();
+        assert_eq!(
+            (&left["to_seat"], &left["reason"]),
+            (&json!(null), &json!("squad_order"))
+        );
+        assert_eq!(
+            crew_rows(&engine, "bot_crew_released"),
+            [(5, first, "squad_order".into())]
+        );
+        // An emptied post is filled again after 10 seconds, not before.
+        tick(&mut engine, now + 9_950);
+        assert_eq!(open_from(&engine), at(now + 10_000));
+        tick(&mut engine, now + 10_250);
+        let next = walker(&engine, 5).unwrap();
+        assert_ne!(squad(&engine, next), ordered);
+    }
+}
+
+#[test]
+fn a_bot_on_crew_duty_gets_no_other_work() {
+    let put = |engine: &mut World, bot: u16, on_duty: bool| {
+        engine.bot_registry.bots.get_mut(&bot).unwrap().crew_walk = on_duty;
+    };
+    for on_duty in [false, true] {
+        // An armed charge, and then its disarming.
+        let slots = [
+            (1, 16, 64., 60.),
+            (1, 17, 90., 60.),
+            (0, 0, 20., 20.),
+            (0, 1, 24., 20.),
+        ];
+        let mut engine = bot_armed_objectives::tests::engine(&slots, true);
+        let nearest = bot_armed_objectives::tests::bot_at(&engine, 64., 60.);
+        put(&mut engine, nearest, on_duty);
+        engine
+            .objective_world
+            .as_mut()
+            .unwrap()
+            .development_arm(bot_armed_objectives::tests::PLANTED, at(150))
+            .unwrap();
+        for ms in [200, 250, 300] {
+            bot_armed_objectives::tests::plan_tick(&mut engine, ms);
+        }
+        let task = &engine.bot_registry.bots[&nearest].task;
+        assert_eq!(task.armed.is_none(), on_duty);
+        assert_eq!(task.objective.is_none(), on_duty);
+        assert_eq!(!task.operator, on_duty, "operator");
+        // It does not count among those who defend the objective either.
+        let has_duty = records(&engine, "bot_armed_objective_duty")
+            .iter()
+            .any(|row| row["object_index"] == nearest);
+        assert_eq!(!has_duty, on_duty, "armed objective");
+
+        // A downed teammate.
+        let slots = [(1, 16, 50., 60.), (1, 16, 62., 60.), (0, 0, 100., 20.)];
+        let mut engine = bot_medic_approach::tests::world(&slots, &[(50., 60.)]);
+        let [medic, patient] =
+            [50., 62.].map(|x| bot_armed_objectives::tests::bot_at(&engine, x, 60.));
+        put(&mut engine, medic, on_duty);
+        bot_medic_approach::tests::down(&mut engine, patient, at(0));
+        bot_armed_objectives::tests::plan_tick(&mut engine, 1000);
+        let sent = engine.bot_registry.bots[&medic].medic_approach.is_some();
+        assert_eq!(!sent, on_duty, "medic");
+
+        // A shot from a player it can take cover from.
+        let (mut engine, bot) = bot_cover_tests::fixture("CREW", [34.5, 33.], false);
+        engine.active.as_mut().unwrap().tracking.server_position(
+            position([28., 0., 14.]),
+            player_tracking::PositionOrigin::ServerSpawn,
+            0,
+        );
+        put(&mut engine, bot, on_duty);
+        bot_cover_tests::tick(&mut engine, 0);
+        bot_cover_tests::hit_from(&mut engine, bot, 0);
+        for ms in (50..2000).step_by(50) {
+            bot_cover_tests::tick(&mut engine, ms);
+        }
+        assert_eq!(records(&engine, "bot_cover_start").is_empty(), on_duty);
+    }
+}
+
+#[test]
+fn a_walk_ends_the_bots_cover_in_its_own_record() {
+    let (mut engine, bot) = bot_cover_tests::fixture("CREW", [34.5, 33.], false);
+    engine.active.as_mut().unwrap().tracking.server_position(
+        position([28., 0., 14.]),
+        player_tracking::PositionOrigin::ServerSpawn,
+        0,
+    );
+    bot_cover_tests::tick(&mut engine, 0);
+    bot_cover_tests::hit_from(&mut engine, bot, 0);
+    for ms in (50..2000).step_by(50) {
+        bot_cover_tests::tick(&mut engine, ms);
+    }
+    assert!(engine.bot_cover.episode(bot).is_some());
+    // The same bot, in a world with an open gun.
+    let mut world = staffed(2, &[]);
+    let hospital = world.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+    let held = engine.bot_registry.bots.get_mut(&bot).unwrap();
+    held.target.faction = hospital.faction;
+    held.target.squad = replication::SquadAddress::from_index(16).unwrap();
+    engine.bunker_world = world.bunker_world.take();
+    engine.v212 = world.v212;
+    let mesh = engine.navmesh_world.clone().unwrap();
+    let open = Duty::Open { retry_at: at(0) };
+    let mut post = Post::new(GUN, open);
+    let choice = Choice {
+        slot: 0,
+        crew: Crew {
+            bot,
+            generation: bot_life(&engine, bot),
+        },
+        squad: 16,
+        from_elsewhere: true,
+        medic: false,
+        distance_m: 1.,
+    };
+    let sent = engine.send_gunner(&mut post, &choice, &mesh, at(2000), 1);
+    assert_eq!(sent, Ok(true), "{:?}", post.failures);
+    assert!(engine.bot_cover.episode(bot).is_none());
+    let row = records(&engine, "bot_crew_assigned").pop().unwrap();
+    assert_eq!(row["ended"][0]["op"], "bot_cover_end");
+    assert!(records(&engine, "bot_cover_end").is_empty());
+}
+
+#[test]
+fn a_stuck_walk_is_given_up_and_an_unreachable_post_rests() {
+    // Nothing moves the bots here but the posts: every walk is stuck.
+    let bots = [
+        (16, 18., 30.),
+        (17, 18., 32.),
+        (18, 18., 34.),
+        (19, 18., 36.),
+    ];
+    let mut engine = staffed(2, &bots);
+    destroy(&mut engine, 6);
+    let mut now = 1000;
+    tick(&mut engine, now);
+    for bot in [20, 21, 22] {
+        assert_eq!(walker(&engine, 5), Some(bot));
+        tick(&mut engine, now + 5950);
+        assert_eq!(walker(&engine, 5), Some(bot));
+        assert!(records(&engine, "bot_crew_unreachable").is_empty());
+        tick(&mut engine, now + 6000);
+        assert!(at_work(&engine, bot));
+        // The next one goes at the next look for bots.
+        now += 6250;
+        tick(&mut engine, now);
+    }
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [20, 21, 22].map(|bot| (5, bot, "no_progress".into()))
+    );
+    // Three different bots failed: a minute's rest, recorded once.
+    now -= 250;
+    let rest = records(&engine, "bot_crew_unreachable");
+    let failures: Vec<_> = [20, 21, 22]
+        .map(|bot| {
+            json!({"object_index":bot,"generation":bot_life(&engine, bot),"reason":"no_progress"})
+        })
+        .into();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(
+        (
+            &rest[0]["bunker_index"],
+            &rest[0]["rest_ms"],
+            &rest[0]["failures"]
+        ),
+        (&json!(5), &json!(60_000), &json!(failures))
+    );
+    let written = engine.writer.len();
+    for ms in (now + 50..now + 60_000).step_by(250) {
+        tick(&mut engine, ms);
+        assert_eq!(open_from(&engine), at(now + 60_000));
+    }
+    assert_eq!(engine.writer.len(), written);
+    // Then a bot that has not failed is sent.
+    now += 60_250;
+    tick(&mut engine, now);
+    assert_eq!(walker(&engine, 5), Some(23));
+    // With nobody left to try, the post just waits. A new life may try again.
+    tick(&mut engine, now + 6000);
+    let written = engine.writer.len();
+    for ms in (now + 6050..now + 10_000).step_by(50) {
+        tick(&mut engine, ms);
+    }
+    assert_eq!((walker(&engine, 5), engine.writer.len()), (None, written));
+    let bot = engine.bot_registry.bots.get_mut(&21).unwrap();
+    bot.target.runtime.as_mut().unwrap().generation += 1;
+    tick(&mut engine, now + 10_250);
+    assert_eq!(walker(&engine, 5), Some(21));
+}
+
+#[test]
+fn getting_nearer_or_fighting_is_not_being_stuck() {
+    let mut engine = staffed(2, &[(16, 18., 50.)]);
+    destroy(&mut engine, 6);
+    tick(&mut engine, 1000);
+    // A little nearer every 5 seconds, then held up by a threat.
+    let mut now = 1000;
+    for step in 1..5 {
+        now += 5000;
+        stand_walker(&mut engine, FIRST, [18., 0.005, 50. - step as f32]);
+        tick(&mut engine, now);
+        assert_eq!(walker(&engine, 5), Some(FIRST), "step {step}");
+    }
+    engine.bot_perception.hold_for_test(FIRST, at(now));
+    for _ in 0..4 {
+        now += 5000;
+        tick(&mut engine, now);
+        assert_eq!(walker(&engine, 5), Some(FIRST));
+    }
+    engine.bot_perception = Default::default();
+    tick(&mut engine, now + 6000);
+    assert_eq!(walker(&engine, 5), None);
+}
+
+/// Move a walking bot along without ending its walk.
+fn stand_walker(engine: &mut World, bot: u16, to: [f32; 3]) {
+    let target = &mut engine.bot_registry.bots.get_mut(&bot).unwrap().target;
+    target.position = position(to);
+    let runtime = target.runtime.as_mut().unwrap();
+    runtime.position = position(to);
+    // Past the route's first point, where it began.
+    runtime.navigation_waypoint = 1;
+    runtime.physics_motion.as_mut().unwrap().position = to.map(f64::from);
+}
+
+#[test]
+fn a_gun_no_bot_can_walk_to_is_unreachable_and_says_why() {
+    // The bunker is on an island of its own, or behind three long corridors.
+    let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.), (19, 8., 50.)];
+    let island: &[[f32; 4]] = &[[1., 40., 59., 59.], [15., 15., 30., 30.]];
+    let maze: &[[f32; 4]] = &[
+        [1., 48., 59., 52.],
+        [55., 38., 59., 52.],
+        [1., 38., 59., 42.],
+        [1., 28., 5., 42.],
+        [1., 28., 59., 32.],
+        [55., 18., 59., 32.],
+        [15., 18., 59., 22.],
+    ];
+    for (patches, reason) in [(island, "no_exit_on_foot"), (maze, "route_too_long")] {
+        let mut engine = staffed_on(2, &bots, patches);
+        destroy(&mut engine, 6);
+        // Two are tried in a tick.
+        tick(&mut engine, 1000);
+        assert_eq!(post(&engine, 5).failures.len(), 2);
+        assert!(records(&engine, "bot_crew_unreachable").is_empty());
+        tick(&mut engine, 1050);
+        let row = &records(&engine, "bot_crew_unreachable")[0];
+        let failures = row["failures"].as_array().unwrap();
+        assert_eq!(failures.len(), 3);
+        assert!(failures.iter().all(|f| f["reason"] == reason), "{row}");
+        tick(&mut engine, 1100);
+        assert_eq!(open_from(&engine), at(61_050));
+        assert_eq!(records(&engine, "bot_crew_unreachable").len(), 1);
+        assert!(records(&engine, "bot_crew_assigned").is_empty());
+        assert!(
+            engine
+                .bot_registry
+                .bots
+                .keys()
+                .all(|&bot| at_work(&engine, bot))
+        );
+    }
+}
+
+#[test]
+fn no_bot_is_sent_or_boards_while_a_player_aboard_could_have_the_gun() {
+    let mut engine = staffed(2, &DEFENDERS);
+    destroy(&mut engine, 6);
+    board(&mut engine, 5, 3, 900);
+    for ms in (1000..60_000).step_by(250) {
+        tick(&mut engine, ms);
+        assert!(matches!(duty(&engine), Duty::Open { .. }));
+    }
+    assert!(records(&engine, "bot_crew_assigned").is_empty());
+    leave(&mut engine, 60_010);
+    walk_to(&mut engine, [55., 0., 5.]);
+    tick(&mut engine, 60_050);
+    let bot = walker(&engine, 5).unwrap();
+    // One who boards while the bot is on its way sends it back to work.
+    board(&mut engine, 5, 3, 60_100);
+    tick(&mut engine, 60_150);
+    assert!(at_work(&engine, bot));
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, bot, "player_aboard".into())]
+    );
+    for ms in (60_200..70_000).step_by(250) {
+        tick(&mut engine, ms);
+        assert!(matches!(duty(&engine), Duty::Open { .. }));
+    }
+    // So does one who takes the gun, and the post waits until they have left it.
+    leave(&mut engine, 70_010);
+    walk_to(&mut engine, [55., 0., 5.]);
+    tick(&mut engine, 70_250);
+    let bot = walker(&engine, 5).unwrap();
+    board(&mut engine, 5, 0, 70_300);
+    tick(&mut engine, 70_350);
+    assert!(at_work(&engine, bot));
+    let released = crew_rows(&engine, "bot_crew_released").pop().unwrap();
+    assert_eq!(released, (5, bot, "player_took_gun".into()));
+    assert!(open_from(&engine) > at(1_000_000));
+    leave(&mut engine, 80_000);
+    tick(&mut engine, 80_050);
+    assert_eq!(open_from(&engine), at(90_050));
+}
+
+/// [`staffed`] with one bot standing at hospital 5's exit, on its way to the
+/// gun since 1000 ms, while the player stands 4 m from the mount point.
+fn waiting_at_the_exit() -> World {
+    let mut engine = staffed(2, &[(16, 22., 20.), (17, 5., 50.)]);
+    destroy(&mut engine, 6);
+    walk(&mut engine, 4.);
+    tick(&mut engine, 1000);
+    assert_eq!(walker(&engine, 5), Some(FIRST));
+    tick(&mut engine, 1050);
+    assert_eq!(walker(&engine, 5), Some(FIRST));
+    engine
+}
+
+#[test]
+fn a_bot_at_the_bunker_leaves_the_gun_to_players_on_foot_for_ten_seconds() {
+    let mut engine = waiting_at_the_exit();
+    // They do not take it: then the bot does, and is not driven off again.
+    for ms in (1100..11_050).step_by(50) {
+        tick(&mut engine, ms);
+        assert_eq!(walker(&engine, 5), Some(FIRST), "{ms}");
+    }
+    tick(&mut engine, 11_050);
+    assert_eq!(gunner(&engine, 5), Some(FIRST));
+    for ms in (11_100..30_000).step_by(250) {
+        tick(&mut engine, ms);
+        assert_eq!(gunner(&engine, 5), Some(FIRST));
+    }
+    // Once they have gone, it need not wait.
+    let mut engine = waiting_at_the_exit();
+    walk(&mut engine, 5.5);
+    tick(&mut engine, 2000);
+    assert_eq!(gunner(&engine, 5), Some(FIRST));
+    // Someone else who comes later has what is left of the time there, and
+    // their own once the bot is at the gun.
+    let mut engine = waiting_at_the_exit();
+    join(&mut engine, OTHERS);
+    tick(&mut engine, 10_000);
+    act_as(&mut engine, OTHERS);
+    walk(&mut engine, 4.);
+    act_as(&mut engine, PLAYER);
+    tick(&mut engine, 10_050);
+    assert_eq!(walker(&engine, 5), Some(FIRST));
+    tick(&mut engine, 11_050);
+    assert_eq!(gunner(&engine, 5), Some(FIRST));
+    // The gun is theirs whenever they ask.
+    let mut engine = waiting_at_the_exit();
+    board(&mut engine, 5, 0, 2000);
+    assert_eq!(player_seat(&engine), Some((5, 0)));
+    tick(&mut engine, 2050);
+    assert!(at_work(&engine, FIRST));
+    assert!(turret(&engine, 5).grant_matches(engine.active.as_ref().unwrap()));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Walking,
+    AtTheExit,
+    Yielding,
+}
+
+/// [`staffed`] with the crew of hospital 5 at `step`, and the time.
+fn crew_at(step: Step) -> (World, u16, u64) {
+    match step {
+        Step::Walking => {
+            let mut engine = staffed(2, &[(16, 5., 20.), (17, 5., 50.)]);
+            destroy(&mut engine, 6);
+            run(&mut engine, 1000, 2000, |_| false);
+            assert_eq!(walker(&engine, 5), Some(FIRST));
+            (engine, FIRST, 2000)
+        }
+        Step::AtTheExit => (waiting_at_the_exit(), FIRST, 1050),
+        Step::Yielding => {
+            let mut engine = staffed(2, &[(16, 22., 20.), (17, 5., 50.)]);
+            destroy(&mut engine, 6);
+            run(&mut engine, 1000, 1100, |_| false);
+            assert_eq!(gunner(&engine, 5), Some(FIRST));
+            walk(&mut engine, 4.);
+            tick(&mut engine, 1150);
+            assert_eq!(bot_seat(&engine, FIRST), Some(1));
+            (engine, FIRST, 1150)
+        }
+    }
+}
+
+const STEPS: [Step; 3] = [Step::Walking, Step::AtTheExit, Step::Yielding];
+
+/// Review Focus 5
+#[test]
+fn a_turret_wrecked_at_any_step_ends_the_duty() {
+    for step in STEPS {
+        let (mut engine, bot, now) = crew_at(step);
+        let boarded = records(&engine, "bot_crew_boarded").len();
+        wreck(&mut engine);
+        tick(&mut engine, now + 50);
+        assert!(at_work(&engine, bot), "{step:?}");
+        assert_eq!(bot_seat(&engine, bot), None);
+        assert_eq!(
+            crew_rows(&engine, "bot_crew_released"),
+            [(5, bot, "gun_unavailable".into())],
+            "{step:?}"
+        );
+        // It is back at its own work within two seconds.
+        let works = |engine: &World| {
+            let bot = &engine.bot_registry.bots[&bot];
+            bot.task.objective == Some(LANE) && bot.target.pending_move.is_some()
+        };
+        let back = run(&mut engine, now + 100, now + 2000, works);
+        assert!(back.is_some(), "{step:?}");
+        // No bot goes near the dead gun.
+        let written = records(&engine, "bot_crew_assigned").len();
+        for ms in (now + 2050..now + 30_000).step_by(250) {
+            tick(&mut engine, ms);
+            assert!(!turret(&engine, 5).has_grant());
+            assert!(matches!(duty(&engine), Duty::Open { .. }));
+        }
+        assert_eq!(records(&engine, "bot_crew_assigned").len(), written);
+        assert_eq!(records(&engine, "bot_crew_boarded").len(), boarded);
+        // Once it is restored the post is manned again.
+        walk_to(&mut engine, [55., 0., 5.]);
+        engine.bunker_world.as_mut().unwrap().reset();
+        destroy(&mut engine, 6);
+        let manned = |engine: &World| gunner(engine, 5).is_some();
+        let again = run(&mut engine, now + 30_050, now + 60_000, manned);
+        assert!(again.is_some(), "{step:?}: {:?}", duty(&engine));
+    }
+}
+
+/// Review Focus 4
+#[test]
+fn a_reset_or_a_new_map_forgets_every_post() {
+    type Reset = fn(&mut World);
+    let resets: [(&str, Reset); 2] = [
+        ("the world is cleared", |engine| engine.clear_bot_world()),
+        ("the objectives start anew", |engine| {
+            engine.reset_objective_world();
+        }),
+    ];
+    for (what, reset) in resets {
+        for step in STEPS {
+            let (mut engine, bot, now) = crew_at(step);
+            reset(&mut engine);
+            assert_eq!(engine.bot_crews, Crews::default(), "{what}, {step:?}");
+            assert!(!turret(&engine, 5).has_grant());
+            for bot in engine.bot_registry.bots.values() {
+                assert!(!bot.on_crew_duty(), "{what}, {step:?}");
+            }
+            if let Some(left) = engine.bot_registry.bots.get(&bot) {
+                assert!(left.target.pending_move.is_none(), "{what}, {step:?}");
+            }
+            // Until the next match nothing makes a post. Then it starts anew.
+            engine.match_started = false;
+            tick(&mut engine, now + 50);
+            assert_eq!(engine.bot_crews, Crews::default());
+            engine.match_started = true;
+            tick(&mut engine, now + 100);
+            assert_eq!(engine.bot_crews.posts.len(), 2);
+            assert!(
+                engine
+                    .bot_crews
+                    .posts
+                    .iter()
+                    .all(|post| post.refused.is_empty())
+            );
+        }
+    }
+}
+
+#[test]
+fn a_joining_player_who_replaces_the_walker_leaves_no_stale_post() {
+    for step in STEPS {
+        let (mut engine, bot, now) = crew_at(step);
+        walk_to(&mut engine, [55., 0., 5.]);
+        engine.retire_bot_for_human(bot, at(now + 10), 1).unwrap();
+        tick(&mut engine, now + 50);
+        assert!(
+            post(&engine, 5)
+                .duty
+                .crew()
+                .is_none_or(|crew| crew.bot != bot)
+        );
+        assert_eq!(
+            crew_rows(&engine, "bot_crew_released"),
+            [(5, bot, "removed".into())],
+            "{step:?}"
+        );
+        assert!(!turret(&engine, 5).has_grant());
+        // Another bot has the post before long.
+        for ms in (now + 100..now + 11_000).step_by(50) {
+            tick(&mut engine, ms);
+        }
+        let next = records(&engine, "bot_crew_assigned").pop().unwrap();
+        assert_eq!(next["object_index"], FIRST + 1, "{step:?}");
+    }
+}
+
+#[test]
+fn a_walk_ends_with_the_bots_life_side_or_match() {
+    type End = fn(&mut World, u16);
+    let ends: [(&str, End); 5] = [
+        ("died", |engine, bot| {
+            let generation = bot_life(engine, bot);
+            let dead = replication::CharacterDamage {
+                health_quarter_points: 0,
+                ..bot_registry::initial_damage()
+            };
+            engine
+                .commit_bot_damage(bot, generation, dead, at(1000))
+                .unwrap();
+        }),
+        ("side_changed", |engine, bot| {
+            let bot = engine.bot_registry.bots.get_mut(&bot).unwrap();
+            bot.target.squad = replication::SquadAddress::from_index(1).unwrap();
+        }),
+        ("dev_hold", |engine, bot| {
+            engine.bot_registry.bots.get_mut(&bot).unwrap().dev_held = true;
+        }),
+        ("match_ended", |engine, _| end_match(engine)),
+        ("other_work", |engine, bot| {
+            engine
+                .bot_registry
+                .bots
+                .get_mut(&bot)
+                .unwrap()
+                .task
+                .operator = true;
+        }),
+    ];
+    for (reason, end) in ends {
+        let (mut engine, bot, now) = crew_at(Step::Walking);
+        end(&mut engine, bot);
+        tick(&mut engine, now + 50);
+        let held = &engine.bot_registry.bots[&bot];
+        assert!(
+            !held.crew_walk && held.target.pending_move.is_none(),
+            "{reason}"
+        );
+        assert_eq!(
+            crew_rows(&engine, "bot_crew_released"),
+            [(5, bot, reason.into())]
+        );
+        let written = engine.writer.len();
+        tick(&mut engine, now + 100);
+        assert_eq!(
+            crew_rows(&engine, "bot_crew_released").len(),
+            1,
+            "once: {reason}"
+        );
+        if reason == "match_ended" {
+            assert_eq!(engine.writer.len(), written);
+            assert!(matches!(duty(&engine), Duty::Open { .. }));
+        }
+    }
+    // A bot of the other side does not stay seated either.
+    let (mut engine, bot, now) = crew_at(Step::Yielding);
+    let held = engine.bot_registry.bots.get_mut(&bot).unwrap();
+    held.target.squad = replication::SquadAddress::from_index(1).unwrap();
+    tick(&mut engine, now + 50);
+    assert_eq!(bot_seat(&engine, bot), None);
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, bot, "side_changed".into())]
+    );
+}
+
+#[test]
+fn a_gun_with_no_grants_left_for_bots_sends_for_nobody() {
+    let spend = |engine: &mut World| {
+        let world = engine.bunker_world.as_mut().unwrap();
+        let turret = world.hospital_turrets.get_mut(&5).unwrap();
+        while let Ok((mut next, _)) = turret.mount_bot(1, 1) {
+            next.revoke();
+            *turret = next;
+        }
+    };
+    let mut engine = staffed(2, &DEFENDERS);
+    destroy(&mut engine, 6);
+    spend(&mut engine);
+    let written = engine.writer.len();
+    for ms in (1000..200_000).step_by(250) {
+        tick(&mut engine, ms);
+        assert_eq!(open_from(&engine), NEVER);
+    }
+    assert_eq!(engine.writer.len(), written, "nothing to say");
+    // Spent under a bot's feet, it turns back once.
+    let (mut engine, bot, now) = crew_at(Step::Walking);
+    spend(&mut engine);
+    for ms in (now + 50..now + 100_000).step_by(250) {
+        tick(&mut engine, ms);
+        assert_eq!(open_from(&engine), NEVER);
+    }
+    assert!(at_work(&engine, bot));
+    assert_eq!(records(&engine, "bot_crew_assigned").len(), 1);
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, bot, "gun_unavailable".into())]
+    );
+    // The turret's next reset brings bots back.
+    engine.bunker_world.as_mut().unwrap().reset();
+    tick(&mut engine, 300_000);
+    tick(&mut engine, 310_250);
+    assert!(walker(&engine, 5).is_some());
+}
+
+#[test]
+fn a_bot_seated_by_request_has_the_post_and_no_second_one_is_sent() {
+    // Seated before the match's posts are made, and after.
+    for posts_first in [false, true] {
+        let mut engine = staffed(2, &DEFENDERS);
+        destroy(&mut engine, 6);
+        // Not yet at match start.
+        engine.match_started = posts_first;
+        if posts_first {
+            destroy(&mut engine, 5);
+            tick(&mut engine, 850);
+            engine.bunker_world.as_mut().unwrap().reset();
+            destroy(&mut engine, 6);
+        }
+        man(&mut engine, 25, 900);
+        engine.match_started = true;
+        for ms in (1000..60_000).step_by(250) {
+            tick(&mut engine, ms);
+            assert_eq!(gunner(&engine, 5), Some(25));
+        }
+        assert!(records(&engine, "bot_crew_assigned").is_empty());
+        assert_eq!(engine.bot_crews.posts.len(), 2);
+    }
+}
+
+#[test]
+fn a_walker_waits_for_a_client_that_is_too_far_behind() {
+    let (mut engine, bot, now) = crew_at(Step::AtTheExit);
+    walk_to(&mut engine, [55., 0., 5.]);
+    let client = join(&mut engine, OTHERS);
+    let backlogged = &mut engine
+        .peers
+        .get_mut(&client)
+        .unwrap()
+        .replication_backlogged;
+    *backlogged = true;
+    for ms in (now + 50..now + 20_000).step_by(50) {
+        tick(&mut engine, ms);
+        assert_eq!(walker(&engine, 5), Some(bot));
+    }
+    let code = "hospital_turret_publication_budget_exceeded";
+    assert_eq!(refusals(&engine), [refused("sent_to_gun", code)]);
+    engine.peers.remove(&client);
+    tick(&mut engine, now + 20_000);
+    assert_eq!(gunner(&engine, 5), Some(bot));
+}
+
+/// What a step that is not recorded must leave as it was.
+fn whole(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
+    let bots: Vec<_> = engine
+        .bot_registry
+        .bots
+        .iter()
+        .map(|(&index, bot)| {
+            (
+                index,
+                bot.crew_walk,
+                bot.move_attempted,
+                bot.target.registry_move_destination(),
+            )
+        })
+        .collect();
+    (look(engine), bots, engine.bot_crews.clone())
+}
+
+#[test]
+fn a_step_that_cannot_be_recorded_is_not_taken() {
+    type Prepare = fn() -> (World, u64);
+    let steps: [(&str, Prepare); 6] = [
+        ("bot_crew_assigned", || {
+            let mut engine = staffed(2, &[(16, 5., 20.)]);
+            engine.match_started = false;
+            tick(&mut engine, 900);
+            engine.match_started = true;
+            engine.build_posts();
+            (engine, 1000)
+        }),
+        ("bot_crew_boarded", || {
+            let (mut engine, _, now) = crew_at(Step::AtTheExit);
+            walk_to(&mut engine, [55., 0., 5.]);
+            (engine, now + 50)
+        }),
+        ("bot_crew_yielded", || {
+            let (mut engine, _, now) = crew_at(Step::Yielding);
+            walk_to(&mut engine, [55., 0., 5.]);
+            tick(&mut engine, now + 10_050);
+            assert!(gunner(&engine, 5).is_some());
+            walk(&mut engine, 4.);
+            (engine, now + 10_100)
+        }),
+        ("bot_crew_returned", || {
+            let (mut engine, _, now) = crew_at(Step::Yielding);
+            walk_to(&mut engine, [55., 0., 5.]);
+            (engine, now + 10_050)
+        }),
+        ("bot_crew_released", || {
+            let (mut engine, bot, now) = crew_at(Step::Walking);
+            let ordered = squad(&engine, bot);
+            order(&mut engine, ordered);
+            (engine, now + 50)
+        }),
+        ("bot_crew_unreachable", || {
+            let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.)];
+            let patches = [[1., 40., 59., 59.], [15., 15., 30., 30.]];
+            let mut engine = staffed_on(2, &bots, &patches);
+            destroy(&mut engine, 6);
+            tick(&mut engine, 1000);
+            (engine, 1050)
+        }),
+    ];
+    for (op, prepare) in steps {
+        let (mut engine, now) = prepare();
+        let before = whole(&engine);
+        let (limit, rows) = (engine.max_log, records(&engine, op).len());
+        engine.max_log = engine.written;
+        let refused = engine.tick_bot_crews(at(now), 1);
+        assert_eq!(refused, Err("log_limit_reached"), "{op}");
+        assert_eq!(whole(&engine), before, "{op}");
+        (engine.max_log, engine.failed) = (limit, false);
+        tick(&mut engine, now);
+        assert_eq!(records(&engine, op).len(), rows + 1, "{op}");
     }
 }

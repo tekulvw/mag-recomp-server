@@ -433,6 +433,10 @@ impl<W: Write> Engine<W> {
                 crew,
                 boarding,
             } => {
+                // Nobody else is on the way to that gun from now on, nor this
+                // bot to another.
+                let meant = |post, walker: Crew| post == seat || walker.bot == crew.bot;
+                self.stop_walkers(meant, "dev_placement", now, wall)?;
                 self.board_bot(*boarding, "dev_placement", now, wall)?;
                 self.bot_crews.man(seat, crew);
                 return Ok(());

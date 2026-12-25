@@ -731,7 +731,7 @@ fn unclaimed(bot: &WorldBot) -> bool {
         && !bot.drop_reroute
         && bot.traffic_yield.is_none()
         && bot.medic_approach.is_none()
-        && !bot.held_still()
+        && !bot.on_crew_duty()
 }
 
 struct Budget {

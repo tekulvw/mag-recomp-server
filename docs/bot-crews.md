@@ -1,26 +1,26 @@
 # Bot crews
 
-Bots of the defending side can man the gun on top of a bunker in 2.12
-Domination and Acquisition. Players always come first: a bot gives its seat up
-to any player who could have it.
+In 2.12 Domination and Acquisition, a bot of the bunker's own side walks to the
+gun on top of each bunker and mans it. Players always come first: a bot gives its
+seat up to any player who could have it.
 
 Off by default. Turn it on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets` (see the
 settings table in [retail-v212-integration.md](retail-v212-integration.md)).
 Unset, bots never sit down, and packets, records and bot decisions are as
 before.
 
-**State of this feature:** so far a bot takes a gun only when the test-only
-placement file asks for it
-([Putting a bot at a bunker gun](retail-v212-integration.md#putting-a-bot-at-a-bunker-gun)).
-Bots do not walk to guns by themselves yet, and a bot at a gun does not aim or
-fire yet. Synthetic tests cover the behaviour below on the server.
+**State of this feature:** bots choose guns and walk to them by themselves. A bot
+at a gun does not aim or fire yet. Synthetic tests cover the behaviour below on the
+server. Bots have not walked to a gun in a real game or on a real map yet.
 
 **What a real game has shown:** one 2.12 client on one map, a defender in
-Acquisition, tried it on 2026-12-25. Points marked **(seen)** worked there. That
-build still sent the bot back to the gun after 10 seconds with a player aboard;
-the rule below replaced that and has not been tried in the game.
-Points marked **(not confirmed)** have only synthetic tests. How a second client
-sees any of this, and Domination, have not been tried.
+Acquisition, tried it twice on 2026-12-25, the second time with the rule that a bot
+stays off the gun while a player is aboard. The test-only placement file put the
+bot at the gun both times
+([Putting a bot at a bunker gun](retail-v212-integration.md#putting-a-bot-at-a-bunker-gun)).
+Points marked **(seen)** worked there. Points marked **(not confirmed)** have only
+synthetic tests. How a second client sees any of this, and Domination, have not
+been tried.
 
 ## Behaviour
 
@@ -36,7 +36,8 @@ sees any of this, and Domination, have not been tried.
   moves to a passenger seat, or gets out when none is free **(not confirmed)**.
   The gun then stays free for **10 seconds** **(seen)**. If those
   10 seconds are already running for someone else when you come near, you have
-  what is left of them **(not confirmed)**.
+  what is left of them **(not confirmed)**. If you walk up and board in that time,
+  you get the gun directly **(seen)**.
 - **You do nothing outside.** After the 10 seconds the bot goes back to the gun,
   and does not give way to you again while you stay there **(seen)**. It does once
   you go farther than **8 m** away on foot and come back, or board **(seen)**, or
@@ -44,10 +45,11 @@ sees any of this, and Domination, have not been tried.
   your teammate still gets the gun by walking up **(not confirmed)**.
 - **You board the bunker**, or begin your life in it: you are in a passenger seat
   at once, and the bot leaves the gun within the same second **(seen)**. It stays
-  off the gun for as long as you are aboard, whichever passenger seat you are in
-  **(not confirmed)**. You take the gun with the change-seat key: within the first
-  10 seconds **(seen)**, and at any later time **(not confirmed)**. This matters
-  because the client greys out CHANGE SEATS and sends no request while a bot is
+  off the gun for as long as you are aboard **(seen** for 29 seconds, in one
+  passenger seat**)**, whichever passenger seat you are in **(not confirmed)**. You
+  take the gun with the change-seat key at any time: CHANGE SEATS stayed lit, and
+  changing seat gave the gun after 29 seconds **(seen)**. This matters because the
+  client greys out CHANGE SEATS and sends no request while a bot is
   at the gun **(seen)**. The price is a silent gun while someone sits inside
   without taking it.
 - **The last player aboard leaves.** If they get out and stay within 5 m, the gun
@@ -62,10 +64,16 @@ sees any of this, and Domination, have not been tried.
   bunker within the same second **(seen; whether your shots hit was not tested)**.
   It then goes back to its normal work, and no bot takes the gun while you have
   it, or in the 10 seconds after you leave it, unless you go more than 8 m away on
-  foot sooner **(not confirmed)**.
+  foot sooner **(not confirmed)**. After that a bot is sent to it again **(not
+  confirmed)**.
+- **A bot is on its way when you want the gun.** It does not take it from you. If
+  you are aboard it turns back, and none is sent while you are aboard. If you stand
+  within 5 m of a place to board, it waits beside the bunker for up to 10 seconds and
+  then boards. **(Not confirmed.)**
 - **The bunker is full.** If a bot has a place in it, you get that place, also
   when you begin a life there. A passenger bot goes before the gunner. A gunner
-  that had to get out this way does not come back by itself. **(Not confirmed.)**
+  that had to get out this way comes back only if the gun is still free 10 seconds
+  later and no player is aboard. **(Not confirmed.)**
 - **You can always get out**, whatever the bot is doing **(seen** from the gun,
   from a passenger seat and within the 10 seconds**)**.
 
@@ -83,9 +91,78 @@ While it is seated, a bot does no other work, cannot be shot, and cannot leave
 the map **(not confirmed)**. It dies with the turret, or with the bunker, like a
 player in that seat **(not confirmed)**.
 
+### How bots choose and reach a gun
+
+Everything here is **(not confirmed)** in a real game.
+
+Every bunker whose turret works and whose data the server knows has one post, from
+the moment the match starts. The test aid `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` leaves
+only the bunker it names with one. Posts without a bot look for one at match start
+and then four times a second.
+
+**Who goes.** A living bot on the ground, of the bunker's own side, without other
+work: not planting, disarming, guarding or repairing anything, not on its way to a
+patient or to supplies, not in a passage, seat or test hold, and not in a squad that is
+following its player leader's order. Among those the choice is, in this order:
+
+1. a bot whose life began at that bunker,
+2. a bot without a medkit,
+3. the bot nearest to a place people get out of the bunker at.
+
+A squad gives a second gunner only when no other squad can give one.
+
+**The way there.** The bot walks to the nearest of those places it can reach on foot,
+at most **120 m**, never through a zipline, ladder or drop. It boards as soon as it is
+within reach of a place to board, or within 1.5 m of where it was going: some guns are
+too high to reach from the ground. On the way it takes no other work and no cover.
+It still stops to fight.
+
+**When it does not get there.** A bot that gets no nearer for **6 seconds** gives up,
+and is not sent to that gun again in its present life. Stopping to fight does not
+count. After three different bots failed, or had no way there, the gun is left for
+**60 seconds**.
+
+**What ends it.** A walker or gunner goes back to its other work when its squad starts
+to follow its player leader's order, whatever the order is, when it changes side, and
+when the turret is wrecked. That the turret is about to fall does not make it leave.
+A gun that lost its gunner gets another bot after **10 seconds**, one whose walker
+turned back at the next look. A wrecked turret gets one once it works again.
+
+Once a turret has been taken about 200 times, by players or bots, since it was last
+reset, bots leave it to players.
+
+Two cases leave a gun empty without a record: every free bot of that side is more
+than 120 m away, or fewer than three bots are free for it and all of them failed.
+
 ### What a server operator sees
 
 - `match_configured` has `v212_bot_crews`: `["turrets"]`, or `[]` when off.
+- `bot_crew_assigned`, when a bot sets out for a gun: `object_index`, `generation`,
+  `bunker_index`, `squad_index`, `spawned_there` (its life began at that bunker),
+  `goal`, `route_m` and `ended` (the cover that setting out ended, as a
+  `bot_cover_end`).
+- `bot_crew_boarded`, when it takes the gun; `bot_crew_yielded`, when it leaves the
+  gun to a player (`to_seat`, `null` for on foot, and `reason`); `bot_crew_returned`,
+  when it goes back to it. The `bot_seat` record of the move follows each. All have
+  `object_index`, `generation` and `bunker_index`.
+- `bot_crew_released`, when a walker or gunner no longer has the post, with the same
+  fields and a `reason`:
+
+  | `reason` | |
+  |---|---|
+  | `squad_order` | its squad follows its player leader's order |
+  | `side_changed` | it no longer belongs to the bunker's side |
+  | `gun_unavailable` | the turret is wrecked, or no bot can have it now |
+  | `player_took_gun`, `player_aboard` | a player has the gun, or is aboard while the bot was on its way |
+  | `no_progress` | it got no nearer for 6 seconds |
+  | `died`, `removed`, `left_bunker` | it died, a joining player has its place, or it was out of the bunker when its 10 seconds were over |
+  | `other_work`, `dev_hold`, `dev_placement` | it was given something else, or the test-only placement file moved it or sent another bot |
+  | `match_ended` | the match was over before it arrived |
+
+- `bot_crew_unreachable`, once each time a gun is left for a minute: `bunker_index`,
+  `rest_ms` and `failures`, the three bots with a `reason` each: `no_progress`,
+  `bot_off_navmesh`, `no_exit_on_foot`, `route_through_passage`, `route_too_long`,
+  `exit_off_navmesh`, or the route planner's own code.
 - `bot_seat`, for every seat a bot takes, changes or leaves: `object_index` (the
   bot), `generation` (its life), `bunker_index`, `from_seat` and `to_seat` (0 is
   the gun, `null` is on foot), `reason`, `exit` and, when it boards, `ended` (the
@@ -98,7 +175,9 @@ player in that seat **(not confirmed)**.
   | `player_took_seat` | makes room for a player who asked for a seat or begins a life there |
   | `player_took_gun` | gets out because a player has the gun |
   | `gun_not_taken` | goes back to the gun: nobody aboard wants it, and the 10 seconds are over |
-  | `gun_unavailable` | gets out because it cannot have the gun again |
+  | `sent_to_gun` | takes the gun it walked to |
+  | `gun_unavailable` | gets out because the turret is wrecked or it cannot have the gun again |
+  | `squad_order`, `side_changed` | gets out for the reason in its `bot_crew_released` |
   | `dev_placement` | was sent to the gun, or out, by the test-only placement file |
 
   While a player aboard keeps the bot off the gun, nothing is recorded.
@@ -111,6 +190,12 @@ player in that seat **(not confirmed)**.
   `hospital_turret_publication_budget_exceeded`: a client is too far behind to be
   sent the turret's new owner.
 - A bot that dies in its seat, or whose place a joining player takes, has no
-  `bot_seat` row. Its death or removal record is the end of it.
-- Once the match has a result, bots stay in the seats they have. A player who
-  asks for a bot's seat before the match closes still gets it.
+  `bot_seat` row for it. The post's `bot_crew_released` names the reason.
+- Once the match has a result, bots stay in the seats they have, and those on their
+  way turn back. A player who asks for a bot's seat before the match closes still
+  gets it.
+
+## Measurements
+
+How many guns bots reach on the real maps, and how long they take: not measured
+yet.

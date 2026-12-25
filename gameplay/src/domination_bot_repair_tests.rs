@@ -142,3 +142,10 @@ fn engineer_slots_carry_the_repair_tool_in_place_of_the_self_heal_item() {
         crate::bot_repair::engineer_loadout(&policy, 0, &engine.item_catalog, Some(TOOL), kit);
     assert!(!rifleman.inventories[index].slots.contains(&Some(TOOL)));
 }
+
+#[test]
+fn an_engineer_on_its_way_to_a_gun_takes_no_duty() {
+    let (mut engine, bot) = engineer_fixture(16);
+    engine.bot_registry.bots.get_mut(&bot).unwrap().crew_walk = true;
+    assert!(engine.plan_repair_duties().is_empty());
+}

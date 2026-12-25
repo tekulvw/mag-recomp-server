@@ -53,6 +53,22 @@ pub(crate) struct Leaving {
     alone: Vec<u8>,
 }
 
+/// How a bot makes room for a player.
+pub(crate) enum WayOut {
+    Seat(Box<Boarding>),
+    Outside(Box<Leaving>),
+}
+
+impl WayOut {
+    /// The seat it moves to, or None on foot.
+    pub(crate) fn seat(&self) -> Option<u8> {
+        match self {
+            Self::Seat(boarding) => Some(boarding.seat),
+            Self::Outside(_) => None,
+        }
+    }
+}
+
 /// The character update reaches clients through their reliable queue, which
 /// numbers it again when it drains. The seat encoder refuses less than this.
 const QUEUED_SEQUENCE: u32 = 5;
@@ -69,6 +85,7 @@ pub(crate) fn living(bot: &WorldBot) -> Result<u32, &'static str> {
 impl<W: Write> Engine<W> {
     /// Seat `bot` in hospital `index`: from on foot anywhere, or from another
     /// seat of that hospital. The caller decides whether it is near enough.
+    #[cfg(test)]
     pub(crate) fn seat_bot(
         &mut self,
         bot: u16,
@@ -82,7 +99,7 @@ impl<W: Write> Engine<W> {
         self.board_bot(boarding, reason, now, wall)
     }
 
-    /// The checks of [`Self::seat_bot`]: the move, or why it is refused.
+    /// The checks of a bot taking a seat: the move, or why it is refused.
     pub(crate) fn plan_boarding(
         &self,
         bot: u16,
@@ -246,6 +263,7 @@ impl<W: Write> Engine<W> {
     /// Take `bot` out of its hospital seat. It leaves where a player would,
     /// but only for a place that is clear: a bot is never put inside another
     /// body or a wall.
+    #[cfg(test)]
     pub(crate) fn unseat_bot(
         &mut self,
         bot: u16,
@@ -257,7 +275,7 @@ impl<W: Write> Engine<W> {
         self.leave_bunker(leaving, reason, now, wall)
     }
 
-    /// The checks of [`Self::unseat_bot`]: the way out, or why there is none.
+    /// The checks of a bot leaving its seat: the way out, or why there is none.
     pub(crate) fn plan_leaving(&self, bot: u16, now: Duration) -> Result<Leaving, &'static str> {
         let held = self.bot_registry.bots.get(&bot).ok_or("bot_not_found")?;
         let Some(
@@ -404,30 +422,36 @@ impl<W: Write> Engine<W> {
         Ok(outcome)
     }
 
-    /// Move `bot` out of the way of a player: to a free passenger seat of its
-    /// hospital `index` if it `may_stay`, else out on foot. Returns why it did
-    /// not move, or None once it has; only a failed record is an error.
-    pub(crate) fn bot_gives_way(
-        &mut self,
+    /// The way of `bot` off its seat in hospital `index`: to a free passenger
+    /// seat there if it `may_stay`, else out on foot. Err says why it has none.
+    pub(crate) fn plan_giving_way(
+        &self,
         bot: u16,
         index: u16,
         may_stay: bool,
+        now: Duration,
+    ) -> Result<WayOut, &'static str> {
+        let free = self.free_bunker_passenger_seat(index).filter(|_| may_stay);
+        if let Some(seat) = free
+            && let Ok(boarding) = self.plan_boarding(bot, index, seat, now)
+        {
+            return Ok(WayOut::Seat(Box::new(boarding)));
+        }
+        let leaving = self.plan_leaving(bot, now)?;
+        Ok(WayOut::Outside(Box::new(leaving)))
+    }
+
+    /// Record and take a way planned just before.
+    pub(crate) fn give_way(
+        &mut self,
+        way: WayOut,
         reason: &'static str,
         now: Duration,
         wall: u64,
-    ) -> Result<Option<&'static str>, &'static str> {
-        let free = self.free_bunker_passenger_seat(index).filter(|_| may_stay);
-        if let Some(seat) = free {
-            match self.seat_bot(bot, index, seat, reason, now, wall) {
-                Ok(()) => return Ok(None),
-                Err(code) if self.failed => return Err(code),
-                Err(_) => {}
-            }
-        }
-        match self.unseat_bot(bot, reason, now, wall) {
-            Ok(_) => Ok(None),
-            Err(code) if self.failed => Err(code),
-            Err(code) => Ok(Some(code)),
+    ) -> Result<(), &'static str> {
+        match way {
+            WayOut::Seat(boarding) => self.board_bot(*boarding, reason, now, wall),
+            WayOut::Outside(leaving) => self.leave_bunker(*leaving, reason, now, wall).map(|_| ()),
         }
     }
 
@@ -486,7 +510,7 @@ impl<W: Write> Engine<W> {
     /// turret grant, and tell the clients who owns the hospital now. The bot
     /// gets no exit pose here: a death carries it in its own update
     /// ([`Self::character_damage_update`]), which must be built first.
-    /// It fails only for a hospital index [`Self::seat_bot`] refuses.
+    /// It fails only for a hospital index no bot can be seated in.
     pub(crate) fn release_bot_seat(&mut self, bot: u16, now: Duration) -> Result<(), &'static str> {
         if let Some(index) = self.vacate_bot_seat(bot) {
             self.queue_bunker_ownership(index, now)?;

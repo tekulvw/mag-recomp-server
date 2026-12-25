@@ -574,6 +574,12 @@ impl SpawnCatalog {
         Ok(())
     }
     /// Resolved match policy for the active map.
+    #[cfg(test)]
+    pub(crate) fn set_game_type_for_test(&mut self, game_type: i8) {
+        self.match_profile
+            .get_or_insert_with(Default::default)
+            .game_type = Some(game_type);
+    }
     pub fn match_profile(&self) -> MatchProfile {
         let default = MatchProfile::default();
         let file = self.match_profile.clone().unwrap_or_default();

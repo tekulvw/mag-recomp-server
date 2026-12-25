@@ -4586,6 +4586,32 @@ mod tests {
     }
 
     #[test]
+    fn selecting_a_profile_forgets_the_posts_of_the_last_match() {
+        use crate::bot_crews::{Crew, Crews};
+        use crate::seated_death::SeatIdentity;
+        let files = Files::new();
+        for next in ["bots", "plain"] {
+            let registry = Registry::load(bot_manifest(&files, bot_ready_row(&files))).unwrap();
+            let mut worker = bot_base_engine(&files)
+                .with_match_profiles(registry)
+                .unwrap();
+            let engine = &mut worker;
+            assert!(select(engine, "formation-first", "bots").ok);
+            let gun = SeatIdentity::Bunker {
+                index: Some(5),
+                seat: 0,
+            };
+            let crew = Crew {
+                bot: 200,
+                generation: 1,
+            };
+            engine.bot_crews.man(gun, crew);
+            assert!(select(engine, "formation-next", next).ok);
+            assert_eq!(engine.bot_crews, Crews::default(), "{next}");
+        }
+    }
+
+    #[test]
     fn selecting_a_profile_without_bots_clears_bots_and_keeps_two_human_sides() {
         let files = Files::new();
         let registry = Registry::load(bot_manifest(&files, bot_ready_row(&files))).unwrap();

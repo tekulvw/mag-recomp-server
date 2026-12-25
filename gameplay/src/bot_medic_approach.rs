@@ -292,7 +292,7 @@ impl<W: Write> Engine<W> {
                         && r.physics_motion.is_some_and(|m| m.grounded)
                         && !r.navmesh_state.on_player
                         && !bot.has_supply_action()
-                        && !bot.held_still()
+                        && !bot.on_crew_duty()
                         && !bot.drop_committed
                         && bot.drop_permit.is_none()
                         && bot.drop_waiting.is_none()
@@ -464,4 +464,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bot_medic_approach_tests.rs"]
-mod tests;
+pub(crate) mod tests;

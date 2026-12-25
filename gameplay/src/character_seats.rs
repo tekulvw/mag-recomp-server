@@ -68,6 +68,17 @@ impl bot_registry::WorldBot {
     pub(crate) fn held_still(&self) -> bool {
         self.dev_held || self.seated()
     }
+
+    /// Whether it is in a seat, or on its way to a gun (`bot_crews`).
+    pub(crate) fn in_a_crew(&self) -> bool {
+        self.seated() || self.crew_walk
+    }
+
+    /// Whether nothing else may move this bot or give it work: it is held
+    /// still, or on its way to a gun.
+    pub(crate) fn on_crew_duty(&self) -> bool {
+        self.held_still() || self.crew_walk
+    }
 }
 
 impl<W: Write> Engine<W> {

@@ -845,3 +845,47 @@ fn a_gun_request_that_cannot_be_recorded_changes_nothing() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn a_gun_request_ends_the_walks_it_makes_pointless() {
+    // Another bot is on its way to the gun, or the bot itself is, to this gun
+    // or the other one.
+    let asked = |engine: &Engine<Vec<u8>>, case: usize| match case {
+        0 => 25,
+        1 => crews::walker(engine, 5).unwrap(),
+        _ => crews::walker(engine, 6).unwrap(),
+    };
+    for case in 0..3 {
+        let mut engine = crews::staffed(2, &crews::DEFENDERS);
+        let path = request_path(&format!("gun-walk-{case}"));
+        engine = engine.with_dev_placement_file(path.clone());
+        crews::tick(&mut engine, 1000);
+        let bot = asked(&engine, case);
+        let mut stopped = vec![crews::walker(&engine, 5).unwrap()];
+        if case == 2 {
+            stopped.push(bot);
+        }
+        let request = json!({"id":"g1","bot":{"index":bot,"gun":5}});
+        place(&mut engine, &path, &request, 1050);
+        assert_eq!(last(&engine)["outcome"], "applied");
+        crews::tick(&mut engine, 1050);
+        assert_eq!(crews::gunner(&engine, 5), Some(bot));
+        let released: Vec<_> = crews::crew_rows(&engine, "bot_crew_released")
+            .into_iter()
+            .map(|(_, bot, reason)| (bot, reason))
+            .collect();
+        let expected: Vec<_> = stopped
+            .iter()
+            .map(|&bot| (bot, "dev_placement".to_owned()))
+            .collect();
+        assert_eq!(released, expected, "case {case}");
+        assert!(!engine.bot_registry.bots[&bot].crew_walk);
+        // Nobody else is sent to that gun, and the other gets another bot.
+        for ms in (1100..5000).step_by(50) {
+            crews::tick(&mut engine, ms);
+        }
+        assert_eq!(crews::gunner(&engine, 5), Some(bot));
+        assert!(crews::walker(&engine, 6).is_some_and(|other| other != bot));
+        std::fs::remove_file(path).unwrap();
+    }
+}

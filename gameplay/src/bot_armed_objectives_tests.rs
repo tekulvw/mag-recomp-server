@@ -282,7 +282,7 @@ fn bundled_policy_carries_the_defaults_and_rejects_bad_limits() {
 
 // ---- Engine checks -------------------------------------------------------
 
-const PLANTED: u16 = 10;
+pub(crate) const PLANTED: u16 = 10;
 const LANE: u16 = 11;
 const CAPTURE: u16 = 12;
 const PLANTED_AT: [f32; 3] = [60., 0., 60.];

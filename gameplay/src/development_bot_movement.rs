@@ -810,6 +810,17 @@ impl Target {
                 .sqrt(),
         ))
     }
+    /// How much of the route is still ahead, in metres. Unlike the distance to
+    /// the destination, it shrinks on every leg.
+    pub(super) fn registry_route_remaining(&self) -> Option<f64> {
+        let (waypoint, to_next) = self.registry_route_progress()?;
+        let ahead = self.registry_route_points()?.get(waypoint..)?;
+        let legs = ahead.windows(2).map(|leg| {
+            let squares = leg[0].iter().zip(leg[1]).map(|(a, b)| (a - b).powi(2));
+            squares.sum::<f64>().sqrt()
+        });
+        Some(to_next + legs.sum::<f64>())
+    }
     #[cfg(test)]
     pub(crate) fn begin_regional_test_walk(&mut self, destination: replication::CharacterPosition) {
         let runtime = self.runtime.as_mut().unwrap();

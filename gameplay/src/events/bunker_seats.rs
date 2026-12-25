@@ -182,11 +182,16 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        match self.bot_gives_way(bot, index, may_stay, "player_took_seat", now, wall)? {
-            None => self.bot_crews.gave_way(bot, now),
-            Some(code) => self.note_refused_request(bot, code, now, wall)?,
+        let reason = "player_took_seat";
+        match self.plan_giving_way(bot, index, may_stay, now) {
+            Ok(way) => {
+                self.record_requested_yield(bot, &way, reason, now, wall)?;
+                self.give_way(way, reason, now, wall)?;
+                self.bot_crews.gave_way(bot, now);
+                Ok(())
+            }
+            Err(code) => self.note_refused_request(bot, code, now, wall),
         }
-        Ok(())
     }
 
     /// Whether every other client's queue takes the bot's update and then the

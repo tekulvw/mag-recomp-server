@@ -99,7 +99,7 @@ pub(crate) fn position([x, y, z]: [f32; 3]) -> CharacterPosition {
 }
 
 /// Put `bot` on the floor at `at`, at rest.
-fn stand(engine: &mut Engine<Vec<u8>>, bot: u16, at: [f32; 3]) {
+pub(crate) fn stand(engine: &mut Engine<Vec<u8>>, bot: u16, at: [f32; 3]) {
     let mut motion = bot_physics::Motion::new(at.map(f64::from));
     motion.grounded = true;
     let bot = engine.bot_registry.bots.get_mut(&bot).unwrap();

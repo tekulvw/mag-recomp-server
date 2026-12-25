@@ -290,6 +290,8 @@ pub(super) struct WorldBot {
     pub(crate) dev_held: bool,
     /// The seat this bot holds, if any (`character_seats`).
     pub(crate) seat: Option<crate::character_seats::BotSeat>,
+    /// It is on its way to a gun (`bot_crews`), which moves it meanwhile.
+    pub(crate) crew_walk: bool,
 }
 /// A bot's varied kit identity and appearance; kept for all its lives.
 #[derive(Clone, Debug)]
@@ -2291,6 +2293,7 @@ impl<W: Write> Engine<W> {
                 bot.last_move_since = None;
                 bot.last_navigation_status = None;
                 bot.dev_held = false;
+                bot.crew_walk = false;
                 reserve_pose(
                     &mut actors,
                     id,
@@ -2441,6 +2444,7 @@ impl<W: Write> Engine<W> {
                                 "precommit_passage_retreat",
                             _ if bot.target.registry_ground_recovery() => "mesh_recovery",
                             _ if bot.resupply_seek.is_some() => "resupply",
+                            _ if bot.crew_walk => "bunker_gun",
                             _ if bot.traffic_yield.is_some() => "traffic_yield",
                             _ if bot.drop_holding_goal.is_some() => "drop_holding",
                             _ => "objective_or_fixed_goal",
@@ -4293,6 +4297,7 @@ impl<W: Write> Engine<W> {
                     step_failed_at: None,
                     dev_held: false,
                     seat: None,
+                    crew_walk: false,
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;
@@ -4302,7 +4307,9 @@ impl<W: Write> Engine<W> {
     /// Remove the bots that hold a seat from a world nobody is left in, as
     /// [`Self::clear_bot_world`] removes them all: their hospitals and vehicles
     /// are about to be reset. The next player's arrival fills their places.
+    /// Bots on their way to a seat stay, and forget it.
     pub(crate) fn clear_seated_bots(&mut self) {
+        self.forget_crews();
         let registry = &mut self.bot_registry;
         let seated: Vec<_> = registry
             .bots
@@ -4322,6 +4329,7 @@ impl<W: Write> Engine<W> {
     }
     pub(super) fn clear_bot_world(&mut self) {
         self.bot_registry.bots.clear();
+        self.forget_crews();
         self.revoke_stale_bot_turrets();
         self.bot_registry.known.clear();
         self.bot_registry.stats_publication = Default::default();
