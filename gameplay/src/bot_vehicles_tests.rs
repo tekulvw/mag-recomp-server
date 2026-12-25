@@ -39,11 +39,18 @@ const T0: u64 = 2000;
 const AWAY: [f32; 3] = [60., FLOOR, 85.];
 
 fn mesh(map: &str, boxes: &[([f64; 3], [f64; 3])]) -> CollisionWorld {
+    sloped(map, boxes, 0.)
+}
+
+/// The same boxes on ground that rises by `grade` metres a metre from START on.
+fn sloped(map: &str, boxes: &[([f64; 3], [f64; 3])], grade: f64) -> CollisionWorld {
     let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
     for (low, high) in boxes {
         let n = vertices.len();
         vertices.extend((0..8usize).map(|corner| -> [f64; 3] {
-            std::array::from_fn(|axis| [low, high][corner >> axis & 1][axis])
+            let mut at = std::array::from_fn(|axis| [low, high][corner >> axis & 1][axis]);
+            at[1] += grade * (at[0] - f64::from(START));
+            at
         }));
         for [a, b, c, d] in [
             [0, 1, 3, 2],
@@ -631,19 +638,24 @@ fn a_teammate_on_the_road_stops_it_and_an_enemy_is_run_over() {
     assert_eq!(hits[0]["driver"], json!(bot));
 }
 
-/// A road along +x that turns left round a bend of 10 m, on a floor of its own.
-fn bent(engine: &mut Engine<Vec<u8>>, vehicle: u16) -> Arc<Route> {
+/// A road along +x that turns left round a bend of 10 m, on a floor of its own
+/// with this grade.
+fn bent(engine: &mut Engine<Vec<u8>>, vehicle: u16, grade: f64) -> Arc<Route> {
     let floor = ([80., 1., 80.], [180., f64::from(FLOOR), 180.]);
-    engine.collision_world = Some(mesh(engine.map_name(), &[floor]));
+    engine.collision_world = Some(sloped(engine.map_name(), &[floor], grade));
     let points: Vec<_> = (0..=44)
         .map(|n| bend(f64::from(n) * 1.5))
-        .map(|([x, z], _)| [x, f64::from(FLOOR), z])
+        .map(|([x, z], _)| [x, height(x, grade), z])
         .collect();
     let straight = Arc::into_inner(route(vehicle, Goal::Aside, &[])).unwrap();
     Arc::new(Route {
         points: points.into(),
         ..straight
     })
+}
+
+fn height(x: f64, grade: f64) -> f64 {
+    f64::from(FLOOR) + grade * (x - f64::from(START))
 }
 
 /// The point of that road after so many metres, and the way to its left.
@@ -668,7 +680,7 @@ fn it_touches_no_teammate_who_stands_in_a_bend() {
             [-2.2, -1.8, -1.4, 1.4, 1.8].map(|aside| (8. + 1.5 * f64::from(n), aside))
         }) {
             let (mut engine, vehicle, bot) = world();
-            let road = bent(&mut engine, vehicle);
+            let road = bent(&mut engine, vehicle, 0.);
             let mate = another_bot(&mut engine, bot, 2);
             let ([x, z], [left_x, left_z]) = bend(place);
             let there = [x + aside * left_x, f64::from(FLOOR), z + aside * left_z];
@@ -698,6 +710,41 @@ fn it_touches_no_teammate_who_stands_in_a_bend() {
     }
     // Those 2.2 m aside are only in the way of a part of the bend.
     assert!(stopped >= 2 * 4 * 26, "{stopped}");
+}
+
+/// On a steep road the rear is metres lower or higher than the front, and
+/// swings out where a vehicle starts into a bend.
+#[test]
+fn it_touches_no_teammate_at_its_rear_on_a_slope() {
+    let steep = 18f64.to_radians().tan();
+    let places = || (0..16).map(|n| 21. + 0.25 * f64::from(n));
+    for (grade, place) in [0., steep, -steep]
+        .into_iter()
+        .flat_map(|grade| places().map(move |place| (grade, place)))
+    {
+        let (mut engine, vehicle, bot) = world();
+        let road = bent(&mut engine, vehicle, grade);
+        let ([from, _], _) = bend(24.);
+        let up = (height(from, grade) + CLEARANCE_M) as f32;
+        let level = turned([0., 1., 0.], 90.);
+        put_vehicle(&mut engine, vehicle, [from as f32, up, LINE_Z], level);
+        let mate = another_bot(&mut engine, bot, 2);
+        let ([x, z], _) = bend(place);
+        // 5 cm beside the body.
+        let there = [x, height(x, grade), z - HALF[0] - 0.45];
+        stand(&mut engine, mate, there.map(|v| v as f32));
+        take_wheel(&mut engine, bot, vehicle);
+        engine
+            .start_trip(vehicle, bot, &road, Why::Requested, at(T0), 1)
+            .unwrap();
+        let mut least = f64::INFINITY;
+        drive(&mut engine, T0, T0 + 4000, |engine, _| {
+            let body = road::outline_of(pose(engine, vehicle), HALF);
+            least = least.min(gap(&body, [there[0], there[2]]));
+        });
+        // At most 10 cm into it.
+        assert!(least > 0.3, "{grade}, {place} m: {least}");
+    }
 }
 
 #[test]

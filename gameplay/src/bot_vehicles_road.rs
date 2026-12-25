@@ -333,23 +333,31 @@ impl<W: Write> Engine<W> {
     /// comes where the front has not been.
     fn teammate_ahead(&self, trip: &Trip, [from, to]: [f64; 2]) -> Option<(f64, u16)> {
         let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
-        let height = |s: f64| drive.track().at(s + half_length)[1];
-        let teammates = |near: Outline, far: Outline, floor: f64| {
-            let met = self.people_in_the_way(trip.vehicle.index, near, far, floor, BODY_HEIGHT_M);
+        // On a slope the front and the rear are not at one height.
+        let levels = |places: [f64; 2]| {
+            let ends = places.map(|s| [s - half_length, s + half_length]);
+            let heights = ends.as_flattened().iter().map(|s| drive.track().at(*s)[1]);
+            heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+                (low.min(at), high.max(at))
+            })
+        };
+        let teammates = |near: Outline, far: Outline, (low, high): (f64, f64)| {
+            let height = high - low + BODY_HEIGHT_M;
+            let met = self.people_in_the_way(trip.vehicle.index, near, far, low, height);
             met.into_iter().filter(|person| person.teammate)
         };
         let body = drive.outline(from);
-        let touched: Vec<_> = teammates(body, body, height(from))
+        let touched: Vec<_> = teammates(body, body, levels([from, from]))
             .map(|person| person.character)
             .collect();
         looks(from, to, PEOPLE_EVERY_M).find_map(|(here, next)| {
             let next = next.min(to);
-            let floor = height(here).min(height(next));
+            let levels = levels([here, next]);
             let [near, far] = [here, next].map(|s| drive.outline(s));
             let known = |person: &InTheWay| touched.contains(&person.character);
-            let new = teammates(near, far, floor).find(|person| !known(person));
+            let new = teammates(near, far, levels).find(|person| !known(person));
             let front = (!touched.is_empty())
-                .then(|| teammates(front_strip(near), front_strip(far), floor).find(known));
+                .then(|| teammates(front_strip(near), front_strip(far), levels).find(known));
             new.into_iter()
                 .chain(front.flatten())
                 .min_by(|a, b| a.ahead_m.total_cmp(&b.ahead_m))
