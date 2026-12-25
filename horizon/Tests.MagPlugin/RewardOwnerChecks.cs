@@ -12,6 +12,7 @@ static class RewardOwnerChecks
 {
     public static void ManyJoins() => LeadershipProgressionChecks.RewardOwnersDoNotFillAWorld();
     public static void LateRewards() => LeadershipProgressionChecks.RewardOwnersOutlastLateRewards();
+    public static void AbandonedReleases() => LeadershipProgressionChecks.AbandonedReleasesForgetTheirOwners();
     public static void Registry() => LeadershipProgressionChecks.RegistryRewardOwnersAreForgotten();
 }
 
@@ -39,6 +40,9 @@ internal static partial class LeadershipProgressionChecks
     sealed class RewardOutbox
     {
         readonly List<JsonObject> _pending = new();
+        /// <summary>How a hello fails, if it does: refused, or answered with something unusable.</summary>
+        public volatile string FailHellos;
+        public volatile bool RefuseReleases;
         public int Count { get { lock (_pending) return _pending.Count; } }
 
         public void Add(JsonObject reservation, string account, uint character, string id)
@@ -51,9 +55,13 @@ internal static partial class LeadershipProgressionChecks
 
         public JsonObject Answer(JsonObject request, JsonObject response)
         {
+            string op = request["op"]!.GetValue<string>();
+            if (op == "hello" && FailHellos == "unusable") { response["request_id"] = "synthetic-other-request"; return response; }
+            if ((op == "hello" && FailHellos != null) || (op == "release" && RefuseReleases))
+            { response["ok"] = false; response["error"] = "synthetic_refusal"; return response; }
             lock (_pending)
             {
-                if (request["op"]!.GetValue<string>() == "progression_committed")
+                if (op == "progression_committed")
                     _pending.RemoveAll(r => r["reward_id"]!.GetValue<string>() == request["reward_id"]!.GetValue<string>());
                 response["rewards"] = new JsonArray(_pending.Take(32).Select(r => (JsonNode)r.DeepClone()).ToArray());
             }
@@ -165,6 +173,27 @@ internal static partial class LeadershipProgressionChecks
         Check(RewardOwners(host).Contains(Id(left)) && Hellos() == hellos,
             "A player was forgotten at once, or the worker was asked before it could matter");
 
+        // The entry is due, but the worker's answer says nothing about its rewards: the entry stays, and the
+        // worker is not asked again at once.
+        var owner = RewardOwners(host)[Id(left)]!;
+        owner.GetType().GetField("ReleaseSettled")!.SetValue(owner, DateTime.UtcNow.AddMinutes(-6));
+        foreach (string failure in new[] { "refused", "unusable" })
+        {
+            outbox.FailHellos = failure;
+            hellos = Hellos();
+            typeof(LocalDmeHost).GetField("_nextRewardOwnerCheck", HostInternals)!.SetValue(host, DateTime.MinValue);
+            await MaintainUntil(host, () => Hellos() > hellos, "The worker was not asked for its rewards");
+            for (int i = 0; i < 20; i++)
+            {
+                await (Task)typeof(LocalDmeHost).GetMethod("MaintainWorldAsync", HostInternals)!.Invoke(host, null)!;
+                await Task.Delay(5);
+            }
+            await ((Task)typeof(LocalDmeHost).GetField("_rewardOwnerWorker", HostInternals)!.GetValue(host)!).WaitAsync(AdmissionTimeout);
+            Check(RewardOwners(host).Contains(Id(left)), $"A player was forgotten without the worker's answer: {failure}");
+            Check(Hellos() == hellos + 1, "The worker was asked again before the next check was due");
+        }
+        outbox.FailHellos = null;
+
         // Forty of the remaining player's rewards come first, so the late one is not in the worker's first lists.
         for (int i = 0; i < 40; i++) outbox.Add(staying, "bravo", Character(store, "bravo"), $"synthetic-staying-{i}");
         outbox.Add(left, "alpha", Character(store, "alpha"), "synthetic-late");
@@ -181,6 +210,41 @@ internal static partial class LeadershipProgressionChecks
         Check(Experience(store, "alpha") > before, "The late reward did not reach its owner");
         await MaintainUntil(host, () => !RewardOwners(host).Contains(Id(left)), "The player who left was never forgotten");
         Check(RewardOwners(host).Contains(Id(staying)), "A player who is still in the match was forgotten");
+    });
+
+    /// <summary>A worker that keeps refusing a release has no such player any more. The lobby gives up on the
+    /// release, and the player is then forgotten like any other. A reward for an unknown player is named in the log.</summary>
+    public static void AbandonedReleasesForgetTheirOwners() => WithRewardOutbox(async (host, bridge, outbox, store) =>
+    {
+        var alpha = MakeSession(store, 20231, "alpha", Character(store, "alpha"));
+        Check((await BeginJoin(host, alpha).WaitAsync(AdmissionTimeout)).Result == 0, "Synthetic admission failed");
+        outbox.RefuseReleases = true;
+        await Release(host, bridge.Latest("reserve")).WaitAsync(AdmissionTimeout);
+        KeepRewardOwnersFor(host, TimeSpan.FromMilliseconds(1));
+        var releases = (IDictionary)typeof(LocalDmeHost).GetField("_pendingReleases", HostInternals)!.GetValue(host)!;
+        var pending = releases.Values.Cast<object>().Single();
+        for (int i = 0; i < 20; i++)
+        {
+            await (Task)typeof(LocalDmeHost).GetMethod("MaintainWorldAsync", HostInternals)!.Invoke(host, null)!;
+            await Task.Delay(5);
+        }
+        Check(RewardOwners(host).Count == 1, "A player was forgotten while their release was still being asked for");
+
+        pending.GetType().GetField("FirstRejected")!.SetValue(pending, DateTime.UtcNow - LocalDmeHost.RejectedReleaseAbandonAfter);
+        pending.GetType().GetField("NextAttempt")!.SetValue(pending, DateTime.MinValue);
+        await MaintainUntil(host, () => releases.Count == 0, "The refused release was never given up");
+        await MaintainUntil(host, () => RewardOwners(host).Count == 0, "A player whose release was given up was never forgotten");
+
+        var log = new UdpSourceChecks.CapturedLog();
+        InternalLoggerFactory.DefaultFactory.AddProvider(log);
+        try
+        {
+            Check(Parse(RewardReply("enemy_killed", ""), out var unknown), "Synthetic reward rejected by bridge codec");
+            await InvokeHost(host, "SettleRewardsAsync", unknown);
+            Check(log.Lines("Gameplay reward rejected: ").Single().EndsWith("unknown owner reservation=synthetic-reservation"),
+                "A reward for an unknown player was not named in the log");
+        }
+        finally { log.Enabled = false; }
     });
 
     /// <summary>The same in a configured registry, for a solo player and both members of a party.</summary>

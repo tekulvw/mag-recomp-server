@@ -1175,8 +1175,9 @@ namespace Server.Medius
                     // never an account name supplied by a gameplay/client packet alone.
                     foreach (var reward in reply.Rewards)
                     {
-                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner) ||
-                            reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
+                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner))
+                        { _rewardRetry = true; Logger.Warn($"Gameplay reward rejected: {StreamScope} unknown owner reservation={reward.ReservationId}"); return; }
+                        if (reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
                             reward.AccountId != owner.Account || reward.CharacterId != owner.CharacterId)
                         { _rewardRetry = true; Logger.Warn($"Gameplay reward rejected: {StreamScope} admission identity mismatch"); return; }
                         if (reward.Kind == MagProgressionCatalog.RepairRewardKind && !owner.RepairRewardsEnabled)
