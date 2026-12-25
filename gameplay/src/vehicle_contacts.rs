@@ -37,8 +37,11 @@ type Outline = [[f64; 2]; 4];
 pub(crate) struct InTheWay {
     pub character: u16,
     pub teammate: bool,
-    /// Metres in front of the body, 0 in contact: how far the vehicle goes
-    /// before it touches this person.
+    /// How many metres the vehicle's centre goes before the vehicle touches
+    /// this person, 0 in contact. The centre of a vehicle that turns on the
+    /// spot goes nowhere, so 0 there also means people its corners reach only
+    /// later in the turn: ask about the outline as it stands to learn who is
+    /// touched now.
     pub ahead_m: f64,
 }
 
@@ -283,6 +286,13 @@ fn gap(outline: &Outline, [x, z]: [f64; 2]) -> f64 {
     if left && right { nearest } else { 0. }
 }
 
+/// Whether a vehicle can hit this bot: out of any seat, alive or downed, and
+/// on the ground. While it hangs under its parachute the server already keeps
+/// its body at the landing spot (`bot_parachute`).
+fn bot_on_foot(bot: &bot_registry::WorldBot) -> bool {
+    !bot.seated() && bot.descent.is_none() && (bot.health > 0 || bot.downed.is_some())
+}
+
 /// A run-over decided whole and not yet made.
 struct Planned {
     impact: events::Impact,
@@ -296,7 +306,8 @@ impl<W: Write> Engine<W> {
     /// Everyone on foot whose body (0.4 m round, 1.9 m high) meets the area
     /// swept from `from` to `to`, nearest first. Each outline is front left,
     /// front right, rear right, rear left; `floor` and `height` bound it
-    /// upwards. The dead and the seated are not in the way; the downed are.
+    /// upwards. The dead, the seated and bots under a parachute are not in the
+    /// way; the downed are.
     ///
     /// The way between the outlines is one steady turn: ask about a road with
     /// several bends, or a long slope, in parts. During a world tick everyone
@@ -331,8 +342,7 @@ impl<W: Write> Engine<W> {
             }
         }
         for (&index, bot) in &self.bot_registry.bots {
-            if !bot.seated()
-                && (bot.health > 0 || bot.downed.is_some())
+            if bot_on_foot(bot)
                 && let Some(runtime) = bot.target.runtime
             {
                 people.insert(index, bot.target.squad.team(), runtime.physical_position());
@@ -348,9 +358,10 @@ impl<W: Write> Engine<W> {
 
     /// Damage by a bot's vehicle, recorded and made. `Ok(false)`: no effect,
     /// because the vehicle is too slow, the victim just got out of it, was hit
-    /// already or can no longer be hit, the driver has died or left the wheel,
-    /// or the match is over. A teammate is refused whatever friendly fire is.
-    /// The caller has found the contact ([`Self::people_in_the_way`]).
+    /// already or cannot be hit (gone, seated, under a parachute), the driver
+    /// has died or left the wheel, or the match is over. A teammate is refused
+    /// whatever friendly fire is. The caller has found the contact
+    /// ([`Self::people_in_the_way`]).
     pub(crate) fn run_over(
         &mut self,
         hit: RunOver,
@@ -408,31 +419,61 @@ impl<W: Write> Engine<W> {
         })
     }
 
+    /// The team and the known velocity of the person a vehicle can hit under
+    /// this index. A bot counts as standing still, as in the damage itself.
+    fn run_over_victim(&self, victim: u16, now: Duration) -> Option<(u8, Option<[f32; 3]>)> {
+        let mut players = self.active.iter().chain(self.peers.values());
+        if let Some(player) =
+            players.find(|a| a.reservation.player == victim && events::on_foot_in_the_world(a))
+        {
+            let rules = self.vehicle_collision_rules.as_ref()?;
+            let (previous, latest) = player.tracking.client_motion();
+            let velocity = rules.estimated_velocity(previous, latest, now.as_millis() as u64);
+            return Some((player.team(), velocity));
+        }
+        let bot = self.bot_registry.bots.get(&victim)?;
+        bot_on_foot(bot).then(|| (bot.target.squad.team(), None))
+    }
+
     fn plan_run_over(&self, hit: RunOver, now: Duration) -> Result<Option<Planned>, &'static str> {
         let mut players = self.active.iter().chain(self.peers.values());
         let Some(world) = players.next().map(|actor| actor.reservation.world) else {
             return Ok(None);
         };
-        let defender = 0x0380_0000 | u32::from(hit.victim);
-        let Some(victim) = events::ImpactVictim::find(self, world, defender, now) else {
+        let Some((victim_team, victim_velocity)) = self.run_over_victim(hit.victim, now) else {
             return Ok(None);
         };
         let Some(team) = self.vehicle_team(hit.vehicle) else {
             return Ok(None);
         };
-        if victim.team() == team {
+        if victim_team == team {
             return Err("run_over_teammate");
         }
         let Some(driver) = self.run_over_driver(&hit) else {
             return Ok(None);
         };
-        if victim.team() == driver.team {
+        if victim_team == driver.team {
             return Err("run_over_teammate");
         }
         // Whoever walks into a standing vehicle is not run over by it.
         if !hit.speed_mps.is_finite() || hit.speed_mps <= 0. {
             return Ok(None);
         }
+        // A slow contact goes on for many ticks, and all that follows looks at
+        // every character. The damage itself applies the same rule again.
+        let vehicle_velocity = self.run_over_velocity(&hit, now);
+        let speed = closing_speed(vehicle_velocity, victim_velocity);
+        let rules = self.vehicle_collision_rules.as_ref();
+        if rules
+            .and_then(|rules| rules.raw_damage(ReportKind::CharacterCollision, speed, None))
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let defender = 0x0380_0000 | u32::from(hit.victim);
+        let Some(victim) = events::ImpactVictim::find(self, world, defender, now) else {
+            return Ok(None);
+        };
         let vehicle_id = 0x0100_0000 | u32::from(hit.vehicle);
         let mut receipt = json!({"op":"bot_run_over","timestamp_ms":now.as_millis() as u64,
             "vehicle_id":vehicle_id,"driver":driver.index,"driver_generation":driver.generation,
@@ -444,7 +485,7 @@ impl<W: Write> Engine<W> {
                 kind: ReportKind::CharacterCollision,
                 vehicle: hit.vehicle,
                 vehicle_team: team,
-                vehicle_velocity: self.run_over_velocity(&hit, now),
+                vehicle_velocity,
                 driver: 0x0380_0000 | u32::from(driver.index),
                 bot_driver: Some(driver),
                 world,

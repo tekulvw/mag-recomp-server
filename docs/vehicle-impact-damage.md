@@ -47,6 +47,11 @@ meets the area between, with how far the vehicle goes before it touches them.
   slow tick passes over nobody, the corners of a turning vehicle count, and a
   standing vehicle has its own outline.
 - The dead and everyone in a seat are not listed. Downed people are.
+- Nobody in the air is in the way of a vehicle on the ground. A bot under its
+  parachute is left out until it lands, because the server already keeps its
+  body at the landing spot, and `run_over` does nothing to it. A player under a
+  parachute is at the height of the drop point and then of their own client's
+  reports.
 - The list is made once a world tick, from a grid of everyone on foot, and only
   when a vehicle asks.
 

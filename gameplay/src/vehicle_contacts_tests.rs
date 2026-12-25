@@ -226,6 +226,56 @@ fn it_finds_people_in_the_swept_area_and_nobody_beside_above_or_seated() {
 }
 
 #[test]
+fn a_bot_under_its_parachute_is_neither_in_the_way_nor_hurt_until_it_lands() {
+    for (squad, on_the_ground) in [(16, Ok(true)), (0, Err("run_over_teammate"))] {
+        let (mut engine, driver) = fixture(400);
+        walker(&mut engine, driver, BOT, squad, [102., FLOOR, 100.]);
+        let bot = engine.bot_registry.bots.get_mut(&BOT).unwrap();
+        let runtime = bot.target.runtime.as_mut().unwrap();
+        let motion = bot_physics::Motion::new([102., FLOOR, 100.]);
+        let top = FLOOR as f32 + 40.;
+        let descent = bot_parachute::Descent::plan(runtime.position, top, NOW, motion).unwrap();
+        // Its body is kept at the landing spot from the start.
+        runtime.physics_motion = Some(descent.airborne_motion());
+        bot.descent = Some(descent);
+        let before = condition(&engine);
+        let here = outline([100., 100.], 0.);
+        let find = |engine: &Engine<Vec<u8>>| {
+            let found = engine.people_in_the_way(APC, here, here, FLOOR, HEIGHT);
+            found.iter().map(|p| p.character).collect::<Vec<_>>()
+        };
+        let just_above = descent.lands - Duration::from_millis(1);
+        for now in [NOW, just_above] {
+            assert!(find(&engine).is_empty(), "squad {squad}");
+            assert_eq!(engine.run_over(hit(driver, BOT, 9.), now, 1), Ok(false));
+        }
+        assert_eq!(condition(&engine), before);
+        assert!(records(&engine, "bot_run_over").is_empty());
+
+        engine
+            .tick_bot_descent(BOT, descent.lands, &mut Vec::new(), &mut Vec::new())
+            .unwrap();
+        assert_eq!(find(&engine), [BOT]);
+        assert_eq!(
+            engine.run_over(hit(driver, BOT, 9.), descent.lands, 1),
+            on_the_ground
+        );
+    }
+}
+
+#[test]
+fn a_player_under_a_parachute_is_where_their_height_says() {
+    let (mut engine, _) = fixture(400);
+    let here = outline([100., 100.], 0.);
+    // The drop zone's own height, then what the client reports on the way.
+    for (above, expected) in [(40., 0), (HEIGHT + 0.5, 0), (0., 1)] {
+        place(&mut engine, ENEMY, [102., FLOOR + above, 100.]);
+        let found = engine.people_in_the_way(APC, here, here, FLOOR, HEIGHT);
+        assert_eq!(found.len(), expected, "{above}");
+    }
+}
+
+#[test]
 fn a_slow_tick_passes_over_nobody() {
     let (mut engine, driver) = fixture(400);
     // 60 m at once: the body is 8 m long, so both outlines are far away.
@@ -536,6 +586,57 @@ fn below_the_minimum_speed_and_just_after_getting_out_nothing_happens() {
     let (mut engine, driver) = fixture(400);
     actor(&mut engine, ENEMY).ground_exit = Some((APC + 1, out));
     assert_eq!(engine.run_over(hit(driver, ENEMY, 9.), NOW, 1), Ok(true));
+}
+
+#[test]
+fn a_contact_too_slow_to_hurt_looks_at_nobody_else() {
+    let (mut engine, driver) = fixture(400);
+    walker(&mut engine, driver, BOT, 16, [102., FLOOR, 100.]);
+    // Listing every bot stops at this one, which has no body.
+    walker(&mut engine, driver, BOT + 1, 16, [300., FLOOR, 300.]);
+    let other = engine.bot_registry.bots.get_mut(&(BOT + 1)).unwrap();
+    other.target.runtime = None;
+    let before = condition(&engine);
+    // The synthetic minimum is 4 m/s.
+    for speed in [0.5, 4.] {
+        for victim in [BOT, ENEMY] {
+            let slow = engine.run_over(hit(driver, victim, speed), NOW, 1);
+            assert_eq!(slow, Ok(false), "{speed} {victim}");
+        }
+    }
+    assert_eq!(condition(&engine), before);
+}
+
+#[test]
+fn a_slow_vehicle_hurts_whoever_runs_into_it_fast_enough() {
+    // 3 m/s each, towards each other: 6 m/s, above the minimum of 4.
+    let (mut engine, driver) = fixture(400);
+    let victim = actor(&mut engine, ENEMY);
+    for (x, at) in [(110., 850), (109.7, 950)] {
+        victim.tracking.accept_client(
+            position([x, FLOOR, 100.]),
+            victim.tracking.accepted_position_sequence + 1,
+            at,
+        );
+    }
+    assert_eq!(engine.run_over(hit(driver, ENEMY, 3.), NOW, 1), Ok(true));
+}
+
+#[test]
+fn a_third_faction_is_an_enemy_too() {
+    let (mut engine, driver) = fixture(400);
+    walker(&mut engine, driver, BOT, 16, [102., FLOOR, 100.]);
+    let bot = engine.bot_registry.bots.get_mut(&BOT).unwrap();
+    bot.target.squad =
+        replication::SquadAddress::new_for_teams(teams::TeamCount::THREE, 2, 0, 0).unwrap();
+    let here = outline([100., 100.], 0.);
+    let found = engine.people_in_the_way(APC, here, here, FLOOR, HEIGHT);
+    let who: Vec<_> = found.iter().map(|p| (p.character, p.teammate)).collect();
+    assert_eq!(who, [(BOT, false)]);
+    assert_eq!(engine.run_over(hit(driver, BOT, 9.), NOW, 1), Ok(true));
+    assert_eq!(engine.bot_registry.bots[&BOT].health, 0);
+    assert_eq!(engine.bot_registry.bots[&BOT].firearm_kd.deaths, 1);
+    assert_eq!(engine.bot_registry.bots[&driver.bot].firearm_kd.kills, 1);
 }
 
 #[test]
