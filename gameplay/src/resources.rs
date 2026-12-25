@@ -269,6 +269,7 @@ impl<W: Write> Engine<W> {
             last_gameplay_denial: None,
             world_epoch: None,
             bot_registry: Default::default(),
+            bot_crews: Default::default(),
             bot_perception: Default::default(),
             bot_cover: Default::default(),
             bot_spawn_routes: Default::default(),

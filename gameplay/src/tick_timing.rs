@@ -13,7 +13,7 @@ pub enum Phase {
     Perception,
     /// Bot cover selection and peek cycles.
     Cover,
-    /// The whole bot step, including the three sub-phases below.
+    /// The whole bot step, including the sub-phases below.
     Bots,
     /// Population reconcile and per-recipient bot creation snapshots.
     BotsPopulation,
@@ -23,6 +23,8 @@ pub enum Phase {
     BotsObjectives,
     /// Medic approaches to downed teammates, inside `BotsObjectives`.
     BotsMedics,
+    /// Who mans the bunker guns, and making room there for players.
+    BotsCrews,
     /// Strategic player waves and team spawn-wave deadlines.
     Waves,
     Firearms,
@@ -45,7 +47,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    pub const ALL: [Phase; 20] = [
+    pub const ALL: [Phase; 21] = [
         Phase::Peers,
         Phase::Incapacitation,
         Phase::Perception,
@@ -55,6 +57,7 @@ impl Phase {
         Phase::BotsDrops,
         Phase::BotsObjectives,
         Phase::BotsMedics,
+        Phase::BotsCrews,
         Phase::Waves,
         Phase::Firearms,
         Phase::Healing,
@@ -79,6 +82,7 @@ impl Phase {
             Phase::BotsDrops => "bots.drops",
             Phase::BotsObjectives => "bots.objectives",
             Phase::BotsMedics => "bots.objectives.medics",
+            Phase::BotsCrews => "bots.crews",
             Phase::Waves => "waves",
             Phase::Firearms => "firearms",
             Phase::Healing => "healing",

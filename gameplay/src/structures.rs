@@ -417,6 +417,17 @@ impl IndexedHospital<'_> {
         })
     }
 
+    /// How far `position` is from the nearest mount point.
+    pub(crate) fn mount_distance(&self, position: replication::CharacterPosition) -> f32 {
+        self.mount_points
+            .iter()
+            .map(|at| {
+                let delta = [position.x - at[0], position.y - at[1], position.z - at[2]];
+                delta.iter().map(|d| d * d).sum::<f32>().sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
     pub fn within_mount_range(&self, position: replication::CharacterPosition) -> bool {
         self.mount_points
             .iter()

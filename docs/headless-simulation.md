@@ -120,8 +120,8 @@ before `MAG_SIM_WARMUP_S` (default `0`) are left out of it.
 - `tick_ms`: mean, p50, p99, p99.9 and maximum wall time of `tick_world`, plus
   `ticks_over_25ms` and `ticks_over_50ms`.
 - `phase_ms`: the same statistics per subsystem. `bots.population`,
-  `bots.drops` and `bots.objectives` (which includes route planning) are part
-  of `bots`; `bots.objectives.medics` (medic approaches) is part of
+  `bots.drops`, `bots.objectives` (which includes route planning) and
+  `bots.crews` (who mans the bunker guns) are part of `bots`; `bots.objectives.medics` (medic approaches) is part of
   `bots.objectives`. `sim.worker_wait` is the simulation's own wait for the
   cover and spawn-route workers, which run off the tick live: it is part of
   `tick_ms` but of no other phase, so tick work is `tick_ms` minus it. The engine records these only after `enable_tick_timing`, which

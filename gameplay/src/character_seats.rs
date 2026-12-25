@@ -49,7 +49,6 @@ pub(crate) struct SeatHolder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Count {
     Everyone,
-    #[cfg_attr(not(test), expect(dead_code, reason = "no bot sits down yet"))]
     PlayersOnly,
 }
 

@@ -45,6 +45,12 @@ impl<W: Write> Engine<W> {
             // Test-only placements (off by default) go before the bots plan,
             // so a bot it places or holds is left alone from this tick on.
             timed!(self, Phase::Support, self.tick_dev_placement(now, wall))?;
+            // Gunners make room for players before any bot looks or plans.
+            timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsCrews, self.tick_bot_crews(now, wall))
+            )?;
             timed!(self, Phase::Perception, self.tick_bot_perception(now, wall))?;
             timed!(self, Phase::SimWorkerWait, {
                 self.wait_bot_cover_builds();

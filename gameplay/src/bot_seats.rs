@@ -15,7 +15,6 @@ use crate::{
 
 /// How a bot left its seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing seats a bot yet"))]
 pub(crate) enum BotExit {
     /// It stands at a clear place beside the hospital.
     OnFoot,
@@ -29,7 +28,7 @@ pub(crate) enum BotExit {
 const QUEUED_SEQUENCE: u32 = 5;
 
 /// The life of a bot that can be seated or unseated.
-fn living(bot: &WorldBot) -> Result<u32, &'static str> {
+pub(crate) fn living(bot: &WorldBot) -> Result<u32, &'static str> {
     bot.target
         .runtime
         .filter(|_| bot.health > 0 && bot.downed.is_none())
@@ -37,7 +36,6 @@ fn living(bot: &WorldBot) -> Result<u32, &'static str> {
         .ok_or("bot_not_alive")
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing seats a bot yet"))]
 impl<W: Write> Engine<W> {
     /// Seat `bot` in hospital `index`: from on foot anywhere, or from another
     /// seat of that hospital. The caller decides whether it is near enough.
@@ -290,8 +288,36 @@ impl<W: Write> Engine<W> {
         Ok(outcome)
     }
 
-    /// The lowest passenger seat of hospital `index` nobody is in, while it
-    /// has room for one more. A boarding player is given the highest one.
+    /// Move `bot` out of the way of a player: to a free passenger seat of its
+    /// hospital `index` if it `may_stay`, else out on foot. Returns whether it
+    /// moved; only a failed record is an error.
+    pub(crate) fn bot_gives_way(
+        &mut self,
+        bot: u16,
+        index: u16,
+        may_stay: bool,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        let free = self.free_bunker_passenger_seat(index).filter(|_| may_stay);
+        if let Some(seat) = free {
+            match self.seat_bot(bot, index, seat, reason, now, wall) {
+                Ok(()) => return Ok(true),
+                Err(code) if self.failed => return Err(code),
+                Err(_) => {}
+            }
+        }
+        match self.unseat_bot(bot, reason, now, wall) {
+            Ok(_) => Ok(true),
+            Err(code) if self.failed => Err(code),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// The lowest passenger seat of hospital `index` nobody is in. Whether the
+    /// hospital has room for one more is not asked: a bot that changes seat
+    /// needs none. A life that starts there is given the highest one.
     pub(crate) fn free_bunker_passenger_seat(&self, index: u16) -> Option<u8> {
         let hospital = self.bunker_world.as_ref()?.hospital(index)?;
         let taken: Vec<_> = self
@@ -378,4 +404,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bot_seats_tests.rs"]
-mod tests;
+pub(crate) mod tests;

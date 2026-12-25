@@ -551,13 +551,12 @@ fn ground_spawn_seat<W: Write>(
 
 /// The seat a Domination hospital point seats a new life in, under the same
 /// rules: the hospital stands on the player's side and has room.
-fn hospital_spawn_seat<'a, W: Write>(
-    ctx: &PlanningContext<'a, W>,
+pub(super) fn hospital_spawn_seat<'a, W: Write>(
+    engine: &'a Engine<W>,
+    active: &Active,
     index: u16,
 ) -> Result<(crate::structures::IndexedHospital<'a>, u8), &'static str> {
-    let active = ctx.active;
-    let hospital = ctx
-        .engine
+    let hospital = engine
         .bunker_world
         .as_ref()
         .and_then(|world| world.hospital_at_spawn(index))
@@ -568,9 +567,7 @@ fn hospital_spawn_seat<'a, W: Write>(
     {
         return Err("bunker_spawn_not_operational_or_wrong_side");
     }
-    let seat = ctx
-        .engine
-        .bunker_passenger_seat(&hospital, active.reservation.player)?;
+    let seat = engine.bunker_passenger_seat(&hospital, active.reservation.player)?;
     Ok((hospital, seat))
 }
 
@@ -739,7 +736,7 @@ pub(super) fn plan_respawn<W: Write>(
     let indexed = bunker && !bunker_hidden && ctx.engine.indexed_hospital_seats();
     let mut hospital_seat = None;
     if indexed {
-        match hospital_spawn_seat(ctx, point.index) {
+        match hospital_spawn_seat(ctx.engine, active, point.index) {
             Ok(seated) => hospital_seat = Some(seated),
             Err(reason) => mount_failure = Some(reason),
         }

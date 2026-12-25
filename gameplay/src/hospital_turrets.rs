@@ -318,10 +318,15 @@ impl Runtime {
         index: u16,
         generation: u32,
     ) -> Result<(Self, InventoryDefinition), &'static str> {
-        if self.version >= PLAYERS_ONLY_FROM_VERSION {
+        if self.bot_grants_exhausted() {
             return Err("hospital_turret_bot_grants_exhausted");
         }
         self.grant_to(Gunner::Bot { index, generation })
+    }
+
+    /// Whether bots are refused the turret until its next [`Self::reset`].
+    pub(crate) fn bot_grants_exhausted(&self) -> bool {
+        self.version >= PLAYERS_ONLY_FROM_VERSION
     }
 
     fn grant_to(&self, gunner: Gunner) -> Result<(Self, InventoryDefinition), &'static str> {

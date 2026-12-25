@@ -92,6 +92,11 @@ pub(crate) fn empty_health(engine: &mut Engine<Vec<u8>>, index: u16, attacker: u
     bunker.health.damage(10_000.).unwrap();
     bunker.damage.last_attacker = attacker;
 }
+/// Hospital `index` destroyed, as its objective cycle leaves it.
+pub(crate) fn destroy_hospital(engine: &mut Engine<Vec<u8>>, index: u16) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    world.bunkers.get_mut(&index).unwrap().vehicle_state = VehicleState::Destroyed;
+}
 fn mount(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32) -> Vec<OutboundMessage> {
     let mut wire = 0x0216u16.to_be_bytes().to_vec();
     wire.extend((0x0d00_0000 | u32::from(index)).to_be_bytes());

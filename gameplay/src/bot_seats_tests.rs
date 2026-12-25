@@ -1,5 +1,5 @@
-//! SYNTHETIC bots boarding, changing and leaving a hospital seat. Nothing
-//! else seats a bot, so each test calls the seat operations itself.
+//! SYNTHETIC bots boarding, changing and leaving a hospital seat. Each test
+//! calls the seat operations itself.
 use super::*;
 use crate::{
     character_seats::{BotSeat, tests::fixture as seats_fixture},
@@ -26,7 +26,7 @@ const EXIT: CharacterPosition = CharacterPosition {
 /// The hospitals of the shared seat fixture at (20, 20) and (40, 40) on a
 /// floor, with character bodies, bot settings, a bot on foot 5 m from hospital
 /// 5, a bot of the other side far away, and a player who has met the first.
-fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
+pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
     let (mut engine, bot) = seats_fixture(game_type);
     place_hospital(&mut engine, 5, HOSPITAL);
     place_hospital(&mut engine, 6, [40., 0., 40.]);
@@ -57,7 +57,7 @@ fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
 
 /// A floor with `slabs`: horizontal surfaces of (min x, min z, max x, max z)
 /// at 1.3 m and 2.7 m, between which nobody can stand.
-fn world(map: &str, slabs: &[[f64; 4]]) -> collision::CollisionWorld {
+pub(crate) fn world(map: &str, slabs: &[[f64; 4]]) -> collision::CollisionWorld {
     let mut vertices = vec![[0., 0., 0.], [0., 0., 60.], [60., 0., 60.], [60., 0., 0.]];
     for [min_x, min_z, max_x, max_z] in slabs {
         for y in [1.3, 2.7] {
@@ -94,7 +94,7 @@ fn other_side(bot: u16) -> u16 {
     bot + 1
 }
 
-fn position([x, y, z]: [f32; 3]) -> CharacterPosition {
+pub(crate) fn position([x, y, z]: [f32; 3]) -> CharacterPosition {
     CharacterPosition { x, y, z }
 }
 
@@ -110,16 +110,16 @@ fn stand(engine: &mut Engine<Vec<u8>>, bot: u16, at: [f32; 3]) {
     runtime.phase = development_target::BotPhase::Complete;
 }
 
-fn at(ms: u64) -> Duration {
+pub(crate) fn at(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 
-fn life(engine: &Engine<Vec<u8>>, bot: u16) -> u32 {
+pub(crate) fn life(engine: &Engine<Vec<u8>>, bot: u16) -> u32 {
     let runtime = engine.bot_registry.bots[&bot].target.runtime;
     runtime.unwrap().generation
 }
 
-fn turret(engine: &Engine<Vec<u8>>, index: u16) -> &hospital_turrets::Runtime {
+pub(crate) fn turret(engine: &Engine<Vec<u8>>, index: u16) -> &hospital_turrets::Runtime {
     &engine.bunker_world.as_ref().unwrap().hospital_turrets[&index]
 }
 
@@ -172,7 +172,7 @@ fn queued(engine: &Engine<Vec<u8>>) -> Vec<Terminal> {
         .collect()
 }
 
-fn clear_queue(engine: &mut Engine<Vec<u8>>) {
+pub(crate) fn clear_queue(engine: &mut Engine<Vec<u8>>) {
     engine.active.as_mut().unwrap().pending_shared.clear();
 }
 
@@ -184,7 +184,7 @@ fn seated_update(update: &Terminal) -> (u16, [u8; 3], u16, u16, u16) {
     (update.character, state.user_data, index, owner, turret)
 }
 
-fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
+pub(crate) fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
     String::from_utf8_lossy(&engine.writer)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -845,7 +845,7 @@ fn the_turret_sweep_keeps_a_living_bots_grant_and_drops_a_stale_one() {
 }
 
 /// A second bot of `bot`'s side, on foot away from everyone.
-fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
+pub(crate) fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
     let index = bot + 2;
     let mut other = engine.bot_registry.bots[&bot].clone();
     other.target.object_index = index;

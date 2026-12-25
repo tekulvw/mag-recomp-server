@@ -511,6 +511,13 @@ impl<W: Write> Engine<W> {
         }])
     }
 
+    /// Whether one more update for `active` can be kept for its NAKs.
+    fn history_available(&self, active: &Active) -> bool {
+        self.world_tick_enabled
+            || self.maximum_players > 1
+            || active.replication_history.len() < MAX_REPLICATION_HISTORY
+    }
+
     pub(super) fn handle_event(
         &mut self,
         event: EventInput,
@@ -631,6 +638,12 @@ impl<W: Write> Engine<W> {
             && let Some(result) = self.structure_event(&decoded.message, now, wall_secs)?
         {
             return Ok(result);
+        }
+        if event.rt_type == 0x3d
+            && event.plugin_id == Some(1)
+            && matches!(event.direction, Direction::ClientToServer)
+        {
+            self.make_room_for_player(decoded, now, wall_secs)?;
         }
         let active = self.active.as_ref().ok_or("no_reservation")?;
         // SCERT authentication and reservation binding remain in Horizon.
@@ -774,9 +787,7 @@ impl<W: Write> Engine<W> {
                 accepted_owner_route: matches!(event.transport, Transport::Udp)
                     && matches!(event.direction, Direction::ClientToServer),
                 accepted_client_route: matches!(event.direction, Direction::ClientToServer),
-                history_available: self.world_tick_enabled
-                    || self.maximum_players > 1
-                    || active.replication_history.len() < MAX_REPLICATION_HISTORY,
+                history_available: self.history_available(active),
             };
             let decoded = plan_message(&ctx, &mut plan)?;
             if active.ordered_health_pending
@@ -790,7 +801,7 @@ impl<W: Write> Engine<W> {
                 // Assign its sequence only when that FIFO actually drains.
                 plan.replication.ordered_health = plan.outgoing.take();
             }
-            if self.maximum_players > 1
+            if (self.maximum_players > 1 || self.v212_bot_crews().turrets)
                 && plan.replication.seat_transition.is_some()
                 && !active.pending_shared.is_empty()
                 && (plan.session.takes_seat() || active.seat_update_waiting())

@@ -1162,6 +1162,26 @@ fn plan_grenade_blasts<W: Write>(
     Ok(grenade_queue)
 }
 
+/// Whether the wave a queued character waits for has come and its life can
+/// start.
+pub(super) fn respawn_due<W: Write>(
+    engine: &Engine<W>,
+    active: &Active,
+    now: Duration,
+    history_available: bool,
+) -> bool {
+    active.ready_for_updates
+        && active.entered_game
+        && active
+            .pending_spawn_deadline
+            .is_some_and(|deadline| now >= deadline)
+        && update_actions::respawn_point(engine, active).is_some()
+        && engine.actor_matches_team(active)
+        && active.life.next_generation().is_some()
+        && engine.match_started
+        && history_available
+}
+
 /// Choose the next reply in the established priority order. Objective bootstrap
 /// can carry multiple reliable packets in one reply.
 fn plan_update_reply<W: Write>(
@@ -1179,16 +1199,7 @@ fn plan_update_reply<W: Write>(
     // refresh. Spawning re-arms the clear and assignment for the new life,
     // so deferring them loses no order, while answering them first can hold
     // the wave indefinitely whenever orders keep changing.
-    let respawn_due = active.ready_for_updates
-        && active.entered_game
-        && active
-            .pending_spawn_deadline
-            .is_some_and(|deadline| now >= deadline)
-        && update_actions::respawn_point(ctx.engine, active).is_some()
-        && ctx.engine.actor_matches_team(active)
-        && active.life.next_generation().is_some()
-        && ctx.engine.match_started
-        && history_available;
+    let respawn_due = respawn_due(ctx.engine, active, now, history_available);
     if h.client_index != 0 {
         plan.rejection = Some("replication_client_mismatch");
     } else if plan.rejection.is_some() || !body_supported {

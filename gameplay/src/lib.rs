@@ -50,6 +50,7 @@ mod bot_breach;
 mod bot_cover;
 #[cfg(test)]
 mod bot_cover_tests;
+mod bot_crews;
 mod bot_demolition;
 // Filled by the three-team bot work; declared here so it never edits this file.
 mod bot_escalation_objectives;
@@ -1553,6 +1554,7 @@ pub struct Engine<W: Write> {
     last_gameplay_denial: Option<&'static str>,
     world_epoch: Option<Duration>,
     bot_registry: bot_registry::BotRegistry,
+    bot_crews: bot_crews::Crews,
     bot_perception: bot_perception::World,
     bot_cover: bot_cover::World,
     /// Spawn-route qualification jobs that run off the world tick.
@@ -2048,7 +2050,7 @@ impl<W: Write> Engine<W> {
             .map(protocol_v212::live::TeamDamageScale::get)
     }
     /// The crews bots form (`MAG_GAMEPLAY_V212_BOT_CREWS`); none for v1.0.
-    pub fn v212_bot_crews(&self) -> protocol_v212::live::BotCrews {
+    pub(crate) fn v212_bot_crews(&self) -> protocol_v212::live::BotCrews {
         self.v212
             .map(|dialect| dialect.config().bot_crews)
             .unwrap_or_default()

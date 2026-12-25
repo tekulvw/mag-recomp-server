@@ -234,9 +234,12 @@ fn a_bot_is_shown_in_the_seat_it_holds() {
     }
 }
 
+/// The seat check alone: with bot crews on, the bot makes room before it
+/// (`make_room_for_player`, bot_crews_tests.rs).
 #[test]
 fn a_player_is_refused_a_bots_bunker_seat_and_a_full_bunker() {
     let (mut engine, bot) = fixture(2);
+    engine.v212 = None;
     sit(&mut engine, bot, bunker(12));
     assert_eq!(
         mount(&mut engine, 0x0d00_0005, 12, 1000).as_deref(),
