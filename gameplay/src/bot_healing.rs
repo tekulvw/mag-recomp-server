@@ -281,8 +281,8 @@ impl<W: Write> Engine<W> {
                 continue;
             };
             let mut rewards = Vec::new();
-            // These ticks run on the world's clock, but that stands still while
-            // no one is subscribed to it.
+            // These ticks stop while no one is subscribed to the world, but time
+            // goes on.
             if let Some(healer) = &received.session.healer
                 && self.heal_earns_credit(&received.session, now)
                 && !self.attacker_is_friendly(
