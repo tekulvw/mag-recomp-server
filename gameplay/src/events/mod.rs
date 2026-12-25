@@ -805,20 +805,21 @@ impl<W: Write> Engine<W> {
                 history_available: self.history_available(active),
             };
             let decoded = plan_message(&ctx, &mut plan)?;
-            // The queue may still hold the update that takes a bot out of the
-            // seat a new life starts in.
-            let starts_aboard = self.v212_bot_crews().turrets
+            let seated_respawn = (self.maximum_players > 1 || self.v212_bot_crews().turrets)
                 && plan.replication.spawn_delta.is_some()
-                && plan.session.new_mounted_bunker.is_some();
-            if (active.ordered_health_pending || starts_aboard)
-                && !active.pending_shared.is_empty()
-                && (plan.replication.damage_delta.is_some()
-                    || plan.replication.spawn_delta.is_some()
-                    || plan.replication.wave_delta.is_some())
+                && plan.session.takes_seat();
+            if !active.pending_shared.is_empty()
+                && (seated_respawn
+                    || active.ordered_health_pending
+                        && (plan.replication.damage_delta.is_some()
+                            || plan.replication.spawn_delta.is_some()
+                            || plan.replication.wave_delta.is_some()))
             {
                 // A newer health/life body must not overtake a scheduled
                 // model already waiting in this recipient's reliable FIFO.
                 // Assign its sequence only when that FIFO actually drains.
+                // Nor may a respawn into a seat overtake the update that
+                // takes the seat's last occupant out of it.
                 plan.replication.ordered_health = plan.outgoing.take();
             }
             if (self.maximum_players > 1 || self.v212_bot_crews().turrets)
@@ -1142,6 +1143,7 @@ impl<W: Write> Engine<W> {
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         let previously_driving = self.active_ground_drivers();
         let takes_seat = plan.session.takes_seat();
+        let respawned = plan.replication.spawn_delta.is_some();
         let seating_transition = plan.replication.seat_transition.is_some();
         let reconcile_hospital_grants = plan.hospital_turret.is_some()
             || plan.combat.new_life.is_some()
@@ -1776,40 +1778,32 @@ impl<W: Write> Engine<W> {
             self.install_squad_order_candidate(candidate);
         }
         if let Some(packet) = plan.replication.ordered_health {
-            if let Some(active) = self.active.as_mut() {
-                // Later health and life bodies wait for this one in turn.
-                active.ordered_health_pending = true;
-                if takes_seat {
-                    active.seated_spawn_frame = Some(
-                        active
-                            .shared_frames_drained
-                            .saturating_add(active.pending_shared.len() as u64),
-                    );
-                }
-            }
-            let packet_for = |recipient: &Active| {
-                plan.replication.split_update.as_ref().map_or_else(
-                    || packet.clone(),
-                    |split| split.view(&packet, recipient.reservation.player),
-                )
+            let view = |player| {
+                plan.replication
+                    .split_update
+                    .as_ref()
+                    .map_or_else(|| packet.clone(), |split| split.view(&packet, player))
             };
-            if let Some(owner) = self.active.as_mut().filter(|a| a.initial_objects.is_some()) {
-                let packet = packet_for(owner);
-                if takes_seat {
-                    // Like its seat changes: a full queue must not cost the
-                    // player its connection for starting a life in a seat.
-                    owner.queue_state_shared(packet);
+            if let Some(active) = self
+                .active
+                .as_mut()
+                .filter(|active| active.initial_objects.is_some())
+            {
+                let packet = view(active.reservation.player);
+                // It waits only to keep its place, and is never sent again: a
+                // full queue must not evict the player for it.
+                if respawned {
+                    active.queue_respawn(packet, takes_seat);
                 } else {
-                    owner.queue_shared(packet);
+                    active.queue_state_shared(packet);
                 }
             }
-            for recipient in self
+            for peer in self
                 .peers
                 .values_mut()
-                .filter(|a| a.initial_objects.is_some())
+                .filter(|peer| peer.initial_objects.is_some())
             {
-                let packet = packet_for(recipient);
-                recipient.queue_shared(packet);
+                peer.queue_shared(view(peer.reservation.player));
             }
         }
         // The relay of this event's update to the peers follows the commit.

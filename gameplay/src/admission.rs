@@ -311,7 +311,7 @@ impl<W: Write> Engine<W> {
             absent_frames: Default::default(),
             missed_guns: Default::default(),
             seat_frames: Default::default(),
-            seated_spawn_frame: None,
+            queued_respawn: None,
             seat_since: None,
             ordered_health_pending: false,
             replication_backlogged: false,

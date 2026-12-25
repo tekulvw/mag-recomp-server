@@ -8,11 +8,10 @@ any player who could have it.
 Off by default. Turn it on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets` (see the
 settings table in [retail-v212-integration.md](retail-v212-integration.md)).
 Unset, bots never sit down, and packets, records and bot decisions are as
-before. Two rules for a client whose queue of updates is full are new with or
-without it, and each only saves that client from being disconnected: the
-removal of a bot whose place a player takes no longer counts against the queue
-of a client on its deploy screen, nor does a player's own life that starts in a
-seat against that player's. An invalid `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` stops
+before. One rule for a client whose queue of updates is full is new with or
+without it, and only saves that client from being disconnected: the removal of
+a bot whose place a player takes no longer counts against the queue of a client
+on its deploy screen. An invalid `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` stops
 the server's start, also without crews.
 
 **State of this feature:** bots choose guns, walk to them and fire them by themselves.

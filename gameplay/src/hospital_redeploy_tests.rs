@@ -208,10 +208,10 @@ fn refused_hospital_redeploy_history_budget_keeps_current_ownership() {
 }
 
 #[test]
-fn hospital_redeploy_reserves_owner_ordered_health_and_mandatory_ownership_together() {
+fn hospital_redeploy_needs_room_for_the_ownership_but_not_for_the_owners_own_death() {
     for queued in [
-        crate::multiplayer::MAX_SHARED_QUEUE - 2,
         crate::multiplayer::MAX_SHARED_QUEUE - 1,
+        crate::multiplayer::MAX_SHARED_QUEUE,
     ] {
         let mut engine = fixture();
         hospital_turrets::tests::enable_synthetic_hospital_turrets(&mut engine);
@@ -222,8 +222,10 @@ fn hospital_redeploy_reserves_owner_ordered_health_and_mandatory_ownership_toget
         request(&mut engine, 0x0215, 0, 0, 1100).unwrap();
         let actor = engine.active.as_ref().unwrap();
         assert!(!actor.replication_backlogged, "queue {queued}");
-        if queued == crate::multiplayer::MAX_SHARED_QUEUE - 2 {
+        if queued == crate::multiplayer::MAX_SHARED_QUEUE - 1 {
             assert!(matches!(actor.life, CharacterLife::AwaitingRespawn { .. }));
+            // The death waits as well, outside the ordinary bound.
+            assert_eq!(actor.pending_shared.len(), queued + 2);
             assert_eq!(
                 actor.ordinary_shared_len(),
                 crate::multiplayer::MAX_SHARED_QUEUE
@@ -236,7 +238,7 @@ fn hospital_redeploy_reserves_owner_ordered_health_and_mandatory_ownership_toget
             assert!(actor.life.is_alive());
             assert_eq!(
                 actor.ordinary_shared_len(),
-                crate::multiplayer::MAX_SHARED_QUEUE - 1
+                crate::multiplayer::MAX_SHARED_QUEUE
             );
             assert!(ownership(actor, engine.wire_profile).is_empty());
             assert!(

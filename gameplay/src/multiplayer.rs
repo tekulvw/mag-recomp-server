@@ -92,13 +92,29 @@ impl Active {
         }
     }
 
+    /// The same for a respawn, `seated` or on foot. The orders for the new life
+    /// wait for it too.
+    pub(crate) fn queue_respawn(&mut self, packet: Vec<u8>, seated: bool) {
+        let queued = self.pending_shared.len();
+        self.queue_state_shared(packet);
+        if self.pending_shared.len() > queued {
+            let frame = self.shared_frames_drained.saturating_add(queued as u64);
+            self.queued_respawn = Some((frame, seated));
+            self.ordered_health_pending = true;
+        }
+    }
+
+    /// Whether the player's last respawn still waits in its own queue.
+    pub(crate) fn respawn_waiting(&self) -> bool {
+        self.queued_respawn
+            .is_some_and(|(frame, _)| frame >= self.shared_frames_drained)
+    }
+
     /// Whether an update that seats or unseats this player still waits in its
     /// own queue: a seat change, or a respawn into a seat.
     pub(crate) fn seat_update_waiting(&self) -> bool {
         !self.seat_frames.is_empty()
-            || self
-                .seated_spawn_frame
-                .is_some_and(|frame| frame >= self.shared_frames_drained)
+            || self.respawn_waiting() && self.queued_respawn.is_some_and(|(_, seated)| seated)
     }
 
     /// The player's last seat change, to send again when its request is

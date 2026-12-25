@@ -1767,16 +1767,26 @@ fn a_life_that_starts_aboard_waits_behind_a_bots_queued_exit() {
             .contains(actor.spawn_delta.as_ref().unwrap())
     );
 
-    // Without crews no bot sits there, and the life goes out at once.
-    let (mut engine, _) = fixture(2);
-    engine.v212 = None;
-    let actor = engine.active.as_mut().unwrap();
-    actor.queue_shared(vec![0]);
-    let replies = due(&mut engine, 1000);
-    assert_eq!(player_seat(&engine), Some((5, 12)));
-    let actor = engine.active.as_ref().unwrap();
-    let hex = protocol::encode_hex(actor.spawn_delta.as_ref().unwrap());
-    assert!(replies.iter().any(|reply| reply.payload_hex == hex));
+    // Without crews it waits as well, as other players leave seats too. Only a
+    // world for one player sends it at once: there only a bot can have left.
+    for (players, crews, waits) in [(2, false, true), (1, false, false), (1, true, true)] {
+        let (mut engine, _) = fixture(2);
+        engine.maximum_players = players;
+        if !crews {
+            engine.v212 = None;
+        }
+        let actor = engine.active.as_mut().unwrap();
+        actor.queue_shared(vec![0]);
+        let replies = due(&mut engine, 1000);
+        assert_eq!(player_seat(&engine), Some((5, 12)));
+        let actor = engine.active.as_ref().unwrap();
+        let spawn = actor.spawn_delta.as_ref().unwrap();
+        let hex = protocol::encode_hex(spawn);
+        let at_once = replies.iter().any(|reply| reply.payload_hex == hex);
+        let case = (players, crews);
+        assert_eq!(actor.pending_shared.contains(spawn), waits, "{case:?}");
+        assert_eq!(at_once, !waits, "{case:?}");
+    }
 }
 
 #[test]
