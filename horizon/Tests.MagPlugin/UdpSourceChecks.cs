@@ -19,7 +19,7 @@ using DmeProgram = Server.Dme.Program;
 // invented IDs and payloads; no capture or game data.
 internal static class UdpSourceChecks
 {
-    const int App = 20231, Version = 112;
+    internal const int App = 20231, Version = 112;
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
 
     /// <summary>The counters behind the log line: first refusal at once, then one line per interval.</summary>
@@ -40,6 +40,62 @@ internal static class UdpSourceChecks
         Check(drops.Flush(12_002) == "dropped=1 total=503 connects=0 address=different known_source_silent_ms=11002", "the rest is reported at the end");
         drops.Refused(false, false, 12_003); drops.Refused(true, false, 12_004);
         Check(drops.Flush(12_005).Contains(" address=mixed "), "sources at the same and another address");
+    }
+
+    /// <summary>When a client counts as moved for good: every condition, and what must not count.</summary>
+    public static void Moved()
+    {
+        const int Silent = UdpSourceDrops.MovedKnownSilentMs, Sending = UdpSourceDrops.MovedNewSourceMs, Gap = UdpSourceDrops.MovedMaxGapMs;
+        const int KeepAlive = 15_000;
+        EndPoint port = new IPEndPoint(IPAddress.Loopback, 1001), other = new IPEndPoint(IPAddress.Loopback, 1002);
+        Check(Silent > 2 * KeepAlive && Sending < Silent && Gap < Sending, "the limits lost their order");
+        // The time of the first message that counts as a move, or null.
+        long? First(long from, long to, long step, Func<UdpSourceDrops, long, bool> message)
+        {
+            var drops = new UdpSourceDrops();
+            drops.FromKnownSource(0);
+            for (long now = from; now <= to; now += step) if (message(drops, now)) return now;
+            return null;
+        }
+        bool Send(UdpSourceDrops drops, EndPoint source, long now, bool same = true) => drops.HasMoved(source, same, now, out _);
+
+        // A move: one new port continues where the known source stopped, at either rate a client sends at.
+        Check(First(50, 100_000, 50, (d, now) => Send(d, port, now)) == Silent, "a move ends once the known source was silent long enough");
+        Check(First(1_000, 100_000, 1_000, (d, now) => Send(d, port, now)) == Silent, "an idle player's move");
+        var moved = new UdpSourceDrops();
+        moved.FromKnownSource(0);
+        string evidence = null;
+        for (long now = 1_000; now <= Silent; now += 1_000) moved.HasMoved(port, true, now, out evidence);
+        Check(evidence == $"known_source_silent_ms={Silent} new_source_ms={Silent - 1_000}", "the evidence: " + evidence);
+
+        // Forged packets never end a player whose real source still sends anything, however rarely.
+        const int Hour = 3_600_000;
+        Check(First(100, Hour, 100, (d, now) => { if (now % KeepAlive == 0) d.FromKnownSource(now); return Send(d, port, now); }) == null,
+            "forged packets ended a player who sends only keep-alives");
+        Check(First(100, Hour, 100, (d, now) => { if (now % (2 * KeepAlive) == 0) d.FromKnownSource(now); return Send(d, port, now); }) == null,
+            "forged packets ended a player who lost every second keep-alive");
+
+        Check(First(100, Hour, 100, (d, now) => Send(d, port, now, same: false)) == null, "another address counted as a move");
+        Check(!Send(new UdpSourceDrops(), port, Hour), "a source counted before the first was accepted");
+
+        // A long silence alone is not enough: the new source must keep sending, without long pauses.
+        Check(First(Hour, 2 * Hour, 1_000, (d, now) => Send(d, port, now)) == Hour + Sending, "the new source's time was not required");
+        Check(First(Gap + 1, Hour, Gap + 1, (d, now) => Send(d, port, now)) == null, "packets with long pauses counted as a move");
+        Check(First(Gap, Hour, Gap, (d, now) => Send(d, port, now)) == Silent, "packets without long pauses did not count");
+
+        // A second stray source neither resets nor replaces the one being followed; a source that stopped is replaced.
+        Check(First(500, 100_000, 500, (d, now) => Send(d, now % 1_000 == 0 ? other : port, now)) is >= Silent and <= Silent + 500,
+            "another source hid a move");
+        Check(First(1_000, 100_000, 1_000, (d, now) => Send(d, now <= 30_000 ? port : other, now)) == 30_000 + Gap + 1_000 + Sending,
+            "a client that moved twice");
+
+        // A stalled server loop reads a talking player's queued messages late; a forged one may be first in line.
+        var stalled = new UdpSourceDrops();
+        stalled.FromKnownSource(0);
+        for (long now = 100; now <= 4_000; now += 100) Check(!Send(stalled, port, now), "forged packets before a stall");
+        for (int i = 0; i < 100; i++) Check(!Send(stalled, port, 4_000 + 2 * Silent), "a stalled loop's backlog counted as a move");
+        stalled.FromKnownSource(4_000 + 2 * Silent);
+        Check(!Send(stalled, port, 4_001 + 2 * Silent), "the known source's backlog did not count");
     }
 
     /// <summary>A bound client's messages from a new port, a stranger, a replay and flapping sources
@@ -158,15 +214,15 @@ internal static class UdpSourceChecks
         }
     }
 
-    static byte[] Wire(BaseScertMessage message) => message.Serialize(Version, null).Single();
-    static byte[] Update(uint sequence) => Wire(new RT_MSG_CLIENT_APP_TO_PLUGIN
+    internal static byte[] Wire(BaseScertMessage message) => message.Serialize(Version, null).Single();
+    internal static byte[] Update(uint sequence) => Wire(new RT_MSG_CLIENT_APP_TO_PLUGIN
     {
         PluginId = 1, Payload = new byte[] { 0, 8, (byte)(sequence >> 24), (byte)(sequence >> 16), (byte)(sequence >> 8), (byte)sequence }
     });
     static byte[] Voice() => Wire(new RawScertMessage(VoiceTransport) { Contents = VoiceForwardingChecks.Uplink(20, 1, 37) });
     static readonly RT_MSG_TYPE VoiceTransport = Enum.GetValues<RT_MSG_TYPE>().First(id => VoiceGroupSend.IsTransport((byte)id));
 
-    static async Task Until(UdpServer server, Func<bool> done, string what)
+    internal static async Task Until(UdpServer server, Func<bool> done, string what)
     {
         for (int i = 0; i < 500; i++)
         {
@@ -177,7 +233,7 @@ internal static class UdpSourceChecks
         throw new Exception("Timed out: " + what);
     }
 
-    sealed class FixtureTcpServer : TcpServer
+    internal sealed class FixtureTcpServer : TcpServer
     {
         public void Add(ClientObject client) => _scertIdToClient[client.ScertId] = client;
     }
@@ -190,9 +246,10 @@ internal static class UdpSourceChecks
         public void Connected(ClientObject client) { }
         public void Event(ClientObject client, string transport, byte rtType, byte? pluginId, byte[] payload) => Received.Add(transport);
         public void Voice(ClientObject client, string transport, byte rtType, byte[] body) => Received.Add("voice");
+        public bool EndMovedSession(ClientObject client) => throw new Exception("a session was ended without a lasting move");
     }
 
-    sealed class CapturedLog : ILoggerProvider, ILogger
+    internal sealed class CapturedLog : ILoggerProvider, ILogger
     {
         readonly List<string> _lines = new List<string>();
         public bool Enabled = true;

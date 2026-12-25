@@ -41,6 +41,8 @@ namespace Server.Dme
         protected EndPoint AuthenticatedEndPoint { get; set; } = null;
         /// <summary>Game messages refused because the client's UDP source changed.</summary>
         public UdpSourceDrops SourceDrops { get; } = new UdpSourceDrops();
+        /// <summary>Milliseconds for <see cref="SourceDrops"/>; checks replace it.</summary>
+        public Func<long> Clock { get; set; } = () => Environment.TickCount64;
 
         private ConcurrentQueue<ScertDatagramPacket> _recvQueue = new ConcurrentQueue<ScertDatagramPacket>();
         private ConcurrentQueue<ScertDatagramPacket> _sendQueue = new ConcurrentQueue<ScertDatagramPacket>();
@@ -144,7 +146,7 @@ namespace Server.Dme
         /// </summary>
         public virtual async Task Stop()
         {
-            LogSourceDrops(SourceDrops.Flush(Environment.TickCount64));
+            LogSourceDrops(SourceDrops.Flush(Clock()));
             try
             {
                 if (_boundChannel != null)
@@ -184,6 +186,7 @@ namespace Server.Dme
 
                         //
                         AuthenticatedEndPoint = packet.Source;
+                        SourceDrops.FromKnownSource(Clock());
 
                         ClientObject.RemoteUdpEndpoint = AuthenticatedEndPoint as IPEndPoint;
                         ClientObject.OnUdpConnected();
@@ -287,20 +290,23 @@ namespace Server.Dme
         }
 
         /// <summary>True for a message from the source this client's UDP connect was accepted from.
-        /// Refusals from any other source are counted and logged (docs/configured-world-registry.md, "A client whose UDP source changes").</summary>
+        /// Refusals from any other source are counted and logged, and a client that moved for good has its
+        /// match session ended (docs/configured-world-registry.md, "A client whose UDP source changes").</summary>
         private bool IsFromClientSource(ScertDatagramPacket packet, bool connect = false)
         {
             var known = AuthenticatedEndPoint;
             if (known == null)
                 return false;
             if (known.Equals(packet.Source))
-            {
-                SourceDrops.FromKnownSource(Environment.TickCount64);
                 return true;
-            }
 
+            long now = Clock();
             bool sameAddress = known is IPEndPoint a && packet.Source is IPEndPoint b && a.Address.Equals(b.Address);
-            LogSourceDrops(SourceDrops.Refused(sameAddress, connect, Environment.TickCount64));
+            LogSourceDrops(SourceDrops.Refused(sameAddress, connect, now));
+            // The host says no unless the client is in a match over a live TCP connection, and only yes once.
+            if (Program.EndMovedUdpSessions && SourceDrops.HasMoved(packet.Source, sameAddress, now, out string evidence) &&
+                Program.LocalGameplay?.EndMovedSession(ClientObject) == true)
+                Logger.Warn($"{UdpSourceDrops.EndedLogPrefix} player={ClientObject} reason={UdpSourceDrops.EndedReason} {evidence} address=same tcp=active");
             return false;
         }
 
@@ -377,6 +383,9 @@ namespace Server.Dme
                 {
                     try
                     {
+                        // Every message counts, also one a plugin takes or no case handles.
+                        if (AuthenticatedEndPoint?.Equals(message.Source) == true)
+                            SourceDrops.FromKnownSource(Clock());
                         if (!await PassMessageToPlugins(_boundChannel, ClientObject, message, true))
                             ProcessMessage(message);
                     }

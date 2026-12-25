@@ -394,6 +394,7 @@ namespace Server.Medius
             Owner(client)?.Event(client, transport, rtType, pluginId, payload);
         public void Voice(DmeClient client, string transport, byte rtType, byte[] body) =>
             Owner(client)?.Voice(client, transport, rtType, body);
+        public bool EndMovedSession(DmeClient client) => Owner(client)?.EndMovedSession(client) == true;
 
         /// <summary>Every started world for the operator kill and status (docs/admin-cli.md): the main
         /// world as <c>gameplay</c>, each extra world by its mode name.</summary>

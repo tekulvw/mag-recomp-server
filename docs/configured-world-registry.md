@@ -150,13 +150,31 @@ Horizon logs the configured capacity at startup (`DME UDP port capacity ...`), `
 
 ### A client whose UDP source changes
 
-The DME accepts a client's game messages only from the address and port its `RT_MSG_CLIENT_CONNECT_AUX_UDP` came from, and sends to that source only. If a router or load balancer moves the client to another source port, its updates are refused and it stays frozen for everyone else until it reconnects, while its TCP session carries on. Each refusal is counted, and logged at once and then at most every 10 seconds per client, plus once when the transport closes:
+The DME accepts a client's game messages only from the address and port its `RT_MSG_CLIENT_CONNECT_AUX_UDP` came from, and sends to that source only. If a router or load balancer moves the client to another source port, its updates are refused while its TCP session carries on. The player's own screen looks normal, but they stand still for everyone else and, after dying, never respawn. The DME therefore ends such a session (below), so the player can rejoin. Each refusal is counted, and logged at once and then at most every 10 seconds per client, plus once when the transport closes:
 
 `DME UDP dropped from a changed source: player=(worldId:1,clientId:0) dropped=10 total=11 connects=0 address=same known_source_silent_ms=10004 tcp=active`
 
-`known_source_silent_ms` growing with `tcp=active` is a client that moved; a small value is someone else's packets, because the real source is still sending. `address=same` compares addresses as the DME sees them, which behind a proxy or source rewriting are the proxy's or a node's. The line holds no address, port or account.
+`known_source_silent_ms` counts from the last message of any kind, keep-alives included. A growing value with `tcp=active` is a client that moved; a small one is someone else's packets, because the real source is still sending. `address=same` compares addresses as the DME sees them, which behind a proxy or source rewriting are the proxy's or a node's. The line holds no address, port or account.
 
 The new source is refused on purpose. DME datagrams are plaintext: world, player and SCERT IDs are small counters, and the object-update sequence is readable and predictable, so nothing in one shows that it comes from the same client. Accepting a move needs a proof only the client can make, such as a keyed message, together with its live TCP session.
+
+Until such a proof exists, a client that moved for good has its match session ended. All of this must hold when a refused message arrives:
+
+- the client is in a running match (its transport bound and connected, no match result yet) and its TCP connection is up;
+- nothing at all, keep-alives included, came from the accepted source for 35 seconds;
+- one new source at the same address has been sending refused messages for 20 seconds, never pausing for more than 5.
+
+The host then releases the reservation on its next tick exactly as after a disconnect: the worker gets the ordinary release, the seat and DME port are freed, the UDP and TCP transports close, and the match goes on. No protocol message announces it. The client sees the same closed connection as when its worker restarts, and its account can queue again at once. One line is logged, and the usual release line carries the same reason:
+
+`DME UDP session ended: player=(worldId:1,clientId:0) reason=udp_source_moved known_source_silent_ms=35012 new_source_ms=34950 address=same tcp=active`
+
+The silence is what protects players from forged packets, since refused messages prove nothing about their sender: whoever forges them cannot end a session whose real source still sends. The 2.12 client sends a UDP keep-alive every 15 seconds besides its updates, so 35 seconds allows one lost keep-alive. Someone who can already silence a player's UDP, or finds one whose UDP has failed, could end that session, never take it over. Behind a proxy or source rewriting every sender may appear at the same address, so there the address rule keeps nobody out and the silence is the only protection.
+
+A client that comes back from another address is only logged, as before: anybody can send from some other address, and an address change usually breaks the TCP connection too, which ends the session anyway.
+
+| Variable | Effect |
+| --- | --- |
+| `MAG_DME_END_MOVED_SESSIONS` | Unset, empty or `1`: end the session of a client that moved, in every world behind this Horizon. `0`: only log the refusals. Any other value stops Horizon at startup, which logs `DME ends sessions whose UDP source moved: on` or `off`. |
 
 ## Worker restart adoption
 

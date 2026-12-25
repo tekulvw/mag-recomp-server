@@ -65,6 +65,8 @@ namespace Server.Medius
         public static bool V212DlcJoinGuard { get; private set; } = true;
         /// <summary>Choose one mode for a 2.12 join that names several (MAG_V212_MULTIQUEUE, default on).</summary>
         public static bool V212Multiqueue { get; private set; } = true;
+        /// <summary>0 only logs a client whose UDP source moved for good; otherwise its match session is ended.</summary>
+        public const string EndMovedUdpSessionsVariable = "MAG_DME_END_MOVED_SESSIONS";
         /// <summary>Tells 2.12 clients which Deploy queues are open (MAG_V212_QUEUE_CONTROLS, default on); null when off.</summary>
         public static MagV212QueueControls V212QueueControls { get; private set; }
         public static byte InitialSkillPoints { get; private set; }
@@ -465,6 +467,8 @@ namespace Server.Medius
             MagDevelopmentProfilePins.CheckStartup(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
             V212DlcJoinGuard = MagV212DlcJoinGuard.EnabledFromEnvironment(Environment.GetEnvironmentVariable);
             V212Multiqueue = MagV212Switch.OnUnlessZero(MagV212Multiqueue.Variable, Environment.GetEnvironmentVariable);
+            Server.Dme.Program.EndMovedUdpSessions = MagV212Switch.OnUnlessZero(EndMovedUdpSessionsVariable, Environment.GetEnvironmentVariable);
+            if (localDme) Logger.Info($"DME ends sessions whose UDP source moved: {(Server.Dme.Program.EndMovedUdpSessions ? "on" : $"off ({EndMovedUdpSessionsVariable}=0)")}");
             V212QueueControls = MagV212QueueControls.FromEnvironment(Environment.GetEnvironmentVariable,
                 Settings.MagProtocolVersion == 1793 && localDme && string.IsNullOrEmpty(registryPath), () => GameplayLobby);
             if (Settings.MagProtocolVersion == 1793 && localDme)
