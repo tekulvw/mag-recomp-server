@@ -466,6 +466,7 @@ to one of them:
 | `MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES` | `1` | The next vehicle wave of a team goes out as the GameState vehicle spawn deadline (v1.0 and 2.12 field 6 + 2 × team), once per recipient and change (`team_vehicle_wave_deadlines_published`). The 2.12 client keeps one deadline per team in every mode and looks it up by the team of the vehicle: a destroyed vehicle waiting for its wave starts its respawn effect shortly before that time. Nothing found in the client makes a first spawn wait for it. Each player gets both teams' deadlines in Acquisition and Domination; Domination sends them only while the `ground` family is on. v1.0 never sent it. `0` turns it off. |
 | `MAG_GAMEPLAY_V212_ORDER_HOLD_MS` | `0` (off) | `<ms>` (0–60000): a squad's next automatic (bot-led) order waits this long after the objective its current order names closes (completed or destroyed). The 2.12 client drops that objective's completion banner, XP toast and marker change when the squad's order changes in the same update; 4000 lets them show. Human leaders' own orders are unaffected. Recorded as `v212_order_hold_ms`. |
 | `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
+| `MAG_GAMEPLAY_V212_KILL_BOX` | `1` | A living character on foot below -300 m, or outside the 0-2048 m world square, dies by its own hand (see [Leaving the world](#leaving-the-world)). `0` turns it off; any other value refuses startup (`invalid_v212_kill_box`). Recorded as `v212_kill_box`. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 **Vehicle index ranges.** The 2.12 client accepts any free index the server
@@ -694,6 +695,39 @@ players' updates still wait in that player's queue (such as the exit that freed
 the seat), the grant waits behind them and is recorded as `ordered_seat`. An
 exit waits in the same way behind the player's own queued grant or seated
 respawn.
+
+#### Leaving the world
+
+The 2.12 server settings give every map the same kill box: a character whose
+height is below -300 m, or whose X or Z is outside 0-2048 m, takes 1000 damage
+of type 1 from itself. The worker applies it in every mode of a 1793 world
+(`MAG_GAMEPLAY_V212_KILL_BOX`, on by default). Without it a player who gets
+under the map falls forever, because no other rule ends that life.
+
+The death is the one Kill Self gives: final (never a down), with Kill Self's
+death notice to the squad, one death and one suicide for a human or one death
+for a bot, nothing for anybody else, and the usual place in the next respawn
+wave. Each one is recorded as `out_of_bounds_death` with the cause (`kill_box`)
+and the position.
+
+| Character | Judged? |
+|---|---|
+| Human on foot or under a parachute | Yes, at the last position its own client reported. There is no upper height limit, so a parachute drop is never too high. |
+| Bot, also while climbing or under its parachute | Yes, at its simulated position. |
+| Anyone in a vehicle, helicopter insertion or bunker seat | No. The vehicle places its occupants. They can always get out, and are then on foot. |
+| Downed | No. The client's position is not followed while downed; the life ends by bleed-out, give-up or a finishing hit. |
+| Dead, waiting to spawn, loading or on the deploy screen | No. |
+| Human whose last position came from the server (spawn, vehicle exit, correction) | Not until its client reports a position. |
+| Human in the first moments of a life | A report from outside counts only once the same life was reported inside, or 3 s after it began. Reports the client sent before it saw the respawn still show the old body, which may be falling. |
+| Anyone after the round ended | No. |
+
+On the wire a character's X and Z are unsigned and stop just short of 2048, so
+no client can report a position outside the square; for humans the height is
+the part of the box that acts. The sides act for bots, whose position the
+worker computes.
+
+The cost is one look at a stored position per character and 50 ms tick, linear
+in the number of characters. Only a death writes or sends anything.
 
 #### Acquisition test levers (2.12 only)
 
