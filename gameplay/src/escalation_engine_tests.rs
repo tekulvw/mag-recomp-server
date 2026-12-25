@@ -110,6 +110,8 @@ impl Drop for World {
 
 #[path = "interdiction_ground_tests.rs"]
 pub(crate) mod interdiction_ground;
+#[path = "results_hold_tests.rs"]
+mod results_hold;
 #[path = "round_clock_tests.rs"]
 mod round_clock;
 

@@ -512,8 +512,7 @@ fn live_ticks_keep_each_matchs_clock_end_on_its_own_players_screens() {
     }
     let still: Vec<_> = live.finished.iter().map(|s| s.ends.clone()).collect();
     assert_eq!(still, shown, "a finished player's clock moved");
-    // Nor did the world publish one to them: ConfigureMatch starts new snapshot
-    // holds, which could keep it from these screens and hide the mistake.
+    // Nor did the world publish one to them.
     let published = records(&live.engine, "results_publications");
     let clock_end = |message: &Value| message["payload_hex"].as_str().unwrap().starts_with("020e");
     assert!(
