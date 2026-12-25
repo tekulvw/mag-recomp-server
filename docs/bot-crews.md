@@ -8,7 +8,12 @@ any player who could have it.
 Off by default. Turn it on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets` (see the
 settings table in [retail-v212-integration.md](retail-v212-integration.md)).
 Unset, bots never sit down, and packets, records and bot decisions are as
-before.
+before. Two rules for a client whose queue of updates is full are new with or
+without it, and each only saves that client from being disconnected: the
+removal of a bot whose place a player takes no longer counts against the queue
+of a client on its deploy screen, nor does a player's own life that starts in a
+seat against that player's. An invalid `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` stops
+the server's start, also without crews.
 
 **State of this feature:** bots choose guns, walk to them and fire them by themselves.
 Synthetic tests cover the behaviour below on the server, and runs on the real maps
@@ -61,7 +66,9 @@ been tried.
   and otherwise 10 seconds. **(Not confirmed.)**
 - **You ask for the gun while the bot has it:** the server gives it to you at
   once, and the bot's leaving reaches your game before your own seat does **(not
-  confirmed)**. From inside the bunker the client does not ask.
+  confirmed)**. From inside the bunker the client does not ask. While the bot has
+  the gun, every client's queue of updates needs two free places for this instead
+  of one, of 512 or more; a client that full is about to be disconnected anyway.
 - **You have the gun.** You can aim and fire it, and the bot gets out of the
   bunker within the same second **(seen; whether your shots hit was not tested)**.
   It then goes back to its normal work, and no bot takes the gun while you have
@@ -110,7 +117,8 @@ stand.** Usually that is long before their first wave. But while a match still w
 more players to start, no bots are there. With the setting off they come in earlier, as
 before. So a server that fills up with bots should start its matches with one player:
 where it needs more (`minimumPlayers` in the Helm chart, 2 by default), a single player
-walks an empty map until another joins.
+walks an empty map until another joins. The wait has no time limit of its own: if the
+match starts while nobody is in the game and ready, no bots come until somebody is.
 
 This is only for a side's first bots of a match, and again after a map change or in a
 new match. If they come in over several ticks, because start points are taken, guns
@@ -266,8 +274,8 @@ A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailab
 
 ### What a server operator sees
 
-- `match_configured` has `v212_bot_crews`: `["turrets"]`, or `[]` when off. When on it
-  also has `v212_bot_crew_starts`: whether bots start the match at their guns.
+- `match_configured` has `v212_bot_crews`, `["turrets"]`, and `v212_bot_crew_starts`:
+  whether bots start the match at their guns. When off it has neither.
 - `bot_crew_starts_waiting`, when the first bots of a side are due but wait: `team` and
   the `reason`, `match_not_started` or `bunkers_not_up`. When that is over,
   `bot_crew_starts_ready` has the `team` and `waited_ms`. Each comes at most once a match

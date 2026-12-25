@@ -3227,8 +3227,8 @@ impl<W: Write> Engine<W> {
                     configured["v212_vehicle_wave_deadlines"] =
                         json!(config.vehicle_wave_deadlines);
                     configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
-                    configured["v212_bot_crews"] = json!(config.bot_crews.describe());
                     if config.bot_crews.turrets {
+                        configured["v212_bot_crews"] = json!(config.bot_crews.describe());
                         configured["v212_bot_crew_starts"] = json!(config.bot_crew_starts);
                     }
                     configured["v212_team_damage_scale"] =

@@ -208,15 +208,8 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
     let turrets = BotCrews { turrets: true };
     let on = Some("turrets");
     for (setting, starts, protocol, crews, recorded, told) in [
-        (None, None, 1793, BotCrews::default(), Some(json!([])), None),
-        (
-            None,
-            Some("0"),
-            1793,
-            BotCrews::default(),
-            Some(json!([])),
-            None,
-        ),
+        (None, None, 1793, BotCrews::default(), None, None),
+        (None, Some("0"), 1793, BotCrews::default(), None, None),
         (
             on,
             None,
