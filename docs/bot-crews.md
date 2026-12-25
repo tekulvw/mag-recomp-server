@@ -404,53 +404,65 @@ A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailab
 
 ## Measurements
 
-Runs of the server alone on the real maps, with no player taking part: three
-Domination and three Acquisition maps, 6 match profiles for each mode, 300 seconds,
-each twice with starts at the guns and twice without (24 runs each way). In all of them
-the first bots came in once the bunkers stood. For the runs without starts that took a
-changed build, because with the setting off the server does not wait. **Bots at a gun
-did not fire yet then**, so this shows only the effect of those bots being at a gun
-instead of elsewhere.
+### Starting at the gun or walking there
 
-Guns with a bot, of the guns still standing:
+Whole rounds of the server alone on the real maps, with gunners firing: three
+Domination and three Acquisition maps with two match-ups each, three rounds of each with
+starts at the guns and three without, 72 in all. One build ran them all. It differed from
+the server in two points: the first bots also waited for the bunkers with starts off, and
+the luck of the shots was different in each of the three rounds.
 
-| | 5 s | 30 s | 60 s | 120 s |
+**These rounds have no players, and bots don't attack a bunker the way people do.** They
+show how the server behaves, not how hard the guns are on players.
+
+Totals of 18 rounds each:
+
+| | Domination, at the gun | Domination, on foot | Acquisition, at the gun | Acquisition, on foot |
 |---|---|---|---|---|
-| Domination, starts at the gun | 192 of 192 | 192 of 192 | 192 of 192 | 169 of 169 |
-| Domination, on foot | 43 of 192 | 56 of 192 | 75 of 192 | 162 of 172 |
-| Acquisition, starts at the gun | 96 of 96 | 96 of 96 | 79 of 79 | 37 of 37 |
-| Acquisition, on foot | 65 of 96 | 73 of 96 | 70 of 88 | 45 of 46 |
+| Guns with a bot at 30 s | 288 of 288 | 87 of 288 | 144 of 144 | 110 of 144 |
+| Attackers killed by guns, first 60 s | 202 | 68 | 227 | 170 |
+| ... first 3 minutes | 1500 | 1154 | 629 | 530 |
+| ... whole round | 11,870 | 10,771 | 1410 | 1579 |
+| Attackers killed by anything, first 3 minutes | 3210 | 2824 | 1762 | 1670 |
+| Objectives completed or locked, first 3 minutes | 286 | 340 | 159 | 165 |
+| ... whole round | 1042 | 1089 | 415 | 399 |
+| Points defenders lost in 10 minutes, of 18,000 | 1120 | 2392 | 0 | 0 |
+| Rounds attackers won | 10 | 11 | 0 | 0 |
+| Guns lost, first 3 minutes | 37 | 41 | 66 | 77 |
+| First gun lost, median | 108 s | 101 s | 70 s | 69 s |
+| Killed by a gun within 5 s of their start | 1 | 0 | 0 | 0 |
 
-Without starts many guns have a bot early because some bots begin their first life at a
-bunker anyway.
+"Killed" is what the server counts as a kill: the shot that puts somebody down, even if a
+medic helps them up later.
 
-- Every gun got a bot that started beside it, and each boarded one tick later. The same
-  was so in runs of 60 seconds, six for each profile. In each set of 144 guns, 9 to 38
-  of these bots began there anyway and were not moved.
-- 15 to 35 of the 144 started within 2 m of the nearest place to board. The others
-  are up to 5.8 m away and board from the place people get out at, as after a walk. A
-  third of all stood on a floor 0.3 to 0.7 m above that place.
-- In Domination 64 of 192 bunkers fell within 300 seconds both ways, the first of a run
-  after 95 seconds with starts and 99 without (medians). In Acquisition 95 of 96 fell
-  with starts and 89 without, the first after 58 and 60 seconds.
-- The first objective of a run was first armed or held after 37 seconds with starts and
-  38 without in Domination, and after 42 and 41 in Acquisition (medians).
-- No clear effect on the match: in Domination 1829 attackers died with starts and 1778
-  without, 2378 and 2426 defenders, and 352 and 367 objectives were completed. In
-  Acquisition 826 and 954 attackers and 1191 and 1260 defenders died, and 279 and 247
-  objectives were completed. Two repeats of the same thing differ by as much as that.
-- A bot that started at a gun stayed there until its bunker fell. In Acquisition that
-  was after 96 seconds (median); in Domination 128 of 192 were still there after 300
-  seconds.
-- Crews take 0.03 ms of a server tick in Domination and 0.01 ms in Acquisition on
-  average, and at most 0.05 ms in 99 of 100 ticks. Single ticks took up to 13 ms, with
-  starts and without.
-- The one tick that places the first bots spends about 68 ms on it in Domination and
-  22 to 24 ms in Acquisition (medians), with starts and without alike. A tick is 50 ms
-  long, so in Domination that one is late. All this was measured on a machine busy with
-  other work.
+- **Domination starts slower for attackers.** They lose more people in the first minutes
+  and complete fewer objectives. After that it evens out: the same maps are won and lost.
+  Differences as large as these early ones came up in about 1 of 100 random regroupings of
+  the rounds. Rounds with the same input differ a lot too: in three of them the first gun
+  fell after 61, 199 and 292 seconds.
+- **In Acquisition only the first minute is clearly different.** Attackers never won a
+  round there, either way, so these rounds can't show whether winning gets harder.
+- **Hardly anybody is shot where they start.** In Domination guns fired at 96 of 25,764
+  attackers within 5 seconds of their start or landing with starts at the gun, and at 99
+  of 24,827 without; in Acquisition at 36 of 7799 and 44 of 7942. The nearest gun is 92 m
+  or more from every place attackers start the match at; later starts can be nearer. Guns
+  reach 120 m, and half of all kills are at 42 m or less in Domination and 45 m in
+  Acquisition.
+- **Cost.** Crews and gunners together take 0.23 ms of a server tick in Domination with
+  starts and 0.21 ms without, and 0.03 ms in Acquisition both ways; 0.39 and 0.37 ms and
+  0.14 and 0.12 ms in 99 of 100 ticks. The longest was 35 ms with starts and 13 ms without.
+  The tick that places the first bots spends 60 ms on it instead of 53 in Domination and
+  21 instead of 19 in Acquisition. A tick is 50 ms long, so in Domination that one is late
+  either way. All this on a machine busy with other work.
 
-What gunners do there, counted in 5 simulated minutes without players on each of the 6
+Every gun got a bot that started beside it, and each boarded one tick later. In each set of
+144 guns, 9 to 38 of these bots began there anyway and were not moved. 15 to 35 started
+within 2 m of the nearest place to board; the others are up to 5.8 m away and board from
+the place people get out at, as after a walk.
+
+### What gunners do
+
+Counted in 5 simulated minutes without players on each of the 6
 Domination and 6 Acquisition set-ups (one run each):
 
 | | Domination | Acquisition |
