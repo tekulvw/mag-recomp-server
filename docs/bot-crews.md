@@ -120,13 +120,20 @@ second gunner only when no other squad can give one.
 at most **120 m**, never through a zipline, ladder or drop. It boards as soon as it is
 within reach of a place to board, or within 1.5 m of where it was going: some guns are
 too high to reach from the ground. On the way it takes no other work and no cover.
-It still stops to fight. When its route ends early, because something is in its way, it
+It still stops to fight. When something in its way stops it, or its route ends early, it
 plans another from where it stands, at most once a second.
+
+At some bunkers bots cannot get close enough to every place people get out at. When a
+walk to one has stopped **twice within 1 m**, with nobody within 1.5 m of the bot, that
+place is closed for bots until the bunker is rebuilt or the map changes, and the bot
+goes on to the nearest other one it can walk to. If none is left it keeps trying the
+last one until it gives up. A place where a bot boards after all is open again.
 
 At most two routes are planned in one tick, for all guns together. A bot whose way turns
 out to be longer than 120 m, or that has none, is no choice for that gun for the next
-**5 seconds**, and is then looked at again after the bots not yet tried. It has not
-failed: it may be nearer later.
+**5 seconds**. It has not failed: it may be nearer later. Bots not yet tried go first,
+also a squad's second gunner; then the others have another turn, the one that has waited
+longest first.
 
 **When it does not get there.** A bot that gets no nearer for **6 seconds** gives up.
 Stopping to fight does not count. It has failed, as has a bot that is refused at the
@@ -172,6 +179,10 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
   | `other_work`, `dev_hold`, `dev_placement` | it was given something else, or the test-only placement file moved it or sent another bot |
   | `match_ended` | the match was over before it arrived |
 
+- `bot_crew_exit_closed`, when bots stop using a place people get out of the bunker at
+  as a goal: `object_index`, `generation` and `bunker_index` as above, `exit`, the
+  `position` the bot stopped at, and `next`, where it goes instead (`null` for
+  nowhere).
 - `bot_crew_unreachable`, with `bunker_index` and a `reason`, in two cases:
   - Three bots failed and the gun is left for a minute: `reason` is `tries_failed`, with
     `rest_ms` and `failures`, the three bots with a `reason` each: `no_progress`, or the
@@ -191,6 +202,8 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
     | `no_navmesh` | the server has no navmesh for this map; always the `reason` then |
     | `off_navmesh` | stands where the navmesh has no floor |
     | `no_exit_on_foot` | no place to get out at is on the floor it stands on |
+    | `exits_closed` | bots stop short of every such place on that floor |
+    | `not_yet_tried` | its way has not been planned yet, because other bots had their turn first |
     | `route_too_long` | the way there is longer than 120 m |
     | `route_through_passage`, `exit_off_navmesh`, or the route planner's own code | no other way there was found |
 

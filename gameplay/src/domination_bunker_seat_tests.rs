@@ -90,6 +90,27 @@ pub(crate) fn place_exit(engine: &mut Engine<Vec<u8>>, index: u16, [x, y, z]: [f
     let exit = &mut world.bunkers.get_mut(&index).unwrap().exit;
     exit.as_mut().unwrap().transform.position = replication::CharacterPosition { x, y, z };
 }
+/// Its exits at `exits`, relative to where it stands.
+pub(crate) fn place_exits(engine: &mut Engine<Vec<u8>>, index: u16, exits: &[[f32; 3]]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let policy = &mut world.bunkers.get_mut(&index).unwrap().exit;
+    let candidates = &mut policy.as_mut().unwrap().candidates;
+    let first = candidates[0];
+    candidates.clear();
+    candidates.extend(
+        exits
+            .iter()
+            .map(|&position_offset| crate::vehicle_exit::ExitCandidate {
+                position_offset,
+                ..first
+            }),
+    );
+}
+/// Hospital `index` in action again after [`destroy_hospital`].
+pub(crate) fn rebuild_hospital(engine: &mut Engine<Vec<u8>>, index: u16) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    world.bunkers.get_mut(&index).unwrap().vehicle_state = VehicleState::Operational;
+}
 /// Hospital `index` with no health left, as the last hit on it leaves it.
 pub(crate) fn empty_health(engine: &mut Engine<Vec<u8>>, index: u16, attacker: u32) {
     let world = engine.bunker_world.as_mut().unwrap();

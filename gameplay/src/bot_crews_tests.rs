@@ -10,7 +10,8 @@ use crate::{
     seated_death::tests::{Terminal, decode},
     spawn_progression::dispatch,
     structures::domination_bunker_seat_tests::{
-        destroy_hospital as destroy, empty_health, fixture_for_mode, place_exit, place_hospital,
+        destroy_hospital as destroy, empty_health, fixture_for_mode, place_exit, place_exits,
+        place_hospital, rebuild_hospital,
     },
 };
 
@@ -2543,7 +2544,7 @@ fn a_walk_ends_the_bots_cover_in_its_own_record() {
             generation: bot_life(&engine, bot),
         },
         squad: 16,
-        again: false,
+        again: None,
         from_elsewhere: true,
         medic: false,
         goal: position([22., 0., 20.]),
@@ -3115,7 +3116,7 @@ fn whole(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
 #[test]
 fn a_step_that_cannot_be_recorded_is_not_taken() {
     type Prepare = fn() -> (World, u64);
-    let steps: [(&str, Prepare); 6] = [
+    let steps: [(&str, Prepare); 7] = [
         ("bot_crew_assigned", || {
             let mut engine = staffed(2, &[(16, 5., 20.)]);
             engine.match_started = false;
@@ -3153,6 +3154,19 @@ fn a_step_that_cannot_be_recorded_is_not_taken() {
             destroy(&mut engine, 6);
             tick(&mut engine, 1000);
             (engine, 11_000)
+        }),
+        ("bot_crew_exit_closed", || {
+            let mut engine = behind_the_shell(&[(16, 40., 20.5)]);
+            engine.build_posts();
+            let mut now = 1000;
+            while engine.bot_crews.posts[0].way.stopped_at.is_none() {
+                run(&mut engine, now, now, |_| false);
+                now += 50;
+            }
+            let stopped = run(&mut engine, now, 9000, |engine| {
+                engine.bot_crews.posts[0].way.under_way && is_blocked(engine, FIRST)
+            });
+            (engine, stopped.unwrap() + 50)
         }),
     ];
     for (op, prepare) in steps {
@@ -3520,76 +3534,142 @@ fn a_bot_is_chosen_by_where_it_is_not_by_where_its_life_began() {
     assert_eq!(walker(&engine, 5), Some(FIRST + 1));
 }
 
-/// Whether `bot` has a route to follow.
-fn has_route(engine: &World, bot: u16) -> bool {
-    engine.bot_registry.bots[&bot].target.pending_move.is_some()
+/// Whether `bot` is walking along its route.
+fn follows_route(engine: &World, bot: u16) -> bool {
+    let target = &engine.bot_registry.bots[&bot].target;
+    let moving = matches!(
+        target.runtime.unwrap().phase,
+        development_target::BotPhase::Relocating
+    );
+    moving && target.pending_move.is_some()
 }
 
-/// End `bot`'s route where it stands, as something in its way does.
-fn stop(engine: &mut World, bot: u16) {
-    let target = &mut engine.bot_registry.bots.get_mut(&bot).unwrap().target;
-    target.stop_registry_move();
+/// Whether `bot` was stopped by something in its way. Its route is still there.
+fn is_blocked(engine: &World, bot: u16) -> bool {
+    let target = &engine.bot_registry.bots[&bot].target;
+    let aborted = target.runtime.unwrap().navmesh_state.navigation_aborted;
+    let stopped = aborted && !follows_route(engine, bot);
+    assert!(!stopped || target.registry_route_remaining().is_some());
+    stopped
 }
+
+/// Put `slabs` in the way of bodies, where the navmesh does not know of them.
+fn obstruct(engine: &mut World, slabs: &[[f64; 4]]) {
+    engine.collision_world = Some(world(engine.map_name(), slabs));
+}
+
+/// [`run`] while noting when the way of the bot walking to hospital 5 is
+/// planned.
+fn plans(
+    engine: &mut World,
+    from: u64,
+    to: u64,
+    done: impl Fn(&World) -> bool,
+) -> (Option<u64>, Vec<u64>) {
+    let mut plans = Vec::new();
+    for ms in (from..=to).step_by(50) {
+        let before = post(engine, 5).way.planned_at;
+        let ended = run(engine, ms, ms, &done);
+        if post(engine, 5).way.planned_at != before {
+            plans.push(ms);
+        }
+        if ended.is_some() {
+            return (ended, plans);
+        }
+    }
+    (None, plans)
+}
+
+/// The gun is 8 m away and 70 m to walk: how near a bot is as the crow flies
+/// says nothing about its progress.
+const HAIRPIN: &[[f32; 4]] = &[
+    [15., 26., 59., 30.],
+    [55., 18., 59., 30.],
+    [15., 18., 59., 22.],
+];
 
 #[test]
-fn a_walk_whose_route_stops_early_is_planned_again() {
-    // The gun is 8 m away and 70 m to walk: how near the bot is as the crow
-    // flies says nothing about its progress.
-    let hairpin: &[[f32; 4]] = &[
-        [15., 26., 59., 30.],
-        [55., 18., 59., 30.],
-        [15., 18., 59., 22.],
-    ];
-    let mut engine = staffed_on(2, &[(16, 22., 28.)], hairpin);
+fn a_blocked_walk_is_planned_again_and_goes_on_when_the_way_is_clear() {
+    let mut engine = staffed_on(2, &[(16, 22., 28.)], HAIRPIN);
     destroy(&mut engine, 6);
-    run(&mut engine, 1000, 3000, |_| false);
-    assert_eq!(walker(&engine, 5), Some(FIRST));
-    stop(&mut engine, FIRST);
-    let done = run(&mut engine, 3050, 40_000, |engine| {
+    obstruct(&mut engine, &[[40., 24., 41., 32.]]);
+    let blocked = run(&mut engine, 1000, 9000, |engine| is_blocked(engine, FIRST)).unwrap();
+    // It is in the way for two seconds.
+    let (_, tried) = plans(&mut engine, blocked + 50, blocked + 2000, |_| false);
+    assert!((1..=2).contains(&tried.len()), "{blocked}: {tried:?}");
+    obstruct(&mut engine, &[]);
+    let done = run(&mut engine, blocked + 2050, 60_000, |engine| {
         gunner(engine, 5).is_some()
     });
-    assert!(done.is_some_and(|ms| ms > 9_100), "{done:?}");
+    assert!(done.is_some_and(|ms| ms > blocked + 6000), "{done:?}");
     assert_eq!(records(&engine, "bot_crew_assigned").len(), 1);
     assert!(records(&engine, "bot_crew_released").is_empty());
 }
 
 #[test]
-fn a_stopped_walk_is_planned_once_a_second_and_still_given_up() {
-    let mut engine = staffed(2, &[(16, 22., 50.)]);
+fn a_walk_that_stays_blocked_is_planned_once_a_second_and_given_up() {
+    let mut engine = staffed_on(2, &[(16, 22., 28.)], HAIRPIN);
     destroy(&mut engine, 6);
-    tick(&mut engine, 1000);
-    let mut plans = Vec::new();
-    for ms in (1050..7000).step_by(50) {
-        stop(&mut engine, FIRST);
-        tick(&mut engine, ms);
-        assert_eq!(walker(&engine, 5), Some(FIRST), "{ms}");
-        if has_route(&engine, FIRST) {
-            plans.push(ms);
-        }
-    }
-    assert_eq!(plans, [2000, 3000, 4000, 5000, 6000]);
-    // None of that was progress.
-    stop(&mut engine, FIRST);
-    tick(&mut engine, 7000);
+    obstruct(&mut engine, &[[40., 24., 41., 32.]]);
+    let blocked = run(&mut engine, 1000, 9000, |engine| is_blocked(engine, FIRST)).unwrap();
+    let gone = |engine: &World| walker(engine, 5).is_none();
+    let (gone, tried) = plans(&mut engine, blocked + 50, 20_000, gone);
+    // Six seconds after it last got nearer.
+    let gone = gone.unwrap();
+    assert!(
+        (4500..=6100).contains(&(gone - blocked)),
+        "{blocked} {gone}"
+    );
+    assert!((4..=6).contains(&tried.len()), "{blocked}: {tried:?}");
+    let apart = |two: &[u64]| (1000..=1300).contains(&(two[1] - two[0]));
+    assert!(tried.windows(2).all(apart), "{tried:?}");
     assert!(at_work(&engine, FIRST));
     assert_eq!(
         crew_rows(&engine, "bot_crew_released"),
         [(5, FIRST, "no_progress".into())]
     );
+}
+
+#[test]
+fn a_walk_that_pauses_for_a_fight_or_a_player_is_not_planned_again() {
+    let mut engine = staffed_on(2, &[(16, 22., 28.)], HAIRPIN);
+    destroy(&mut engine, 6);
+    run(&mut engine, 1000, 3000, |_| false);
+    assert!(follows_route(&engine, FIRST));
+    let fight = |engine: &mut World, from: u64, to: u64| {
+        let mut planned = Vec::new();
+        for ms in (from..=to).step_by(50) {
+            engine.bot_perception.hold_for_test(FIRST, at(ms));
+            planned.extend(plans(engine, ms, ms, |_| false).1);
+        }
+        planned
+    };
+    assert!(fight(&mut engine, 3050, 12_000).is_empty());
+    assert!(follows_route(&engine, FIRST));
+    // It goes on along the route it has.
+    engine.bot_perception = Default::default();
+    let (done, tried) = plans(&mut engine, 12_050, 60_000, |engine| {
+        gunner(engine, 5).is_some()
+    });
+    assert!(done.is_some() && tried.is_empty(), "{done:?} {tried:?}");
     // One that waits for a player at the bunker needs no route.
     let mut engine = waiting_at_the_exit();
     ticks(&mut engine, 1100, 5000);
     assert_eq!(walker(&engine, 5), Some(FIRST));
-    assert!(!has_route(&engine, FIRST));
+    assert!(!follows_route(&engine, FIRST));
+    assert_eq!(post(&engine, 5).way.planned_at, at(1000));
 }
 
 #[test]
 fn stopped_walks_and_new_ones_share_two_routes_a_tick() {
     let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.), (19, 8., 50.)];
     let mut engine = staffed_on(2, &bots, MAZE);
+    obstruct(&mut engine, &[[20., 46., 21., 54.]]);
     // The other gun is near enough for them, this one is not.
-    ticks(&mut engine, 1000, 1300);
-    let other = walker(&engine, 6).unwrap();
+    let blocked = run(&mut engine, 1000, 9000, |engine| {
+        walker(engine, 6).is_some_and(|other| is_blocked(engine, other))
+    });
+    let (blocked, other) = (blocked.unwrap(), walker(&engine, 6).unwrap());
     assert!(walker(&engine, 5).is_none());
     let look_again = |engine: &mut World| {
         let post = &mut engine.bot_crews.posts[0];
@@ -3597,13 +3677,16 @@ fn stopped_walks_and_new_ones_share_two_routes_a_tick() {
         post.no_route.clear();
         engine.bot_crews.pick_at = at(0);
     };
+    // Not yet: its way was planned less than a second ago.
+    let post_6 =
+        |engine: &mut World, planned_at| engine.bot_crews.posts[1].way.planned_at = planned_at;
+    post_6(&mut engine, at(blocked));
     look_again(&mut engine);
-    tick(&mut engine, 3000);
+    tick(&mut engine, blocked + 950);
     assert_eq!(post(&engine, 5).no_route.len(), 2);
     look_again(&mut engine);
-    stop(&mut engine, other);
-    tick(&mut engine, 3050);
-    assert!(has_route(&engine, other));
+    tick(&mut engine, blocked + 1000);
+    assert!(follows_route(&engine, other));
     assert_eq!(post(&engine, 5).no_route.len(), 1);
 }
 
@@ -3621,4 +3704,191 @@ fn a_bot_not_yet_tried_goes_before_those_whose_way_was_too_long() {
     health(&mut engine, 400);
     tick(&mut engine, 6050);
     assert_eq!(walker(&engine, 5), Some(22));
+}
+
+/// Both guns at the end of the `MAZE`, and `count` bots at its start, for all
+/// of whom the way is too long. They stand nearer to both guns than `others`,
+/// who come after them and whose way from (57, 30) is short.
+fn hopeless(count: u16, others: &[(u16, f32, f32)]) -> World {
+    let mut bots: Vec<_> = (0..count)
+        .map(|i| {
+            let (column, row) = (f32::from(i % 30), f32::from(i / 30));
+            (17 + i % 8, 5. + column * 0.25, 49. + row * 0.125)
+        })
+        .collect();
+    bots.extend(others);
+    let mut engine = staffed_on(2, &bots, MAZE);
+    place_hospital(&mut engine, 6, [14., 1.5, 20.]);
+    place_exit(&mut engine, 6, [14., 0., 20.]);
+    engine
+}
+
+#[test]
+fn a_bot_whose_way_was_too_long_gets_another_turn_however_many_there_are() {
+    // 240 pairs of bot and gun, and 200 routes in five seconds.
+    let mut engine = hopeless(120, &[]);
+    ticks(&mut engine, 1000, 8000);
+    let tried = |index| post(&engine, index).no_route.len();
+    assert_eq!((tried(5), tried(6)), (120, 120));
+    // One has come to where the way is short, though it is no nearer.
+    let last = FIRST + 119;
+    put(&mut engine, last, [57., 0.005, 30.]);
+    ticks(&mut engine, 8000, 15_000);
+    assert!(
+        [5, 6]
+            .map(|index| walker(&engine, index))
+            .contains(&Some(last))
+    );
+}
+
+#[test]
+fn a_squads_second_gunner_gets_its_turn_however_many_ways_are_too_long() {
+    // The only two bots with a short way are of one squad.
+    let mut engine = hopeless(210, &[(16, 57., 30.), (16, 57., 29.)]);
+    ticks(&mut engine, 1000, 13_000);
+    let mut sent = [5, 6].map(|index| walker(&engine, index));
+    sent.sort_unstable();
+    assert_eq!(sent, [Some(FIRST + 210), Some(FIRST + 211)]);
+}
+
+#[test]
+fn an_empty_gun_speaks_while_bots_still_wait_for_their_turn() {
+    let mut engine = hopeless(215, &[]);
+    ticks(&mut engine, 1000, 11_050);
+    let rows = records(&engine, "bot_crew_unreachable");
+    assert_eq!(rows.len(), 2);
+    for (row, index) in rows.iter().zip([5, 6]) {
+        assert_eq!(
+            (&row["bunker_index"], &row["open_ms"]),
+            (&json!(index), &json!(10_000))
+        );
+        let count = |why| row["dropped"][why].as_u64().unwrap_or(0);
+        assert!(
+            count("not_yet_tried") + count("route_too_long") == 215,
+            "{row}"
+        );
+    }
+    let waiting = |row: &serde_json::Value| row["dropped"]["not_yet_tried"].is_u64();
+    assert!(rows.iter().any(waiting), "{rows:?}");
+    // A bot that has just been sent to another gun is not waiting for this one.
+    let mut engine = staffed(2, &[(16, 22., 50.)]);
+    let health = |engine: &mut World, health: u16| {
+        engine.bot_registry.bots.get_mut(&FIRST).unwrap().health = health;
+    };
+    health(&mut engine, 0);
+    ticks(&mut engine, 1000, 30_000);
+    health(&mut engine, 400);
+    ticks(&mut engine, 30_000, 32_000);
+    let reasons: Vec<_> = records(&engine, "bot_crew_unreachable")
+        .iter()
+        .map(|row| row["reason"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(reasons, ["dead", "dead", "busy"]);
+}
+
+/// Hospital 5 with a gun out of reach from the ground and two exits: the one
+/// nearer to (40, 20.5) behind a wall the navmesh does not know, 2 m away from
+/// it, and an open one.
+fn behind_the_shell(bots: &[(u16, f32, f32)]) -> World {
+    let mut engine = staffed(2, bots);
+    destroy(&mut engine, 6);
+    place_hospital(&mut engine, 5, [20., 9., 20.]);
+    place_exit(&mut engine, 5, [20., 0., 20.]);
+    let exits = [SHUT, OPEN].map(|[x, y, z]| [x - 20., y, z - 20.]);
+    place_exits(&mut engine, 5, &exits);
+    obstruct(&mut engine, &[[25.7, 19., 26., 22.]]);
+    engine
+}
+const SHUT: [f32; 3] = [24., 0., 20.];
+const OPEN: [f32; 3] = [28., 0., 36.];
+
+#[test]
+fn an_exit_no_bot_gets_close_enough_to_is_left_for_the_next_one() {
+    let bots = [(16, 40., 20.5), (17, 40., 21.)];
+    let mut engine = behind_the_shell(&bots);
+    let done = run(&mut engine, 1000, 20_000, |engine| {
+        gunner(engine, 5).is_some()
+    });
+    let done = done.expect("boards at the open exit");
+    let bot = gunner(&engine, 5).unwrap();
+    let rows = records(&engine, "bot_crew_exit_closed");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (&rows[0]["exit"], &rows[0]["next"]),
+        (&json!(position(SHUT)), &json!(position(OPEN)))
+    );
+    assert_eq!(
+        (&rows[0]["object_index"], &rows[0]["bunker_index"]),
+        (&json!(bot), &json!(5))
+    );
+    assert!(records(&engine, "bot_crew_released").is_empty());
+    // The next bot goes there directly.
+    let goals = |engine: &World| -> Vec<serde_json::Value> {
+        let rows = records(engine, "bot_crew_assigned");
+        rows.iter().map(|row| row["goal"].clone()).collect()
+    };
+    engine.bot_registry.bots.get_mut(&bot).unwrap().health = 0;
+    let (taken, tried) = plans(&mut engine, done + 50, done + 30_000, |engine| {
+        gunner(engine, 5).is_some_and(|next| next != bot)
+    });
+    assert!(taken.is_some());
+    assert_eq!(tried.len(), 1, "its way was planned once");
+    assert_eq!(
+        goals(&engine),
+        [json!(position(SHUT)), json!(position(OPEN))]
+    );
+    assert_eq!(records(&engine, "bot_crew_exit_closed").len(), 1);
+    // A rebuilt bunker has all its exits again.
+    let mut engine = behind_the_shell(&bots);
+    engine.build_posts();
+    engine.bot_crews.posts[0].closed = vec![position(SHUT)];
+    destroy(&mut engine, 5);
+    tick(&mut engine, 1000);
+    rebuild_hospital(&mut engine, 5);
+    tick(&mut engine, 1250);
+    assert_eq!(goals(&engine), [json!(position(SHUT))]);
+}
+
+#[test]
+fn an_exit_is_closed_only_by_two_stops_in_one_place_with_nobody_in_the_way() {
+    // Another bot stands where it is stopped.
+    let mut engine = behind_the_shell(&[(16, 40., 20.5), (0, 26.4, 21.4)]);
+    engine.bot_registry.bots.get_mut(&21).unwrap().dev_held = true;
+    let gone = run(&mut engine, 1000, 20_000, |engine| {
+        at_work(engine, FIRST) && !records(engine, "bot_crew_released").is_empty()
+    });
+    assert!(gone.is_some());
+    assert!(records(&engine, "bot_crew_exit_closed").is_empty());
+    // It was stopped before, but somewhere else.
+    let mut engine = behind_the_shell(&[(16, 40., 20.5)]);
+    tick(&mut engine, 1000);
+    let blocked = run(&mut engine, 1050, 9000, |engine| is_blocked(engine, FIRST)).unwrap();
+    engine.bot_crews.posts[0].way.stopped_at = Some(position([28., 0., 20.]));
+    run(&mut engine, blocked + 50, blocked + 50, |_| false);
+    assert!(records(&engine, "bot_crew_exit_closed").is_empty());
+    // The next stop is the second one here.
+    run(&mut engine, blocked + 100, blocked + 3000, |engine| {
+        !records(engine, "bot_crew_exit_closed").is_empty()
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_bot_gives_up_when_no_exit_is_left() {
+    let mut engine = behind_the_shell(&[(16, 40., 20.5), (17, 40., 21.)]);
+    // The other exit is walled off as well.
+    obstruct(&mut engine, &[[25.7, 19., 26., 22.], [25., 33., 31., 33.3]]);
+    let said = run(&mut engine, 1000, 60_000, |engine| {
+        !empty(engine).is_empty()
+    });
+    assert!(said.is_some());
+    let rows = records(&engine, "bot_crew_exit_closed");
+    let next: Vec<_> = rows.iter().map(|row| row["next"].clone()).collect();
+    assert_eq!(next, [json!(position(OPEN)), json!(null)]);
+    let rows = crew_rows(&engine, "bot_crew_released");
+    assert_eq!(rows.len(), 1, "the other bot is not sent: {rows:?}");
+    assert_eq!(rows[0].2, "no_progress");
+    let (reason, _, candidates, dropped) = &empty(&engine)[0];
+    assert_eq!((&reason[..], *candidates), ("exits_closed", 2));
+    assert_eq!(dropped, &json!({"barred":1,"exits_closed":1}));
 }
