@@ -280,11 +280,11 @@ const EXIT_BODY_HEIGHT_M: f64 = 1.8;
 const EXIT_HALF_WIDTH_M: f64 = 0.35;
 /// The player must have room to step this far in at least one direction.
 const EXIT_STEP_AWAY_M: f64 = 0.75;
-const EXIT_SEARCH_RADII_M: [f64; 4] = [0.75, 1.5, 2.25, 3.0];
+pub(crate) const EXIT_SEARCH_RADII_M: [f64; 4] = [0.75, 1.5, 2.25, 3.0];
 /// [`QualifiedBunkerExit::fallback`] of a player put at its squad's insertion.
 pub(crate) const ALTERNATE_INSERTION: &str = "alternate_insertion";
 
-fn compass() -> impl Iterator<Item = (f64, f64)> {
+pub(crate) fn compass() -> impl Iterator<Item = (f64, f64)> {
     (0..8).map(|k| {
         let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
         (angle.cos(), angle.sin())
@@ -370,7 +370,7 @@ impl ExitWorld<'_> {
     /// A wire position with the feet just above the highest surface under the
     /// footprint at (x, z), a clear body and room to step away (up at most a
     /// step); None when there is no such place, or it lies off the map.
-    fn stand_at(
+    pub(crate) fn stand_at(
         &self,
         x: f64,
         z: f64,
@@ -404,7 +404,7 @@ impl ExitWorld<'_> {
 
     /// Whether nothing solid lies between two places (a thin body against the
     /// scene, a line against placed structures).
-    fn open_between(&self, from: [f64; 3], to: [f64; 3]) -> Result<bool, &'static str> {
+    pub(crate) fn open_between(&self, from: [f64; 3], to: [f64; 3]) -> Result<bool, &'static str> {
         let mut budget = 1_000_000;
         if self
             .scene
@@ -508,7 +508,7 @@ impl ExitWorld<'_> {
     }
 }
 
-fn chest(position: replication::CharacterPosition) -> [f64; 3] {
+pub(crate) fn chest(position: replication::CharacterPosition) -> [f64; 3] {
     [
         f64::from(position.x),
         f64::from(position.y) + 0.9,

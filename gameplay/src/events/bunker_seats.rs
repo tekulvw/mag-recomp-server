@@ -152,14 +152,12 @@ pub(super) fn dismount<W: Write>(
     if !ctx.accepted_client_route
         || request.vehicle_id != 0x0d00_0000 | u32::from(index)
         || request.character_id != 0x0380_0000 | u32::from(active.reservation.player)
-        || request.seat_id > 16
     {
         plan.gameplay_denial = Some("invalid_bunker_exit_target");
     } else if !active.is_mounted() && active.last_exit == Some(request) {
         plan.outgoing = active.last_seat_transition();
-    } else if active.mounted_bunker != Some(index)
-        || active.mounted_seat != Some(request.seat_id as u8)
-    {
+    } else if active.mounted_bunker != Some(index) || active.mounted_seat.is_none() {
+        // The seat number is not compared; see `seats::dismount_seat`.
         plan.gameplay_denial = Some("bunker_seat_not_owned");
     } else if !active.entered_game || !active.ready_for_updates || !active.life.is_alive() {
         plan.gameplay_denial = Some("bunker_exit_requires_ready_living_actor");
@@ -174,7 +172,7 @@ pub(super) fn dismount<W: Write>(
             Ok(qualified) => {
                 exit_audit = Some(qualified.audit());
                 let exit = qualified.exit;
-                if request.seat_id == 0
+                if active.mounted_seat == Some(0)
                     && let Some(mut turret) = ctx
                         .engine
                         .bunker_world

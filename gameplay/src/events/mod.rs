@@ -1441,6 +1441,9 @@ impl<W: Write> Engine<W> {
             active.ground_vehicle_batch += 1;
         }
         active.helo_creation_sent |= plan.replication.helo_creation.is_some();
+        if takes_seat {
+            active.seat_since = Some(now);
+        }
         if let Some(seat) = plan.session.new_helo_seat {
             active.helo_seat = seat;
             if let Some(yaw) = plan.session.exit_yaw {
@@ -1809,6 +1812,12 @@ impl<W: Write> Engine<W> {
             if let Some(active) = self.active.as_mut() {
                 active.queue_seat_transition(packet);
             }
+        }
+        if let Some(active) = self.active.as_mut()
+            && active.seat_update_waiting()
+        {
+            // The player's own view of its seat is out of date until then.
+            active.seat_since = Some(now);
         }
         Ok(plan.messages)
     }

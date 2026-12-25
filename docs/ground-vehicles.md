@@ -82,7 +82,7 @@ The generated limits are conservative replacement policy:8m manual mount distanc
 
 An opted-in Domination catalog requires exactly eight source-type3 driver rows, each at physical seat0 with passenger slots2–9 and cap8. Legacy no-driver catalogs retain their previous behavior. Admitted operator visibility is part of the same complete seat inventory required by periodic Structural area effects.
 
-Driving changes dismount qualification for every occupant of that APC. The runtime rechecks the candidate exit against the current rotated vehicle pose, loaded map-matched static scene and current dynamic bodies. Failed clearance retains the seat and driver grant. Reproduce and test all initial poses and moved/rotated exits using the intended collision resources; a stationary source-exit receipt alone does not establish current-pose clearance. Keep each gameplay configuration's collision world and active-ability sidecar digests synchronized when staging data.
+Driving changes dismount qualification for every occupant of that APC. The runtime rechecks the candidate exit against the current rotated vehicle pose, loaded map-matched static scene and current dynamic bodies. When no exit point is clear, the occupant leaves at a clear place nearby or at the squad's on-foot insertion; see [APC and Escort exits](seat-exits.md#apcs-and-escorts). Only when those are blocked too are the seat and driver grant retained. Reproduce and test all initial poses and moved/rotated exits using the intended collision resources; a stationary source-exit receipt alone does not establish current-pose clearance. Keep each gameplay configuration's collision world and active-ability sidecar digests synchronized when staging data.
 
 ## Squad-held APC seats
 

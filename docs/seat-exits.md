@@ -1,4 +1,4 @@
-# Leaving a bunker
+# Leaving a bunker or vehicle
 
 How the server chooses where a player stands after asking to leave a seat.
 A death in a seat is described in [seated-death-dismount.md](seated-death-dismount.md).
@@ -32,6 +32,42 @@ The player leaves at the first of these that exists:
 The `dismount_seat` record carries `exit`: `candidate_index`, `position`,
 `lift_m` (feet above the authored point), `fallback`, `map` and `bunker_index`.
 
+## APCs and Escorts
+
+An occupant leaves at the vehicle's first authored exit point that is clear
+where the vehicle now stands. With none clear:
+
+1. the server searches at those points and 0.75 m to 3 m around them for a place
+   that passes the bunker standing test above, has no body on it, is no nearer
+   to the vehicle than its closest exit point, and has nothing solid between it
+   and the vehicle (`nearby_search`);
+2. otherwise the occupant goes to the squad's insertion, see below
+   (`alternate_insertion`).
+
+The `dismount_seat` record carries `exit`: `candidate_index` (`null` at the
+insertion), `position`, `fallback` and `map`.
+
+## Which seat an exit leaves
+
+A client can show a player in another seat than the server has them in. An exit
+from a bunker, ground vehicle or helicopter therefore needs only the right
+character and the right vehicle. The seat number in the request is ignored: the
+driver, gunner, turret and passenger clean-up follow the seat the server holds.
+When the two differ, the `dismount_seat` record has the server's in
+`server_seat` beside the client's `seat_id`. Another vehicle and another
+character are refused as before.
+
+A request can also be left over from an earlier seat: a repeated packet, or a
+dead occupant's retry that arrives after the respawn. A v1.0 client repeats an
+unanswered exit once a second. So for 2 s after the server puts a player in a
+seat, and while that update still waits to be sent, an exit that names another
+seat of the vehicle is refused with `exit_names_earlier_seat`. A client that
+really shows another seat gets out with a later request; an exit that names the
+server's seat is never delayed.
+
+A gunner can leave while another player's queue is full. Only taking the gun
+waits for room in every queue.
+
 ## The squad's insertion
 
 The last resort is the alternate insertion of the player's own squad, where a
@@ -45,7 +81,8 @@ around it for a place with nothing solid between the two. When other players
 fill all of these, the insertion itself is used, unless a vehicle stands on it.
 Another squad's or the other team's insertion is never used. If there is no
 such place, the exit is refused with
-`bunker_exit_no_qualified_current_candidate` and the player keeps the seat.
+`bunker_exit_no_qualified_current_candidate` or
+`ground_exit_no_qualified_current_candidate` and the player keeps the seat.
 
-A dead occupant never goes to the insertion; the body stays at the bunker's
-authored exit.
+A dead occupant never goes to the insertion; the body stays at the bunker's or
+vehicle's authored exit.

@@ -295,6 +295,7 @@ impl<W: Write> Engine<W> {
             state_frames: Default::default(),
             seat_frames: Default::default(),
             queued_respawn: None,
+            seat_since: None,
             created_bots: Default::default(),
             ordered_health_pending: false,
             replication_backlogged: false,
