@@ -317,6 +317,7 @@ impl<W: Write> Engine<W> {
             escalation: None,
             interdiction_config: None,
             map_border: None,
+            vehicle_routes: None,
             interdiction: None,
             interdiction_ground: None,
             sabotage_structures: None,

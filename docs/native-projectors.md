@@ -327,6 +327,26 @@ outline with fewer than three corners, no area or a corner outside the world squ
 compares existing files instead of writing. How the worker uses them is described in
 [retail-v212-integration.md](retail-v212-integration.md#crossing-the-map-border).
 
+### 2.12 vehicle routes
+
+```sh
+python3 tools/extraction/project-retail-v212-vehicle-routes.py --study STUDY_ROUTES \
+  --ground-catalog GROUND_VEHICLES (--acquisition-control CONTROL | --goals GOALS) \
+  (--placed-structures PLACED_JSON | --no-placed-structures) \
+  --half-extents WIDTH LENGTH --output PRIVATE_FILE
+```
+
+writes one map's `mag_vehicle_routes` document for the `vehicle_routes` member of its match
+profiles. The study is private operator data: lines of ground points worked out offline from the
+2.12 level collision for one size of body, which `--half-extents` repeats. Its vehicle, goal and
+variant are only in each line's name; the tool reads them with the map's catalogs and refuses any
+other form of name. It then lays the vehicle's outline along each line through the structures that
+stand at the start of a match ([headless-simulation.md](headless-simulation.md),
+`MAG_SIM_PLACED_STRUCTURES`) and lists what must hold for the road to be open: an objective that
+crosses the outline must be destroyed, one that carries the wheels must stand. Anything else in the
+way is an error. Roads after the main one name the parked vehicles that stand on it and not on
+them. The tool's own description has the name forms and the exact rules.
+
 ### 2.12 Domination Helo
 
 The Helo chain takes a required `--source-set`; retail-v1.0 reproduces its private receipts
