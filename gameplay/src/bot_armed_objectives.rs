@@ -494,6 +494,7 @@ impl<W: Write> Engine<W> {
                     position: point(r.position),
                     available: !matches!(r.phase, development_target::BotPhase::Dead)
                         && !b.has_supply_action()
+                        && !b.seated()
                         && !holding.contains(&id),
                 })
             })

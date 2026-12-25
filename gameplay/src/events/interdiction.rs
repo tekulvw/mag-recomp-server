@@ -173,6 +173,7 @@ impl<W: Write> Engine<W> {
             };
             if bot.health == 0
                 || bot.climb.is_some()
+                || bot.seated()
                 || !runtime.physics_motion.is_some_and(|m| m.grounded)
             {
                 continue;

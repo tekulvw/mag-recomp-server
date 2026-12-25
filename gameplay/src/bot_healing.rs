@@ -201,6 +201,7 @@ impl<W: Write> Engine<W> {
                         && profile.definition["name"] == "medkit"
                 })
         }) || bot.target.squad.team() != healer.team()
+            || bot.seated()
             || matches!(runtime.phase, development_target::BotPhase::Dead)
             || bot.health == 0
             || bot.health >= recipient_modifiers.max_health_quarter_points()?
@@ -486,9 +487,10 @@ impl<W: Write> Engine<W> {
             }
             let healing_self =
                 bot.healing.generation == Some(r.generation) && bot.healing.effect.is_some();
-            // Bot medics leave a bot the dev placement file holds alone.
+            // Bot medics leave a seated bot alone, like a mounted player, and
+            // one the dev placement file holds.
             if bot.health > 0
-                && !bot.dev_held
+                && !bot.held_still()
                 && !matches!(r.phase, development_target::BotPhase::Dead)
                 && !healing_self
                 && bot.received_healing.is_none()
@@ -530,7 +532,7 @@ impl<W: Write> Engine<W> {
                 || r.navmesh_state.on_player
                 || bot.drop_committed
                 || bot.has_supply_action()
-                || bot.dev_held
+                || bot.held_still()
             {
                 continue;
             }
@@ -913,8 +915,9 @@ impl<W: Write> Engine<W> {
                 state.effect = None;
                 state.equipment = equipment;
             }
-            // A bot the dev placement file holds does not heal itself.
-            if !enabled || bot.dev_held {
+            // A bot in a seat, or held by the dev placement file, does not
+            // heal itself.
+            if !enabled || bot.held_still() {
                 state.effect = None;
                 self.bot_registry.bots.get_mut(&id).unwrap().healing = state;
                 continue;

@@ -169,7 +169,11 @@ impl<W: Write> Engine<W> {
         receipts: &mut Vec<Value>,
     ) {
         for (&id, bot) in &self.bot_registry.bots {
-            let Some(r) = bot.target.runtime.filter(|_| bot.health > 0) else {
+            let Some(r) = bot
+                .target
+                .runtime
+                .filter(|_| bot.health > 0 && !bot.seated())
+            else {
                 continue;
             };
             let team = bot.target.squad.team();

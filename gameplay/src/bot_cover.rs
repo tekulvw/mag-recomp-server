@@ -731,7 +731,7 @@ fn unclaimed(bot: &WorldBot) -> bool {
         && !bot.drop_reroute
         && bot.traffic_yield.is_none()
         && bot.medic_approach.is_none()
-        && !bot.dev_held
+        && !bot.held_still()
 }
 
 struct Budget {
@@ -891,7 +891,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// Torso-height position of a living character by object index.
-    fn cover_bodies(&self) -> BTreeMap<u16, (u8, [f64; 3])> {
+    pub(crate) fn cover_bodies(&self) -> BTreeMap<u16, (u8, [f64; 3])> {
         let mut bodies = BTreeMap::new();
         for a in self.active.iter().chain(self.peers.values()) {
             if !(a.entered_game && a.ready_for_updates && !a.is_mounted() && a.life.is_alive()) {
@@ -909,6 +909,7 @@ impl<W: Write> Engine<W> {
             if let Some(r) = bot.target.runtime
                 && bot.health > 0
                 && !matches!(r.phase, BotPhase::Dead)
+                && !bot.seated()
             {
                 bodies.insert(id, (bot.target.squad.team(), r.physical_position()));
             }
@@ -1219,15 +1220,19 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        let Some(policy) = self.bot_cover_policy() else {
-            return Ok(());
-        };
-        let mut receipts = Vec::new();
-        self.end_cover(id, now, "objective_changed", &policy, false, &mut receipts);
-        for r in receipts {
+        for r in self.drop_cover(id, now) {
             self.record(r, wall)?;
         }
         Ok(())
+    }
+
+    /// As [`Self::preempt_cover`], but the caller records the receipts.
+    pub(crate) fn drop_cover(&mut self, id: u16, now: Duration) -> Vec<Value> {
+        let mut receipts = Vec::new();
+        if let Some(policy) = self.bot_cover_policy() {
+            self.end_cover(id, now, "objective_changed", &policy, false, &mut receipts);
+        }
+        receipts
     }
 
     pub(crate) fn tick_bot_cover(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {

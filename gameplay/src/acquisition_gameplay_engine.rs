@@ -727,12 +727,16 @@ impl<W: Write> Engine<W> {
                 },
             );
         }
-        for &id in self.bot_registry.bots.keys() {
+        for (&id, bot) in &self.bot_registry.bots {
             states.insert(
                 0x0380_0000 | u32::from(id),
                 NativeState {
                     invulnerability: Some(0),
-                    associated_vehicle: Some(protocol::VictimWasMounted::NoAssociatedVehicle),
+                    associated_vehicle: Some(if bot.seated() {
+                        protocol::VictimWasMounted::AssociatedVehicle
+                    } else {
+                        protocol::VictimWasMounted::NoAssociatedVehicle
+                    }),
                 },
             );
         }
@@ -1345,6 +1349,7 @@ pub(crate) fn objective_actors<W: Write>(engine: &Engine<W>) -> BTreeMap<u16, Ob
     for (&id, bot) in &engine.bot_registry.bots {
         if let Some(r) = bot.target.runtime
             && bot.health > 0
+            && !bot.seated()
         {
             actors.insert(
                 id,

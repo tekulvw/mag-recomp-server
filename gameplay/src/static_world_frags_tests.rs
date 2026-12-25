@@ -356,6 +356,18 @@ fn the_static_scene_requires_its_inputs() {
 
 #[test]
 fn a_registered_enemy_bot_in_range_takes_the_frag_dose() {
+    let (dealt, expected) = frag_beside_a_bot(false);
+    assert!(expected > 0);
+    assert!(dealt.abs_diff(expected) <= 1, "{dealt} vs {expected}");
+}
+
+#[test]
+fn a_seated_bot_takes_no_frag_damage() {
+    assert_eq!(frag_beside_a_bot(true).0, 0);
+}
+
+/// (quarter points dealt, those the falloff gives) of a frag 1 m from a bot.
+fn frag_beside_a_bot(seated: bool) -> (u16, u16) {
     let mut engine = crate::bot_registry::identity_tests::engine("Synthetic Frag");
     // The shared bot fixture leaves its mode unset; make it Sabotage.
     engine.spawn_catalog = Some(serde_json::from_value(json!({
@@ -429,6 +441,16 @@ fn a_registered_enemy_bot_in_range_takes_the_frag_dose() {
     );
     let mut engine = engine.with_static_world_frag_blast().unwrap();
     engine.match_started = true;
+    if seated {
+        crate::character_seats::tests::sit(
+            &mut engine,
+            target.object_index,
+            crate::seated_death::SeatIdentity::Bunker {
+                index: Some(5),
+                seat: 0,
+            },
+        );
+    }
     let at = [feet[0], feet[1] + 0.05, feet[2] + 1.];
     detonate_at(&mut engine, at);
     assert_eq!(denials(&engine), Vec::<String>::new());
@@ -441,10 +463,8 @@ fn a_registered_enemy_bot_in_range_takes_the_frag_dose() {
         .map(|axis| (anchor[axis] - at[axis]).powi(2))
         .sum::<f32>()
         .sqrt();
-    let expected = quarter_points(distance, 1.);
     let dealt = 400 - engine.bot_registry.bots[&target.object_index].health;
-    assert!(expected > 0);
-    assert!(dealt.abs_diff(expected) <= 1, "{dealt} vs {expected}");
+    (dealt, quarter_points(distance, 1.))
 }
 
 /// A registry worker's Sabotage profile with its own arena world and

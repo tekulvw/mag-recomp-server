@@ -324,6 +324,7 @@ impl<W: Write> Engine<W> {
             if other == id
                 || medic.health == 0
                 || medic.downed.is_some()
+                || medic.seated()
                 || matches!(r.phase, development_target::BotPhase::Dead)
                 || medic.target.squad.team() != team
                 || crate::bot_healing::medkit_slot(

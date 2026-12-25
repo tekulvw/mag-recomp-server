@@ -852,8 +852,9 @@ impl<W: Write> Engine<W> {
                 .bots
                 .get(&(id as u16))
                 .ok_or("domination_structural_blast_unqualified_stance")?;
-            // A downed bot, like a downed human, can still be finished.
-            if bot.health == 0 && bot.downed.is_none() {
+            // A downed bot, like a downed human, can still be finished; a
+            // seated one, like a mounted human, cannot be hit.
+            if (bot.health == 0 && bot.downed.is_none()) || bot.seated() {
                 return Ok(None);
             }
             let runtime = bot

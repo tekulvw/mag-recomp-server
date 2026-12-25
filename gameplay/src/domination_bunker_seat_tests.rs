@@ -77,6 +77,14 @@ pub(crate) fn fixture_for_mode(game_type: u8) -> Engine<Vec<u8>> {
     world.bunkers.insert(6, bunker);
     engine
 }
+/// Move hospital `index`, its mount point and its exit 2 m along +x, to `at`.
+pub(crate) fn place_hospital(engine: &mut Engine<Vec<u8>>, index: u16, at: [f32; 3]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let bunker = world.bunkers.get_mut(&index).unwrap();
+    bunker.repair_points = vec![at];
+    let [x, y, z] = at;
+    bunker.exit.as_mut().unwrap().transform.position = replication::CharacterPosition { x, y, z };
+}
 fn mount(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32) -> Vec<OutboundMessage> {
     let mut wire = 0x0216u16.to_be_bytes().to_vec();
     wire.extend((0x0d00_0000 | u32::from(index)).to_be_bytes());

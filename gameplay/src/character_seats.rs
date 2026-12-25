@@ -14,15 +14,14 @@ pub(crate) struct BotSeat {
 }
 
 impl BotSeat {
-    /// The seat clients are shown. A driver may later show another one;
-    /// `SeatHolder` then yields both, so neither is given to a passenger.
+    /// The seat clients are shown. This is the seat the bot holds; a later
+    /// driver may be shown in another one (see [`Engine::seat_holders`]).
     pub(crate) fn shown(&self) -> SeatIdentity {
         self.seat
     }
 
     /// The seated Character state clients are sent: state 14 with the
     /// vehicle's family and index, and the seat.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no bot sits down yet"))]
     pub(crate) fn state(&self) -> replication::CharacterState {
         match self.shown() {
             SeatIdentity::Bunker { index, seat } => replication::CharacterState {
@@ -55,14 +54,21 @@ pub(crate) enum Count {
 }
 
 impl bot_registry::WorldBot {
-    #[cfg_attr(not(test), expect(dead_code, reason = "no bot sits down yet"))]
     pub(crate) fn seated(&self) -> bool {
         self.seat.is_some()
+    }
+
+    /// Whether something other than its own work holds this bot's body: a
+    /// seat, or the test-only dev placement file.
+    pub(crate) fn held_still(&self) -> bool {
+        self.dev_held || self.seated()
     }
 }
 
 impl<W: Write> Engine<W> {
-    /// Every occupied seat: the players', then the bots'.
+    /// Every occupied seat: the players', then the bots'. A bot's row is the
+    /// seat it is shown in, which today is the seat it holds. A driver shown
+    /// in another seat must yield both, so neither is given to anyone else.
     pub(crate) fn seat_holders(&self) -> impl Iterator<Item = SeatHolder> + '_ {
         let world = self.bot_world();
         self.peers

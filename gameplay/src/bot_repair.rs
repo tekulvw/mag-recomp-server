@@ -150,6 +150,7 @@ impl<W: Write> Engine<W> {
                         && bot.health > 0
                         && bot.target.squad.team() == owner
                         && !bot.has_supply_action()
+                        && !bot.seated()
                         && carries(bot, tool.item_id)
                 })
                 .filter_map(|(&id, bot)| {

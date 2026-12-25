@@ -1,0 +1,330 @@
+//! A bot boards, changes and leaves a hospital seat.
+//!
+//! A bot always moves in or out of a seat in an update of its own. Each
+//! operation checks and encodes everything first, then records it, and only
+//! then changes the seat, the turret grant and the bot, and tells the clients:
+//! a refusal or a failed record leaves all of them as they were.
+use crate::{
+    bot_registry::WorldBot,
+    character_seats::{BotSeat, Count},
+    seated_death::SeatIdentity,
+    *,
+};
+
+/// How a bot left its seat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing seats a bot yet"))]
+pub(crate) enum BotExit {
+    /// It stands at a clear place beside the hospital.
+    OnFoot,
+    /// There was no such place. The life ended with nobody to credit, and the
+    /// bot comes back with its side's next wave.
+    Removed,
+}
+
+/// The character update reaches clients through their reliable queue, which
+/// numbers it again when it drains. The seat encoder refuses less than this.
+const QUEUED_SEQUENCE: u32 = 5;
+
+/// The life of a bot that can be seated or unseated.
+fn living(bot: &WorldBot) -> Result<u32, &'static str> {
+    bot.target
+        .runtime
+        .filter(|_| bot.health > 0 && bot.downed.is_none())
+        .map(|runtime| runtime.generation)
+        .ok_or("bot_not_alive")
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing seats a bot yet"))]
+impl<W: Write> Engine<W> {
+    /// Seat `bot` in hospital `index`: from on foot anywhere, or from another
+    /// seat of that hospital. The caller decides whether it is near enough.
+    pub(crate) fn seat_bot(
+        &mut self,
+        bot: u16,
+        index: u16,
+        seat: u8,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let held = self.bot_registry.bots.get(&bot).ok_or("bot_not_found")?;
+        let generation = living(held)?;
+        let hospital = self
+            .bunker_world
+            .as_ref()
+            .and_then(|world| world.hospital(index))
+            .ok_or("bot_seat_unknown_bunker")?;
+        let from = match held.seat.map(|held| held.seat) {
+            None => None,
+            Some(SeatIdentity::Bunker {
+                index: Some(own),
+                seat,
+            }) if own == index => Some(seat),
+            Some(_) => return Err("bot_seat_in_another_vehicle"),
+        };
+        if from == Some(seat) {
+            return Err("bot_seat_already_held");
+        }
+        if from.is_none()
+            && (held.dev_held
+                || held.descent.is_some()
+                || held.climb.is_some()
+                || dev_placement::bot::busy_with(held).is_some())
+        {
+            return Err("bot_seat_bot_busy");
+        }
+        if !hospital.operational {
+            return Err("bot_seat_bunker_not_operational");
+        }
+        if hospital.team != held.target.squad.team() || hospital.faction != held.target.faction {
+            return Err("bot_seat_side_mismatch");
+        }
+        if seat > hospital.passenger_seats {
+            return Err("bot_seat_invalid");
+        }
+        let mut occupants = 0;
+        for (taken, _) in self.bunker_occupants(index, Count::Everyone) {
+            if taken == seat {
+                return Err("bot_seat_occupied");
+            }
+            occupants += 1;
+        }
+        if from.is_none() && occupants >= usize::from(hospital.max_occupancy) {
+            return Err("bot_seat_bunker_full");
+        }
+        let (turret, definition) = if seat == 0 {
+            if !hospital.turret_operational {
+                return Err("bot_seat_turret_destroyed");
+            }
+            self.check_hospital_turret_queue(
+                self.active
+                    .iter()
+                    .chain(self.peers.values())
+                    .filter(|actor| actor.initial_objects.is_some()),
+                1,
+                |_| 0,
+            )?;
+            let (next, items) = self
+                .hospital_turret(index)
+                .ok_or("bot_seat_turret_unqualified")?
+                .mount_bot(bot, generation)?;
+            (Some(next), Some(items))
+        } else {
+            (self.released_turret(index, from), None)
+        };
+        let position = self.hospital_seat_position(index, seat)?;
+        position.validate()?;
+        let ownership = self.bunker_ownership_after(index, bot, Some(seat));
+        let joint = replication::AlphaSeatTransition {
+            sequence: QUEUED_SEQUENCE,
+            timestamp_ms: now.as_millis() as u32,
+            action: replication::AlphaSeatAction::Mount {
+                seat,
+                client_index: bot,
+            },
+        }
+        .encode_bunker_with_definition(
+            index,
+            bot,
+            Some(ownership),
+            definition,
+            self.wire_profile,
+        )?;
+        let alone = self.bunker_ownership_alone(index, ownership, definition, now)?;
+        self.record(
+            json!({"op":"bot_seat","timestamp_ms":now.as_millis() as u64,"object_index":bot,
+                "generation":generation,"bunker_index":index,"from_seat":from,"to_seat":seat,
+                "reason":reason,"exit":Value::Null}),
+            wall,
+        )?;
+
+        // The seat itself shows the bot upright: no stand-up update first.
+        self.bot_registry.bots.get_mut(&bot).unwrap().stance = 0;
+        let mut ended = self.drop_cover(bot, now);
+        if self.bot_registry.bots[&bot].medic_approach.is_some() {
+            ended.push(self.end_medic_approach(bot, "seated", now));
+        }
+        self.bot_registry
+            .place_seated(bot, generation, position, now)?;
+        let held = self.bot_registry.bots.get_mut(&bot).unwrap();
+        held.firearm.disengage();
+        held.seat = Some(BotSeat {
+            seat: SeatIdentity::Bunker {
+                index: Some(index),
+                seat,
+            },
+            since: now,
+        });
+        self.install_hospital_turret(index, turret);
+        self.broadcast_bot_seat_packets(bot, joint, alone);
+        for receipt in ended {
+            self.record(receipt, wall)?;
+        }
+        Ok(())
+    }
+
+    /// Take `bot` out of its hospital seat. It leaves where a player would,
+    /// but only for a place that is clear: a bot is never put inside another
+    /// body or a wall.
+    pub(crate) fn unseat_bot(
+        &mut self,
+        bot: u16,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<BotExit, &'static str> {
+        let held = self.bot_registry.bots.get(&bot).ok_or("bot_not_found")?;
+        let Some(SeatIdentity::Bunker {
+            index: Some(index),
+            seat,
+        }) = held.seat.map(|held| held.seat)
+        else {
+            return Err("bot_not_in_a_bunker_seat");
+        };
+        let generation = living(held)?;
+        let ownership = self.bunker_ownership_after(index, bot, None);
+        let alone = self.bunker_ownership_alone(index, ownership, None, now)?;
+        let turret = self.released_turret(index, Some(seat));
+        let found = self.current_bunker_exit(index, bot, u32::MAX);
+        let mut exit = match &found {
+            Ok(qualified) => qualified.audit(),
+            Err(error) => json!({"error":error}),
+        };
+        let clear = found
+            .as_ref()
+            .ok()
+            .filter(|found| matches!(found.fallback, None | Some("nearby_search")))
+            .map(|found| found.exit);
+        let outcome = if clear.is_some() {
+            BotExit::OnFoot
+        } else {
+            BotExit::Removed
+        };
+        exit["outcome"] = json!(match outcome {
+            BotExit::OnFoot => "on_foot",
+            BotExit::Removed => "removed",
+        });
+        let pose = match (clear, &found) {
+            (Some(exit), _) => exit,
+            (None, Ok(found)) => found.exit,
+            (None, Err(_)) => vehicle_exit::BunkerExit {
+                candidate_index: 0,
+                position: held.target.position,
+                packed_yaw: held.yaw & 1023,
+            },
+        };
+        // Health 0 with no attacker: nobody is credited.
+        let dead = replication::CharacterDamage {
+            health_quarter_points: 0,
+            ..bot_registry::initial_damage()
+        };
+        let joint = match outcome {
+            BotExit::OnFoot => replication::AlphaSeatTransition {
+                sequence: QUEUED_SEQUENCE,
+                timestamp_ms: now.as_millis() as u32,
+                action: replication::AlphaSeatAction::Exit {
+                    yaw: pose.packed_yaw,
+                    position: pose.position,
+                },
+            }
+            .encode_for_bunker_with_profile(
+                index,
+                bot,
+                Some(ownership),
+                self.wire_profile,
+            )?,
+            // A client leaves the seat only for the exit pose sent with the
+            // death (docs/seated-death-dismount.md).
+            BotExit::Removed => replication::CharacterDamageUpdate {
+                sequence: QUEUED_SEQUENCE,
+                timestamp_ms: now.as_millis() as u32,
+                object_index: bot,
+                damage: dead,
+                forced_state: Some(replication::CharacterState {
+                    state: 7,
+                    stance: 0,
+                    user_data: [0; 3],
+                }),
+                seated_exit: Some(replication::TerminalSeatExit {
+                    position: pose.position,
+                    packed_yaw: pose.packed_yaw,
+                    bunker_ownership: Some((index, ownership)),
+                    ground_owner: None,
+                }),
+            }
+            .encode_with_profile(self.wire_profile)?,
+        };
+        self.record(
+            json!({"op":"bot_seat","timestamp_ms":now.as_millis() as u64,"object_index":bot,
+                "generation":generation,"bunker_index":index,"from_seat":seat,"to_seat":Value::Null,
+                "reason":reason,"exit":exit}),
+            wall,
+        )?;
+
+        self.bot_registry
+            .correct_character_position(bot, generation, pose.position, now)?;
+        let held = self.bot_registry.bots.get_mut(&bot).unwrap();
+        held.seat = None;
+        held.stance = 0;
+        held.yaw = pose.packed_yaw;
+        self.install_hospital_turret(index, turret);
+        if outcome == BotExit::Removed {
+            self.commit_bot_damage(bot, generation, dead, now)?;
+        }
+        self.broadcast_bot_seat_packets(bot, joint, alone);
+        Ok(outcome)
+    }
+
+    /// The lowest passenger seat of hospital `index` nobody is in, while it
+    /// has room for one more. A boarding player is given the highest one.
+    pub(crate) fn free_bunker_passenger_seat(&self, index: u16) -> Option<u8> {
+        let hospital = self.bunker_world.as_ref()?.hospital(index)?;
+        let taken: Vec<_> = self
+            .bunker_occupants(index, Count::Everyone)
+            .map(|(seat, _)| seat)
+            .collect();
+        (1..=hospital.passenger_seats).find(|seat| !taken.contains(seat))
+    }
+
+    fn hospital_turret(&self, index: u16) -> Option<&hospital_turrets::Runtime> {
+        self.bunker_world.as_ref()?.hospital_turrets.get(&index)
+    }
+
+    /// Turret `index` without its grant, if `from` is its gunner seat.
+    fn released_turret(&self, index: u16, from: Option<u8>) -> Option<hospital_turrets::Runtime> {
+        let mut turret = self
+            .hospital_turret(index)
+            .filter(|_| from == Some(0))?
+            .clone();
+        turret.revoke();
+        Some(turret)
+    }
+
+    fn install_hospital_turret(&mut self, index: u16, turret: Option<hospital_turrets::Runtime>) {
+        if let (Some(world), Some(turret)) = (&mut self.bunker_world, turret) {
+            world.hospital_turrets.insert(index, turret);
+        }
+    }
+
+    /// What a client that has not met the bot is told of the change.
+    fn bunker_ownership_alone(
+        &self,
+        index: u16,
+        ownership: replication::AlphaVehicleOwnership,
+        definition: Option<hospital_turret_wire::InventoryDefinition>,
+        now: Duration,
+    ) -> Result<Vec<u8>, &'static str> {
+        ownership.encode_bunker_update_with_definition(
+            index,
+            definition,
+            1,
+            now.as_millis() as u32,
+            self.wire_profile,
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "bot_seats_tests.rs"]
+mod tests;

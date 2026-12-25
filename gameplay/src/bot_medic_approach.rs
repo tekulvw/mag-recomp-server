@@ -275,7 +275,7 @@ impl<W: Write> Engine<W> {
                         && r.physics_motion.is_some_and(|m| m.grounded)
                         && !r.navmesh_state.on_player
                         && !bot.has_supply_action()
-                        && !bot.dev_held
+                        && !bot.held_still()
                         && !bot.drop_committed
                         && bot.drop_permit.is_none()
                         && bot.drop_waiting.is_none()

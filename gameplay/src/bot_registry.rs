@@ -514,7 +514,7 @@ fn distance(a: replication::CharacterPosition, b: replication::CharacterPosition
     let b = point(b);
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
-fn initial_damage() -> replication::CharacterDamage {
+pub(crate) fn initial_damage() -> replication::CharacterDamage {
     replication::CharacterDamage {
         last_location_and_type: 0,
         health_quarter_points: 400,
@@ -887,6 +887,7 @@ impl WorldBot {
         let runtime = self.target.runtime.ok_or("bot_runtime_missing")?;
         let descent = self.descent.filter(|_| self.health > 0);
         let climb = self.climb.filter(|_| self.health > 0);
+        let seat = self.seat.filter(|_| self.health > 0);
         let physical = replication::CharacterRespawn {
             sequence: 1,
             timestamp_ms: now.as_millis() as u32,
@@ -901,6 +902,8 @@ impl WorldBot {
                 crate::bot_parachute::parachute_state()
             } else if let Some(climb) = climb {
                 climb.state()
+            } else if let Some(seat) = seat {
+                seat.state()
             } else {
                 replication::CharacterState {
                     state: 1,
@@ -1544,11 +1547,14 @@ impl<W: Write> Engine<W> {
         }
         Ok(grid)
     }
+    /// Every bot that can be shot or run into, dead ones included: the bots
+    /// on foot, since seated people cannot be.
     pub fn bot_combat_snapshots(&self) -> Vec<BotCombatSnapshot> {
         let mut result: Vec<_> = self
             .bot_registry
             .bots
             .iter()
+            .filter(|(_, b)| !b.seated())
             .map(|(&object_index, b)| {
                 let r = b.target.runtime.unwrap();
                 BotCombatSnapshot {
@@ -1586,6 +1592,7 @@ impl<W: Write> Engine<W> {
             .bot_registry
             .bots
             .get(&index)
+            .filter(|b| !b.seated())
             .map(|b| b.target.runtime.unwrap().generation);
         let dummies = self
             .active
@@ -1598,7 +1605,10 @@ impl<W: Write> Engine<W> {
             });
         bot.into_iter().chain(dummies)
     }
-    /// The number of [`Self::bot_combat_snapshots`].
+    /// The number of [`Self::bot_combat_snapshots`], with the seated bots.
+    /// Detection visits the Character slots below the world's count of
+    /// characters, and a seated bot still fills its slot: without it the
+    /// highest slot would never be visited.
     pub(crate) fn bot_combat_snapshot_count(&self) -> usize {
         self.bot_registry.bots.len()
             + self
@@ -1833,6 +1843,34 @@ impl<W: Write> Engine<W> {
             })
         {
             recipient.queue_shared(packet.clone());
+        }
+    }
+    /// A bot's seat change: `joint` for the recipients
+    /// [`Self::broadcast_bot_state_packet`] reaches, and `alone`, the hospital
+    /// half, for any other that has created the hospitals.
+    pub(crate) fn broadcast_bot_seat_packets(
+        &mut self,
+        index: u16,
+        joint: Vec<u8>,
+        alone: Vec<u8>,
+    ) {
+        let gate = self.shared_drain_gate();
+        let known = &self.bot_registry.known;
+        for recipient in self
+            .peers
+            .values_mut()
+            .chain(self.active.iter_mut())
+            .filter(|a| a.initial_objects.is_some())
+        {
+            if gate.admits(recipient)
+                && known
+                    .get(&recipient.reservation.id)
+                    .is_some_and(|bots| bots.contains(&index))
+            {
+                recipient.queue_shared(joint.clone());
+            } else if recipient.emplacement_creation.is_some() {
+                recipient.queue_shared(alone.clone());
+            }
         }
     }
     pub(super) fn broadcast_known_bot_heal(&mut self, index: u16, packet: Vec<u8>) {
@@ -2175,6 +2213,17 @@ impl<W: Write> Engine<W> {
                 }
                 bot.respawn_wait = None;
                 bot.climb = None;
+                if let Some(crate::seated_death::SeatIdentity::Bunker {
+                    index: Some(index), ..
+                }) = bot.seat.take().map(|held| held.seat)
+                    && let Some(turret) = self
+                        .bunker_world
+                        .as_mut()
+                        .and_then(|world| world.hospital_turrets.get_mut(&index))
+                    && turret.bot_grant(id, bot.target.runtime.unwrap().generation)
+                {
+                    turret.revoke();
+                }
                 // A drop zone life starts in the air above its landing spot
                 // (bot_parachute).
                 bot.descent = drop_zone.and_then(|(airborne_y, _)| {
@@ -2257,6 +2306,10 @@ impl<W: Write> Engine<W> {
             // On a ladder a bot only climbs (bot_escalation_objectives::ladders).
             if bot.climb.is_some() {
                 self.tick_bot_climb(id, now, &mut packets, &mut receipts)?;
+                continue;
+            }
+            // In a seat a bot stays in it (bot_seats).
+            if bot.seated() {
                 continue;
             }
             // A bot the dev placement file holds stands where it was put.
@@ -4325,6 +4378,21 @@ pub(crate) mod identity_tests {
         engine
     }
 
+    /// Run the bots `target` already has under this module's population
+    /// settings, as a world of `total` characters.
+    pub(crate) fn adopt_population(target: &mut Engine<Vec<u8>>, total: usize) {
+        let mut config = engine("Synthetic Settings").bot_registry.config;
+        config.as_mut().unwrap().map_name = target.map_name().to_owned();
+        let registry = &mut target.bot_registry;
+        registry.config = config;
+        registry.total = total;
+        registry.generations = registry
+            .bots
+            .iter()
+            .map(|(&id, bot)| (id, bot.target.runtime.unwrap().generation))
+            .collect();
+    }
+
     #[test]
     fn indexed_combat_generations_match_the_full_snapshot_scan() {
         let mut engine = populated_engine("Synthetic Generations");
@@ -4818,6 +4886,26 @@ impl BotRegistry {
 }
 
 impl BotRegistry {
+    /// Put a boarding bot at its seat, at rest. Nobody meets a seated body,
+    /// so it reserves no path there.
+    pub(crate) fn place_seated(
+        &mut self,
+        id: u16,
+        generation: u32,
+        position: replication::CharacterPosition,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        self.correct_character_position(id, generation, position, now)?;
+        self.reservations.remove(&id);
+        if let Some(runtime) = self
+            .bots
+            .get_mut(&id)
+            .and_then(|bot| bot.target.runtime.as_mut())
+        {
+            runtime.physics_motion = Some(bot_physics::Motion::new(point(position)));
+        }
+        Ok(())
+    }
     /// Owned force-position correction invalidates old navigation reservations.
     /// The next normal bot tick resumes navigation from the corrected body.
     pub(crate) fn correct_character_position(

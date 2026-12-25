@@ -12,19 +12,26 @@ pub(crate) struct Terminal {
     pub health: Option<u16>,
     pub ground_owner: Option<(u16, u16)>,
     pub bunker: Option<(u16, u16, u16)>,
+    /// The turret inventory granted with the family13 record: its version.
+    pub inventory: Option<u8>,
 }
 
-/// Decode a Character damage update that may carry a seat exit, a Ground
-/// owner record and a family13 ownership record. None for anything else.
+/// Decode a Character update that may carry a seat, a seat exit, damage, a
+/// Ground owner record and a family13 ownership record, or a family13 record
+/// alone (its `character` is 0xffff). None for anything else.
 pub(crate) fn decode(wire: &[u8], profile: wire_profile::WireProfile) -> Option<Terminal> {
     let update = ObjectUpdate::decode_with_profile(wire, profile).ok()?;
     let mask = update.header.object_type_mask;
-    if mask & (1 << 3) == 0 || mask & !((1 << 1) | (1 << 3) | (1 << 13)) != 0 {
+    let bunker_alone = mask == 1 << 13;
+    if (mask & (1 << 3) == 0 && !bunker_alone) || mask & !((1 << 1) | (1 << 3) | (1 << 13)) != 0 {
         return None;
     }
     let mut bits = BitReader::with_profile(wire, profile);
     bits.position = profile.header_bits();
-    let mut out = Terminal::default();
+    let mut out = Terminal {
+        character: u16::MAX,
+        ..Default::default()
+    };
     if mask & (1 << 1) != 0 {
         if bits.read(1).ok()? != 1 {
             return None;
@@ -38,6 +45,36 @@ pub(crate) fn decode(wire: &[u8], profile: wire_profile::WireProfile) -> Option<
             return None;
         }
     }
+    if !bunker_alone {
+        character(&mut bits, &mut out)?;
+    }
+    if mask & (1 << 13) != 0 {
+        if bits.read(1).ok()? != 1 {
+            return None;
+        }
+        let index = bits.read(16).ok()? as u16;
+        let (mut owner, mut turret) = (None, None);
+        for field in 0..25 {
+            if bits.read(1).ok()? == 0 {
+                continue;
+            }
+            match field {
+                1 => owner = Some(bits.read(16).ok()? as u16),
+                6 => turret = Some(bits.read(16).ok()? as u16),
+                10 => out.inventory = Some(inventory_version(&mut bits)?),
+                _ => return None,
+            }
+        }
+        if bits.read(1).ok()? != 0 {
+            return None;
+        }
+        out.bunker = Some((index, owner?, turret?));
+    }
+    Some(out)
+}
+
+/// The Character list of `decode`, one row and its terminator.
+fn character(bits: &mut BitReader<'_>, out: &mut Terminal) -> Option<()> {
     if bits.read(1).ok()? != 1 {
         return None;
     }
@@ -84,28 +121,18 @@ pub(crate) fn decode(wire: &[u8], profile: wire_profile::WireProfile) -> Option<
     if bits.read(1).ok()? != 0 {
         return None;
     }
-    if mask & (1 << 13) != 0 {
-        if bits.read(1).ok()? != 1 {
-            return None;
-        }
-        let index = bits.read(16).ok()? as u16;
-        let (mut owner, mut turret) = (None, None);
-        for field in 0..25 {
-            if bits.read(1).ok()? == 0 {
-                continue;
-            }
-            match field {
-                1 => owner = Some(bits.read(16).ok()? as u16),
-                6 => turret = Some(bits.read(16).ok()? as u16),
-                _ => return None,
-            }
-        }
+    Some(())
+}
+
+/// A turret's inventory definition: its version, then three optional items.
+pub(crate) fn inventory_version(bits: &mut BitReader<'_>) -> Option<u8> {
+    let version = bits.read(8).ok()? as u8;
+    for _ in 0..3 {
         if bits.read(1).ok()? != 0 {
-            return None;
+            bits.read(bits.profile.inventory_item_bits()).ok()?;
         }
-        out.bunker = Some((index, owner?, turret?));
     }
-    Some(out)
+    Some(version)
 }
 
 /// The one terminal update for `player` among the frames or queued packets.

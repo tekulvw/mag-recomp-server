@@ -210,7 +210,7 @@ impl<W: Write> Engine<W> {
                 development_target::BotPhase::Relocating => 3,
             }),
             last_damage: damage_identity(bot.damage),
-            mounted: false,
+            mounted: bot.seated(),
         })
     }
 

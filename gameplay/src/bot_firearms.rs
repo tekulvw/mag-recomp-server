@@ -168,6 +168,11 @@ pub(super) struct State {
     last_fired: Option<Duration>,
 }
 impl State {
+    /// Stop engaging. The weapon keeps its ammunition.
+    pub(super) fn disengage(&mut self) {
+        self.target = None;
+        self.last_tick = None;
+    }
     pub(super) fn item(&self, equipped: replication::InventoryItem) -> replication::InventoryItem {
         if self.equipment.is_some() {
             replication::InventoryItem {
@@ -329,8 +334,8 @@ fn safe_for(bot: &WorldBot, allow_owned_walk: bool, held: bool) -> bool {
         && !matches!(r.phase, BotPhase::Dead)
         // Nobody fires under a parachute (bot_parachute).
         && bot.descent.is_none()
-        // Nor while the dev placement file holds it still.
-        && !bot.dev_held
+        // Nor in a seat, or while the dev placement file holds it still.
+        && !bot.held_still()
         && (allow_owned_walk || held || !matches!(r.phase, BotPhase::Relocating))
         && r.physics_motion
             .is_some_and(|m| m.grounded && m.slide_velocity == [0.; 2])
@@ -651,8 +656,9 @@ impl<W: Write> Engine<W> {
         }
         for (&id, bot) in &self.bot_registry.bots {
             let r = bot.target.runtime.unwrap();
-            // No bot aims at one under its parachute (bot_parachute).
-            if bot.health == 0 || bot.descent.is_some() {
+            // No bot aims at one under its parachute (bot_parachute), nor at
+            // one in a seat, like the mounted players above.
+            if bot.health == 0 || bot.descent.is_some() || bot.seated() {
                 continue;
             }
             actors.push(Actor {

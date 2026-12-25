@@ -10,6 +10,7 @@ use crate::{
     hospital_turret_wire::{self as wire, ClientUpdate, Fields, InventoryDefinition, ServerUpdate},
     item_catalog::ItemCatalog,
     replication::InventoryItem,
+    seated_death::SeatIdentity,
     spawn_catalog::SpawnCatalog,
     structures::BunkerWorld,
 };
@@ -243,11 +244,23 @@ pub(crate) struct Runtime {
     pub(crate) rocket_magazine: Option<crate::hospital_rocket_runtime::Magazine>,
 }
 
+/// Whom a turret is granted to, in one life.
+#[derive(Clone, Debug, PartialEq)]
+enum Gunner {
+    Player {
+        reservation: String,
+        player: u16,
+        generation: u32,
+    },
+    Bot {
+        index: u16,
+        generation: u32,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Grant {
-    reservation: String,
-    player: u16,
-    generation: u32,
+    gunner: Gunner,
     primary: Option<InventoryItem>,
     secondary: Option<InventoryItem>,
 }
@@ -285,15 +298,30 @@ impl Runtime {
         let CharacterLife::Alive { generation, .. } = actor.life else {
             return Err("hospital_turret_requires_living_owner");
         };
+        self.grant_to(Gunner::Player {
+            reservation: actor.reservation.id.clone(),
+            player: actor.reservation.player,
+            generation,
+        })
+    }
+
+    /// As [`Self::mount`], for bot `index` in life `generation`.
+    pub(crate) fn mount_bot(
+        &self,
+        index: u16,
+        generation: u32,
+    ) -> Result<(Self, InventoryDefinition), &'static str> {
+        self.grant_to(Gunner::Bot { index, generation })
+    }
+
+    fn grant_to(&self, gunner: Gunner) -> Result<(Self, InventoryDefinition), &'static str> {
         let mut next = self.clone();
         next.version = self
             .version
             .checked_add(1)
             .ok_or("hospital_turret_grants_exhausted")?;
         next.grant = Some(Grant {
-            reservation: actor.reservation.id.clone(),
-            player: actor.reservation.player,
-            generation,
+            gunner,
             primary: None,
             secondary: None,
         });
@@ -313,10 +341,18 @@ impl Runtime {
         let CharacterLife::Alive { generation, .. } = actor.life else {
             return None;
         };
-        (grant.generation == generation
-            && grant.player == actor.reservation.player
-            && grant.reservation == actor.reservation.id)
-            .then_some(grant)
+        matches!(&grant.gunner, Gunner::Player { reservation, player, generation: life }
+            if *life == generation
+                && *player == actor.reservation.player
+                && *reservation == actor.reservation.id)
+        .then_some(grant)
+    }
+
+    /// Whether the turret is granted to bot `index` in life `generation`.
+    pub(crate) fn bot_grant(&self, index: u16, generation: u32) -> bool {
+        self.grant
+            .as_ref()
+            .is_some_and(|grant| grant.gunner == Gunner::Bot { index, generation })
     }
 
     pub(crate) fn accepted_actor(&self, actor: &Active, index: u16) -> bool {
@@ -474,11 +510,7 @@ impl<W: Write> Engine<W> {
             || actor.mounted_seat != Some(0)
             || actor.team() != bunker.team
             || actor.reservation.character.faction != bunker.faction
-            || self
-                .bunker_occupants(index, Count::Everyone)
-                .filter(|(seat, _)| *seat == 0)
-                .count()
-                != 1
+            || !self.sole_gunner(index)
         {
             return Err("hospital_turret_requires_living_exclusive_owner");
         }
@@ -488,19 +520,60 @@ impl<W: Write> Engine<W> {
         Ok((turret, grant))
     }
 
+    fn sole_gunner(&self, index: u16) -> bool {
+        self.bunker_occupants(index, Count::Everyone)
+            .filter(|(seat, _)| *seat == 0)
+            .count()
+            == 1
+    }
+
+    /// The grant of turret `index`, while the player or the living bot it
+    /// names is that gun's one occupant.
+    fn hospital_gunner_grant(&self, index: u16) -> Option<&Grant> {
+        let world = self.bunker_world.as_ref()?;
+        let grant = world.hospital_turrets.get(&index)?.grant.as_ref()?;
+        match grant.gunner {
+            Gunner::Player { .. } => self
+                .active
+                .iter()
+                .chain(self.peers.values())
+                .find_map(|actor| self.hospital_authority(actor, index).ok())
+                .map(|(_, grant)| grant),
+            Gunner::Bot {
+                index: bot,
+                generation,
+            } => {
+                let bunker = world.hospital(index)?;
+                let bot = self.bot_registry.bots.get(&bot)?;
+                (bunker.turret_operational
+                    && bot.health > 0
+                    && bot
+                        .target
+                        .runtime
+                        .is_some_and(|runtime| runtime.generation == generation)
+                    && bot.seat.is_some_and(|held| {
+                        held.seat
+                            == SeatIdentity::Bunker {
+                                index: Some(index),
+                                seat: 0,
+                            }
+                    })
+                    && bot.target.squad.team() == bunker.team
+                    && bot.target.faction == bunker.faction
+                    && self.sole_gunner(index))
+                .then_some(grant)
+            }
+        }
+    }
+
     pub(crate) fn revoke_inactive_hospital_turrets(&mut self) {
         if let Some(world) = &self.bunker_world {
             let stale = world
                 .hospital_turrets
                 .iter()
                 .filter_map(|(&index, turret)| {
-                    (turret.grant.is_some()
-                        && !self
-                            .active
-                            .iter()
-                            .chain(self.peers.values())
-                            .any(|actor| self.hospital_authority(actor, index).is_ok()))
-                    .then_some(index)
+                    (turret.grant.is_some() && self.hospital_gunner_grant(index).is_none())
+                        .then_some(index)
                 })
                 .collect::<Vec<_>>();
             let world = self.bunker_world.as_mut().unwrap();
@@ -596,15 +669,7 @@ impl<W: Write> Engine<W> {
         let mut ownership = Vec::new();
         if let Some(world) = &self.bunker_world {
             for (&index, turret) in &world.hospital_turrets {
-                let gunner = self
-                    .active
-                    .iter()
-                    .chain(self.peers.values())
-                    .find_map(|actor| {
-                        self.hospital_authority(actor, index)
-                            .ok()
-                            .map(|(_, grant)| grant)
-                    });
+                let gunner = self.hospital_gunner_grant(index);
                 let operational = world
                     .hospital(index)
                     .is_some_and(|bunker| bunker.turret_operational);

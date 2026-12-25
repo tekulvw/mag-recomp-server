@@ -329,6 +329,24 @@ fn first_contact_finds_the_earliest_approach_and_ignores_misses() {
 
 #[test]
 fn a_registered_enemy_bot_takes_the_authored_direct_hit() {
+    let (dealt, records) = rocket_through_a_bot(false);
+    let terminal = &records[0];
+    assert_eq!(terminal["terminal"], "contact", "{terminal}");
+    let reach = (body_radius() + variant(2).flight.radius_m) as f32;
+    let expected = (falloff(2, (0.5_f32.powi(2) + reach.powi(2)).sqrt()) * 4.).floor() as u16;
+    assert!(
+        dealt.abs_diff(expected) <= 4,
+        "{dealt} vs {expected} {terminal}"
+    );
+}
+
+#[test]
+fn a_rocket_passes_a_seated_bot() {
+    assert_eq!(rocket_through_a_bot(true).0, 0);
+}
+
+/// Quarter points dealt to a bot in a rocket's path, and the rocket's end.
+fn rocket_through_a_bot(seated: bool) -> (u16, Vec<Value>) {
     let mut engine = crate::bot_registry::identity_tests::engine("Synthetic Rocket");
     // The shared bot fixture leaves its mode unset; make it Sabotage.
     engine.spawn_catalog = Some(serde_json::from_value(json!({
@@ -402,6 +420,13 @@ fn a_registered_enemy_bot_takes_the_authored_direct_hit() {
         .with_static_world_infantry_rockets(catalog())
         .unwrap();
     engine.match_started = true;
+    if seated {
+        let seat = crate::seated_death::SeatIdentity::Bunker {
+            index: Some(5),
+            seat: 0,
+        };
+        crate::character_seats::tests::sit(&mut engine, target.object_index, seat);
+    }
     // Fired back along -Z from 12 m beyond the bot.
     let origin = [feet[0] as f32, feet[1] as f32 + 1.5, feet[2] as f32 + 12.];
     let sent = fire_from(&mut engine, origin, [0., 1., 0., 0.], 1, 1000);
@@ -416,15 +441,8 @@ fn a_registered_enemy_bot_takes_the_authored_direct_hit() {
     );
     assert_eq!(denials(&engine), Vec::<String>::new());
     fly(&mut engine, 1000);
-    let terminal = &records(&engine, "infantry_rocket_terminal")[0];
-    assert_eq!(terminal["terminal"], "contact", "{terminal}");
-    let reach = (body_radius() + variant(2).flight.radius_m) as f32;
-    let expected = (falloff(2, (0.5_f32.powi(2) + reach.powi(2)).sqrt()) * 4.).floor() as u16;
     let dealt = 400 - engine.bot_registry.bots[&target.object_index].health;
-    assert!(
-        dealt.abs_diff(expected) <= 4,
-        "{dealt} vs {expected} {terminal}"
-    );
+    (dealt, records(&engine, "infantry_rocket_terminal"))
 }
 
 /// A registry worker's Sabotage profile with its own arena world and

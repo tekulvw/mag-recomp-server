@@ -581,7 +581,7 @@ pub(crate) fn operator_safe(bot: &crate::bot_registry::WorldBot) -> bool {
         && !bot.drop_retreat
         && !bot.drop_reroute
         && bot.traffic_yield.is_none()
-        && !bot.dev_held
+        && !bot.held_still()
 }
 fn point(p: replication::CharacterPosition) -> [f64; 3] {
     [p.x.into(), p.y.into(), p.z.into()]
@@ -1669,7 +1669,7 @@ impl<W: Write> Engine<W> {
             let Some(b) = self.bot_registry.bots.get_mut(&blocker) else {
                 continue;
             };
-            if b.has_supply_action() || b.dev_held {
+            if b.has_supply_action() || b.held_still() {
                 continue;
             }
             let r = b.target.runtime.unwrap();
@@ -2982,7 +2982,8 @@ impl<W: Write> Engine<W> {
         };
         // Attacking squads gather before they push into an open point
         // (bot_assault). Only bots working on the squad's objective count:
-        // not downed bots, nor medics on their way to a downed teammate.
+        // not downed or seated bots, nor medics on their way to a downed
+        // teammate.
         let assault = self.bot_assault_policy();
         let rallying = {
             let mut members: BTreeMap<u16, Vec<[f64; 3]>> = BTreeMap::new();
@@ -2992,6 +2993,7 @@ impl<W: Write> Engine<W> {
                     if bot.health > 0
                         && bot.downed.is_none()
                         && bot.medic_approach.is_none()
+                        && !bot.seated()
                         && let Some(r) = bot.target.runtime
                         && target_of(id, squad) == assigned[&squad]
                     {
@@ -3158,11 +3160,11 @@ impl<W: Write> Engine<W> {
                 continue;
             }
             // On a ladder a bot keeps its task until it steps off.
-            // A bot the dev placement file holds takes no task.
+            // A bot in a seat, or held by the dev placement file, takes none.
             if bot.has_supply_action()
                 || approaching.contains(&id)
                 || bot.climb.is_some()
-                || bot.dev_held
+                || bot.held_still()
             {
                 continue;
             }
@@ -3408,7 +3410,7 @@ impl<W: Write> Engine<W> {
                 if covered.contains(&id)
                     || approaching.contains(&id)
                     || b.climb.is_some()
-                    || b.dev_held
+                    || b.held_still()
                 {
                     continue;
                 }

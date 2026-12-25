@@ -352,7 +352,7 @@ impl<W: Write> Engine<W> {
         // Bot character IDs occupy real world slots, without reservation/account aliases.
         for (&id, bot) in &self.bot_registry.bots {
             let r = bot.target.runtime.unwrap();
-            if bot.health > 0 {
+            if bot.health > 0 && !bot.seated() {
                 actors.entry(id).or_insert(ObjectiveActor {
                     player: id,
                     team: bot.target.squad.team(),

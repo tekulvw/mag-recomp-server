@@ -130,8 +130,8 @@ pub(crate) enum BotPlan {
     },
 }
 
-/// What a bot is doing that a hold must not cut into.
-fn busy_with(bot: &crate::bot_registry::WorldBot) -> Option<&'static str> {
+/// What a bot is doing that a hold, or a seat, must not cut into.
+pub(crate) fn busy_with(bot: &crate::bot_registry::WorldBot) -> Option<&'static str> {
     if bot.has_supply_action() {
         Some("resupply")
     } else if bot.drop_committed
@@ -187,7 +187,7 @@ impl<W: Write> Engine<W> {
         {
             return Err("bot_not_alive");
         }
-        if found.climb.is_some() {
+        if found.climb.is_some() || found.seated() {
             return Err("bot_mounted");
         }
         if found.descent.is_some() {
