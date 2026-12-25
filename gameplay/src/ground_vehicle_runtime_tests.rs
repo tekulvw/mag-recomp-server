@@ -395,7 +395,7 @@ fn apc_spawn_json(faction: u8) -> Value {
     }
     value
 }
-fn apc_engine(faction: u8, manual_mount: bool) -> Engine<Vec<u8>> {
+pub(crate) fn apc_engine(faction: u8, manual_mount: bool) -> Engine<Vec<u8>> {
     let mut engine = acquisition_entry::acquisition()
         .with_match_limits(1, 64)
         .unwrap();
@@ -444,7 +444,7 @@ fn apc_engine_with_alternate() -> Engine<Vec<u8>> {
         Catalog::from_json(&value.to_string(), engine.spawn_catalog.as_ref().unwrap()).unwrap();
     engine.with_ground_vehicles(world).unwrap()
 }
-fn spawn_apc(
+pub(crate) fn spawn_apc(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     faction: u8,
@@ -646,7 +646,7 @@ fn a_full_apc_starts_the_next_life_at_the_alternate_insertion_in_the_same_wave()
     );
 }
 
-fn ground_seat_event(
+pub(crate) fn ground_seat_event(
     engine: &mut Engine<Vec<u8>>,
     mount: bool,
     vehicle: u32,

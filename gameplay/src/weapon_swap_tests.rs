@@ -633,7 +633,7 @@ fn untouched(engine: &Engine<Vec<u8>>) -> Vec<String> {
 #[test]
 fn a_refused_request_changes_nothing_and_names_its_reason() {
     type Setup = fn(&mut Engine<Vec<u8>>);
-    let cases: [(&str, u16, Setup); 17] = [
+    let cases: [(&str, u16, Setup); 18] = [
         ("no_such_character", 77, |_| ()),
         ("no_such_character", BOT, |e| {
             e.bot_registry.bots.remove(&BOT);
@@ -680,6 +680,15 @@ fn a_refused_request_changes_nothing_and_names_its_reason() {
             bot.target.loadout.inventories[0].slots[0] = Some(UNRULED);
         }),
         ("match_not_running", BOT, |e| e.match_started = false),
+        // The match is over, but its players have not left yet.
+        ("match_not_running", BOT, |e| {
+            e.match_terminal = Some(match_flow::MatchTerminal {
+                world_id: 1,
+                match_id: "synthetic-finished".into(),
+                reason: "synthetic".into(),
+                reservation_ids: (0..3).map(name).collect(),
+            });
+        }),
     ];
     for (index, (reason, body, setup)) in cases.into_iter().enumerate() {
         let mut engine = world(SWAP);
@@ -1245,3 +1254,122 @@ fn attachments_come_along_and_must_be_covered_by_the_weapon_rules() {
 
 #[path = "weapon_swap_order_tests.rs"]
 mod order;
+
+/// Coalescing joins the updates around a swap, but never one of its own: the
+/// client takes the handle only together with the inventory.
+#[test]
+fn coalesced_updates_leave_each_swap_update_whole() {
+    let mut engine = world(SWAP).with_character_replication_coalescing();
+    let moved = |engine: &mut Engine<Vec<u8>>, characters: &[u16]| {
+        for &character in characters {
+            let packet = replication::multiplayer::CharacterOwnerDelta {
+                sequence: 1,
+                timestamp_ms: 2000,
+                player: character,
+                fields: &player_tracking::ClientCharacterFields {
+                    position: standing(100.),
+                    ..Default::default()
+                },
+            }
+            .encode_with_profile(engine.wire_profile)
+            .unwrap();
+            for player in 0..3 {
+                actor_mut(engine, player).queue_shared(packet.clone());
+            }
+        }
+    };
+    // All of one tick, about bystanders and about the body itself.
+    moved(&mut engine, &[20, BOT]);
+    ask(&mut engine, LOOTER, BOT, 2000);
+    moved(&mut engine, &[BOT, 21]);
+    let mut mail = Vec::new();
+    for player in 0..3 {
+        let wire = replication::multiplayer::CharacterOwnerDelta {
+            sequence: actor(&engine, player).latest_owner_sequence + 1,
+            timestamp_ms: 2000,
+            player,
+            fields: &Default::default(),
+        }
+        .encode_with_profile(engine.wire_profile)
+        .unwrap();
+        mail.extend(event(&mut engine, player, &wire, 2000).messages);
+    }
+    for player in 0..3 {
+        let sent: Vec<_> = mail
+            .iter()
+            .filter(|m| m.player_id == player)
+            .map(|m| protocol::decode_hex(&m.payload_hex))
+            .filter(|wire| {
+                replication::ObjectUpdate::decode_with_profile(wire, engine.wire_profile)
+                    .is_ok_and(|update| update.header.object_type_mask == 1 << 3)
+            })
+            .collect();
+        let joined = |wire: &[u8]| crate::character_coalescing::objects(wire, engine.wire_profile);
+        assert_eq!(sent.len(), 4, "client {player}");
+        assert_eq!(joined(&sent[0]), Some(vec![20, BOT]), "client {player}");
+        assert_eq!(
+            read_wire(&sent[1]),
+            Some(single_update(LOOTER, 2, &[(0, FOREIGN), (12, ARMOR)])),
+            "client {player}"
+        );
+        assert_eq!(
+            read_wire(&sent[2]),
+            Some(single_update(BOT, 8, &[(0, RIFLE), (12, ARMOR)])),
+            "client {player}"
+        );
+        assert_eq!(joined(&sent[3]), Some(vec![BOT, 21]), "client {player}");
+    }
+}
+
+/// Boarding right after a swap and leaving the seat again keep the taken
+/// weapon, and tell the client nothing else about its inventory.
+#[test]
+fn a_taken_weapon_stays_through_a_seat() {
+    use crate::spawn_progression::tests::ground_vehicle_runtime::{
+        apc_engine, ground_seat_event, spawn_apc,
+    };
+    const VEHICLE: u32 = 0x0100_0000;
+    let source = world(SWAP);
+    let mut engine = apc_engine(1, true);
+    engine.weapon_scavenge = setting(SWAP);
+    spawn_apc(&mut engine, 0, 1, 0, 100);
+    ground_seat_event(&mut engine, false, VEHICLE, 9, 0, 103);
+    engine.item_catalog = weapons();
+    let mut body = source.bot_registry.bots[&BOT].clone();
+    let enemies = actor(&source, LOOTER).squad_catalog.squad_index();
+    body.target.squad = replication::SquadAddress::from_index(enemies).unwrap();
+    engine.bot_registry.bots.insert(BOT, body);
+    engine.bot_registry.known_for_test(&name(0)).insert(BOT);
+    actor_mut(&mut engine, 0).pending_shared.clear();
+    let update_id = kit_of(&engine, 0).handle.update_id;
+    let taken = (5, update_id + 1, Some(FOREIGN));
+
+    ask(&mut engine, 0, BOT, 110);
+    assert_eq!(swapped(&engine).len(), 1, "{:?}", refusals(&engine));
+    let mut sent = ground_seat_event(&mut engine, true, VEHICLE, 8, 0, 120);
+    assert!(actor(&engine, 0).is_mounted());
+    assert_eq!(carried(&kit_of(&engine, 0)), taken);
+    ask(&mut engine, 0, BOT, 125);
+    assert_eq!(refusals(&engine), ["looter_mounted"]);
+    sent.extend(ground_seat_event(&mut engine, false, VEHICLE, 8, 0, 130));
+    assert!(!actor(&engine, 0).is_mounted());
+    assert_eq!(carried(&kit_of(&engine, 0)), taken);
+    // The seat replies name no inventory, and the swap's own updates are still
+    // there for the client.
+    let read = |wires: Vec<Vec<u8>>| -> Vec<_> {
+        let mail = wires.iter().filter_map(|w| Some((0, read_wire(w)?)));
+        weapons_for(0, &mail.collect())
+    };
+    let replies = sent.iter().map(|m| protocol::decode_hex(&m.payload_hex));
+    assert_eq!(read(replies.collect()), []);
+    let queue = actor(&engine, 0).pending_shared.iter().cloned().collect();
+    let handles: Vec<_> = read(queue)
+        .into_iter()
+        .map(|seen| (seen.character, seen.handle.unwrap()))
+        .collect();
+    let handle = |update_id| InventoryHandle {
+        update_id,
+        inventory_index: 5,
+    };
+    assert_eq!(handles, [(0, handle(update_id + 1)), (BOT, handle(8))]);
+}

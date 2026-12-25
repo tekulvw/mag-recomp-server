@@ -320,14 +320,23 @@ Any other value refuses startup (`invalid_weapon_scavenge`). Where it is on, the
 has no value for it, so a deployment adds the variable to the gameplay container
 itself.
 
-**Nothing of this has been seen with a real v1.0 client yet.** The feature was
-built for 2.12 on `main`, where two real clients exchanged weapons with it. For
-v1.0 there are only synthetic tests, and these numbers come from a private
-reading of the v1.0 client and are unproven on the wire: the request message,
-the index 5, the final death stage 3, the pick-up state 33 (`0x21`) and the
-client's wait of 1 s. Character field 16 is inferred from its place between the
-five loadouts (15) and the inventory handle (17), which v1.0 clients get in
-every match. Try `prompt` on a test server first.
+**Nothing of this has been seen in a match with a real v1.0 client yet.** The
+feature was built for 2.12 on `main`, where two real clients exchanged weapons
+with it. For v1.0 there are only synthetic tests. These numbers were read in the
+v1.0 client, in two separate passes: the request message and its u16, Character
+field 16, index 5 in field 17, slots 0 and 14 to 17, the final death stage 3, the
+pick-up state 33 (`0x21`) and the client's wait of 1 s. Try `prompt` on a test
+server first.
+
+Known limits and open questions:
+
+- In a rare case a seat change can overtake a respawn that is still queued,
+  because `v1` does not have the ordering `main` got in #692; this can happen
+  without this setting too.
+- It is not known whether a body at stage 3 disappears sooner than one at
+  stage 0.
+- It is not known how the client shows a weapon model of another faction in a
+  character's hands.
 
 **The death stage.** The first of the three user-data bytes of the death state
 (7) is the stage of the death. The client offers the weapon only of another
