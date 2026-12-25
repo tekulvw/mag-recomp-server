@@ -105,6 +105,8 @@ and [package access settings](https://docs.github.com/en/packages/learn-github-p
    component releases. There is no linked-version plugin. Before `1.0.0`, fixes
    bump patch versions and breaking changes bump minor versions. From `1.0.0`
    on, features bump minor versions and breaking changes bump major versions.
+   A `Release-As: X.Y.Z` footer sets the next version once; in an empty commit it
+   applies to every component.
 3. After live-match review, the human maintainer manually reviews and merges that release PR. The next workflow run creates only its
    component releases, with separate `medius-v`, `gameplay-v` and `chart-v` tags.
    A manual workflow run on `main` can also reconcile a merged release PR.
