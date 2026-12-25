@@ -1785,16 +1785,28 @@ impl<W: Write> Engine<W> {
                     );
                 }
             }
-            for recipient in self
-                .active
-                .iter_mut()
-                .chain(self.peers.values_mut())
-                .filter(|a| a.initial_objects.is_some())
-            {
-                let packet = plan.replication.split_update.as_ref().map_or_else(
+            let packet_for = |recipient: &Active| {
+                plan.replication.split_update.as_ref().map_or_else(
                     || packet.clone(),
                     |split| split.view(&packet, recipient.reservation.player),
-                );
+                )
+            };
+            if let Some(owner) = self.active.as_mut().filter(|a| a.initial_objects.is_some()) {
+                let packet = packet_for(owner);
+                if takes_seat {
+                    // Like its seat changes: a full queue must not cost the
+                    // player its connection for starting a life in a seat.
+                    owner.queue_state_shared(packet);
+                } else {
+                    owner.queue_shared(packet);
+                }
+            }
+            for recipient in self
+                .peers
+                .values_mut()
+                .filter(|a| a.initial_objects.is_some())
+            {
+                let packet = packet_for(recipient);
                 recipient.queue_shared(packet);
             }
         }

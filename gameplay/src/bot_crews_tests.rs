@@ -1748,6 +1748,25 @@ fn a_life_that_starts_aboard_waits_behind_a_bots_queued_exit() {
     // Its health and its seat changes wait for it in turn.
     assert!(actor.seat_update_waiting() && actor.ordered_health_pending);
 
+    // It takes no room in the queue: a player whose queue is just full gets it.
+    let (mut engine, _, mate) = full(10, true);
+    engine
+        .unseat_bot(mate.unwrap(), "test", at(990), 1)
+        .unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    while actor.ordinary_shared_len() < actor.shared_queue_limit {
+        actor.queue_shared(vec![0]);
+    }
+    due(&mut engine, 1000);
+    assert_eq!(player_seat(&engine), Some((5, 12)));
+    let actor = engine.active.as_ref().unwrap();
+    assert!(!actor.replication_backlogged);
+    assert!(
+        actor
+            .pending_shared
+            .contains(actor.spawn_delta.as_ref().unwrap())
+    );
+
     // Without crews no bot sits there, and the life goes out at once.
     let (mut engine, _) = fixture(2);
     engine.v212 = None;
@@ -2204,9 +2223,7 @@ fn only_a_free_bot_of_the_bunkers_side_is_chosen() {
             runtime.navmesh_state.on_player = true;
         }),
         ("held", |_, bot| bot.dev_held = true),
-        ("seated", |engine, bot| {
-            let generation = bot.target.runtime.unwrap().generation;
-            let _ = (engine, generation);
+        ("seated", |_, bot| {
             bot.seat = Some(character_seats::BotSeat {
                 seat: SeatIdentity::Bunker {
                     index: Some(6),
@@ -2796,8 +2813,8 @@ fn a_bot_at_the_bunker_leaves_the_gun_to_players_on_foot_for_ten_seconds() {
     walk(&mut engine, 5.5);
     tick(&mut engine, 2000);
     assert_eq!(gunner(&engine, 5), Some(FIRST));
-    // Someone else who comes later has what is left of the time there, and
-    // their own once the bot is at the gun.
+    // Someone else who comes later has what is left of that time. After it
+    // the bot takes the gun and does not give way to them there either.
     let mut engine = waiting_at_the_exit();
     join(&mut engine, OTHERS);
     tick(&mut engine, 10_000);
