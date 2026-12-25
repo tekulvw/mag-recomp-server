@@ -294,7 +294,7 @@ impl<W: Write> Engine<W> {
             smoke_bootstrap: 0..0,
             state_frames: Default::default(),
             seat_frames: Default::default(),
-            seated_spawn_frame: None,
+            queued_respawn: None,
             created_bots: Default::default(),
             ordered_health_pending: false,
             replication_backlogged: false,
