@@ -85,6 +85,13 @@ pub(crate) fn place_hospital(engine: &mut Engine<Vec<u8>>, index: u16, at: [f32;
     let [x, y, z] = at;
     bunker.exit.as_mut().unwrap().transform.position = replication::CharacterPosition { x, y, z };
 }
+/// Hospital `index` with no health left, as the last hit on it leaves it.
+pub(crate) fn empty_health(engine: &mut Engine<Vec<u8>>, index: u16, attacker: u32) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let bunker = world.bunkers.get_mut(&index).unwrap();
+    bunker.health.damage(10_000.).unwrap();
+    bunker.damage.last_attacker = attacker;
+}
 fn mount(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32) -> Vec<OutboundMessage> {
     let mut wire = 0x0216u16.to_be_bytes().to_vec();
     wire.extend((0x0d00_0000 | u32::from(index)).to_be_bytes());

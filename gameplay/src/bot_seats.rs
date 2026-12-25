@@ -3,7 +3,9 @@
 //! A bot always moves in or out of a seat in an update of its own. Each
 //! operation checks and encodes everything first, then records it, and only
 //! then changes the seat, the turret grant and the bot, and tells the clients:
-//! a refusal or a failed record leaves all of them as they were.
+//! a refusal or a failed record leaves all of them as they were. A bot that
+//! dies or is removed in its seat frees it through [`Engine::release_bot_seat`]
+//! instead, once the caller has recorded that.
 use crate::{
     bot_registry::WorldBot,
     character_seats::{BotSeat, Count},
@@ -180,10 +182,12 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<BotExit, &'static str> {
         let held = self.bot_registry.bots.get(&bot).ok_or("bot_not_found")?;
-        let Some(SeatIdentity::Bunker {
-            index: Some(index),
-            seat,
-        }) = held.seat.map(|held| held.seat)
+        let Some(
+            held_seat @ SeatIdentity::Bunker {
+                index: Some(index),
+                seat,
+            },
+        ) = held.seat.map(|held| held.seat)
         else {
             return Err("bot_not_in_a_bunker_seat");
         };
@@ -213,11 +217,16 @@ impl<W: Write> Engine<W> {
         let pose = match (clear, &found) {
             (Some(exit), _) => exit,
             (None, Ok(found)) => found.exit,
-            (None, Err(_)) => vehicle_exit::BunkerExit {
-                candidate_index: 0,
-                position: held.target.position,
-                packed_yaw: held.yaw & 1023,
-            },
+            (None, Err(_)) => {
+                let exit = self
+                    .seat_exit(bot, held.tracked_pose(), held_seat)
+                    .ok_or("bot_seat_exit_unavailable")?;
+                vehicle_exit::BunkerExit {
+                    candidate_index: 0,
+                    position: exit.position,
+                    packed_yaw: exit.packed_yaw,
+                }
+            }
         };
         // Health 0 with no attacker: nobody is credited.
         let dead = replication::CharacterDamage {
@@ -327,6 +336,43 @@ impl<W: Write> Engine<W> {
             now.as_millis() as u32,
             self.wire_profile,
         )
+    }
+}
+
+impl<W: Write> Engine<W> {
+    /// Free the seat of a bot whose life or place in the world ends, with its
+    /// turret grant, and tell the clients who owns the hospital now. The bot
+    /// gets no exit pose here: a death carries it in its own update
+    /// ([`Self::character_damage_update`]), which must be built first.
+    /// It fails only for a hospital index [`Self::seat_bot`] refuses.
+    pub(crate) fn release_bot_seat(&mut self, bot: u16, now: Duration) -> Result<(), &'static str> {
+        if let Some(index) = self.vacate_bot_seat(bot) {
+            self.queue_bunker_ownership(index, now)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::release_bot_seat`] without telling anyone. Returns the hospital
+    /// the bot was in.
+    pub(crate) fn vacate_bot_seat(&mut self, bot: u16) -> Option<u16> {
+        let held = self.bot_registry.bots.get_mut(&bot)?;
+        let life = held.target.runtime.map(|runtime| runtime.generation);
+        let SeatIdentity::Bunker {
+            index: Some(index), ..
+        } = held.seat.take()?.seat
+        else {
+            return None;
+        };
+        self.show_bot_again(bot);
+        if let Some(turret) = self
+            .bunker_world
+            .as_mut()
+            .and_then(|world| world.hospital_turrets.get_mut(&index))
+            .filter(|turret| life.is_some_and(|life| turret.bot_grant(bot, life)))
+        {
+            turret.revoke();
+        }
+        Some(index)
     }
 }
 

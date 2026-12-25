@@ -1290,6 +1290,8 @@ impl<W: std::io::Write> crate::Engine<W> {
         self.domination_round = Some(candidate.round);
         *runtime = candidate.runtime;
         install(self);
+        // `install` may put back hospitals copied before a bot died at its gun.
+        self.revoke_stale_bot_turrets();
         self.install_runtime_spawn_publication(&spawn_writes);
         for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
             if actor.initial_objects.is_some() {

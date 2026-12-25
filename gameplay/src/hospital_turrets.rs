@@ -365,6 +365,12 @@ impl Runtime {
             .is_some_and(|grant| grant.gunner == Gunner::Bot { index, generation })
     }
 
+    pub(crate) fn held_by_bot(&self) -> bool {
+        self.grant
+            .as_ref()
+            .is_some_and(|grant| matches!(grant.gunner, Gunner::Bot { .. }))
+    }
+
     pub(crate) fn accepted_actor(&self, actor: &Active, index: u16) -> bool {
         self.grant.is_none()
             || (actor.mounted_bunker == Some(index)
@@ -577,12 +583,49 @@ impl<W: Write> Engine<W> {
     }
 
     pub(crate) fn revoke_inactive_hospital_turrets(&mut self) {
+        self.revoke_stale_hospital_turrets(Runtime::has_grant);
+    }
+
+    /// As [`Self::revoke_inactive_hospital_turrets`], for the turrets of bots
+    /// only: the sweep decides when a player's grant ends.
+    pub(crate) fn revoke_stale_bot_turrets(&mut self) {
+        self.revoke_stale_hospital_turrets(Runtime::held_by_bot);
+    }
+
+    /// The turrets granted to bots, for [`Self::restore_bot_turrets`].
+    pub(crate) fn bot_turrets(&self) -> BTreeMap<u16, Runtime> {
+        self.bunker_world
+            .iter()
+            .flat_map(|world| &world.hospital_turrets)
+            .filter(|(_, turret)| turret.held_by_bot())
+            .map(|(&index, turret)| (index, turret.clone()))
+            .collect()
+    }
+
+    /// Match the turrets to the bots just put back from staged state: each of
+    /// the `held` ones is its bot's again if that bot sits at it, and no other
+    /// bot keeps one.
+    pub(crate) fn restore_bot_turrets(&mut self, held: BTreeMap<u16, Runtime>) {
+        for (index, turret) in held {
+            if let Some(current) = self
+                .bunker_world
+                .as_mut()
+                .and_then(|world| world.hospital_turrets.get_mut(&index))
+                .filter(|current| !current.has_grant() && current.version == turret.version)
+            {
+                current.grant = turret.grant;
+            }
+        }
+        self.revoke_stale_bot_turrets();
+    }
+
+    fn revoke_stale_hospital_turrets(&mut self, checked: impl Fn(&Runtime) -> bool) {
         if let Some(world) = &self.bunker_world {
             let stale = world
                 .hospital_turrets
                 .iter()
                 .filter_map(|(&index, turret)| {
-                    (turret.grant.is_some() && self.hospital_gunner_grant(index).is_none())
+                    (checked(turret) && self.hospital_gunner_grant(index).is_none())
                         .then_some(index)
                 })
                 .collect::<Vec<_>>();

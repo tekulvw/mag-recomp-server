@@ -566,7 +566,9 @@ fn replay_terminal_exit<W: Write>(
     seat: crate::seated_death::SeatIdentity,
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
-    let exit = ctx.engine.seat_exit(active, seat);
+    let exit = ctx
+        .engine
+        .seat_exit(active.reservation.player, active.tracked_pose(), seat);
     if request.character_id != (0x0380_0000 | u32::from(active.reservation.player)) {
         plan.gameplay_denial = Some("invalid_terminal_exit_target");
     } else if exit.is_none() {

@@ -10,7 +10,7 @@ use crate::{
         tests::{Terminal, decode, inventory_version},
     },
     spawn_progression::dispatch,
-    structures::domination_bunker_seat_tests::place_hospital,
+    structures::domination_bunker_seat_tests::{empty_health, place_hospital},
 };
 
 /// Above the floor, so a bot that moved there would fall.
@@ -490,29 +490,6 @@ fn with_no_clear_place_the_bot_is_removed_and_respawns_normally() {
     }
 }
 
-#[test]
-fn a_new_life_starts_out_of_the_seat() {
-    let (mut engine, bot) = fixture(2);
-    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
-    // A death that did not go through `unseat_bot`.
-    let generation = life(&engine, bot);
-    let held = engine.bot_registry.bots.get_mut(&bot).unwrap();
-    let damage = replication::CharacterDamage {
-        health_quarter_points: 0,
-        ..held.damage
-    };
-    engine
-        .commit_bot_damage(bot, generation, damage, at(1100))
-        .unwrap();
-    for ms in (1200..90_000).step_by(1000) {
-        tick(&mut engine, ms);
-    }
-    let bot_now = &engine.bot_registry.bots[&bot];
-    assert!(bot_now.health > 0 && life(&engine, bot) != generation);
-    assert_eq!(bot_now.seat, None);
-    assert!(!turret(&engine, 5).has_grant());
-}
-
 /// What a refused or unrecorded seat change must leave as it was.
 fn look(engine: &Engine<Vec<u8>>, bot: u16) -> impl PartialEq + std::fmt::Debug + use<> {
     let bot_now = &engine.bot_registry.bots[&bot];
@@ -865,4 +842,491 @@ fn the_turret_sweep_keeps_a_living_bots_grant_and_drops_a_stale_one() {
     engine.bot_registry.bots.remove(&bot);
     engine.revoke_inactive_hospital_turrets();
     assert!(!turret(&engine, 5).has_grant());
+}
+
+/// A second bot of `bot`'s side, on foot away from everyone.
+fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
+    let index = bot + 2;
+    let mut other = engine.bot_registry.bots[&bot].clone();
+    other.target.object_index = index;
+    other.seat = None;
+    assert!(engine.bot_registry.bots.insert(index, other).is_none());
+    stand(engine, index, [50., 0., 10.]);
+    let id = engine.active.as_ref().unwrap().reservation.id.clone();
+    engine.bot_registry.known_for_test(&id).insert(index);
+    index
+}
+
+/// Hospital 5 with a bot at its gun, one in seat 3 and the player in seat 4.
+/// The queue is empty.
+fn crewed() -> (Engine<Vec<u8>>, u16, u16) {
+    let (mut engine, bot) = fixture(2);
+    let spawns = engine.spawn_catalog.as_ref().unwrap().source_sha256();
+    engine.character_damage_rules = Some(
+        character_damage_rules::Rules::from_json(
+            &json!({"schema_version":1,"application_id":20231,"map_name":engine.map_name(),
+                "game_type":2,"friendly_fire_multiplier":1.,
+                "provenance":{"spawn_catalog_sha256":spawns.unwrap(),"source":"synthetic"}})
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    arm(&mut engine);
+    let armed = human_kill_reward_tests::fixture().active.take().unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    actor.spawned_loadout = armed.spawned_loadout;
+    actor.current_inventory_handle = armed.current_inventory_handle;
+    let mate = crewmate(&mut engine, bot);
+    engine.seat_bot(bot, 5, 0, "test", at(900), 1).unwrap();
+    engine.seat_bot(mate, 5, 3, "test", at(900), 1).unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    (actor.mounted_bunker, actor.mounted_seat) = (Some(5), Some(4));
+    clear_queue(&mut engine);
+    (engine, bot, mate)
+}
+
+fn character(index: u16) -> u32 {
+    0x0380_0000 | u32::from(index)
+}
+
+/// The bot's life is over and it is out of the seat.
+fn dead_and_out(engine: &Engine<Vec<u8>>, bot: u16) {
+    let dead = &engine.bot_registry.bots[&bot];
+    assert_eq!((dead.health, dead.seat), (0, None));
+    assert!(dead.downed.is_none());
+    assert_eq!(shown_state(engine, bot).0, 7);
+}
+
+/// A death at a hospital exit: (character, hospital, owner, turret owner).
+fn seated_death(update: &Terminal) -> (u16, u16, u16, u16) {
+    assert_eq!(update.state.unwrap().state, 7);
+    assert_eq!(update.health, Some(0));
+    assert_eq!(update.position, Some(EXIT));
+    assert!(update.yaw.is_some());
+    let (index, owner, turret) = update.bunker.unwrap();
+    (update.character, index, owner, turret)
+}
+
+#[test]
+fn a_destroyed_bunker_kills_its_bots_and_credits_the_attacker() {
+    let (mut engine, bot, mate) = crewed();
+    let attacker = character(other_side(bot));
+    let mut native = engine.owned_acquisition_characters();
+    let (audit, _) = engine
+        .stage_bunker_occupants(5, attacker, None, &mut native, at(1000))
+        .unwrap();
+    let order: Vec<_> = audit
+        .iter()
+        .map(|row| (row["seat"].clone(), row["character_id"].clone()))
+        .collect();
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    assert_eq!(
+        order,
+        [
+            (json!(0), json!(character(bot))),
+            (json!(3), json!(character(mate))),
+            (json!(4), json!(character(player))),
+        ]
+    );
+    for dead in [bot, mate] {
+        dead_and_out(&engine, dead);
+        let damage = engine.bot_registry.bots[&dead].damage;
+        assert_eq!(damage.last_attacker, attacker);
+    }
+    let actor = engine.active.as_ref().unwrap();
+    assert!(!actor.life.is_alive() && actor.mounted_seat.is_none());
+    assert!(!turret(&engine, 5).has_grant());
+    let told = queued(&engine);
+    let [deaths @ .., ownership] = &told[..] else {
+        panic!("deaths and the ownership")
+    };
+    // The lowest index left inside owns the hospital: the player's is 0.
+    assert_eq!(
+        deaths.iter().map(seated_death).collect::<Vec<_>>(),
+        [
+            (bot, 5, player, u16::MAX),
+            (mate, 5, player, u16::MAX),
+            (player, 5, 0x105, u16::MAX),
+        ]
+    );
+    // Once, for the clients that were told of no death.
+    assert!(ownership.state.is_none());
+    assert_eq!(ownership.bunker, Some((5, 0x105, u16::MAX)));
+}
+
+#[test]
+fn a_player_who_destroys_the_bunker_is_credited_with_its_bots() {
+    let (mut engine, bot, mate) = crewed();
+    let actor = engine.active.as_mut().unwrap();
+    (actor.mounted_bunker, actor.mounted_seat) = (None, None);
+    let player = actor.reservation.player;
+    let mut native = engine.owned_acquisition_characters();
+    let kills = |engine: &Engine<Vec<u8>>| {
+        let row = &engine.active.as_ref().unwrap().reward_statistics;
+        row.values().filter(|count| **count == 2).count()
+    };
+    assert_eq!(kills(&engine), 0);
+    engine
+        .stage_bunker_occupants(5, character(player), None, &mut native, at(1000))
+        .unwrap();
+    dead_and_out(&engine, bot);
+    dead_and_out(&engine, mate);
+    assert!(kills(&engine) > 0, "both kills are counted");
+}
+
+/// The wreck of turret 5 as the match runs it: the hospital's own update, then
+/// its occupants, against the hospitals the update leaves.
+#[test]
+fn a_wrecked_turret_kills_only_its_bot_gunner() {
+    let (mut engine, bot, mate) = crewed();
+    let attacker = character(other_side(bot));
+    empty_health(&mut engine, 5, attacker);
+    let mut hospitals = engine.bunker_world.clone().unwrap();
+    let changes = hospitals
+        .advance_domination_hospital_damage_with(at(1000), true)
+        .unwrap();
+    let [(update, by)] = changes[..] else {
+        panic!("one hospital changed")
+    };
+    assert!(update.kills_gunner() && !update.kills_occupants());
+    engine.bunker_world = Some(hospitals);
+    let mut native = engine.owned_acquisition_characters();
+    let (audit, _) = engine
+        .stage_bunker_occupants(5, by, Some(0), &mut native, at(1000))
+        .unwrap();
+    assert_eq!(audit.len(), 1);
+    dead_and_out(&engine, bot);
+    assert!(!turret(&engine, 5).has_grant());
+    let passenger = &engine.bot_registry.bots[&mate];
+    assert!(passenger.health > 0 && passenger.seated());
+    assert!(engine.active.as_ref().unwrap().life.is_alive());
+    let told = queued(&engine);
+    assert_eq!(seated_death(&told[0]), (bot, 5, 0, u16::MAX));
+    assert_eq!(told.len(), 2);
+    // Nobody sits down at the wreck, and the passengers keep their seats.
+    assert_eq!(
+        engine.seat_bot(mate, 5, 0, "test", at(1100), 1),
+        Err("bot_seat_turret_destroyed")
+    );
+    assert_eq!(
+        engine
+            .bunker_occupants(5, Count::Everyone)
+            .collect::<Vec<_>>(),
+        [(4, 0), (3, mate)]
+    );
+}
+
+#[test]
+fn a_refused_occupant_plan_leaves_the_bot_seated() {
+    // The second occupant cannot be planned, after the gunner was killed.
+    let (mut engine, bot, mate) = crewed();
+    let mut native = engine.owned_acquisition_characters();
+    native.remove(&character(mate));
+    let before = [look(&engine, bot), look(&engine, mate)];
+    let attacker = character(other_side(bot));
+    assert_eq!(
+        engine
+            .prepare_hospital_occupants(5, attacker, &native, at(1000))
+            .err(),
+        Some("bunker_occupant_native_state_missing")
+    );
+    assert_eq!([look(&engine, bot), look(&engine, mate)], before);
+    assert!(turret(&engine, 5).bot_grant(bot, life(&engine, bot)));
+
+    // Planned, but its record is refused.
+    let mut native = engine.owned_acquisition_characters();
+    let candidate = engine
+        .prepare_hospital_occupants(5, attacker, &native, at(1000))
+        .unwrap();
+    assert_eq!([look(&engine, bot), look(&engine, mate)], before);
+    engine.max_log = engine.written;
+    assert_eq!(
+        engine
+            .record_acquisition_character_effects(candidate, &mut native, 1)
+            .err(),
+        Some("log_limit_reached")
+    );
+    assert_eq!([look(&engine, bot), look(&engine, mate)], before);
+
+    // Recorded, it takes the gun with the gunner.
+    let (mut engine, bot, mate) = crewed();
+    let mut native = engine.owned_acquisition_characters();
+    let candidate = engine
+        .prepare_hospital_occupants(5, attacker, &native, at(1000))
+        .unwrap();
+    engine
+        .record_acquisition_character_effects(candidate, &mut native, 1)
+        .unwrap();
+    dead_and_out(&engine, bot);
+    dead_and_out(&engine, mate);
+    assert!(!turret(&engine, 5).has_grant());
+}
+
+/// Gas and other effects of an area reach a seated body as they do a seated
+/// player's. They run in the same transaction as a bunker's occupants.
+#[test]
+fn an_area_effect_that_kills_the_gunner_frees_its_seat_and_turret() {
+    use acquisition_character_effects::{Request, Target};
+    let (mut engine, bot, _) = crewed();
+    let victim = Target {
+        character_id: character(bot),
+        generation: life(&engine, bot),
+        world: engine.active.as_ref().unwrap().reservation.world,
+    };
+    let gas = |raw_hp| Request::AirStrikeGas {
+        raw_hp,
+        from_direction: [0., -1., 0.],
+        attacker: character(other_side(bot)),
+    };
+    let mut native = engine.owned_acquisition_characters();
+    let before = look(&engine, bot);
+    drop(
+        engine
+            .prepare_acquisition_character_effects(&[(victim, gas(900.))], &native, at(1000))
+            .unwrap(),
+    );
+    assert_eq!(look(&engine, bot), before);
+    // A hit it survives leaves it at the gun.
+    let mut hit = |engine: &mut Engine<Vec<u8>>, raw_hp| {
+        let candidate = engine
+            .prepare_acquisition_character_effects(&[(victim, gas(raw_hp))], &native, at(1000))
+            .unwrap();
+        engine
+            .record_acquisition_character_effects(candidate, &mut native, 1)
+            .unwrap();
+    };
+    hit(&mut engine, 5.);
+    let held = &engine.bot_registry.bots[&bot];
+    assert!(held.health > 0 && held.health < 400 && held.seated());
+    assert!(turret(&engine, 5).bot_grant(bot, life(&engine, bot)));
+    clear_queue(&mut engine);
+    hit(&mut engine, 900.);
+    dead_and_out(&engine, bot);
+    assert!(!turret(&engine, 5).has_grant());
+    let [ownership, death] = &queued(&engine)[..] else {
+        panic!("the ownership and the death")
+    };
+    assert_eq!(ownership.bunker, Some((5, 0, u16::MAX)));
+    assert_eq!(seated_death(death), (bot, 5, 0, u16::MAX));
+}
+
+#[test]
+fn any_death_or_downing_of_a_seated_bot_frees_its_seat() {
+    let damage = |conditions| replication::CharacterDamage {
+        health_quarter_points: 0,
+        conditions,
+        ..bot_registry::initial_damage()
+    };
+    let (mut engine, bot) = fixture(2);
+    let generation = life(&engine, bot);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    clear_queue(&mut engine);
+    engine
+        .apply_bot_damage(bot, generation, damage(0), at(1100))
+        .unwrap();
+    dead_and_out(&engine, bot);
+    assert!(!turret(&engine, 5).has_grant());
+    let [ownership, death] = &queued(&engine)[..] else {
+        panic!("the ownership and the death")
+    };
+    assert_eq!(ownership.bunker, Some((5, 0x105, u16::MAX)));
+    assert_eq!(seated_death(death), (bot, 5, 0x105, u16::MAX));
+
+    // A seated bot is never planned a downing; one that came anyway would
+    // not keep the gun either.
+    let (mut engine, bot) = fixture(2);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    let rules = incapacitation_tests::rules();
+    let downed = rules.admit(50., 1, 0., at(1100)).unwrap().unwrap();
+    engine
+        .commit_planned_bot_damage(bot, generation, damage(2), Some(downed), at(1100))
+        .unwrap();
+    let held = &engine.bot_registry.bots[&bot];
+    assert!(held.downed.is_some() && held.seat.is_none());
+    assert!(!turret(&engine, 5).has_grant());
+
+    // Stale damage is refused and changes nothing.
+    let (mut engine, bot) = fixture(2);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    let before = look(&engine, bot);
+    assert_eq!(
+        engine.commit_bot_damage(bot, generation + 1, damage(0), at(1100)),
+        Err("stale_bot_damage")
+    );
+    assert_eq!(look(&engine, bot), before);
+}
+
+#[derive(Debug, PartialEq)]
+enum Kind {
+    Seat,
+    BunkerOwnership,
+    CharacterRemoval,
+    Roster,
+}
+
+/// What the active player was sent about `bot`; its removal is stamped `ms`.
+fn queued_kinds(engine: &Engine<Vec<u8>>, bot: u16, ms: u32) -> Vec<Kind> {
+    let removal = replication::multiplayer::CharacterRemoval {
+        sequence: 1,
+        timestamp_ms: ms,
+        player: bot,
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    actor
+        .pending_shared
+        .iter()
+        .map(|wire| match decode(wire, engine.wire_profile) {
+            _ if *wire == removal => Kind::CharacterRemoval,
+            Some(update) if update.character == bot => Kind::Seat,
+            Some(update) => {
+                assert_eq!(update.bunker, Some((5, 0x105, u16::MAX)));
+                Kind::BunkerOwnership
+            }
+            None => Kind::Roster,
+        })
+        .collect()
+}
+
+#[test]
+fn a_bot_replaced_by_a_joining_player_frees_its_seat_first() {
+    let (mut engine, bot) = fixture(2);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    engine.retire_bot_for_human(bot, at(2000), 1).unwrap();
+    assert!(!engine.bot_registry.bots.contains_key(&bot));
+    assert!(!turret(&engine, 5).has_grant());
+    assert_eq!(engine.bunker_occupants(5, Count::Everyone).count(), 0);
+    // The ownership without the bot goes out before the bot is removed.
+    assert_eq!(
+        queued_kinds(&engine, bot, 2000)[..3],
+        [Kind::Seat, Kind::BunkerOwnership, Kind::CharacterRemoval]
+    );
+}
+
+#[test]
+fn a_new_life_never_starts_seated() {
+    let (mut engine, bot) = fixture(2);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    let generation = life(&engine, bot);
+    let dead = replication::CharacterDamage {
+        health_quarter_points: 0,
+        ..bot_registry::initial_damage()
+    };
+    engine
+        .commit_bot_damage(bot, generation, dead, at(1100))
+        .unwrap();
+    dead_and_out(&engine, bot);
+    assert!(!turret(&engine, 5).has_grant());
+    for ms in (1200..90_000).step_by(1000) {
+        tick(&mut engine, ms);
+    }
+    let reborn = &engine.bot_registry.bots[&bot];
+    assert!(reborn.health > 0 && life(&engine, bot) != generation);
+    assert_eq!(reborn.seat, None);
+    assert_eq!(shown_state(&engine, bot).0, 1);
+    assert!(!turret(&engine, 5).has_grant());
+}
+
+/// Review Focus 4
+#[test]
+fn a_match_reset_leaves_no_bot_seat_or_grant() {
+    let left = |engine: &Engine<Vec<u8>>| {
+        (
+            engine.bunker_occupants(5, Count::Everyone).count(),
+            turret(engine, 5).has_grant(),
+        )
+    };
+    // The world is cleared; its hospitals are reset by the next reservation.
+    let (mut engine, bot) = fixture(2);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    engine.clear_bot_world();
+    assert_eq!(left(&engine), (0, false));
+    engine.reset_bunker_world(1).unwrap();
+    assert_eq!(left(&engine), (0, false));
+    assert_eq!(turret_version(&engine, 5), 2);
+
+    // The match is reset under the bots, as when a party that never joined is
+    // released last. Bots on foot stay; their places are the same.
+    let (mut engine, bot) = fixture(2);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    engine.reset_objective_world();
+    assert_eq!(left(&engine), (0, false));
+    assert!(!engine.bot_registry.bots.contains_key(&bot));
+    assert!(engine.bot_registry.bots.contains_key(&other_side(bot)));
+}
+
+#[test]
+fn a_bot_removed_without_geometry_leaves_by_the_authored_exit() {
+    let (mut engine, bot) = fixture(2);
+    engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+    clear_queue(&mut engine);
+    engine.collision_world = None;
+    assert_eq!(
+        engine.unseat_bot(bot, "test", at(1100), 1),
+        Ok(BotExit::Removed)
+    );
+    let authored = engine
+        .bunker_world
+        .as_ref()
+        .unwrap()
+        .hospital(5)
+        .unwrap()
+        .exit_policy
+        .exit(u32::MAX)
+        .unwrap();
+    let [update] = &queued(&engine)[..] else {
+        panic!("one update")
+    };
+    assert_eq!(update.position, Some(authored.position));
+    assert_eq!(update.yaw, Some(authored.packed_yaw));
+    assert_eq!(update.bunker, Some((5, 0x105, u16::MAX)));
+    let row = records(&engine, "bot_seat").pop().unwrap();
+    assert_eq!(
+        row["exit"]["error"],
+        "bunker_exit_current_geometry_required"
+    );
+}
+
+/// Review Focus 3: the client knows the bot, and nobody else is in the world.
+#[test]
+fn a_client_back_from_its_deploy_screen_is_shown_the_bot_again() {
+    fn seated(engine: &mut Engine<Vec<u8>>, bot: u16) -> (u8, u16) {
+        engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
+        (14, bot)
+    }
+    fn killed(engine: &mut Engine<Vec<u8>>, bot: u16) -> (u8, u16) {
+        engine.seat_bot(bot, 5, 0, "test", at(900), 1).unwrap();
+        clear_queue(engine);
+        let generation = life(engine, bot);
+        let dead = replication::CharacterDamage {
+            health_quarter_points: 0,
+            ..bot_registry::initial_damage()
+        };
+        engine
+            .apply_bot_damage(bot, generation, dead, at(1000))
+            .unwrap();
+        (7, u16::MAX)
+    }
+    type Change = fn(&mut Engine<Vec<u8>>, u16) -> (u8, u16);
+    for change in [seated as Change, killed as Change] {
+        let (mut engine, bot) = fixture(2);
+        engine.active.as_mut().unwrap().ready_for_updates = false;
+        let (state, gunner) = change(&mut engine, bot);
+        // There it is told only whose gun it is.
+        let told = queued(&engine);
+        let last = told.last().unwrap();
+        assert!(told.iter().all(|update| update.state.is_none()));
+        assert_eq!(last.bunker.unwrap().2, gunner);
+        clear_queue(&mut engine);
+        tick(&mut engine, 1050);
+        engine.active.as_mut().unwrap().ready_for_updates = true;
+        tick(&mut engine, 1100);
+        assert_eq!(shown_state(&engine, bot).0, state);
+        let snapshot = engine.bot_registry.bots[&bot]
+            .snapshot(at(1100), engine.wire_profile)
+            .unwrap();
+        let actor = engine.active.as_ref().unwrap();
+        assert!(actor.pending_shared.contains(&snapshot), "{state}");
+    }
 }

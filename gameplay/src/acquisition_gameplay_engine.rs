@@ -1278,7 +1278,9 @@ impl<W: Write> Engine<W> {
             self.broadcast_bot_packet(packet);
         }
         if let Some(hospitals) = hospitals {
+            // Copied while a bot that has since died may have held its gun.
             self.bunker_world = Some(hospitals);
+            self.revoke_stale_bot_turrets();
         }
         // A client learns each emplacement from its creation batch, which
         // already carries the current state; only those recipients get deltas.

@@ -36,8 +36,8 @@ on foot with no reserve ammunition.
    - Helo: the carrier's current body position and heading.
    - When none of these resolves, the occupant's last tracked position and
      facing.
-2. Every lethal or downing Character damage update for a human goes through
-   `Engine::character_damage_update`. If the target is seated, the update's
+2. Every lethal or downing Character damage update for a human or a seated bot
+   goes through `Engine::character_damage_update`. If the target is seated, the update's
    Character record carries state 7, the exit position (field 5), the exit
    facing (field 7) and the damage (field 8). A bunker exit also carries the
    bunker's post-release ownership in the same packet. A Ground driver's exit
@@ -53,8 +53,13 @@ on foot with no reserve ammunition.
    same event.
 
 A bot can hold a hospital seat (`bot_seats.rs`), but nothing seats one in a
-running server yet. A bot removed for want of a clear exit gets the terminal
-exit above. Every other bot death still sends the update of a bot on foot.
+running server yet. Its death there follows the same rules: the update comes
+from `Engine::character_damage_update` with the terminal exit above, and
+`Engine::release_bot_seat` then frees the seat and the turret grant and queues
+the hospital's ownership for every client. A destroyed hospital kills the bots
+in it with the players, in seat order, and queues the ownership once; a wrecked
+turret kills only its gunner. A bot replaced by a joining player frees its seat
+before it is removed. A match reset leaves no bot in a seat.
 
 ## Checks
 

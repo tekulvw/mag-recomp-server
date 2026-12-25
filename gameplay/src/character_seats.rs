@@ -58,6 +58,12 @@ impl bot_registry::WorldBot {
         self.seat.is_some()
     }
 
+    /// Its position and facing, for [`Engine::seat_exit`].
+    pub(crate) fn tracked_pose(&self) -> Option<(replication::CharacterPosition, u16)> {
+        let position = correction_ack::quantized(self.target.position).ok()?;
+        Some((position, self.yaw & 1023))
+    }
+
     /// Whether something other than its own work holds this bot's body: a
     /// seat, or the test-only dev placement file.
     pub(crate) fn held_still(&self) -> bool {

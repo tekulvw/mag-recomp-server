@@ -77,6 +77,9 @@ impl<W: Write> Engine<W> {
         })
     }
 
+    /// Kill everyone in hospital `index`, or only its gunner (`only_seat`), in
+    /// seat order. Each death shows its own seat exit; the ownership that is
+    /// left is queued once, after the last.
     pub(crate) fn stage_bunker_occupants(
         &mut self,
         index: u16,
@@ -108,6 +111,7 @@ impl<W: Write> Engine<W> {
                     },
                 ))
             })
+            .chain(self.seated_bot_targets(index, only_seat))
             .collect();
         occupants.sort_by_key(|(seat, target)| (*seat, target.character_id));
         let before = self.bunker_ownership_after(index, u16::MAX, None);
@@ -138,6 +142,35 @@ impl<W: Write> Engine<W> {
             self.queue_bunker_ownership(index, now)?;
         }
         Ok((audit, messages))
+    }
+
+    /// The living bots of [`Self::stage_bunker_occupants`], with their seats.
+    fn seated_bot_targets(
+        &self,
+        index: u16,
+        only_seat: Option<u8>,
+    ) -> impl Iterator<Item = (u8, acquisition_character_effects::Target)> + '_ {
+        self.seat_holders()
+            .filter(|holder| holder.bot)
+            .filter_map(move |holder| {
+                let SeatIdentity::Bunker {
+                    index: Some(own),
+                    seat,
+                } = holder.seat
+                else {
+                    return None;
+                };
+                let bot = &self.bot_registry.bots[&holder.character];
+                let taken = own == index && only_seat.is_none_or(|only| only == seat);
+                (taken && bot.health > 0).then_some((
+                    seat,
+                    acquisition_character_effects::Target {
+                        character_id: 0x0380_0000 | u32::from(holder.character),
+                        generation: bot.target.runtime?.generation,
+                        world: holder.world,
+                    },
+                ))
+            })
     }
 
     pub(crate) fn bunker_passenger_seat(

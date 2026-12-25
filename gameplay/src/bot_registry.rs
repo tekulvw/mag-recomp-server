@@ -1639,21 +1639,15 @@ impl<W: Write> Engine<W> {
         damage: replication::CharacterDamage,
         now: Duration,
     ) -> Result<(), &'static str> {
-        let packet = replication::CharacterDamageUpdate {
-            seated_exit: None,
-            sequence: 2,
-            timestamp_ms: now.as_millis() as u32,
-            object_index: id,
-            damage,
-            forced_state: (damage.health_quarter_points == 0).then_some(
-                replication::CharacterState {
-                    state: 7,
-                    stance: 0,
-                    user_data: [0; 3],
-                },
-            ),
-        }
-        .encode_with_profile(self.wire_profile)?;
+        let packet = self
+            .character_damage_update(
+                2,
+                now.as_millis() as u32,
+                id,
+                damage,
+                damage.health_quarter_points == 0,
+            )
+            .encode_with_profile(self.wire_profile)?;
         self.commit_bot_damage(id, generation, damage, now)?;
         self.broadcast_bot_state_packet(id, packet);
         Ok(())
@@ -1671,8 +1665,26 @@ impl<W: Write> Engine<W> {
         self.commit_planned_bot_damage(id, generation, damage, None, now)
     }
     /// `downed` is the bot's downed state after this hit, as planned: `Some`
-    /// for a hit that downs it or a downed hit that does not finish it.
+    /// for a hit that downs it or a downed hit that does not finish it. A bot
+    /// left with no health also leaves its seat: build the update that shows
+    /// its death ([`Self::character_damage_update`]) before this.
     pub(crate) fn commit_planned_bot_damage(
+        &mut self,
+        id: u16,
+        generation: u32,
+        damage: replication::CharacterDamage,
+        downed: Option<incapacitation::Downed>,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        self.install_bot_damage(id, generation, damage, downed, now)?;
+        if damage.health_quarter_points == 0 {
+            self.release_bot_seat(id, now)?;
+        }
+        Ok(())
+    }
+    /// [`Self::commit_planned_bot_damage`] without the seat, for a caller that
+    /// frees it and tells the clients itself.
+    pub(crate) fn install_bot_damage(
         &mut self,
         id: u16,
         generation: u32,
@@ -1879,6 +1891,21 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(alone.clone());
             }
         }
+        self.show_bot_again(index);
+    }
+    /// Give bot `index`'s whole state once more to the clients that know it but
+    /// miss an update sent now, such as one on its deploy screen: each gets a
+    /// new snapshot when it is ready ([`Self::tick_bots`]). Staged work may ask
+    /// for this too: if it is dropped, the snapshot only repeats what is known.
+    pub(crate) fn show_bot_again(&mut self, index: u16) {
+        let gate = self.shared_drain_gate();
+        for recipient in self.peers.values().chain(self.active.iter()) {
+            if !gate.admits(recipient)
+                && let Some(known) = self.bot_registry.known.get_mut(&recipient.reservation.id)
+            {
+                known.remove(&index);
+            }
+        }
     }
     pub(super) fn broadcast_known_bot_heal(&mut self, index: u16, packet: Vec<u8>) {
         let known = &self.bot_registry.known;
@@ -1916,6 +1943,7 @@ impl<W: Write> Engine<W> {
                 now,
                 wall,
             )?;
+            self.release_bot_seat(index, now)?;
         }
         if self.bot_registry.bots.remove(&index).is_some() {
             self.bot_registry.reservations.remove(&index);
@@ -2220,17 +2248,8 @@ impl<W: Write> Engine<W> {
                 }
                 bot.respawn_wait = None;
                 bot.climb = None;
-                if let Some(crate::seated_death::SeatIdentity::Bunker {
-                    index: Some(index), ..
-                }) = bot.seat.take().map(|held| held.seat)
-                    && let Some(turret) = self
-                        .bunker_world
-                        .as_mut()
-                        .and_then(|world| world.hospital_turrets.get_mut(&index))
-                    && turret.bot_grant(id, bot.target.runtime.unwrap().generation)
-                {
-                    turret.revoke();
-                }
+                // Its death freed the seat (`commit_planned_bot_damage`).
+                bot.seat = None;
                 // A drop zone life starts in the air above its landing spot
                 // (bot_parachute).
                 bot.descent = drop_zone.and_then(|(airborne_y, _)| {
@@ -4280,8 +4299,30 @@ impl<W: Write> Engine<W> {
         }
         Ok(())
     }
+    /// Remove the bots that hold a seat from a world nobody is left in, as
+    /// [`Self::clear_bot_world`] removes them all: their hospitals and vehicles
+    /// are about to be reset. The next player's arrival fills their places.
+    pub(crate) fn clear_seated_bots(&mut self) {
+        let registry = &mut self.bot_registry;
+        let seated: Vec<_> = registry
+            .bots
+            .iter()
+            .filter(|(_, bot)| bot.seated())
+            .map(|(&index, _)| index)
+            .collect();
+        for index in seated {
+            registry.bots.remove(&index);
+            registry.reservations.remove(&index);
+            registry.known.values_mut().for_each(|known| {
+                known.remove(&index);
+            });
+            registry.stats_publication.retire(index);
+        }
+        self.revoke_stale_bot_turrets();
+    }
     pub(super) fn clear_bot_world(&mut self) {
         self.bot_registry.bots.clear();
+        self.revoke_stale_bot_turrets();
         self.bot_registry.known.clear();
         self.bot_registry.stats_publication = Default::default();
         self.bot_registry.reservations.clear();

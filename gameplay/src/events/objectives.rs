@@ -172,6 +172,7 @@ impl<W: Write> Engine<W> {
             ground.reset();
         }
         self.bot_registry.director = Default::default();
+        self.clear_seated_bots();
         for bot in self.bot_registry.bots.values_mut() {
             bot.task = Default::default();
         }

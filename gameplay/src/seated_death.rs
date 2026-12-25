@@ -3,7 +3,8 @@
 //! Every lethal or downing Character update for a human is built by
 //! `Engine::character_damage_update`, and every seat mirror is released on
 //! death by `Active::release_seat_on_death`, so no death path can publish a
-//! downed state that a still-seated client would ignore.
+//! downed state that a still-seated client would ignore. A bot's death uses the
+//! same update, and `Engine::release_bot_seat` (bot_seats.rs) frees its seat.
 use crate::*;
 
 /// The seat a character occupied, in the family's own identity.
@@ -59,6 +60,17 @@ impl Active {
         }
     }
 
+    /// The last position and facing this character is known to have had, for
+    /// [`Engine::seat_exit`].
+    pub(crate) fn tracked_pose(&self) -> Option<(replication::CharacterPosition, u16)> {
+        self.tracking
+            .sample
+            .map(|sample| sample.position)
+            .or(self.owner_fields.position)
+            .and_then(|position| correction_ack::quantized(position).ok())
+            .map(|position| (position, self.owner_fields.yaw.unwrap_or(0) & 1023))
+    }
+
     /// The only place a death releases a character's seat mirrors. The seat
     /// is remembered so a dismount retry from the dead occupant can be
     /// answered with the terminal exit instead of a refusal.
@@ -89,26 +101,28 @@ impl<W: Write> Engine<W> {
         &self,
         actor: &Active,
     ) -> Option<replication::TerminalSeatExit> {
-        self.seat_exit(actor, actor.seat_identity()?)
+        self.seat_exit(
+            actor.reservation.player,
+            actor.tracked_pose(),
+            actor.seat_identity()?,
+        )
     }
 
-    /// Resolve where `actor` leaves `seat`: the family's current exit, its
-    /// authored exit, or finally the occupant's last tracked pose.
+    /// [`Self::seated_death_exit`] for a bot.
+    fn seated_bot_death_exit(&self, index: u16) -> Option<replication::TerminalSeatExit> {
+        let bot = self.bot_registry.bots.get(&index)?;
+        self.seat_exit(index, bot.tracked_pose(), bot.seat?.seat)
+    }
+
+    /// Resolve where `player`, a player or a bot, leaves `seat`: the family's
+    /// current exit, its authored exit, or finally the occupant's last
+    /// `tracked` pose.
     pub(crate) fn seat_exit(
         &self,
-        actor: &Active,
+        player: u16,
+        tracked: Option<(replication::CharacterPosition, u16)>,
         seat: SeatIdentity,
     ) -> Option<replication::TerminalSeatExit> {
-        let player = actor.reservation.player;
-        let tracked = || {
-            actor
-                .tracking
-                .sample
-                .map(|sample| sample.position)
-                .or(actor.owner_fields.position)
-                .and_then(|position| correction_ack::quantized(position).ok())
-                .map(|position| (position, actor.owner_fields.yaw.unwrap_or(0) & 1023))
-        };
         let mut bunker_ownership = None;
         let mut ground_owner = None;
         let pose = match seat {
@@ -178,7 +192,7 @@ impl<W: Write> Engine<W> {
                     Some((position, yaw))
                 }),
         };
-        let (position, packed_yaw) = pose.or_else(tracked)?;
+        let (position, packed_yaw) = pose.or(tracked)?;
         Some(replication::TerminalSeatExit {
             position,
             packed_yaw,
@@ -188,7 +202,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// Build a human or bot Character damage update. A lethal or downing
-    /// update (forced state 7) for a seated human carries the seat exit.
+    /// update (forced state 7) for a seated character carries the seat exit.
     pub(crate) fn character_damage_update(
         &self,
         sequence: u32,
@@ -198,9 +212,13 @@ impl<W: Write> Engine<W> {
         downed: bool,
     ) -> replication::CharacterDamageUpdate {
         let seated_exit = downed
-            .then(|| self.actor_for_character(0x0380_0000 | u32::from(object_index)))
-            .flatten()
-            .and_then(|actor| self.seated_death_exit(actor));
+            .then(
+                || match self.actor_for_character(0x0380_0000 | u32::from(object_index)) {
+                    Some(actor) => self.seated_death_exit(actor),
+                    None => self.seated_bot_death_exit(object_index),
+                },
+            )
+            .flatten();
         replication::CharacterDamageUpdate {
             sequence,
             timestamp_ms,
