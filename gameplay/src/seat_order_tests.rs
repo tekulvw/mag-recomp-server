@@ -335,39 +335,50 @@ fn an_exit_does_not_overtake_the_players_own_waiting_grant() {
 /// They must not evict it when its queue is full: without the seat they would
 /// have been the direct reply.
 #[test]
-fn a_death_behind_a_waiting_grant_does_not_evict_a_player_whose_queue_is_full() {
-    let mut engine = domination_engine();
-    let profile = engine.wire_profile;
-    seated(&mut engine, 0, 6, 10);
-    domination_ground_driver::ready_on_foot(&mut engine, 1, 30);
-    let limit = engine.active.as_ref().unwrap().shared_queue_limit;
-    fill_queue(&mut engine, limit);
-    let mut own = frames_for(&board(&mut engine, 5, 1, 40), 1, profile);
-    fill_queue(&mut engine, limit);
-    assert!(engine.active.as_ref().unwrap().seat_update_waiting());
-    // The player ends its own life.
-    own.extend(frames_for(
-        &bridge(&mut engine, 0x0215, &[0x0380_0001], 1, 50),
-        1,
-        profile,
-    ));
-    let actor = engine.active.as_ref().unwrap();
-    assert!(!actor.life.is_alive());
-    assert!(!actor.replication_backlogged);
-    assert!(last_event(&engine)["ordered_health"].is_string());
-    let mut now = 60;
-    while !engine.active.as_ref().unwrap().pending_shared.is_empty() {
-        own.extend(frames_for(&leave(&mut engine, 9, 1, now), 1, profile));
-        now += 10;
-        assert!(now < 9000);
+fn a_death_after_a_queued_grant_does_not_evict_a_player_whose_queue_is_full() {
+    // The grant still waits when the player dies, or has just been sent.
+    for sent in [false, true] {
+        let mut engine = domination_engine();
+        let profile = engine.wire_profile;
+        seated(&mut engine, 0, 6, 10);
+        domination_ground_driver::ready_on_foot(&mut engine, 1, 30);
+        let limit = engine.active.as_ref().unwrap().shared_queue_limit;
+        fill_queue(&mut engine, if sent { 2 } else { limit });
+        let mut own = if sent {
+            // Without a reply to carry it out yet.
+            assert!(ground_seat_event(&mut engine, true, APC, 5, 1, 40).is_empty());
+            fill_queue(&mut engine, limit);
+            frames_for(&leave(&mut engine, 9, 1, 45), 1, profile)
+        } else {
+            frames_for(&board(&mut engine, 5, 1, 40), 1, profile)
+        };
+        fill_queue(&mut engine, limit);
+        let actor = engine.active.as_ref().unwrap();
+        assert_eq!(actor.seat_update_waiting(), !sent);
+        // The player ends its own life.
+        own.extend(frames_for(
+            &bridge(&mut engine, 0x0215, &[0x0380_0001], 1, 50),
+            1,
+            profile,
+        ));
+        let actor = engine.active.as_ref().unwrap();
+        assert!(!actor.life.is_alive());
+        assert!(!actor.replication_backlogged, "grant sent: {sent}");
+        assert!(last_event(&engine)["ordered_health"].is_string());
+        let mut now = 60;
+        while !engine.active.as_ref().unwrap().pending_shared.is_empty() {
+            own.extend(frames_for(&leave(&mut engine, 9, 1, now), 1, profile));
+            now += 10;
+            assert!(now < 9000);
+        }
+        let states: Vec<_> = own
+            .iter()
+            .filter_map(|(_, wire)| crate::seated_death::tests::decode(wire, profile))
+            .filter(|update| update.character == 1)
+            .map(|update| update.state.unwrap().state)
+            .collect();
+        assert_eq!(states[..2], [14, 7], "{states:?}");
+        let actor = engine.active.as_ref().unwrap();
+        assert!(actor.seat_frames.is_empty() && actor.state_frames.is_empty());
     }
-    let states: Vec<_> = own
-        .iter()
-        .filter_map(|(_, wire)| crate::seated_death::tests::decode(wire, profile))
-        .filter(|update| update.character == 1)
-        .map(|update| update.state.unwrap().state)
-        .collect();
-    assert_eq!(states[..2], [14, 7], "{states:?}");
-    let actor = engine.active.as_ref().unwrap();
-    assert!(actor.seat_frames.is_empty() && actor.state_frames.is_empty());
 }

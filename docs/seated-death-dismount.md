@@ -58,7 +58,9 @@ on foot with no reserve ammunition.
    players' updates still wait in that player's queue (such as the death or the
    exit that freed the seat), the grant waits behind them and is recorded as
    `ordered_seat`. An exit waits in the same way behind the player's own queued
-   grant or seated respawn, and so do its later health and life updates.
+   grant or seated respawn, and so do its later health and life updates; none
+   of these can disconnect a player whose queue is full. While a seat change
+   waits, an exit that names the seat the client still shows is refused.
 6. Other effects keep their existing paths: turret-grant revocation, the
    Hospital and Ground ownership corrections already sent to every recipient,
    and Helo fleet release on KillSelf. These follow the terminal update in the

@@ -1675,13 +1675,9 @@ impl<W: Write> Engine<W> {
                 let frame = active
                     .shared_frames_drained
                     .saturating_add(active.pending_shared.len() as u64);
-                if active.seat_update_waiting() {
-                    // It waits only for the player's own seat, and so must not
-                    // evict a player whose queue is full any more than that does.
-                    active.queue_state_shared(packet.clone());
-                } else {
-                    active.queue_shared(packet.clone());
-                }
+                // It waits only to keep its place, and is never sent again: a
+                // full queue must not evict the player for it.
+                active.queue_state_shared(packet.clone());
                 if takes_seat {
                     active.seated_spawn_frame = Some(frame);
                 }
