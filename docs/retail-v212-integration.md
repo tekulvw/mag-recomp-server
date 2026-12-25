@@ -591,6 +591,29 @@ wrecked turret included. `0` restores v1.0 behaviour: damage destroys the hospit
 objective does. `match_configured` records the setting as
 `v212_hospital_turret_wreck`.
 
+#### Hospital (bunker) boarding
+
+A player on foot may board a hospital (bunker) near one of its authored mount
+points. Each has an authored radius. The server knows the player's feet
+position and accepts the request when, for at least one mount point:
+
+- some part of the standing body (the vertical line from the feet to 1.8 m above
+  them) is within the radius of the mount point, and
+- the mount point is no higher above the feet than its radius.
+
+So a mount point between the feet and 1.8 m above them is measured horizontally.
+With a radius of 2 m, a mount point 2.3 m above the player, on the next level, is
+always refused. For a player standing higher than the mount point the feet are
+the nearest part of the body. Everyone else gets
+`bunker_mount_position_unavailable_or_out_of_range`. Changing seats inside a
+hospital has no distance check.
+
+This is server policy. The original client's reference point is not established:
+a 2.12 client showed the prompt with the feet 2.04 m from a 2 m mount point,
+1.77 m of it horizontal, which a distance from the feet alone refuses. The rule
+is the same in Domination and Acquisition, and for v1.0 clients. APCs and Escorts
+use their own [8 m limit](ground-vehicles.md).
+
 #### Hospital (bunker) exits
 
 A hospital's authored exit points say only roughly where an occupant stands

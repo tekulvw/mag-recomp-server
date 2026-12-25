@@ -417,13 +417,27 @@ impl IndexedHospital<'_> {
         })
     }
 
+    /// Whether a player with its feet at `position` may board from there: some
+    /// part of the standing body, not only the feet, is within the authored
+    /// radius of a mount point. No mount point higher above the feet than its
+    /// radius counts, so one on the level above stays out of reach.
+    ///
+    /// The 2.12 client was seen to offer boarding with the feet just outside
+    /// the radius. Which point of the body it measures from is not known, so
+    /// this is server policy (docs/retail-v212-integration.md).
     pub fn within_mount_range(&self, position: replication::CharacterPosition) -> bool {
+        let body_height = crate::bot_physics::Body::default().height as f32;
         self.mount_points
             .iter()
             .zip(self.mount_radii)
             .any(|(at, radius)| {
-                let delta = [position.x - at[0], position.y - at[1], position.z - at[2]];
-                delta.iter().map(|d| d * d).sum::<f32>() <= radius * radius
+                let above_feet = at[1] - position.y;
+                let delta = [
+                    position.x - at[0],
+                    above_feet - above_feet.clamp(0., body_height),
+                    position.z - at[2],
+                ];
+                above_feet <= *radius && delta.iter().map(|d| d * d).sum::<f32>() <= radius * radius
             })
     }
 }
