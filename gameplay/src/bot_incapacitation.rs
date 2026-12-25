@@ -451,4 +451,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bot_incapacitation_tests.rs"]
-mod tests;
+pub(crate) mod tests;

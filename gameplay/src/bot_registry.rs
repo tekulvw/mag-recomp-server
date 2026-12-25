@@ -4166,6 +4166,13 @@ pub(crate) mod identity_tests {
     use crate::resources::tests::{retail_items, wire_profiles};
     /// Synthetic retail items with bootstrap loadouts for all three factions.
     pub(crate) fn bootstrap_items() -> item_catalog::ItemCatalog {
+        with_bootstrap_loadouts(retail_items(), &[0, 1, 2])
+    }
+    /// `items` with a starting loadout of item 2 for `factions`.
+    pub(crate) fn with_bootstrap_loadouts(
+        items: std::sync::Arc<item_catalog::ItemCatalog>,
+        factions: &[u8],
+    ) -> item_catalog::ItemCatalog {
         let mut proof = json!({"verified_binding":{"validated":true,"positions_compared":667,"blank_positions_compared":25,"blank_zero_empirically_verified":true}});
         for name in [
             "original_retail_elf_sha256",
@@ -4182,8 +4189,8 @@ pub(crate) mod identity_tests {
         kit[..3].fill(Some(2));
         let rows:Vec<_>=(0..5).map(|i|json!({"update_id":1,"items":if i<3 {kit.clone()} else {vec![None;22]},"primary_ammo":if i<3 {7}else{0}})).collect();
         let bootstrap=crate::bootstrap_loadouts::BootstrapLoadouts::from_json(&json!({"schema_version":1,"application_id":20231,"provenance":proof,
-            "factions":(0..3).map(|f|json!({"faction":f,"class_ref":"CharacterClassInfo0","loadouts":rows})).collect::<Vec<_>>()}).to_string()).unwrap();
-        std::sync::Arc::try_unwrap(retail_items())
+            "factions":factions.iter().map(|f|json!({"faction":f,"class_ref":"CharacterClassInfo0","loadouts":rows})).collect::<Vec<_>>()}).to_string()).unwrap();
+        std::sync::Arc::try_unwrap(items)
             .ok()
             .unwrap()
             .with_bootstrap_loadouts(bootstrap)

@@ -94,6 +94,8 @@ mod convex_penetration;
 pub mod correction_ack;
 pub mod damage;
 mod death_notifications;
+#[cfg(test)]
+mod death_wire_tests;
 mod development_bot_movement;
 pub mod domination_callbacks;
 pub mod domination_control;

@@ -239,6 +239,22 @@ mod hospital {
         assert!(String::from_utf8_lossy(&engine.writer).contains("bunker_seat_not_owned"));
     }
 
+    /// See `death_wire_tests`: a world without weapon scavenging keeps this.
+    #[test]
+    fn what_clients_are_sent_at_a_seated_death_stays_as_it_is() {
+        let mut engine = seated(1);
+        let mut log = crate::death_wire_tests::Transcript::default();
+        for (kind, now) in [(0x0215, 1100), (0x0217, 1200)] {
+            for message in request(&mut engine, kind, 12, now) {
+                log.add(
+                    message.player_id,
+                    &protocol::decode_hex(&message.payload_hex),
+                );
+            }
+        }
+        assert_eq!(log.finish(), "3:818b7b1e8617e6d0");
+    }
+
     fn owner_tick(engine: &mut Engine<Vec<u8>>, timestamp_ms: u32) -> Vec<OutboundMessage> {
         let header = replication::UpdateHeader {
             sequence: engine.active.as_ref().unwrap().latest_owner_sequence + 1,
