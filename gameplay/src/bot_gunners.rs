@@ -11,7 +11,7 @@
 //! [`Gun`], [`GunnerState`] and the free functions know nothing of bunkers;
 //! [`BunkerGun`] and the engine half do.
 use crate::{
-    bot_firearms::{self, Actor, HIT_LOCATION, Life, Policy, intersects, length},
+    bot_firearms::{self, Actor, HIT_LOCATION, Life, Policy, Structures, intersects, length},
     bot_shots::BotShot,
     hospital_rocket_runtime::{multiply, muzzle_pose, rotate, unit},
     hospital_rockets::Muzzle,
@@ -27,6 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 const LOOK_INTERVAL: Duration = Duration::from_millis(250);
 /// Guns look in turn: neighbours in the list this far apart.
 const LOOK_STAGGER: Duration = Duration::from_millis(50);
+/// How long a gunner keeps a target it does not see because somebody is in the
+/// line, or because the line cannot be checked. Then it looks for another one.
+const KEEP_UNSEEN: Duration = Duration::from_secs(1);
 /// The people one look can check, nearest first. The next look goes on from
 /// there if it saw none of them.
 const CANDIDATES_PER_LOOK: usize = 4;
@@ -35,9 +38,11 @@ const CANDIDATES_PER_LOOK: usize = 4;
 const RAYS_PER_TICK: usize = 8;
 const GEOMETRY_WORK_PER_TICK: usize = 16_384;
 /// The bunkers' collision shapes hold the gun as it stands at rest, so a gun
-/// turned aside has the shape of its own barrel right before the muzzle. Placed
-/// structures count from this far on; the map and people count from the muzzle.
-const OWN_GUN_M: f64 = 0.75;
+/// turned aside has the shape of its own barrel right before the muzzle. That
+/// bunker's shape counts from this far on; all else counts from the muzzle.
+const OWN_GUN_M: f64 = 0.5;
+/// Nothing fits between two points this close.
+const TOUCHING_M: f64 = 1e-3;
 /// Turret indices are below this.
 const TURRETS: u16 = 16;
 
@@ -106,19 +111,23 @@ impl BunkerGun {
             .filter(|&(yaw, pitch)| within_arc(yaw, pitch))
     }
 
-    /// Where the muzzle is once the gun points at `target`, which is within the
+    /// Where the muzzle is once the gun points at `person`, who is within the
     /// gun's arc and range then.
-    fn muzzle_toward(&self, policy: &Policy, target: [f64; 3]) -> Option<[f64; 3]> {
+    fn muzzle_toward(&self, policy: &Policy, person: &Actor) -> Option<[f64; 3]> {
+        let target = person.torso();
         let body = self.body.position;
         // Most people are out of range by more than the gun is long.
         if length([body.x, body.y, body.z].map(f64::from), target) > RANGE_M + 10. {
             return None;
         }
         let (yaw, pitch) = self.aim(target)?;
-        let (from, _) = muzzle_pose(self.body, self.muzzle, yaw as f32, pitch as f32).ok()?;
-        policy
-            .within_range(length(from, target), self.gun.max_range)
-            .then_some(from)
+        let (from, barrel) = muzzle_pose(self.body, self.muzzle, yaw as f32, pitch as f32).ok()?;
+        let distance = length(from, target);
+        // Beside the barrel there are places it turns past without pointing at.
+        let straight = ahead(from, barrel, [0., 0., 1.], distance);
+        (policy.within_range(distance, self.gun.max_range)
+            && intersects(from, straight, person.bounds()))
+        .then_some(from)
     }
 }
 
@@ -206,6 +215,8 @@ pub(crate) struct GunnerState {
     seen_at: [f64; 3],
     /// When the target was first seen.
     acquired: Duration,
+    /// When a look saw the target last.
+    last_seen: Duration,
     next_look: Duration,
     /// The candidates the last looks have been through without seeing one.
     looked_past: usize,
@@ -238,6 +249,7 @@ impl GunnerState {
             target: None,
             seen_at: [0.; 3],
             acquired: now,
+            last_seen: now,
             next_look,
             looked_past: 0,
             // The gun starts from where clients last saw it.
@@ -340,6 +352,9 @@ pub(crate) struct Gunners {
     /// The reservations that missed an update of the guns. Each gets the whole
     /// state of all of them once its queue has room.
     behind: BTreeSet<String>,
+    /// How many sight rays the last tick took.
+    #[cfg(test)]
+    rays_spent: usize,
 }
 
 /// A gun with its bot, in one tick.
@@ -370,24 +385,36 @@ struct Tick {
 /// What a gunner may do with a sight line.
 struct Sight<'a> {
     world: Option<&'a collision::CollisionWorld>,
-    structures: Option<bot_firearms::Structures<'a>>,
+    structures: Option<Structures<'a>>,
     map: &'a str,
     actors: &'a [Actor],
+    /// The bunker of the gun, and the bot at it.
+    bunker: u16,
     shooter: u16,
     rays: &'a mut usize,
     work: &'a mut usize,
 }
 
 impl Sight<'_> {
-    /// Whether nothing is between the muzzle at `from` and `to`. One ray of the
-    /// budget: the piece along the gun itself is too short to count.
+    /// Whether nothing is between the muzzle at `from` and `to`. It counts as one
+    /// ray, though the piece along the gun itself is checked on its own.
     fn clear(&mut self, from: [f64; 3], to: [f64; 3], target: &Life) -> Result<(), &'static str> {
-        let part = (OWN_GUN_M / length(from, to)).min(1.);
-        let past_gun = [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * part);
-        for (from, to, structures, rays) in [
-            (past_gun, to, self.structures, &mut *self.rays),
-            (from, past_gun, None, &mut 1),
-        ] {
+        if *self.rays == 0 {
+            return Err("perception_budget");
+        }
+        *self.rays -= 1;
+        let distance = length(from, to);
+        let past_gun = if distance > OWN_GUN_M + TOUCHING_M {
+            let part = OWN_GUN_M / distance;
+            [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * part)
+        } else {
+            to
+        };
+        for (from, to, except) in [(past_gun, to, None), (from, past_gun, Some(self.bunker))] {
+            if length(from, to) <= TOUCHING_M {
+                continue;
+            }
+            let structures = self.structures.map(|all| Structures { except, ..all });
             bot_firearms::visible(
                 self.world,
                 structures,
@@ -397,11 +424,16 @@ impl Sight<'_> {
                 self.shooter,
                 target.id,
                 self.actors,
-                rays,
+                &mut 1,
                 self.work,
             )?;
         }
         Ok(())
+    }
+
+    /// Whether nothing is left of the tick's budget.
+    fn spent(&self) -> bool {
+        *self.rays == 0 || *self.work == 0
     }
 }
 
@@ -462,11 +494,17 @@ impl<W: Write> Engine<W> {
             damage: Vec::new(),
             messages: Vec::new(),
         };
-        let order = bot_firearms::order_engaged_first(
+        let mut order = bot_firearms::order_engaged_first(
             posts.iter().map(|post| post.index),
             self.bot_gunners.cursor,
             |index| self.bot_gunners.guns[&index].target.is_some(),
         );
+        // The gun whose turn it is comes before all, or the engaged ones could
+        // leave nothing for one that is still looking.
+        if let Some(post) = posts.get(usize::from(self.bot_gunners.cursor) % posts.len().max(1)) {
+            let place = order.iter().position(|&index| index == post.index);
+            order[..=place.unwrap()].rotate_right(1);
+        }
         self.bot_gunners.cursor = (self.bot_gunners.cursor + 1) % TURRETS;
         let mut outcome = Ok(());
         for index in order {
@@ -479,6 +517,10 @@ impl<W: Write> Engine<W> {
             if outcome.is_err() {
                 break;
             }
+        }
+        #[cfg(test)]
+        {
+            self.bot_gunners.rays_spent = RAYS_PER_TICK - tick.rays;
         }
         // Clients hear of what was done even if a later gunner failed.
         self.show_guns(&tick.changed, now)?;
@@ -640,6 +682,7 @@ impl<W: Write> Engine<W> {
             structures: self.bot_sight_structures(),
             map: &tick.map,
             actors,
+            bunker: post.index,
             shooter: post.bot,
             rays: &mut tick.rays,
             work: &mut tick.work,
@@ -648,7 +691,7 @@ impl<W: Write> Engine<W> {
             .iter()
             .filter(|actor| actor.team != team && actor.health > 0 && actor.armor.is_some())
             .filter_map(|actor| {
-                let from = post.gun.muzzle_toward(&tick.policy, actor.torso())?;
+                let from = post.gun.muzzle_toward(&tick.policy, actor)?;
                 Some((from, actor))
             })
             .collect();
@@ -661,17 +704,25 @@ impl<W: Write> Engine<W> {
             if let Err(reason) = sighted {
                 blocked = Some(reason);
             }
-            match sighted {
-                Err(reason) if !bot_firearms::deferred(reason) => {}
-                sighted => {
-                    if sighted.is_ok() {
-                        state.seen_at = actor.torso();
-                    } else {
+            let kept = match sighted {
+                Ok(()) => {
+                    state.seen_at = actor.torso();
+                    state.last_seen = tick.now;
+                    true
+                }
+                Err(reason) => {
+                    let later = bot_firearms::deferred(reason);
+                    if later {
                         state.next_look = tick.now;
                     }
-                    state.target = Some(target);
-                    return Ok(blocked);
+                    // Someone passing through the line does not hide the target.
+                    (later || reason == "body_blocked")
+                        && tick.now.saturating_sub(state.last_seen) < KEEP_UNSEEN
                 }
+            };
+            if kept {
+                state.target = Some(target);
+                return Ok(blocked);
             }
         }
         let distance = |(from, actor): &([f64; 3], &Actor)| length(*from, actor.torso());
@@ -680,24 +731,31 @@ impl<W: Write> Engine<W> {
             nearest.then_with(|| a.1.life.id.cmp(&b.1.life.id))
         });
         let past = state.looked_past;
+        let first = if past < candidates.len() { past } else { 0 };
         state.looked_past = 0;
         for (place, (from, actor)) in candidates
             .iter()
             .enumerate()
-            .skip(if past < candidates.len() { past } else { 0 })
+            .skip(first)
             .take(CANDIDATES_PER_LOOK)
         {
+            let tried = !sight.spent();
             match sight.clear(*from, actor.torso(), &actor.life) {
                 Ok(()) => {
                     state.target = Some(actor.life.clone());
                     state.seen_at = actor.torso();
                     state.acquired = tick.now;
+                    state.last_seen = tick.now;
                     state.looked_past = 0;
                     return Ok(None);
                 }
                 Err(reason) => {
                     blocked = Some(reason);
-                    if bot_firearms::deferred(reason) {
+                    // The next tick goes on with whoever there was too little left
+                    // for. One who had the first try has had its turn: it may cost
+                    // more than there ever is.
+                    let had_its_turn = tried && place == first;
+                    if bot_firearms::deferred(reason) && sight.spent() && !had_its_turn {
                         state.looked_past = place;
                         state.next_look = tick.now;
                         break;
@@ -742,6 +800,7 @@ impl<W: Write> Engine<W> {
             structures: self.bot_sight_structures(),
             map: &tick.map,
             actors,
+            bunker: post.index,
             shooter: post.bot,
             rays: &mut tick.rays,
             work: &mut tick.work,

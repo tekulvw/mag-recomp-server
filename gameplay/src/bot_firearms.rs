@@ -388,6 +388,8 @@ pub(super) fn intersects(from: [f64; 3], to: [f64; 3], bounds: Bounds) -> bool {
 pub(crate) struct Structures<'a> {
     pub(crate) sequences: &'a crate::domination_structural_world::SequenceCollisionState,
     pub(crate) row: u32,
+    /// The hospital whose own shape is not in the way.
+    pub(crate) except: Option<u16>,
 }
 impl Structures<'_> {
     /// `Err` is a failed or over-budget query, never a clear line.
@@ -398,7 +400,7 @@ impl Structures<'_> {
         work: &mut usize,
     ) -> Result<bool, &'static str> {
         self.sequences
-            .blocks_ray(from, to, self.row, work)
+            .blocks_ray(from, to, self.row, self.except, work)
             .map_err(|_| {
                 if *work == 0 {
                     "geometry_query_budget"
@@ -420,6 +422,7 @@ impl<W: Write> Engine<W> {
         Some(Structures {
             sequences: collision.sequences,
             row: collision.filter_rows[crate::collision::PROJECTILE_QUERY_LAYER],
+            except: None,
         })
     }
 }

@@ -314,6 +314,11 @@ impl Runtime {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn heat_for_test(&mut self, info: Option<u8>) {
+        self.aim.overheat_info = info;
+    }
+
     pub(crate) fn yaw(&self) -> Option<f32> {
         self.aim.yaw.map(|yaw| yaw.radians())
     }
@@ -342,7 +347,10 @@ impl Runtime {
         if self.bot_grants_exhausted() {
             return Err("hospital_turret_bot_grants_exhausted");
         }
-        self.grant_to(Gunner::Bot { index, generation })
+        let (mut next, definition) = self.grant_to(Gunner::Bot { index, generation })?;
+        // A bot reports no heat, and the last player's is not its gun's.
+        next.aim.overheat_info = None;
+        Ok((next, definition))
     }
 
     /// Whether bots are refused the turret until its next [`Self::reset`].

@@ -84,6 +84,15 @@ pub(crate) fn place_hospital(engine: &mut Engine<Vec<u8>>, index: u16, at: [f32;
     bunker.repair_points = vec![at];
     place_exit(engine, index, at);
 }
+/// Another hospital like `like`, with a turret of its own, standing `at`.
+pub(crate) fn add_hospital(engine: &mut Engine<Vec<u8>>, like: u16, index: u16, at: [f32; 3]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let bunker = world.bunkers[&like].clone();
+    world.bunkers.insert(index, bunker);
+    let turret = world.hospital_turrets[&like].clone();
+    world.hospital_turrets.insert(index, turret);
+    place_hospital(engine, index, at);
+}
 /// Its authored exits only, relative to `at`.
 pub(crate) fn place_exit(engine: &mut Engine<Vec<u8>>, index: u16, [x, y, z]: [f32; 3]) {
     let world = engine.bunker_world.as_mut().unwrap();

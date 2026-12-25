@@ -9,6 +9,7 @@ use crate::{
     human_kill_reward_tests as rewards,
     replication::BitReader,
     retail_combat::hospital_primary_tests::mounted_gun,
+    structures::domination_bunker_seat_tests::add_hospital,
 };
 use std::sync::Arc;
 
@@ -51,6 +52,10 @@ fn solid(map: &str, boxes: &[([f64; 3], [f64; 3])]) -> collision::CollisionWorld
             triangles.extend([[a, b, c], [a, c, d]]);
         }
     }
+    mesh(map, &vertices, &triangles)
+}
+
+fn mesh(map: &str, vertices: &[[f64; 3]], triangles: &[[usize; 3]]) -> collision::CollisionWorld {
     collision::CollisionWorld::from_bytes(
         json!({
             "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
@@ -121,6 +126,18 @@ fn manned() -> (World, u16, u16) {
     assert_eq!(engine.unusable_bunker_gun(GUN), None);
     assert!(engine.gunners_may_fire(at(1000)).is_some());
     (engine, bot, player)
+}
+
+/// Put the torso of `bot` `distance` ahead of the muzzle of a gun at rest.
+fn stand_at_muzzle(engine: &mut World, bot: u16, distance: f64) {
+    stand(engine, bot, [0., 0., 0.]);
+    let actors = engine.bot_shot_actors(1, at(1000)).unwrap();
+    let body = actors.iter().find(|actor| actor.life.id == bot).unwrap();
+    let above = body.torso()[1] - body.feet[1];
+    let gun = engine.bunker_gun(GUN).unwrap();
+    let (from, rotation) = muzzle_pose(gun.body, gun.muzzle, 0., 0.).unwrap();
+    let [x, y, z] = ahead(from, rotation, [0., 0., 1.], distance);
+    stand(engine, bot, [x, y - above, z].map(|part| part as f32));
 }
 
 /// Tick the gunners every 50 ms from `from` until before `to`.
@@ -452,6 +469,105 @@ fn someone_stepping_into_the_line_stops_the_fire_at_once() {
     assert_eq!(shots(&engine).len(), before);
     run(&mut engine, 4300, 5500);
     assert!(shots(&engine).len() > before);
+}
+
+#[test]
+fn somebody_at_the_muzzle_silences_the_gun_for_nobody() {
+    for distance in [0.05, 0.1, 0.3, OWN_GUN_M, OWN_GUN_M + 1e-9, 0.6, 0.74, 0.8] {
+        let (mut engine, bot, player) = manned();
+        let near = bot + 1;
+        stand_at_muzzle(&mut engine, near, distance);
+        run(&mut engine, 1000, 6000);
+        let shots = shots(&engine);
+        let hit = |target: u16| shots.iter().any(|shot| shot["target"] == json!(target));
+        assert!(hit(near), "{distance}: {:?}", blocks(&engine));
+        assert_eq!(engine.bot_registry.bots[&near].health, 0, "{distance}");
+        // And then whoever stood behind it.
+        assert!(hit(player), "{distance}: {:?}", blocks(&engine));
+    }
+}
+
+/// The arena with so much in front of the point 30 m to the gun's right that no
+/// tick's geometry work is enough for one line to it. None of it is in the way.
+fn overgrown(map: &str) -> collision::CollisionWorld {
+    let mut vertices = vec![
+        [-300., 0., -300.],
+        [-300., 0., 300.],
+        [300., 0., 300.],
+        [300., 0., -300.],
+    ];
+    let mut triangles = vec![[0, 1, 2], [0, 2, 3]];
+    for leaf in 0..GEOMETRY_WORK_PER_TICK {
+        // Slanted, beside the line, with the line in its box.
+        let z = 34. + leaf as f64 * 1e-4;
+        let first = vertices.len();
+        vertices.extend([[45., 0.1, z], [45., 0.1, z + 0.5], [25., 9., z]]);
+        triangles.push([first, first + 1, first + 2]);
+    }
+    mesh(map, &vertices, &triangles)
+}
+
+#[test]
+fn someone_who_cannot_be_checked_does_not_stop_the_look_at_the_others() {
+    let hidden = [44., 0., 42.];
+    let open = [2., 0., 60.];
+    // Nearest from the start, or a target that got there.
+    for from_the_start in [true, false] {
+        let (mut engine, bot, player) = manned();
+        let other = bot + 1;
+        policy(&mut engine).accuracy_per_mille = 0;
+        engine.collision_world = Some(overgrown(engine.map_name()));
+        if from_the_start {
+            walk(&mut engine, hidden);
+            stand(&mut engine, other, open);
+            run(&mut engine, 1000, 1050);
+            assert_eq!(blocks(&engine), ["geometry_query_budget"], "as intended");
+        } else {
+            walk(&mut engine, [6., 0., 45.]);
+            run(&mut engine, 1000, 2500);
+            assert!(!shots(&engine).is_empty());
+            walk(&mut engine, hidden);
+            stand(&mut engine, other, open);
+        }
+        engine.writer.clear();
+        run(&mut engine, 2500, 7500);
+        let shots = shots(&engine);
+        assert!(!shots.is_empty(), "{:?}", blocks(&engine));
+        assert!(shots.iter().all(|shot| shot["target"] == json!(other)));
+        assert_ne!(player, other);
+    }
+}
+
+#[test]
+fn a_teammate_crossing_the_line_does_not_cost_the_reaction_time() {
+    let (mut engine, bot, player) = manned();
+    policy(&mut engine).reaction_ms = 1000;
+    policy(&mut engine).accuracy_per_mille = 0;
+    let mate = bot_seats::tests::crewmate(&mut engine, bot);
+    run(&mut engine, 1000, 2500);
+    let before = shots(&engine).len();
+    assert!(before > 0);
+    // In the line for longer than it takes to look again.
+    stand(&mut engine, mate, [21.25, 0.9, 40.]);
+    run(&mut engine, 2500, 2900);
+    assert_eq!(shots(&engine).len(), before);
+    stand(&mut engine, mate, [50., 0., 10.]);
+    engine.bot_gunners.guns.get_mut(&GUN).unwrap().pause_until = at(2900);
+    run(&mut engine, 2900, 3000);
+    assert!(shots(&engine).len() > before);
+
+    // One who stays there does not keep the gun from somebody else.
+    let (mut engine, bot, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    let mate = bot_seats::tests::crewmate(&mut engine, bot);
+    run(&mut engine, 1000, 2500);
+    stand(&mut engine, mate, [21.25, 0.9, 40.]);
+    stand(&mut engine, bot + 1, [2., 0., 70.]);
+    engine.writer.clear();
+    run(&mut engine, 2500, 6000);
+    let shots = shots(&engine);
+    assert!(!shots.is_empty());
+    assert!(shots.iter().all(|shot| shot["target"] != json!(player)));
 }
 
 #[test]
@@ -909,14 +1025,9 @@ fn a_gun_taken_over_starts_from_where_it_points() {
     assert_eq!(rows[0].1.primary.unwrap().ammo_count, MAGAZINE);
 }
 
-#[test]
-fn a_late_joiner_sees_the_gun_as_it_is() {
-    let (mut engine, _, _) = manned();
-    run(&mut engine, 1000, 2600);
-    let now = turret(&engine, GUN).shown();
-    assert!(now.primary.unwrap().ammo_count < MAGAZINE);
-    let packets = engine.hospital_turret_late_join(at(2600)).unwrap();
-    let mut bits = BitReader::with_profile(&packets[0], engine.wire_profile);
+/// The first turret, the fixture's gun, of a late joiner's packet.
+fn turret_fields(packet: &[u8], engine: &World) -> Fields {
+    let mut bits = BitReader::with_profile(packet, engine.wire_profile);
     bits.position = engine.wire_profile.header_bits();
     assert_eq!(bits.read(1 + 16).unwrap(), 1 << 16 | u32::from(GUN));
     let mut found = Fields::default();
@@ -925,11 +1036,8 @@ fn a_late_joiner_sees_the_gun_as_it_is() {
             continue;
         }
         if field == 10 {
-            // The inventory the bot was granted.
-            assert_eq!(
-                bits.read(8).unwrap(),
-                u32::from(turret(&engine, GUN).version())
-            );
+            // The inventory whoever holds it was granted.
+            bits.read(8).unwrap();
             for _ in 0..3 {
                 if bits.read(1).unwrap() != 0 {
                     bits.read(12).unwrap();
@@ -939,7 +1047,17 @@ fn a_late_joiner_sees_the_gun_as_it_is() {
             assert!(found.read_present(field, &mut bits).unwrap());
         }
     }
-    assert_eq!(found, now);
+    found
+}
+
+#[test]
+fn a_late_joiner_sees_the_gun_as_it_is() {
+    let (mut engine, _, _) = manned();
+    run(&mut engine, 1000, 2600);
+    let now = turret(&engine, GUN).shown();
+    assert!(now.primary.unwrap().ammo_count < MAGAZINE);
+    let packets = engine.hospital_turret_late_join(at(2600)).unwrap();
+    assert_eq!(turret_fields(&packets[0], &engine), now);
 }
 
 /// One Turret (21) of a 2.12 client's update: slot, yaw, pitch, ammunition and
@@ -1050,13 +1168,13 @@ fn the_bunkers_own_walls_do_not_stop_its_gun_but_hide_what_is_behind_them() {
 fn a_guns_own_barrel_in_the_bunkers_shape_does_not_stop_it() {
     // The bunkers' shapes hold the gun as it stands at rest. Turned to the
     // side, the muzzle is beside that barrel and fires past where it was.
-    let barrel = ([1.1, 2.3, -0.5], [1.4, 2.7, 0.1]);
+    let barrel = ([1.2, 2.4, -0.3], [1.3, 2.6, 0.1]);
     for (place, boxes) in [
         ([60., 0., 60.], vec![barrel]),
         ([-20., 0., 60.], vec![barrel]),
         (AHEAD, vec![barrel]),
         // A gun that rests turned away sees whoever it could turn to.
-        (AHEAD, vec![([0.9, 2.3, -0.9], [1.1, 2.7, -0.3])]),
+        (AHEAD, vec![([0.9, 2.3, -0.5], [1.1, 2.7, -0.3])]),
     ] {
         let (mut engine, _, _) = manned();
         let sequences = with_structures(&mut engine);
@@ -1075,14 +1193,34 @@ fn a_guns_own_barrel_in_the_bunkers_shape_does_not_stop_it() {
         );
     }
     // What stands farther from the muzzle than the barrel is long still counts,
-    // and so does the map right at it.
+    // and so do the map and other structures right at it.
     let (mut engine, _, _) = manned();
-    let sequences = with_structures(&mut engine);
-    let shield = solid("synthetic", &[([0., 2., 1.2], [3., 3., 1.3])]);
-    sequences.synthetic_hospital_mesh(GUN, Pose::at([20., 1.5, 20.]), shield);
+    let gun = engine.bunker_gun(GUN).unwrap();
+    let (muzzle, _) = muzzle_pose(gun.body, gun.muzzle, 0., 0.).unwrap();
+    let wall = |ahead: f64| {
+        let plate = ([-2., -1., ahead], [2., 1., ahead + 0.05]);
+        (Pose::at(muzzle), solid("synthetic", &[plate]))
+    };
+    let (pose, own) = wall(OWN_GUN_M + 0.1);
+    with_structures(&mut engine).synthetic_hospital_mesh(GUN, pose, own);
     run(&mut engine, 1000, 3000);
     assert!(shots(&engine).is_empty());
     assert_eq!(blocks(&engine)[0], "structure_blocked");
+    for distance in [0.05, 0.3, 0.45, 0.7] {
+        for another_bunker in [false, true] {
+            let (mut engine, _, _) = manned();
+            let sequences = with_structures(&mut engine);
+            let (pose, other) = wall(distance);
+            if another_bunker {
+                sequences.synthetic_hospital_mesh(GUN + 1, pose, other);
+            } else {
+                sequences.synthetic_structure_mesh(3, pose, other, None);
+            }
+            run(&mut engine, 1000, 3000);
+            assert!(shots(&engine).is_empty(), "{distance}");
+            assert_eq!(blocks(&engine)[0], "structure_blocked");
+        }
+    }
     let (mut engine, _, _) = manned();
     let post = ([21., 3., 20.4], [21.5, 5., 20.5]);
     engine.collision_world = Some(arena(engine.map_name(), &[post]));
@@ -1092,7 +1230,7 @@ fn a_guns_own_barrel_in_the_bunkers_shape_does_not_stop_it() {
 }
 
 #[test]
-fn all_gunners_together_stay_within_the_ray_budget() {
+fn a_crowd_behind_a_wall_does_not_hide_who_stands_in_the_open() {
     let (mut engine, bot, _) = manned();
     let mate = bot_seats::tests::crewmate(&mut engine, bot);
     // Every candidate of both guns is hidden, so every look costs four rays.
@@ -1121,6 +1259,130 @@ fn all_gunners_together_stay_within_the_ray_budget() {
     let shots = shots(&engine);
     assert!(!shots.is_empty(), "the looks never got to it");
     assert!(shots.iter().all(|shot| shot["target"] == json!(140)));
+}
+
+/// All 16 guns manned: all but the last one see the player, and that one only the
+/// enemy bot, far off to the side. Nobody is hurt.
+fn all_guns_manned() -> (World, u16) {
+    let (mut engine, bot, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    policy(&mut engine).far_accuracy_per_mille = 0;
+    let gunner = engine.bot_registry.bots[&bot].clone();
+    for index in (0..TURRETS).filter(|&index| index != GUN) {
+        let mate = 100 + index;
+        let mut other = gunner.clone();
+        other.target.object_index = mate;
+        other.seat = None;
+        engine.bot_registry.bots.insert(mate, other);
+        let place = if index == TURRETS - 1 {
+            [100., 1.5, 20.]
+        } else {
+            [f32::from(index) * 3. + 2., 1.5, 20.]
+        };
+        add_hospital(&mut engine, GUN + 1, index, place);
+        stand(&mut engine, mate, [place[0], 0., 10.]);
+        engine
+            .seat_bot(mate, index, 0, "test", at(1000), 1)
+            .unwrap();
+    }
+    stand(&mut engine, bot + 1, [101.25, 0., 40.]);
+    clear_queue(&mut engine);
+    (engine, bot + 1)
+}
+
+#[test]
+fn all_gunners_together_stay_within_the_ray_budget() {
+    let (mut engine, _) = all_guns_manned();
+    let mut spent = Vec::new();
+    for ms in (1000..6000).step_by(50) {
+        engine.tick_bot_gunners(at(ms), 1).unwrap();
+        spent.push(engine.bot_gunners.rays_spent);
+    }
+    assert_eq!(spent.iter().max(), Some(&8), "{spent:?}");
+}
+
+#[test]
+fn a_searching_gun_gets_its_turn_while_the_others_are_engaged() {
+    let (mut engine, enemy) = all_guns_manned();
+    // The last gun has nobody to see until the others are at work.
+    stand(&mut engine, enemy, [101.25, 0., 0.]);
+    run(&mut engine, 1000, 4000);
+    let engaged = |engine: &World| {
+        let guns = &engine.bot_gunners.guns;
+        guns.values().filter(|gun| gun.target.is_some()).count()
+    };
+    assert_eq!(engaged(&engine), usize::from(TURRETS) - 1);
+    // Every tick they want more rays than there are.
+    for ms in (4000..9000).step_by(50) {
+        for gun in engine.bot_gunners.guns.values_mut() {
+            if gun.target.is_some() {
+                gun.next_look = at(ms);
+            }
+        }
+        if ms == 4000 {
+            stand(&mut engine, enemy, [101.25, 0., 40.]);
+        }
+        engine.tick_bot_gunners(at(ms), 1).unwrap();
+        assert_eq!(engine.bot_gunners.rays_spent, RAYS_PER_TICK);
+        let last = &engine.bot_gunners.guns[&(TURRETS - 1)];
+        if last.target.is_some() {
+            assert!(ms <= 5000, "{ms}: a second is long enough to wait");
+            return;
+        }
+    }
+    panic!("it never got a turn");
+}
+
+#[test]
+fn a_players_heat_is_not_shown_for_the_bot_or_the_next_player() {
+    let heat = |engine: &World| turret(engine, GUN).shown().overheat_info;
+    let (mut engine, bot) = manned_for_a_teammate();
+    engine.unseat_bot(bot, "test", at(1000), 1).unwrap();
+    // A player leaves a hot gun, which whoever joins then is still told.
+    let set = |engine: &mut World, info| {
+        let world = engine.bunker_world.as_mut().unwrap();
+        world
+            .hospital_turrets
+            .get_mut(&GUN)
+            .unwrap()
+            .heat_for_test(info);
+    };
+    set(&mut engine, Some(200));
+    let joins = |engine: &World| {
+        let packets = engine.hospital_turret_late_join(at(1000)).unwrap();
+        turret_fields(&packets[0], engine).overheat_info
+    };
+    assert_eq!(joins(&engine), Some(200));
+
+    // The bot gets a cool one, on every client's screen.
+    stand(&mut engine, bot, [15., 0., 20.]);
+    engine.seat_bot(bot, GUN, 0, "test", at(1000), 1).unwrap();
+    assert_eq!((heat(&engine), joins(&engine)), (None, None));
+    clear_queue(&mut engine);
+    run(&mut engine, 1000, 2200);
+    assert!(!shots(&engine).is_empty());
+
+    // And so does the next player, before whose grant the gun is shown at rest.
+    bot_crews::tests::board(&mut engine, GUN, 0, 2200);
+    let rows = shown(&engine);
+    assert!(rows.len() > 2);
+    assert!(
+        rows.iter()
+            .all(|(_, fields)| fields.overheat_info.is_none())
+    );
+    assert!(turret(&engine, GUN).has_grant() && !turret(&engine, GUN).held_by_bot());
+    assert_eq!((heat(&engine), joins(&engine)), (None, None));
+
+    // The player's own heat is told as ever.
+    let gun = turret(&engine, GUN);
+    let fields = Fields {
+        primary: Some(primary(gun.version(), MAGAZINE, false)),
+        overheat_info: Some(90),
+        ..Default::default()
+    };
+    let (next, relay) = gun.report(fields).unwrap();
+    assert_eq!(relay.overheat_info, Some(90));
+    assert_eq!(next.shown().overheat_info, Some(90));
 }
 
 #[test]

@@ -2556,12 +2556,14 @@ impl SequenceCollisionState {
     /// Whether a sight line or bullet path between two points crosses placed
     /// objective geometry (structures, hospitals, hulks and helicopters) that
     /// the given query row collides with. A crossed structure without a
-    /// qualified filter binding is solid: an unknown wall still hides.
+    /// qualified filter binding is solid: an unknown wall still hides. The shape
+    /// of hospital `except` is not asked.
     pub(crate) fn blocks_ray(
         &self,
         start: [f64; 3],
         end: [f64; 3],
         row: u32,
+        except: Option<u16>,
         budget: &mut usize,
     ) -> Result<bool, &'static str> {
         let crosses = |surface: &SequenceSurface, budget: &mut usize| {
@@ -2581,11 +2583,15 @@ impl SequenceCollisionState {
                 return Ok(true);
             }
         }
-        for (surfaces, layer) in [(&self.hulks, 17), (&self.hospitals, 22), (&self.helos, 22)] {
+        for (surfaces, layer, except) in [
+            (&self.hulks, 17, None),
+            (&self.hospitals, 22, except),
+            (&self.helos, 22, None),
+        ] {
             if row & (1 << layer) == 0 {
                 continue;
             }
-            for surface in surfaces.values() {
+            for (_, surface) in surfaces.iter().filter(|(index, _)| Some(**index) != except) {
                 if crosses(surface, budget)? {
                     return Ok(true);
                 }

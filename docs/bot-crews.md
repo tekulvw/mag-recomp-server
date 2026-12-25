@@ -174,9 +174,9 @@ a seat. It never fires at vehicles, and never fires the gun's rockets.
 within the arc a gunner turns through: **60°** to either side of straight ahead, **10°** down
 and **30°** up. It must have a free line from the muzzle to the middle of the body. A wall, a
 placed structure or any other person in between holds its fire, and it does not follow
-people through walls. The one exception is the bunker's own gun: the shapes of the bunkers
-hold it as it stands at rest, so placed structures count only from **0.75 m** before the
-muzzle on.
+people through walls. The one exception is the bunker's own gun: the shape of a bunker
+holds it as it stands at rest, so that bunker's shape counts only from **0.5 m** before the
+muzzle on. All other structures, the map and people count from the muzzle.
 
 **How well it fights** is set by the bots' firearm policy (`firearms` in the bot settings),
 which the rifle bots use too: how long it takes to react, how fast it turns, how near to
@@ -186,7 +186,11 @@ are missed more. Before a target it has lost sight of it needs its whole reactio
 again.
 
 It looks for people four times a second, at no more than four of them each time, the nearest
-first and the next four at the next look. It keeps its target as long as it can see it.
+first and the next four at the next look. It keeps its target as long as it can see it, and
+for up to **1 second** while somebody else is in the line. Someone whose line the server
+cannot check does not keep it from looking at the others. The gunners share 8 sight rays per
+tick; those with a target go first, but each gun in its turn comes before all others, so one
+that is still looking always gets to it.
 
 **The gun** fires bursts of **1 second** with **0.8 seconds** between them, one shot per world
 tick (50 ms) at most. Damage, rate of fire, magazine and reload time are the weapon's own from
@@ -199,7 +203,9 @@ each shot in one update with the way it went, and a gun that only turns at most 
 second. A client whose queue is more than half full is left out and gets the whole state of
 all guns once it has room. When the bot leaves the gun it stays where it points, and clients
 are shown a full magazine: they keep the last count they saw for the next gunner. A
-player who takes the gun over gets nothing half-finished.
+player who takes the gun over gets nothing half-finished. The heat a player's client
+reported for the gun is forgotten when a bot gets it: neither the bot's updates nor what
+late joiners are sent hold any until a player reports it again.
 
 A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailable` says so.
 
@@ -324,10 +330,10 @@ Domination and 6 Acquisition set-ups (one run each):
 
 | | Domination | Acquisition |
 |---|---|---|
-| guns a bot held | 95 | 17 |
-| of those, guns that fired | 93 | 11 |
-| shots, hits, kills | 41,305, 3,672, 624 | 2,222, 175, 24 |
+| guns a bot held | 94 | 20 |
+| of those, guns that fired | 94 | 15 |
+| shots, hits, kills | 39,880, 3,525, 572 | 2,382, 197, 32 |
 
-Of the 8 guns that did not fire, 6 had nobody within range and arc whom they looked at,
-and the other 2 saw only people behind parts of the map. No gun is walled in: each has
-free lines of at least 30 m to the front or side. Every kill had its death notice.
+Of the 5 guns that did not fire, 3 had nobody within range and arc whom they looked at,
+and the other 2 saw only people behind parts of the map. Every kill had its death notice.
+No gun checked is walled in: each has free lines over its whole arc, to both sides.
