@@ -469,6 +469,8 @@ namespace Server.Medius
             V212Multiqueue = MagV212Switch.OnUnlessZero(MagV212Multiqueue.Variable, Environment.GetEnvironmentVariable);
             Server.Dme.Program.EndMovedUdpSessions = MagV212Switch.OnUnlessZero(EndMovedUdpSessionsVariable, Environment.GetEnvironmentVariable);
             if (localDme) Logger.Info($"DME ends sessions whose UDP source moved: {(Server.Dme.Program.EndMovedUdpSessions ? "on" : $"off ({EndMovedUdpSessionsVariable}=0)")}");
+            bool avoidMapRepeats = MagV212Switch.OnUnlessZero(MagMapHistory.Variable, Environment.GetEnvironmentVariable) &&
+                Settings.MagProtocolVersion == 1793 && localDme && registryPath == null;
             V212QueueControls = MagV212QueueControls.FromEnvironment(Environment.GetEnvironmentVariable,
                 Settings.MagProtocolVersion == 1793 && localDme && string.IsNullOrEmpty(registryPath), () => GameplayLobby);
             if (Settings.MagProtocolVersion == 1793 && localDme)
@@ -478,6 +480,7 @@ namespace Server.Medius
                 if (!string.IsNullOrEmpty(labFlags)) Logger.Warn($"2.12 queue controls overridden for the lab: {MagV212QueueControls.LabVariable}={labFlags}");
                 Logger.Info($"2.12 DLC join guard: {(V212DlcJoinGuard ? "on" : $"off ({MagV212DlcJoinGuard.Variable}=0)")}");
                 Logger.Info($"2.12 Multiqueue: {(V212Multiqueue ? "on" : $"off ({MagV212Multiqueue.Variable}=0)")}");
+                Logger.Info($"2.12 avoid map repeats: {(avoidMapRepeats ? "on" : registryPath != null ? "off (MAG_WORLD_REGISTRY)" : $"off ({MagMapHistory.Variable}=0)")}");
             }
             LoadCharacterCatalog();
             ConfigureCharacterBackend(CharacterSchemaPolicy.Migrate);
@@ -516,6 +519,9 @@ namespace Server.Medius
                         message => Logger.Warn(message), message => Logger.Error(message));
                     if (pins != null) Logger.Warn($"Development profile pins: {pins.Describe()}");
                     LocalDme.PinDevelopmentProfiles(pins, MagDevelopmentProfilePins.MainWorld);
+                    // One history for every 2.12 local world: a player's last map is the last one in any mode.
+                    var mapHistory = avoidMapRepeats ? new MagMapHistory() : null;
+                    LocalDme.AvoidMapRepeats(mapHistory);
                     if (extras.Count == 0) await LocalDme.StartAsync();
                     else
                     {
@@ -527,6 +533,7 @@ namespace Server.Medius
                                     var host = new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
                                         extra.Options(network.Address, network.GameTcpPort), portBudget: DmePortBudget);
                                     host.PinDevelopmentProfiles(pins, extra.Mode.Name);
+                                    host.AvoidMapRepeats(mapHistory);
                                     return host;
                                 })).ToArray(),
                             Settings.MagApplicationId, network.Address, 1793u, DmePortBudget);

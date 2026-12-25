@@ -153,6 +153,11 @@ Test("Domination development solo settings", LeadershipProgressionChecks.Dominat
 Test("2.12 development profile pin settings", LeadershipProgressionChecks.DevelopmentProfilePinSettings);
 Test("2.12 development profile pin selection", LeadershipProgressionChecks.DevelopmentProfilePinSelection);
 Test("2.12 development profile pin on a world and from a file", LeadershipProgressionChecks.DevelopmentProfilePinHost);
+Test("2.12 map repeat history and switch", LeadershipProgressionChecks.MapRepeatHistory);
+Test("2.12 map repeat map identity", LeadershipProgressionChecks.MapRepeatMapIdentity);
+Test("2.12 map repeat avoided in every mode", LeadershipProgressionChecks.MapRepeatSelection);
+Test("2.12 map repeat yields to waiting humans, pins and seats", LeadershipProgressionChecks.MapRepeatLimits);
+Test("2.12 map repeat across worlds and late joins", LeadershipProgressionChecks.MapRepeatWorlds);
 Test("2.12 extra local world settings and status merge", LeadershipProgressionChecks.LocalWorldSettings);
 Test("2.12 local worlds route joins by mode and refuse unserved factions at once", LeadershipProgressionChecks.LocalWorldRouting);
 Test("2.12 Escalation world variables, per-faction minima and status rows", LeadershipProgressionChecks.EscalationWorldSettings);
