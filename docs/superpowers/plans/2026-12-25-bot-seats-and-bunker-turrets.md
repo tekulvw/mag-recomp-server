@@ -17,7 +17,7 @@
 - Gunners fire only at people on foot, never at vehicles. Seated people, players or bots, cannot be shot.
 - The bot is always shown in the seat it holds. (A later driver role is the only one that may differ.)
 - An entitled player always wins over a bot. "Entitled" is the server's own grant check, not a copy of it.
-- Yield when an entitled player boards, comes within **5 m on foot**, or changes seat inside; for **10 seconds**; not again for the same player until they move away or change seat.
+- Yield when an entitled player boards, or comes within **5 m on foot**. While such a player is aboard, the bot stays off the gun. For a player on foot it stays off for **10 seconds**, and not again for the same player until they move away, board or start another life.
 - Never seat a player and unseat a bot in one update. The bot's update goes first, separately.
 - A dismount always works (PR #692); no task may add a reason to refuse one.
 - Record before commit: a failed evidence record leaves seats, grants, health and queues unchanged.
@@ -30,7 +30,7 @@
 
 ## Review Focus
 
-1. Several teammates stand at the bunker at match start (player lives begin seated there): each can take the gun, and one who does not want it silences it once, not for good. Pinned in Task 6.
+1. Several teammates stand at the bunker at match start (player lives begin seated there): each can take the gun. One who does not want it silences it for as long as they sit in the bunker, and once, for 10 s, on foot beside it. Pinned in Task 6.
 2. A player asks for the gun just as the bot goes back to it: the player gets it and is never stuck. Pinned in Task 6.
 3. A player's client joins, or returns from the deploy screen, while a bot is at the gun: it is told the right seat, owner and turret inventory. Pinned in Task 4.
 4. The match resets or the map changes with bots seated, walking or yielding: no grant, seat or post survives. Pinned in Tasks 5 and 8.

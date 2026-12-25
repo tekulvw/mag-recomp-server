@@ -588,6 +588,7 @@ fn the_bot_returns_after_ten_seconds_and_ignores_the_same_bystander() {
     leave(&mut engine, 100_000);
     walk(&mut engine, 4.9);
     tick(&mut engine, 100_050);
+    assert_eq!(bot_seat(&engine, bot), Some(1));
     assert!(stays(&mut engine, bot, 110_050, 5));
 
     // A new life of the same player has declined nothing.
@@ -842,6 +843,20 @@ fn each_of_several_players_can_take_the_gun() {
     // Now A wants it.
     act_as(&mut engine, PLAYER);
     board(&mut engine, 5, 0, 44_000);
+    assert_eq!(player_seat(&engine), Some((5, 0)));
+
+    // On foot: A stands at 4 m and has declined, so the bot is at the gun.
+    // It still gives way to B.
+    let (mut engine, bot) = manned(2);
+    join(&mut engine, OTHERS);
+    walk(&mut engine, 4.);
+    tick(&mut engine, 1050);
+    assert!(stays(&mut engine, bot, 11_050, 5));
+    act_as(&mut engine, OTHERS);
+    walk(&mut engine, 3.);
+    tick(&mut engine, 17_000);
+    assert_eq!(bot_seat(&engine, bot), Some(1));
+    board(&mut engine, 5, 0, 18_000);
     assert_eq!(player_seat(&engine), Some((5, 0)));
 }
 

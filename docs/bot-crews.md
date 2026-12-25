@@ -15,10 +15,10 @@ placement file asks for it
 Bots do not walk to guns by themselves yet, and a bot at a gun does not aim or
 fire yet. Synthetic tests cover the behaviour below on the server.
 
-**What a real game has shown:** one unmodified 2.12 client, a defender, tried it
-on one Acquisition map on 2026-12-25. Points marked **(seen)** worked
-there. That build still sent the bot back to the gun after 10 seconds with a
-player aboard; the rule below replaced that and has not been tried in the game.
+**What a real game has shown:** one 2.12 client on one map, a defender in
+Acquisition, tried it on 2026-12-25. Points marked **(seen)** worked there. That
+build still sent the bot back to the gun after 10 seconds with a player aboard;
+the rule below replaced that and has not been tried in the game.
 Points marked **(not confirmed)** have only synthetic tests. How a second client
 sees any of this, and Domination, have not been tried.
 
@@ -33,8 +33,10 @@ sees any of this, and Domination, have not been tried.
   fire yet. The prompt to board is the normal one **(seen)**.
 - **You come near on foot.** If you could be given the gun and come within
   **5 m** of a place to board the bunker, the bot leaves the gun **(seen)**. It
-  moves to a passenger seat, or gets out when none is free **(getting out for
-  this reason: not confirmed)**. The gun then stays free for **10 seconds**.
+  moves to a passenger seat, or gets out when none is free **(not confirmed)**.
+  The gun then stays free for **10 seconds** **(seen)**. If those
+  10 seconds are already running for someone else when you come near, you have
+  what is left of them **(not confirmed)**.
 - **You do nothing outside.** After the 10 seconds the bot goes back to the gun,
   and does not give way to you again while you stay there **(seen)**. It does once
   you go farther than **8 m** away on foot and come back, or board **(seen)**, or
@@ -50,16 +52,17 @@ sees any of this, and Domination, have not been tried.
   without taking it.
 - **The last player aboard leaves.** If they get out and stay within 5 m, the gun
   is left to them for 10 seconds from then. If they die or go away at once, the
-  bot returns, but not before its own 10 seconds are over. Someone else who has
-  just come near on foot still has their 10 seconds. **(Not confirmed.)**
+  bot returns, but not before its own 10 seconds are over. Someone else who comes
+  near on foot meanwhile has what is left of the 10 seconds if they are running,
+  and otherwise 10 seconds. **(Not confirmed.)**
 - **You ask for the gun while the bot has it:** the server gives it to you at
   once, and the bot's leaving reaches your game before your own seat does **(not
   confirmed)**. From inside the bunker the client does not ask.
 - **You have the gun.** You can aim and fire it, and the bot gets out of the
   bunker within the same second **(seen; whether your shots hit was not tested)**.
-  It then goes back to its normal work, and no bot takes the gun while you have it, or in
-  the 10 seconds after you leave it, unless you go more than 8 m away on foot
-  sooner **(not confirmed)**.
+  It then goes back to its normal work, and no bot takes the gun while you have
+  it, or in the 10 seconds after you leave it, unless you go more than 8 m away on
+  foot sooner **(not confirmed)**.
 - **The bunker is full.** If a bot has a place in it, you get that place, also
   when you begin a life there. A passenger bot goes before the gunner. A gunner
   that had to get out this way does not come back by itself. **(Not confirmed.)**

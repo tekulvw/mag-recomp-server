@@ -70,7 +70,7 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 - Always shown at the gun, because its fire is invisible otherwise.
 - When an entitled player boards, comes within 5 m on foot, or changes seat inside, it stops firing and moves to a free passenger seat for 10 seconds. If nobody takes the gun, it returns, but in a bunker never while an entitled player is aboard: in the lab on 2026-12-25 the client greyed out the seat change and sent no request while the bot had the gun.
 - The change-seat key is a usable signal: with the gun taken, a client in an APC asks for a gun port instead.
-- The same bot does not give up the gun again for a player who stayed nearby without taking it, until that player moves away or changes seat.
+- The same bot does not give up the gun again for a player who stayed nearby without taking it, until that player moves away or changes seat. In a bunker this holds only for a player on foot, until they move away or board; for one aboard, the bot stays off the gun.
 
 **No free seat:** the bot gets out on foot. If there is no clear place to stand, it is removed and respawns normally. A player always wins over a bot when a vehicle is full.
 
