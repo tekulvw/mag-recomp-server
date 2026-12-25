@@ -1460,8 +1460,7 @@ struct Active {
     /// The ground vehicle this character last left, and when. Its own vehicle
     /// cannot run it over for a short grace period after it gets out.
     ground_exit: Option<(u16, Duration)>,
-    /// Bounds the records of this player's weapon requests.
-    weapon_scavenge_log: weapon_scavenge::RequestLog,
+    weapon_scavenge: weapon_scavenge::PlayerState,
     match_clock_started: Option<Duration>,
     last_clock_points: i16,
     round_scores: Option<teams::PerTeam<i16>>,
@@ -2301,7 +2300,7 @@ impl<W: Write> Engine<W> {
         if let Some(corpse) = dialect.weapon_scavenge_corpse(&bytes)
             && (*rt_type, *plugin_id) == (0x3d, Some(1))
         {
-            match self.record_weapon_scavenge(
+            match self.request_weapon_scavenge(
                 reservation_id,
                 *world_id,
                 *player_id,

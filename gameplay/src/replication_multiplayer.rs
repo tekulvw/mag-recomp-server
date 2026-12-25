@@ -172,6 +172,48 @@ impl CharacterOwnerDelta<'_> {
         Ok(b.finish())
     }
 }
+/// A character's single inventory and the handle that selects it, in one
+/// update: a client takes the handle only together with the inventory.
+pub(crate) struct CharacterSingleInventory<'a> {
+    pub timestamp_ms: u32,
+    pub object_index: u16,
+    pub loadout: &'a CharacterLoadout,
+}
+impl CharacterSingleInventory<'_> {
+    pub fn encode_with_profile(
+        &self,
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<Vec<u8>, &'static str> {
+        let inventory = self
+            .loadout
+            .single
+            .as_ref()
+            .filter(|_| self.loadout.handle.inventory_index == SINGLE_INVENTORY_INDEX)
+            .ok_or("missing_single_inventory")?;
+        self.loadout.validate()?;
+        let mut b = BitWriter::with_profile(profile);
+        UpdateHeader {
+            sequence: 1,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 1 << 3,
+            timestamp_ms: self.timestamp_ms,
+        }
+        .encode(&mut b)?;
+        b.write(1, 1)?;
+        b.write(self.object_index.into(), 16)?;
+        for field in 0..22 {
+            b.write(u32::from(matches!(field, 16 | 17)), 1)?;
+            match field {
+                16 => inventory.encode(&mut b)?,
+                17 => self.loadout.handle.encode(&mut b)?,
+                _ => (),
+            }
+        }
+        b.write(0, 1)?;
+        Ok(b.finish())
+    }
+}
 pub struct SquadRoster {
     pub sequence: u32,
     pub timestamp_ms: u32,

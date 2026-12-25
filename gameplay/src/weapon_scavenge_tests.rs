@@ -8,28 +8,29 @@ use crate::seated_death::tests::{Terminal, decode};
 use crate::spawn_progression::{ready, reserve};
 
 const PROMPT: Option<&str> = Some("prompt");
+const SWAP: Option<&str> = Some("swap");
 const FINAL: Option<[u8; 3]> = Some([3, 0, 0]);
 const UNMARKED: Option<[u8; 3]> = Some([0; 3]);
 
-fn at(ms: u64) -> Duration {
+pub(crate) fn at(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
-fn config(value: Option<&str>) -> LiveConfig {
+pub(crate) fn config(value: Option<&str>) -> LiveConfig {
     LiveConfig::default().with_weapon_scavenge(value).unwrap()
 }
-fn dialect(value: Option<&str>) -> Option<Dialect> {
+pub(crate) fn dialect(value: Option<&str>) -> Option<Dialect> {
     Some(Dialect::new(
         OptIn::from_value(Some("1")).unwrap(),
         config(value),
     ))
 }
-fn name(player: u16) -> String {
+pub(crate) fn name(player: u16) -> String {
     format!("synthetic-reservation-{player:04}")
 }
-fn actor(engine: &Engine<Vec<u8>>, player: u16) -> &Active {
+pub(crate) fn actor(engine: &Engine<Vec<u8>>, player: u16) -> &Active {
     engine.reservation_actor(&name(player)).unwrap()
 }
-fn actor_mut(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut Active {
+pub(crate) fn actor_mut(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut Active {
     engine
         .active
         .iter_mut()
@@ -37,7 +38,7 @@ fn actor_mut(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut Active {
         .find(|a| a.reservation.player == player)
         .unwrap()
 }
-fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
+pub(crate) fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
     std::str::from_utf8(&engine.writer)
         .unwrap()
         .lines()
@@ -47,7 +48,7 @@ fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
 }
 
 /// Player 0 (30 HP) is the victim, 1 its armed enemy and 2 looks on.
-fn humans(v212: Option<Dialect>) -> Engine<Vec<u8>> {
+pub(crate) fn humans(v212: Option<Dialect>) -> Engine<Vec<u8>> {
     let mut engine = crate::human_kill_reward_tests::fixture();
     reserve(&mut engine, 2);
     let onlooker = engine.active.as_mut().unwrap();
@@ -62,7 +63,7 @@ fn humans(v212: Option<Dialect>) -> Engine<Vec<u8>> {
     engine.v212 = v212;
     engine
 }
-fn request(player: u16, payload: &[u8]) -> Request {
+pub(crate) fn request(player: u16, payload: &[u8]) -> Request {
     Request::Event {
         v: BRIDGE_VERSION,
         request_id: "synthetic-scavenge-event".into(),
@@ -77,7 +78,12 @@ fn request(player: u16, payload: &[u8]) -> Request {
     }
 }
 /// One engine-side event, relayed to the peers as the engine does.
-fn event(engine: &mut Engine<Vec<u8>>, player: u16, payload: &[u8], ms: u64) -> Response {
+pub(crate) fn event(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    payload: &[u8],
+    ms: u64,
+) -> Response {
     let response = engine.handle_v1(request(player, payload), at(ms), 1);
     assert!(response.ok, "{:?}", response.error);
     response
@@ -107,7 +113,7 @@ fn deaths(engine: &Engine<Vec<u8>>, wires: &[Vec<u8>], character: u16) -> Vec<Op
 fn seen(engine: &Engine<Vec<u8>>, sent: &[OutboundMessage]) -> [Vec<Option<[u8; 3]>>; 3] {
     [0, 1, 2].map(|player| deaths(engine, &wires(engine, sent, player), 0))
 }
-fn kill_self(player: u16) -> Vec<u8> {
+pub(crate) fn kill_self(player: u16) -> Vec<u8> {
     let mut wire = 0x0215u16.to_be_bytes().to_vec();
     wire.extend((0x0380_0000 | u32::from(player)).to_be_bytes());
     wire
@@ -149,7 +155,7 @@ const ENDS: [End; 6] = [
     End::OutOfBounds,
     End::Blast,
 ];
-fn down(engine: &mut Engine<Vec<u8>>) -> Vec<OutboundMessage> {
+pub(crate) fn down(engine: &mut Engine<Vec<u8>>) -> Vec<OutboundMessage> {
     let sent = event(engine, 1, &native_hit(0x0380_0000, 17), 1000).messages;
     assert!(matches!(
         actor(engine, 0).life,
@@ -229,7 +235,7 @@ fn blast(engine: &mut Engine<Vec<u8>>, target: acquisition_character_effects::Ta
 }
 
 #[test]
-fn the_setting_is_off_or_prompt_and_anything_else_refuses_startup() {
+fn the_setting_is_off_prompt_or_swap_and_anything_else_refuses_startup() {
     assert_eq!(LiveConfig::default().weapon_scavenge, WeaponScavenge::Off);
     let parsed = |value| {
         LiveConfig::default()
@@ -240,15 +246,19 @@ fn the_setting_is_off_or_prompt_and_anything_else_refuses_startup() {
         assert_eq!(parsed(off), Ok(WeaponScavenge::Off));
     }
     assert_eq!(parsed(PROMPT), Ok(WeaponScavenge::Prompt));
-    for bad in ["1", "on", "Prompt", "give"] {
+    assert_eq!(parsed(SWAP), Ok(WeaponScavenge::Swap));
+    for bad in ["1", "on", "Prompt", "Swap", "give"] {
         assert_eq!(parsed(Some(bad)), Err("invalid_v212_weapon_scavenge"));
     }
 }
 
 #[test]
 fn peers_learn_that_a_human_is_finally_dead_and_its_own_client_does_not() {
-    for how in ENDS {
-        let mut engine = humans(dialect(PROMPT));
+    for (how, value) in ENDS
+        .into_iter()
+        .flat_map(|how| [(how, PROMPT), (how, SWAP)])
+    {
+        let mut engine = humans(dialect(value));
         let sent = end(&mut engine, how);
         let [own, killer, onlooker] = seen(&engine, &sent);
         // At expiry the own client gets the health field alone, as before.
@@ -315,7 +325,7 @@ fn a_death_that_waits_behind_queued_updates_keeps_both_forms() {
     );
 }
 
-fn claimed(player: u16) -> Claimed {
+pub(crate) fn claimed(player: u16) -> Claimed {
     Claimed {
         wire: Vec::new(),
         np_identity: [0; 36],
@@ -609,7 +619,7 @@ fn configured(value: Option<&str>, protocol: Option<u32>) -> Engine<Vec<u8>> {
 
 #[test]
 fn the_match_record_names_the_setting_and_a_v1_world_ignores_it() {
-    for (value, described) in [(None, "off"), (PROMPT, "prompt")] {
+    for (value, described) in [(None, "off"), (PROMPT, "prompt"), (SWAP, "swap")] {
         let engine = configured(value, Some(1793));
         assert_eq!(
             records(&engine, "match_configured")[0]["v212_weapon_scavenge"],
@@ -665,7 +675,7 @@ fn looting(value: Option<&str>) -> Engine<Vec<u8>> {
     engine
 }
 fn ask(engine: &mut Engine<Vec<u8>>, body: &[u8], ms: u64) -> Response {
-    let mut payload = REQUEST_MESSAGE.to_be_bytes().to_vec();
+    let mut payload = V212.request_message.to_be_bytes().to_vec();
     payload.extend(body);
     engine.handle(request(1, &payload), at(ms), 1)
 }

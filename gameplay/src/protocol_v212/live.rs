@@ -116,8 +116,8 @@ pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// dies.
 pub const KILL_BOX_ENV: &str = "MAG_GAMEPLAY_V212_KILL_BOX";
 /// Taking a dead character's weapon: unset, empty or `0` off, `prompt` lets the
-/// client offer it and records its requests, without giving a weapon yet (see
-/// [`WeaponScavenge`]).
+/// client offer it and records its requests, `swap` also exchanges the weapons
+/// (see [`WeaponScavenge`]).
 pub const WEAPON_SCAVENGE_ENV: &str = "MAG_GAMEPLAY_V212_WEAPON_SCAVENGE";
 /// Who dies for crossing its own team's map border (see [`MapBorderRule`]).
 pub const MAP_BORDER_ENV: &str = "MAG_GAMEPLAY_V212_MAP_BORDER";
@@ -1199,7 +1199,7 @@ impl Dialect {
 
     fn weapon_scavenge_message(&self, bytes: &[u8]) -> bool {
         self.config.weapon_scavenge != WeaponScavenge::Off
-            && bytes.starts_with(&crate::weapon_scavenge::REQUEST_MESSAGE.to_be_bytes())
+            && bytes.starts_with(&crate::weapon_scavenge::V212.request_message.to_be_bytes())
     }
     /// With [`WEAPON_SCAVENGE_ENV`] on: the Character index whose weapon this
     /// client message asks for. v1.0 has no such message, so the engine takes

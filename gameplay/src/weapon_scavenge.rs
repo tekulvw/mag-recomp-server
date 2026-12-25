@@ -1,6 +1,6 @@
-//! Taking a dead character's primary weapon (2.12 worlds), first part: the
-//! client is told which deaths are final, so it can offer the pick-up, and its
-//! requests are recorded. Nobody gets a weapon yet. Off unless
+//! Taking a dead character's primary weapon (2.12 worlds): the client is told
+//! which deaths are final, so it can offer the pick-up, and its requests are
+//! recorded and, with `swap`, granted (`weapon_swap`). Off unless
 //! `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` says otherwise; see
 //! docs/retail-v212-integration.md.
 use super::*;
@@ -16,12 +16,15 @@ pub enum WeaponScavenge {
     /// `prompt`: other clients learn when a character is finally dead, which
     /// makes them offer its weapon, and each request is recorded.
     Prompt,
+    /// `swap`: as `prompt`, and a request exchanges the two weapons.
+    Swap,
 }
 impl WeaponScavenge {
     pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
         match value.unwrap_or("").trim() {
             "" | "0" => Ok(Self::Off),
             "prompt" => Ok(Self::Prompt),
+            "swap" => Ok(Self::Swap),
             _ => Err("invalid_v212_weapon_scavenge"),
         }
     }
@@ -29,13 +32,24 @@ impl WeaponScavenge {
         match self {
             Self::Off => "off",
             Self::Prompt => "prompt",
+            Self::Swap => "swap",
         }
     }
 }
 
-/// The 2.12 client's request for a dead character's weapon: one u16, the
-/// Character index of the corpse. v1.0 has no such message.
-pub const REQUEST_MESSAGE: u16 = 0x0230;
+/// What differs between client builds.
+pub struct ClientBuild {
+    /// The request for a dead character's weapon: one u16, the Character index
+    /// of the corpse.
+    pub request_message: u16,
+    /// The least time between two exchanges of one player: a little less than
+    /// the client itself waits before it offers a weapon again.
+    pub(crate) minimum_wait: Duration,
+}
+pub const V212: ClientBuild = ClientBuild {
+    request_message: 0x0230,
+    minimum_wait: Duration::from_millis(2500),
+};
 /// The least time between two records of one player's requests.
 const RECORD_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -119,12 +133,22 @@ impl RequestLog {
     }
 }
 
+/// What the server keeps about one player's weapon exchanges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlayerState {
+    log: RequestLog,
+    pub(crate) last_swap: Option<Duration>,
+    /// This character's weapon was exchanged at some time, by the player or
+    /// from its body, so reports may still name an inventory it replaced.
+    pub(crate) exchanged: bool,
+}
+
 /// What a request's record says about one character.
-struct Party {
+pub(crate) struct Party {
     kind: &'static str,
-    state: &'static str,
-    team: u8,
-    position: Option<[f64; 3]>,
+    pub(crate) state: &'static str,
+    pub(crate) team: u8,
+    pub(crate) position: Option<[f64; 3]>,
     primary_item: Option<u16>,
     dead_for_ms: Option<u64>,
 }
@@ -225,10 +249,11 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    /// Record one request for the weapon of Character `corpse`. It changes
-    /// nothing in the match and gets no reply. False when no admitted player
-    /// sent it.
-    pub(crate) fn record_weapon_scavenge(
+    /// Handle one request for the weapon of Character `corpse`: exchange the
+    /// weapons if this world does that and nothing speaks against it, else
+    /// record the request. It gets no reply either way. False when no admitted
+    /// player sent it.
+    pub(crate) fn request_weapon_scavenge(
         &mut self,
         reservation_id: &str,
         world: u32,
@@ -238,16 +263,10 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<bool, &'static str> {
         let Some(actor) = self
-            .active
-            .as_mut()
-            .filter(|actor| actor.reservation.id == reservation_id)
-            .or_else(|| self.peers.get_mut(reservation_id))
+            .reservation_actor(reservation_id)
             .filter(|a| a.reservation.player == player && a.reservation.world == world)
         else {
             return Ok(false);
-        };
-        let Some(dropped) = actor.weapon_scavenge_log.admit(now) else {
-            return Ok(true);
         };
         let seated = actor.is_mounted();
         let looter = human(actor);
@@ -259,24 +278,64 @@ impl<W: Write> Engine<W> {
             .as_ref()
             .and_then(|t| Some((looter.position?, t.position?)))
             .map(|(from, to)| [0, 1, 2].map(|i| to[i] - from[i]));
-        self.record(
-            json!({"op":"weapon_scavenge_requested","timestamp_ms":now.as_millis() as u64,
-                "reservation_id":reservation_id,"player_id":player,
-                "looter":{"state":looter.state,"seated":seated,"team":looter.team,
-                    "primary_item":looter.primary_item},
-                "corpse_index":corpse,
-                "corpse":target.as_ref().map(|t| json!({"kind":t.kind,"state":t.state,
-                    "same_team":t.team == looter.team,"dead_for_ms":t.dead_for_ms,
-                    "primary_item":t.primary_item})),
-                "distance_m":offset.map(|d| d.iter().map(|v| v * v).sum::<f64>().sqrt()),
-                "height_difference_m":offset.map(|d| d[1]),
-                "dropped_since_last_record":dropped}),
-            wall,
-        )?;
+        let distance = offset.map(|d| d.iter().map(|v| v * v).sum::<f64>().sqrt());
+        let refusal = if self.exchanges_weapons() {
+            match self.plan_weapon_swap(actor, &looter, corpse, target.as_ref(), now) {
+                Ok(swap) => {
+                    let packets = self.weapon_swap_packets(&swap, player, corpse, now)?;
+                    let mut record = json!({"op":"weapon_scavenged",
+                        "timestamp_ms":now.as_millis() as u64,
+                        "reservation_id":reservation_id,"player_id":player,
+                        "corpse_index":corpse,"corpse_kind":target.map(|t| t.kind),
+                        "distance_m":distance,"height_difference_m":offset.map(|d| d[1])});
+                    swap.audit(&mut record);
+                    self.record(record, wall)?;
+                    self.commit_weapon_swap(swap, packets, player, corpse, now);
+                    return Ok(true);
+                }
+                Err(refusal) => Some(refusal),
+            }
+        } else {
+            None
+        };
+        let Some(dropped) = self
+            .active
+            .iter_mut()
+            .chain(self.peers.values_mut())
+            .find(|actor| actor.reservation.id == reservation_id)
+            .and_then(|actor| actor.weapon_scavenge.log.admit(now))
+        else {
+            return Ok(true);
+        };
+        let mut record = json!({"op":"weapon_scavenge_requested",
+            "timestamp_ms":now.as_millis() as u64,
+            "reservation_id":reservation_id,"player_id":player,
+            "looter":{"state":looter.state,"seated":seated,"team":looter.team,
+                "primary_item":looter.primary_item},
+            "corpse_index":corpse,
+            "corpse":target.as_ref().map(|t| json!({"kind":t.kind,"state":t.state,
+                "same_team":t.team == looter.team,"dead_for_ms":t.dead_for_ms,
+                "primary_item":t.primary_item})),
+            "distance_m":distance,
+            "height_difference_m":offset.map(|d| d[1]),
+            "dropped_since_last_record":dropped});
+        if let Some(refusal) = refusal {
+            record["refused"] = json!(refusal.reason);
+            if let Some(code) = refusal.weapon_rules {
+                record["weapon_rules"] = json!(code);
+            }
+        }
+        self.record(record, wall)?;
         Ok(true)
+    }
+
+    /// Whether a request in this world exchanges the two weapons.
+    fn exchanges_weapons(&self) -> bool {
+        self.v212
+            .is_some_and(|dialect| dialect.config().weapon_scavenge == WeaponScavenge::Swap)
     }
 }
 
 #[cfg(test)]
 #[path = "weapon_scavenge_tests.rs"]
-mod tests;
+pub(crate) mod tests;

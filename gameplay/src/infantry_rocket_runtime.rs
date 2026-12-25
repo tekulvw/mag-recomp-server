@@ -198,11 +198,12 @@ fn equipped_underbarrel<'a>(
 ) -> Option<&'a underbarrel_launchers::Variant> {
     let kit = actor.equipped_loadout()?;
     let inventory = kit.current_inventory()?;
-    catalog.variant(
-        actor.reservation.character.faction,
-        inventory.slots[0]?,
-        inventory.slots[17]?,
-    )
+    let (host, attachment) = (inventory.slots[0]?, inventory.slots[17]?);
+    if kit.handle.inventory_index == replication::SINGLE_INVENTORY_INDEX {
+        // An exchanged weapon can be another faction's.
+        return catalog.variant_of_any_faction(host, attachment);
+    }
+    catalog.variant(actor.reservation.character.faction, host, attachment)
 }
 
 impl State {
@@ -303,6 +304,11 @@ impl State {
         catalog: &underbarrel_launchers::Catalog,
     ) -> bool {
         equipped_underbarrel(actor, catalog).is_some()
+    }
+
+    /// An exchanged weapon comes with full ammunition.
+    pub(crate) fn forget_underbarrel_rounds(&mut self) {
+        self.underbarrel_budgets = Default::default();
     }
 
     fn underbarrel_budget_index(&self, life: u32, item: u16) -> Option<usize> {

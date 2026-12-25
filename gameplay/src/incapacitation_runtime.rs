@@ -153,7 +153,7 @@ impl Active {
                 ..Default::default()
             },
             CharacterLife::Alive { .. } => {
-                let mut fields = fields.clone();
+                let mut fields = self.without_replaced_weapons(fields);
                 if self.revive_state_pending {
                     fields.state = fields.state.filter(|s| s.state != 7);
                 }

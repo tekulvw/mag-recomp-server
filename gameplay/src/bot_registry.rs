@@ -216,6 +216,9 @@ pub(super) struct WorldBot {
     pub(super) role_slot: u8,
     /// The varied kit and appearance chosen when the bot joined, if any.
     pub(super) kit: Option<BotKit>,
+    /// What the bot carries by itself, kept while its body holds another
+    /// weapon (`weapon_swap`).
+    own_loadout: Option<replication::CharacterLoadout>,
     pub(super) traffic_yield: Option<crate::bot_traffic_flow::Yield>,
     pub(super) traffic_yield_cursor: usize,
     pub(super) traffic_progress: Option<crate::bot_traffic_flow::Progress>,
@@ -717,6 +720,24 @@ impl BotRegistry {
     }
 }
 impl WorldBot {
+    /// Leave another weapon with this body; the bot's own kit is kept.
+    pub(crate) fn carry_single_inventory(&mut self, kit: replication::CharacterLoadout) {
+        let own = std::mem::replace(&mut self.target.loadout, kit);
+        self.own_loadout.get_or_insert(own);
+        self.firearm = Default::default();
+    }
+    /// A new life has the bot's own kit, under a version its clients have not
+    /// seen yet.
+    fn take_back_own_loadout(&mut self) {
+        let Some(own) = self.own_loadout.take() else {
+            return;
+        };
+        let left = std::mem::replace(&mut self.target.loadout, own);
+        let update_id = replication::next_inventory_update_id(left.handle.update_id);
+        let kit = &mut self.target.loadout;
+        kit.handle.update_id = update_id;
+        kit.primary.inventory_update_id = update_id;
+    }
     pub(super) fn has_supply_action(&self) -> bool {
         self.resupply.is_some() || self.resupply_seek.is_some() || self.resupply_planning.is_some()
     }
@@ -2192,6 +2213,7 @@ impl<W: Write> Engine<W> {
                 bot.yaw = bot.descent.and(drop_zone).map_or(0, |(_, yaw)| yaw);
                 bot.damage_revision = 0;
                 bot.firearm = Default::default();
+                bot.take_back_own_loadout();
                 bot.resupply = None;
                 bot.resupply_seek = None;
                 bot.resupply_planning = None;
@@ -4156,6 +4178,7 @@ impl<W: Write> Engine<W> {
                     slot: slot_index,
                     role_slot,
                     kit,
+                    own_loadout: None,
                     traffic_yield: None,
                     traffic_yield_cursor: 0,
                     traffic_progress: None,
