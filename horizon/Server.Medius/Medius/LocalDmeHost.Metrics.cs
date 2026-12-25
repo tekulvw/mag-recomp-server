@@ -21,6 +21,14 @@ namespace Server.Medius
             set => _metricsWorld = value;
         }
 
+        /// <summary>Adds the humans waiting in this world's own queue, by game type.</summary>
+        public void CountQueued(int[] byGameType)
+        {
+            lock (_gate)
+                foreach (var ticket in _humanQueue.Snapshot())
+                    if (ticket.Value.Alive) byGameType[ticket.Human.GameType] += ticket.Human.Size;
+        }
+
         /// <summary>Called with _gate held before humans are accepted. A match starts with the first of
         /// them: a world whose humans all left forms a new match for the next one.</summary>
         void NoteMatchAdmission()

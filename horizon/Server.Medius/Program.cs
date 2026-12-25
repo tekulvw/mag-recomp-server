@@ -470,7 +470,7 @@ namespace Server.Medius
             string markers = MagAdminOperations.MarkerDirectory();
             // Like the status, a scrape reads the registry or local world as it is then.
             _metricsEndpoint = new MagMetricsEndpoint(listen,
-                () => MagMetrics.Capture(WorldRegistry, LocalDme, DmePortBudget, markers, DateTime.UtcNow, MagMetrics.MediusVersion()), message => Logger.Warn(message));
+                () => MagMetrics.Capture(WorldRegistry, LocalDme, LocalWorlds, DmePortBudget, markers, DateTime.UtcNow, MagMetrics.MediusVersion()), message => Logger.Warn(message));
             _metricsEndpoint.Start();
             Logger.Info($"Metrics listening on {_metricsEndpoint.LocalEndPoint}.");
         }

@@ -41,6 +41,7 @@ internal static class MetricsChecks
         metrics.RoundTrip("a\"b\\c\nd", TimeSpan.FromSeconds(9));
         metrics.MatchFinished("sabotage", 0, "defender_victory", TimeSpan.FromMinutes(12));
         metrics.MatchFinished("sabotage", 0, "defender_victory", null);
+        metrics.MatchFinished("escalation", 4, "team_2_victory", null);
         metrics.QueueWait(5, TimeSpan.FromSeconds(20), 3);
         metrics.Admission("sabotage", 2);
         metrics.Released("sabotage", false, "transport_closed");
@@ -56,6 +57,7 @@ internal static class MetricsChecks
             Math.Abs(Value(text, $"mag_player_round_trip_seconds_sum{{{world}}}") - 9.06) < 1e-9, "Round trips fill cumulative buckets");
         Check(Value(text, "mag_matches_finished_total{world=\"sabotage\",mode=\"sabotage\",winner=\"defender\"}") == 2 &&
             Value(text, "mag_match_duration_seconds_count{world=\"sabotage\",mode=\"sabotage\"}") == 1, "A match of unknown length still counts");
+        Check(Value(text, "mag_matches_finished_total{world=\"escalation\",mode=\"escalation\",winner=\"team_2\"}") == 1, "A three-faction match names its winning team");
         Check(Value(text, "mag_queue_wait_seconds_count{mode=\"interdiction\"}") == 3, "A party waits once per human");
         Check(Value(text, "mag_admissions_total{world=\"sabotage\",result=\"refused\"}") == 1 &&
             Value(text, "mag_player_releases_total{world=\"sabotage\",phase=\"match\",reason=\"transport_closed\"}") == 1, "Admissions and releases");
@@ -96,10 +98,34 @@ internal static class MetricsChecks
             Value(text, "mag_match_humans{world=\"domination\",mode=\"domination\",side=\"defender\"}") == 4 &&
             Value(text, "mag_match_bots{world=\"domination\",mode=\"domination\"}") == 247 &&
             !text.Contains("mag_match_bots{world=\"sabotage\""), "Match gauges exist only for a running match");
+        var three = new MagWorldStatus("escalation", "open", new[] { 4 }, 32,
+            new MagWorldMatchStatus("synthetic-three", 4, 0, 1, 6, 3, 2, 32, 90, 96, FactionHumans: new[] { 3, 2, 1 }), 0);
+        var teams = MagMetrics.RenderStatus(new[] { three }, new int[3], 6, ports, null);
+        Check(Value(teams, "mag_match_humans{world=\"escalation\",mode=\"escalation\",side=\"team_0\"}") == 3 &&
+            Value(teams, "mag_match_humans{world=\"escalation\",mode=\"escalation\",side=\"team_2\"}") == 1 && !teams.Contains("side=\"attacker\""),
+            "A three-faction match reports every team and no attacker");
         Check(!text.Contains("synthetic-profile"), "Match identity stays out of the metrics");
         Format(text);
         var unknown = MagMetrics.RenderStatus(Array.Empty<MagWorldStatus>(), new int[3], null, MagDmePortBudget.Unbounded(), null);
         Check(!unknown.Contains("\nmag_players_online ") && !unknown.Contains("\nmag_dme_ports_capacity "), "Unknown values are absent, not zero");
+    }
+
+    /// <summary>An extra 2.12 world has no worker ID: starting it names it, so it is not counted as the main world.</summary>
+    public static void ExtraWorldNames()
+    {
+        var loopback = new LocalDmeHostOptions(20231, 1, 1, 32, new[] { 0, 0 }, null, IPAddress.Loopback, 10073);
+        // Never read or written: no character joins.
+        var store = new LocalCharacterStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "characters.json"));
+        LocalDmeHost Host(LocalDmeHostOptions options) => new(new GameplayBridge("127.0.0.1", 9), store, options);
+        LocalDmeHost extra = null;
+        var worlds = new MagLocalGameplayWorlds(Host(loopback), new[] { new MagExtraWorldSpec(1, "acquisition", () => extra = Host(loopback)) },
+            20231, IPAddress.Loopback, 1793, null);
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var started = ((Array)typeof(MagLocalGameplayWorlds).GetField("_extras", hidden)!.GetValue(worlds)!).GetValue(0);
+        typeof(MagLocalGameplayWorlds).GetField("_manager", hidden)!.SetValue(worlds, new Server.Dme.MediusManager(20231) { LocalOnly = true });
+        // Its worker cannot be reached, so the start fails after the world is named.
+        ((Task)typeof(MagLocalGameplayWorlds).GetMethod("StartExtraAsync", hidden)!.Invoke(worlds, new[] { started })!).GetAwaiter().GetResult();
+        Check(extra?.MetricsWorld == "acquisition" && worlds.Main.MetricsWorld == "gameplay", "An extra world was counted as the main world");
     }
 
     public static void Endpoint() => EndpointAsync().GetAwaiter().GetResult();

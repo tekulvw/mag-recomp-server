@@ -64,7 +64,7 @@ internal static partial class LeadershipProgressionChecks
 
             Check(Counted("mag_admissions_total{world=\"first\",result=\"accepted\"}")==2&&Counted("mag_admissions_total{world=\"second\",result=\"accepted\"}")==2,"Accepted admissions were not counted per world");
             Check(Counted("mag_queue_wait_seconds_count{mode=\"domination\"}")==4,"Each admitted human's queue wait was not recorded once");
-            var live=MagMetrics.Capture(registry,null,null,null,DateTime.UtcNow,"1.2.3");
+            var live=MagMetrics.Capture(registry,null,null,null,null,DateTime.UtcNow,"1.2.3");
             Check(MetricsChecks.Value(live,"mag_match_humans{world=\"first\",mode=\"domination\",side=\"attacker\"}")+MetricsChecks.Value(live,"mag_match_humans{world=\"first\",mode=\"domination\",side=\"defender\"}")==2,"The running match's sides were not reported");
             await a.PublishAsync(TerminalReply("synthetic-registry-first",a.Reservations.ToArray()));
             await Until(()=>hosts[0].GetAccountOwnership("alpha")==LocalDmeAccountOwnership.Terminal);

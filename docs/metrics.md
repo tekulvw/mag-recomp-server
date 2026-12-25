@@ -38,18 +38,18 @@ A world steps only while Medius is subscribed to it, whether or not a match is r
 
 ## Medius
 
-`world` is the worker ID, or `gameplay` without a world registry. `mode` is the game type.
+`world` is the worker ID. Without a world registry it is `gameplay`, and each extra 2.12 world has its mode's name. `mode` is the game type.
 
 | Metric | Meaning |
 | --- | --- |
 | `mag_players_online` | Accounts holding a live login; absent when unknown |
-| `mag_queue_humans{mode}` | Humans waiting in the global queue |
+| `mag_queue_humans{mode}` | Humans waiting for a match, in the global queue or in the queues of separate worlds |
 | `mag_dme_ports_in_use`, `mag_dme_ports_capacity` | Game ports held, and available |
 | `mag_world_open{world,state}` | 1 while the world admits players; `state` is the [server status](admin-cli.md#admin-api) state |
-| `mag_match_humans{world,mode,side}`, `mag_match_bots{world,mode}` | The running match; absent without one |
+| `mag_match_humans{world,mode,side}`, `mag_match_bots{world,mode}` | The running match; absent without one. `side` takes the same values as `winner` |
 | `mag_player_round_trip_seconds{world}` (histogram) | Round-trip time of each player's game connection, sampled about every 5 seconds |
 | `mag_queue_wait_seconds{mode}` (histogram) | Time from joining the queue to being admitted. Cancelled waits are not included |
-| `mag_matches_finished_total{world,mode,winner}` | Matches that reached a result; `winner` is `attacker` or `defender` |
+| `mag_matches_finished_total{world,mode,winner}` | Matches that reached a result; `winner` is `attacker` or `defender`, or `team_0` to `team_2` in Escalation |
 | `mag_match_duration_seconds{world,mode}` (histogram) | Length of those matches, from the first human admitted to the result |
 | `mag_admissions_total{world,result}` | Humans offered to a world: `accepted`, `deferred` (they keep waiting) or `refused` |
 | `mag_admissions_unanswered_total{world}` | Admissions the worker never answered |
@@ -60,6 +60,8 @@ A world steps only while Medius is subscribed to it, whether or not a match is r
 
 Notes:
 
+- **Escalation** has three teams and no attacker. Its teams are numbered in the map's order, so the same number is not
+  the same faction on every map.
 - **Round trips** are timed with the server's clock from sending an echo to receiving its answer over the game's TCP
   connection, so they include the client's own delay in answering. The echo itself is unchanged.
 - **A match everyone leaves** never reaches a result Medius sees, so it is not counted as finished. The next human to join

@@ -57,7 +57,13 @@ namespace Server.Medius
         /// <param name="length">Null when no human admission started the match's clock.</param>
         public void MatchFinished(string world, int gameType, string reason, TimeSpan? length)
         {
-            string winner = reason switch { "attacker_victory" => "attacker", "defender_victory" => "defender", _ => "unknown" };
+            string winner = reason switch
+            {
+                "attacker_victory" => "attacker", "defender_victory" => "defender",
+                // A three-faction match has no attacker: its teams are numbered in the map's order.
+                "team_0_victory" => "team_0", "team_1_victory" => "team_1", "team_2_victory" => "team_2",
+                _ => "unknown",
+            };
             Add(_matches, 1, ("world", world), ("mode", Mode(gameType)), ("winner", winner));
             if (length is TimeSpan known) Observe(_matchLengths, known.TotalSeconds, ("world", world), ("mode", Mode(gameType)));
         }
@@ -76,7 +82,7 @@ namespace Server.Medius
         /// <summary>A mode's label: the portal's names for the game types, else the number.</summary>
         public static string Mode(int gameType) => gameType switch
         {
-            0 => "sabotage", 1 => "acquisition", 2 => "domination", 4 => "escalation", 5 => "interdiction",
+            0 => "sabotage", 1 => "acquisition", 2 => "domination", 3 => "suppression", 4 => "escalation", 5 => "interdiction",
             _ => gameType.ToString(CultureInfo.InvariantCulture),
         };
 
@@ -163,15 +169,17 @@ namespace Server.Medius
             Gauge("mag_world_open", "1 while the world admits players; the state label says why not.",
                 worlds.Select(world => (Labels(("world", world.WorkerId), ("state", world.State)), world.State == MagServerStatus.Open ? 1d : 0d)));
             var running = worlds.Where(world => world.Match != null).ToArray();
-            Gauge("mag_match_humans", "Humans in the running match, by side.", running.SelectMany(world => new[]
-            {
-                (Labels(("world", world.WorkerId), ("mode", Mode(world.Match.GameType)), ("side", "attacker")), (double)world.Match.AttackingHumans),
-                (Labels(("world", world.WorkerId), ("mode", Mode(world.Match.GameType)), ("side", "defender")), (double)world.Match.DefendingHumans),
-            }));
+            Gauge("mag_match_humans", "Humans in the running match, by side; a three-faction match has team_0 to team_2.",
+                running.SelectMany(world => Sides(world.Match).Select(side =>
+                    (Labels(("world", world.WorkerId), ("mode", Mode(world.Match.GameType)), ("side", side.Name)), (double)side.Humans))));
             Gauge("mag_match_bots", "Bots filling the running match.", running.Select(world =>
                 (Labels(("world", world.WorkerId), ("mode", Mode(world.Match.GameType))), (double)world.Match.Bots)));
             return text.ToString();
         }
+
+        static IEnumerable<(string Name, int Humans)> Sides(MagWorldMatchStatus match) =>
+            match.FactionHumans?.Select((humans, team) => ("team_" + team, humans)) ??
+            new[] { ("attacker", match.AttackingHumans), ("defender", match.DefendingHumans) };
 
         /// <summary>The bundled Medius version; null when its notes cannot be read.</summary>
         public static string MediusVersion()
@@ -180,13 +188,19 @@ namespace Server.Medius
             catch (Exception error) when (error is System.IO.InvalidDataException || error is System.IO.IOException || error is UnauthorizedAccessException) { return null; }
         }
 
-        /// <summary>One scrape of this process: the totals and the configured registry's (or single world's) state.</summary>
-        public static string Capture(MagWorldRegistry registry, LocalDmeHost single, MagDmePortBudget ports, string markerDirectory, DateTime now, string mediusVersion)
+        /// <summary>One scrape of this process: the totals and the state of the configured registry, the
+        /// local worlds by game type, or the single world.</summary>
+        public static string Capture(MagWorldRegistry registry, LocalDmeHost single, MagLocalGameplayWorlds local, MagDmePortBudget ports, string markerDirectory, DateTime now, string mediusVersion)
         {
             ports ??= MagDmePortBudget.Unbounded();
-            var worlds = registry?.StatusWorlds() ?? (single == null ? Array.Empty<MagWorldStatus>()
+            // Without a registry each world queues its own players.
+            var queued = registry?.QueuedByGameType() ?? new int[MagMatchProfile.InterdictionGameType + 1];
+            if (registry == null)
+                foreach (var host in local?.AdminGameplayHosts().Select(world => world.Host) ?? (single == null ? Array.Empty<LocalDmeHost>() : new[] { single }))
+                    host.CountQueued(queued);
+            var worlds = registry?.StatusWorlds() ?? local?.StatusWorlds(ports.Capacity) ?? (single == null ? Array.Empty<MagWorldStatus>()
                 : new[] { MagServerStatus.Describe("gameplay", false, single.GetPlacement(), ports.Capacity) });
-            return RenderStatus(worlds, registry?.QueuedByGameType() ?? new int[3], MagServerStatus.PlayersOnline(markerDirectory, now), ports, mediusVersion) +
+            return RenderStatus(worlds, queued, MagServerStatus.PlayersOnline(markerDirectory, now), ports, mediusVersion) +
                 Shared.Render();
         }
     }
