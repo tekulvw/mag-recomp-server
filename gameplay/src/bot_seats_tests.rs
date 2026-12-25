@@ -929,13 +929,27 @@ fn dead_and_out(engine: &Engine<Vec<u8>>, bot: u16) {
     assert_eq!((dead.health, dead.seat), (0, None));
     assert!(dead.downed.is_none());
     assert_eq!(shown_state(engine, bot).0, 7);
+    // Its body lies outside, not at the gun: people take its weapon there.
+    beside_the_exit(dead.target.runtime.unwrap().position);
+}
+
+/// The exit, or a place next to it if somebody lies there.
+fn beside_the_exit(at: replication::CharacterPosition) {
+    assert!(
+        at.y == EXIT.y && (at.x - EXIT.x).hypot(at.z - EXIT.z) < 2.,
+        "{at:?}"
+    );
 }
 
 /// A death at a hospital exit: (character, hospital, owner, turret owner).
-fn seated_death(update: &Terminal) -> (u16, u16, u16, u16) {
+fn seated_death(engine: &Engine<Vec<u8>>, update: &Terminal) -> (u16, u16, u16, u16) {
     assert_eq!(update.state.unwrap().state, 7);
     assert_eq!(update.health, Some(0));
-    assert_eq!(update.position, Some(EXIT));
+    beside_the_exit(update.position.unwrap());
+    // The server has a bot's body where the clients have it.
+    if let Some(bot) = engine.bot_registry.bots.get(&update.character) {
+        assert_eq!(update.position, Some(bot.target.runtime.unwrap().position));
+    }
     assert!(update.yaw.is_some());
     let (index, owner, turret) = update.bunker.unwrap();
     (update.character, index, owner, turret)
@@ -976,7 +990,10 @@ fn a_destroyed_bunker_kills_its_bots_and_credits_the_attacker() {
     };
     // The lowest index left inside owns the hospital: the player's is 0.
     assert_eq!(
-        deaths.iter().map(seated_death).collect::<Vec<_>>(),
+        deaths
+            .iter()
+            .map(|death| seated_death(&engine, death))
+            .collect::<Vec<_>>(),
         [
             (bot, 5, player, u16::MAX),
             (mate, 5, player, u16::MAX),
@@ -986,6 +1003,49 @@ fn a_destroyed_bunker_kills_its_bots_and_credits_the_attacker() {
     // Once, for the clients that were told of no death.
     assert!(ownership.state.is_none());
     assert_eq!(ownership.bunker, Some((5, 0x105, u16::MAX)));
+}
+
+/// Where people can take a dead enemy's weapon (`weapon_scavenge`), clients are
+/// told which deaths are final, but the dead player's own keeps the plain one.
+#[test]
+fn deaths_in_a_bunker_are_shown_as_final_where_weapons_can_be_taken() {
+    let (mut engine, bot, mate) = crewed();
+    let config = engine.v212.map(|dialect| dialect.config());
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config
+            .unwrap_or_default()
+            .with_weapon_scavenge(Some("prompt"))
+            .unwrap(),
+    ));
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    let other = crate::bot_crews::tests::join(&mut engine, player + 1);
+    for known in [bot, mate] {
+        engine.bot_registry.known_for_test(&other).insert(known);
+    }
+    engine.peers.get_mut(&other).unwrap().pending_shared.clear();
+    clear_queue(&mut engine);
+    let mut native = engine.owned_acquisition_characters();
+    engine
+        .stage_bunker_occupants(5, character(other_side(bot)), None, &mut native, at(1000))
+        .unwrap();
+    let stages = |actor: &Active| {
+        let updates = actor.pending_shared.iter();
+        updates
+            .filter_map(|wire| crate::seated_death::tests::decode(wire, engine.wire_profile))
+            .filter(|update| update.health == Some(0))
+            .map(|update| (update.character, update.state.unwrap().user_data))
+            .collect::<Vec<_>>()
+    };
+    let last = [3, 0, 0];
+    assert_eq!(
+        stages(engine.active.as_ref().unwrap()),
+        [(bot, last), (mate, last), (player, [0; 3])]
+    );
+    assert_eq!(
+        stages(&engine.peers[&other]),
+        [(bot, last), (mate, last), (player, last)]
+    );
 }
 
 #[test]
@@ -1035,7 +1095,7 @@ fn a_wrecked_turret_kills_only_its_bot_gunner() {
     assert!(passenger.health > 0 && passenger.seated());
     assert!(engine.active.as_ref().unwrap().life.is_alive());
     let told = queued(&engine);
-    assert_eq!(seated_death(&told[0]), (bot, 5, 0, u16::MAX));
+    assert_eq!(seated_death(&engine, &told[0]), (bot, 5, 0, u16::MAX));
     assert_eq!(told.len(), 2);
     // Nobody sits down at the wreck, and the passengers keep their seats.
     assert_eq!(
@@ -1141,7 +1201,7 @@ fn an_area_effect_that_kills_the_gunner_frees_its_seat_and_turret() {
         panic!("the ownership and the death")
     };
     assert_eq!(ownership.bunker, Some((5, 0, u16::MAX)));
-    assert_eq!(seated_death(death), (bot, 5, 0, u16::MAX));
+    assert_eq!(seated_death(&engine, death), (bot, 5, 0, u16::MAX));
 }
 
 #[test]
@@ -1164,7 +1224,7 @@ fn any_death_or_downing_of_a_seated_bot_frees_its_seat() {
         panic!("the ownership and the death")
     };
     assert_eq!(ownership.bunker, Some((5, 0x105, u16::MAX)));
-    assert_eq!(seated_death(death), (bot, 5, 0x105, u16::MAX));
+    assert_eq!(seated_death(&engine, death), (bot, 5, 0x105, u16::MAX));
 
     // A seated bot is never planned a downing; one that came anyway would
     // not keep the gun either.

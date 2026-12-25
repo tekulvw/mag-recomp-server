@@ -792,6 +792,44 @@ fn a_kill_is_credited_to_the_bot_with_the_turret_as_weapon() {
     }
 }
 
+/// A world that lets people take a dead enemy's weapon says which deaths are
+/// final (`weapon_scavenge`), also when a bunker's gun killed.
+#[test]
+fn a_kill_is_shown_as_final_where_weapons_can_be_taken() {
+    let (mut engine, bot, player) = manned();
+    let config = engine.v212.map(|dialect| dialect.config());
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config
+            .unwrap_or_default()
+            .with_weapon_scavenge(Some("prompt"))
+            .unwrap(),
+    ));
+    let watcher = crate::bot_crews::tests::join(&mut engine, player + 1);
+    let actor = engine.active.as_mut().unwrap();
+    let CharacterLife::Alive { generation, .. } = actor.life else {
+        unreachable!()
+    };
+    actor.life = CharacterLife::Alive {
+        generation,
+        health_quarter_points: 100,
+    };
+    clear_queue(&mut engine);
+    run(&mut engine, 1000, 12_000);
+    assert!(!engine.active.as_ref().unwrap().life.is_alive(), "{bot}");
+    let stage = |actor: &Active| {
+        let death = actor
+            .pending_shared
+            .iter()
+            .filter_map(|wire| crate::seated_death::tests::decode(wire, engine.wire_profile))
+            .find(|update| update.character == player && update.health == Some(0));
+        death.unwrap().state.unwrap().user_data
+    };
+    // Its own client keeps the plain death.
+    assert_eq!(stage(engine.active.as_ref().unwrap()), [0; 3]);
+    assert_eq!(stage(&engine.peers[&watcher]), [3, 0, 0]);
+}
+
 #[test]
 fn a_yielding_bot_does_not_fire_and_starts_a_new_reaction_when_back() {
     let (mut engine, bot, _) = manned();

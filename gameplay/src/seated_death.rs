@@ -108,10 +108,18 @@ impl<W: Write> Engine<W> {
         )
     }
 
-    /// [`Self::seated_death_exit`] for a bot.
-    fn seated_bot_death_exit(&self, index: u16) -> Option<replication::TerminalSeatExit> {
+    /// [`Self::seated_death_exit`] for a bot. One that is dead already lies at
+    /// its exit.
+    pub(crate) fn seated_bot_death_exit(
+        &self,
+        index: u16,
+    ) -> Option<replication::TerminalSeatExit> {
         let bot = self.bot_registry.bots.get(&index)?;
-        self.seat_exit(index, bot.tracked_pose(), bot.seat?.seat)
+        let mut exit = self.seat_exit(index, bot.tracked_pose(), bot.seat?.seat)?;
+        if bot.health == 0 {
+            (exit.position, exit.packed_yaw) = bot.tracked_pose()?;
+        }
+        Some(exit)
     }
 
     /// Resolve where `player`, a player or a bot, leaves `seat`: the family's

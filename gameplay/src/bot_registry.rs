@@ -726,6 +726,15 @@ impl BotRegistry {
     }
 }
 impl WorldBot {
+    /// Put the body of a bot that has just died in a seat where the update of
+    /// its death says it lies.
+    pub(crate) fn lie_at(&mut self, exit: &replication::TerminalSeatExit) {
+        if let Some(runtime) = &mut self.target.runtime {
+            runtime.position = exit.position;
+        }
+        self.target.position = exit.position;
+        self.yaw = exit.packed_yaw;
+    }
     /// Leave another weapon with this body; the bot's own kit is kept.
     pub(crate) fn carry_single_inventory(&mut self, kit: replication::CharacterLoadout) {
         let own = std::mem::replace(&mut self.target.loadout, kit);
@@ -1706,7 +1715,8 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
     /// [`Self::commit_planned_bot_damage`] without the seat, for a caller that
-    /// frees it and tells the clients itself.
+    /// frees it and tells the clients itself. The body of a bot that dies in a
+    /// seat lies at the exit its update names, where the clients put it.
     pub(crate) fn install_bot_damage(
         &mut self,
         id: u16,
@@ -1715,6 +1725,9 @@ impl<W: Write> Engine<W> {
         downed: Option<incapacitation::Downed>,
         now: Duration,
     ) -> Result<(), &'static str> {
+        let exit = (damage.health_quarter_points == 0)
+            .then(|| self.seated_bot_death_exit(id))
+            .flatten();
         if let Some(bot) = self.bot_registry.bots.get_mut(&id) {
             let mut runtime = bot.target.runtime.ok_or("bot_runtime_missing")?;
             if runtime.generation != generation
@@ -1793,6 +1806,9 @@ impl<W: Write> Engine<W> {
                 bot.target.pending_move = None;
             }
             bot.target.runtime = Some(runtime);
+            if let Some(exit) = exit {
+                bot.lie_at(&exit);
+            }
             return Ok(());
         }
         for a in self.active.iter_mut().chain(self.peers.values_mut()) {

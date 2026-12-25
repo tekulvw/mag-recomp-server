@@ -52,14 +52,17 @@ on foot with no reserve ammunition.
    and Helo fleet release on KillSelf. These follow the terminal update in the
    same event.
 
-A bot can hold a hospital seat (`bot_seats.rs`), but nothing seats one in a
-running server yet. Its death there follows the same rules: the update comes
-from `Engine::character_damage_update` with the terminal exit above, and
-`Engine::release_bot_seat` then frees the seat and the turret grant and queues
-the hospital's ownership for every client. A destroyed hospital kills the bots
-in it with the players, in seat order, and queues the ownership once; a wrecked
-turret kills only its gunner. A bot replaced by a joining player frees its seat
-before it is removed. A match reset leaves no bot in a seat.
+A bot can hold a hospital seat (`bot_seats.rs`); only bot crews put one there
+([bot-crews.md](bot-crews.md)). Its death there follows the same rules: the update
+comes from `Engine::character_damage_update` with the terminal exit above, and
+`Engine::release_bot_seat` frees the seat and the turret grant and queues the
+hospital's ownership for every client. Unlike a player's, that ownership usually
+reaches clients before the death, which names the same ownership again. How a client
+shows this is not confirmed. On the server the body lies at the exit in the update, so
+people take its weapon where they see it. A destroyed hospital kills the bots in it
+with the players, in seat order, and queues the ownership once; a wrecked turret kills
+only its gunner. A bot replaced by a joining player frees its seat before it is
+removed. A match reset leaves no bot in a seat.
 
 ## Checks
 
