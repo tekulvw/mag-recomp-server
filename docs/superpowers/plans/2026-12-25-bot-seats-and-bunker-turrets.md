@@ -432,6 +432,12 @@ Picking and walking:
 - The bot boards when it is within mount range (`within_mount_range`) or within 1.5 m of its goal. The exit counts because a turret's mount point can be too high to reach from the ground, while retail itself moves people between that exit and the seat.
 - It never boards while a player wants the gun (Task 6). For players on foot it waits up to 10 s, then treats them as declined; while an entitled player is aboard it does not board at all, and no bot is sent, because the lab showed that the client cannot ask for a taken gun. `Duty::Open`'s `retry_at` does not cover this: ask `players_wanting`.
 - No progress for 6 s ends the walk. That bot is not tried again for this post in this life. After three different bots fail, the post rests for 60 s, recorded once as `bot_crew_unreachable`.
+- A bot that is off the navmesh, or on a component without an exit of the hospital, is not a candidate now: it is passed over without barring it, counting a failure or using a route try, and may go later in the same life.
+- Where a bot is means its body's current position (`runtime.position`), never `target.position`, which walking does not update.
+- A route that is too long, or that planning refuses for another reason, is no failure either: that bot is not planned for that gun again for 5 s, and then after the bots not yet tried. Only a walk that got stuck and a lasting refusal at the gun bar a bot and count.
+- When a walker's route has stopped and it cannot board, it is planned again from where it stands, at most once per second and within the two routes per tick; the 6 s without progress still end the walk.
+- A post that has been open, allowed and without a choice for 10 s writes one `bot_crew_unreachable` with the main reason and counts per cause, again only after the gun was manned or the main reason changed and at most once per 10 s, and never for a gun kept free for a player, a resting post or a wrecked turret.
+- A bot refused at the gun is released with the refusal's code and counts as a failed try, so a lasting refusal ends in the 60 s rest.
 - An emptied post is filled again after 10 s.
 - A squad that starts following its player leader's order releases its walker or gunner at the next crew tick. A bot is not released because its turret is about to fall.
 

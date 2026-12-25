@@ -103,24 +103,36 @@ and then four times a second.
 **Who goes.** A living bot on the ground, of the bunker's own side, without other
 work: not planting, disarming, guarding or repairing anything, not on its way to a
 patient or to supplies, not in a passage, seat or test hold, and not in a squad that is
-following its player leader's order. Among those the choice is, in this order:
+following its player leader's order. It must also be able to walk there now: at least
+one place people get out of the bunker at is within 120 m and on the floor it stands
+on, without a zipline, ladder or drop between. A bot still up at its spawn is passed
+over, not given up: it may go once it is down. Among the rest the choice is, in this
+order:
 
 1. a bot whose life began at that bunker,
 2. a bot without a medkit,
-3. the bot nearest to a place people get out of the bunker at.
+3. the bot nearest to such a place.
 
-A squad gives a second gunner only when no other squad can give one.
+All of this goes by where the bot is now, not by where its life began. A squad gives a
+second gunner only when no other squad can give one.
 
 **The way there.** The bot walks to the nearest of those places it can reach on foot,
 at most **120 m**, never through a zipline, ladder or drop. It boards as soon as it is
 within reach of a place to board, or within 1.5 m of where it was going: some guns are
 too high to reach from the ground. On the way it takes no other work and no cover.
-It still stops to fight.
+It still stops to fight. When its route ends early, because something is in its way, it
+plans another from where it stands, at most once a second.
 
-**When it does not get there.** A bot that gets no nearer for **6 seconds** gives up,
-and is not sent to that gun again in its present life. Stopping to fight does not
-count. After three different bots failed, or had no way there, the gun is left for
-**60 seconds**.
+At most two routes are planned in one tick, for all guns together. A bot whose way turns
+out to be longer than 120 m, or that has none, is no choice for that gun for the next
+**5 seconds**, and is then looked at again after the bots not yet tried. It has not
+failed: it may be nearer later.
+
+**When it does not get there.** A bot that gets no nearer for **6 seconds** gives up.
+Stopping to fight does not count. It has failed, as has a bot that is refused at the
+gun. A bot that failed is not sent to that gun again in its present life. After a
+refusal the next bot sets out **10 seconds** later at the earliest. After three
+different bots failed, the gun is left for **60 seconds**.
 
 **What ends it.** A walker or gunner goes back to its other work when its squad starts
 to follow its player leader's order, whatever the order is, when it changes side, and
@@ -131,8 +143,8 @@ turned back at the next look. A wrecked turret gets one once it works again.
 Once a turret has been taken about 200 times, by players or bots, since it was last
 reset, bots leave it to players.
 
-Two cases leave a gun empty without a record: every free bot of that side is more
-than 120 m away, or fewer than three bots are free for it and all of them failed.
+A gun that wants a bot and has had none to send for **10 seconds** says why in a
+`bot_crew_unreachable` record.
 
 ### What a server operator sees
 
@@ -153,16 +165,39 @@ than 120 m away, or fewer than three bots are free for it and all of them failed
   | `squad_order` | its squad follows its player leader's order |
   | `side_changed` | it no longer belongs to the bunker's side |
   | `gun_unavailable` | the turret is wrecked, or no bot can have it now |
+  | `gun_refused` | it reached the gun and was refused it; `code` says why |
   | `player_took_gun`, `player_aboard` | a player has the gun, or is aboard while the bot was on its way |
   | `no_progress` | it got no nearer for 6 seconds |
   | `died`, `removed`, `left_bunker` | it died, a joining player has its place, or it was out of the bunker when its 10 seconds were over |
   | `other_work`, `dev_hold`, `dev_placement` | it was given something else, or the test-only placement file moved it or sent another bot |
   | `match_ended` | the match was over before it arrived |
 
-- `bot_crew_unreachable`, once each time a gun is left for a minute: `bunker_index`,
-  `rest_ms` and `failures`, the three bots with a `reason` each: `no_progress`,
-  `bot_off_navmesh`, `no_exit_on_foot`, `route_through_passage`, `route_too_long`,
-  `exit_off_navmesh`, or the route planner's own code.
+- `bot_crew_unreachable`, with `bunker_index` and a `reason`, in two cases:
+  - Three bots failed and the gun is left for a minute: `reason` is `tries_failed`, with
+    `rest_ms` and `failures`, the three bots with a `reason` each: `no_progress`, or the
+    code of a refusal at the gun.
+  - The gun has wanted a bot for 10 seconds and there was none to send. `open_ms` is
+    how long, `candidates` how many bots the bunker's side has, and `dropped` how many of
+    them were out for each cause below. `reason` is the most common cause; of two as
+    common, the one further down.
+
+    | Cause | |
+    |---|---|
+    | `dead` | dead or downed |
+    | `busy` | has other work, is at or on its way to a gun, is held, or is off the ground |
+    | `squad_order` | its squad follows its player leader's order |
+    | `barred` | failed to get to this gun in its present life; `barred_for` counts what for |
+    | `too_far` | every place to get out at is more than 120 m away |
+    | `no_navmesh` | the server has no navmesh for this map; always the `reason` then |
+    | `off_navmesh` | stands where the navmesh has no floor |
+    | `no_exit_on_foot` | no place to get out at is on the floor it stands on |
+    | `route_too_long` | the way there is longer than 120 m |
+    | `route_through_passage`, `exit_off_navmesh`, or the route planner's own code | no other way there was found |
+
+    With no bots on that side, `reason` is `no_bots`. It is recorded once, and again only
+    after a bot had the gun or when the `reason` is another, at most every 10 seconds. A
+    gun kept free for a player, one left for a minute and one whose turret is wrecked have
+    no such record, and neither has one bots leave to players after about 200 grants.
 - `bot_seat`, for every seat a bot takes, changes or leaves: `object_index` (the
   bot), `generation` (its life), `bunker_index`, `from_seat` and `to_seat` (0 is
   the gun, `null` is on foot), `reason`, `exit` and, when it boards, `ended` (the

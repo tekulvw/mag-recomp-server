@@ -31,6 +31,8 @@ fn manned(game_type: u8) -> (World, u16) {
     let (mut engine, bot) = fixture(game_type);
     walk(&mut engine, 20.);
     engine.build_posts();
+    // Nobody is to be sent to the other gun, or to be missed there.
+    engine.bot_crews.posts.retain(|post| post.seat == GUN);
     man(&mut engine, bot, 900);
     clear_queue(&mut engine);
     (engine, bot)
@@ -806,7 +808,7 @@ fn a_bot_that_had_to_get_out_stays_out_while_players_are_aboard() {
     // It is at work, and the post has no bot, also once a seat is free.
     assert!(matches!(duty(&engine), Duty::Open { .. }));
     leave(&mut engine, 30_000);
-    keeps_off(&mut engine, bot, None, 30_050, 45_000);
+    keeps_off(&mut engine, bot, None, 30_050, 40_000);
     assert!(!turret(&engine, 5).has_grant());
 }
 
@@ -2541,12 +2543,14 @@ fn a_walk_ends_the_bots_cover_in_its_own_record() {
             generation: bot_life(&engine, bot),
         },
         squad: 16,
+        again: false,
         from_elsewhere: true,
         medic: false,
+        goal: position([22., 0., 20.]),
         distance_m: 1.,
     };
     let sent = engine.send_gunner(&mut post, &choice, &mesh, at(2000), 1);
-    assert_eq!(sent, Ok(true), "{:?}", post.failures);
+    assert_eq!(sent, Ok(true), "{:?}", post.no_route);
     assert!(engine.bot_cover.episode(bot).is_none());
     let row = records(&engine, "bot_crew_assigned").pop().unwrap();
     assert_eq!(row["ended"][0]["op"], "bot_cover_end");
@@ -2656,44 +2660,46 @@ fn stand_walker(engine: &mut World, bot: u16, to: [f32; 3]) {
     runtime.physics_motion.as_mut().unwrap().position = to.map(f64::from);
 }
 
+/// Hospital 5 on an island of its own.
+const ISLAND: &[[f32; 4]] = &[[1., 40., 59., 59.], [15., 15., 30., 30.]];
+/// Hospital 5 behind three long corridors.
+const MAZE: &[[f32; 4]] = &[
+    [1., 48., 59., 52.],
+    [55., 38., 59., 52.],
+    [1., 38., 59., 42.],
+    [1., 28., 5., 42.],
+    [1., 28., 59., 32.],
+    [55., 18., 59., 32.],
+    [15., 18., 59., 22.],
+];
+
 #[test]
-fn a_gun_no_bot_can_walk_to_is_unreachable_and_says_why() {
-    // The bunker is on an island of its own, or behind three long corridors.
+fn a_way_that_is_too_long_is_no_failure_and_is_planned_again_after_five_seconds() {
     let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.), (19, 8., 50.)];
-    let island: &[[f32; 4]] = &[[1., 40., 59., 59.], [15., 15., 30., 30.]];
-    let maze: &[[f32; 4]] = &[
-        [1., 48., 59., 52.],
-        [55., 38., 59., 52.],
-        [1., 38., 59., 42.],
-        [1., 28., 5., 42.],
-        [1., 28., 59., 32.],
-        [55., 18., 59., 32.],
-        [15., 18., 59., 22.],
-    ];
-    for (patches, reason) in [(island, "no_exit_on_foot"), (maze, "route_too_long")] {
-        let mut engine = staffed_on(2, &bots, patches);
-        destroy(&mut engine, 6);
-        // Two are tried in a tick.
-        tick(&mut engine, 1000);
-        assert_eq!(post(&engine, 5).failures.len(), 2);
-        assert!(records(&engine, "bot_crew_unreachable").is_empty());
-        tick(&mut engine, 1050);
-        let row = &records(&engine, "bot_crew_unreachable")[0];
-        let failures = row["failures"].as_array().unwrap();
-        assert_eq!(failures.len(), 3);
-        assert!(failures.iter().all(|f| f["reason"] == reason), "{row}");
-        tick(&mut engine, 1100);
-        assert_eq!(open_from(&engine), at(61_050));
-        assert_eq!(records(&engine, "bot_crew_unreachable").len(), 1);
-        assert!(records(&engine, "bot_crew_assigned").is_empty());
-        assert!(
-            engine
-                .bot_registry
-                .bots
-                .keys()
-                .all(|&bot| at_work(&engine, bot))
-        );
+    let mut engine = staffed_on(2, &bots, MAZE);
+    destroy(&mut engine, 6);
+    ticks(&mut engine, 1000, 3000);
+    // One gets nearer, but its way is not planned again before its time.
+    put(&mut engine, 20, [20., 0.005, 30.]);
+    ticks(&mut engine, 3000, 6000);
+    assert!(records(&engine, "bot_crew_assigned").is_empty());
+    ticks(&mut engine, 6000, 6300);
+    assert_eq!(walker(&engine, 5), Some(20));
+    assert!(post(&engine, 5).failures.is_empty() && post(&engine, 5).unfit.is_empty());
+    // With nobody nearer the gun stays open, and says why once.
+    let mut engine = staffed_on(2, &bots, MAZE);
+    destroy(&mut engine, 6);
+    for ms in (1000..100_000).step_by(50) {
+        tick(&mut engine, ms);
+        assert!(open_from(&engine) <= at(ms), "no rest");
     }
+    let [(reason, when, 4, dropped)] = &empty(&engine)[..] else {
+        panic!("{:?}", empty(&engine))
+    };
+    assert_eq!(reason, "route_too_long");
+    assert_eq!(dropped, &json!({"route_too_long":4}));
+    assert!((11_000..=11_250).contains(when), "{when}");
+    assert!(records(&engine, "bot_crew_assigned").is_empty());
 }
 
 #[test]
@@ -3143,12 +3149,10 @@ fn a_step_that_cannot_be_recorded_is_not_taken() {
             (engine, now + 50)
         }),
         ("bot_crew_unreachable", || {
-            let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.)];
-            let patches = [[1., 40., 59., 59.], [15., 15., 30., 30.]];
-            let mut engine = staffed_on(2, &bots, &patches);
+            let mut engine = staffed(2, &[]);
             destroy(&mut engine, 6);
             tick(&mut engine, 1000);
-            (engine, 1050)
+            (engine, 11_000)
         }),
     ];
     for (op, prepare) in steps {
@@ -3163,4 +3167,458 @@ fn a_step_that_cannot_be_recorded_is_not_taken() {
         tick(&mut engine, now);
         assert_eq!(records(&engine, op).len(), rows + 1, "{op}");
     }
+}
+
+/// Put `bot` at `to`, on foot, with nothing begun there.
+fn put(engine: &mut World, bot: u16, to: [f32; 3]) {
+    stand_walker(engine, bot, to);
+    let target = &mut engine.bot_registry.bots.get_mut(&bot).unwrap().target;
+    target.stop_registry_move();
+    target.runtime.as_mut().unwrap().navigation_waypoint = 0;
+}
+
+#[test]
+fn bots_that_cannot_walk_there_now_use_up_no_try_and_may_go_later() {
+    // Three stand on a ledge, or off the mesh, and are the first choice: they
+    // began their lives at the bunker. The fourth is on the bunker's floor.
+    let ledges = [
+        [[5., 50.], [6., 50.], [7., 50.]],
+        [[5., 5.], [6., 5.], [7., 5.]],
+    ];
+    for ledge in ledges {
+        let mut bots: Vec<_> = (16..)
+            .zip(ledge)
+            .map(|(squad, [x, z])| (squad, x, z))
+            .collect();
+        bots.push((19, 28., 28.));
+        let mut engine = staffed_on(2, &bots, ISLAND);
+        destroy(&mut engine, 6);
+        for bot in 20..23 {
+            engine.bot_registry.bots.get_mut(&bot).unwrap().life_spawn = Some(1);
+        }
+        tick(&mut engine, 1000);
+        assert_eq!(walker(&engine, 5), Some(23), "at the first look");
+        assert!(post(&engine, 5).failures.is_empty() && post(&engine, 5).unfit.is_empty());
+        // Without it nobody can go, however often the post looks.
+        order(&mut engine, 19);
+        for ms in (1050..60_000).step_by(50) {
+            tick(&mut engine, ms);
+            assert!(open_from(&engine) <= at(ms), "no rest");
+        }
+        // One of them gets down.
+        put(&mut engine, 21, [28., 0.005, 27.]);
+        tick(&mut engine, 60_250);
+        assert_eq!(walker(&engine, 5), Some(21));
+        assert_eq!(records(&engine, "bot_crew_assigned").len(), 2);
+    }
+}
+
+/// The records of guns left empty: reason, when, candidates and how many of
+/// them dropped out for each cause.
+fn empty(engine: &World) -> Vec<(String, u64, u64, serde_json::Value)> {
+    records(engine, "bot_crew_unreachable")
+        .iter()
+        .map(|row| {
+            assert_eq!(row["bunker_index"], 5);
+            (
+                row["reason"].as_str().unwrap().to_owned(),
+                row["timestamp_ms"].as_u64().unwrap(),
+                row["candidates"].as_u64().unwrap(),
+                row["dropped"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// Tick every 50 ms from `from` until just before `to`.
+fn ticks(engine: &mut World, from: u64, to: u64) {
+    for ms in (from..to).step_by(50) {
+        tick(engine, ms);
+    }
+}
+
+#[test]
+fn a_gun_nobody_can_be_sent_to_says_why_once() {
+    type Change = fn(&mut World);
+    let floor: &[[f32; 4]] = &[[1., 1., 59., 59.]];
+    let cases: [(&str, &[[f32; 4]], Change); 8] = [
+        ("no_navmesh", floor, |engine| engine.navmesh_world = None),
+        ("dead", floor, |engine| {
+            for bot in engine.bot_registry.bots.values_mut() {
+                bot.health = 0;
+            }
+        }),
+        ("busy", floor, |engine| {
+            for bot in engine.bot_registry.bots.values_mut() {
+                bot.task.operator = true;
+            }
+        }),
+        ("squad_order", floor, |engine| {
+            order(engine, 16);
+            order(engine, 17);
+        }),
+        ("too_far", floor, |engine| {
+            place_exit(engine, 5, [20., 0., 190.])
+        }),
+        ("no_exit_on_foot", ISLAND, |_| {}),
+        ("off_navmesh", &[[15., 15., 30., 30.]], |_| {}),
+        ("no_bots", floor, |engine| engine.bot_registry.bots.clear()),
+    ];
+    for (reason, patches, change) in cases {
+        let mut engine = staffed_on(2, &[(16, 5., 50.), (17, 6., 50.), (0, 55., 55.)], patches);
+        destroy(&mut engine, 6);
+        change(&mut engine);
+        ticks(&mut engine, 1000, 11_000);
+        assert_eq!(empty(&engine), [], "{reason}: not at once");
+        let written = engine.writer.len();
+        ticks(&mut engine, 11_000, 60_000);
+        let (candidates, dropped) = if reason == "no_bots" {
+            (0, json!({}))
+        } else {
+            (2, json!({reason:2}))
+        };
+        assert_eq!(
+            empty(&engine),
+            [(reason.to_owned(), 11_000, candidates, dropped)]
+        );
+        // That is all there is to say.
+        let line = std::str::from_utf8(&engine.writer[written..]).unwrap();
+        assert_eq!(line.lines().count(), 1, "{reason}");
+        assert_eq!(
+            records(&engine, "bot_crew_unreachable")[0]["open_ms"],
+            10_000
+        );
+    }
+}
+
+#[test]
+fn a_gun_whose_last_bots_all_failed_says_so() {
+    // Fewer than three, so the post does not rest.
+    let bots = [(16, 5., 50.), (17, 6., 50.)];
+    let mut engine = staffed(2, &bots);
+    destroy(&mut engine, 6);
+    ticks(&mut engine, 1000, 60_000);
+    let [(reason, when, 2, dropped)] = &empty(&engine)[..] else {
+        panic!("{:?}", empty(&engine))
+    };
+    assert_eq!((&reason[..], dropped), ("barred", &json!({"barred":2})));
+    assert!((23_000..=24_000).contains(when), "{when}");
+    let row = &records(&engine, "bot_crew_unreachable")[0];
+    assert_eq!(row["barred_for"], json!({"no_progress":2}));
+}
+
+#[test]
+fn an_empty_gun_speaks_again_when_the_reason_changes_or_after_it_was_manned() {
+    let mut engine = staffed(2, &[(16, 5., 50.), (17, 6., 50.), (18, 7., 50.)]);
+    destroy(&mut engine, 6);
+    let busy = |engine: &mut World, bots: &[u16]| {
+        for (id, bot) in &mut engine.bot_registry.bots {
+            bot.task.operator = bots.contains(id);
+        }
+        let ordered = &mut engine.bot_registry.director.squad_orders.ordered;
+        *ordered = (16..19)
+            .filter(|squad| !bots.contains(&(squad + 4)))
+            .collect();
+    };
+    let reasons = |engine: &World| -> Vec<(String, u64)> {
+        let rows = empty(engine).into_iter();
+        rows.map(|(reason, when, ..)| (reason, when)).collect()
+    };
+    busy(&mut engine, &[20, 21]);
+    ticks(&mut engine, 1000, 20_000);
+    let row = &empty(&engine)[0];
+    assert_eq!(
+        (&row.0[..], &row.3),
+        ("busy", &json!({"busy":2,"squad_order":1}))
+    );
+    // Other counts are no other reason.
+    busy(&mut engine, &[20, 21, 22]);
+    ticks(&mut engine, 20_000, 30_000);
+    assert_eq!(reasons(&engine).len(), 1);
+    busy(&mut engine, &[20]);
+    ticks(&mut engine, 30_000, 40_000);
+    let mut expected = vec![("busy".to_owned(), 11_000), ("squad_order".into(), 30_000)];
+    assert_eq!(reasons(&engine), expected);
+    // Back and forth every second: one record in 10 seconds at most.
+    for second in 40..80 {
+        let who: &[u16] = if second % 2 == 0 { &[20, 21] } else { &[20] };
+        busy(&mut engine, who);
+        ticks(&mut engine, second * 1000, second * 1000 + 1000);
+    }
+    let rows = reasons(&engine);
+    assert!(rows.len() > 2 && rows.len() <= 6, "{rows:?}");
+    for pair in rows.windows(2) {
+        assert!(pair[1].1 - pair[0].1 >= 10_000, "{rows:?}");
+        assert_ne!(pair[1].0, pair[0].0);
+    }
+    // Manned and empty again: the same reason is news.
+    busy(&mut engine, &[20, 21]);
+    ticks(&mut engine, 80_000, 95_000);
+    expected = reasons(&engine);
+    assert_eq!(expected.last().unwrap().0, "busy");
+    man(&mut engine, 22, 95_000);
+    tick(&mut engine, 95_050);
+    // The fixture's order takes the gunner away at once.
+    assert_eq!(bot_seat(&engine, 22), None);
+    ticks(&mut engine, 95_100, 130_000);
+    let rows = reasons(&engine);
+    assert_eq!(rows.len(), expected.len() + 1, "{rows:?}");
+    // The post opened after 10 seconds, and was empty for 10 more.
+    let (reason, when) = rows.last().unwrap();
+    assert_eq!(reason, "busy");
+    assert!((115_000..=115_300).contains(when), "{when}");
+
+    // So it is after a bot that went by itself.
+    let mut engine = staffed(2, &[(16, 22., 20.)]);
+    destroy(&mut engine, 6);
+    let operator = |engine: &mut World, on: bool| {
+        let bot = engine.bot_registry.bots.get_mut(&FIRST).unwrap();
+        bot.task.operator = on;
+    };
+    operator(&mut engine, true);
+    ticks(&mut engine, 1000, 20_000);
+    operator(&mut engine, false);
+    ticks(&mut engine, 20_000, 21_000);
+    assert_eq!(gunner(&engine, 5), Some(FIRST));
+    order(&mut engine, 16);
+    tick(&mut engine, 21_000);
+    let orders = &mut engine.bot_registry.director.squad_orders;
+    orders.ordered.clear();
+    operator(&mut engine, true);
+    ticks(&mut engine, 21_050, 60_000);
+    let rows = reasons(&engine);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|(reason, _)| reason == "busy"));
+}
+
+#[test]
+fn a_gun_that_is_kept_free_resting_or_wrecked_is_not_unreachable() {
+    type Change = fn(&mut World);
+    let cases: [(&str, Change); 3] = [
+        ("a player is aboard", |engine| {
+            board(engine, 5, 3, 900);
+        }),
+        ("a player has the gun", |engine| {
+            board(engine, 5, 0, 900);
+        }),
+        ("wrecked", wreck),
+    ];
+    for (what, change) in cases {
+        let mut engine = staffed(2, &[]);
+        destroy(&mut engine, 6);
+        change(&mut engine);
+        ticks(&mut engine, 1000, 40_000);
+        assert_eq!(empty(&engine), [], "{what}");
+    }
+    // The time it was not to be had does not count.
+    let mut engine = staffed(2, &[]);
+    destroy(&mut engine, 6);
+    ticks(&mut engine, 1000, 9_000);
+    board(&mut engine, 5, 3, 9_010);
+    ticks(&mut engine, 9_050, 12_000);
+    leave(&mut engine, 12_010);
+    walk_to(&mut engine, [55., 0., 5.]);
+    ticks(&mut engine, 12_050, 22_000);
+    assert_eq!(empty(&engine), []);
+    ticks(&mut engine, 22_000, 23_000);
+    assert_eq!(empty(&engine).len(), 1);
+    // Nor does it before the match, or once it is decided.
+    let mut engine = staffed(2, &[]);
+    engine.match_started = false;
+    ticks(&mut engine, 1000, 30_000);
+    engine.match_started = true;
+    ticks(&mut engine, 30_000, 35_000);
+    end_match(&mut engine);
+    ticks(&mut engine, 35_000, 60_000);
+    assert_eq!(empty(&engine), []);
+    let mut engine = staffed(2, &[]);
+    destroy(&mut engine, 6);
+    ticks(&mut engine, 1000, 9_000);
+    engine.match_started = false;
+    ticks(&mut engine, 9_000, 12_000);
+    engine.match_started = true;
+    ticks(&mut engine, 12_000, 22_000);
+    assert_eq!(empty(&engine), []);
+    ticks(&mut engine, 22_000, 23_000);
+    assert_eq!(empty(&engine).len(), 1);
+}
+
+#[test]
+fn a_bot_refused_at_the_gun_names_the_code_and_has_failed() {
+    let bots = [
+        (16, 22., 20.),
+        (17, 22., 21.),
+        (18, 21., 20.),
+        (19, 5., 50.),
+    ];
+    let mut engine = staffed(2, &bots);
+    destroy(&mut engine, 6);
+    // A bot no post knows of keeps the gun.
+    engine.seat_bot(23, 5, 0, "test", at(900), 1).unwrap();
+    ticks(&mut engine, 1000, 60_000);
+    let released: Vec<_> = records(&engine, "bot_crew_released")
+        .iter()
+        .map(|row| (row["reason"].clone(), row["code"].clone()))
+        .collect();
+    let refused = (json!("gun_refused"), json!("bot_seat_occupied"));
+    assert_eq!(released, vec![refused; 3]);
+    // The next one leaves the gun 10 seconds, and does not wait at the bunker.
+    let sent: Vec<_> = records(&engine, "bot_crew_assigned")
+        .iter()
+        .map(|row| row["timestamp_ms"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sent.len(), 3);
+    assert!(
+        sent.windows(2).all(|pair| pair[1] - pair[0] >= 10_000),
+        "{sent:?}"
+    );
+    let [rest] = &records(&engine, "bot_crew_unreachable")[..] else {
+        panic!("one rest")
+    };
+    assert_eq!(rest["rest_ms"], 60_000);
+    let failures = rest["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 3);
+    assert!(failures.iter().all(|f| f["reason"] == "bot_seat_occupied"));
+    // The other reasons for a release have no code.
+    let (mut engine, _, now) = crew_at(Step::Walking);
+    wreck(&mut engine);
+    tick(&mut engine, now + 50);
+    let row = records(&engine, "bot_crew_released").pop().unwrap();
+    assert_eq!(
+        (&row["reason"], row.get("code")),
+        (&json!("gun_unavailable"), None)
+    );
+}
+
+#[test]
+fn a_bot_is_chosen_by_where_it_is_not_by_where_its_life_began() {
+    // `target.position` is where it last was placed: walking moves the body.
+    let begun = |engine: &mut World, bot: u16, at: [f32; 3]| {
+        let target = &mut engine.bot_registry.bots.get_mut(&bot).unwrap().target;
+        target.position = position(at);
+    };
+    // Born 200 m away, it is 47 m from the gun now.
+    let mut engine = staffed(2, &[(16, 22., 57.)]);
+    destroy(&mut engine, 6);
+    begun(&mut engine, FIRST, [22., 0., 220.]);
+    tick(&mut engine, 1000);
+    assert_eq!(walker(&engine, 5), Some(FIRST));
+    // Born beside the gun, it is 200 m away now.
+    let mut engine = staffed(2, &[(16, 22., 220.)]);
+    destroy(&mut engine, 6);
+    begun(&mut engine, FIRST, [22., 0., 22.]);
+    ticks(&mut engine, 1000, 12_000);
+    let [(reason, ..)] = &empty(&engine)[..] else {
+        panic!("{:?}", empty(&engine))
+    };
+    assert_eq!(reason, "too_far");
+    // And the nearest is the one nearest now.
+    let mut engine = staffed(2, &[(16, 22., 40.), (17, 22., 30.)]);
+    destroy(&mut engine, 6);
+    begun(&mut engine, FIRST, [22., 0., 22.]);
+    tick(&mut engine, 1000);
+    assert_eq!(walker(&engine, 5), Some(FIRST + 1));
+}
+
+/// Whether `bot` has a route to follow.
+fn has_route(engine: &World, bot: u16) -> bool {
+    engine.bot_registry.bots[&bot].target.pending_move.is_some()
+}
+
+/// End `bot`'s route where it stands, as something in its way does.
+fn stop(engine: &mut World, bot: u16) {
+    let target = &mut engine.bot_registry.bots.get_mut(&bot).unwrap().target;
+    target.stop_registry_move();
+}
+
+#[test]
+fn a_walk_whose_route_stops_early_is_planned_again() {
+    // The gun is 8 m away and 70 m to walk: how near the bot is as the crow
+    // flies says nothing about its progress.
+    let hairpin: &[[f32; 4]] = &[
+        [15., 26., 59., 30.],
+        [55., 18., 59., 30.],
+        [15., 18., 59., 22.],
+    ];
+    let mut engine = staffed_on(2, &[(16, 22., 28.)], hairpin);
+    destroy(&mut engine, 6);
+    run(&mut engine, 1000, 3000, |_| false);
+    assert_eq!(walker(&engine, 5), Some(FIRST));
+    stop(&mut engine, FIRST);
+    let done = run(&mut engine, 3050, 40_000, |engine| {
+        gunner(engine, 5).is_some()
+    });
+    assert!(done.is_some_and(|ms| ms > 9_100), "{done:?}");
+    assert_eq!(records(&engine, "bot_crew_assigned").len(), 1);
+    assert!(records(&engine, "bot_crew_released").is_empty());
+}
+
+#[test]
+fn a_stopped_walk_is_planned_once_a_second_and_still_given_up() {
+    let mut engine = staffed(2, &[(16, 22., 50.)]);
+    destroy(&mut engine, 6);
+    tick(&mut engine, 1000);
+    let mut plans = Vec::new();
+    for ms in (1050..7000).step_by(50) {
+        stop(&mut engine, FIRST);
+        tick(&mut engine, ms);
+        assert_eq!(walker(&engine, 5), Some(FIRST), "{ms}");
+        if has_route(&engine, FIRST) {
+            plans.push(ms);
+        }
+    }
+    assert_eq!(plans, [2000, 3000, 4000, 5000, 6000]);
+    // None of that was progress.
+    stop(&mut engine, FIRST);
+    tick(&mut engine, 7000);
+    assert!(at_work(&engine, FIRST));
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, FIRST, "no_progress".into())]
+    );
+    // One that waits for a player at the bunker needs no route.
+    let mut engine = waiting_at_the_exit();
+    ticks(&mut engine, 1100, 5000);
+    assert_eq!(walker(&engine, 5), Some(FIRST));
+    assert!(!has_route(&engine, FIRST));
+}
+
+#[test]
+fn stopped_walks_and_new_ones_share_two_routes_a_tick() {
+    let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.), (19, 8., 50.)];
+    let mut engine = staffed_on(2, &bots, MAZE);
+    // The other gun is near enough for them, this one is not.
+    ticks(&mut engine, 1000, 1300);
+    let other = walker(&engine, 6).unwrap();
+    assert!(walker(&engine, 5).is_none());
+    let look_again = |engine: &mut World| {
+        let post = &mut engine.bot_crews.posts[0];
+        assert_eq!(post.seat, GUN);
+        post.no_route.clear();
+        engine.bot_crews.pick_at = at(0);
+    };
+    look_again(&mut engine);
+    tick(&mut engine, 3000);
+    assert_eq!(post(&engine, 5).no_route.len(), 2);
+    look_again(&mut engine);
+    stop(&mut engine, other);
+    tick(&mut engine, 3050);
+    assert!(has_route(&engine, other));
+    assert_eq!(post(&engine, 5).no_route.len(), 1);
+}
+
+#[test]
+fn a_bot_not_yet_tried_goes_before_those_whose_way_was_too_long() {
+    // The third is farther off as the crow flies, but has a short way.
+    let bots = [(16, 5., 50.), (17, 6., 50.), (18, 57., 30.)];
+    let mut engine = staffed_on(2, &bots, MAZE);
+    destroy(&mut engine, 6);
+    let health = |engine: &mut World, health: u16| {
+        engine.bot_registry.bots.get_mut(&22).unwrap().health = health;
+    };
+    health(&mut engine, 0);
+    ticks(&mut engine, 1000, 1050);
+    health(&mut engine, 400);
+    tick(&mut engine, 6050);
+    assert_eq!(walker(&engine, 5), Some(22));
 }
