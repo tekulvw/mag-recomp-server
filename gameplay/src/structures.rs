@@ -393,6 +393,13 @@ pub struct IndexedHospital<'a> {
     mount_radii: &'a [f32],
 }
 
+/// How far past the authored radius of a mount point a player may board. A 2.12
+/// client offered it up to 0.4 m past.
+const BOARDING_MARGIN_M: f32 = 1.0;
+/// How high above a player's feet a mount point on the same level may be. The
+/// ground around a bunker is uneven; a floor below is farther down than this.
+const MOUNT_ABOVE_FEET_M: f32 = 2.7;
+
 impl IndexedHospital<'_> {
     /// Original hospital passenger seats use the vehicle transform directly
     /// because the shared empty node name never resolves in these models.
@@ -417,27 +424,26 @@ impl IndexedHospital<'_> {
         })
     }
 
-    /// Whether a player with its feet at `position` may board from there: some
-    /// part of the standing body, not only the feet, is within the authored
-    /// radius of a mount point. No mount point higher above the feet than its
-    /// radius counts, so one on the level above stays out of reach.
+    /// Whether a player with its feet at `position` may board from there: beside
+    /// a mount point, no farther than its authored radius and
+    /// [`BOARDING_MARGIN_M`], and at most [`MOUNT_ABOVE_FEET_M`] below it. With
+    /// the feet above the point (a jump, a crate), they must be within its radius.
     ///
-    /// The 2.12 client was seen to offer boarding with the feet just outside
-    /// the radius. Which point of the body it measures from is not known, so
-    /// this is server policy (docs/retail-v212-integration.md).
-    pub fn within_mount_range(&self, position: replication::CharacterPosition) -> bool {
-        let body_height = crate::bot_physics::Body::default().height as f32;
+    /// The client decides where it offers boarding, by a rule that is not
+    /// known, so this is server policy (docs/retail-v212-integration.md). It
+    /// only keeps players from boarding from far away or through a floor.
+    pub fn in_boarding_range(&self, position: replication::CharacterPosition) -> bool {
         self.mount_points
             .iter()
             .zip(self.mount_radii)
-            .any(|(at, radius)| {
-                let above_feet = at[1] - position.y;
-                let delta = [
-                    position.x - at[0],
-                    above_feet - above_feet.clamp(0., body_height),
-                    position.z - at[2],
-                ];
-                above_feet <= *radius && delta.iter().map(|d| d * d).sum::<f32>() <= radius * radius
+            .any(|(&[x, y, z], &radius)| {
+                let beside = (position.x - x).hypot(position.z - z);
+                let above_feet = y - position.y;
+                if above_feet < 0. {
+                    beside.hypot(above_feet) <= radius
+                } else {
+                    beside <= radius + BOARDING_MARGIN_M && above_feet <= MOUNT_ABOVE_FEET_M
+                }
             })
     }
 }
