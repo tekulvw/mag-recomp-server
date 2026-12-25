@@ -218,6 +218,10 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
 - `match_configured` has `v212_bot_crews`: `["turrets"]`, or `[]` when off. When on it
   also has `v212_bot_crew_starts`: whether bots start the match at their guns.
+- `bot_crew_starts_waiting`, when the first bots of a side are due but wait: `team` and
+  the `reason`, `match_not_started` or `bunkers_not_up`. When that is over,
+  `bot_crew_starts_ready` has the `team` and `waited_ms`. Each comes at most once a match
+  for each side. There are no bots in between.
 - `bot_crew_start`, for each bot that starts beside its gun: `object_index`,
   `generation`, `bunker_index`, `squad_index`, the `exit` it is at, its `position`
   and `gun_m`, how far that is from the nearest place to board. Its

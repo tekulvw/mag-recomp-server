@@ -46,6 +46,8 @@ const STARTS_FOR: Duration = Duration::from_secs(5);
 pub(crate) enum GunnerStarts {
     #[default]
     Ahead,
+    /// Its first bots are due, but wait since then for the bunkers.
+    Waiting(Duration),
     /// Its first bots are coming in, since then; these guns have had a starter.
     Since(Duration, BTreeSet<u16>),
     Over,
@@ -135,15 +137,50 @@ impl<W: Write> Engine<W> {
             })
     }
 
-    /// Whether the first bots of a match are to wait: some start at its bunkers,
+    /// What the first bots of a match are to wait for: some start at its bunkers,
     /// which its mode puts up in its own first tick, once the match has started.
-    pub(crate) fn first_bots_wait_for_bunkers(&self) -> bool {
+    pub(crate) fn first_bots_wait_for(&self) -> Option<&'static str> {
+        if !self.gunners_start_at_guns() {
+            return None;
+        }
+        if !self.match_started {
+            return Some("match_not_started");
+        }
         let stand = || match (&self.acquisition_gameplay, &self.domination_gameplay) {
             (Some(mode), _) => mode.started(),
             (None, Some(mode)) => mode.runtime.is_started(),
             (None, None) => true,
         };
-        self.gunners_start_at_guns() && !(self.match_started && stand())
+        (!stand()).then_some("bunkers_not_up")
+    }
+
+    /// Record that the first bots of `team`, which are due, wait for `reason`, and
+    /// when that is over: each once in a match.
+    pub(crate) fn note_first_bots_wait(
+        &mut self,
+        team: u8,
+        reason: Option<&'static str>,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let side = usize::from(team);
+        let timestamp_ms = now.as_millis() as u64;
+        let (row, next) = match (&self.bot_registry.gunner_starts[side], reason) {
+            (GunnerStarts::Ahead, Some(reason)) => (
+                json!({"op":"bot_crew_starts_waiting","timestamp_ms":timestamp_ms,"team":team,
+                    "reason":reason}),
+                GunnerStarts::Waiting(now),
+            ),
+            (GunnerStarts::Waiting(since), None) => (
+                json!({"op":"bot_crew_starts_ready","timestamp_ms":timestamp_ms,"team":team,
+                    "waited_ms":now.saturating_sub(*since).as_millis() as u64}),
+                GunnerStarts::Since(now, BTreeSet::new()),
+            ),
+            _ => return Ok(()),
+        };
+        self.record(row, wall)?;
+        self.bot_registry.gunner_starts[side] = next;
+        Ok(())
     }
 
     /// The first bots of `team` in this match are due, and `placed` are the bots
@@ -163,7 +200,7 @@ impl<W: Write> Engine<W> {
         }
         let side = usize::from(team);
         let (since, mut started) = match &self.bot_registry.gunner_starts[side] {
-            GunnerStarts::Ahead => (now, BTreeSet::new()),
+            GunnerStarts::Ahead | GunnerStarts::Waiting(_) => (now, BTreeSet::new()),
             GunnerStarts::Since(since, guns) => (*since, guns.clone()),
             GunnerStarts::Over => return Ok(()),
         };

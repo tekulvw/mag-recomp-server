@@ -855,6 +855,70 @@ fn bots_come_in_only_once_the_bunkers_stand() {
 }
 
 #[test]
+fn a_side_whose_first_bots_wait_says_so_once_and_when_it_is_over() {
+    let waits = |engine: &World| -> Vec<_> {
+        records(engine, "bot_crew_starts_waiting")
+            .iter()
+            .map(|row| {
+                let ms = row["timestamp_ms"].as_u64().unwrap();
+                (ms, row["team"].clone(), row["reason"].clone())
+            })
+            .collect()
+    };
+    let ends = |engine: &World| -> Vec<_> {
+        records(engine, "bot_crew_starts_ready")
+            .iter()
+            .map(|row| {
+                let ms = row["timestamp_ms"].as_u64().unwrap();
+                (ms, row["team"].clone(), row["waited_ms"].clone())
+            })
+            .collect()
+    };
+    let mut engine = opening(2, &PLACES);
+    engine.match_started = false;
+    run(&mut engine, 1000, 3000, |_| false);
+    let why = json!("match_not_started");
+    let both = [(1000, json!(0), why.clone()), (1000, json!(1), why)];
+    assert_eq!(waits(&engine), both);
+    assert!(ends(&engine).is_empty());
+    engine.match_started = true;
+    run(&mut engine, 3050, 4000, |_| false);
+    assert_eq!(waits(&engine), both);
+    let over = [(3050, json!(0), json!(2050)), (3050, json!(1), json!(2050))];
+    assert_eq!(ends(&engine), over);
+    // The bots of a side that is through do not wait again.
+    engine.match_started = false;
+    run(&mut engine, 4050, 4100, |_| false);
+    assert_eq!((waits(&engine).len(), ends(&engine).len()), (2, 2));
+    // The next match has its own.
+    engine.clear_bot_world();
+    run(&mut engine, 4150, 4200, |_| false);
+    assert_eq!((waits(&engine).len(), ends(&engine).len()), (4, 2));
+
+    // The bunkers are what is missing.
+    let mut engine = opening(1, &PLACES);
+    let mut mode = crate::acquisition_structural::connected_tests::fixture()
+        .acquisition_gameplay
+        .take();
+    crate::acquisition_gameplay_engine::test_support::unstart(mode.as_mut().unwrap());
+    engine.acquisition_gameplay = mode;
+    place_all(&mut engine);
+    let why = json!("bunkers_not_up");
+    let both = [(1000, json!(0), why.clone()), (1000, json!(1), why)];
+    assert_eq!(waits(&engine), both);
+
+    // Nobody waits, or waits do not concern the guns.
+    for (starts, match_started) in [(None, true), (Some("0"), false)] {
+        let mut engine = opening(2, &PLACES);
+        set(&mut engine, Some("turrets"), starts);
+        engine.match_started = match_started;
+        place_all(&mut engine);
+        assert_eq!(engine.bot_registry.bots.len(), 15);
+        assert!(waits(&engine).is_empty() && ends(&engine).is_empty());
+    }
+}
+
+#[test]
 fn a_leaders_order_takes_a_bot_that_started_at_its_gun() {
     let mut engine = opening(2, &PLACES);
     place_all(&mut engine);

@@ -3994,11 +3994,14 @@ impl<W: Write> Engine<W> {
             .map(|team| self.bot_team_first_wave(team))
             .collect();
         let sides_started = self.bot_registry.sides_started;
-        let wait = self.first_bots_wait_for_bunkers();
-        let started = |team: u8| {
-            sides_started[usize::from(team)]
-                || !wait && first_waves[usize::from(team)].is_none_or(|due| due <= now)
-        };
+        let due = |team: u8| first_waves[usize::from(team)].is_none_or(|due| due <= now);
+        let wait = self.first_bots_wait_for();
+        for team in teams.teams().filter(|&team| due(team)) {
+            if !sides_started[usize::from(team)] {
+                self.note_first_bots_wait(team, wait, now, wall)?;
+            }
+        }
+        let started = |team: u8| sides_started[usize::from(team)] || wait.is_none() && due(team);
         let mut placed = BTreeSet::new();
         while self.bot_registry.bots.len() < desired {
             let counts = |team| {
