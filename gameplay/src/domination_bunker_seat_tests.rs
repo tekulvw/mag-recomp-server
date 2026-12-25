@@ -202,16 +202,57 @@ fn board_from(game_type: u8, beside: f32, mount_above_feet: f32) -> Result<(), S
 }
 const OUT_OF_RANGE: &str = "bunker_mount_position_unavailable_or_out_of_range";
 
+/// Places a real 2.12 client showed the boarding prompt from, all at mount
+/// points with a radius of 2 m: how far beside the point, and how far the point
+/// was above the feet.
+const PROMPT_SEEN: [(f32, f32); 7] = [
+    (1.77, 1.01),
+    // Towards the point: where the prompt appeared, and closer.
+    (2.38, 2.00),
+    (2.07, 1.97),
+    (2.38, 1.97),
+    (0.58, 1.97),
+    // Along the bunker's wall, and facing it.
+    (2.0, 1.89),
+    (1.9, 1.89),
+];
+
 #[test]
-fn a_player_at_the_bunker_door_boards_a_mount_point_at_body_height() {
+fn a_player_boards_wherever_a_client_showed_the_prompt() {
     for game_type in [1, 2] {
-        // Seen with a real 2.12 client, which showed the boarding prompt here:
-        // 2.04 m from the feet, 1.77 m of it horizontal.
-        assert_eq!(board_from(game_type, 1.77, 1.01), Ok(()));
-        for mount_above_feet in [0., 0.5, 1.0, 1.8] {
+        for (beside, mount_above_feet) in PROMPT_SEEN {
+            assert_eq!(
+                board_from(game_type, beside, mount_above_feet),
+                Ok(()),
+                "{beside} m beside, {mount_above_feet} m below"
+            );
+        }
+    }
+}
+
+#[test]
+fn boarding_reaches_a_metre_past_the_radius_of_the_mount_point() {
+    for game_type in [1, 2] {
+        for mount_above_feet in [0.02, 0.5, 1.01, 1.89, 2.0, 2.68] {
             let at = |beside| board_from(game_type, beside, mount_above_feet);
-            assert_eq!(at(1.99), Ok(()), "{mount_above_feet}");
-            assert_eq!(at(2.02), Err(OUT_OF_RANGE.into()), "{mount_above_feet}");
+            assert_eq!(at(2.98), Ok(()), "{mount_above_feet}");
+            assert_eq!(at(3.02), Err(OUT_OF_RANGE.into()), "{mount_above_feet}");
+            assert_eq!(at(-3.02), Err(OUT_OF_RANGE.into()), "{mount_above_feet}");
+        }
+    }
+}
+
+#[test]
+fn the_height_of_the_mount_point_does_not_shorten_the_reach_on_the_bunkers_level() {
+    for game_type in [1, 2] {
+        for mount_above_feet in [2.02, 2.3, 2.68] {
+            for beside in [0., 1.0, 2.38, 2.98] {
+                assert_eq!(
+                    board_from(game_type, beside, mount_above_feet),
+                    Ok(()),
+                    "{mount_above_feet} m below, {beside} m beside"
+                );
+            }
         }
     }
 }
@@ -219,8 +260,9 @@ fn a_player_at_the_bunker_door_boards_a_mount_point_at_body_height() {
 #[test]
 fn a_mount_point_on_another_level_stays_out_of_reach() {
     for game_type in [1, 2] {
-        for mount_above_feet in [2.02, 2.3, 3.0] {
-            for beside in [0., 1.0, 1.77] {
+        // From a floor below, then from high above.
+        for mount_above_feet in [2.72, 3.0, 6.0, -2.02, -2.5, -3.5] {
+            for beside in [0., 1.0, 2.38] {
                 assert_eq!(
                     board_from(game_type, beside, mount_above_feet),
                     Err(OUT_OF_RANGE.into()),
@@ -228,11 +270,43 @@ fn a_mount_point_on_another_level_stays_out_of_reach() {
                 );
             }
         }
-        // From above, the feet are the nearest part of the body, as before.
-        assert_eq!(board_from(game_type, 1.7, -1.0), Ok(()));
-        assert_eq!(board_from(game_type, 1.77, -1.0), Err(OUT_OF_RANGE.into()));
-        assert_eq!(board_from(game_type, 0., -2.02), Err(OUT_OF_RANGE.into()));
     }
+}
+
+#[test]
+fn a_player_with_its_feet_above_the_mount_point_boards_within_the_radius() {
+    for game_type in [1, 2] {
+        // In a jump, or on a crate, a step or a wreck.
+        assert_eq!(board_from(game_type, 1.5, -0.5), Ok(()));
+        assert_eq!(board_from(game_type, 1.7, -1.0), Ok(()));
+        assert_eq!(board_from(game_type, 0., -1.98), Ok(()));
+        // The distance from the feet counts, without the margin.
+        assert_eq!(board_from(game_type, 1.77, -1.0), Err(OUT_OF_RANGE.into()));
+        assert_eq!(board_from(game_type, 2.02, -0.02), Err(OUT_OF_RANGE.into()));
+    }
+}
+
+#[test]
+fn a_player_high_above_the_mount_point_stays_out_of_reach() {
+    for game_type in [1, 2] {
+        assert_eq!(board_from(game_type, 0., -2.5), Err(OUT_OF_RANGE.into()));
+        assert_eq!(board_from(game_type, 1.5, -2.5), Err(OUT_OF_RANGE.into()));
+    }
+}
+
+#[test]
+fn the_reach_follows_the_authored_radius_of_each_mount_point() {
+    let mut engine = fixture();
+    let world = engine.bunker_world.as_mut().unwrap();
+    let bunker = world.bunkers.get_mut(&5).unwrap();
+    // The near point is on another level, the far one has a smaller radius.
+    bunker.repair_points = vec![[0., 9., 0.], [10., 1., 0.]];
+    bunker.hospital.as_mut().unwrap().mount_radii = vec![2., 0.5];
+    let hospital = world.hospital(5).unwrap();
+    let at =
+        |x: f32, z: f32| hospital.in_boarding_range(replication::CharacterPosition { x, y: 0., z });
+    assert!(at(8.52, 0.) && at(11.48, 0.) && at(10., -1.48) && at(11.05, 1.05));
+    assert!(!at(0., 0.) && !at(8.48, 0.) && !at(10., -1.52) && !at(11.07, 1.07));
 }
 
 pub(crate) fn occupant_fixture() -> (
