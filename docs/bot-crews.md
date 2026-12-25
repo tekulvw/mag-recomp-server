@@ -121,12 +121,15 @@ at most **120 m**, never through a zipline, ladder or drop. It boards as soon as
 within reach of a place to board, or within 1.5 m of where it was going: some guns are
 too high to reach from the ground. On the way it takes no other work and no cover.
 It still stops to fight. When something in its way stops it, or its route ends early, it
-plans another from where it stands, at most once a second.
+waits for the way to clear and then plans another from where it stands: after
+**1 second**, then after 2, and from then on after 4 each time. When it got at least
+**5 m** nearer on its last route it starts again at 1 second.
 
 At some bunkers bots cannot get close enough to every place people get out at. When a
-walk to one has stopped **twice within 1 m**, with nobody within 1.5 m of the bot, that
-place is closed for bots until the bunker is rebuilt or the map changes, and the bot
-goes on to the nearest other one it can walk to. If none is left the gun is left for
+walk to one has stopped **twice within 1 m**, the second time at least **2 seconds**
+after the first, with nobody within 1.5 m of the bot, that place is closed for bots
+until the bunker is rebuilt or the map changes, and the bot goes on to the nearest other
+one it can walk to. If none is left the gun is left for
 **60 seconds**, and then all its places are open again. The bot has not failed. They
 are also open again when a gun has been empty for 10 seconds and some bot could walk
 only to closed ones.

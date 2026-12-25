@@ -3179,8 +3179,10 @@ fn a_step_that_cannot_be_recorded_is_not_taken() {
                 run(&mut engine, now, now, |_| false);
                 now += 50;
             }
+            // Long enough ago for the next stop to count.
+            engine.bot_crews.posts[0].way.stopped_at.as_mut().unwrap().1 = at(0);
             let stopped = run(&mut engine, now, 9000, |engine| {
-                engine.bot_crews.posts[0].way.under_way && is_blocked(engine, FIRST)
+                engine.bot_crews.posts[0].way.stopped_since.is_none() && is_blocked(engine, FIRST)
             });
             (engine, stopped.unwrap() + 50)
         }),
@@ -3590,9 +3592,12 @@ fn plans(
 ) -> (Option<u64>, Vec<u64>) {
     let mut plans = Vec::new();
     for ms in (from..=to).step_by(50) {
-        let before = post(engine, 5).way.planned_at;
+        let before = post(engine, 5).way.clone();
         let ended = run(engine, ms, ms, &done);
-        if post(engine, 5).way.planned_at != before {
+        let way = &post(engine, 5).way;
+        if way.set_out != before.set_out
+            || (way.stopped_since.is_none() && before.stopped_since.is_some())
+        {
             plans.push(ms);
         }
         if ended.is_some() {
@@ -3628,7 +3633,8 @@ fn blocked_halfway(crowd: bool) -> (World, u64) {
 
 #[test]
 fn a_blocked_walk_is_planned_again_and_goes_on_when_the_way_is_clear() {
-    for (crowd, clear_after) in [(false, 100), (true, 2000)] {
+    for crowd in [false, true] {
+        let clear_after = 2000;
         let (mut engine, blocked) = blocked_halfway(crowd);
         // The way before may have seemed much shorter. This one is followed for
         // more than six seconds before so little of it is left.
@@ -3640,7 +3646,7 @@ fn a_blocked_walk_is_planned_again_and_goes_on_when_the_way_is_clear() {
         };
         *best_distance_m = best_distance_m.min(3.);
         let (_, tried) = plans(&mut engine, blocked + 50, blocked + clear_after, |_| false);
-        assert!((1..=2).contains(&tried.len()), "{blocked}: {tried:?}");
+        assert_eq!(tried, [blocked + 1050], "{blocked}");
         obstruct(&mut engine, &[]);
         let done = run(&mut engine, blocked + clear_after + 50, 60_000, |engine| {
             gunner(engine, 5).is_some()
@@ -3649,18 +3655,24 @@ fn a_blocked_walk_is_planned_again_and_goes_on_when_the_way_is_clear() {
         assert_eq!(records(&engine, "bot_crew_assigned").len(), 1);
         assert!(records(&engine, "bot_crew_released").is_empty());
         assert!(records(&engine, "bot_crew_exit_closed").is_empty());
+        assert!(records(&engine, "bot_crew_unreachable").is_empty());
     }
 }
 
 #[test]
-fn a_walk_stopped_again_and_again_is_planned_once_a_second_and_ends_after_90_seconds() {
+fn a_walk_stopped_again_and_again_is_planned_less_often_and_ends_after_90_seconds() {
     let (mut engine, blocked) = blocked_halfway(true);
     let gone = |engine: &World| walker(engine, 5).is_none();
     let (gone, tried) = plans(&mut engine, blocked + 50, 120_000, gone);
     assert_eq!(gone, Some(91_000), "it set out at 1000");
-    assert!((60..=85).contains(&tried.len()), "{blocked}: {tried:?}");
-    let apart = |two: &[u64]| (1000..=1300).contains(&(two[1] - two[0]));
-    assert!(tried.windows(2).all(apart), "{tried:?}");
+    // Each time it takes up to 1.3 s until it has stopped again.
+    let gaps: Vec<_> = tried.windows(2).map(|two| two[1] - two[0]).collect();
+    assert_eq!(tried[0], blocked + 1050);
+    assert!((2000..=3300).contains(&gaps[0]), "{gaps:?}");
+    assert!(
+        gaps[1..].iter().all(|gap| (4000..=5300).contains(gap)),
+        "{gaps:?}"
+    );
     assert!(records(&engine, "bot_crew_exit_closed").is_empty());
     // It has failed, as any bot that got no nearer.
     assert!(at_work(&engine, FIRST));
@@ -3669,6 +3681,28 @@ fn a_walk_stopped_again_and_again_is_planned_once_a_second_and_ends_after_90_sec
         [(5, FIRST, "no_progress".into())]
     );
     assert_eq!(post(&engine, 5).unfit.len(), 1);
+}
+
+#[test]
+fn a_walk_that_got_five_metres_nearer_is_soon_planned_again() {
+    // Once the way is clear something else is, 10 m or 3 m farther on.
+    for (next, soon) in [(50., true), (43., false)] {
+        let (mut engine, blocked) = blocked_halfway(false);
+        run(&mut engine, blocked + 50, blocked + 2000, |_| false);
+        obstruct(&mut engine, &[[next, 24., next + 1., 32.]]);
+        // Planned a second time, 1 s and then 2 s after a stop.
+        let start = blocked + 2050;
+        let walks = run(&mut engine, start, start + 4000, |engine| {
+            follows_route(engine, FIRST)
+        });
+        let stopped = run(&mut engine, walks.unwrap() + 50, start + 9000, |engine| {
+            is_blocked(engine, FIRST)
+        });
+        let stopped = stopped.unwrap();
+        let (_, tried) = plans(&mut engine, stopped + 50, stopped + 5000, |_| false);
+        let wait = tried[0] - stopped;
+        assert_eq!(wait, if soon { 1050 } else { 4050 }, "{next}");
+    }
 }
 
 #[test]
@@ -3698,7 +3732,7 @@ fn a_walk_that_pauses_for_a_fight_or_a_player_is_not_planned_again() {
     ticks(&mut engine, 1100, 5000);
     assert_eq!(walker(&engine, 5), Some(FIRST));
     assert!(!follows_route(&engine, FIRST));
-    assert_eq!(post(&engine, 5).way.planned_at, at(1000));
+    assert_eq!(post(&engine, 5).way.stopped_since, None);
 }
 
 /// How many bots no route was found for to the gun of hospital `index`.
@@ -3726,15 +3760,13 @@ fn stopped_walks_and_new_ones_share_two_routes_a_tick() {
         engine.bot_crews.unroutable.clear();
         engine.bot_crews.pick_at = at(0);
     };
-    // Not yet: its way was planned less than a second ago.
-    let post_6 =
-        |engine: &mut World, planned_at| engine.bot_crews.posts[1].way.planned_at = planned_at;
-    post_6(&mut engine, at(blocked));
-    look_again(&mut engine);
-    tick(&mut engine, blocked + 950);
-    assert_eq!(no_routes(&engine, 5), 2);
+    // Not yet: it has stood there for less than a second.
+    tick(&mut engine, blocked + 50);
     look_again(&mut engine);
     tick(&mut engine, blocked + 1000);
+    assert_eq!(no_routes(&engine, 5), 2);
+    look_again(&mut engine);
+    tick(&mut engine, blocked + 1050);
     assert!(follows_route(&engine, other));
     assert_eq!(no_routes(&engine, 5), 1);
 }
@@ -3878,7 +3910,15 @@ const OPEN: [f32; 3] = [28., 0., 36.];
 fn an_exit_no_bot_gets_close_enough_to_is_left_for_the_next_one() {
     let bots = [(16, 40., 20.5), (17, 40., 21.)];
     let mut engine = behind_the_shell(&bots);
-    let done = run(&mut engine, 1000, 20_000, |engine| {
+    let stopped = run(&mut engine, 1000, 9000, |engine| is_blocked(engine, FIRST)).unwrap();
+    let (closed, _) = plans(&mut engine, stopped + 50, stopped + 6000, |engine| {
+        !records(engine, "bot_crew_exit_closed").is_empty()
+    });
+    let closed = closed.expect("closed before six seconds are over");
+    // It sets out for the other one a second later.
+    let (_, tried) = plans(&mut engine, closed + 50, closed + 1500, |_| false);
+    assert_eq!(tried, [closed + 1000]);
+    let done = run(&mut engine, closed + 1550, 20_000, |engine| {
         gunner(engine, 5).is_some()
     });
     let done = done.expect("boards at the open exit");
@@ -3943,14 +3983,22 @@ fn an_exit_is_closed_only_by_two_stops_in_one_place_with_nobody_in_the_way() {
     let mut engine = behind_the_shell(&[(16, 40., 20.5)]);
     tick(&mut engine, 1000);
     let blocked = run(&mut engine, 1050, 9000, |engine| is_blocked(engine, FIRST)).unwrap();
-    engine.bot_crews.posts[0].way.stopped_at = Some(position([28., 0., 20.]));
+    engine.bot_crews.posts[0].way.stopped_at = Some((position([28., 0., 20.]), at(0)));
     run(&mut engine, blocked + 50, blocked + 50, |_| false);
     assert!(records(&engine, "bot_crew_exit_closed").is_empty());
-    // The next stop is the second one here.
-    run(&mut engine, blocked + 100, blocked + 3000, |engine| {
+    // The next stop comes less than two seconds after this one. The one after
+    // that counts, before six seconds are over.
+    let first = blocked + 50;
+    let closed = |engine: &World| {
+        if let Some((_, since)) = post(engine, 5).way.stopped_at {
+            assert_eq!(since, at(first));
+        }
         !records(engine, "bot_crew_exit_closed").is_empty()
-    })
-    .unwrap();
+    };
+    let (when, tried) = plans(&mut engine, blocked + 100, blocked + 9000, closed);
+    assert_eq!(tried.len(), 2, "{tried:?}");
+    assert!((2000..6000).contains(&(when.unwrap() - first)), "{when:?}");
+    assert!(records(&engine, "bot_crew_released").is_empty());
 }
 
 #[test]
@@ -4039,7 +4087,14 @@ fn a_bot_passes_over_an_exit_it_finds_no_way_to() {
     let exits = [shut, far, behind].map(|[x, y, z]| [x - 20., y, z - 20.]);
     place_exits(&mut engine, 5, &exits);
     obstruct(&mut engine, &[[30., 46., 30.3, 54.]]);
-    let done = run(&mut engine, 1000, 30_000, |engine| {
+    let closed = run(&mut engine, 1000, 20_000, |engine| {
+        !records(engine, "bot_crew_exit_closed").is_empty()
+    });
+    let closed = closed.unwrap();
+    // It looks for a way to each of the others after a second.
+    let (_, tried) = plans(&mut engine, closed + 50, closed + 2500, |_| false);
+    assert_eq!(tried, [closed + 2000]);
+    let done = run(&mut engine, closed + 2550, 30_000, |engine| {
         gunner(engine, 5).is_some()
     });
     assert!(done.is_some());

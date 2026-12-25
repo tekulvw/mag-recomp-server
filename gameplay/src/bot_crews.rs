@@ -58,10 +58,20 @@ const ROUTES_PER_TICK: usize = 2;
 /// A bot no route to a gun was found for has it planned again only after this
 /// long; one whose way was too long only once it can have become short enough.
 const PLAN_AGAIN: Duration = Duration::from_secs(5);
-/// A walk whose route stopped early has it planned again at most this often.
-const REPLAN: Duration = Duration::from_secs(1);
+/// A walk whose route stopped early waits this long before each new one, the
+/// last of these from then on, so that what is in its way can go. All are short
+/// enough for the new route to come before `STALL`.
+const REPLAN: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+/// A walk that got this much nearer on its last route waits as at first.
+const NEARER_M: f64 = 5.;
 /// Two stops of a walk no farther apart than this are at the same obstacle.
 const SAME_STOP_M: f64 = 1.;
+/// An obstacle still there this long after the first stop is there to stay.
+const SAME_STOP_AFTER: Duration = Duration::from_secs(2);
 /// Someone this near to a stopped bot may be what stopped it.
 const IN_THE_WAY_M: f64 = 1.5;
 /// The longest walk to a gun.
@@ -147,12 +157,16 @@ struct Failure {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Way {
     set_out: Duration,
-    /// When it was last planned.
-    planned_at: Duration,
-    /// It was planned, and has not been seen to stop since.
-    under_way: bool,
-    /// Where the bot last stopped with nobody in its way.
-    stopped_at: Option<replication::CharacterPosition>,
+    /// Since when the bot has stood where its route stopped, or no new one was
+    /// found.
+    stopped_since: Option<Duration>,
+    /// How often a new one was planned to this exit since the bot last got
+    /// `NEARER_M` nearer.
+    replans: usize,
+    /// How long the last new one was.
+    replanned_m: f64,
+    /// Where and when the bot first stopped with nobody in its way.
+    stopped_at: Option<(replication::CharacterPosition, Duration)>,
     /// The exits it found no route to after another was closed.
     no_route: Vec<replication::CharacterPosition>,
 }
@@ -810,17 +824,21 @@ impl<W: Write> Engine<W> {
                 // Stopping to fight is not being stuck.
                 let paused = self.bot_perception.holds(crew.bot);
                 let stopped = left_m.is_none() && !paused;
-                if stopped
-                    && std::mem::take(&mut post.way.under_way)
-                    && self.stop_short(post, crew, index, goal, now, wall)?
-                {
-                    let Some(next) = self.next_exit(post, crew.bot, index) else {
-                        return self.rest_without_exits(post, crew, now, wall);
-                    };
-                    // To another exit it has another way to go.
-                    goal = next;
-                    best_distance_m = f64::INFINITY;
-                    progress_at = now;
+                if stopped && post.way.stopped_since.is_none() {
+                    post.way.stopped_since = Some(now);
+                    if post.way.replanned_m - best_distance_m >= NEARER_M {
+                        post.way.replans = 0;
+                    }
+                    if self.stop_short(post, crew, index, goal, now, wall)? {
+                        let Some(next) = self.next_exit(post, crew.bot, index) else {
+                            return self.rest_without_exits(post, crew, now, wall);
+                        };
+                        // To another exit it has another way to go.
+                        goal = next;
+                        post.way.replans = 0;
+                        best_distance_m = f64::INFINITY;
+                        progress_at = now;
+                    }
                 }
                 let nearer = left_m.filter(|left_m| left_m + PROGRESS_M < best_distance_m);
                 if paused || nearer.is_some() {
@@ -833,12 +851,16 @@ impl<W: Write> Engine<W> {
                     self.end_walk(post, crew, "no_progress", now, wall)?;
                     return self.fail_to_reach(post, crew, "no_progress", now, wall);
                 }
-                if stopped && *routes > 0 && now.saturating_sub(post.way.planned_at) >= REPLAN {
+                let wait = REPLAN[post.way.replans.min(REPLAN.len() - 1)];
+                let since = post.way.stopped_since.unwrap_or(now);
+                if stopped && *routes > 0 && now.saturating_sub(since) >= wait {
                     *routes -= 1;
-                    post.way.planned_at = now;
+                    post.way.stopped_since = Some(now);
+                    post.way.replans += 1;
                     if let Some(route_m) = self.plan_again(crew, index, goal, now) {
                         // A longer way round is no step back.
-                        post.way.under_way = true;
+                        post.way.stopped_since = None;
+                        post.way.replanned_m = route_m;
                         best_distance_m = route_m;
                         progress_at = now;
                     } else if best_distance_m.is_infinite() {
@@ -848,6 +870,7 @@ impl<W: Write> Engine<W> {
                             return self.rest_without_exits(post, crew, now, wall);
                         };
                         goal = next;
+                        post.way.replans = 0;
                         progress_at = now;
                     }
                 }
@@ -904,8 +927,8 @@ impl<W: Write> Engine<W> {
     }
 
     /// The bot walking to exit `goal` has stopped before it could board. If it
-    /// stopped here before, and nobody is in its way, no bot gets nearer: the
-    /// exit is closed. Returns whether it is.
+    /// first stopped here a while ago, and nobody is in its way, no bot gets
+    /// nearer: the exit is closed. Returns whether it is.
     fn stop_short(
         &mut self,
         post: &mut Post,
@@ -923,8 +946,14 @@ impl<W: Write> Engine<W> {
         if self.someone_beside(crew.bot, here) {
             return Ok(false);
         }
-        let before = post.way.stopped_at.replace(here);
-        if before.is_none_or(|before| distance(point(before), point(here)) > SAME_STOP_M) {
+        let first = post.way.stopped_at;
+        let Some((_, first_at)) =
+            first.filter(|(first, _)| distance(point(*first), point(here)) <= SAME_STOP_M)
+        else {
+            post.way.stopped_at = Some((here, now));
+            return Ok(false);
+        };
+        if now.saturating_sub(first_at) < SAME_STOP_AFTER {
             return Ok(false);
         }
         post.closed.push(goal);
@@ -1531,8 +1560,6 @@ impl<W: Write> Engine<W> {
         }
         post.way = Way {
             set_out: now,
-            planned_at: now,
-            under_way: true,
             ..Way::default()
         };
         post.duty = Duty::Walking {
