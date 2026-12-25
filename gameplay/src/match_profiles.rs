@@ -223,6 +223,10 @@ struct Source {
     /// nobody dies for crossing one.
     #[serde(default)]
     map_border: Option<PathBuf>,
+    /// Prepared roads for the map's vehicles (`vehicle_routes::FORMAT`), bound
+    /// to this row's `ground_vehicles`; without it no bot drives one.
+    #[serde(default)]
+    vehicle_routes: Option<PathBuf>,
 }
 impl Source {
     /// Every file this row names, to resolve against the manifest's directory.
@@ -261,6 +265,7 @@ impl Source {
             sabotage_structures,
             human_static_resupply,
             map_border,
+            vehicle_routes,
         } = self;
         std::iter::once(spawn_catalog).chain(
             [
@@ -291,6 +296,7 @@ impl Source {
                 sabotage_structures,
                 human_static_resupply,
                 map_border,
+                vehicle_routes,
             ]
             .into_iter()
             .flatten(),
@@ -427,6 +433,7 @@ struct Loaded {
     /// providers own the others.
     profile_static_resupply: Option<Arc<crate::human_static_resupply::Catalog>>,
     map_border: Option<Arc<crate::map_border::Borders>>,
+    vehicle_routes: Option<Arc<crate::vehicle_routes::Routes>>,
 }
 impl Loaded {
     /// The original engine image this profile's supply points must name: its
@@ -1181,6 +1188,41 @@ impl Registry {
                     Ok::<_, io::Error>(Arc::new(borders))
                 })
                 .transpose()?;
+            let vehicle_routes = source
+                .vehicle_routes
+                .as_ref()
+                .map(|path| {
+                    let named = |error: &dyn std::fmt::Display| {
+                        let error = format!("{}: {error}", path.display());
+                        profile_error(&source.profile_id, &error)
+                    };
+                    let grounds = vehicles
+                        .as_ref()
+                        .ok_or_else(|| named(&"vehicle_routes_require_ground_vehicles"))?;
+                    let routes =
+                        crate::vehicle_routes::Routes::load(path).map_err(|e| named(&e))?;
+                    routes
+                        .bind(spawns.map_name(), grounds)
+                        .map_err(|e| named(&e))?;
+                    let objective = |index: u16| {
+                        let mut bound = objectives.iter().flat_map(|c| c.bound_objects());
+                        bound.any(|(_, object)| object == index)
+                            || interdiction
+                                .as_ref()
+                                .is_some_and(|config| config.capture_at(index).is_some())
+                    };
+                    let arrival = |token: u32| {
+                        acquisition.as_ref().is_some_and(|setup| {
+                            let mut chains = setup.controller.chains().iter();
+                            chains.any(|chain| chain.arrival_token == token)
+                        })
+                    };
+                    routes
+                        .check_objectives(objective, arrival)
+                        .map_err(|e| named(&e))?;
+                    Ok::<_, io::Error>(Arc::new(routes))
+                })
+                .transpose()?;
             let (attacking_faction, defending_faction, factions, owner_faction) =
                 Sides::from_policy(&policy).fields();
             let large = world_capacity::is_large_for(policy.team_capacity, teams);
@@ -1239,6 +1281,7 @@ impl Registry {
                     sabotage_structures,
                     profile_static_resupply,
                     map_border,
+                    vehicle_routes,
                 },
             );
         }
@@ -2437,6 +2480,7 @@ impl<W: Write> Engine<W> {
         self.install_escalation_config(loaded.escalation);
         self.interdiction_config = loaded.interdiction;
         self.map_border = loaded.map_border;
+        self.vehicle_routes = loaded.vehicle_routes;
         self.interdiction = None;
         self.interdiction_ground = loaded
             .interdiction_ground
@@ -3647,6 +3691,7 @@ mod tests {
                 sabotage_structures: None,
                 profile_static_resupply: None,
                 map_border: None,
+                vehicle_routes: None,
             },
         );
     }
@@ -3714,6 +3759,7 @@ mod tests {
             "sabotage_structures",
             "human_static_resupply",
             "map_border",
+            "vehicle_routes",
         ];
         let mut row = json!({"profile_id":"relative"});
         for member in members {
@@ -3794,6 +3840,122 @@ mod tests {
                 .select_match_profile("formation".into(), profile.into(), 1)
                 .unwrap();
             assert_eq!(engine.map_border.is_some(), bordered);
+        }
+    }
+
+    /// An Acquisition profile with two parked vehicles; `routes` is its
+    /// `vehicle_routes` member's document.
+    fn routed_profile(files: &Files, routes: Option<Value>) -> Value {
+        use crate::vehicle_routes::tests::{spawns, vehicles};
+        let spawns = files.write("routed-spawns.json", spawns());
+        let loaded = spawn_catalog::SpawnCatalog::load(&spawns).unwrap();
+        let vehicles = vehicles(loaded.source_sha256().unwrap());
+        let mut row = json!({"profile_id":"routed","spawn_catalog":spawns,
+            "ground_vehicles":files.write("routed-vehicles.json", vehicles)});
+        if let Some(routes) = routes {
+            row["vehicle_routes"] = json!(files.write("routes.json", routes));
+        }
+        row
+    }
+    fn routed_registry(files: &Files, rows: &[Value]) -> io::Result<Registry> {
+        Registry::load(files.write(
+            "routed.json",
+            json!({"format":"mag_match_profiles_v1","profiles":rows}),
+        ))
+    }
+
+    #[test]
+    fn a_profile_without_routes_loads_as_before() {
+        use crate::vehicle_routes::tests::{MAP, document, road};
+        let files = Files::new();
+        let registry = routed_registry(&files, &[routed_profile(&files, None)]).unwrap();
+        let mut engine = base_engine(&files, Vec::new(), 100_000)
+            .with_match_profiles(registry)
+            .unwrap();
+        engine
+            .select_match_profile("formation".into(), "routed".into(), 1)
+            .unwrap();
+        assert!(engine.ground_vehicles.is_some());
+        assert!(engine.vehicle_routes.is_none());
+
+        // A file that is named is checked at startup, and an error says which.
+        let start = |map: &str, vehicle: u16, vehicles: bool, goal: Value| {
+            let road = road("main", vehicle, goal, 0);
+            let mut row = routed_profile(&files, Some(document(map, vec![road])));
+            if !vehicles {
+                row.as_object_mut().unwrap().remove("ground_vehicles");
+            }
+            routed_registry(&files, &[row])
+                .err()
+                .map(|error| error.to_string())
+        };
+        let line = || json!("bunker_line");
+        assert_eq!(start(MAP, 1, true, line()), None);
+        for (map, vehicle, vehicles, goal, error) in [
+            ("synthetic_home_2", 1, true, line(), "map_mismatch"),
+            (MAP, 7, true, line(), "unknown_vehicle: road \"main\""),
+            (MAP, 1, false, line(), "require_ground_vehicles"),
+            // The profile has neither objectives nor an Acquisition.
+            (
+                MAP,
+                1,
+                true,
+                json!({"objective":4}),
+                "unknown_objective: road \"main\"",
+            ),
+            (
+                MAP,
+                1,
+                true,
+                json!({"delivery":4}),
+                "unknown_delivery: road \"main\"",
+            ),
+        ] {
+            let found = start(map, vehicle, vehicles, goal).unwrap();
+            assert!(found.starts_with("match profile routed: "), "{found}");
+            let error = format!("routes.json: vehicle_routes_{error}");
+            assert!(found.ends_with(&error), "{found}");
+        }
+        let mut other = document(MAP, vec![road("main", 1, line(), 0)]);
+        other["format"] = json!("mag_map_borders");
+        let row = routed_profile(&files, Some(other));
+        let found = routed_registry(&files, &[row]).err().unwrap().to_string();
+        assert!(found.starts_with("match profile routed: "), "{found}");
+        assert!(
+            found.ends_with("routes.json: invalid_vehicle_routes"),
+            "{found}"
+        );
+    }
+
+    #[test]
+    fn selecting_a_profile_installs_its_routes_and_the_next_one_removes_them() {
+        use crate::vehicle_routes::{
+            Goal,
+            tests::{MAP, document, road},
+        };
+        let files = Files::new();
+        let routes = document(MAP, vec![road("main", 1, json!("bunker_line"), 0)]);
+        let routed = routed_profile(&files, Some(routes));
+        let mut plain = routed_profile(&files, None);
+        plain["profile_id"] = json!("plain");
+        let registry = routed_registry(&files, &[routed, plain]).unwrap();
+        let mut engine = base_engine(&files, Vec::new(), 100_000)
+            .with_match_profiles(registry)
+            .unwrap();
+        assert!(engine.vehicle_routes.is_none());
+        for (formation, profile, roads) in [
+            ("formation-1", "routed", 1),
+            ("formation-2", "plain", 0),
+            ("formation-3", "routed", 1),
+        ] {
+            let selected = select(&mut engine, formation, profile);
+            assert!(selected.ok, "{:?}", selected.error);
+            let found = engine
+                .vehicle_routes
+                .iter()
+                .flat_map(|routes| routes.to(1, Goal::BunkerLine))
+                .count();
+            assert_eq!(found, roads, "{profile}");
         }
     }
 

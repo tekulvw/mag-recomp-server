@@ -195,6 +195,7 @@ mod objective_rewards;
 mod repair_rewards;
 mod resources;
 mod vehicle_hit_areas;
+mod vehicle_routes;
 mod verified_read;
 mod world_bounds;
 mod world_tick;
@@ -1635,6 +1636,8 @@ pub struct Engine<W: Write> {
     interdiction_config: Option<std::sync::Arc<interdiction_config::Config>>,
     /// The selected 2.12 map's team borders (`world_bounds`); no rule without.
     map_border: Option<std::sync::Arc<map_border::Borders>>,
+    /// The prepared roads of the selected map's vehicles; no bot drives without.
+    vehicle_routes: Option<std::sync::Arc<vehicle_routes::Routes>>,
     interdiction: Option<interdiction_rules::Interdiction>,
     /// Interdiction's ground vehicles; `None` unless its profile opts in.
     interdiction_ground: Option<interdiction_ground::Runtime>,
