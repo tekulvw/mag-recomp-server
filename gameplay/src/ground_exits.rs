@@ -160,8 +160,9 @@ fn rings() -> impl Iterator<Item = (f64, f64)> {
 /// A clear, unoccupied standing place near the vehicle's exit points and the
 /// exit point it belongs to. It is never nearer to the vehicle than its
 /// closest exit point, which keeps it off the hull where no bodies are
-/// loaded, and nothing solid separates it from the vehicle.
-fn beside(
+/// loaded, and nothing solid separates it from the vehicle's origin or from
+/// 1 m above that, which uneven ground hides less.
+pub(crate) fn beside(
     world: &ExitWorld<'_>,
     pose: [f64; 3],
     offsets: &[[f64; 3]],
@@ -171,6 +172,8 @@ fn beside(
         .iter()
         .map(|[x, _, z]| x.hypot(*z))
         .fold(f64::INFINITY, f64::min);
+    let [x, y, z] = pose;
+    let above = [x, y + 1., z];
     for (dx, dz) in rings() {
         for (index, offset) in offsets.iter().enumerate() {
             let (x, z) = (offset[0] + dx, offset[2] + dz);
@@ -181,7 +184,10 @@ fn beside(
             else {
                 continue;
             };
-            if world.open_between(chest(position), pose)? && !occupied(position, true)? {
+            if !occupied(position, true)?
+                && (world.open_between(chest(position), pose)?
+                    || world.open_between(chest(position), above)?)
+            {
                 return Ok(Some((index, position)));
             }
         }
@@ -231,7 +237,7 @@ fn at_insertion(
     Ok(None)
 }
 
-fn chest(position: CharacterPosition) -> [f64; 3] {
+pub(crate) fn chest(position: CharacterPosition) -> [f64; 3] {
     [
         f64::from(position.x),
         f64::from(position.y) + 0.9,

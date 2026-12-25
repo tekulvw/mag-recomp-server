@@ -188,10 +188,9 @@ impl<W: Write> Engine<W> {
     /// found on that vertical (scene, placed structures), the standing body
     /// above it must be free, and the player must be able to step away from it.
     /// Points needing at most a small step are preferred over higher landings.
-    /// When no authored point qualifies, a bounded search around them is tried,
-    /// then the best standing point even with a body on it, then the squad's
-    /// alternate insertion, so an occupant is never kept inside a hospital by
-    /// geometry or other bodies. Missing geometry resources still refuse.
+    /// See [`ExitWorld::choose`] for what happens when none is free: an occupant
+    /// is never kept inside a hospital by geometry or other bodies. Missing
+    /// geometry resources still refuse.
     pub(crate) fn current_bunker_exit(
         &self,
         index: u16,
@@ -252,8 +251,8 @@ impl<W: Write> Engine<W> {
                 position: correction_ack::quantized(alternate)?,
                 fallback: Some("alternate_insertion_forced"),
             },
-            None => world.choose(&order, &authored, alternate, |position| {
-                occupied_by_body(&snapshot, player, position, true)
+            None => world.choose(&order, &authored, alternate, |position, characters| {
+                occupied_by_body(&snapshot, player, position, characters)
             })?,
         };
         Ok(QualifiedBunkerExit {
@@ -449,16 +448,17 @@ impl ExitWorld<'_> {
     }
 
     /// Authored points with a clear standing place (small steps first, then
-    /// camera preference), then a bounded search around them, then the best
-    /// such point even with a body on it. With no standing place at all, the
-    /// squad's on-foot alternate insertion (no death, no ticket), and only
-    /// without one the preferred authored point on its highest surface.
+    /// camera preference), then a place found around them that is in the open
+    /// from one of those, then the best such point even with another
+    /// character on it. Otherwise the squad's on-foot alternate insertion (no
+    /// death, no ticket), and only without one the best such point with a
+    /// vehicle on it, or the preferred authored point on its highest surface.
     fn choose(
         &self,
         order: &[usize],
         authored: &[[f64; 3]],
         alternate: Option<replication::CharacterPosition>,
-        occupied: impl Fn(replication::CharacterPosition) -> Result<bool, &'static str>,
+        occupied: impl Fn(replication::CharacterPosition, bool) -> Result<bool, &'static str>,
     ) -> Result<ExitChoice, &'static str> {
         let choice = |candidate, position, fallback| ExitChoice {
             candidate,
@@ -475,24 +475,37 @@ impl ExitWorld<'_> {
         }
         standing.sort_by_key(|(high, rank, ..)| (*high, *rank));
         for &(_, _, candidate, position) in &standing {
-            if !occupied(position)? {
+            if !occupied(position, true)? {
                 return Ok(choice(candidate, position, None));
             }
         }
+        // The bunker is hollow and has room to stand in: only a clear exit
+        // point shows which places are outside.
+        let outside = |position| {
+            for &(_, _, _, point) in &standing {
+                if self.open_between(ground_exits::chest(position), ground_exits::chest(point))? {
+                    return Ok(true);
+                }
+            }
+            Ok::<_, &'static str>(false)
+        };
         for &candidate in order {
             let [x, y, z] = authored[candidate];
             for radius in EXIT_SEARCH_RADII_M {
                 for (dx, dz) in compass() {
                     if let Some(position) = self.stand_at(x + radius * dx, z + radius * dz, y)?
-                        && !occupied(position)?
+                        && !occupied(position, true)?
+                        && outside(position)?
                     {
                         return Ok(choice(candidate, position, Some("nearby_search")));
                     }
                 }
             }
         }
-        if let Some(&(_, _, candidate, position)) = standing.first() {
-            return Ok(choice(candidate, position, Some("occupied_point")));
+        for &(_, _, candidate, position) in &standing {
+            if !occupied(position, false)? {
+                return Ok(choice(candidate, position, Some("occupied_point")));
+            }
         }
         let candidate = *order.first().ok_or("bunker_exit_policy_required")?;
         if let Some(alternate) = alternate {
@@ -501,6 +514,9 @@ impl ExitWorld<'_> {
                 correction_ack::quantized(alternate)?,
                 Some("alternate_insertion"),
             ));
+        }
+        if let Some(&(_, _, candidate, position)) = standing.first() {
+            return Ok(choice(candidate, position, Some("occupied_point")));
         }
         let [x, y, z] = authored[candidate];
         let feet = self
