@@ -47,7 +47,14 @@ on foot with no reserve ammunition.
    character asking to dismount from that vehicle gets a freshly sequenced copy of
    the terminal exit instead of a refusal. The record is cleared by the next
    life.
-4. Other effects keep their existing paths: turret-grant revocation, the
+4. A client on its deploy screen is told as well. The next occupant's change
+   into the seat waits in its queue, and without the death before it the client
+   would come back to two people in one seat. A death from the player's own
+   request is queued for it like any other. So is one that the world deals in a
+   seat: volume, blast, destruction of the vehicle or bunker, bot fire and
+   bounds (`Engine::broadcast_character_packets`). One that the world deals on
+   foot is not.
+5. Other effects keep their existing paths: turret-grant revocation, the
    Hospital and Ground ownership corrections already sent to every recipient,
    and Helo fleet release on KillSelf. These follow the terminal update in the
    same event.
