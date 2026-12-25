@@ -191,6 +191,7 @@ mod repair_rewards;
 mod resources;
 mod vehicle_hit_areas;
 mod verified_read;
+mod world_bounds;
 mod world_tick;
 pub use resources::EngineResources;
 /// Whether two certified drops can never be served at the same time (their
@@ -1396,6 +1397,8 @@ struct Active {
     spawn_correction: Option<development_spawn_correction::LifeCorrection>,
     /// Whether this life's client has moved its character (2.12 worlds).
     movement_watch: Option<owner_movement::Watch>,
+    /// Whether this life has been reported inside the world yet (2.12 worlds).
+    bounds_watch: world_bounds::Watch,
     target_commands: std::collections::BTreeMap<
         String,
         (u32, replication::CharacterPosition, Option<BotScript>),
@@ -3153,6 +3156,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
+                    configured["v212_kill_box"] = json!(config.kill_box);
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
                     configured["v212_ground_rotation"] =
