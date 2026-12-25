@@ -68,7 +68,7 @@ pub(super) fn mount<W: Write>(
     } else if !switching
         && !active.tracking.sample.is_some_and(|sample| {
             sample.received_at_ms <= ctx.now.as_millis() as u64
-                && bunker.as_ref().unwrap().within_mount_range(sample.position)
+                && bunker.as_ref().unwrap().in_boarding_range(sample.position)
                 && (!matches!(
                     sample.origin,
                     player_tracking::PositionOrigin::ClientReported
