@@ -1314,6 +1314,7 @@ fn plan_update_reply<W: Write>(
         && history_available
         && active.objective_needs_clear
         && !respawn_due
+        && !active.respawn_waiting()
         && (active.spawn_delta.is_none() || active.life.is_alive())
         && ctx.engine.match_profile().has_objectives
     {
@@ -1335,6 +1336,7 @@ fn plan_update_reply<W: Write>(
         && active.objective_delta.is_some()
         && !active.objective_assigned
         && !respawn_due
+        && !active.respawn_waiting()
         && (active.spawn_delta.is_none() || active.life.is_alive())
         // Escalation has no squad assignments: its points come from its own
         // config, not the retail objective catalog the assignment reads.

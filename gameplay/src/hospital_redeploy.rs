@@ -52,6 +52,7 @@ impl<W: Write> Engine<W> {
         }
         // Both the mandatory ownership correction and the following terminal
         // health relay must fit before the recorded state transition commits.
+        // The player's own death does not count toward the ordinary bound.
         self.check_hospital_turret_queue(
             self.active
                 .iter()
@@ -63,11 +64,9 @@ impl<W: Write> Engine<W> {
                 }),
             1,
             |recipient| {
-                if recipient.reservation.id == actor.reservation.id {
-                    usize::from(actor.ordered_health_pending && !actor.pending_shared.is_empty())
-                } else {
-                    usize::from(self.maximum_players > 1)
-                }
+                usize::from(
+                    self.maximum_players > 1 && recipient.reservation.id != actor.reservation.id,
+                )
             },
         )
         .map_err(|_| "hospital_redeploy_publication_budget_exceeded")?;

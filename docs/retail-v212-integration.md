@@ -691,6 +691,14 @@ the seat), the grant waits behind them and is recorded as `ordered_seat`. An
 exit waits in the same way behind the player's own queued grant or seated
 respawn.
 
+A respawn into a vehicle or hospital seat waits in the same way and is recorded
+as `ordered_health`. A respawn on foot does not, and neither does a seated one
+when nothing is queued. The server counts the player as alive and seated at
+once, so the deploy screen's repeated requests start no second life while the
+update waits, and the orders for the new life follow it. None of a player's own
+queued seat, respawn, health and death updates can disconnect it when its queue
+is full.
+
 #### Leaving the world
 
 The 2.12 server settings give every map the same kill box: a character whose

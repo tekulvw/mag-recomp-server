@@ -309,7 +309,7 @@ impl<W: Write> Engine<W> {
             state_frames: Default::default(),
             created_bots: Default::default(),
             seat_frames: Default::default(),
-            seated_spawn_frame: None,
+            queued_respawn: None,
             seat_since: None,
             ordered_health_pending: false,
             replication_backlogged: false,
