@@ -115,6 +115,9 @@ pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// planned but not built, so they refuse startup, as unknown names do (see
 /// [`BotCrews`]).
 pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
+/// `0`: no gunner starts the match at its bunker (see
+/// [`LiveConfig::bot_crew_starts`]). Unset or `1`: one for each gun does.
+pub const BOT_CREW_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREW_STARTS";
 /// `0`: nobody dies for leaving the world (see [`LiveConfig::kill_box`]).
 /// Unset or `1`: a character below -300 m or outside the 2048 m world square
 /// dies.
@@ -335,6 +338,9 @@ pub struct LiveConfig {
     pub esc_held_state: EscHeldState,
     /// The crews bots form ([`BOT_CREWS_ENV`]); none by default.
     pub bot_crews: BotCrews,
+    /// On (the default): with turret crews, one bot for each bunker gun starts
+    /// the match beside it ([`BOT_CREW_STARTS_ENV`]).
+    pub bot_crew_starts: bool,
     /// Test levers, all off by default.
     pub dev: DevLevers,
 }
@@ -679,6 +685,7 @@ impl Default for LiveConfig {
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             esc_held_state: EscHeldState::Deactivated,
             bot_crews: BotCrews::default(),
+            bot_crew_starts: true,
             dev: DevLevers::default(),
         }
     }
@@ -741,7 +748,8 @@ impl LiveConfig {
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())?
-        .with_bot_crews(var(BOT_CREWS_ENV).as_deref())
+        .with_bot_crews(var(BOT_CREWS_ENV).as_deref())?
+        .with_bot_crew_starts(var(BOT_CREW_STARTS_ENV).as_deref())
     }
     /// Selects the crews bots form ([`BotCrews::parse`]). Call it after
     /// [`Self::with_vehicles`]: turret crews need the `emplacement` and
@@ -753,6 +761,15 @@ impl LiveConfig {
             return Err("v212_bot_crews_require_emplacement_and_turret");
         }
         self.bot_crews = crews;
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_BOT_CREW_STARTS`: unset or `1` on, `0` off.
+    pub fn with_bot_crew_starts(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.bot_crew_starts = match value.unwrap_or("").trim() {
+            "" | "1" => true,
+            "0" => false,
+            _ => return Err("invalid_v212_bot_crew_starts"),
+        };
         Ok(self)
     }
     pub fn with_objective_field_overrides(

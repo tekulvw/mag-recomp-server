@@ -1,7 +1,8 @@
 # Bot crews
 
-In 2.12 Domination and Acquisition, a bot of the bunker's own side walks to the
-gun on top of each bunker and mans it. Players always come first: a bot gives its
+In 2.12 Domination and Acquisition, a bot of the bunker's own side mans the gun on
+top of each bunker. One for each gun starts the match at its bunker; later ones walk
+there. Players always come first: a bot gives its
 seat up to any player who could have it.
 
 Off by default. Turn it on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets` (see the
@@ -11,7 +12,8 @@ before.
 
 **State of this feature:** bots choose guns and walk to them by themselves. A bot
 at a gun does not aim or fire yet. Synthetic tests cover the behaviour below on the
-server. Bots have not walked to a gun in a real game or on a real map yet.
+server and runs on the real maps without players ([Measurements](#measurements)). No
+bot has started at or walked to a gun in a real game yet.
 
 **What a real game has shown:** one 2.12 client on one map, a defender in
 Acquisition, tried it twice on 2026-12-25, the second time with the rule that a bot
@@ -91,13 +93,48 @@ While it is seated, a bot does no other work, cannot be shot, and cannot leave
 the map **(not confirmed)**. It dies with the turret, or with the bunker, like a
 player in that seat **(not confirmed)**.
 
-### How bots choose and reach a gun
+### Bots that start the match at their gun
+
+Everything here is **(not confirmed)** in a real game.
+
+When a match first places the bots of a side, one of them for each of its working guns
+starts beside that bunker instead of at its normal start point: on foot, on the ground,
+at the place people get out nearest to the gun from which it can be boarded. It
+takes the gun a moment later, by the same rules as a bot that has walked there. So a
+player who stands beside the bunker still has 10 seconds to take the gun first, and a
+bot whose squad follows its player leader's order goes with the squad. Until the match
+starts it waits beside the bunker. No other work takes it away from there.
+
+This is only for the first lives of a match, and again after a map change or in a new
+match. Later lives, bots that take the place of a player who left, and rebuilt bunkers
+are as described below.
+
+**Who.** Any bot a gun could be given to otherwise. The choice is, in this order:
+
+1. anybody but its squad's leader,
+2. a bot of a squad that has no other bot at a gun or on its way to one,
+3. a bot of a squad without a player,
+4. a bot without a medkit,
+5. the bot that would have started nearest.
+
+The same match gives the same choice. All the other bots start exactly where they
+would have without this, and the start points of the chosen ones stay empty. A chosen bot
+still belongs to its squad and counts in it like any other, and its next life starts at
+its normal start point.
+
+**When nobody can.** Nobody starts at a gun when a player is aboard that bunker, or when no
+place to get out at will do: there is no room to stand, the gun can't be boarded from
+there, or somebody is there already. A bot is then sent to it on foot.
+
+`MAG_GAMEPLAY_V212_BOT_CREW_STARTS=0` turns only this off, to compare the two.
+
+### How bots choose and reach a gun later
 
 Everything here is **(not confirmed)** in a real game.
 
 Every bunker whose turret works and whose data the server knows has one post, from
-the moment the match starts. The test aid `MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` leaves
-only the bunker it names with one. Posts without a bot look for one at match start
+the moment the match starts, or its first bots are placed. The test aid
+`MAG_GAMEPLAY_V212_EMPLACEMENT_ONLY` leaves only the bunker it names with one. Posts without a bot look for one at match start
 and then four times a second.
 
 **Who goes.** A living bot on the ground, of the bunker's own side, without other
@@ -167,7 +204,31 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
 ### What a server operator sees
 
-- `match_configured` has `v212_bot_crews`: `["turrets"]`, or `[]` when off.
+- `match_configured` has `v212_bot_crews`: `["turrets"]`, or `[]` when off. When on it
+  also has `v212_bot_crew_starts`: whether bots start the match at their guns.
+- `bot_crew_start`, for each bot that starts beside its gun: `object_index`,
+  `generation`, `bunker_index`, `squad_index`, the `exit` it was put at, its `position`
+  and `gun_m`, how far that is from the nearest place to board. Its
+  `bot_population_spawn` just before still names its normal start point. No
+  `bot_crew_assigned` follows; the next record is `bot_crew_boarded` or
+  `bot_crew_released`.
+- `bot_crew_no_start`, for each gun nobody starts at: `bunker_index` and a `reason`:
+
+  | `reason` | |
+  |---|---|
+  | `player_aboard` | a player is in the bunker |
+  | `gun_unavailable` | the turret is wrecked, or has a bot already |
+  | `exits_closed` | bots do not use any of the places to get out at |
+  | `no_ground` | there is no room to stand there |
+  | `out_of_reach` | one can stand there, but not board |
+  | `occupied` | somebody or a vehicle is there |
+  | `no_bot` | the side has no bot left that could go |
+  | `bunker_exit_...` or another code | the places could not be examined |
+
+  When the places to get out at fail for different reasons, the one named is the
+  lowest in this table.
+- `bot_crew_starts`, once for each side with guns: `team`, `guns`, `placed`, and
+  `not_placed`, how many guns for each `reason`.
 - `bot_crew_assigned`, when a bot sets out for a gun: `object_index`, `generation`,
   `bunker_index`, `squad_index`, `spawned_there` (its life began at that bunker),
   `goal`, `route_m` and `ended` (the cover that setting out ended, as a
@@ -262,5 +323,42 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
 ## Measurements
 
-How many guns bots reach on the real maps, and how long they take: not measured
-yet.
+Runs of the server alone on the real maps, with no player taking part: three
+Domination and three Acquisition maps, 6 match profiles for each mode, 300 seconds,
+each twice with starts at the guns and twice without (24 runs each way). **Bots at a
+gun do not fire yet**, so this shows only the effect of those bots being at a gun
+instead of elsewhere.
+
+Guns with a bot, of the guns still standing:
+
+| | 5 s | 30 s | 60 s | 120 s |
+|---|---|---|---|---|
+| Domination, starts at the gun | 192 of 192 | 192 of 192 | 192 of 192 | 167 of 167 |
+| Domination, on foot | 0 of 192 | 0 of 192 | 35 of 192 | 157 of 167 |
+| Acquisition, starts at the gun | 96 of 96 | 96 of 96 | 73 of 73 | 28 of 28 |
+| Acquisition, on foot | 0 of 96 | 0 of 96 | 5 of 74 | 26 of 31 |
+
+- Every gun got a bot that started beside it, and each boarded in the second tick.
+  46 of 144 guns are within 2 m of the place it started at. The other 98 are higher up
+  and are boarded from the place people get out at, as after a walk.
+- Bunkers fell at much the same times. With starts and without, 70 and 69 of 192
+  Domination bunkers and 95 and 95 of 96 Acquisition bunkers fell within 300 seconds;
+  the first of a run after 91 and 99 seconds in Domination and after 57 and 58 in
+  Acquisition (medians).
+- The first objective of a run was first armed or held after 37 seconds in Domination
+  and 41 in Acquisition, both ways.
+- Domination may get a little harder for attackers: 1912 of them died with starts and
+  1647 without, more in five of the six profiles, and 330 objectives were completed
+  against 380, fewer in four of the six. Defenders' deaths hardly changed (2327 and
+  2382). Two runs of each profile are too few to be sure.
+- In Acquisition neither changed: 817 and 814 attackers and 1140 and 1141
+  defenders died, and 282 and 277 objectives were completed.
+- A bot that started at a gun stayed there until its bunker fell. In Acquisition that
+  was after 87 seconds (median); in Domination 122 of 192 were still there after 300
+  seconds.
+- Crews take 0.03 ms of a server tick in Domination and 0.01 ms in Acquisition on
+  average, and at most 0.06 ms in 99 of 100 ticks: less than when every bot walks
+  (0.05 and 0.02 ms, up to 0.46 ms), because fewer ways are planned. Single ticks took
+  up to 11 ms, as before. Placing the bots at the start of a match takes about 2.5 ms
+  longer in Domination and 0.5 ms in Acquisition, once. This is from one profile of each
+  mode, three runs each way, on a machine busy with other work.

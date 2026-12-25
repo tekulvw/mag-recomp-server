@@ -471,6 +471,35 @@ Picking and walking:
 
 ---
 
+### Task 8b: Defending bots start the match at their bunker guns
+
+Added on 2026-12-25 after the user approved it for Acquisition and Domination. Walking has reached its limit: the first Acquisition bunker falls after about 57 s, and the shortest walk to a gun takes longer.
+
+**Files:**
+- Create: `gameplay/src/bot_crew_starts.rs`, `gameplay/src/bot_crew_starts_tests.rs`
+- Modify: `gameplay/src/bot_crews.rs`, `gameplay/src/bot_registry.rs` (`reconcile_bot_population`), `gameplay/src/bunker_seats.rs`, `gameplay/src/protocol_v212/live.rs`, `gameplay/src/lib.rs`
+
+**Interfaces:**
+- Consumes: Task 8's posts, `Duty::Walking`, `can_board_from`; `ExitWorld::stand_at`.
+- Produces: `LiveConfig::bot_crew_starts` (`MAG_GAMEPLAY_V212_BOT_CREW_STARTS`), `Engine::start_gunners`.
+
+Behaviour:
+- When a match first places the bots of a side, one per operational turret of that side is put on foot at an exit of its bunker from which it can board, and has the post as if it had walked there. It boards by the rules of Task 8. It is never put into the seat directly.
+- Only the first placement of a match, and again after a map change or in a new match. Later lives, replacements and rebuilt bunkers follow Task 8.
+- Bots Task 8 would allow. A squad's leader goes last, then a second bot of a squad, then a bot of a squad with a player. The choice depends only on the match input.
+- No usable exit, or a player aboard: nobody is put there, one record says why, and Task 8 sends a bot on foot.
+- All other bots start exactly where they would have; the start point of a chosen bot stays empty. Clients meet the bot at the bunker.
+- Records: `bot_crew_start`, `bot_crew_no_start`, `bot_crew_starts`.
+
+- [ ] **Step 1: Write the failing tests:** one per point above, in both modes; a match change; every gun blocked; fewer bots than guns; a match that has not started yet; an order before boarding.
+- [ ] **Step 2: Run** `bot_crew_starts`. Expected: FAIL, nobody starts at a gun.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `bot_crews`, then the full suite. Expected: PASS.
+- [ ] **Step 5: Check on real maps**, with and without starts: at 30 s at least 90% of the guns still standing are manned in both modes. Report when bunkers and objectives fell, deaths per side and how long gunners lived, on against off.
+- [ ] **Step 6: Commit** `feat(gameplay): let defending gunners start the match at their bunker`.
+
+---
+
 ### Task 9: Share the shot commit
 
 **Files:**

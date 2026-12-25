@@ -15,6 +15,9 @@ use crate::{
     },
 };
 
+#[path = "bot_crew_starts_tests.rs"]
+mod starts;
+
 const PLAYER: u16 = 0;
 /// The first of the other players' indices, above the bots'.
 const OTHERS: u16 = 200;

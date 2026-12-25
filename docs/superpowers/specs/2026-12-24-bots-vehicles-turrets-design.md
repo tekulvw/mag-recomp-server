@@ -90,6 +90,7 @@ The seat **shown** to clients can differ from the bot's **role**, but only for a
 - **Decided by the user:** gunners fire only at people. Against vehicles, bots use rockets only (see below). The 2.12 data supports this: armour takes a fixed amount off every hit and then most of the rest, so pistols, SMGs and assault rifles do nothing to an APC, and an APC's own main gun takes only a few of its 200 health per hit.
 - Seated people still cannot be shot, players or bots, as today. Attackers remove a manned bunker by destroying it.
 - One gunner per turret, sent at match start, because bunkers fall early.
+- **Starts at the gun. Decided by the user on 2026-12-25**, for Acquisition and Domination: one defending bot per bunker gun starts the match on foot at its bunker and boards by the normal rules. On foot most guns would stay empty for the first minute, and the first Acquisition bunker falls before anybody can walk there. Only the first lives of a match start there. A player always comes first, and attackers get a harder start.
 - A bot leaves a turret that is about to be destroyed only if it is ordered away; otherwise it dies with it, as a player would.
 
 ### Rockets against vehicles

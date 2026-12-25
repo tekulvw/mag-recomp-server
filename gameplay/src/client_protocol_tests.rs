@@ -206,16 +206,42 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
         live::{BotCrews, LiveConfig},
     };
     let turrets = BotCrews { turrets: true };
-    for (setting, protocol, crews, recorded) in [
-        (None, 1793, BotCrews::default(), Some(json!([]))),
-        (Some("turrets"), 1793, turrets, Some(json!(["turrets"]))),
-        (Some("turrets"), 1740, BotCrews::default(), None),
+    let on = Some("turrets");
+    for (setting, starts, protocol, crews, recorded, told) in [
+        (None, None, 1793, BotCrews::default(), Some(json!([])), None),
+        (
+            None,
+            Some("0"),
+            1793,
+            BotCrews::default(),
+            Some(json!([])),
+            None,
+        ),
+        (
+            on,
+            None,
+            1793,
+            turrets,
+            Some(json!(["turrets"])),
+            Some(true),
+        ),
+        (
+            on,
+            Some("0"),
+            1793,
+            turrets,
+            Some(json!(["turrets"])),
+            Some(false),
+        ),
+        (on, None, 1740, BotCrews::default(), None, None),
     ] {
         let mut engine = engine();
         let config = LiveConfig::default()
             .with_vehicles(Some("emplacement,turret"), None, None)
             .unwrap()
             .with_bot_crews(setting)
+            .unwrap()
+            .with_bot_crew_starts(starts)
             .unwrap();
         engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
         assert_eq!(engine.v212_bot_crews(), BotCrews::default());
@@ -223,6 +249,8 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
         assert_eq!(engine.v212_bot_crews(), crews, "{setting:?} {protocol}");
         let configured = records(&engine, "match_configured");
         assert_eq!(configured[0].get("v212_bot_crews"), recorded.as_ref());
+        let told = told.map(|on| json!(on));
+        assert_eq!(configured[0].get("v212_bot_crew_starts"), told.as_ref());
     }
 }
 

@@ -209,6 +209,21 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// The map's solid scene, if places to stand can be looked for in it.
+    pub(crate) fn bunker_exit_scene(&self) -> Result<&collision::CollisionWorld, &'static str> {
+        let scene = self
+            .collision_world
+            .as_ref()
+            .filter(|scene| {
+                scene.stats().triangles != 0 && scene.metadata().map_name == self.map_name()
+            })
+            .ok_or("bunker_exit_current_geometry_required")?;
+        if self.dynamic_body_resources.is_none() {
+            return Err("bunker_exit_dynamic_geometry_required");
+        }
+        Ok(scene)
+    }
+
     /// Find where an occupant leaves a hospital. Each authored exit point only
     /// says roughly where to stand: the feet go just above the walkable surface
     /// found on that vertical (scene, placed structures), the standing body
@@ -231,16 +246,7 @@ impl<W: Write> Engine<W> {
             .ok_or("bunker_exit_policy_required")?;
         let policy = bunker.exit_policy;
         let preferred = policy.exit(camera)?;
-        let scene = self
-            .collision_world
-            .as_ref()
-            .filter(|scene| {
-                scene.stats().triangles != 0 && scene.metadata().map_name == self.map_name()
-            })
-            .ok_or("bunker_exit_current_geometry_required")?;
-        if self.dynamic_body_resources.is_none() {
-            return Err("bunker_exit_dynamic_geometry_required");
-        }
+        let scene = self.bunker_exit_scene()?;
         let snapshot = self.owned_dynamic_collision_snapshot(u32::MAX, Some(player))?;
         let world = self.exit_world(scene);
         let order: Vec<usize> = std::iter::once(preferred.candidate_index)

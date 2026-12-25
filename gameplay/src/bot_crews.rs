@@ -42,6 +42,9 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "bot_crew_starts.rs"]
+mod starts;
+
 /// A player on foot this near to a mount point of the bunker wants the gun.
 pub(crate) const YIELD_RADIUS_M: f32 = 5.0;
 /// A player on foot farther than this has gone away.
@@ -477,21 +480,26 @@ struct Walk {
     route_m: f64,
 }
 
-/// The life of a bot that has nothing to do that a walk to a gun, or the seat,
-/// must not cut into.
+/// The life of a bot on the ground that has nothing to do that a walk to a gun,
+/// or the seat, must not cut into.
 fn free_for_crew(bot: &WorldBot) -> Option<u32> {
     let runtime = bot.target.runtime?;
+    let free = !matches!(runtime.phase, BotPhase::Dead)
+        && runtime.physics_motion.is_some_and(|motion| motion.grounded)
+        && !runtime.navmesh_state.on_player
+        && !bot.target.registry_ground_recovery();
+    without_work(bot).filter(|_| free)
+}
+
+/// The life of a bot without other work.
+fn without_work(bot: &WorldBot) -> Option<u32> {
     let free = !bot.on_crew_duty()
         && bot.descent.is_none()
         && bot.climb.is_none()
         && dev_placement::bot::busy_with(bot).is_none()
         && bot.medic_approach.is_none()
         && bot.task.armed.is_none()
-        && bot.task.repair.is_none()
-        && !matches!(runtime.phase, BotPhase::Dead)
-        && runtime.physics_motion.is_some_and(|motion| motion.grounded)
-        && !runtime.navmesh_state.on_player
-        && !bot.target.registry_ground_recovery();
+        && bot.task.repair.is_none();
     bot_seats::living(bot).ok().filter(|_| free)
 }
 
@@ -594,13 +602,25 @@ impl<W: Write> Engine<W> {
 
     /// Whether bots go to guns by themselves now.
     fn crews_wanted(&self) -> bool {
-        self.match_started && matches!(self.match_profile().game_type, 1 | 2)
+        self.match_started && self.crews_have_posts()
+    }
+
+    /// Whether the guns of this mode have posts.
+    fn crews_have_posts(&self) -> bool {
+        matches!(self.match_profile().game_type, 1 | 2)
+    }
+
+    /// Give every turret a post once the match has started.
+    fn build_posts(&mut self) {
+        if self.crews_wanted() {
+            self.create_posts();
+        }
     }
 
     /// Give every turret of the match that clients know a post. One a request
     /// has already put a bot at keeps its own.
-    fn build_posts(&mut self) {
-        if self.bot_crews.built || !self.crews_wanted() {
+    fn create_posts(&mut self) {
+        if self.bot_crews.built {
             return;
         }
         let Some(world) = &self.bunker_world else {
@@ -821,6 +841,18 @@ impl<W: Write> Engine<W> {
             post.last_player = player.or(post.last_player);
             let retry_at = if player.is_some() { NEVER } else { now };
             post.duty = Duty::Open { retry_at };
+            return Ok(());
+        }
+        if !self.match_started {
+            // It was put beside the bunker for the start (`starts`).
+            post.way.set_out = now;
+            progress_at = now;
+            post.duty = Duty::Walking {
+                crew,
+                goal,
+                best_distance_m,
+                progress_at,
+            };
             return Ok(());
         }
         match self.walk_left(crew.bot, index, goal) {

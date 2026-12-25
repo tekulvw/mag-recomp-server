@@ -990,7 +990,7 @@ fn grid_body(body: bot_physics::Body) -> bot_physics::Body {
 }
 /// Reserve a bot's current pose: its capsule for a capsule body, the default
 /// box (as before capsule bodies) otherwise.
-fn reserve_pose(
+pub(crate) fn reserve_pose(
     actors: &mut crate::actor_collision::ActorGrid,
     id: u16,
     feet: [f64; 3],
@@ -4301,6 +4301,12 @@ impl<W: Write> Engine<W> {
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;
+        }
+        for team in teams.teams() {
+            let side = usize::from(team);
+            if self.bot_registry.sides_started[side] && !sides_started[side] {
+                self.start_gunners(team, actors, now, wall)?;
+            }
         }
         Ok(())
     }
