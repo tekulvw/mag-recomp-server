@@ -602,25 +602,23 @@ mod deploy_screen {
         }
     }
 
-    #[test]
-    fn a_bunker_seat_is_never_shown_with_the_dead_and_the_next_in_it() {
-        const NEXT: u16 = 2;
-        const AWAY: u16 = 3;
-        const READY: u16 = 4;
+    /// Someone in seat 12 of bunker 5, player 2 of its side right beside it,
+    /// and players 3 and 4. Returns the occupant.
+    fn crewed_bunker() -> (Engine<Vec<u8>>, u16) {
+        const BESIDE: u16 = 2;
         let (mut engine, _) = occupant_fixture();
         let victim = engine.active.as_ref().unwrap().reservation.player;
-        for player in [NEXT, AWAY, READY] {
+        for player in [BESIDE, 3, 4] {
             spawn_progression::reserve(&mut engine, player);
             let actor = actor_mut(&mut engine, player);
             spawn_progression::ready(actor);
             actor.pending_shared.clear();
         }
-        // Someone of the bunker's side, right beside it.
         let bunker = engine.bunker_world.as_ref().unwrap().hospital(5).unwrap();
         let (team, faction) = (bunker.team, bunker.faction);
         let spawns = engine.spawn_catalog.as_ref().unwrap();
         let side = std::sync::Arc::new(spawns.for_squad(16 * u16::from(team)).unwrap());
-        let next = actor_mut(&mut engine, NEXT);
+        let next = actor_mut(&mut engine, BESIDE);
         let beside = replication::CharacterPosition {
             x: 1.,
             y: 0.,
@@ -636,6 +634,15 @@ mod deploy_screen {
         next.squad_catalog = side;
         next.reservation.character.faction = faction;
         assert_eq!(next.team(), team);
+        (engine, victim)
+    }
+
+    #[test]
+    fn a_bunker_seat_is_never_shown_with_the_dead_and_the_next_in_it() {
+        const NEXT: u16 = 2;
+        const AWAY: u16 = 3;
+        const READY: u16 = 4;
+        let (mut engine, victim) = crewed_bunker();
         actor_mut(&mut engine, AWAY).ready_for_updates = false;
         dies(&mut engine, victim);
         let sent = board(&mut engine, NEXT, 0x0d00_0005, 12);
@@ -647,6 +654,44 @@ mod deploy_screen {
                 "{player}"
             );
         }
+    }
+
+    /// The bunker's owner as `player`'s client has it after all that it was
+    /// `sent` and that waits for it.
+    fn last_owner(engine: &Engine<Vec<u8>>, sent: &[OutboundMessage], player: u16) -> u16 {
+        sent.iter()
+            .filter(|frame| frame.player_id == player)
+            .map(|frame| protocol::decode_hex(&frame.payload_hex))
+            .chain(actor(engine, player).pending_shared.iter().cloned())
+            .filter_map(|wire| decode(&wire, engine.wire_profile)?.bunker)
+            .next_back()
+            .unwrap()
+            .1
+    }
+
+    /// A client that is back takes the seat while the death of the one before it
+    /// still waits in its queue.
+    #[test]
+    fn a_returning_client_that_boards_is_first_told_that_the_seat_is_free() {
+        const NEXT: u16 = 2;
+        const READY: u16 = 4;
+        let (mut engine, victim) = crewed_bunker();
+        actor_mut(&mut engine, NEXT).ready_for_updates = false;
+        dies(&mut engine, victim);
+        actor_mut(&mut engine, NEXT).ready_for_updates = true;
+        assert_eq!(actor(&engine, NEXT).pending_shared.len(), 1);
+        let sent = board(&mut engine, NEXT, 0x0d00_0005, 12);
+        let before = BTreeMap::from([(victim, [13, 5, 12])]);
+        for player in [READY, NEXT] {
+            assert_eq!(
+                read(&engine, &sent, player, before.clone()),
+                ["{2: [13, 5, 12]}"],
+                "{player}"
+            );
+            assert_eq!(last_owner(&engine, &sent, player), NEXT, "{player}");
+        }
+        // The answer to its request is in the reply to it.
+        assert!(actor(&engine, NEXT).pending_shared.is_empty());
     }
 
     /// What it does not need to know is still not queued for it.

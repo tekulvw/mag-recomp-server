@@ -37,7 +37,7 @@ pub(super) fn mount<W: Write>(
     } else if seat > bunker.as_ref().unwrap().passenger_seats {
         Some("invalid_bunker_seat")
     } else if duplicate {
-        plan.outgoing = active.seat_transitions.last().cloned();
+        plan.outgoing = active.last_seat_transition();
         None
     } else if active.is_mounted() {
         Some("must_exit_current_seat")
@@ -155,7 +155,7 @@ pub(super) fn dismount<W: Write>(
     {
         plan.gameplay_denial = Some("invalid_bunker_exit_target");
     } else if !active.is_mounted() && active.last_exit == Some(request) {
-        plan.outgoing = active.seat_transitions.last().cloned();
+        plan.outgoing = active.last_seat_transition();
     } else if active.mounted_bunker != Some(index)
         || active.mounted_seat != Some(request.seat_id as u8)
     {
