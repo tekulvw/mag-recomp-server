@@ -148,6 +148,7 @@ impl Road {
 /// A squad at work on a road.
 #[derive(Clone, Copy, Debug)]
 struct Held {
+    team: u8,
     vehicle: u16,
     /// What it worked when last looked at.
     obstacle: u16,
@@ -195,7 +196,6 @@ impl Jobs {
                 self.changes.push(Change::Opened(job.clone()));
             }
         } else {
-            self.held.retain(|_, held| held.vehicle != job.vehicle);
             self.changes.push(Change::Opened(job.clone()));
         }
         self.roads.insert(job.vehicle, Road { job, stood });
@@ -208,9 +208,6 @@ impl Jobs {
     fn end(&mut self, vehicle: u16, reason: &'static str) {
         if self.roads.remove(&vehicle).is_some() {
             self.changes.push(Change::Cleared { vehicle, reason });
-        }
-        if self.roads.is_empty() {
-            self.held.clear();
         }
     }
 
@@ -248,7 +245,8 @@ impl Jobs {
 
     /// The first obstacle still standing on the squad's road.
     pub(crate) fn work_of(&self, squad: u16) -> Option<u16> {
-        self.roads.get(&self.held.get(&squad)?.vehicle)?.work()
+        let held = self.held.get(&squad)?;
+        self.work_at(held.vehicle, held.team)
     }
 
     /// How long the road has been blocked; `None` without a job or once
@@ -266,11 +264,15 @@ impl Jobs {
 
     /// Whether a squad of `team` works `obstacle` for a job now.
     pub(crate) fn works(&self, team: u8, obstacle: u16) -> bool {
-        self.held.values().any(|held| {
-            self.roads
-                .get(&held.vehicle)
-                .is_some_and(|r| r.job.team == team && r.work() == Some(obstacle))
-        })
+        self.held
+            .values()
+            .any(|held| held.team == team && self.work_at(held.vehicle, team) == Some(obstacle))
+    }
+
+    /// The work on the vehicle's road if it is one of `team`.
+    fn work_at(&self, vehicle: u16, team: u8) -> Option<u16> {
+        let road = self.roads.get(&vehicle).filter(|r| r.job.team == team)?;
+        road.work()
     }
 
     /// No jobs and nothing left to record.
@@ -311,7 +313,7 @@ impl Jobs {
                 });
                 continue;
             };
-            let work = |v: u16| self.roads.get(&v).and_then(Road::work);
+            let work = |v: u16| self.work_at(v, helper.team);
             if let Some(obstacle) = work(held.vehicle) {
                 held.obstacle = obstacle;
             } else if let Some(vehicle) = self
@@ -499,6 +501,7 @@ impl Jobs {
         self.held.insert(
             squad,
             Held {
+                team: front.team,
                 vehicle,
                 obstacle: front.obstacle,
                 joined: self.joined,
@@ -561,6 +564,10 @@ impl<W: Write> Engine<W> {
                 },
                 now,
             );
+        }
+        // Not when a job is cleared: the next vehicle's may follow at once.
+        if jobs.roads.is_empty() {
+            jobs.held.clear();
         }
         for change in std::mem::take(&mut jobs.changes) {
             self.record(change.record(now), wall)?;

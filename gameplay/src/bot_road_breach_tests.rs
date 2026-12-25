@@ -221,6 +221,39 @@ fn a_squad_stays_at_the_obstacle_when_only_one_of_its_vehicles_is_gone() {
 }
 
 #[test]
+fn a_squad_goes_on_for_the_next_vehicle_when_the_last_job_is_handed_over() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    jobs.assign(&[helper(0, 1.), helper(1, 9.)], |_| true, NOW);
+    // To another vehicle, or to the same one again.
+    for vehicle in [5, 4] {
+        let mut jobs = jobs.clone();
+        jobs.clear(4);
+        assert_eq!(at_work(&jobs), [], "no road, no work");
+        jobs.set(younger(1., job(vehicle, &[30, 34])));
+        // Another squad is nearer by now.
+        jobs.assign(&[helper(0, 9.), helper(1, 1.)], |_| true, after(1.));
+        assert_eq!(at_work(&jobs), [(0, 30)], "vehicle {vehicle}");
+        assert!(events(&mut jobs).iter().all(|e| e != "released"));
+    }
+    // Not to the other team's.
+    jobs.clear(4);
+    jobs.set(Job {
+        team: 1,
+        ..job(4, &[30])
+    });
+    let theirs = Helper {
+        team: 1,
+        ..helper(16, 5.)
+    };
+    let squads = [helper(0, 1.), helper(1, 9.), theirs];
+    jobs.assign(&squads, |_| true, after(1.));
+    assert_eq!(at_work(&jobs), []);
+    assert_eq!(jobs.work_of(16), Some(30));
+    assert!(jobs.works(1, 30) && !jobs.works(0, 30));
+}
+
+#[test]
 fn all_jobs_together_take_at_most_half_of_the_squads() {
     let mut jobs = Jobs::default();
     for vehicle in 4..8 {
@@ -371,6 +404,24 @@ fn objective(engine: &Engine<Vec<u8>>, squad: u16) -> Option<u16> {
 }
 fn told(engine: &Engine<Vec<u8>>) -> Vec<Value> {
     records(engine, "bot_road_breach")
+}
+
+#[test]
+fn a_job_handed_over_between_two_ticks_keeps_its_squad() {
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    let of = |e: &Engine<Vec<u8>>| e.bot_registry.director.breach.jobs.work_of(0);
+    assert_eq!(of(&e), Some(PLANTED));
+    let jobs = &mut e.bot_registry.director.breach.jobs;
+    jobs.clear(ESCORT);
+    jobs.set(job(ESCORT + 1, &[PLANTED]));
+    plan_tick(&mut e, 150);
+    assert_eq!(of(&e), Some(PLANTED));
+    // Without a next one, the squad is free from the next tick on.
+    let jobs = &mut e.bot_registry.director.breach.jobs;
+    jobs.clear(ESCORT + 1);
+    plan_tick(&mut e, 200);
+    assert!(e.bot_registry.director.breach.jobs.held.is_empty());
 }
 
 #[test]

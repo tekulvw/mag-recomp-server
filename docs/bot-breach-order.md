@@ -109,7 +109,9 @@ which the vehicle meets them, and the route files do not contain it, so
 whoever sets the job sorts the list. It also leaves out structures that must
 stay whole, such as a bridge (`destroyed: false` in a route's needs). A job
 cannot see that a player took the vehicle or that the vehicle has passed an
-obstacle; whoever set the job clears it then. A job with an empty list is the
+obstacle; whoever set the job clears it then. A squad goes on without a break
+when its job is cleared and another vehicle gets one for the same obstacle
+before the next bot tick. A job with an empty list is the
 same as none.
 
 Nothing sets a job yet. The Escort crews will. Without one, nothing in this
