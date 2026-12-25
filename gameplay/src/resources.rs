@@ -241,6 +241,7 @@ impl<W: Write> Engine<W> {
             active_ability_damage_team: None,
             fall_damage_rules: None,
             vehicle_collision_rules: None,
+            vehicle_contacts: Default::default(),
             incapacitation_rules: None,
             character_damage_rules: None,
             firearm_assists: Default::default(),

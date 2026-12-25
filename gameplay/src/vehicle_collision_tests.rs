@@ -5,7 +5,7 @@ use crate::vehicle_collision::synthetic_rules;
 
 const APC: u32 = 0x0100_0000;
 
-fn report(engine: &mut Engine<Vec<u8>>, kind: u8, vehicle: u32, target: u32, now: u64) {
+pub(crate) fn report(engine: &mut Engine<Vec<u8>>, kind: u8, vehicle: u32, target: u32, now: u64) {
     let mut wire = 0x020du16.to_be_bytes().to_vec();
     wire.push(kind);
     wire.extend(vehicle.to_be_bytes());
@@ -13,7 +13,7 @@ fn report(engine: &mut Engine<Vec<u8>>, kind: u8, vehicle: u32, target: u32, now
     dispatch(engine, &wire, now).unwrap();
 }
 
-fn last_event(engine: &Engine<Vec<u8>>) -> Value {
+pub(crate) fn last_event(engine: &Engine<Vec<u8>>) -> Value {
     std::str::from_utf8(&engine.writer)
         .unwrap()
         .lines()
@@ -48,7 +48,7 @@ fn reservation(player: u16) -> String {
     format!("synthetic-reservation-{player:04}")
 }
 
-fn actor(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut Active {
+pub(crate) fn actor(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut Active {
     let id = reservation(player);
     if engine.active.as_ref().unwrap().reservation.id == id {
         engine.active.as_mut().unwrap()
@@ -59,7 +59,7 @@ fn actor(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut Active {
 
 /// Player 0 drives APC 0 (team 0) at 10 m/s along +x. Player 1 is on foot
 /// with `faction` 1 (the APC's side) or 2 (the other side).
-fn scene(victim_faction: u8, victim_hp: u16) -> Engine<Vec<u8>> {
+pub(crate) fn scene(victim_faction: u8, victim_hp: u16) -> Engine<Vec<u8>> {
     let mut engine = driver_engine(0);
     engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.0);
     engine.vehicle_collision_rules = Some(synthetic_rules());
