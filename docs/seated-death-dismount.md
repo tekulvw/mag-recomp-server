@@ -65,6 +65,15 @@ on foot with no reserve ammunition.
    Hospital and Ground ownership corrections already sent to every recipient,
    and Helo fleet release on KillSelf. These follow the terminal update in the
    same event.
+7. A respawn into a vehicle or hospital seat waits as in rule 5 when anything is
+   queued for the player, and is recorded as `ordered_health`. A respawn on foot
+   does not, and neither does a seated one when nothing is queued. The server
+   counts the player as alive and seated at once, so the deploy screen's repeated
+   requests start no second life while the update waits, and the orders for the
+   new life follow it. A player's own queued seat, respawn, health and death
+   updates don't count toward the ordinary queue bound, so a queue full of
+   ordinary updates doesn't disconnect it for them. They do count toward the
+   separate, equally large bound for state that is never sent again.
 
 Bots are not seated in this server and keep their existing death updates.
 
