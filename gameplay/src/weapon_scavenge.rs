@@ -85,7 +85,8 @@ pub(crate) struct CharacterPackets {
     own: Vec<u8>,
     /// Set only when the other clients get something else.
     others: Option<Vec<u8>>,
-    /// The update takes a player out of its seat, dead or downed.
+    /// The death of a player in a seat, which it leaves. A seated player is
+    /// never downed.
     frees_seat: bool,
 }
 impl CharacterPackets {
@@ -247,8 +248,9 @@ impl<W: Write> Engine<W> {
     ///
     /// A client on its deploy screen gets one that frees a seat too. The next
     /// one's change into that seat waits in its queue, so without this it would
-    /// be back to two people in one seat. It is never sent again, and so does
-    /// not count toward the bound that disconnects a client.
+    /// be back to two people in one seat. It is never sent again, and so counts
+    /// toward the separate bound for such state (`Active::queue_state_shared`),
+    /// not toward the ordinary one.
     pub(crate) fn broadcast_character_packets(&mut self, packets: CharacterPackets) {
         for recipient in self
             .peers

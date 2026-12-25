@@ -410,7 +410,7 @@ mod deploy_screen {
             domination_ground_driver::ready_on_foot, escort_driver_engine,
         },
         structures::domination_bunker_seat_tests::occupant_fixture,
-        weapon_scavenge::tests::{actor_mut, event},
+        weapon_scavenge::tests::{actor, actor_mut, event},
     };
     use std::collections::BTreeMap;
 
@@ -426,7 +426,7 @@ mod deploy_screen {
         mut seats: BTreeMap<u16, Seat>,
     ) -> Vec<String> {
         let mut wrong = Vec::new();
-        let client = weapon_scavenge::tests::actor(engine, player);
+        let client = actor(engine, player);
         assert!(!client.replication_backlogged);
         let sent = sent.iter().filter(|frame| frame.player_id == player);
         for update in sent
@@ -500,38 +500,49 @@ mod deploy_screen {
         sent
     }
 
-    #[test]
-    fn a_vehicle_seat_is_never_shown_with_the_dead_and_the_next_in_it() {
-        const VICTIM: u16 = 3;
-        const NEXT: u16 = 9;
-        const AWAY: u16 = 10;
-        const READY: u16 = 11;
+    const VICTIM: u16 = 3;
+    const SECOND: u16 = 4;
+    const NEXT: u16 = 9;
+    const AWAY: u16 = 10;
+    const READY: u16 = 11;
+
+    /// Vehicle 4 with `crew` (player, seat), NEXT and READY on foot, and AWAY
+    /// on its deploy screen.
+    fn crewed_vehicle(crew: &[(u16, u8)]) -> Engine<Vec<u8>> {
         let mut engine = escort_driver_engine();
-        for player in [NEXT, AWAY, READY] {
+        for player in [SECOND, NEXT, AWAY, READY] {
             ready_on_foot(&mut engine, player, u64::from(player) + 2);
         }
         engine.item_catalog = combat_items_for_ground_test(0.);
-        // Dressed so that it can be hurt.
         let items = engine.item_catalog.clone();
-        let victim = actor_mut(&mut engine, VICTIM);
-        let character = &victim.reservation.character;
-        let mut kit = character
-            .replication_loadout(&items, 0, victim.wire_profile)
-            .unwrap();
-        kit.inventories[0].slots[12] = Some(3);
-        victim.spawned_loadout = Some(kit);
-        victim.current_inventory_handle = Some(replication::InventoryHandle {
-            update_id: 1,
-            inventory_index: 0,
-        });
-        victim.ground_seat = Some(ground_seats::PassengerSeat {
-            vehicle_index: 4,
-            seat: 2,
-        });
+        for &(player, seat) in crew {
+            // Dressed so that it can be hurt.
+            let member = actor_mut(&mut engine, player);
+            let character = &member.reservation.character;
+            let mut kit = character
+                .replication_loadout(&items, 0, member.wire_profile)
+                .unwrap();
+            kit.inventories[0].slots[12] = Some(3);
+            member.spawned_loadout = Some(kit);
+            member.current_inventory_handle = Some(replication::InventoryHandle {
+                update_id: 1,
+                inventory_index: 0,
+            });
+            member.ground_seat = Some(ground_seats::PassengerSeat {
+                vehicle_index: 4,
+                seat,
+            });
+        }
         for player in [AWAY, READY] {
             actor_mut(&mut engine, player).pending_shared.clear();
         }
         actor_mut(&mut engine, AWAY).ready_for_updates = false;
+        engine
+    }
+
+    #[test]
+    fn a_vehicle_seat_is_never_shown_with_the_dead_and_the_next_in_it() {
+        let mut engine = crewed_vehicle(&[(VICTIM, 2)]);
         dies(&mut engine, VICTIM);
         let sent = board(&mut engine, NEXT, 0x0100_0004, 2);
         let before = BTreeMap::from([(VICTIM, [1, 4, 2])]);
@@ -541,6 +552,43 @@ mod deploy_screen {
                 ["{9: [1, 4, 2]}"],
                 "{player}"
             );
+        }
+    }
+
+    /// The client gets it all, in order, when it is back. Two deaths of one tick
+    /// may be joined into one update.
+    #[test]
+    fn a_returning_client_is_sent_the_deaths_and_then_the_next_in_the_seat() {
+        for coalesce in [false, true] {
+            let mut engine = crewed_vehicle(&[(VICTIM, 2), (SECOND, 3)]);
+            engine.coalesce_character_replication = coalesce;
+            dies(&mut engine, VICTIM);
+            dies(&mut engine, SECOND);
+            board(&mut engine, NEXT, 0x0100_0004, 2);
+            assert_eq!(actor(&engine, AWAY).state_frames.len(), 2);
+            actor_mut(&mut engine, AWAY).ready_for_updates = true;
+            let sent = engine.drain_shared(Vec::new(), 1).unwrap();
+            let sent = frame_wires(
+                &sent
+                    .into_iter()
+                    .filter(|frame| frame.player_id == AWAY)
+                    .collect::<Vec<_>>(),
+            );
+            let characters: Vec<_> = sent
+                .iter()
+                .map(|wire| character_coalescing::objects(wire, engine.wire_profile).unwrap())
+                .collect();
+            let expected = if coalesce {
+                vec![vec![VICTIM, SECOND], vec![NEXT]]
+            } else {
+                vec![vec![VICTIM], vec![SECOND], vec![NEXT]]
+            };
+            assert_eq!(characters, expected);
+            let last = decode(sent.last().unwrap(), engine.wire_profile).unwrap();
+            assert_eq!(last.state.unwrap().user_data, [1, 4, 2]);
+            let client = actor(&engine, AWAY);
+            assert!(client.pending_shared.is_empty() && client.state_frames.is_empty());
+            assert!(!client.replication_backlogged);
         }
     }
 
