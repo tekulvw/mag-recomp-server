@@ -43,6 +43,9 @@ namespace Server.Medius
         string _formationId;
         bool _formationConfigured;
         bool _formationEverAdmitted;
+        // The worker does not hold this formation any more: the world stream ended without a resume since it
+        // was made, or the worker said so. No one is admitted into it; the next round forms another.
+        bool _formationLost;
         DateTime _nextQueueNotice;
         DateTime _nextFormationAttempt;
         public bool UsesFactionMatchmaking => _matchProfiles.Count!=0;
@@ -378,6 +381,7 @@ namespace Server.Medius
             _formationConfigured = false;
             _formationAdmissionEpoch = null;
             _formationEverAdmitted = false;
+            _formationLost = false;
             _registryFormationStaged = false;
             _registryExpectedParties = 0;
         }
@@ -416,7 +420,7 @@ namespace Server.Medius
                     PurgeHumanQueue();
                     if(!ReadyForAdmission||_pendingReleases.Values.Any(p=>!IsResultsCohort(p.Reservation))||
                         (!_independentMatchCohorts&&_reservations.Values.Any(r=>r.TerminalMatchId!=null)))return;
-                    if(!InRegistry && (_admissionTerminal||(_formationEverAdmitted&&!_reservations.Values.Any(IsLiveCohort))))ResetFormation();
+                    if(!InRegistry && (_admissionTerminal||((_formationEverAdmitted||_formationLost)&&!_reservations.Values.Any(IsLiveCohort))))ResetFormation();
                     if(_formedProfile==null)
                     {
                         if (InRegistry) return;
@@ -529,7 +533,8 @@ namespace Server.Medius
                 foreach(var ticket in cohort)
                 {
                     bool TicketCurrent() => _humanQueue.IsCurrent(ticket) && ticket.Value.Alive;
-                    lock(_gate)if(!ReadyForAdmission||_matchmakingCancellation.IsCancellationRequested||!TicketCurrent())continue;
+                    // A lost formation's players stay queued: the next pump forms their match on the worker that answers now.
+                    lock(_gate)if(!ReadyForAdmission||(!InRegistry&&_formationLost)||_matchmakingCancellation.IsCancellationRequested||!TicketCurrent())continue;
                     if (ticket.Value.Party != null) continue;
                     var reply=await JoinAsync(ticket.Value.Session,ticket.Value.Request,ticket.Value.Notify,TicketCurrent);
                     bool current;lock(_gate){current=_humanQueue.IsCurrent(ticket)&&ticket.Value.Alive;

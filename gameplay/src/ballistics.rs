@@ -53,8 +53,7 @@ impl BallisticProfile {
         catalog: &ItemCatalog,
     ) -> Result<Self, &'static str> {
         let inventory = loadout
-            .inventories
-            .get(usize::from(loadout.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_inventory_index")?;
         if equipped.inventory_update_id != loadout.handle.update_id {
             return Err("stale_equipped_inventory");

@@ -180,6 +180,7 @@ impl RetailArmory {
                 reloading: false,
             },
             primary_equipped: true,
+            single: None,
         })
     }
 }

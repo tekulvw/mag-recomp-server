@@ -39,7 +39,7 @@ struct PlannedDamage {
     bot_kd: Option<bot_firearm_kd::Plan>,
     human_death: Option<events::BotKilledHuman>,
     /// The victim's update, for the clients.
-    packet: Vec<u8>,
+    packets: weapon_scavenge::CharacterPackets,
 }
 
 impl PlannedBotShot {
@@ -273,15 +273,13 @@ impl<W: Write> Engine<W> {
                 receipt["bot_firearm_kd"] = json!(plan.audit());
                 bot_kd = Some(plan);
             }
-            let packet = self
-                .character_damage_update(
-                    2,
-                    now.as_millis() as u32,
-                    target.life.id,
-                    damage,
-                    damage.health_quarter_points == 0,
-                )
-                .encode_with_profile(self.wire_profile)?;
+            let packets = self.character_packets(self.character_damage_update(
+                2,
+                now.as_millis() as u32,
+                target.life.id,
+                damage,
+                damage.health_quarter_points == 0,
+            ))?;
             planned = Some(PlannedDamage {
                 damage,
                 human_life,
@@ -289,7 +287,7 @@ impl<W: Write> Engine<W> {
                 death_notification,
                 bot_kd,
                 human_death,
-                packet,
+                packets,
             });
         }
         Ok(PlannedBotShot {
@@ -309,21 +307,21 @@ impl<W: Write> Engine<W> {
         actors: &mut [Actor],
         messages: &mut Vec<OutboundMessage>,
         now: Duration,
-    ) -> Result<Option<Vec<u8>>, &'static str> {
+    ) -> Result<Option<weapon_scavenge::CharacterPackets>, &'static str> {
         let PlannedBotShot {
             target,
             damage: planned,
             assists,
             assist_statistics,
         } = plan;
-        let packet = if let Some(PlannedDamage {
+        let packets = if let Some(PlannedDamage {
             damage,
             human_life,
             bot_downed,
             death_notification,
             bot_kd,
             human_death,
-            packet,
+            packets,
         }) = planned
         {
             if let Some(reservation) = &target.life.reservation {
@@ -367,7 +365,7 @@ impl<W: Write> Engine<W> {
             if let Some(actor) = actors.iter_mut().find(|a| a.life == target.life) {
                 actor.health = damage.health_quarter_points;
             }
-            Some(packet)
+            Some(packets)
         } else {
             None
         };
@@ -377,7 +375,7 @@ impl<W: Write> Engine<W> {
         if let Some(statistics) = assist_statistics {
             messages.extend(statistics.commit(self));
         }
-        Ok(packet)
+        Ok(packets)
     }
 }
 

@@ -378,7 +378,7 @@ struct Tick {
     actors: Option<Vec<Actor>>,
     /// The turrets clients are to be shown.
     changed: Vec<u16>,
-    damage: Vec<Vec<u8>>,
+    damage: Vec<weapon_scavenge::CharacterPackets>,
     messages: Vec<OutboundMessage>,
 }
 
@@ -524,8 +524,8 @@ impl<W: Write> Engine<W> {
         }
         // Clients hear of what was done even if a later gunner failed.
         self.show_guns(&tick.changed, now)?;
-        for packet in tick.damage {
-            self.broadcast_bot_packet(packet);
+        for packets in tick.damage {
+            self.broadcast_character_packets(packets);
         }
         outcome?;
         Ok(tick.messages)
@@ -898,8 +898,8 @@ impl<W: Write> Engine<W> {
         self.bot_gunners.guns.insert(post.index, state);
         if let Some(planned) = planned {
             let actors = tick.actors.as_deref_mut().unwrap_or_default();
-            let packet = self.commit_bot_shot(planned, actors, &mut tick.messages, now)?;
-            tick.damage.extend(packet);
+            let packets = self.commit_bot_shot(planned, actors, &mut tick.messages, now)?;
+            tick.damage.extend(packets);
         }
         if let Some((from, end)) = sound {
             // The other side hears the gun, as it hears a rifle.

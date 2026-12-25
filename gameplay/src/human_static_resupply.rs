@@ -408,10 +408,7 @@ fn equipped_grenades<W: Write>(actor: &Active, engine: &Engine<W>) -> [Option<(u
 
 fn equipped_grenade<W: Write>(actor: &Active, engine: &Engine<W>, gear: u8) -> Option<(u16, u8)> {
     let kit = actor.equipped_loadout()?;
-    let item = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?
-        .slots[usize::from(gear)]?;
+    let item = kit.current_inventory()?.slots[usize::from(gear)]?;
     if engine
         .gas_grenades
         .as_deref()

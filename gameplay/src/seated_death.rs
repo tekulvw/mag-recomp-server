@@ -86,7 +86,7 @@ impl Active {
 }
 
 impl<W: Write> Engine<W> {
-    fn actor_for_character(&self, character_id: u32) -> Option<&Active> {
+    pub(crate) fn actor_for_character(&self, character_id: u32) -> Option<&Active> {
         if character_id >> 16 != 0x0380 {
             return None;
         }
@@ -211,23 +211,24 @@ impl<W: Write> Engine<W> {
         damage: replication::CharacterDamage,
         downed: bool,
     ) -> replication::CharacterDamageUpdate {
-        let seated_exit = downed
-            .then(
-                || match self.actor_for_character(0x0380_0000 | u32::from(object_index)) {
-                    Some(actor) => self.seated_death_exit(actor),
-                    None => self.seated_bot_death_exit(object_index),
-                },
-            )
+        let human = downed
+            .then(|| self.actor_for_character(0x0380_0000 | u32::from(object_index)))
             .flatten();
+        let seated_exit = match human {
+            Some(actor) => self.seated_death_exit(actor),
+            None if downed => self.seated_bot_death_exit(object_index),
+            None => None,
+        };
+        // A human's update is in its own client's form here;
+        // `character_packets` adds the one for the other clients.
+        let mark = self.marks_final_deaths() && human.is_none();
         replication::CharacterDamageUpdate {
             sequence,
             timestamp_ms,
             object_index,
             damage,
-            forced_state: downed.then_some(replication::CharacterState {
-                state: 7,
-                stance: 0,
-                user_data: [0; 3],
+            forced_state: downed.then(|| {
+                weapon_scavenge::death_state(mark, weapon_scavenge::finally_dead(&damage))
             }),
             seated_exit,
         }

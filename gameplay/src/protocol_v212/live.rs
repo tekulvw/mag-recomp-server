@@ -31,6 +31,7 @@
 //!   the role byte in a trailer (`docs/three-team-design.md`).
 use super::live_objects::{self, BitIn, BitOut};
 use super::{Message, OptIn, Sender, first_match, v1_message, v212_message};
+use crate::weapon_scavenge::WeaponScavenge;
 
 /// Iterated (signed char, u16) entries at the end of a 2.12 Squad.
 pub const SQUAD_ENTRIES_ENV: &str = "MAG_GAMEPLAY_V212_SQUAD_ENTRIES";
@@ -67,12 +68,19 @@ pub const DEFER_TYPES_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_TYPES";
 /// `ground`, the GroundVehicle creates arrive once the client's vehicle packs
 /// are resident.
 pub const DEFER_DELAY_ENV: &str = "MAG_GAMEPLAY_V212_DEFER_DELAY_MS";
-/// The round length the 2.12 HUD counts down: GameInfo is followed by
-/// ClockEndGameTime (`020E`) at the match start plus this many seconds.
-/// Default 1200; 0 sends none.
+/// GameInfo is followed by ClockEndGameTime (`020E`) at the match start plus
+/// this many seconds. Escalation and Interdiction, whose rounds end on a
+/// clock, send their rules' clock instead (`round_clock`). Default 1200; 0
+/// sends none in any mode.
 pub const ROUND_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_ROUND_SECONDS";
 /// 2.12 ClockEndGameTime: one u32, the round's end on the server clock (ms).
 pub const CLOCK_END_GAME_TIME: u16 = 0x020e;
+/// The ClockEndGameTime message for a round that ends at `end_ms`.
+pub fn clock_end_game_time(end_ms: u32) -> Vec<u8> {
+    let mut message = CLOCK_END_GAME_TIME.to_be_bytes().to_vec();
+    message.extend(end_ms.to_be_bytes());
+    message
+}
 /// `<owner>,<controller>`: overrides the two team indices 2.12 appends to
 /// every objective's StateActor (by default the catalog's owning team and
 /// the team controlling it now). Each is a number or `attacker` (team 0) /
@@ -122,6 +130,10 @@ pub const BOT_CREW_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREW_STARTS";
 /// Unset or `1`: a character below -300 m or outside the 2048 m world square
 /// dies.
 pub const KILL_BOX_ENV: &str = "MAG_GAMEPLAY_V212_KILL_BOX";
+/// Taking a dead character's weapon: unset, empty or `0` off, `prompt` lets the
+/// client offer it and records its requests, `swap` also exchanges the weapons
+/// (see [`WeaponScavenge`]).
+pub const WEAPON_SCAVENGE_ENV: &str = "MAG_GAMEPLAY_V212_WEAPON_SCAVENGE";
 /// Who dies for crossing its own team's map border (see [`MapBorderRule`]).
 pub const MAP_BORDER_ENV: &str = "MAG_GAMEPLAY_V212_MAP_BORDER";
 /// Test aid: Acquisition timed captures take this many seconds (the base
@@ -332,6 +344,9 @@ pub struct LiveConfig {
     /// Who dies for crossing its own team's map border, on maps whose profile
     /// has the border data ([`MAP_BORDER_ENV`]; `world_bounds`).
     pub map_border: MapBorderRule,
+    /// Taking a dead character's weapon ([`WEAPON_SCAVENGE_ENV`]); off by
+    /// default.
+    pub weapon_scavenge: WeaponScavenge,
     /// How a wrecked turret's hospital goes on the wire.
     pub turret_wreck_wire: crate::structures::WreckWire,
     /// The state an Escalation point held after a capture goes out in.
@@ -682,6 +697,7 @@ impl Default for LiveConfig {
             team_damage_scale: None,
             kill_box: true,
             map_border: MapBorderRule::Humans,
+            weapon_scavenge: WeaponScavenge::Off,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             esc_held_state: EscHeldState::Deactivated,
             bot_crews: BotCrews::default(),
@@ -745,6 +761,7 @@ impl LiveConfig {
         .with_team_damage_scale(var(TEAM_DAMAGE_SCALE_ENV).as_deref())?
         .with_kill_box(var(KILL_BOX_ENV).as_deref())?
         .with_map_border(var(MAP_BORDER_ENV).as_deref())?
+        .with_weapon_scavenge(var(WEAPON_SCAVENGE_ENV).as_deref())?
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())?
@@ -834,6 +851,11 @@ impl LiveConfig {
             "0" => MapBorderRule::Off,
             _ => return Err("invalid_v212_map_border"),
         };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` ([`WeaponScavenge::parse`]).
+    pub fn with_weapon_scavenge(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.weapon_scavenge = WeaponScavenge::parse(value)?;
         Ok(self)
     }
     pub fn with_vehicle_wave_deadlines(
@@ -1248,6 +1270,22 @@ impl Dialect {
         }
     }
 
+    fn weapon_scavenge_message(&self, bytes: &[u8]) -> bool {
+        self.config.weapon_scavenge != WeaponScavenge::Off
+            && bytes.starts_with(&crate::weapon_scavenge::V212.request_message.to_be_bytes())
+    }
+    /// With [`WEAPON_SCAVENGE_ENV`] on: the Character index whose weapon this
+    /// client message asks for. v1.0 has no such message, so the engine takes
+    /// it before the translation; `inbound` refuses one of another size.
+    pub fn weapon_scavenge_corpse(&self, bytes: &[u8]) -> Option<u16> {
+        match bytes {
+            [_, _, high, low] if self.weapon_scavenge_message(bytes) => {
+                Some(u16::from_be_bytes([*high, *low]))
+            }
+            _ => None,
+        }
+    }
+
     /// A 2.12 client message → its v1.0 form. `Err` means the bytes are not a
     /// valid 2.12 message (or carry a value v1.0 cannot express).
     pub fn inbound(&self, bytes: &[u8]) -> Result<Inbound, &'static str> {
@@ -1258,6 +1296,9 @@ impl Dialect {
                 .try_into()
                 .expect("two bytes"),
         );
+        if self.weapon_scavenge_message(bytes) && self.weapon_scavenge_corpse(bytes).is_none() {
+            return Err("invalid_v212_weapon_scavenge_length");
+        }
         let message = match v212_message(self.opt_in, wire, Sender::Client, bytes.len() - 2) {
             Ok(message) => message,
             Err("ambiguous_1793_tag_frago_length") => {
@@ -1527,6 +1568,9 @@ impl Dialect {
                     .correction_ack(bytes, live_objects::Direction::ToV212)
                     .map(one);
             }
+            // Already a 2.12 message, without a v1.0 form: the engine queues it
+            // for 1793 clients only (`round_clock`).
+            CLOCK_END_GAME_TIME => return Ok(one(bytes.to_vec())),
             PROTOCOL_INFO | CLAIM => return Err("v212_unexpected_server_message"),
             _ => {}
         }
@@ -1610,12 +1654,11 @@ impl Dialect {
         };
         let mut messages: Vec<Vec<u8>> =
             first_match::claim_reply(self.opt_in, &info, client_index)?.into();
-        // The 2.12 HUD counts down to this end time; v1.0 derived it locally.
+        // The 2.12 HUD counts down to this end time in the modes that end on a
+        // clock; the engine puts their round's own end here (`round_clock`).
         if self.config.round_seconds > 0 {
             let end = start.wrapping_add(self.config.round_seconds * 1000);
-            let mut clock = CLOCK_END_GAME_TIME.to_be_bytes().to_vec();
-            clock.extend(end.to_be_bytes());
-            messages.push(clock);
+            messages.push(clock_end_game_time(end));
         }
         Ok(Outbound {
             messages,

@@ -137,7 +137,7 @@ fn loading_second_human_is_not_evicted_by_bot_traffic_and_resyncs_when_ready() {
     let queued_before = actor(&mut engine, B).unwrap().pending_shared.len();
     let bot = *engine.bot_registry.bots.keys().next().unwrap();
     let delta = engine.bot_registry.bots[&bot]
-        .snapshot(Duration::from_millis(1000), engine.wire_profile)
+        .snapshot(Duration::from_millis(1000), engine.wire_profile, false)
         .unwrap();
     // More than a whole bounded queue of bot deltas while B loads; A keeps draining.
     for burst in 0..10u64 {
@@ -190,7 +190,7 @@ fn second_human_reserve_reply_carries_no_peer_messages() {
     }
     let bot = *engine.bot_registry.bots.keys().next().unwrap();
     let queued = engine.bot_registry.bots[&bot]
-        .snapshot(Duration::from_millis(1000), engine.wire_profile)
+        .snapshot(Duration::from_millis(1000), engine.wire_profile, false)
         .unwrap();
     actor(&mut engine, A).unwrap().queue_shared(queued.clone());
 
@@ -435,4 +435,63 @@ fn per_recipient_reply_budget_gives_each_recipient_its_own_allowance() {
         released.push(reply.len());
     }
     assert!(released[1] > released[0]);
+}
+
+/// A joining player takes a bot's place while B is on its deploy screen, or back
+/// from it but not yet shown every bot anew. B is told that the bot is gone
+/// before it is told of anyone else in its place.
+#[test]
+fn a_client_on_its_deploy_screen_is_told_that_a_bot_has_gone() {
+    let at = Duration::from_millis;
+    for back in [false, true] {
+        let mut engine = populated_engine(&format!("Synthetic Retired {back}"));
+        engine.maximum_players = 8;
+        engine.bot_registry.total = 6;
+        for (player, id) in [(0, A), (1, B)] {
+            assert!(reserve(&mut engine, player, id, Duration::ZERO).ok);
+            ready(actor(&mut engine, id).unwrap());
+        }
+        for ms in (50..1000).step_by(50) {
+            tick(&mut engine, at(ms));
+        }
+        let bot = *engine.bot_registry.bots.keys().next_back().unwrap();
+        assert!(engine.bot_registry.known[B].contains(&bot));
+        actor(&mut engine, B).unwrap().ready_for_updates = false;
+        tick(&mut engine, at(1000));
+        actor(&mut engine, B).unwrap().ready_for_updates = back;
+        // One that is still loading has not met the bot.
+        const C: &str = "synthetic-reservation-c001";
+        assert!(reserve(&mut engine, 2, C, at(1010)).ok);
+        ready(actor(&mut engine, C).unwrap());
+        actor(&mut engine, C).unwrap().ready_for_updates = false;
+
+        engine.retire_bot_for_human(bot, at(1020), 1).unwrap();
+        let removal = replication::multiplayer::CharacterRemoval {
+            sequence: 1,
+            timestamp_ms: 1020,
+            player: bot,
+        }
+        .encode_with_profile(engine.wire_profile)
+        .unwrap();
+        for (id, told) in [(A, 1), (B, 1), (C, 0)] {
+            let queue = &actor(&mut engine, id).unwrap().pending_shared;
+            assert_eq!(
+                queue.iter().filter(|p| **p == removal).count(),
+                told,
+                "{id}"
+            );
+        }
+        // It is told once, however often the place changes hands meanwhile.
+        engine.retire_bot_for_human(bot, at(1030), 1).unwrap();
+        let b = actor(&mut engine, B).unwrap();
+        assert!(!b.replication_backlogged);
+        b.ready_for_updates = true;
+        for ms in (1050..1500).step_by(50) {
+            tick(&mut engine, at(ms));
+        }
+        let b = actor(&mut engine, B).unwrap();
+        assert!(b.pending_shared.is_empty(), "{}", b.pending_shared.len());
+        let bots: BTreeSet<_> = engine.bot_registry.bots.keys().copied().collect();
+        assert_eq!(engine.bot_registry.known[B], bots);
+    }
 }

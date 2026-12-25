@@ -64,6 +64,8 @@ At the clock limit, higher remaining tickets win; a configured team slot wins
 an exact tie. Simultaneous depletion uses that same tie slot. These clock/tie
 policies are explicit replacement choices: the retained rule script does not
 establish native tie resolution. An ended round freezes interactions and scores.
+The clock runs from the round's start and clients are sent its end; see
+[the match clock](escalation-gameplay.md#the-match-clock).
 
 The external JSON format is `mag_interdiction_config`, schema version 1, with
 `map_name`, input digest `source`, exactly three `objectives` (the existing

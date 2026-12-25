@@ -44,8 +44,7 @@ impl ArmorProfile {
         catalog: &crate::retail_combat::RetailCombatCatalog,
     ) -> Result<Self, &'static str> {
         let inventory = loadout
-            .inventories
-            .get(usize::from(loadout.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_inventory_index")?;
         let item = inventory.slots[12].ok_or("missing_armor_item")?;
         let armor = catalog
@@ -123,8 +122,7 @@ impl ArmorProfile {
             return Self::from_retail_loadout(loadout, retail);
         }
         let inventory = loadout
-            .inventories
-            .get(usize::from(loadout.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_inventory_index")?;
         Self::from_item_id_with_catalog(inventory.slots[12].ok_or("missing_armor_item")?, catalog)
     }

@@ -238,8 +238,7 @@ pub(super) fn enter_game<W: Write>(
     let active = ctx.active;
     // The initial snapshot includes Playing state and a character.
     // Native EnterGame marks entry; it has no direct spawn or ack.
-    plan.session.entered_game =
-        active.claimed.is_some() && active.initial_objects.is_some() && active.ready_for_updates;
+    plan.session.entered_game = active.may_enter_game();
     Ok(
         json!({"type":"enter_game","accepted":plan.session.entered_game,
         "already_entered":active.entered_game,

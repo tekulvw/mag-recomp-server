@@ -107,8 +107,7 @@ pub(super) type EquipmentKey = (u32, u8, u8, u8, u16);
 pub(super) fn current_equipment_key(bot: &WorldBot) -> Option<EquipmentKey> {
     let kit = &bot.target.loadout;
     let item = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))?
+        .current_inventory()?
         .slots
         .get(usize::from(kit.primary.gear_slot))
         .copied()
@@ -1121,8 +1120,8 @@ impl<W: Write> Engine<W> {
             if let Some(packet) = owner_packet {
                 self.broadcast_bot_state_packet(id, packet);
             }
-            if let Some(packet) = damage_packet {
-                self.broadcast_bot_packet(packet);
+            if let Some(packets) = damage_packet {
+                self.broadcast_character_packets(packets);
             }
         }
         self.tick_bot_resupply(now, wall, &resupply_observations)?;

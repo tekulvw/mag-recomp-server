@@ -167,7 +167,7 @@ fn feet(engine: &Engine<Vec<u8>>, bot: u16) -> CharacterPosition {
 fn shown_state(engine: &Engine<Vec<u8>>, bot: u16) -> (u8, [u8; 3]) {
     let profile = engine.wire_profile;
     let wire = engine.bot_registry.bots[&bot]
-        .snapshot(at(2000), profile)
+        .snapshot(at(2000), profile, false)
         .unwrap();
     let mut bits = BitReader::with_profile(&wire, profile);
     bits.position = profile.header_bits();
@@ -1349,7 +1349,7 @@ fn a_client_back_from_its_deploy_screen_is_shown_the_bot_again() {
         tick(&mut engine, 1100);
         assert_eq!(shown_state(&engine, bot).0, state);
         let snapshot = engine.bot_registry.bots[&bot]
-            .snapshot(at(1100), engine.wire_profile)
+            .snapshot(at(1100), engine.wire_profile, false)
             .unwrap();
         let actor = engine.active.as_ref().unwrap();
         assert!(actor.pending_shared.contains(&snapshot), "{state}");

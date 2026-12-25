@@ -352,11 +352,10 @@ impl<W: Write> Engine<W> {
                 timestamp_ms: now.as_millis() as u32,
                 object_index: bot,
                 damage: dead,
-                forced_state: Some(replication::CharacterState {
-                    state: 7,
-                    stance: 0,
-                    user_data: [0; 3],
-                }),
+                forced_state: Some(weapon_scavenge::death_state(
+                    self.marks_final_deaths(),
+                    true,
+                )),
                 seated_exit: Some(replication::TerminalSeatExit {
                     position: pose.position,
                     packed_yaw: pose.packed_yaw,

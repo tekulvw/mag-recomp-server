@@ -445,3 +445,46 @@ fn underbarrel_terminal_damage_and_publication_retry_as_one_transaction() {
         }
     }
 }
+
+/// Hands the owner another faction's launcher rifle: as a loadout, or as
+/// `weapon_swap` does.
+fn hand_over(engine: &mut Engine<Vec<u8>>, exchanged: bool) -> underbarrel_launchers::Variant {
+    let catalog = engine.underbarrel_launchers.clone().unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    let own = usize::from(actor.reservation.character.faction);
+    let foreign = catalog.variants()[(own + 1) % 3];
+    let mut kit = actor.equipped_loadout().unwrap();
+    let mut inventory = kit.current_inventory().unwrap().clone();
+    inventory.slots[0] = Some(foreign.host_item_id);
+    inventory.slots[17] = Some(foreign.attachment_item_id);
+    if exchanged {
+        kit.single = Some(inventory);
+        kit.handle.inventory_index = replication::SINGLE_INVENTORY_INDEX;
+        actor.install_single_inventory(kit);
+    } else {
+        kit.inventories[usize::from(kit.handle.inventory_index)] = inventory;
+        actor.spawned_loadout = Some(kit);
+    }
+    foreign
+}
+
+#[test]
+fn an_exchanged_launcher_of_another_faction_fires_with_full_ammunition() {
+    let mut engine = fixture();
+    launch(&mut engine, 17, 0, 511, 1000);
+    let foreign = hand_over(&mut engine, true);
+    launch(&mut engine, 17, 1, 511, 2000);
+    let flight = &state(&engine).slots[1].as_ref().unwrap().flight;
+    assert_eq!(flight.source.item, foreign.attachment_item_id);
+    assert_eq!(rounds(&engine), 2);
+    // Taken again: full again.
+    hand_over(&mut engine, true);
+    launch(&mut engine, 17, 2, 511, 3000);
+    assert_eq!(rounds(&engine), 2);
+    // A loadout with another faction's launcher is refused as before.
+    let mut engine = fixture();
+    hand_over(&mut engine, false);
+    let bytes = wire(&engine, 17, 0, 511);
+    assert!(dispatch(&mut engine, &bytes, 1000).unwrap().is_empty());
+    assert!(!state(&engine).occupies(0));
+}
