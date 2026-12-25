@@ -125,6 +125,7 @@ impl Active {
             .saturating_sub(self.hospital_bootstrap.len())
             .saturating_sub(self.smoke_bootstrap.len())
             .saturating_sub(self.state_frames.len())
+            .saturating_sub(self.absent_frames.len())
     }
 
     pub(super) fn queue_hospital_bootstrap(&mut self, packets: Vec<Vec<u8>>) {
@@ -151,6 +152,9 @@ impl Active {
         if self.pending_shared.pop_front().is_some() {
             if self.state_frames.front() == Some(&self.shared_frames_drained) {
                 self.state_frames.pop_front();
+            }
+            if self.absent_frames.front() == Some(&self.shared_frames_drained) {
+                self.absent_frames.pop_front();
             }
             self.shared_frames_drained = self.shared_frames_drained.saturating_add(1);
         }

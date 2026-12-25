@@ -767,6 +767,7 @@ impl<W: Write> Engine<W> {
                 if plan.vehicle_death {
                     self.install_bot_damage(bot, plan.target.generation, damage, downed, plan.now)?;
                     if damage.health_quarter_points == 0 {
+                        self.tell_absent_clients_of_a_seated_death(bot, damage, plan.now)?;
                         self.vacate_bot_seat(bot);
                     }
                 } else {
@@ -849,6 +850,9 @@ actor_effect_state! {
     projectile_publications: Vec<ProjectilePublication>,
     grenade_damage: std::collections::VecDeque<PendingDamage>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
+    created_bots: std::collections::BTreeSet<u16>,
+    absent_frames: std::collections::VecDeque<u64>,
+    missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
     ordered_health_pending: bool,
     replication_backlogged: bool,
     mounted_seat: Option<u8>,
@@ -1033,6 +1037,7 @@ impl Candidate {
                 .len()
                 .checked_sub(actor.hospital_bootstrap.len())
                 .and_then(|ordinary| ordinary.checked_sub(actor.smoke_bootstrap.len()))
+                .and_then(|ordinary| ordinary.checked_sub(staged.absent_frames.len()))
                 .and_then(|ordinary| ordinary.checked_add(count))
                 .is_some_and(|total| total <= actor.shared_queue_limit);
             if staged.replication_backlogged || !fits {
