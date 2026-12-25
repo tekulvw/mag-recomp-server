@@ -473,7 +473,7 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
 
 /// SYNTHETIC: APC 0 is the spawn point of squad 1 only; every other squad,
 /// including squad 0 where the first human lands, uses APC 1.
-fn squad_owned_apc_engine() -> Engine<Vec<u8>> {
+pub(crate) fn squad_owned_apc_engine() -> Engine<Vec<u8>> {
     let mut engine = driver_engine(0);
     let mut spawn = domination_apc_spawn_json(0);
     spawn["active"]["default_spawn"] = json!(1);

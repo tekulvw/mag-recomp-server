@@ -1,0 +1,135 @@
+//! Who sits where: one record for players and bots.
+//!
+//! A player's seat stays in its `Active` mirrors and a bot's in
+//! `WorldBot::seat`. Every check that asks whether a seat is taken goes through
+//! [`Engine::seat_holders`], so it sees both. The v1.0 single bunker
+//! (`alpha_*`) and helicopters keep their own checks: bots never sit there.
+use crate::{seated_death::SeatIdentity, *};
+
+/// The seat a bot holds, and since when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BotSeat {
+    pub(crate) seat: SeatIdentity,
+    pub(crate) since: Duration,
+}
+
+impl BotSeat {
+    /// The seat clients are shown. A driver may later show another one;
+    /// `SeatHolder` then yields both, so neither is given to a passenger.
+    pub(crate) fn shown(&self) -> SeatIdentity {
+        self.seat
+    }
+
+    /// The seated Character state clients are sent: state 14 with the
+    /// vehicle's family and index, and the seat.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no bot sits down yet"))]
+    pub(crate) fn state(&self) -> replication::CharacterState {
+        match self.shown() {
+            SeatIdentity::Bunker { index, seat } => replication::CharacterState {
+                state: 14,
+                stance: 0,
+                user_data: [13, index.unwrap_or(0) as u8, seat],
+            },
+            SeatIdentity::Ground(seat) => seat.character_state(),
+            SeatIdentity::Helo(seat) => seat.character_state(),
+        }
+    }
+}
+
+/// A character in a seat, player or bot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeatHolder {
+    pub(crate) character: u16,
+    pub(crate) seat: SeatIdentity,
+    pub(crate) squad: u16,
+    pub(crate) world: u32,
+    pub(crate) bot: bool,
+}
+
+/// Whose seats a check counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Count {
+    Everyone,
+    #[cfg_attr(not(test), expect(dead_code, reason = "no bot sits down yet"))]
+    PlayersOnly,
+}
+
+impl bot_registry::WorldBot {
+    #[cfg_attr(not(test), expect(dead_code, reason = "no bot sits down yet"))]
+    pub(crate) fn seated(&self) -> bool {
+        self.seat.is_some()
+    }
+}
+
+impl<W: Write> Engine<W> {
+    /// Every occupied seat: the players', then the bots'.
+    pub(crate) fn seat_holders(&self) -> impl Iterator<Item = SeatHolder> + '_ {
+        let world = self.bot_world();
+        self.peers
+            .values()
+            .chain(self.active.iter())
+            .filter_map(|actor| {
+                Some(SeatHolder {
+                    character: actor.reservation.player,
+                    seat: actor.seat_identity()?,
+                    squad: actor.squad_catalog.squad_index(),
+                    world: actor.reservation.world,
+                    bot: false,
+                })
+            })
+            .chain(self.bot_registry.bots.iter().filter_map(move |(id, bot)| {
+                Some(SeatHolder {
+                    character: *id,
+                    seat: bot.seat?.shown(),
+                    squad: bot.target.squad.squad_index(),
+                    world,
+                    bot: true,
+                })
+            }))
+    }
+
+    /// The seats taken in hospital `index`, as (seat, character).
+    pub(crate) fn bunker_occupants(
+        &self,
+        index: u16,
+        count: Count,
+    ) -> impl Iterator<Item = (u8, u16)> + '_ {
+        self.seat_holders()
+            .filter(move |holder| count == Count::Everyone || !holder.bot)
+            .filter_map(move |holder| match holder.seat {
+                SeatIdentity::Bunker {
+                    index: Some(own),
+                    seat,
+                } if own == index => Some((seat, holder.character)),
+                _ => None,
+            })
+    }
+
+    /// Everyone seated in ground vehicle `vehicle`.
+    pub(crate) fn ground_occupants(&self, vehicle: u16) -> impl Iterator<Item = SeatHolder> + '_ {
+        self.seat_holders().filter(move |holder| {
+            matches!(holder.seat, SeatIdentity::Ground(seat) if seat.vehicle_index == vehicle)
+        })
+    }
+
+    /// The world bots are in: the one its subscribers share, as
+    /// `accepts_subscription_world` requires. With no subscriber there is no
+    /// player's world to compare it with, and it is 0.
+    fn bot_world(&self) -> u32 {
+        self.peers
+            .values()
+            .chain(self.active.iter())
+            .map(|actor| actor.reservation.world)
+            .chain(
+                self.results_cohorts
+                    .values()
+                    .map(|cohort| cohort.terminal.world_id),
+            )
+            .next()
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+#[path = "character_seats_tests.rs"]
+pub(crate) mod tests;

@@ -1,5 +1,5 @@
 //! Source-bound ground seating. All model seats and exit offsets are external.
-use crate::*;
+use crate::{character_seats::SeatHolder, seated_death::SeatIdentity, *};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PassengerSeat {
@@ -50,12 +50,10 @@ impl<W: Write> Engine<W> {
             || !self.ground_vehicle_creation_complete(actor.ground_vehicle_batch)
             || self.current_ground_vehicle(seat.vehicle_index).is_none()
             || self
-                .active
-                .iter()
-                .chain(self.peers.values())
+                .seat_holders()
                 .filter(|other| {
-                    other.reservation.world == actor.reservation.world
-                        && other.ground_seat == Some(seat)
+                    other.world == actor.reservation.world
+                        && other.seat == SeatIdentity::Ground(seat)
                 })
                 .count()
                 != 1
@@ -240,16 +238,7 @@ impl<W: Write> Engine<W> {
     }
 
     pub(crate) fn ground_occupancy_full(&self, vehicle: &ground_vehicles::Creation) -> bool {
-        let occupants = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|actor| {
-                actor
-                    .ground_seat
-                    .is_some_and(|seat| seat.vehicle_index == vehicle.index)
-            })
-            .count();
+        let occupants = self.ground_occupants(vehicle.index).count();
         occupants >= usize::from(vehicle.maximum_occupancy.unwrap_or(1))
     }
 
@@ -279,19 +268,10 @@ impl<W: Write> Engine<W> {
         if squads.is_empty() || squads.contains(&actor.squad_catalog.squad_index()) {
             return false;
         }
-        let occupants: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|other| {
-                other
-                    .ground_seat
-                    .is_some_and(|seat| seat.vehicle_index == vehicle.index)
-            })
-            .collect();
+        let occupants: Vec<SeatHolder> = self.ground_occupants(vehicle.index).collect();
         let squad_occupants = occupants
             .iter()
-            .filter(|other| squads.contains(&other.squad_catalog.squad_index()))
+            .filter(|other| squads.contains(&other.squad))
             .count();
         let free = usize::from(cap).saturating_sub(occupants.len());
         let held = (SEATS_PER_SQUAD * squads.len()).saturating_sub(squad_occupants);
@@ -329,10 +309,8 @@ impl<W: Write> Engine<W> {
                 vehicle_index,
                 seat,
             };
-            self.peers
-                .values()
-                .chain(self.active.iter())
-                .any(|other| other.ground_seat == Some(seat))
+            self.seat_holders()
+                .any(|other| other.seat == SeatIdentity::Ground(seat))
         };
         seats.iter().copied().filter(|seat| !taken(*seat)).min()
     }
@@ -341,12 +319,9 @@ impl<W: Write> Engine<W> {
         &self,
         vehicle: &ground_vehicles::Creation,
     ) -> Option<PassengerSeat> {
-        let occupants: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter_map(|actor| actor.ground_seat)
-            .filter(|seat| seat.vehicle_index == vehicle.index)
+        let occupants: Vec<u8> = self
+            .ground_occupants(vehicle.index)
+            .map(|holder| holder.seat.number())
             .collect();
         if occupants.len() >= usize::from(vehicle.maximum_occupancy?) {
             return None;
@@ -355,7 +330,7 @@ impl<W: Write> Engine<W> {
             .passenger_seats
             .iter()
             .copied()
-            .filter(|seat| !occupants.iter().any(|used| used.seat == *seat))
+            .filter(|seat| !occupants.contains(seat))
             .max()
             .map(|seat| PassengerSeat {
                 vehicle_index: vehicle.index,

@@ -331,16 +331,8 @@ fn ground_mount<W: Write>(
         Some("ground_exit_policy_required")
     } else if ctx
         .engine
-        .peers
-        .values()
-        .chain(ctx.engine.active.iter())
-        .any(|p| {
-            p.ground_seat
-                == Some(ground_seats::PassengerSeat {
-                    vehicle_index: request.vehicle_id as u16,
-                    seat: request.seat_id as u8,
-                })
-        })
+        .ground_occupants(request.vehicle_id as u16)
+        .any(|holder| holder.seat.number() == request.seat_id as u8)
     {
         Some("ground_passenger_seat_occupied")
     } else if !same_vehicle_switch && ctx.engine.ground_occupancy_full(vehicle.unwrap()) {

@@ -191,3 +191,38 @@ fn ground_turret_hidden_gunner_keeps_health_and_advances_structural_scan() {
     assert_eq!(actor.life.damage_health().unwrap().1, 400);
     assert_eq!(actor.ground_seat.unwrap().seat, 1);
 }
+
+#[test]
+fn a_bot_in_the_same_ground_seat_leaves_the_occupant_unbound() {
+    use crate::character_seats::tests::{add_bot, sit};
+    let mut engine = area_vehicle_fixture(Some(false));
+    let seat = engine.active.as_ref().unwrap().ground_seat.unwrap();
+    let bot = add_bot(&mut engine, 0, 1);
+    let scan = |engine: &mut Engine<Vec<u8>>| {
+        let mut native = engine.owned_acquisition_characters();
+        engine
+            .stage_domination_structural_damage(
+                &mut AreaDamageState::default(),
+                &mut native,
+                Duration::from_millis(100),
+                &[area()],
+            )
+            .err()
+    };
+    let beside = crate::ground_seats::PassengerSeat { seat: 3, ..seat };
+    sit(
+        &mut engine,
+        bot,
+        crate::seated_death::SeatIdentity::Ground(beside),
+    );
+    assert_eq!(scan(&mut engine), None);
+    sit(
+        &mut engine,
+        bot,
+        crate::seated_death::SeatIdentity::Ground(seat),
+    );
+    assert_eq!(
+        scan(&mut engine),
+        Some("structural_area_ground_occupant_unbound")
+    );
+}

@@ -420,10 +420,8 @@ impl<W: Write> Engine<W> {
                 .ground_turret(index)
                 .is_some_and(|turret| turret.grant_matches(actor))
             && self
-                .active
-                .iter()
-                .chain(self.peers.values())
-                .filter(|peer| peer.ground_seat == actor.ground_seat)
+                .ground_occupants(index)
+                .filter(|holder| holder.seat.number() == 1)
                 .count()
                 == 1
     }

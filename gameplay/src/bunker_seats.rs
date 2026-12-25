@@ -1,5 +1,5 @@
 //! Per-emplacement hospital seating, distinct from the legacy Alpha turret.
-use crate::*;
+use crate::{character_seats::Count, seated_death::SeatIdentity, *};
 
 impl<W: Write> Engine<W> {
     /// Hospital points seat a life in their own indexed emplacement: always in
@@ -21,16 +21,13 @@ impl<W: Write> Engine<W> {
         seat: Option<u8>,
     ) -> replication::AlphaVehicleOwnership {
         let owner = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|actor| {
-                actor.reservation.player != player && actor.mounted_bunker.unwrap_or(0) == index
-            })
-            .filter_map(|actor| {
-                actor
-                    .mounted_seat
-                    .map(|seat| (actor.reservation.player, seat))
+            .seat_holders()
+            .filter(|holder| holder.character != player)
+            .filter_map(|holder| match holder.seat {
+                SeatIdentity::Bunker { index: own, seat } if own.unwrap_or(0) == index => {
+                    Some((holder.character, seat))
+                }
+                _ => None,
             })
             .chain(seat.map(|seat| (player, seat)))
             .min_by_key(|(player, seat)| (*seat != 0, *player));
@@ -149,13 +146,9 @@ impl<W: Write> Engine<W> {
         player: u16,
     ) -> Result<u8, &'static str> {
         let occupied: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|actor| {
-                actor.reservation.player != player && actor.mounted_bunker == Some(bunker.index)
-            })
-            .filter_map(|actor| actor.mounted_seat)
+            .bunker_occupants(bunker.index, Count::Everyone)
+            .filter(|(_, character)| *character != player)
+            .map(|(seat, _)| seat)
             .collect();
         if occupied.len() >= usize::from(bunker.max_occupancy) {
             return Err("bunker_seats_full");

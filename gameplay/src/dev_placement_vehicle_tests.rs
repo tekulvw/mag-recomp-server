@@ -186,3 +186,29 @@ fn an_empty_vehicle_is_forced_to_the_point() {
     assert_eq!(last(&engine)["reason"], "vehicle_not_sent_to_clients");
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn a_vehicle_with_a_bot_aboard_is_not_empty() {
+    use crate::character_seats::tests::{add_bot, sit};
+    let mut engine = driver_engine(0);
+    ready_on_foot(&mut engine, 0, 10);
+    ground_v212(&mut engine);
+    let bot = add_bot(&mut engine, 0, 1);
+    sit(
+        &mut engine,
+        bot,
+        crate::seated_death::SeatIdentity::Ground(ground_seats::PassengerSeat {
+            vehicle_index: 0,
+            seat: 9,
+        }),
+    );
+    let path = request_path("bot-aboard");
+    let mut engine = engine.with_dev_placement_file(path.clone());
+    write(
+        &path,
+        &json!({"id":"b0","position":[90,3,90],"vehicle":{"mode":"empty","index":0}}),
+    );
+    place(&mut engine, 800);
+    assert_eq!(last(&engine)["reason"], "vehicle_occupied");
+    std::fs::remove_file(path).unwrap();
+}

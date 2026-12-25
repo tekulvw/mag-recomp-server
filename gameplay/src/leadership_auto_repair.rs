@@ -1,6 +1,8 @@
 //! Scheduler-owned automatic repair for qualified occupied Ground vehicles.
 use super::*;
-use crate::{acquisition_ground_runtime::Key, ground_turrets::PolicyKind};
+use crate::{
+    acquisition_ground_runtime::Key, ground_turrets::PolicyKind, seated_death::SeatIdentity,
+};
 use std::collections::BTreeMap;
 
 const INTERVAL_SECONDS: f32 = 1.5;
@@ -85,12 +87,10 @@ impl<W: Write> Engine<W> {
         if creation.team != actor.team()
             || !(passenger || driver || gunner)
             || self
-                .active
-                .iter()
-                .chain(self.peers.values())
+                .seat_holders()
                 .filter(|other| {
-                    other.reservation.world == actor.reservation.world
-                        && other.ground_seat == Some(seat)
+                    other.world == actor.reservation.world
+                        && other.seat == SeatIdentity::Ground(seat)
                 })
                 .count()
                 != 1

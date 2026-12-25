@@ -209,6 +209,7 @@ mod ballistic_projectile_motion;
 mod character_coalescing;
 pub mod character_damage_rules;
 mod character_frag_damage;
+mod character_seats;
 pub mod domination_helo;
 mod domination_helo_damage;
 mod domination_helo_engine;

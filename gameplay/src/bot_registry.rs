@@ -288,6 +288,8 @@ pub(super) struct WorldBot {
     /// Held still by the test-only dev placement file (`dev_placement`):
     /// no movement, firing, healing, cover or objective work while set.
     pub(crate) dev_held: bool,
+    /// The seat this bot holds, if any (`character_seats`).
+    pub(crate) seat: Option<crate::character_seats::BotSeat>,
 }
 /// A bot's varied kit identity and appearance; kept for all its lives.
 #[derive(Clone, Debug)]
@@ -4211,6 +4213,7 @@ impl<W: Write> Engine<W> {
                     progress: Default::default(),
                     step_failed_at: None,
                     dev_held: false,
+                    seat: None,
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;

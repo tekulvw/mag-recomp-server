@@ -1,5 +1,6 @@
 //! Source-bound family13 hospital mount/dismount planning.
 use super::*;
+use crate::character_seats::Count;
 
 pub(super) fn mount<W: Write>(
     ctx: &PlanningContext<'_, W>,
@@ -48,20 +49,12 @@ pub(super) fn mount<W: Write>(
         Some("must_exit_current_seat")
     } else if ctx
         .engine
-        .peers
-        .values()
-        .chain(ctx.engine.active.iter())
-        .any(|actor| actor.mounted_bunker == Some(index) && actor.mounted_seat == Some(seat))
+        .bunker_occupants(index, Count::Everyone)
+        .any(|(taken, _)| taken == seat)
     {
         Some("bunker_seat_occupied")
     } else if !switching
-        && ctx
-            .engine
-            .peers
-            .values()
-            .chain(ctx.engine.active.iter())
-            .filter(|actor| actor.mounted_bunker == Some(index) && actor.mounted_seat.is_some())
-            .count()
+        && ctx.engine.bunker_occupants(index, Count::Everyone).count()
             >= usize::from(bunker.as_ref().unwrap().max_occupancy)
     {
         Some("bunker_seats_full")

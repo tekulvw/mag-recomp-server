@@ -6,6 +6,7 @@
 
 use crate::{
     Active, CharacterLife, Engine, Write, bullet_hit,
+    character_seats::Count,
     hospital_turret_wire::{self as wire, ClientUpdate, Fields, InventoryDefinition, ServerUpdate},
     item_catalog::ItemCatalog,
     replication::InventoryItem,
@@ -474,10 +475,8 @@ impl<W: Write> Engine<W> {
             || actor.team() != bunker.team
             || actor.reservation.character.faction != bunker.faction
             || self
-                .active
-                .iter()
-                .chain(self.peers.values())
-                .filter(|peer| peer.mounted_bunker == Some(index) && peer.mounted_seat == Some(0))
+                .bunker_occupants(index, Count::Everyone)
+                .filter(|(seat, _)| *seat == 0)
                 .count()
                 != 1
         {

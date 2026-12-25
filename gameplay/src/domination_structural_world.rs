@@ -1164,11 +1164,10 @@ impl<W: Write> Engine<W> {
             .and_then(|runtime| runtime.get(seat.vehicle_index))
             .is_none()
             || self
-                .active
-                .iter()
-                .chain(self.peers.values())
+                .seat_holders()
                 .filter(|other| {
-                    other.reservation.world == target.world && other.ground_seat == Some(seat)
+                    other.world == target.world
+                        && other.seat == seated_death::SeatIdentity::Ground(seat)
                 })
                 .count()
                 != 1

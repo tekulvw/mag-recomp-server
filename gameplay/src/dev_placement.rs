@@ -664,7 +664,7 @@ impl<W: Write> Engine<W> {
             .chain(self.peers.values())
             .filter(|a| a.ground_seat.is_some_and(|s| s.vehicle_index == index))
             .collect();
-        if vehicle.mode == VehicleMode::Empty && !occupants.is_empty() {
+        if vehicle.mode == VehicleMode::Empty && self.ground_occupants(index).next().is_some() {
             return Err("vehicle_occupied");
         }
         let position = self.dev_placement_point(
