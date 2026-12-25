@@ -1116,6 +1116,11 @@ impl Catalog {
     }
 
     #[cfg(test)]
+    pub(crate) fn creations_mut(&mut self) -> impl Iterator<Item = &mut Creation> {
+        self.vehicles.iter_mut()
+    }
+
+    #[cfg(test)]
     pub(crate) fn remove_driver_seats(&mut self) {
         self.driver_seats.clear();
     }

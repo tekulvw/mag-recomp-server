@@ -335,6 +335,7 @@ fn a_standing_vehicle_sweeps_its_own_outline() {
     let touched = InTheWay {
         character: BOT,
         teammate: true,
+        feet: [f64::from(104.3_f32), 100.],
         ahead_m: 0.,
     };
     assert_eq!(found, [touched]);

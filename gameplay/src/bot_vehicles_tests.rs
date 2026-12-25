@@ -25,6 +25,9 @@ use crate::{
     vehicle_routes::{Need, VehicleKind},
 };
 
+#[path = "bot_vehicles_crews_tests.rs"]
+mod crews;
+
 const WHEEL: u8 = 0;
 /// The fixture floor's height, and the line every road here follows.
 const FLOOR: f32 = 2.;
@@ -496,7 +499,9 @@ fn a_closed_gate_far_down_the_road_is_known_from_the_start() {
     assert_eq!(objective, GATE);
     // And every step is told of it, however far it is.
     let trip = &engine.bot_vehicles.trips[&vehicle];
-    let stop = engine.stops_ahead(trip, &mut { WORK_PER_TICK }).unwrap();
+    let stop = engine
+        .stops_ahead(trip, None, &mut { WORK_PER_TICK })
+        .unwrap();
     let (stop, wait) = stop.unwrap();
     assert!((stop - (100. - STANDS_SHORT_M)).abs() < 0.1, "{stop}");
     assert_eq!(wait, Wait::Road(GATE));
@@ -601,7 +606,8 @@ fn a_teammate_on_the_road_stops_it_and_an_enemy_is_run_over() {
     let mate = another_bot(&mut engine, bot, 2);
     stand(&mut engine, mate, [140., FLOOR, LINE_Z]);
     set_off(&mut engine, bot, vehicle, &[]);
-    drive(&mut engine, T0, T0 + 12_000, |_, _| {});
+    // Before it creeps on.
+    drive(&mut engine, T0, T0 + 10_000, |_, _| {});
     let front = f64::from(x(&engine, vehicle)) + HALF[1];
     assert!((137. ..=138.).contains(&front), "{front}");
     let trip = &engine.bot_vehicles.trips[&vehicle];
@@ -609,7 +615,7 @@ fn a_teammate_on_the_road_stops_it_and_an_enemy_is_run_over() {
     // One beside the body doesn't hold it.
     let beside = f32::from(front as u16) - 4.;
     stand(&mut engine, mate, [beside, FLOOR, LINE_Z + 1.8]);
-    drive(&mut engine, T0 + 12_000, T0 + 14_000, |_, _| {});
+    drive(&mut engine, T0 + 10_000, T0 + 12_000, |_, _| {});
     assert!(f64::from(x(&engine, vehicle)) + HALF[1] > front + 2.);
     assert_eq!(engine.bot_registry.bots[&mate].health, 400);
 
@@ -769,7 +775,7 @@ fn the_nearest_thing_ahead_stops_it() {
     stand(&mut engine, mate, [140., FLOOR, LINE_Z]);
     close(&mut engine, 1, 200.);
     set_off(&mut engine, bot, vehicle, &[(GATE, true)]);
-    drive(&mut engine, T0, T0 + 12_000, |_, _| {});
+    drive(&mut engine, T0, T0 + 10_000, |_, _| {});
     let front = f64::from(x(&engine, vehicle)) + HALF[1];
     assert!((137. ..=138.).contains(&front), "{front}");
     let trip = &engine.bot_vehicles.trips[&vehicle];
@@ -1133,7 +1139,7 @@ fn a_player_who_circles_the_vehicle_does_not_hold_it_for_ever() {
     });
     drive(&mut engine, far + 3000, far + 3500, circles);
     assert!(
-        engine.bot_vehicles.trips[&vehicle].near[&who]
+        engine.bot_vehicles.trips[&vehicle].company.near[&who]
             .came_at
             .is_some()
     );
@@ -1170,16 +1176,25 @@ fn a_trip_ends_when_the_driver_dies_is_retired_or_the_vehicle_is_destroyed() {
                 trip.vehicle.generation -= 1;
             }
         }
-        drive(&mut engine, now, now + 1000, |_, _| {});
+        let brakes = reason == "driver_gone";
+        drive(&mut engine, now, now + 100, |_, _| {});
+        assert_eq!(engine.bot_vehicles.drives(vehicle), brakes, "{case}");
+        drive(&mut engine, now + 100, now + 3000, |_, _| {});
         assert!(!engine.bot_vehicles.drives(vehicle), "{case}");
         let ended = format!("ended {reason}");
         assert_eq!(states(&engine), ["started".to_owned(), ended], "{case}");
-        // A vehicle that stays stops where it is, and the clients are told
-        // once that nobody drives it. One that is gone is not named again.
-        assert_eq!(pose(&engine, vehicle), there, "{case}");
+        // One without its driver brakes at 4 m/s², and the clients see it stop.
+        // One that is gone is not named again.
+        let rolled = pose(&engine, vehicle).position.x - there.position.x;
+        let far = if brakes { 8. ..12. } else { 0. ..0.01 };
+        assert!(far.contains(&rolled), "{case}: {rolled}");
         let told = told(&mut engine, who, vehicle);
-        let stays = usize::from(reason == "driver_gone");
-        assert_eq!(told, vec![None; stays], "{case}");
+        assert_eq!(told.is_empty(), !brakes, "{case}");
+        if let Some(last) = told.last() {
+            // As exact as it is sent.
+            let off = last.unwrap().x - pose(&engine, vehicle).position.x;
+            assert!(off.abs() < 0.05, "{case}: {off}");
+        }
     }
 }
 
@@ -1202,7 +1217,9 @@ fn a_slow_tick_does_not_push_it_through_a_gate() {
             now += 900;
             step(&mut engine, now);
             let front = f64::from(x(&engine, vehicle)) + HALF[1];
-            assert!(front < stop - 1., "{obstacle}: {front} at {stop}");
+            // It creeps up to half a metre from the middle of a teammate.
+            let least = if obstacle == "gate" { 1. } else { 0.1 };
+            assert!(front <= stop - least, "{obstacle}: {front} at {stop}");
         }
         assert_eq!(speed(&engine, vehicle), 0.);
         assert_eq!(engine.bot_registry.bots[&mate].health, 400);

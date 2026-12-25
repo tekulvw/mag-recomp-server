@@ -75,10 +75,6 @@ impl<W: Write> Engine<W> {
     /// Put `bot` into `seat`: from on foot anywhere, or from another seat of
     /// that vehicle. A driver may be shown in passenger seat `shown_at`, which
     /// it then holds as well. The caller decides whether it is near enough.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for the crews that walk to a vehicle")
-    )]
     pub(crate) fn seat_bot_in_vehicle(
         &mut self,
         bot: u16,
@@ -284,10 +280,6 @@ impl<W: Write> Engine<W> {
     /// for a clear place beside the vehicle: a bot is never put inside another
     /// body or a wall. Without one its life ends there with nobody to credit,
     /// and it comes back with its side's next wave.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for the crews that walk to a vehicle")
-    )]
     pub(crate) fn bot_leaves_vehicle(
         &mut self,
         bot: u16,

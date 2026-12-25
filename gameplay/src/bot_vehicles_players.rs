@@ -47,6 +47,21 @@ impl Near {
     }
 }
 
+/// The players near a vehicle, or aboard, who may have its wheel.
+#[derive(Default)]
+pub(super) struct Company {
+    pub(super) near: BTreeMap<u16, Near>,
+    /// When one of them was last there.
+    at: Option<Duration>,
+}
+
+impl Company {
+    pub(super) fn present(&self, now: Duration) -> bool {
+        self.at
+            .is_some_and(|at| now.saturating_sub(at) < ALONE_AFTER)
+    }
+}
+
 impl<W: Write> Engine<W> {
     /// A player was given a seat in this event: the wheel ends the trip, any
     /// other holds the vehicle until the player is in.
@@ -74,16 +89,21 @@ impl<W: Write> Engine<W> {
 
     /// Look which players who may have the wheel are aboard or near, and
     /// return the one it goes slowly for.
-    pub(super) fn look_for_players(&self, trip: &mut Trip, now: Duration) -> Option<u16> {
-        let index = trip.vehicle.index;
+    pub(super) fn look_for_players(
+        &self,
+        vehicle: Key,
+        body: &road::Outline,
+        company: &mut Company,
+        now: Duration,
+    ) -> Option<u16> {
+        let index = vehicle.index;
         let wheel = self.ground_driver_seat(index)?.seat;
-        let place = self.current(trip.vehicle)?.pose.position;
-        let body = trip.drive.outline(trip.drive.along());
+        let place = self.current(vehicle)?.pose.position;
         let far = |at: CharacterPosition| {
             let across = (at.x - place.x).hypot(at.z - place.z);
             across.hypot(at.y - place.y)
         };
-        for near in trip.near.values_mut() {
+        for near in company.near.values_mut() {
             near.beside = false;
         }
         for actor in self.active.iter().chain(self.peers.values()) {
@@ -100,15 +120,18 @@ impl<W: Write> Engine<W> {
             {
                 continue;
             }
-            trip.company_at = Some(now);
+            company.at = Some(now);
             let Some(at) = on_foot else { continue };
-            let near = trip.near.entry(actor.reservation.player).or_insert(Near {
-                seen_at: now,
-                measured: (now, at),
-                came_at: None,
-                beside: false,
-                slows_since: None,
-            });
+            let near = company
+                .near
+                .entry(actor.reservation.player)
+                .or_insert(Near {
+                    seen_at: now,
+                    measured: (now, at),
+                    came_at: None,
+                    beside: false,
+                    slows_since: None,
+                });
             near.seen_at = now;
             let over = now.saturating_sub(near.measured.0);
             if over >= MEASURED_OVER {
@@ -120,14 +143,15 @@ impl<W: Write> Engine<W> {
                 }
             }
             near.beside = f64::from((at.y - place.y).abs()) <= road::LEVEL_M
-                && gap(&body, [at.x.into(), at.z.into()]) <= BOARDS_FROM_M;
+                && gap(body, [at.x.into(), at.z.into()]) <= BOARDS_FROM_M;
             if near.beside || near.came_at == Some(now) {
                 near.slows_since.get_or_insert(now);
             }
         }
-        trip.near
+        company
+            .near
             .retain(|_, near| now.saturating_sub(near.seen_at) < ALONE_AFTER);
-        let mut near = trip.near.iter();
+        let mut near = company.near.iter();
         near.find(|(_, near)| near.slows(now))
             .map(|(&player, _)| player)
     }
@@ -136,16 +160,14 @@ impl<W: Write> Engine<W> {
     /// can't be shown there now, it is tried again in the next tick.
     pub(super) fn show_driver(
         &mut self,
-        trip: &Trip,
+        index: u16,
+        driver: u16,
+        company: bool,
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        let index = trip.vehicle.index;
-        let company = trip
-            .company_at
-            .is_some_and(|at| now.saturating_sub(at) < ALONE_AFTER);
-        let driver = self.bot_registry.bots.get(&trip.driver.bot);
-        let Some(held) = driver.and_then(|bot| bot.seat) else {
+        let known = self.bot_registry.bots.get(&driver);
+        let Some(held) = known.and_then(|bot| bot.seat) else {
             return Ok(());
         };
         let Some(wheel) = held.ground().filter(|_| held.shown_at.is_some() != company) else {
@@ -155,7 +177,7 @@ impl<W: Write> Engine<W> {
         if back.is_some() != company {
             return Ok(());
         }
-        let Ok(change) = self.plan_ground_boarding(trip.driver.bot, wheel, back, now) else {
+        let Ok(change) = self.plan_ground_boarding(driver, wheel, back, now) else {
             return Ok(());
         };
         let reason = if company {

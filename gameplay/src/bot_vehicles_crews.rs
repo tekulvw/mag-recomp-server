@@ -1,0 +1,1468 @@
+//! Bots crew the Escorts their side has captured, and clear parked APCs off
+//! their roads.
+//!
+//! An Escort has a crew from its capture until it is delivered or lost: one
+//! bot at the wheel, one at the gun and two passengers, the wheel first. They
+//! are the nearest free bots within [`CREW_REACH_M`], those a player's order
+//! binds last, and never the last bot of a squad at its objective.
+//!
+//! Players come first. An Escort they may drive and are near to is left to them
+//! for [`LEFT_TO_PLAYERS`], once until one of them had its wheel. Whoever drives
+//! it keeps it, with the bots aboard as passengers. While it stands with such a
+//! player beside it or aboard, its driver and its gunner sit in the back,
+//! because a client asks for no seat that is taken.
+//!
+//! It sets off with a driver, once everybody is aboard or [`SETS_OFF_AFTER`]
+//! has passed, and only on a road that is open from where it stands. Until then
+//! the first obstacle ahead is a breach job, and after [`OTHER_ROAD_AFTER`] it
+//! takes another road that is open. A vehicle that loses its driver brakes to a
+//! stop, and a passenger takes the wheel.
+//!
+//! An APC that stands across the road counts as closing it. The nearest free
+//! bot drives it down its prepared way aside, once, unless players have it or
+//! may still want it.
+use super::{players::Company, *};
+use crate::{
+    bot_crews::free_for_crew,
+    bot_road_breach::Job,
+    bot_seats::living,
+    character_seats::Count,
+    development_bot_movement::{BotMove, BotMoveMode},
+    development_target::{BotPhase, Target},
+};
+
+/// Passengers of an Escort beside its driver and its gunner.
+const PASSENGERS: usize = 2;
+/// How often it looks for bots, roads and what stands on them.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// Bots farther away than this, or with a longer way, are not sent.
+const CREW_REACH_M: f64 = 150.;
+/// A bot this near its squad's objective is at it.
+const AT_OBJECTIVE_M: f64 = 30.;
+/// It boards this near the body, or this near the place it was sent to.
+const BOARDS_FROM_M: f64 = 2.;
+const AT_GOAL_M: f64 = 1.5;
+/// A driver waits this long for the others.
+const SETS_OFF_AFTER: Duration = Duration::from_secs(15);
+/// How long a vehicle is left to players who may drive it, and how near they
+/// are on foot.
+const LEFT_TO_PLAYERS: Duration = Duration::from_secs(20);
+const PLAYERS_WITHIN_M: f32 = 30.;
+/// A passenger takes a wheel that has been empty for this long.
+const WHEEL_EMPTY_FOR: Duration = Duration::from_secs(1);
+/// How long it waits for its main road before it takes another.
+const OTHER_ROAD_AFTER: Duration = Duration::from_secs(90);
+/// The least time between two starts of one vehicle.
+const STARTS_EVERY: Duration = Duration::from_secs(10);
+/// A vehicle farther than this from a road doesn't get back onto it.
+const ON_THE_ROAD_M: f64 = 12.;
+/// Room beside the body in which a parked vehicle is in the way.
+const SIDE_ROOM_M: f64 = 0.3;
+/// So many obstacles are worked at the same time on the whole map.
+const OBSTACLES_AT_ONCE: usize = 2;
+/// A walk that stops is planned again after this long, one that gets no nearer
+/// for the second is given up, and so is one that takes the third.
+const PLAN_AGAIN: Duration = Duration::from_secs(1);
+const STALL: Duration = Duration::from_secs(6);
+const LONGEST_WALK: Duration = Duration::from_secs(90);
+/// This much nearer is progress.
+const PROGRESS_M: f64 = 0.25;
+/// A bot no way was found for is not asked again for the first of these, and
+/// one that got stuck for the second.
+const NO_WAY_FOR: Duration = Duration::from_secs(5);
+const STUCK_FOR: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Duty {
+    Open,
+    Walking {
+        goal: CharacterPosition,
+        since: Duration,
+    },
+    Aboard,
+}
+
+/// One seat bots fill. A seat a player has is no place of the crew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CrewPlace {
+    pub seat: u8,
+    pub crew: Option<Crew>,
+    pub duty: Duty,
+}
+
+impl CrewPlace {
+    fn open(seat: u8) -> Self {
+        Self {
+            seat,
+            crew: None,
+            duty: Duty::Open,
+        }
+    }
+
+    fn aboard(seat: u8, crew: Crew) -> Self {
+        Self {
+            seat,
+            crew: Some(crew),
+            duty: Duty::Aboard,
+        }
+    }
+}
+
+/// How the way of a bot to its vehicle goes.
+struct Way {
+    /// The least it had left to walk, and since when.
+    best_m: f64,
+    progress_at: Duration,
+    planned_at: Duration,
+}
+
+/// The bots of one vehicle, and where they are to take it.
+pub(crate) struct VehicleCrew {
+    pub vehicle: Key,
+    pub goal: Goal,
+    pub places: Vec<CrewPlace>,
+    /// Since when it has been called.
+    pub open_since: Duration,
+    /// Since when it has had a driver.
+    pub ready_since: Option<Duration>,
+    /// It is still an Escort to deliver, or an APC in the way.
+    wanted: bool,
+    company: Company,
+    ways: BTreeMap<u16, Way>,
+    /// What the leader of each bot's squad had ordered when the bot joined.
+    joined: BTreeMap<u16, Option<u16>>,
+    /// Since when nobody has had the wheel, with bots aboard.
+    wheel_empty_since: Option<Duration>,
+    /// What closes the main road, and since when one thing or another has.
+    closed_by: Option<Wait>,
+    closed_since: Option<Duration>,
+    /// It doesn't set off again before this.
+    starts_at: Duration,
+    /// Its places were all filled, and that is on record.
+    complete: bool,
+    /// The last refusal that is on record.
+    refused: Option<(u16, &'static str)>,
+}
+
+impl VehicleCrew {
+    fn new(vehicle: Key, goal: Goal, now: Duration) -> Self {
+        Self {
+            vehicle,
+            goal,
+            places: Vec::new(),
+            open_since: now,
+            ready_since: None,
+            wanted: true,
+            company: Company::default(),
+            ways: BTreeMap::new(),
+            joined: BTreeMap::new(),
+            wheel_empty_since: None,
+            closed_by: None,
+            closed_since: None,
+            starts_at: now,
+            complete: false,
+            refused: None,
+        }
+    }
+
+    fn receipt(&self, event: &'static str, now: Duration) -> Value {
+        json!({"op":"bot_vehicle_crew","event":event,"timestamp_ms":now.as_millis() as u64,
+            "vehicle_index":self.vehicle.index,"generation":self.vehicle.generation,
+            "for":if self.goal == Goal::Aside { "aside" } else { "delivery" }})
+    }
+
+    fn walking(&self) -> Vec<(Crew, CharacterPosition, Duration)> {
+        let places = self.places.iter();
+        places
+            .filter_map(|place| match place.duty {
+                Duty::Walking { goal, since } => Some((place.crew?, goal, since)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether this bot is on its way to the vehicle.
+    pub(super) fn expects(&self, bot: u16) -> bool {
+        self.ways.contains_key(&bot)
+    }
+
+    /// `walker` walks to no place of this crew any more.
+    fn forget_walker(&mut self, walker: Crew) {
+        self.ways.remove(&walker.bot);
+        for place in &mut self.places {
+            if place.crew == Some(walker) && place.duty != Duty::Aboard {
+                *place = CrewPlace::open(place.seat);
+            }
+        }
+    }
+}
+
+/// An obstacle on the road of one vehicle, asked to be broken.
+#[derive(Clone, Debug)]
+pub(super) struct Ask {
+    pub vehicle: u16,
+    pub obstacle: u16,
+    /// 0 with a driver, 1 with one on the way, 2 without.
+    pub stage: u8,
+    /// Squads may be at work on it already.
+    pub asked: bool,
+}
+
+/// Those that are worked: for [`OBSTACLES_AT_ONCE`] obstacles, first those that
+/// have been, then those of the vehicles that are nearest to setting off.
+pub(super) fn asks(mut all: Vec<Ask>) -> Vec<Ask> {
+    all.sort_by_key(|ask| (ask.stage > 1, !ask.asked, ask.stage, ask.vehicle));
+    let mut open = BTreeSet::new();
+    all.retain(|ask| {
+        open.contains(&ask.obstacle) || open.len() < OBSTACLES_AT_ONCE && open.insert(ask.obstacle)
+    });
+    all
+}
+
+pub(super) fn flat(at: CharacterPosition) -> [f64; 2] {
+    [at.x.into(), at.z.into()]
+}
+
+pub(super) fn apart(a: CharacterPosition, b: CharacterPosition) -> f64 {
+    let up = f64::from(a.y) - f64::from(b.y);
+    let across = f64::from(a.x - b.x).hypot(f64::from(a.z - b.z));
+    across.hypot(up)
+}
+
+/// The ground under the origin of a vehicle that stands like this.
+fn ground_under(pose: Pose) -> [f64; 3] {
+    let at = pose.position;
+    [at.x.into(), f64::from(at.y) - CLEARANCE_M, at.z.into()]
+}
+
+/// The outline of a body with its middle this far along a line.
+fn outline_on(track: &Track, s: f64, [half_width, half_length]: [f64; 2]) -> road::Outline {
+    let (rear, front) = (track.at(s - half_length), track.at(s + half_length));
+    let way = [front[0] - rear[0], front[2] - rear[2]];
+    let long = way[0].hypot(way[1]).max(f64::EPSILON);
+    let [x, z] = way.map(|part| part / long);
+    let middle = [(front[0] + rear[0]) / 2., (front[2] + rear[2]) / 2.];
+    [(1., 1.), (-1., 1.), (-1., -1.), (1., -1.)].map(|(left, ahead)| {
+        let (left, ahead) = (left * half_width, ahead * half_length);
+        [
+            middle[0] + ahead * x + left * z,
+            middle[1] + ahead * z - left * x,
+        ]
+    })
+}
+
+impl<W: Write> Engine<W> {
+    /// Bring every crew up to date with where its bots, the players and the
+    /// vehicles are now.
+    pub(super) fn tick_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
+        if !self.v212_bot_crews().escorts
+            || !self.match_started
+            || self.match_profile().game_type != 1
+        {
+            return Ok(());
+        }
+        let looks = now >= self.bot_vehicles.look_at;
+        if looks {
+            self.bot_vehicles.look_at = now + LOOK_EVERY;
+            self.call_crews(now, wall)?;
+        }
+        // The routes that may still be planned in this tick.
+        let mut routes = 1;
+        self.tick_steps(&mut routes, now, wall)?;
+        for index in self.crewed_vehicles() {
+            let Some(mut crew) = self.bot_vehicles.crews.remove(&index) else {
+                continue;
+            };
+            let stays = self.advance_crew(&mut crew, looks, &mut routes, now, wall);
+            if stays != Ok(false) {
+                self.bot_vehicles.crews.insert(index, crew);
+            }
+            stays?;
+        }
+        if looks {
+            self.ask_for_roads(now);
+        }
+        Ok(())
+    }
+
+    /// The match is over: nobody walks to a vehicle, or out of its way, any more.
+    pub(super) fn end_crews(
+        &mut self,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        for index in self.crewed_vehicles() {
+            let Some(mut crew) = self.bot_vehicles.crews.remove(&index) else {
+                continue;
+            };
+            self.release_walkers(&mut crew, reason, now, wall)?;
+        }
+        self.end_steps(now);
+        Ok(())
+    }
+
+    fn crewed_vehicles(&self) -> Vec<u16> {
+        self.bot_vehicles.crews.keys().copied().collect()
+    }
+
+    /// The Escorts to be delivered, each with its delivery.
+    fn captured_escorts(&self) -> Vec<(Key, Goal)> {
+        let (Some(runtime), Some(ground), Some(routes)) = (
+            &self.acquisition_gameplay,
+            &self.ground_runtime,
+            &self.vehicle_routes,
+        ) else {
+            return Vec::new();
+        };
+        let chains = runtime.setup.controller.chains().iter();
+        chains
+            .filter_map(|chain| {
+                let linked = acquisition_delivery::linked_escort(runtime, ground, chain);
+                let key = linked.ok().flatten()?;
+                let goal = Goal::Delivery(chain.arrival_token);
+                routes.to(key.index, goal).next()?;
+                Some((key, goal))
+            })
+            .collect()
+    }
+
+    /// Give each Escort to be delivered a crew, and each APC in its way a driver.
+    fn call_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
+        let mut wanted = self.captured_escorts();
+        let mut parked = Vec::new();
+        for (index, crew) in &self.bot_vehicles.crews {
+            let Goal::Delivery(_) = crew.goal else {
+                continue;
+            };
+            let Some(apc) = self.apc_ahead(*index, crew.goal) else {
+                continue;
+            };
+            let team = |key: Key| Some(self.ground_vehicles.as_ref()?.vehicle(key.index)?.team);
+            if team(apc) == team(crew.vehicle) && self.may_move_aside(apc) {
+                parked.push((apc, Goal::Aside));
+            }
+        }
+        wanted.extend(parked);
+        for (index, crew) in &mut self.bot_vehicles.crews {
+            // What has begun is brought to its end.
+            let begun = crew.goal == Goal::Aside && self.bot_vehicles.trips.contains_key(index);
+            crew.wanted = begun || wanted.contains(&(crew.vehicle, crew.goal));
+        }
+        for (vehicle, goal) in wanted {
+            if self.bot_vehicles.crews.contains_key(&vehicle.index) {
+                continue;
+            }
+            let crew = VehicleCrew::new(vehicle, goal, now);
+            self.record(crew.receipt("called", now), wall)?;
+            self.bot_vehicles.crews.insert(vehicle.index, crew);
+        }
+        Ok(())
+    }
+
+    /// Bring one crew up to date. Returns whether there still is one.
+    fn advance_crew(
+        &mut self,
+        crew: &mut VehicleCrew,
+        looks: bool,
+        routes: &mut usize,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        let index = crew.vehicle.index;
+        if self.current(crew.vehicle).is_none() || !crew.wanted {
+            return self.dismiss_crew(crew, now, wall);
+        }
+        let trip = self.bot_vehicles.trips.get(&index);
+        if trip.is_some_and(|trip| trip.why == Why::Requested) {
+            self.release_walkers(crew, "requested", now, wall)?;
+            return Ok(true);
+        }
+        let Some(wheel) = self.ground_driver_seat(index).map(|wheel| wheel.seat) else {
+            return Ok(true);
+        };
+        self.let_called_go(crew, now, wall)?;
+        let players: Vec<_> = self
+            .ground_occupants(index, Count::PlayersOnly)
+            .map(|holder| holder.seat.number())
+            .collect();
+        if players.contains(&wheel) {
+            // When they leave it, it is offered anew.
+            self.bot_vehicles.offers.remove(&index);
+            crew.ready_since = None;
+            crew.closed_since = None;
+            crew.wheel_empty_since = None;
+            self.release_walkers(crew, "player_drives", now, wall)?;
+            self.settle(crew, now);
+            return Ok(true);
+        }
+        for walker in self.settle(crew, now) {
+            self.release_walker_of(crew, walker, "place_taken", now, wall)?;
+        }
+        let driver = self.bot_driver(index);
+        if driver.is_some() || self.bots_aboard(index).next().is_none() {
+            crew.wheel_empty_since = None;
+        } else {
+            crew.wheel_empty_since.get_or_insert(now);
+        }
+        if self.bot_vehicles.drives(index) {
+            let trip = self.bot_vehicles.trips.get(&index);
+            if let Some(company) = trip.map(|trip| trip.company.present(now)) {
+                self.offer_gun(crew, company, now, wall)?;
+            }
+            return Ok(true);
+        }
+
+        let (Some(pose), Some(extents)) = (
+            self.current(crew.vehicle).map(|current| current.pose),
+            self.half_extents(index),
+        ) else {
+            return Ok(true);
+        };
+        let body = road::outline_of(pose, extents);
+        self.look_for_players(crew.vehicle, &body, &mut crew.company, now);
+        let company = crew.company.present(now);
+        if let Some(driver) = driver {
+            self.show_driver(index, driver.bot, company, now, wall)?;
+        }
+        self.offer_gun(crew, company, now, wall)?;
+        self.offer_to_players(crew.vehicle, now);
+        let left = self.left_to_players(index, now).is_some();
+        let boarding = self.bot_vehicles.boarding.get(&index);
+        let boarding = boarding.is_some_and(|(_, until)| now < *until);
+        if !left && !boarding {
+            self.fill_wheel(crew, wheel, now, wall)?;
+        }
+        self.advance_walkers(crew, &body, (left, boarding), routes, now, wall)?;
+        if !looks {
+            return Ok(true);
+        }
+        self.look_at_road(crew, now, wall)?;
+        if *routes > 0 && self.send_walker(crew, &body, now, wall)? {
+            *routes -= 1;
+        }
+        if !left && !boarding {
+            self.set_off(crew, now, wall)?;
+        }
+        Ok(true)
+    }
+
+    /// Take a crew apart whose vehicle is gone, delivered or no longer needed.
+    /// Returns whether bots still sit in it.
+    fn dismiss_crew(
+        &mut self,
+        crew: &mut VehicleCrew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        let index = crew.vehicle.index;
+        let reason = match self.ground_runtime.as_ref().and_then(|r| r.get(index)) {
+            Some(vehicle) if vehicle.key != crew.vehicle => "vehicle_gone",
+            Some(vehicle) if vehicle.state == 8 => "delivered",
+            Some(_) if self.current(crew.vehicle).is_some() => "not_needed",
+            _ => "vehicle_gone",
+        };
+        self.release_walkers(crew, reason, now, wall)?;
+        if reason == "not_needed" {
+            self.stop_vehicle(index, now, wall)?;
+            let aboard: Vec<_> = self.bots_aboard(index).map(|(bot, _)| bot).collect();
+            for bot in aboard {
+                self.let_out(crew, bot, reason, now, wall)?;
+            }
+            if self.bots_aboard(index).next().is_some() {
+                return Ok(true);
+            }
+        }
+        let mut row = crew.receipt("over", now);
+        row["reason"] = json!(reason);
+        self.record(row, wall)?;
+        Ok(false)
+    }
+
+    fn half_extents(&self, vehicle: u16) -> Option<[f64; 2]> {
+        let routes = self.vehicle_routes.as_ref()?;
+        Some(routes.of(vehicle).next()?.half_extents)
+    }
+
+    // ---- Players ---------------------------------------------------------
+
+    /// Until when bots leave the vehicle to players, if they do now.
+    pub(crate) fn left_to_players(&self, vehicle: u16, now: Duration) -> Option<Duration> {
+        let current = self.ground_runtime.as_ref()?.get(vehicle)?.key;
+        let (generation, until) = *self.bot_vehicles.offers.get(&vehicle)?;
+        (generation == current.generation && now < until).then_some(until)
+    }
+
+    /// Leave a standing vehicle to the players who may have its wheel, from
+    /// when the first of them is near or aboard.
+    fn offer_to_players(&mut self, vehicle: Key, now: Duration) {
+        let offered = self.bot_vehicles.offers.get(&vehicle.index);
+        if offered.is_some_and(|(generation, _)| *generation == vehicle.generation) {
+            return;
+        }
+        let (Some(wheel), Some(current)) = (
+            self.ground_driver_seat(vehicle.index),
+            self.current(vehicle),
+        ) else {
+            return;
+        };
+        let place = current.pose.position;
+        let near = |actor: &Active| {
+            let sample = actor.tracking.sample;
+            sample.is_some_and(|sample| {
+                events::on_foot_in_the_world(actor)
+                    && apart(sample.position, place) <= f64::from(PLAYERS_WITHIN_M)
+            })
+        };
+        let aboard = |actor: &Active| {
+            let seat = actor.ground_seat;
+            seat.is_some_and(|seat| seat.vehicle_index == vehicle.index)
+        };
+        let mut players = self.active.iter().chain(self.peers.values());
+        if players.any(|actor| {
+            (aboard(actor) || near(actor))
+                && self.may_have_ground_seat(actor, vehicle.index, wheel.seat, now)
+        }) {
+            let offer = (vehicle.generation, now + LEFT_TO_PLAYERS);
+            self.bot_vehicles.offers.insert(vehicle.index, offer);
+        }
+    }
+
+    /// The gun of `vehicle`, if it has one.
+    fn gun_of(&self, vehicle: u16) -> Option<PassengerSeat> {
+        const GUN: u8 = 1;
+        let gun = self.ground_roles(vehicle, GUN.into()).gunner;
+        gun.then_some(PassengerSeat {
+            vehicle_index: vehicle,
+            seat: GUN,
+        })
+    }
+
+    /// The gunner sits in the back while a player might want the gun. A bot in
+    /// the back takes a gun nobody has when they have gone.
+    fn offer_gun(
+        &mut self,
+        crew: &mut VehicleCrew,
+        company: bool,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let index = crew.vehicle.index;
+        let Some(gun) = self.gun_of(index).filter(|_| crew.goal != Goal::Aside) else {
+            return Ok(());
+        };
+        let holder = self
+            .ground_occupants(index, Count::Everyone)
+            .find(|holder| holder.seat.number() == gun.seat);
+        let (bot, seat, reason) = match holder {
+            Some(holder) if holder.bot && company => {
+                let Some(back) = self.free_ground_passenger_seat(index) else {
+                    return Ok(());
+                };
+                (holder.character, back, "player_near")
+            }
+            None if !company => {
+                let Some(bot) = self.bot_in_the_back(index) else {
+                    return Ok(());
+                };
+                (bot, gun.seat, "nobody_near")
+            }
+            _ => return Ok(()),
+        };
+        let seat = PassengerSeat { seat, ..gun };
+        self.change_seat(crew, bot, seat, reason, now, wall)
+    }
+
+    /// The bot in the lowest passenger seat of `vehicle`.
+    fn bot_in_the_back(&self, vehicle: u16) -> Option<u16> {
+        let wheel = self.ground_driver_seat(vehicle)?.seat;
+        let gun = self.gun_of(vehicle).map(|gun| gun.seat);
+        self.bots_aboard(vehicle)
+            .filter(|(bot, seat)| {
+                seat.seat != wheel
+                    && Some(seat.seat) != gun
+                    && living(&self.bot_registry.bots[bot]).is_ok()
+            })
+            .min_by_key(|(_, seat)| seat.seat)
+            .map(|(bot, _)| bot)
+    }
+
+    // ---- The bots --------------------------------------------------------
+
+    /// Seat a bot of this vehicle elsewhere in it. A refusal is recorded once,
+    /// and tried again.
+    fn change_seat(
+        &mut self,
+        crew: &mut VehicleCrew,
+        bot: u16,
+        seat: PassengerSeat,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        match self.seat_bot_in_vehicle(bot, seat, None, reason, now, wall) {
+            Ok(()) => Ok(()),
+            Err(code) => self.note_seat_refusal(crew, bot, reason, code, now, wall),
+        }
+    }
+
+    fn let_out(
+        &mut self,
+        crew: &mut VehicleCrew,
+        bot: u16,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        match self.bot_leaves_vehicle(bot, reason, now, wall) {
+            Ok(_) => Ok(()),
+            Err(code) => self.note_seat_refusal(crew, bot, reason, code, now, wall),
+        }
+    }
+
+    /// If it was the record of the move that failed, so does this one.
+    fn note_seat_refusal(
+        &mut self,
+        crew: &mut VehicleCrew,
+        bot: u16,
+        reason: &'static str,
+        code: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        if crew.refused == Some((bot, code)) {
+            return Ok(());
+        }
+        let mut row = crew.receipt("refused", now);
+        row["object_index"] = json!(bot);
+        row["reason"] = json!(reason);
+        row["code"] = json!(code);
+        self.record(row, wall)?;
+        crew.refused = Some((bot, code));
+        Ok(())
+    }
+
+    /// The other work the leader of a bot's squad orders now, if it does.
+    fn ordered_away(&self, bot: u16, goal: Goal) -> Option<u16> {
+        let squad = self.bot_registry.bots.get(&bot)?.target.squad.squad_index();
+        if !self.follows_order(squad) {
+            return None;
+        }
+        let orders = &self.bot_registry.director.squad_orders;
+        let ordered = (*orders.current.get(&squad)?)?;
+        let delivery = matches!(goal, Goal::Delivery(token) if token as u16 == ordered);
+        (!delivery).then_some(ordered)
+    }
+
+    /// Whether the squad's leader has given another order since `bot` joined.
+    fn called_away(&self, crew: &mut VehicleCrew, bot: u16) -> bool {
+        let ordered = self.ordered_away(bot, crew.goal);
+        let then = *crew.joined.entry(bot).or_insert(ordered);
+        ordered.is_some() && ordered != then
+    }
+
+    /// Bots whose leader wants them elsewhere get out once the vehicle stands,
+    /// and it stops for its driver.
+    fn let_called_go(
+        &mut self,
+        crew: &mut VehicleCrew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let index = crew.vehicle.index;
+        let aboard: Vec<_> = self.bots_aboard(index).map(|(bot, _)| bot).collect();
+        crew.joined
+            .retain(|bot, _| aboard.contains(bot) || crew.ways.contains_key(bot));
+        for bot in aboard {
+            if !self.called_away(crew, bot) {
+                continue;
+            }
+            match self.bot_vehicles.trips.get_mut(&index) {
+                Some(trip) if trip.driver.bot == bot => trip.ends = Some("driver_called"),
+                Some(trip) if trip.drive.speed() > 0. => {}
+                _ => self.let_out(crew, bot, "squad_order", now, wall)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the places by who sits where now. Walkers keep the first ones still
+    /// open; those left without one are returned.
+    fn settle(&self, crew: &mut VehicleCrew, now: Duration) -> Vec<Crew> {
+        let index = crew.vehicle.index;
+        let (Some(vehicle), Some(wheel)) = (
+            self.current_ground_vehicle(index),
+            self.ground_driver_seat(index),
+        ) else {
+            return Vec::new();
+        };
+        let mut players = Vec::new();
+        let mut taken = Vec::new();
+        for holder in self.ground_occupants(index, Count::Everyone) {
+            taken.push(holder.seat.number());
+            if !holder.bot {
+                players.push(holder.seat.number());
+            }
+        }
+        let mut aboard: BTreeMap<u8, Crew> = self
+            .bots_aboard(index)
+            .filter_map(|(bot, seat)| {
+                let generation = living(&self.bot_registry.bots[&bot]).ok()?;
+                Some((seat.seat, Crew { bot, generation }))
+            })
+            .collect();
+        let delivers = crew.goal != Goal::Aside;
+        let gun = self.gun_of(index).filter(|_| delivers).map(|gun| gun.seat);
+        let mut places = Vec::new();
+        for seat in [Some(wheel.seat), gun].into_iter().flatten() {
+            match aboard.remove(&seat) {
+                Some(bot) => places.push(CrewPlace::aboard(seat, bot)),
+                None if players.contains(&seat) => {}
+                // Its gunner is in the back.
+                None if Some(seat) == gun && crew.company.present(now) => {}
+                None => places.push(CrewPlace::open(seat)),
+            }
+        }
+        if delivers {
+            let back = |seat: &&u8| **seat != wheel.seat && Some(**seat) != gun;
+            let riders = aboard.len() + players.iter().filter(back).count();
+            places.extend(
+                aboard
+                    .into_iter()
+                    .map(|(seat, bot)| CrewPlace::aboard(seat, bot)),
+            );
+            let free = vehicle.passenger_seats.iter();
+            let free = free.filter(|seat| !taken.contains(seat));
+            let missing = PASSENGERS.saturating_sub(riders);
+            places.extend(free.take(missing).map(|&seat| CrewPlace::open(seat)));
+        }
+        let room = usize::from(vehicle.maximum_occupancy.unwrap_or(1));
+        while places.len() + players.len() > room
+            && let Some(last) = places.iter().rposition(|place| place.crew.is_none())
+        {
+            places.remove(last);
+        }
+        let old = std::mem::replace(&mut crew.places, places);
+        let mut left_over = Vec::new();
+        for walker in old {
+            let (Duty::Walking { .. }, Some(bot)) = (walker.duty, walker.crew) else {
+                continue;
+            };
+            let mut open = crew.places.iter_mut();
+            match open.find(|place| place.duty == Duty::Open) {
+                Some(place) => {
+                    *place = CrewPlace {
+                        seat: place.seat,
+                        ..walker
+                    }
+                }
+                None => left_over.push(bot),
+            }
+        }
+        let full = crew.places.iter().all(|place| place.duty == Duty::Aboard);
+        crew.complete &= full;
+        left_over
+    }
+
+    /// A passenger takes the wheel nobody has.
+    fn fill_wheel(
+        &mut self,
+        crew: &mut VehicleCrew,
+        wheel: u8,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let index = crew.vehicle.index;
+        let empty = crew
+            .wheel_empty_since
+            .is_some_and(|since| now.saturating_sub(since) >= WHEEL_EMPTY_FOR);
+        let Some(bot) = self.bot_in_the_back(index).filter(|_| empty) else {
+            return Ok(());
+        };
+        let seat = PassengerSeat {
+            vehicle_index: index,
+            seat: wheel,
+        };
+        self.change_seat(crew, bot, seat, "takes_wheel", now, wall)?;
+        self.settle(crew, now);
+        Ok(())
+    }
+
+    /// Send the best free bot to the first open place. Returns whether a route
+    /// was planned.
+    fn send_walker(
+        &mut self,
+        crew: &mut VehicleCrew,
+        body: &road::Outline,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        // Nobody can bring a vehicle back that is off every road.
+        if crew.closed_by == Some(OFF_THE_ROAD) {
+            return Ok(false);
+        }
+        let open = crew.places.iter();
+        let Some(slot) = open.clone().position(|place| place.duty == Duty::Open) else {
+            return Ok(false);
+        };
+        let Some((walker, goal)) = self.choose_walker(crew, body, now) else {
+            return Ok(false);
+        };
+        let beside = self.is_beside(crew.vehicle, body, walker.bot, goal);
+        let walk = if beside {
+            None
+        } else {
+            match self.plan_bot_walk(walker.bot, goal, CREW_REACH_M, now) {
+                Ok(walk) => Some(walk),
+                Err(_) => {
+                    self.bot_vehicles.unfit.insert(walker, now + NO_WAY_FOR);
+                    return Ok(true);
+                }
+            }
+        };
+        let route_m = walk.as_ref().map_or(0., |(_, route_m)| *route_m);
+        let mut row = crew.receipt("assigned", now);
+        row["object_index"] = json!(walker.bot);
+        row["object_generation"] = json!(walker.generation);
+        row["seat"] = json!(crew.places[slot].seat);
+        row["route_m"] = json!(rounded(route_m));
+        self.begin_bot_walk(walker, walk.map(|(target, _)| target), row, now, wall)?;
+        crew.places[slot].crew = Some(walker);
+        crew.places[slot].duty = Duty::Walking { goal, since: now };
+        let way = Way {
+            best_m: route_m,
+            progress_at: now,
+            planned_at: now,
+        };
+        crew.ways.insert(walker.bot, way);
+        let ordered = self.ordered_away(walker.bot, crew.goal);
+        crew.joined.insert(walker.bot, ordered);
+        Ok(!beside)
+    }
+
+    /// The best free bot for this crew, and where it is to board.
+    fn choose_walker(
+        &mut self,
+        crew: &VehicleCrew,
+        body: &road::Outline,
+        now: Duration,
+    ) -> Option<(Crew, CharacterPosition)> {
+        self.bot_vehicles.unfit.retain(|_, until| now < *until);
+        let vehicle = self.current_ground_vehicle(crew.vehicle.index)?;
+        let bots = self.bot_registry.bots.iter();
+        let mut choices: Vec<_> = bots
+            .filter_map(|(&bot, held)| {
+                let squad = held.target.squad;
+                if squad.team() != vehicle.team || held.target.faction != vehicle.faction {
+                    return None;
+                }
+                let away = apart(held.target.runtime?.position, vehicle.position);
+                if away > CREW_REACH_M {
+                    return None;
+                }
+                let generation = free_for_crew(held)?;
+                let bot = Crew { bot, generation };
+                let ordered = self.follows_order(squad.squad_index());
+                let fit = !self.bot_vehicles.unfit.contains_key(&bot);
+                fit.then_some((ordered, away, bot))
+            })
+            .collect();
+        choices.sort_by(|a, b| {
+            let order = a.0.cmp(&b.0).then(a.1.total_cmp(&b.1));
+            order.then(a.2.cmp(&b.2))
+        });
+        let exits: Vec<_> = vehicle.exit_policy()?.candidate_positions().collect();
+        let mesh = self.navmesh_world.as_ref();
+        let floor = |at: CharacterPosition| {
+            let at = [at.x, at.y, at.z].map(f64::from);
+            mesh?.component_id(at).ok()
+        };
+        choices.into_iter().find_map(|(_, _, walker)| {
+            if self.holds_objective_alone(walker.bot) {
+                return None;
+            }
+            let here = self.bot_registry.bots[&walker.bot].target.runtime?.position;
+            let mut exits = exits.clone();
+            exits.sort_by(|a, b| apart(here, *a).total_cmp(&apart(here, *b)));
+            let nearest = *exits.first()?;
+            if self.is_beside(crew.vehicle, body, walker.bot, nearest) {
+                return Some((walker, nearest));
+            }
+            let own = floor(here)?;
+            let goal = exits.into_iter().find(|exit| floor(*exit) == Some(own))?;
+            Some((walker, goal))
+        })
+    }
+
+    /// Whether `bot` is the only one of its squad at the squad's objective.
+    fn holds_objective_alone(&self, bot: u16) -> bool {
+        let bots = &self.bot_registry.bots;
+        let Some(squad) = bots.get(&bot).map(|held| held.target.squad.squad_index()) else {
+            return false;
+        };
+        let objective = self.bot_squad_current_objective(squad);
+        let Some((center, _)) = objective.and_then(|at| self.bot_objective_center(at)) else {
+            return false;
+        };
+        let [x, y, z] = center;
+        let center = CharacterPosition { x, y, z };
+        let mut there = bots.iter().filter(|(_, held)| {
+            let position = held.target.runtime.map(|runtime| runtime.position);
+            held.target.squad.squad_index() == squad
+                && !held.on_crew_duty()
+                && living(held).is_ok()
+                && position.is_some_and(|at| apart(at, center) <= AT_OBJECTIVE_M)
+        });
+        there.next().is_some_and(|(&first, _)| first == bot) && there.next().is_none()
+    }
+
+    /// Whether `bot` can get in from where it stands.
+    fn is_beside(
+        &self,
+        vehicle: Key,
+        body: &road::Outline,
+        bot: u16,
+        goal: CharacterPosition,
+    ) -> bool {
+        let known = self.bot_registry.bots.get(&bot);
+        let runtime = known.and_then(|held| held.target.runtime);
+        let (Some(runtime), Some(current)) = (runtime, self.current(vehicle)) else {
+            return false;
+        };
+        let feet = runtime.position;
+        let up = f64::from(feet.y) - ground_under(current.pose)[1];
+        apart(feet, goal) <= AT_GOAL_M
+            || up.abs() <= road::LEVEL_M && gap(body, flat(feet)) <= BOARDS_FROM_M
+    }
+
+    /// The way of a bot to a place it can walk to, and how long it is.
+    pub(super) fn plan_bot_walk(
+        &self,
+        bot: u16,
+        goal: CharacterPosition,
+        longest_m: f64,
+        now: Duration,
+    ) -> Result<(Target, f64), &'static str> {
+        let mesh = self.navmesh_world.clone().ok_or("no_navmesh")?;
+        let held = self.bot_registry.bots.get(&bot).ok_or("bot_not_found")?;
+        let config = self.bot_registry.config.as_ref();
+        let slot = config.and_then(|config| config.slots.get(held.slot));
+        let mut target = held.target.clone();
+        target.stop_registry_move();
+        target.begin_registry_move(
+            mesh,
+            self.map_name(),
+            BotMove {
+                mode: BotMoveMode::Navmesh,
+                destination: goal,
+                duration_ms: 120_000,
+                update_ms: 250,
+                yaw: None,
+                sprint: slot.is_some_and(|slot| slot.sprint),
+            },
+            now,
+            held.health,
+            self.fall_damage_rules.as_ref(),
+        )?;
+        let route = target.registry_route().ok_or("no_route")?;
+        let route_m = route.length_m;
+        // It would hold no permit for a passage, and wait at it for good.
+        if route.waypoint_drop_ids.iter().any(Option::is_some) {
+            Err("route_through_passage")
+        } else if route_m > longest_m {
+            Err("route_too_long")
+        } else {
+            Ok((target, route_m))
+        }
+    }
+
+    /// Set a bot on its way, or let it stand, for its vehicle alone. `row`
+    /// records it.
+    pub(super) fn begin_bot_walk(
+        &mut self,
+        walker: Crew,
+        target: Option<Target>,
+        mut row: Value,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        // As for a seat, what the walk ends goes in the same record.
+        let ended: Vec<_> = self
+            .drop_cover_receipt(walker.bot, now)
+            .into_iter()
+            .collect();
+        row["ended"] = json!(ended);
+        self.record(row, wall)?;
+        self.drop_cover(walker.bot, now);
+        if let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot) {
+            match target {
+                Some(target) => bot.target = target,
+                None => bot.target.stop_registry_move(),
+            }
+            bot.crew_walk = true;
+            bot.move_attempted = true;
+        }
+        Ok(())
+    }
+
+    /// Why a bot on its way to a vehicle, or out of its way, must stop.
+    pub(super) fn walk_over(&self, walker: Crew) -> Option<&'static str> {
+        let Some(bot) = self.bot_registry.bots.get(&walker.bot) else {
+            return Some("removed");
+        };
+        if living(bot) != Ok(walker.generation) {
+            Some("died")
+        } else if bot.dev_held {
+            Some("dev_hold")
+        } else if !bot.crew_walk || dev_placement::bot::busy_with(bot).is_some() {
+            Some("other_work")
+        } else {
+            None
+        }
+    }
+
+    fn release_walkers(
+        &mut self,
+        crew: &mut VehicleCrew,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        for (walker, ..) in crew.walking() {
+            self.release_walker_of(crew, walker, reason, now, wall)?;
+        }
+        Ok(())
+    }
+
+    fn release_walker_of(
+        &mut self,
+        crew: &mut VehicleCrew,
+        walker: Crew,
+        reason: &'static str,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let mut row = crew.receipt("released", now);
+        row["object_index"] = json!(walker.bot);
+        row["object_generation"] = json!(walker.generation);
+        row["reason"] = json!(reason);
+        self.record(row, wall)?;
+        crew.forget_walker(walker);
+        self.release_walker(walker, now);
+        Ok(())
+    }
+
+    /// Follow the bots on their way: those that are there board, unless the
+    /// vehicle is `left` to players or one is `boarding`.
+    fn advance_walkers(
+        &mut self,
+        crew: &mut VehicleCrew,
+        body: &road::Outline,
+        (left, boarding): (bool, bool),
+        routes: &mut usize,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        for (walker, goal, since) in crew.walking() {
+            let called = || "squad_order";
+            let over = self.walk_over(walker);
+            let over = over.or(self.called_away(crew, walker.bot).then(called));
+            if let Some(reason) = over {
+                self.release_walker_of(crew, walker, reason, now, wall)?;
+                continue;
+            }
+            if self.is_beside(crew.vehicle, body, walker.bot, goal) {
+                if let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot) {
+                    bot.target.stop_registry_move();
+                }
+                if let Some(way) = crew.ways.get_mut(&walker.bot) {
+                    way.progress_at = now;
+                }
+                if !left && !boarding {
+                    self.board(crew, walker, now, wall)?;
+                }
+                continue;
+            }
+            // Stopping to fight is not being stuck.
+            let paused = self.bot_perception.holds(walker.bot);
+            let remaining = self.way_left(walker.bot);
+            let Some(way) = crew.ways.get_mut(&walker.bot) else {
+                continue;
+            };
+            let nearer = remaining.filter(|left_m| left_m + PROGRESS_M < way.best_m);
+            if paused || nearer.is_some() {
+                way.best_m = nearer.unwrap_or(way.best_m);
+                way.progress_at = now;
+            }
+            if now.saturating_sub(way.progress_at) >= STALL
+                || now.saturating_sub(since) >= LONGEST_WALK
+            {
+                self.bot_vehicles.unfit.insert(walker, now + STUCK_FOR);
+                self.release_walker_of(crew, walker, "no_progress", now, wall)?;
+                continue;
+            }
+            let waited = now.saturating_sub(way.planned_at) >= PLAN_AGAIN;
+            if remaining.is_none() && !paused && waited && *routes > 0 {
+                *routes -= 1;
+                way.planned_at = now;
+                if let Ok((target, route_m)) =
+                    self.plan_bot_walk(walker.bot, goal, CREW_REACH_M, now)
+                    && let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot)
+                {
+                    bot.target = target;
+                    way.best_m = route_m;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How much of its route is ahead of a bot that follows one.
+    fn way_left(&self, bot: u16) -> Option<f64> {
+        let target = &self.bot_registry.bots.get(&bot)?.target;
+        let runtime = target.runtime?;
+        let moving = matches!(runtime.phase, BotPhase::Relocating)
+            && !runtime.navmesh_state.navigation_aborted;
+        moving.then(|| target.registry_route_remaining()).flatten()
+    }
+
+    /// Whoever comes first has the first place that is not filled.
+    fn board(
+        &mut self,
+        crew: &mut VehicleCrew,
+        walker: Crew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let places = crew.places.iter();
+        let first = places.clone().position(|place| place.duty != Duty::Aboard);
+        let own = places.clone().position(|place| place.crew == Some(walker));
+        let (Some(first), Some(own)) = (first, own) else {
+            return Ok(());
+        };
+        let seat = PassengerSeat {
+            vehicle_index: crew.vehicle.index,
+            seat: crew.places[first].seat,
+        };
+        let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot) else {
+            return Ok(());
+        };
+        // Its own walk is no other work.
+        bot.crew_walk = false;
+        let boarding = self.plan_ground_boarding(walker.bot, seat, None, now);
+        if let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot) {
+            bot.crew_walk = true;
+        }
+        let boarding = match boarding {
+            Ok(boarding) => boarding,
+            Err(code) => return self.note_seat_refusal(crew, walker.bot, "crew", code, now, wall),
+        };
+        let mut row = crew.receipt("boarded", now);
+        row["object_index"] = json!(walker.bot);
+        row["object_generation"] = json!(walker.generation);
+        row["seat"] = json!(seat.seat);
+        self.record(row, wall)?;
+        self.take_ground_seat(boarding, "crew", now, wall)?;
+        self.release_walker(walker, now);
+        crew.ways.remove(&walker.bot);
+        let other = crew.places[first];
+        crew.places[own].crew = other.crew;
+        crew.places[own].duty = other.duty;
+        crew.places[first] = CrewPlace::aboard(seat.seat, walker);
+        if first != own && other.crew.is_none() {
+            crew.places[own] = CrewPlace::open(crew.places[own].seat);
+        }
+        if !crew.complete && crew.places.iter().all(|place| place.duty == Duty::Aboard) {
+            let mut row = crew.receipt("complete", now);
+            row["after_ms"] = json!(now.saturating_sub(crew.open_since).as_millis() as u64);
+            self.record(row, wall)?;
+            crew.complete = true;
+        }
+        Ok(())
+    }
+
+    // ---- The road --------------------------------------------------------
+
+    /// See what closes the main road from where the vehicle stands.
+    fn look_at_road(
+        &mut self,
+        crew: &mut VehicleCrew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let index = crew.vehicle.index;
+        let routes = self.vehicle_routes.as_ref();
+        let main = routes.and_then(|routes| routes.to(index, crew.goal).next());
+        let closed_by = main.and_then(|main| self.hindrance(index, main));
+        if closed_by.is_none() {
+            crew.closed_since = None;
+        } else {
+            crew.closed_since.get_or_insert(now);
+        }
+        if closed_by != crew.closed_by {
+            let mut row = crew.receipt("road", now);
+            row["closed_by"] = json!(closed_by.map(Wait::receipt));
+            self.record(row, wall)?;
+            crew.closed_by = closed_by;
+        }
+        Ok(())
+    }
+
+    /// What keeps a standing vehicle from driving down a road from there: the
+    /// first need ahead that doesn't hold, an APC across the road, or that it is
+    /// nowhere near it.
+    fn hindrance(&self, vehicle: u16, route: &Route) -> Option<Wait> {
+        let Ok(track) = self.track(route) else {
+            return Some(OFF_THE_ROAD);
+        };
+        let pose = self.ground_runtime.as_ref()?.get(vehicle)?.pose;
+        let (from, off) = track.nearest(ground_under(pose));
+        if off > ON_THE_ROAD_M {
+            return Some(OFF_THE_ROAD);
+        }
+        let need = self.first_need(route, &track, from, |_| true);
+        let need = need.map(Wait::Road);
+        need.or_else(|| {
+            let apc = self.apc_on(vehicle, route, &track, from)?;
+            Some(Wait::Vehicle(apc.index))
+        })
+    }
+
+    /// The first objective from this place on that is not as the road needs it.
+    /// One nobody can place counts as the next.
+    fn first_need(
+        &self,
+        route: &Route,
+        track: &Track,
+        from: f64,
+        counts: impl Fn(&crate::vehicle_routes::Need) -> bool,
+    ) -> Option<u16> {
+        let closed = self.closed_needs(route).into_iter().filter(counts);
+        closed
+            .map(|need| {
+                let center = self.bot_objective_center(need.objective);
+                let place = center.map(|(at, _)| track.nearest(at.map(f64::from)).0);
+                (place.unwrap_or(from), need.objective)
+            })
+            .filter(|(place, _)| *place >= from)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, objective)| objective)
+    }
+
+    /// The road a standing vehicle takes to its goal now, after it has `waited`
+    /// for the main one. That is its main road when it is open, and after a
+    /// while another that is. An APC that nobody drives off the main road
+    /// doesn't hold it for ever: it goes as far as it can.
+    fn next_road(&self, vehicle: u16, goal: Goal, waited: Duration) -> Option<Arc<Route>> {
+        let mut roads = self.vehicle_routes.as_ref()?.to(vehicle, goal);
+        let main = roads.next()?;
+        let closed_by = self.hindrance(vehicle, main);
+        if closed_by.is_none() {
+            return Some(main.clone());
+        }
+        if waited < OTHER_ROAD_AFTER {
+            return None;
+        }
+        let other = roads.find(|road| self.hindrance(vehicle, road).is_none());
+        let parked = matches!(closed_by, Some(Wait::Vehicle(_)));
+        other.or(parked.then_some(main)).cloned()
+    }
+
+    fn set_off(
+        &mut self,
+        crew: &mut VehicleCrew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let index = crew.vehicle.index;
+        let Some(driver) = self.bot_driver(index) else {
+            crew.ready_since = None;
+            return Ok(());
+        };
+        let ready = now.saturating_sub(*crew.ready_since.get_or_insert(now));
+        let full = crew.places.iter().all(|place| place.duty == Duty::Aboard);
+        if !full && ready < SETS_OFF_AFTER || now < crew.starts_at {
+            return Ok(());
+        }
+        let closed = crew.closed_since;
+        let waited = closed.map_or(Duration::ZERO, |since| now.saturating_sub(since));
+        let Some(road) = self.next_road(index, crew.goal, waited) else {
+            return Ok(());
+        };
+        self.release_walkers(crew, "set_off", now, wall)?;
+        crew.starts_at = now + STARTS_EVERY;
+        crew.closed_since = None;
+        self.bot_vehicles.queue(index, driver.bot, road, Why::Crew);
+        Ok(())
+    }
+
+    /// Have the first obstacle ahead of the vehicles broken, for those that have
+    /// a driver or are next to get one.
+    fn ask_for_roads(&mut self, now: Duration) {
+        let jobs = &self.bot_registry.director.breach.jobs;
+        let before = jobs.asked();
+        if before.is_empty() && self.bot_vehicles.crews.is_empty() {
+            return;
+        }
+        let crews = self.bot_vehicles.crews.values();
+        let all = crews.filter_map(|crew| {
+            let index = crew.vehicle.index;
+            let first = crew.places.first();
+            let wheel = self.ground_driver_seat(index)?.seat;
+            // Without that place a player has the wheel.
+            let first = first.filter(|place| place.seat == wheel)?;
+            let asked = before.iter().any(|(vehicle, _)| *vehicle == index);
+            let stage = match first.duty {
+                Duty::Aboard => 0,
+                Duty::Walking { .. } => 1,
+                Duty::Open => 2,
+            };
+            let obstacle = self.first_obstacle(crew)?;
+            (asked || stage < 2).then_some(Ask {
+                vehicle: index,
+                obstacle,
+                stage,
+                asked,
+            })
+        });
+        let chosen = asks(all.collect());
+        let jobs: Vec<_> = chosen
+            .iter()
+            .filter_map(|ask| {
+                let catalog = self.ground_vehicles.as_ref()?;
+                // Another vehicle's wait for the same obstacle counts on.
+                let same = before.iter().filter(|(_, of)| of.contains(&ask.obstacle));
+                let waited = same
+                    .filter_map(|(vehicle, _)| jobs.waited(*vehicle, now))
+                    .max();
+                Some(Job {
+                    vehicle: ask.vehicle,
+                    team: catalog.vehicle(ask.vehicle)?.team,
+                    obstacles: vec![ask.obstacle],
+                    since: now.saturating_sub(waited.unwrap_or_default()),
+                })
+            })
+            .collect();
+        let book = &mut self.bot_registry.director.breach.jobs;
+        for job in jobs {
+            book.set(job);
+        }
+        for (vehicle, _) in before {
+            if !chosen.iter().any(|ask| ask.vehicle == vehicle) {
+                book.clear(vehicle);
+            }
+        }
+    }
+
+    /// The first thing that must be destroyed ahead of an Escort.
+    fn first_obstacle(&self, crew: &VehicleCrew) -> Option<u16> {
+        let index = crew.vehicle.index;
+        if crew.goal == Goal::Aside {
+            return None;
+        }
+        if let Some(trip) = self.bot_vehicles.trips.get(&index) {
+            let (_, objective) = trip.gates.nearest(trip.drive.along())?;
+            let mut needs = trip.route.needs.iter();
+            let falls = needs.any(|need| need.objective == objective && need.destroyed);
+            return falls.then_some(objective);
+        }
+        let route = self.vehicle_routes.as_ref()?.to(index, crew.goal).next()?;
+        let track = self.track(route).ok()?;
+        let (from, off) = track.nearest(ground_under(self.current(crew.vehicle)?.pose));
+        let first = self.first_need(route, &track, from, |need| need.destroyed);
+        first.filter(|_| off <= ON_THE_ROAD_M)
+    }
+
+    // ---- Parked APCs -----------------------------------------------------
+
+    /// The APC across the road ahead of an Escort, whether or not it stands.
+    fn apc_ahead(&self, vehicle: u16, goal: Goal) -> Option<Key> {
+        if let Some(trip) = self.bot_vehicles.trips.get(&vehicle) {
+            let along = trip.drive.along();
+            return self.apc_on(vehicle, &trip.route, trip.drive.track(), along);
+        }
+        let route = self.vehicle_routes.as_ref()?.to(vehicle, goal).next()?;
+        let track = self.track(route).ok()?;
+        let pose = self.ground_runtime.as_ref()?.get(vehicle)?.pose;
+        let (from, off) = track.nearest(ground_under(pose));
+        let near = off <= ON_THE_ROAD_M;
+        near.then(|| self.apc_on(vehicle, route, &track, from))?
+    }
+
+    /// The first vehicle across a road from this place on that has a prepared
+    /// way aside and has not been driven down it.
+    fn apc_on(&self, vehicle: u16, route: &Route, track: &Track, from: f64) -> Option<Key> {
+        let routes = self.vehicle_routes.as_ref()?;
+        let [half_width, half_length] = route.half_extents;
+        let across = |other: &ground::Vehicle| {
+            let key = other.key;
+            let aside = routes.to(key.index, Goal::Aside).next()?;
+            if key.index == vehicle
+                || other.body != ground::Body::Operational
+                || self.bot_vehicles.moved.contains(&key)
+            {
+                return None;
+            }
+            let [wide, long] = aside.half_extents;
+            let (place, off) = track.nearest(ground_under(other.pose));
+            let reach = wide.hypot(long);
+            if place <= from || off > half_width + reach {
+                return None;
+            }
+            let its = road::outline_of(other.pose, aside.half_extents);
+            let looks = 2 * (reach + half_length).ceil() as usize;
+            let first = place - reach - half_length;
+            let body = [half_width + SIDE_ROOM_M, half_length];
+            (0..=looks)
+                .map(|n| outline_on(track, first + n as f64, body))
+                .any(|own| road::overlap(&own, &its))
+                .then_some((place, key))
+        };
+        let vehicles = self.ground_runtime.as_ref()?.vehicles();
+        vehicles
+            .filter_map(across)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, key)| key)
+    }
+
+    /// Whether bots may drive an APC aside now: nobody of the players is in it,
+    /// it stands at its way there, and the end of that is free.
+    fn may_move_aside(&self, apc: Key) -> bool {
+        let (Some(routes), Some(runtime)) = (&self.vehicle_routes, &self.ground_runtime) else {
+            return false;
+        };
+        let mut players = self.ground_occupants(apc.index, Count::PlayersOnly);
+        let (Some(current), Some(aside)) =
+            (self.current(apc), routes.to(apc.index, Goal::Aside).next())
+        else {
+            return false;
+        };
+        let Ok(track) = self.track(aside) else {
+            return false;
+        };
+        let (_, off) = track.nearest(ground_under(current.pose));
+        let half_length = aside.half_extents[1];
+        let end = outline_on(&track, track.length() - half_length, aside.half_extents);
+        let stands_there = |other: &ground::Vehicle| {
+            let extents = self.half_extents(other.key.index).unwrap_or(UNKNOWN_BODY);
+            let its = road::outline_of(other.pose, extents);
+            other.key != apc && other.body != ground::Body::Inactive && road::overlap(&end, &its)
+        };
+        players.next().is_none() && off <= ON_THE_ROAD_M && !runtime.vehicles().any(stands_there)
+    }
+
+    /// An APC at the end of its way aside, or one that cannot be driven there,
+    /// is not moved again.
+    pub(super) fn leave_parked(&mut self, vehicle: u16, route: &Route) {
+        let runtime = self.ground_runtime.as_ref();
+        let Some(current) = runtime.and_then(|runtime| runtime.get(vehicle)) else {
+            return;
+        };
+        if route.goal == Goal::Aside {
+            self.bot_vehicles.moved.push(current.key);
+        }
+    }
+}
+
+/// The vehicle is nowhere near a road it could take.
+const OFF_THE_ROAD: Wait = Wait::Road(NAMELESS);

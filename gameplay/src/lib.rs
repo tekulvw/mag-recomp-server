@@ -2289,6 +2289,19 @@ impl<W: Write> Engine<W> {
     ) {
         self.v212_enabled = Some((opt_in, config));
     }
+    /// Refuses a world whose settings ask for bots it hasn't the rules for:
+    /// they don't stop for enemies, so without the collision rules they would
+    /// drive through them.
+    pub fn check_bot_crews(&self) -> Result<(), &'static str> {
+        let escorts = self
+            .v212_enabled
+            .as_ref()
+            .is_some_and(|(_, config)| config.bot_crews.escorts);
+        if escorts && self.vehicle_collision_rules.is_none() {
+            return Err("v212_bot_escorts_need_vehicle_collision_rules");
+        }
+        Ok(())
+    }
     /// Rewrites a 1793 client event to its v1.0 form. A message the engine has
     /// no counterpart for is answered with success and recorded once by
     /// number and length; an invalid one is refused. Payload bytes are never

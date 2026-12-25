@@ -22,7 +22,6 @@
 //! comparison.
 //!
 //! [`wait_spot`] is where a job's supporter waits while a gate shuts it out.
-#![cfg_attr(not(test), allow(dead_code))] // Set by the Escort crews, which come next.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -211,6 +210,7 @@ impl Jobs {
 
     /// Send the squads (see the module's rules), each to the obstacle its
     /// `distance_m` was measured to.
+    #[cfg_attr(not(test), allow(dead_code))] // The engine measures to each obstacle.
     pub(crate) fn assign(
         &mut self,
         squads: &[Helper],
@@ -245,6 +245,14 @@ impl Jobs {
     pub(crate) fn work_of(&self, squad: u16) -> Option<u16> {
         let held = self.held.get(&squad)?;
         self.work_at(held.vehicle, held.team)
+    }
+
+    /// The vehicles with a job and what each asks for.
+    pub(crate) fn asked(&self) -> Vec<(u16, Vec<u16>)> {
+        let roads = self.roads.iter();
+        roads
+            .map(|(&vehicle, road)| (vehicle, road.job.obstacles.clone()))
+            .collect()
     }
 
     /// How long the road has been blocked; `None` without a job or once

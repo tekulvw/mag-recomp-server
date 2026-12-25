@@ -111,8 +111,9 @@ pub const ORDER_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_ORDER_HOLD_MS";
 /// [`LiveConfig::team_damage_scale`]).
 pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// The vehicle and turret crews bots form, `,`-separated: `turrets` (bots man
-/// bunker turrets), `escorts` (a bot drives an Escort to its delivery when the
-/// test-world placement file asks). Unset or empty: none. `apcs` and `rockets`
+/// bunker turrets), `escorts` (bots crew the Escorts their side captures, drive
+/// them to their delivery and move parked APCs out of their way; it needs
+/// `--vehicle-collision-rules`). Unset or empty: none. `apcs` and `rockets`
 /// are planned but not built, so they refuse startup, as unknown names do (see
 /// [`BotCrews`]).
 pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
@@ -345,7 +346,8 @@ pub struct LiveConfig {
 pub struct BotCrews {
     /// Bots man bunker turrets.
     pub turrets: bool,
-    /// Bots drive Escorts along prepared roads (`bot_vehicles`).
+    /// Bots crew captured Escorts and drive them along prepared roads
+    /// (`bot_vehicles`).
     pub escorts: bool,
 }
 impl BotCrews {

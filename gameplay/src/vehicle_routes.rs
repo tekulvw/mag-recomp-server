@@ -279,10 +279,6 @@ impl Routes {
     }
 
     /// The routes of `vehicle` to `goal`, main road first.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for the crews, which pick a road")
-    )]
     pub(crate) fn to(&self, vehicle: u16, goal: Goal) -> impl Iterator<Item = &Arc<Route>> + '_ {
         self.of(vehicle).filter(move |route| route.goal == goal)
     }

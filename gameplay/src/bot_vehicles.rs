@@ -6,7 +6,11 @@
 //!
 //! It stops [`STANDS_SHORT_M`] short of a closed gate, of any other structure
 //! and of a teammate on foot, and [`VEHICLE_SHORT_M`] short of another vehicle.
-//! Enemies on foot are run over.
+//! After [`PATIENCE`] it creeps up to a teammate, and past one its body stays
+//! clear of. Enemies on foot are run over.
+//!
+//! `crews` decides who drives which Escort where, and `mates` sends the bots
+//! that stand in the way aside.
 //!
 //! `players` is what it does for the players round the vehicle, `clients` what the
 //! clients are told of it.
@@ -22,7 +26,7 @@ use crate::{
     protocol_v212::live::BotCrews,
     replication::CharacterPosition,
     vehicle_contacts::{RunOver, gap},
-    vehicle_driving::{Allowed, Body, CRUISE_MPS, Drive, Moved, Track, WALKING_MPS},
+    vehicle_driving::{Allowed, Body, CREEP_MPS, CRUISE_MPS, Drive, Moved, Track, WALKING_MPS},
     vehicle_routes::{Goal, Route},
     *,
 };
@@ -33,6 +37,10 @@ use std::{
 
 #[path = "bot_vehicles_clients.rs"]
 mod clients;
+#[path = "bot_vehicles_crews.rs"]
+pub(crate) mod crews;
+#[path = "bot_vehicles_mates.rs"]
+mod mates;
 #[path = "bot_vehicles_players.rs"]
 mod players;
 #[path = "bot_vehicles_road.rs"]
@@ -46,6 +54,8 @@ pub(crate) const CLEARANCE_M: f64 = 1.0;
 const STANDS_SHORT_M: f64 = 2.0;
 /// The same for another vehicle.
 const VEHICLE_SHORT_M: f64 = 3.0;
+/// How long it stands for a teammate before it creeps on.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// It looks this much farther than it needs to stop in.
 const LOOKS_BEYOND_M: f64 = 3.0;
 /// Half width and half length of a vehicle no road is prepared for.
@@ -60,6 +70,8 @@ const WORK_PER_TICK: usize = 200_000;
 /// The same for finding one closed gate, which takes a look along a whole road
 /// but is done only when a gate or a structure changes.
 const GATE_WORK: usize = 4_000_000;
+/// Nobody drives any more.
+const DRIVER_GONE: &str = "driver_gone";
 /// What stands in the way has no number to name.
 const NAMELESS: u16 = u16::MAX;
 
@@ -67,7 +79,7 @@ const NAMELESS: u16 = u16::MAX;
 pub(crate) enum Why {
     /// The placement file of a test world asked for it.
     Requested,
-    #[allow(dead_code)] // Bots that choose to drive come next.
+    /// Its crew set off by itself.
     Crew,
 }
 
@@ -122,8 +134,11 @@ pub(crate) struct Trip {
     shown: Option<OwnerDynamics>,
     /// What the last record said it waits for, and when.
     told: (Option<Wait>, Duration),
-    near: BTreeMap<u16, players::Near>,
-    company_at: Option<Duration>,
+    company: players::Company,
+    /// Since when it has stood for teammates, until none is ahead.
+    held_since: Option<Duration>,
+    /// It brakes, and is over for this reason once it stands.
+    ends: Option<&'static str>,
     /// When the delivery was last asked for, and the answer.
     asked: Option<(Duration, Result<(), &'static str>)>,
 }
@@ -147,16 +162,37 @@ pub(crate) struct Vehicles {
     boarding: BTreeMap<u16, (u16, Duration)>,
     /// Vehicles that moved while a client could not be told, by player.
     missed: BTreeMap<u16, BTreeSet<u16>>,
+    crews: BTreeMap<u16, crews::VehicleCrew>,
+    /// When the crews next look for bots and roads.
+    look_at: Duration,
+    /// Until when each vehicle is left to the players near it, and which one it
+    /// is by generation. It stays after that: they have had their time.
+    offers: BTreeMap<u16, (u32, Duration)>,
+    /// The vehicles that were driven off a road, or cannot be.
+    moved: Vec<Key>,
+    /// The bots no way was found for, and until when they are not asked again.
+    unfit: BTreeMap<Crew, Duration>,
+    /// The bots on their way out of a vehicle's way.
+    steps: BTreeMap<u16, mates::Step>,
 }
 
 impl Vehicles {
     fn idle(&self) -> bool {
-        self.trips.is_empty() && self.starting.is_empty() && self.missed.is_empty()
+        self.trips.is_empty()
+            && self.starting.is_empty()
+            && self.missed.is_empty()
+            && self.crews.is_empty()
+            && self.steps.is_empty()
     }
 
     /// Whether a bot drives this vehicle, or is about to.
     pub(crate) fn drives(&self, vehicle: u16) -> bool {
         self.trips.contains_key(&vehicle) || self.starting.iter().any(|s| s.vehicle == vehicle)
+    }
+
+    /// Whether a bot walks to a vehicle, or out of its way.
+    pub(crate) fn sent(&self, bot: u16) -> bool {
+        self.steps.contains_key(&bot) || self.crews.values().any(|crew| crew.expects(bot))
     }
 
     /// Begin a trip as soon as its turn comes: one starts per tick, because
@@ -339,8 +375,9 @@ impl<W: Write> Engine<W> {
             stepped_at: now,
             shown: None,
             told: (None, now.saturating_sub(TELLS_EVERY)),
-            near: BTreeMap::new(),
-            company_at: None,
+            company: Default::default(),
+            held_since: None,
+            ends: None,
             asked: None,
         })
     }
@@ -367,6 +404,9 @@ impl<W: Write> Engine<W> {
         };
         if self.bot_vehicles.trips.is_empty() {
             self.bot_vehicles.first = 0;
+        }
+        if reason == "arrived" {
+            self.leave_parked(vehicle, &trip.route);
         }
         let Some(current) = self.current(trip.vehicle).map(|current| current.pose) else {
             return Ok(()); // Its death told the clients.
@@ -420,10 +460,14 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
+        if self.match_terminal.is_none() {
+            self.tick_crews(now, wall)?;
+        }
         if self.bot_vehicles.idle() {
             return Ok(());
         }
         if self.match_terminal.is_some() {
+            self.end_crews("match_ended", now, wall)?;
             self.bot_vehicles.starting.clear();
             for vehicle in self.trips_in_turn() {
                 // The last delivery ends the match before its trip is over.
@@ -435,8 +479,15 @@ impl<W: Write> Engine<W> {
         }
         for vehicle in self.trips_in_turn() {
             let trip = &self.bot_vehicles.trips[&vehicle];
-            if let Some(reason) = self.why_over(trip) {
-                self.end_trip(vehicle, reason, now, wall)?;
+            match self.why_over(trip) {
+                // It doesn't stop dead without its driver.
+                Some(reason) if reason == DRIVER_GONE => {
+                    if let Some(trip) = self.bot_vehicles.trips.get_mut(&vehicle) {
+                        trip.ends = Some(reason);
+                    }
+                }
+                Some(reason) => self.end_trip(vehicle, reason, now, wall)?,
+                None => {}
             }
         }
         if let Some(start) = self.bot_vehicles.starting.pop_front() {
@@ -454,6 +505,7 @@ impl<W: Write> Engine<W> {
                         "route":route.name,"why":why.name(),"reason":reason}),
                     wall,
                 )?;
+                self.leave_parked(vehicle, &route);
             }
         }
         let mut work = WORK_PER_TICK;
@@ -495,7 +547,7 @@ impl<W: Write> Engine<W> {
             });
         }
         if self.bot_driver(index) != Some(trip.driver) {
-            return Some("driver_gone");
+            return Some(DRIVER_GONE);
         }
         None
     }
@@ -508,8 +560,12 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<Driven, &'static str> {
         let index = trip.vehicle.index;
-        let slows_for = self.look_for_players(trip, now);
-        self.show_driver(trip, now, wall)?;
+        let body = trip.drive.outline(trip.drive.along());
+        let slows_for = self.look_for_players(trip.vehicle, &body, &mut trip.company, now);
+        if trip.ends.is_none() {
+            let company = trip.company.present(now);
+            self.show_driver(index, trip.driver.bot, company, now, wall)?;
+        }
 
         let half_length = trip.route.half_extents[1];
         let closed = self.closed_needs(&trip.route);
@@ -518,14 +574,29 @@ impl<W: Write> Engine<W> {
         // The first of a tick has all the work there is. If that isn't enough
         // it stands, rather than hold up the others.
         let all = *work == WORK_PER_TICK;
-        let (stop, blind) = match self.stops_ahead(trip, work) {
+        let mate = self.teammate_in_reach(trip);
+        if mate.is_none() {
+            trip.held_since = None;
+        } else if trip.drive.speed() == 0. {
+            trip.held_since.get_or_insert(now);
+        }
+        let creeps = trip
+            .held_since
+            .is_some_and(|since| now.saturating_sub(since) >= PATIENCE);
+        let mate = match mate {
+            Some((_, who)) if creeps => Some((self.creeps_to(trip), who)),
+            mate => mate.map(|(place, who)| (place - STANDS_SHORT_M, who)),
+        };
+        let (stop, blind) = match self.stops_ahead(trip, mate, work) {
             Ok(stop) => (stop, false),
             Err(_) if all => (None, true),
             Err(_) => return Ok(Driven::OutOfWork),
         };
         let boarding = self.bot_vehicles.boarding.get(&index).copied();
         let boarding = boarding.filter(|(_, until)| now < *until);
-        let holds = if let Some((player, _)) = boarding {
+        let holds = if trip.ends.is_some() {
+            Some(Wait::Road(NAMELESS))
+        } else if let Some((player, _)) = boarding {
             Some(Wait::Boarding(player))
         } else if let Some(objective) = trip.gates.nowhere() {
             Some(Wait::Road(objective))
@@ -536,6 +607,7 @@ impl<W: Write> Engine<W> {
             stop_at: stop.map(|(place, _)| place),
             top_speed: match (holds, slows_for) {
                 (Some(_), _) => 0.,
+                (None, _) if creeps => CREEP_MPS,
                 (None, Some(_)) => WALKING_MPS,
                 (None, None) => CRUISE_MPS,
             },
@@ -603,6 +675,13 @@ impl<W: Write> Engine<W> {
         }
         if let Some(moved) = moved.filter(|moved| moved.speed > 0.) {
             self.run_enemies_over(trip, swept_from, moved.speed, now, wall)?;
+        }
+        if let Some(reason) = trip.ends {
+            return Ok(if stands {
+                Driven::There(reason)
+            } else {
+                Driven::On
+            });
         }
         self.note_wait(trip, waits_for, now, wall)?;
         let arrived = moved.is_some_and(|moved| moved.arrived);

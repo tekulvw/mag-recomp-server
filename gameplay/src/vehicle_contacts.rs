@@ -36,6 +36,8 @@ type Outline = [[f64; 2]; 4];
 pub(crate) struct InTheWay {
     pub character: u16,
     pub teammate: bool,
+    /// Where it stands, on the ground plane.
+    pub feet: [f64; 2],
     /// How many metres the vehicle's centre goes before the vehicle touches
     /// this person, 0 in contact. The centre of a vehicle that turns on the
     /// spot goes nowhere, so 0 there also means people its corners reach only
@@ -126,6 +128,7 @@ impl People {
                 Some(InTheWay {
                     character,
                     teammate: team.is_none_or(|team| team == person.team),
+                    feet: [feet[0], feet[2]],
                     ahead_m: sweep.reaches([feet[0], feet[2]])?,
                 })
             })

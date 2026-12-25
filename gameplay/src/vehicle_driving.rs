@@ -11,10 +11,6 @@ use std::{sync::Arc, time::Duration};
 
 pub(crate) const CRUISE_MPS: f64 = 9.0;
 pub(crate) const WALKING_MPS: f64 = 1.5;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the crews, which push past teammates")
-)]
 pub(crate) const CREEP_MPS: f64 = 1.0;
 
 /// How it gains and loses speed, m/s².

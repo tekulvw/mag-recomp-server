@@ -256,9 +256,11 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
 ## Bots in vehicles
 
-**No bot gets into a vehicle by itself yet.** This is what the server does once one
-is put in an APC or an Escort, by the test-only placement file. It has only synthetic
-tests **(not confirmed)** in a real game.
+Bots get into the Escorts their side has captured
+([Bots crew the Escorts they capture](#bots-crew-the-escorts-they-capture)), and into an APC
+only to clear it off an Escort's road. The test-only placement file can put them in either.
+This is what the server does with a bot in a vehicle. It has synthetic tests and headless
+runs on real maps **(not confirmed)** in a real game.
 
 - **A bot at the wheel drives for the server.** Every client is told that the server
   owns the vehicle, and never that the bot does. The bot at the gun is the gun's owner,
@@ -289,12 +291,52 @@ moves, and `shown_seat` when the bot takes a seat (0 is the wheel, 1 the gun).
 delivery has its `bot_seat` row inside the record of that tick, with `reason`
 `vehicle_let_everyone_out`. `bot_seat_refused` has `vehicle_index` as well.
 
-### A bot drives an Escort to its delivery
+### Bots crew the Escorts they capture
 
-Only when the test-only placement file asks
-([Having a bot drive a vehicle](retail-v212-integration.md#having-a-bot-drive-a-vehicle)),
-in Acquisition, with `MAG_GAMEPLAY_V212_BOT_CREWS=escorts`. **(not confirmed)** in a real
-game: it has synthetic tests and headless runs on real maps.
+In Acquisition, with `MAG_GAMEPLAY_V212_BOT_CREWS=escorts` (or `turrets,escorts`). The server
+refuses to start with it if it has no vehicle collision rules (`--vehicle-collision-rules`),
+because bots do not stop for enemies. **(not confirmed)** in a real game: it has synthetic
+tests and headless runs on real maps.
+
+- **When the capture is complete**, up to four bots of the attackers walk to the Escort: one
+  drives, one takes the gun, two ride along. They are the nearest free ones within 150 m, those
+  of squads whose player has given an order last. The last bot of a squad at its objective stays
+  there, and so does a bot that arms, defuses, repairs or heals.
+- **Players come first.** If someone who may drive it is within 30 m or aboard, the bots wait
+  20 seconds before they get in or set off, once each time players have left it to them. Whoever
+  drives keeps it, with the bots as passengers. When they leave it, the 20 seconds count again,
+  and bots drive on from there.
+- **While it stands and such a player is within 10 m or aboard**, the driver and the gunner sit in
+  the back, so that your game offers you both seats.
+- **It sets off** when all four are aboard or the driver has waited 15 seconds, and only when the
+  road ahead is open: every gate and bridge as it must be, and no parked APC across it. Until
+  then bots of its side are sent to break the first obstacle ahead, for two obstacles on the map
+  at a time. After 90 seconds it takes another prepared road that is open, if there is one.
+- **An empty APC of its own side across the road** is driven to its prepared place beside the road,
+  once, by the nearest free bot. Not while a player is in it, not in the 20 seconds it is left to
+  players near it, and not if something stands where it would go. If it stays, the Escort sets off
+  after 90 seconds all the same and waits in front of it.
+- **It loses its driver.** It brakes to a stop, and a second later one of the passengers drives on.
+  A squad leader's new order takes a bot out of the crew once the vehicle stands, and it stops for
+  its driver.
+
+In the records, `bot_vehicle_crew` has an `event`:
+
+| `event` | |
+|---|---|
+| `called` | the vehicle has a crew from now on; `for` is `delivery`, or `aside` for an APC |
+| `assigned` | a bot walks to it, with `route_m` |
+| `boarded`, `complete` | a bot got in; all places are filled, `after_ms` it was called |
+| `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended` and others |
+| `road` | `closed_by` is what closes its main road, or `null` |
+| `refused` | a bot could not change its seat; `code` says why |
+| `steps_aside` | a bot on foot is sent out of the vehicle's way |
+| `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone` or `not_needed` |
+
+### How a bot drives
+
+The test-only placement file can also have a bot drive
+([Having a bot drive a vehicle](retail-v212-integration.md#having-a-bot-drive-a-vehicle)).
 
 - **It follows the road prepared for the vehicle** and is delivered when its front touches
   the trigger box, as when a player drives. The road does not change on the way.
@@ -302,9 +344,12 @@ game: it has synthetic tests and headless runs on real maps.
   where a bridge is down; 2 m short of a teammate whom any part of the vehicle would touch,
   also its side in a bend; and 3 m short of another vehicle. It drives on when the way is
   free. A teammate who already stands against its side does not hold it. It does not go round
-  anything, and it does not push past a teammate who stays there.
-- **It does not stop for enemies.** It runs them over, if the server has the vehicle
-  collision rules (`--vehicle-collision-rules`).
+  anything.
+- **Teammates in the way.** Free bots on foot step aside, and go back to their work when it has
+  passed. It never moves a player, or a bot that is busy at an objective. After 5 seconds it
+  creeps on at 1 m/s, as long as its body stays half a metre from the middle of everyone, or as
+  far as they already are. Otherwise it waits.
+- **It does not stop for enemies.** It runs them over.
 - **You can take the wheel at any time**, also at full speed. The bot moves to another seat,
   and the vehicle is yours where it is and as fast as it is.
 - **You walk up to it.** If you may have the wheel, it slows to walking pace while you walk
@@ -313,9 +358,8 @@ game: it has synthetic tests and headless runs on real maps.
   shown in the back, so that your game offers you the wheel. When you get in, it waits 2
   seconds, also if it was only about to set off. An enemy or a player of another squad's APC
   does not slow it.
-- **The trip ends** when a player has the wheel, the driver dies or is taken out of the
-  match, the vehicle is destroyed or delivered, or the match has a result. The vehicle then
-  stays where it is.
+- **The trip ends** when a player has the wheel, the vehicle is destroyed or delivered, or the
+  match has a result. The vehicle then stays where it is. Without its driver it brakes first.
 
 In the records, `bot_drive` has a `state`:
 
@@ -324,11 +368,11 @@ In the records, `bot_drive` has a `state`:
 | `started` | with `length_m`, `closed_by` (the first objective on the road whose gate or bridge is not as it must be, or `null`) and `off_the_line_deg`, how far the vehicle is turned from the road |
 | `waiting` | `waits.for` is `road` (`waits.index` is the objective, `null` for a structure without one), `vehicle`, `teammate`, `player` (slowing for one), `boarding`, or `delivery` (at the end of its road and not delivered yet) |
 | `moving` | nothing holds it any more |
-| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `vehicle_gone`, `stopped` or `match_ended` |
+| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `vehicle_gone`, `stopped` or `match_ended` |
 | `refused` | it could not start; `reason` says why |
 
 All have `vehicle_index`, `generation`, `driver`, `driver_generation`, `route`, `why`
-(`requested`), `along_m` and `speed_mps`. `waiting` and `moving` are recorded at most once a
+(`crew` or `requested`), `along_m` and `speed_mps`. `waiting` and `moving` are recorded at most once a
 second.
 
 ## Measurements

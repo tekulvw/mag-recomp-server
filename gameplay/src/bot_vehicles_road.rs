@@ -30,6 +30,15 @@ const FRONT_STRIP_M: f64 = 0.5;
 /// Vehicles farther up or down than this are on another level.
 pub(super) const LEVEL_M: f64 = 3.0;
 
+/// A creeping body stays this far from the middle of a teammate, whose own body
+/// ends 0.4 m from there.
+const KEEPS_OFF_M: f64 = 0.5;
+/// So far ahead, and in such steps, it looks how far it can creep.
+const CREEPS_BY_M: f64 = 0.1;
+const CREEPS_LOOKS: usize = 20;
+/// Small, because each tick measures anew.
+const ROUNDING_M: f64 = 0.0005;
+
 /// A look that couldn't be finished. What is there is unknown.
 pub(super) const NOT_LOOKED: &str = "vehicle_look_out_of_work";
 
@@ -231,6 +240,29 @@ impl Gates {
     }
 }
 
+/// Where the vehicle is and how far it must look.
+fn reach(drive: &Drive) -> [f64; 2] {
+    let here = drive.along();
+    [here, here + drive.stopping_distance() + LOOKS_BEYOND_M]
+}
+
+/// The outline with room for [`KEEPS_OFF_M`] on every side.
+fn widened(outline: Outline) -> Outline {
+    let middle = [0, 1].map(|axis| (outline[0][axis] + outline[2][axis]) / 2.);
+    let unit = |from: [f64; 2], to: [f64; 2]| {
+        let way = [to[0] - from[0], to[1] - from[1]];
+        way.map(|part| part / way[0].hypot(way[1]))
+    };
+    let across = unit(outline[1], outline[0]);
+    let along = unit(outline[3], outline[0]);
+    outline.map(|corner| {
+        let off = [corner[0] - middle[0], corner[1] - middle[1]];
+        let side = |way: [f64; 2]| (off[0] * way[0] + off[1] * way[1]).signum();
+        let (x, z) = (side(across), side(along));
+        [0, 1].map(|axis| corner[axis] + KEEPS_OFF_M * (x * across[axis] + z * along[axis]))
+    })
+}
+
 /// The strip along the front of an outline.
 fn front_strip([left, right, rear_right, rear_left]: Outline) -> Outline {
     let back = |front: [f64; 2], rear: [f64; 2]| {
@@ -242,7 +274,7 @@ fn front_strip([left, right, rear_right, rear_left]: Outline) -> Outline {
 }
 
 /// Whether two outlines have a point in common.
-fn overlap(a: &Outline, b: &Outline) -> bool {
+pub(super) fn overlap(a: &Outline, b: &Outline) -> bool {
     let apart = |of: &Outline| {
         (0..4).any(|i| {
             let (from, to) = (of[i], of[(i + 1) % 4]);
@@ -297,15 +329,16 @@ impl<W: Write> Engine<W> {
     }
 
     /// What the vehicle must stop short of within its reach: where its front
-    /// must stand (as [`Drive::step`] takes it), and what for.
+    /// must stand (as [`Drive::step`] takes it), and what for. `mate` is
+    /// the same for a teammate, as a place of the vehicle's middle.
     pub(super) fn stops_ahead(
         &self,
         trip: &Trip,
+        mate: Option<(f64, u16)>,
         work: &mut usize,
     ) -> Result<Option<(f64, Wait)>, &'static str> {
         let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
-        let here = drive.along();
-        let reach = here + drive.stopping_distance() + LOOKS_BEYOND_M;
+        let [here, reach] = reach(drive);
         let gate = trip.gates.nearest(here);
         let structure = self
             .level()
@@ -316,9 +349,7 @@ impl<W: Write> Engine<W> {
             .into_iter()
             .chain(structure)
             .map(|(place, objective)| (place - STANDS_SHORT_M, Wait::Road(objective)));
-        let teammate = self
-            .teammate_ahead(trip, [here, reach])
-            .map(|(place, who)| (place - STANDS_SHORT_M, Wait::Teammate(who)));
+        let teammate = mate.map(|(place, who)| (place, Wait::Teammate(who)));
         let vehicle = self
             .vehicle_ahead(trip, [here, reach + VEHICLE_SHORT_M - STANDS_SHORT_M])
             .map(|(place, which)| (place - VEHICLE_SHORT_M, Wait::Vehicle(which)));
@@ -327,6 +358,41 @@ impl<W: Write> Engine<W> {
             .chain(vehicle)
             .map(|(place, wait)| (place + half_length, wait))
             .min_by(|a, b| a.0.total_cmp(&b.0)))
+    }
+
+    /// The first teammate it would touch within its reach, and the last place
+    /// before that.
+    pub(super) fn teammate_in_reach(&self, trip: &Trip) -> Option<(f64, u16)> {
+        self.teammate_ahead(trip, reach(&trip.drive))
+    }
+
+    /// How far it can creep with its body [`KEEPS_OFF_M`] from every teammate,
+    /// and no nearer to one who already stands closer than that.
+    pub(super) fn creeps_to(&self, trip: &Trip) -> f64 {
+        let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
+        let here = drive.along();
+        let mut looks = vec![(here, drive.outline(here))];
+        while looks.len() <= CREEPS_LOOKS {
+            let s = here + looks.len() as f64 * CREEPS_BY_M;
+            looks.push((s, drive.outline(s)));
+        }
+        let floor = drive.track().at(here + half_length)[1];
+        let [near, far] = [looks[0].1, looks[CREEPS_LOOKS].1].map(widened);
+        let height = 2. * BODY_HEIGHT_M;
+        let floor = floor - BODY_HEIGHT_M;
+        let mut met = self.people_in_the_way(trip.vehicle.index, near, far, floor, height);
+        met.retain(|person| person.teammate);
+        let clear = |outline: &Outline| {
+            met.iter().all(|person| {
+                let now = gap(&looks[0].1, person.feet);
+                gap(outline, person.feet) >= KEEPS_OFF_M.min(now) - ROUNDING_M
+            })
+        };
+        let last = looks
+            .iter()
+            .take_while(|(_, outline)| clear(outline))
+            .last();
+        last.map_or(here, |(s, _)| *s)
     }
 
     /// The first teammate any part of the body would touch: in a bend its side

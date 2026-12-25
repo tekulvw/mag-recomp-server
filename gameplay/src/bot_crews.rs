@@ -475,7 +475,7 @@ struct Walk {
 
 /// The life of a bot that has nothing to do that a walk to a gun, or the seat,
 /// must not cut into.
-fn free_for_crew(bot: &WorldBot) -> Option<u32> {
+pub(crate) fn free_for_crew(bot: &WorldBot) -> Option<u32> {
     let runtime = bot.target.runtime?;
     let free = !bot.on_crew_duty()
         && bot.descent.is_none()
@@ -773,7 +773,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// Whether `squad` is following its player leader's order.
-    fn follows_order(&self, squad: u16) -> bool {
+    pub(crate) fn follows_order(&self, squad: u16) -> bool {
         let orders = &self.bot_registry.director.squad_orders;
         orders.ordered.contains(&squad)
     }
@@ -1125,7 +1125,7 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    fn release_walker(&mut self, crew: Crew, now: Duration) {
+    pub(crate) fn release_walker(&mut self, crew: Crew, now: Duration) {
         let registry = &mut self.bot_registry;
         let autonomous = registry.config.as_ref().is_some_and(|c| c.autonomous);
         let Some(bot) = registry.bots.get_mut(&crew.bot).filter(|bot| {
