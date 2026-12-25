@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     acquisition_gameplay_engine::Runtime,
     acquisition_ground_runtime::{self as ground, Body, Key},
+    bot_ground_seats::GroundLeaving,
     dynamic_collision::{Geometry, Pose, geometry},
     ground_vehicles::Creation,
     replication::{CharacterState, ObjectiveState},
@@ -18,9 +19,15 @@ struct OccupantExit {
     packet: Vec<u8>,
 }
 
+/// Everyone's way out of a vehicle: the players' and then the bots'.
+struct OccupantExits {
+    players: Vec<OccupantExit>,
+    bots: Vec<GroundLeaving>,
+}
+
 struct Delivery {
     driver: u16,
-    exits: Vec<OccupantExit>,
+    exits: OccupantExits,
     rule: &'static str,
 }
 
@@ -175,7 +182,7 @@ impl<W: Write> Engine<W> {
                 delivery.driver,
                 now,
             )?;
-            self.install_acquisition_occupant_exits(delivery.exits, now)?;
+            let bots = self.install_acquisition_occupant_exits(delivery.exits, now)?;
             ground.deliver(key)?;
             if let Some(witness) = witness {
                 rewards.insert(chain.arrival_token, witness);
@@ -198,6 +205,7 @@ impl<W: Write> Engine<W> {
                 "vehicle":key.object_id(),"driver":delivery.driver,
                 "requested":requested,"rule":delivery.rule}),
             );
+            audit.extend(bots.into_iter().map(|(_, receipt)| receipt));
         }
         Ok((audit, Vec::new()))
     }
@@ -453,11 +461,12 @@ impl<W: Write> Engine<W> {
         }))
     }
 
+    /// Returns the bots that got out, each with its record.
     pub(crate) fn stage_acquisition_ground_ejection(
         &mut self,
         vehicle: &Creation,
         now: Duration,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Vec<(u16, Value)>, &'static str> {
         let exits = self.plan_acquisition_occupant_exits(vehicle, now)?;
         self.install_acquisition_occupant_exits(exits, now)
     }
@@ -466,7 +475,7 @@ impl<W: Write> Engine<W> {
         &self,
         vehicle: &Creation,
         now: Duration,
-    ) -> Result<Vec<OccupantExit>, &'static str> {
+    ) -> Result<OccupantExits, &'static str> {
         let mut occupants: Vec<_> = self
             .active
             .iter()
@@ -512,15 +521,18 @@ impl<W: Write> Engine<W> {
                 packet,
             });
         }
-        Ok(exits)
+        Ok(OccupantExits {
+            players: exits,
+            bots: self.plan_bots_out(vehicle, reserved, now)?,
+        })
     }
 
     fn install_acquisition_occupant_exits(
         &mut self,
-        exits: Vec<OccupantExit>,
+        exits: OccupantExits,
         now: Duration,
-    ) -> Result<(), &'static str> {
-        for planned in exits {
+    ) -> Result<Vec<(u16, Value)>, &'static str> {
+        for planned in exits.players {
             let actor = self
                 .active
                 .iter_mut()
@@ -559,6 +571,14 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(planned.packet.clone());
             }
         }
-        Ok(())
+        let mut bots = Vec::with_capacity(exits.bots.len());
+        for leaving in exits.bots {
+            bots.push((
+                leaving.bot(),
+                leaving.receipt("vehicle_let_everyone_out", now),
+            ));
+            self.install_ground_leaving(leaving, now)?;
+        }
+        Ok(bots)
     }
 }

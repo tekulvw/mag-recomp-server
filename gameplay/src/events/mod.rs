@@ -13,10 +13,11 @@ mod objectives;
 mod orders;
 pub(crate) use objectives::exit_message as objective_hold_exit;
 mod bunker_seats;
+mod ground_seat_room;
 mod owner;
 mod respawn_queue;
 mod resuscitate;
-mod seats;
+pub(crate) mod seats;
 mod statistics;
 pub(crate) use statistics::{
     CharacterEffectConsequences, CharacterEffectInput, plan_bot_firearm_assists,
@@ -644,6 +645,7 @@ impl<W: Write> Engine<W> {
             matches!(event.transport, Transport::Udp) && accepted_client_route;
         if event.rt_type == 0x3d && event.plugin_id == Some(1) && accepted_client_route {
             self.make_room_for_player(decoded, accepted_owner_route, now, wall_secs)?;
+            self.make_ground_room_for_player(decoded, accepted_owner_route, now, wall_secs)?;
         }
         let active = self.active.as_ref().ok_or("no_reservation")?;
         // SCERT authentication and reservation binding remain in Horizon.
@@ -791,9 +793,10 @@ impl<W: Write> Engine<W> {
             let decoded = plan_message(&ctx, &mut plan)?;
             // The queue may still hold the update that takes a bot out of the
             // seat a new life starts in.
-            let starts_aboard = self.v212_bot_crews().turrets
-                && plan.replication.spawn_delta.is_some()
-                && plan.session.new_mounted_bunker.is_some();
+            let after_bots = self.bot_registry.ground_seats_used;
+            let starts_aboard = plan.replication.spawn_delta.is_some()
+                && (self.v212_bot_crews().turrets && plan.session.new_mounted_bunker.is_some()
+                    || after_bots && plan.session.new_ground_seat.flatten().is_some());
             if (active.ordered_health_pending || starts_aboard)
                 && !active.pending_shared.is_empty()
                 && (plan.replication.damage_delta.is_some()
@@ -805,7 +808,7 @@ impl<W: Write> Engine<W> {
                 // Assign its sequence only when that FIFO actually drains.
                 plan.replication.ordered_health = plan.outgoing.take();
             }
-            if (self.maximum_players > 1 || self.v212_bot_crews().turrets)
+            if (self.maximum_players > 1 || self.v212_bot_crews().turrets || after_bots)
                 && plan.replication.seat_transition.is_some()
                 && !active.pending_shared.is_empty()
                 && (plan.session.takes_seat() || active.seat_update_waiting())
@@ -1689,6 +1692,10 @@ impl<W: Write> Engine<W> {
             }
             if accepts || plan.ground_damage_relay.is_some() {
                 self.ground_runtime = Some(runtime);
+                self.revoke_stale_bot_ground_turrets();
+                if let Some((index, _)) = &plan.ground_dynamics_relay {
+                    self.carry_bots(*index);
+                }
                 if let Some(packet) = plan.ground_damage_relay {
                     self.broadcast_bot_packet(packet);
                 }

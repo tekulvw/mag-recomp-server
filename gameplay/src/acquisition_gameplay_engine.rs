@@ -1238,6 +1238,8 @@ impl<W: Write> Engine<W> {
         self.record(audit, wall)?;
         let messages = self.install_character_effects_after_record(characters, &mut native);
         self.ground_runtime = Some(ground);
+        // Copied while a bot that has since died may have held its gun.
+        self.revoke_stale_bot_ground_turrets();
         self.objective_world = Some(world);
         if let Some(round) = round {
             self.acquisition_round = Some(round);

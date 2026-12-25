@@ -159,6 +159,10 @@ pub(crate) struct BotRegistry {
     snapshot_batch_through: BTreeMap<String, u64>,
     pub(super) stats_publication: crate::bot_stat_publication::State,
     reservations: BTreeMap<u16, (crate::actor_collision::Reservation, Duration)>,
+    /// A bot has sat in a ground vehicle since the server started. From then on
+    /// a player's grant of such a seat waits its turn in the player's queue,
+    /// which may still hold the update that takes the bot out of it.
+    pub(crate) ground_seats_used: bool,
     last_wait_receipt: Option<Duration>,
     collision_evidence: Option<String>,
     regional_unavailable: Option<&'static str>,
@@ -1891,6 +1895,51 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(joint.clone());
             } else if recipient.emplacement_creation.is_some() {
                 recipient.queue_shared(alone.clone());
+            }
+        }
+        self.show_bot_again(index);
+    }
+    /// A bot's change of seat in ground vehicle `vehicle`: `joint` for the
+    /// recipients [`Self::broadcast_bot_state_packet`] reaches, and `alone`,
+    /// what the vehicle itself has of it, for any other that has created the
+    /// vehicle.
+    pub(crate) fn broadcast_bot_ground_packets(
+        &mut self,
+        index: u16,
+        vehicle: u16,
+        joint: Vec<Vec<u8>>,
+        alone: Vec<Vec<u8>>,
+    ) {
+        self.bot_registry.ground_seats_used = true;
+        let gate = self.shared_drain_gate();
+        let known = &self.bot_registry.known;
+        let reached: Vec<_> = self
+            .peers
+            .values()
+            .chain(self.active.iter())
+            .map(|a| {
+                if gate.admits(a)
+                    && a.initial_objects.is_some()
+                    && known
+                        .get(&a.reservation.id)
+                        .is_some_and(|bots| bots.contains(&index))
+                {
+                    &joint
+                } else if self.knows_ground_vehicle(a, vehicle) {
+                    &alone
+                } else {
+                    const { &Vec::new() }
+                }
+            })
+            .collect();
+        for (recipient, packets) in self
+            .peers
+            .values_mut()
+            .chain(self.active.iter_mut())
+            .zip(reached)
+        {
+            for packet in packets {
+                recipient.queue_shared(packet.clone());
             }
         }
         self.show_bot_again(index);
@@ -4970,6 +5019,17 @@ impl BotRegistry {
             runtime.physics_motion = Some(bot_physics::Motion::new(point(position)));
         }
         Ok(())
+    }
+    /// Move seated bot `id` with its vehicle. It stays at rest in its seat, so
+    /// nothing it was doing ends.
+    pub(crate) fn carry_seated(&mut self, id: u16, position: replication::CharacterPosition) {
+        if let Some(bot) = self.bots.get_mut(&id).filter(|bot| bot.seated()) {
+            bot.target.position = position;
+            if let Some(runtime) = bot.target.runtime.as_mut() {
+                runtime.position = position;
+                runtime.physics_motion = Some(bot_physics::Motion::new(point(position)));
+            }
+        }
     }
     /// Owned force-position correction invalidates old navigation reservations.
     /// The next normal bot tick resumes navigation from the corrected body.

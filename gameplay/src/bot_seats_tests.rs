@@ -139,7 +139,7 @@ fn feet(engine: &Engine<Vec<u8>>, bot: u16) -> CharacterPosition {
 }
 
 /// The state in the bot's own snapshot, which a client that meets it reads.
-fn shown_state(engine: &Engine<Vec<u8>>, bot: u16) -> (u8, [u8; 3]) {
+pub(crate) fn shown_state(engine: &Engine<Vec<u8>>, bot: u16) -> (u8, [u8; 3]) {
     let profile = engine.wire_profile;
     let wire = engine.bot_registry.bots[&bot]
         .snapshot(at(2000), profile)
@@ -192,7 +192,7 @@ pub(crate) fn records(engine: &Engine<Vec<u8>>, op: &str) -> Vec<Value> {
         .collect()
 }
 
-fn tick(engine: &mut Engine<Vec<u8>>, ms: u64) {
+pub(crate) fn tick(engine: &mut Engine<Vec<u8>>, ms: u64) {
     // A player that keeps sending is not idle.
     engine.active.as_mut().unwrap().last_event = at(ms);
     engine.tick_bot_perception(at(ms), 1).unwrap();
@@ -822,13 +822,13 @@ fn the_turret_sweep_keeps_a_living_bots_grant_and_drops_a_stale_one() {
         }),
         ("on foot", |bot| bot.seat = None),
         ("another seat", |bot| {
-            bot.seat = Some(BotSeat {
-                seat: SeatIdentity::Bunker {
+            bot.seat = Some(BotSeat::at(
+                SeatIdentity::Bunker {
                     index: Some(5),
                     seat: 1,
                 },
-                since: Duration::ZERO,
-            })
+                Duration::ZERO,
+            ))
         }),
         ("another side", |bot| bot.target.faction += 1),
     ];

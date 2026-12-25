@@ -424,6 +424,8 @@ impl<W: Write> Engine<W> {
         )?;
         let messages = self.install_character_effects_after_record(characters, &mut native);
         self.ground_runtime = Some(ground);
+        // Copied while a bot that has since died may have held its gun.
+        self.revoke_stale_bot_ground_turrets();
         self.interdiction_ground = Some(runtime);
         if let Some(packet) = packet {
             self.broadcast_bot_packet(packet);

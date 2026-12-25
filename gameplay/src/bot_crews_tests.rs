@@ -2204,13 +2204,13 @@ fn only_a_free_bot_of_the_bunkers_side_is_chosen() {
         ("seated", |engine, bot| {
             let generation = bot.target.runtime.unwrap().generation;
             let _ = (engine, generation);
-            bot.seat = Some(character_seats::BotSeat {
-                seat: SeatIdentity::Bunker {
+            bot.seat = Some(character_seats::BotSeat::at(
+                SeatIdentity::Bunker {
                     index: Some(6),
                     seat: 3,
                 },
-                since: Duration::ZERO,
-            });
+                Duration::ZERO,
+            ));
         }),
         ("an operator", |_, bot| bot.task.operator = true),
         ("in a passage", |_, bot| bot.drop_waiting = Some(1)),

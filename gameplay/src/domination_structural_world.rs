@@ -1135,13 +1135,19 @@ impl<W: Write> Engine<W> {
         &self,
         target: character::Target,
     ) -> Result<bool, &'static str> {
-        let Some(actor) = self.active.iter().chain(self.peers.values()).find(|actor| {
-            actor.reservation.world == target.world
-                && actor.reservation.player == target.character_id as u16
-        }) else {
-            return Ok(false);
+        let index = target.character_id as u16;
+        let actor = self.active.iter().chain(self.peers.values()).find(|actor| {
+            actor.reservation.world == target.world && actor.reservation.player == index
+        });
+        let seat = match actor {
+            Some(actor) => actor.ground_seat,
+            None => self
+                .bot_registry
+                .bots
+                .get(&index)
+                .and_then(|bot| bot.seat?.ground()),
         };
-        let Some(seat) = actor.ground_seat else {
+        let Some(seat) = seat else {
             return Ok(false);
         };
         let catalog = self

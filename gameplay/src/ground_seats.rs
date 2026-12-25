@@ -181,11 +181,10 @@ impl<W: Write> Engine<W> {
             if !(0. ..=0.2).contains(&(y_wire - wire_floor.position[1])) {
                 continue;
             }
-            if reserved.iter().any(|other| {
-                (other.x - grounded.x).abs() < 2. * character_half_extents[0] as f32
-                    && (other.y - grounded.y).abs() < 2. * character_half_extents[1] as f32
-                    && (other.z - grounded.z).abs() < 2. * character_half_extents[2] as f32
-            }) {
+            if reserved
+                .iter()
+                .any(|other| ground_exits::overlaps(*other, grounded))
+            {
                 continue;
             }
             let centre = [x_wire, y_wire + character_half_extents[1], z_wire];
@@ -214,14 +213,14 @@ impl<W: Write> Engine<W> {
                     .iter()
                     .filter(|body| body.target.key.id != actor)
                 {
-                    if dynamic_collision::geometry::penetrates(
+                    if self.touching_is_occupied(dynamic_collision::geometry::penetrates(
                         &upright,
                         dynamic_collision::Pose::at(centre),
                         &body.shape,
                         body.pose,
                         limits,
                         &mut dynamic_budget,
-                    )? {
+                    ))? {
                         occupied = true;
                         break;
                     }
@@ -242,8 +241,24 @@ impl<W: Write> Engine<W> {
         vehicle: &ground_vehicles::Creation,
         count: Count,
     ) -> bool {
-        let occupants = self.ground_occupants(vehicle.index, count).count();
+        let occupants = self
+            .ground_occupants(vehicle.index, count)
+            .filter(|holder| !holder.unseen)
+            .count();
         occupants >= usize::from(vehicle.maximum_occupancy.unwrap_or(1))
+    }
+
+    /// The squads whose spawn points include `vehicle`.
+    pub(crate) fn ground_vehicle_squads(
+        &self,
+        vehicle: &ground_vehicles::Creation,
+    ) -> std::collections::BTreeSet<u16> {
+        self.spawn_catalog
+            .iter()
+            .flat_map(|spawns| &spawns.map_pool().squads)
+            .filter(|squad| squad.available.contains(&vehicle.spawn_point_index))
+            .map(|squad| squad.index)
+            .collect()
     }
 
     /// A vehicle that is a squad's spawn point holds eight seats for every
@@ -259,21 +274,17 @@ impl<W: Write> Engine<W> {
         count: Count,
     ) -> bool {
         const SEATS_PER_SQUAD: usize = 8;
-        let (Some(cap), Some(spawns)) = (vehicle.maximum_occupancy, self.spawn_catalog.as_ref())
-        else {
+        let Some(cap) = vehicle.maximum_occupancy else {
             return false;
         };
-        let squads: std::collections::BTreeSet<u16> = spawns
-            .map_pool()
-            .squads
-            .iter()
-            .filter(|squad| squad.available.contains(&vehicle.spawn_point_index))
-            .map(|squad| squad.index)
-            .collect();
+        let squads = self.ground_vehicle_squads(vehicle);
         if squads.is_empty() || squads.contains(&actor.squad_catalog.squad_index()) {
             return false;
         }
-        let occupants: Vec<_> = self.ground_occupants(vehicle.index, count).collect();
+        let occupants: Vec<_> = self
+            .ground_occupants(vehicle.index, count)
+            .filter(|holder| !holder.unseen)
+            .collect();
         let squad_occupants = occupants
             .iter()
             .filter(|other| squads.contains(&other.squad))
@@ -324,13 +335,14 @@ impl<W: Write> Engine<W> {
         &self,
         vehicle: &ground_vehicles::Creation,
     ) -> Option<PassengerSeat> {
+        vehicle.maximum_occupancy?;
+        if self.ground_occupancy_full(vehicle, Count::Everyone) {
+            return None;
+        }
         let occupants: Vec<u8> = self
             .ground_occupants(vehicle.index, Count::Everyone)
             .map(|holder| holder.seat.number())
             .collect();
-        if occupants.len() >= usize::from(vehicle.maximum_occupancy?) {
-            return None;
-        }
         vehicle
             .passenger_seats
             .iter()

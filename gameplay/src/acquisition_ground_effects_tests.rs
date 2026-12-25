@@ -445,3 +445,98 @@ fn detached_ground_damage_origin_survives_repair_and_changes_only_on_applied_dam
         0x0380_0001
     );
 }
+
+/// SYNTHETIC: a bot in `seat` since before the Escort of the fixture caught fire.
+fn aboard_since_before(engine: &mut Engine<Vec<u8>>, seat: u8, shown: Option<u8>) -> u16 {
+    crate::ground_turrets::tests::opt_in(engine, 4);
+    let mut whole = ground_firearm_fixture(135., false);
+    crate::ground_turrets::tests::opt_in(&mut whole, 4);
+    let mut burning = std::mem::replace(&mut engine.ground_runtime, whole.ground_runtime).unwrap();
+    let bot = crate::bot_ground_seats::tests::board(engine, 4, seat, shown, 3250);
+    let used = engine.ground_runtime.take().unwrap();
+    burning.install_turret(4, used.get(4).unwrap().turret.clone().unwrap());
+    engine.ground_runtime = Some(burning);
+    // Dressed as the fixture's people are.
+    let worn = engine.peers["synthetic-reservation-0000"]
+        .spawned_loadout
+        .clone();
+    engine
+        .bot_registry
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .target
+        .loadout = worn.unwrap();
+    bot
+}
+
+/// A player drives, one bot is at the gun, and the Escort burns out.
+#[test]
+fn a_destroyed_escort_kills_the_bots_and_players_aboard_once_each() {
+    use crate::bot_ground_seats::tests::Sight;
+    let mut engine = destruction_fixture(true);
+    let gunner = aboard_since_before(&mut engine, 1, None);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+    assert_eq!(vehicle.state, 4);
+    assert!(!vehicle.turret.as_ref().unwrap().has_grant());
+    let player = &engine.peers["synthetic-reservation-0000"];
+    assert!(!player.life.is_alive() && player.ground_seat.is_none());
+    let bot = &engine.bot_registry.bots[&gunner];
+    assert_eq!((bot.health, bot.seat), (0, None));
+    assert_eq!(bot.damage.last_attacker, 0x0380_0001);
+    assert_eq!(
+        engine
+            .ground_occupants(4, crate::character_seats::Count::Everyone)
+            .count(),
+        0
+    );
+    // Whoever burnt it is credited once for each of the two.
+    let killer = engine.active.as_ref().unwrap();
+    let kills: Vec<_> = killer.reward_statistics.values().collect();
+    assert!(kills.contains(&&2), "{:?}", killer.reward_statistics);
+    assert!(
+        kills.iter().all(|count| **count <= 2),
+        "{:?}",
+        killer.reward_statistics
+    );
+    // Everyone is shown both dead outside, and the gun and wheel free.
+    let sight = Sight::of(&engine);
+    for reader in [0, 1] {
+        assert_eq!(
+            (sight.seat(reader, 0), sight.seat(reader, gunner)),
+            (None, None)
+        );
+        assert_eq!(
+            sight.wheel_and_gun(reader, 4),
+            (Some(0x105), Some(u16::MAX))
+        );
+        for body in [0, gunner] {
+            assert!((sight.place(reader, body).x - 1000.).abs() < 8.);
+        }
+    }
+}
+
+#[test]
+fn a_destroyed_escort_with_only_a_bot_at_the_wheel_kills_it() {
+    use crate::bot_ground_seats::tests::Sight;
+    let mut engine = destruction_fixture(true);
+    engine
+        .peers
+        .get_mut("synthetic-reservation-0000")
+        .unwrap()
+        .ground_seat = None;
+    let driver = aboard_since_before(&mut engine, 0, Some(3));
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let bot = &engine.bot_registry.bots[&driver];
+    assert_eq!((bot.health, bot.seat), (0, None));
+    assert!(engine.bot_driver(4).is_none());
+    assert!(engine.peers["synthetic-reservation-0000"].life.is_alive());
+    let sight = Sight::of(&engine);
+    assert_eq!(sight.seat(0, driver), None);
+    assert_eq!(sight.wheel_and_gun(0, 4).0, Some(0x105));
+}

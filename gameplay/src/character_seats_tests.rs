@@ -40,10 +40,7 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
 }
 
 pub(crate) fn sit(engine: &mut Engine<Vec<u8>>, bot: u16, seat: SeatIdentity) {
-    engine.bot_registry.bots.get_mut(&bot).unwrap().seat = Some(BotSeat {
-        seat,
-        since: Duration::ZERO,
-    });
+    engine.bot_registry.bots.get_mut(&bot).unwrap().seat = Some(BotSeat::at(seat, Duration::ZERO));
 }
 
 /// A living bot of `squad`, under an index no player of the fixtures has.
@@ -212,6 +209,7 @@ fn seat_holders_lists_players_and_bots_with_their_squad_and_world() {
         squad,
         world: 7,
         bot,
+        unseen: false,
     };
     assert_eq!(
         engine.seat_holders().collect::<Vec<_>>(),
@@ -228,10 +226,7 @@ fn seat_holders_lists_players_and_bots_with_their_squad_and_world() {
 #[test]
 fn a_bot_is_shown_in_the_seat_it_holds() {
     for (seat, user_data) in [(bunker(0), [13, 5, 0]), (ground(8, 1), [1, 8, 1])] {
-        let held = BotSeat {
-            seat,
-            since: Duration::ZERO,
-        };
+        let held = BotSeat::at(seat, Duration::ZERO);
         assert_eq!(held.shown(), seat);
         let state = held.state();
         assert_eq!((state.state, state.user_data), (14, user_data));
@@ -294,21 +289,35 @@ fn a_bot_at_the_wheel_owns_the_vehicle_while_it_lives() {
     assert_eq!(engine.ground_driver_owner(0), None);
     sit(&mut engine, bot, ground(0, 0));
     assert_eq!(engine.ground_driver_owner(0), Some(bot));
+    // Clients are never told so.
+    assert_eq!(engine.ground_shown_owner(0), ground_vehicles::SERVER_OWNER);
     assert_eq!(engine.ground_driver_owner(1), None);
     engine.bot_registry.bots.get_mut(&bot).unwrap().health = 0;
     assert_eq!(engine.ground_driver_owner(0), None);
 }
 
+/// The seat check alone: the bot makes room before it
+/// (`make_ground_room_for_player`, bot_ground_seats_tests.rs).
 #[test]
-fn a_player_is_refused_a_bots_ground_seat() {
+fn a_bots_ground_seat_is_taken_until_the_bot_makes_room() {
     let mut engine = driver_engine(0);
     ready_on_foot(&mut engine, 0, 10);
     let bot = add_bot(&mut engine, 0, 1);
     sit(&mut engine, bot, ground(0, 9));
-    assert_eq!(
-        mount(&mut engine, 0x0100_0000, 9, 20).as_deref(),
-        Some("ground_passenger_seat_occupied")
-    );
+    let request = crate::events::seats::GroundMountRequest {
+        vehicle: 0,
+        seat: 9,
+        character: 0x0380_0000,
+        accepted_route: true,
+        history_available: true,
+    };
+    let denial = |count| {
+        let actor = engine.active.as_ref().unwrap();
+        engine.ground_mount_denial(actor, &request, count, Duration::from_millis(20))
+    };
+    let taken = Some("ground_passenger_seat_occupied");
+    assert_eq!(denial(Count::Everyone), taken);
+    assert_eq!(denial(Count::PlayersOnly), None);
     assert_eq!(mount(&mut engine, 0x0100_0000, 8, 30), None);
     let association = |engine: &Engine<Vec<u8>>| {
         engine

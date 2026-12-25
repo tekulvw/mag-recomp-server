@@ -214,7 +214,8 @@ impl<W: Write> Engine<W> {
                                 })
                         })
                         .collect();
-                    for target in targets {
+                    let bots = self.bot_occupant_targets(key.index);
+                    for target in targets.into_iter().chain(bots) {
                         self.apply_ground_character_effect(
                             target,
                             character::Request::VehicleDeathOccupant {
@@ -272,7 +273,15 @@ impl<W: Write> Engine<W> {
                     let vehicle = self
                         .current_ground_vehicle(key.index)
                         .ok_or("unknown_ground_vehicle")?;
-                    self.stage_acquisition_ground_ejection(&vehicle, output.now)?;
+                    let bots = self.stage_acquisition_ground_ejection(&vehicle, output.now)?;
+                    for (bot, receipt) in bots {
+                        output.audit.push(receipt);
+                        let id = 0x0380_0000 | u32::from(bot);
+                        if let Some(state) = output.native.get_mut(&id) {
+                            state.associated_vehicle =
+                                Some(protocol::VictimWasMounted::NoAssociatedVehicle);
+                        }
+                    }
                     for actor in self
                         .active
                         .iter()
@@ -314,6 +323,29 @@ impl<W: Write> Engine<W> {
             }
         }
         Ok(())
+    }
+
+    /// The living bots aboard vehicle `index`, by seat.
+    fn bot_occupant_targets(&self, index: u16) -> Vec<character::Target> {
+        let mut aboard: Vec<_> = self.bots_aboard(index).collect();
+        aboard.sort_by_key(|(_, seat)| seat.seat);
+        let world = self
+            .active
+            .iter()
+            .chain(self.peers.values())
+            .map(|actor| actor.reservation.world)
+            .next();
+        aboard
+            .into_iter()
+            .filter_map(|(bot, _)| {
+                let held = &self.bot_registry.bots[&bot];
+                Some(character::Target {
+                    character_id: 0x0380_0000 | u32::from(bot),
+                    generation: held.target.runtime.filter(|_| held.health > 0)?.generation,
+                    world: world?,
+                })
+            })
+            .collect()
     }
 
     fn apply_ground_character_effect(
@@ -487,9 +519,18 @@ impl<W: Write> Engine<W> {
                         .chain(self.peers.values())
                         .find(|a| a.reservation.player == id as u16);
                     // The qualified ground seats of all supported models protect occupants from this radius callback.
-                    if actor.is_some_and(|a| {
-                        a.ground_seat.is_some() || a.life.damage_health().is_none()
-                    }) {
+                    let seated_bot = actor.is_none()
+                        && self
+                            .bot_registry
+                            .bots
+                            .get(&(id as u16))
+                            .and_then(|bot| bot.seat?.ground())
+                            .is_some();
+                    if seated_bot
+                        || actor.is_some_and(|a| {
+                            a.ground_seat.is_some() || a.life.damage_health().is_none()
+                        })
+                    {
                         continue;
                     }
                     let height = actor.map_or(2., |a| {

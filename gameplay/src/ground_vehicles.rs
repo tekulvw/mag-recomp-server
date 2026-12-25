@@ -1204,6 +1204,11 @@ impl Catalog {
     pub(crate) fn batch_count(&self) -> usize {
         self.vehicles.len().div_ceil(16)
     }
+    /// The creation batch vehicle `index` is sent in.
+    fn batch_of(&self, index: u16) -> Option<usize> {
+        let place = self.vehicles.iter().position(|v| v.index == index)?;
+        Some(place / 16)
+    }
     #[cfg(test)]
     pub(crate) fn batch(
         &self,
@@ -1282,27 +1287,44 @@ impl<W: io::Write> crate::Engine<W> {
             && self.ground_vehicle_is_operational(index)
     }
 
+    /// Who drives vehicle `index`, player or bot. For the owner that clients
+    /// are sent, see [`Self::ground_shown_owner`].
     pub(crate) fn ground_driver_owner(&self, index: u16) -> Option<u16> {
+        self.ground_player_driver(index)
+            .or_else(|| self.ground_bot_driver(index))
+    }
+
+    /// The owner clients are sent for vehicle `index`. The server moves a
+    /// vehicle a bot drives, so it stays the owner of that one.
+    pub(crate) fn ground_shown_owner(&self, index: u16) -> u16 {
+        self.ground_player_driver(index).unwrap_or(SERVER_OWNER)
+    }
+
+    fn ground_player_driver(&self, index: u16) -> Option<u16> {
         self.peers
             .values()
             .chain(self.active.iter())
             .find(|actor| self.ground_driver_authority(actor, index))
             .map(|actor| actor.reservation.player)
-            .or_else(|| self.ground_bot_driver(index))
     }
 
-    /// The living bot at the wheel of a working vehicle.
+    /// The living bot at the wheel of a working vehicle, wherever it is shown.
     fn ground_bot_driver(&self, index: u16) -> Option<u16> {
-        let driver = self.ground_driver_seat(index)?.seat;
-        let holder = self
-            .ground_occupants(index, crate::character_seats::Count::Everyone)
-            .find(|holder| {
-                holder.bot
-                    && holder.seat.number() == driver
-                    && self.bot_registry.bots[&holder.character].health > 0
-            })?;
+        let driver = self.bot_driver(index)?;
         self.ground_vehicle_is_operational(index)
-            .then_some(holder.character)
+            .then_some(driver.bot)
+    }
+
+    /// Whether `actor`'s client has been sent vehicle `index`. Until then a
+    /// change of that vehicle would describe an object it has not created, and
+    /// the creation carries the present state.
+    pub(crate) fn knows_ground_vehicle(&self, actor: &crate::Active, index: u16) -> bool {
+        actor.initial_objects.is_some()
+            && self
+                .ground_vehicles
+                .as_ref()
+                .and_then(|catalog| catalog.batch_of(index))
+                .is_some_and(|batch| batch < actor.ground_vehicle_batch)
     }
 
     pub(crate) fn current_ground_vehicle(&self, index: u16) -> Option<Creation> {
@@ -1375,8 +1397,7 @@ impl<W: io::Write> crate::Engine<W> {
             vehicle.encode_fields_with_damage(
                 bits,
                 current.damage_wire(),
-                self.ground_driver_owner(vehicle.index)
-                    .unwrap_or(SERVER_OWNER),
+                self.ground_shown_owner(vehicle.index),
                 current.driver_controls,
                 self.ground_turret_snapshot(vehicle.index),
             )

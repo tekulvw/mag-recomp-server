@@ -254,6 +254,36 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
   way turn back. A player who asks for a bot's seat before the match closes still
   gets it.
 
+## Bots in vehicles
+
+**No bot gets into a vehicle by itself yet.** This is what the server does once one
+is put in an APC or an Escort. It has only synthetic tests **(not confirmed)** in a
+real game.
+
+- **A bot at the wheel drives for the server.** Every client is told that the server
+  owns the vehicle, and never that the bot does. The bot at the gun is the gun's owner,
+  as at a bunker.
+- **A driver can be shown in a passenger seat**, so that the wheel looks free. It then
+  holds both seats and counts as one person.
+- **You ask for a seat a bot has.** If the server would give it to you with no bots
+  aboard, you get it, and the bot's move reaches your game before your own seat does.
+  The bot goes to a free passenger seat, or gets out when there is none. If a driver is
+  only shown in the seat you want, it drives on and is shown in another.
+- **The vehicle is full.** One bot gets out for you: a passenger first, then the
+  gunner, then the driver. The same goes for a life that begins in the vehicle.
+- **If you may not have the seat, no bot moves.** You hear the same refusal as
+  when a player is in it.
+- **A bot gets out** at a place a player would be given, beside the vehicle. If there
+  is none, it is taken out of the match and comes back with its side's next wave.
+- **The vehicle dies or is delivered.** The bots aboard die with it, or get out, as
+  players do. Whoever destroyed it is credited once for each.
+
+In the records, `bot_seat` has `vehicle_index` instead of `bunker_index` for these
+moves, and `shown_seat` when the bot takes a seat (0 is the wheel, 1 the gun).
+`reason` is `player_took_seat` when it makes room for a player. A bot let out by a
+delivery has its `bot_seat` row inside the record of that tick, with `reason`
+`vehicle_let_everyone_out`. `bot_seat_refused` has `vehicle_index` as well.
+
 ## Measurements
 
 How many guns bots reach on the real maps, and how long they take: not measured

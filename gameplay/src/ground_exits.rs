@@ -31,12 +31,12 @@ impl QualifiedGroundExit {
     }
 }
 
-/// The squad's active points where a life starts on foot: its alternate
+/// Squad `squad`'s active points where a life starts on foot: its alternate
 /// insertion first, then any other. An alternate is what a life gets when its
 /// APC cannot seat it; Acquisition squads that insert on foot have none.
-fn on_foot_points(catalog: &spawn_catalog::SpawnCatalog) -> Vec<SpawnLocation> {
+fn on_foot_points(catalog: &spawn_catalog::SpawnCatalog, squad: u16) -> Vec<SpawnLocation> {
     let mut points: Vec<_> = catalog
-        .available_for_squad(catalog.squad_index())
+        .available_for_squad(squad)
         .unwrap_or_default()
         .iter()
         .filter_map(|&index| catalog.alpha(index).copied())
@@ -61,6 +61,23 @@ fn spawn_fallback(kind: SpawnKind) -> &'static str {
 }
 
 impl<W: Write> Engine<W> {
+    /// Whether a place is taken, given what the check of the bodies there said.
+    /// Two that just touch are too close to call, and the check fails: people
+    /// who leave one after the other are often just that far apart. Once bots
+    /// have sat in a vehicle such a place counts as taken and the next is
+    /// tried, so that nobody is held inside by a bot beside it.
+    pub(crate) fn touching_is_occupied(
+        &self,
+        occupied: Result<bool, &'static str>,
+    ) -> Result<bool, &'static str> {
+        match occupied {
+            Err("dynamic_collision_boundary_uncertain") if self.bot_registry.ground_seats_used => {
+                Ok(true)
+            }
+            other => other,
+        }
+    }
+
     /// The vehicle's clear authored exit point, or else the nearest clear
     /// standing place found around those points and in the open from the
     /// vehicle, or else the squad's on-foot insertion. Every place found here
@@ -69,11 +86,25 @@ impl<W: Write> Engine<W> {
     pub(crate) fn current_ground_exit(
         &self,
         vehicle: &ground_vehicles::Creation,
-        actor: &Active,
+        character: u16,
+        catalog: &spawn_catalog::SpawnCatalog,
+        squad: u16,
+    ) -> Result<QualifiedGroundExit, &'static str> {
+        self.current_ground_exit_with_reserved(vehicle, character, catalog, squad, &[])
+    }
+
+    /// [`Self::current_ground_exit`] clear of the places in `reserved`, which
+    /// others leaving at the same time are about to stand on.
+    pub(crate) fn current_ground_exit_with_reserved(
+        &self,
+        vehicle: &ground_vehicles::Creation,
+        character: u16,
+        catalog: &spawn_catalog::SpawnCatalog,
+        squad: u16,
+        reserved: &[CharacterPosition],
     ) -> Result<QualifiedGroundExit, &'static str> {
         const BLOCKED: &str = "ground_exit_no_qualified_current_candidate";
-        let player = actor.reservation.player;
-        match self.ground_exit(vehicle, player) {
+        match self.ground_exit_with_reserved(vehicle, character, reserved) {
             Err(BLOCKED) => {}
             exit => {
                 return exit.map(|exit| QualifiedGroundExit {
@@ -94,11 +125,14 @@ impl<W: Write> Engine<W> {
         let bodies = self
             .dynamic_body_resources
             .as_ref()
-            .map(|_| self.owned_dynamic_collision_snapshot(u32::MAX, Some(player)))
+            .map(|_| self.owned_dynamic_collision_snapshot(u32::MAX, Some(character)))
             .transpose()?;
-        let occupied = |position, characters| {
+        let occupied = |position: CharacterPosition, characters| {
+            if reserved.iter().any(|other| overlaps(*other, position)) {
+                return Ok(true);
+            }
             bodies.as_ref().map_or(Ok(false), |bodies| {
-                occupied_by_body(bodies, player, position, characters)
+                self.touching_is_occupied(occupied_by_body(bodies, character, position, characters))
             })
         };
         let pose = [vehicle.position.x, vehicle.position.y, vehicle.position.z].map(f64::from);
@@ -123,7 +157,7 @@ impl<W: Write> Engine<W> {
                 spawn_point: None,
             });
         }
-        let points = on_foot_points(actor.squad_catalog.as_ref());
+        let points = on_foot_points(catalog, squad);
         let (point, position) = at_insertion(&world, &points, &occupied)?.ok_or(BLOCKED)?;
         Ok(QualifiedGroundExit {
             exit: vehicle_exit::BunkerExit {
@@ -134,6 +168,15 @@ impl<W: Write> Engine<W> {
             spawn_point: Some(point.index),
         })
     }
+}
+
+/// Whether two standing bodies would touch.
+pub(crate) fn overlaps(a: CharacterPosition, b: CharacterPosition) -> bool {
+    const HALF_WIDTH: f32 = 0.35;
+    const HALF_HEIGHT: f32 = 0.9;
+    (a.x - b.x).abs() < 2. * HALF_WIDTH
+        && (a.y - b.y).abs() < 2. * HALF_HEIGHT
+        && (a.z - b.z).abs() < 2. * HALF_WIDTH
 }
 
 /// [`ExitWorld::stand_at`], with no standing place where a position cannot be

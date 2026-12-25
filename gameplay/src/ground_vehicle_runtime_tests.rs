@@ -444,7 +444,7 @@ fn apc_engine_with_alternate() -> Engine<Vec<u8>> {
         Catalog::from_json(&value.to_string(), engine.spawn_catalog.as_ref().unwrap()).unwrap();
     engine.with_ground_vehicles(world).unwrap()
 }
-fn spawn_apc(
+pub(crate) fn spawn_apc(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     faction: u8,

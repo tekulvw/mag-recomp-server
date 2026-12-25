@@ -1284,6 +1284,7 @@ impl<W: Write> Engine<W> {
             if let Some(candidate) = ground {
                 if let Some(after) = candidate.after {
                     self.ground_runtime = Some(after);
+                    self.revoke_stale_bot_ground_turrets();
                 }
                 if let Some(packet) = candidate.packet {
                     self.queue_infantry_packet(world, &packet);

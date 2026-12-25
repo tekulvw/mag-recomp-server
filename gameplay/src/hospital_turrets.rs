@@ -271,6 +271,13 @@ struct Grant {
     secondary: Option<InventoryItem>,
 }
 
+/// The turrets granted to bots, by hospital and by ground vehicle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BotTurrets {
+    hospitals: BTreeMap<u16, Runtime>,
+    vehicles: BTreeMap<u16, Runtime>,
+}
+
 impl Runtime {
     pub(crate) fn new(primary: u16, secondary: Option<u16>) -> Self {
         Self {
@@ -595,30 +602,72 @@ impl<W: Write> Engine<W> {
     /// only: the sweep decides when a player's grant ends.
     pub(crate) fn revoke_stale_bot_turrets(&mut self) {
         self.revoke_stale_hospital_turrets(Runtime::held_by_bot);
+        self.revoke_stale_bot_ground_turrets();
+    }
+
+    /// The part of [`Self::revoke_stale_bot_turrets`] for vehicles: call it
+    /// after installing a ground runtime that was copied before a bot could
+    /// have left its gun.
+    pub(crate) fn revoke_stale_bot_ground_turrets(&mut self) {
+        let stale: Vec<_> = self
+            .ground_runtime
+            .iter()
+            .flat_map(|runtime| runtime.vehicles())
+            .filter(|vehicle| vehicle.turret.as_ref().is_some_and(Runtime::held_by_bot))
+            .map(|vehicle| vehicle.key.index)
+            .filter(|&index| self.ground_bot_gunner(index).is_none())
+            .collect();
+        for index in stale {
+            self.revoke_ground_gunner(index);
+        }
     }
 
     /// The turrets granted to bots, for [`Self::restore_bot_turrets`].
-    pub(crate) fn bot_turrets(&self) -> BTreeMap<u16, Runtime> {
-        self.bunker_world
-            .iter()
-            .flat_map(|world| &world.hospital_turrets)
-            .filter(|(_, turret)| turret.held_by_bot())
-            .map(|(&index, turret)| (index, turret.clone()))
-            .collect()
+    pub(crate) fn bot_turrets(&self) -> BotTurrets {
+        BotTurrets {
+            hospitals: self
+                .bunker_world
+                .iter()
+                .flat_map(|world| &world.hospital_turrets)
+                .filter(|(_, turret)| turret.held_by_bot())
+                .map(|(&index, turret)| (index, turret.clone()))
+                .collect(),
+            vehicles: self
+                .ground_runtime
+                .iter()
+                .flat_map(|runtime| runtime.vehicles())
+                .filter_map(|vehicle| Some((vehicle.key.index, vehicle.turret.clone()?)))
+                .filter(|(_, turret)| turret.held_by_bot())
+                .collect(),
+        }
     }
 
     /// Match the turrets to the bots just put back from staged state: each of
     /// the `held` ones is its bot's again if that bot sits at it, and no other
     /// bot keeps one.
-    pub(crate) fn restore_bot_turrets(&mut self, held: BTreeMap<u16, Runtime>) {
-        for (index, turret) in held {
+    pub(crate) fn restore_bot_turrets(&mut self, held: BotTurrets) {
+        let lost = |current: &Runtime, turret: &Runtime| {
+            !current.has_grant() && current.version == turret.version
+        };
+        for (index, turret) in held.hospitals {
             if let Some(current) = self
                 .bunker_world
                 .as_mut()
                 .and_then(|world| world.hospital_turrets.get_mut(&index))
-                .filter(|current| !current.has_grant() && current.version == turret.version)
+                .filter(|current| lost(current, &turret))
             {
                 current.grant = turret.grant;
+            }
+        }
+        for (index, turret) in held.vehicles {
+            if let Some(runtime) = self.ground_runtime.as_mut()
+                && let Some(mut current) = runtime
+                    .get(index)
+                    .and_then(|vehicle| vehicle.turret.clone())
+                    .filter(|current| lost(current, &turret))
+            {
+                current.grant = turret.grant;
+                runtime.install_turret(index, current);
             }
         }
         self.revoke_stale_bot_turrets();

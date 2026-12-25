@@ -328,7 +328,7 @@ impl<W: Write> Engine<W> {
     /// Whether `actor` could have `seat` of `vehicle` if it were at the door
     /// and any bot in its way had moved: [`Self::ground_mount_denial`] without
     /// where the player is and what its client still has to confirm.
-    #[expect(dead_code, reason = "for bot drivers")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "for bot drivers"))]
     pub(crate) fn may_have_ground_seat(
         &self,
         actor: &Active,
@@ -595,7 +595,15 @@ fn ground_dismount<W: Write>(
             .engine
             .current_ground_vehicle(request.vehicle_id as u16)
             .ok_or("ground_exit_policy_required")
-            .and_then(|vehicle| ctx.engine.current_ground_exit(&vehicle, active));
+            .and_then(|vehicle| {
+                let catalog = active.squad_catalog.as_ref();
+                ctx.engine.current_ground_exit(
+                    &vehicle,
+                    active.reservation.player,
+                    catalog,
+                    catalog.squad_index(),
+                )
+            });
         if let Ok(qualified) = exit {
             exit_audit = Some(qualified.audit());
             let mut exit = qualified.exit;

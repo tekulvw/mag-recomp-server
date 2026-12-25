@@ -56,6 +56,7 @@ mod bot_demolition;
 mod bot_escalation_objectives;
 mod bot_firearm_kd;
 pub mod bot_firearms;
+mod bot_ground_seats;
 pub mod bot_healing;
 pub mod bot_incapacitation;
 mod bot_interdiction_objectives;

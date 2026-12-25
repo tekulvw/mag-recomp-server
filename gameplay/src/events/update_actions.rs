@@ -521,21 +521,20 @@ fn alternate_insertion(
 /// must exist, stand, belong to the player's side and let
 /// passengers out, and occupancy (crew included) must be below its maximum;
 /// the highest free passenger seat is used.
-fn ground_spawn_seat<W: Write>(
-    ctx: &PlanningContext<'_, W>,
+pub(super) fn ground_spawn_seat<W: Write>(
+    engine: &Engine<W>,
+    active: &Active,
     index: u16,
 ) -> Result<crate::ground_seats::PassengerSeat, &'static str> {
-    let active = ctx.active;
-    let world = ctx
-        .engine
+    let world = engine
         .ground_vehicles
         .as_ref()
         .ok_or("ground_vehicle_catalog_required")?;
     let vehicle = world
         .passenger_vehicle(index)
-        .and_then(|binding| ctx.engine.current_ground_vehicle(binding.index))
+        .and_then(|binding| engine.current_ground_vehicle(binding.index))
         .ok_or("passenger_spawn_binding_required")?;
-    if !ctx.engine.ground_vehicle_is_operational(vehicle.index) {
+    if !engine.ground_vehicle_is_operational(vehicle.index) {
         return Err("ground_vehicle_not_operational");
     }
     if vehicle.team != active.team() || vehicle.faction != active.reservation.character.faction {
@@ -544,7 +543,7 @@ fn ground_spawn_seat<W: Write>(
     if vehicle.exit_policy().is_none() {
         return Err("ground_exit_policy_required");
     }
-    ctx.engine
+    engine
         .ground_passenger_seat(&vehicle)
         .ok_or("ground_passenger_seats_full")
 }
@@ -705,7 +704,7 @@ pub(super) fn plan_respawn<W: Write>(
     // screen, so such a point starts the life on foot instead.
     let mut ground_hidden = ground_passenger && ctx.engine.v212_mount_hidden(false);
     let ground_seat = if ground_passenger && !ground_hidden {
-        match ground_spawn_seat(ctx, point.index) {
+        match ground_spawn_seat(ctx.engine, active, point.index) {
             // `MAG_GAMEPLAY_V212_GROUND_ONLY` sends one vehicle: a seat in
             // another is one the client never received.
             Ok(seat) if ctx.engine.v212_ground_hidden(seat.vehicle_index) => {

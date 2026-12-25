@@ -341,6 +341,7 @@ enum Plan {
     Vehicle {
         runtime: acquisition_ground_runtime::Runtime,
         occupants: Vec<Occupant>,
+        bots: Vec<(u16, replication::CharacterPosition)>,
         packet: Vec<u8>,
     },
     Bot(bot::BotPlan),
@@ -737,9 +738,11 @@ impl<W: Write> Engine<W> {
         );
         record["mechanism"] = json!("ground_vehicle_force_pose");
         record["publication_hex"] = json!(protocol::encode_hex(&packet));
+        let bots = self.bot_places(index, &runtime);
         Ok(Plan::Vehicle {
             runtime,
             occupants: moved,
+            bots,
             packet,
         })
     }
@@ -790,9 +793,11 @@ impl<W: Write> Engine<W> {
             Plan::Vehicle {
                 runtime,
                 occupants,
+                bots,
                 packet,
             } => {
                 self.ground_runtime = Some(runtime);
+                self.place_carried(bots);
                 for occupant in occupants {
                     if let Some(actor) = self.dev_placement_actor_mut(&occupant.id) {
                         actor.fall_tracker = occupant.fall;

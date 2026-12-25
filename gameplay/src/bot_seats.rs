@@ -71,7 +71,7 @@ impl WayOut {
 
 /// The character update reaches clients through their reliable queue, which
 /// numbers it again when it drains. The seat encoder refuses less than this.
-const QUEUED_SEQUENCE: u32 = 5;
+pub(crate) const QUEUED_SEQUENCE: u32 = 5;
 
 /// The life of a bot that can be seated or unseated.
 pub(crate) fn living(bot: &WorldBot) -> Result<u32, &'static str> {
@@ -248,13 +248,13 @@ impl<W: Write> Engine<W> {
             .place_seated(bot, generation, position, now)?;
         let held = self.bot_registry.bots.get_mut(&bot).unwrap();
         held.firearm.disengage();
-        held.seat = Some(BotSeat {
-            seat: SeatIdentity::Bunker {
+        held.seat = Some(BotSeat::at(
+            SeatIdentity::Bunker {
                 index: Some(index),
                 seat,
             },
-            since: now,
-        });
+            now,
+        ));
         self.install_hospital_turret(index, turret);
         self.broadcast_bot_seat_packets(bot, joint, alone);
         Ok(())
@@ -507,38 +507,51 @@ impl<W: Write> Engine<W> {
 
 impl<W: Write> Engine<W> {
     /// Free the seat of a bot whose life or place in the world ends, with its
-    /// turret grant, and tell the clients who owns the hospital now. The bot
-    /// gets no exit pose here: a death carries it in its own update
-    /// ([`Self::character_damage_update`]), which must be built first.
-    /// It fails only for a hospital index no bot can be seated in.
+    /// turret grant, and tell the clients who owns the hospital or the
+    /// vehicle's gun now. The bot gets no exit pose here: a death carries it in
+    /// its own update ([`Self::character_damage_update`]), which must be built
+    /// first. It fails only for an index no bot can be seated in.
     pub(crate) fn release_bot_seat(&mut self, bot: u16, now: Duration) -> Result<(), &'static str> {
-        if let Some(index) = self.vacate_bot_seat(bot) {
-            self.queue_bunker_ownership(index, now)?;
+        match self.vacate_bot_seat(bot) {
+            Some(SeatIdentity::Bunker {
+                index: Some(index), ..
+            }) => self.queue_bunker_ownership(index, now),
+            Some(SeatIdentity::Ground(seat)) => self.queue_ground_gun_release(seat, now),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
-    /// [`Self::release_bot_seat`] without telling anyone. Returns the hospital
-    /// the bot was in.
-    pub(crate) fn vacate_bot_seat(&mut self, bot: u16) -> Option<u16> {
+    /// [`Self::release_bot_seat`] without telling anyone. Returns the seat the
+    /// bot held. One it was only shown in is free with it.
+    pub(crate) fn vacate_bot_seat(&mut self, bot: u16) -> Option<SeatIdentity> {
         let held = self.bot_registry.bots.get_mut(&bot)?;
         let life = held.target.runtime.map(|runtime| runtime.generation);
-        let SeatIdentity::Bunker {
-            index: Some(index), ..
-        } = held.seat.take()?.seat
-        else {
-            return None;
-        };
+        let seat = held.seat.take()?.seat;
         self.show_bot_again(bot);
-        if let Some(turret) = self
-            .bunker_world
-            .as_mut()
-            .and_then(|world| world.hospital_turrets.get_mut(&index))
-            .filter(|turret| life.is_some_and(|life| turret.bot_grant(bot, life)))
-        {
-            turret.revoke();
+        let granted = |turret: &hospital_turrets::Runtime| {
+            life.is_some_and(|life| turret.bot_grant(bot, life))
+        };
+        match seat {
+            SeatIdentity::Bunker {
+                index: Some(index), ..
+            } => {
+                if let Some(turret) = self
+                    .bunker_world
+                    .as_mut()
+                    .and_then(|world| world.hospital_turrets.get_mut(&index))
+                    .filter(|turret| granted(turret))
+                {
+                    turret.revoke();
+                }
+            }
+            SeatIdentity::Ground(seat)
+                if self.ground_turret(seat.vehicle_index).is_some_and(granted) =>
+            {
+                self.revoke_ground_gunner(seat.vehicle_index);
+            }
+            _ => {}
         }
-        Some(index)
+        Some(seat)
     }
 }
 

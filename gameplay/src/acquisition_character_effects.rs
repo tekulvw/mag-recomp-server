@@ -868,7 +868,7 @@ struct EffectState {
     actors: std::collections::BTreeMap<String, ActorEffects>,
     bots: bot_registry::CharacterDamageCandidate,
     /// The turrets of those bots: one that dies in its seat gives up its gun.
-    bot_turrets: std::collections::BTreeMap<u16, crate::hospital_turrets::Runtime>,
+    bot_turrets: crate::hospital_turrets::BotTurrets,
     rewards: std::collections::BTreeMap<String, progression::RewardEvent>,
     reward_order: std::collections::VecDeque<String>,
 }

@@ -10,14 +10,33 @@ use crate::{seated_death::SeatIdentity, *};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BotSeat {
     pub(crate) seat: SeatIdentity,
+    /// Where clients see it, if not there. Only a driver has one: a passenger
+    /// seat of its vehicle, so that the wheel looks free to a player.
+    pub(crate) shown_at: Option<SeatIdentity>,
     pub(crate) since: Duration,
 }
 
 impl BotSeat {
-    /// The seat clients are shown. This is the seat the bot holds; a later
-    /// driver may be shown in another one (see [`Engine::seat_holders`]).
+    /// Held and shown in the same seat.
+    pub(crate) fn at(seat: SeatIdentity, since: Duration) -> Self {
+        Self {
+            seat,
+            shown_at: None,
+            since,
+        }
+    }
+
+    /// The seat clients are shown.
     pub(crate) fn shown(&self) -> SeatIdentity {
-        self.seat
+        self.shown_at.unwrap_or(self.seat)
+    }
+
+    /// The seat it holds, if that is one of a ground vehicle.
+    pub(crate) fn ground(&self) -> Option<ground_seats::PassengerSeat> {
+        match self.seat {
+            SeatIdentity::Ground(seat) => Some(seat),
+            _ => None,
+        }
     }
 
     /// The seated Character state clients are sent: state 14 with the
@@ -43,6 +62,9 @@ pub(crate) struct SeatHolder {
     pub(crate) squad: u16,
     pub(crate) world: u32,
     pub(crate) bot: bool,
+    /// A seat kept by a driver clients see elsewhere. It is taken, but its
+    /// holder has a row of its own already: do not count it again.
+    pub(crate) unseen: bool,
 }
 
 /// Whose seats a check counts.
@@ -82,9 +104,9 @@ impl bot_registry::WorldBot {
 }
 
 impl<W: Write> Engine<W> {
-    /// Every occupied seat: the players', then the bots'. A bot's row is the
-    /// seat it is shown in, which today is the seat it holds. A driver shown
-    /// in another seat must yield both, so neither is given to anyone else.
+    /// Every occupied seat: the players', then the bots'. A driver shown in
+    /// another seat has two rows, so that neither is given to anyone else: the
+    /// shown seat, then the held one as `unseen`.
     pub(crate) fn seat_holders(&self) -> impl Iterator<Item = SeatHolder> + '_ {
         let world = self.bot_world();
         self.peers
@@ -97,16 +119,27 @@ impl<W: Write> Engine<W> {
                     squad: actor.squad_catalog.squad_index(),
                     world: actor.reservation.world,
                     bot: false,
+                    unseen: false,
                 })
             })
-            .chain(self.bot_registry.bots.iter().filter_map(move |(id, bot)| {
-                Some(SeatHolder {
+            .chain(self.bot_registry.bots.iter().flat_map(move |(id, bot)| {
+                let shown = bot.seat.map(|held| SeatHolder {
                     character: *id,
-                    seat: bot.seat?.shown(),
+                    seat: held.shown(),
                     squad: bot.target.squad.squad_index(),
                     world,
                     bot: true,
-                })
+                    unseen: false,
+                });
+                let held = shown.and_then(|shown| {
+                    let seat = bot.seat?.seat;
+                    (seat != shown.seat).then_some(SeatHolder {
+                        seat,
+                        unseen: true,
+                        ..shown
+                    })
+                });
+                shown.into_iter().chain(held)
             }))
     }
 
@@ -127,7 +160,8 @@ impl<W: Write> Engine<W> {
             })
     }
 
-    /// Everyone seated in ground vehicle `vehicle`.
+    /// Every seat taken in ground vehicle `vehicle`. Skip the `unseen` rows to
+    /// count characters.
     pub(crate) fn ground_occupants(
         &self,
         vehicle: u16,
