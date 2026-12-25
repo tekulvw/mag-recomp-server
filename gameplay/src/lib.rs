@@ -312,6 +312,7 @@ pub mod tick_timing;
 pub mod turret;
 pub mod underbarrel_launchers;
 pub mod vehicle_collision;
+mod vehicle_driving;
 pub mod vehicle_exit;
 pub mod wire_profile;
 pub mod worker_drain;
