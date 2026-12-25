@@ -94,6 +94,16 @@ impl Post {
     }
 }
 
+/// Who wants a post's gun now.
+struct Wanted {
+    /// The players on foot near it, whether or not they declined it.
+    near: Vec<Life>,
+    /// One of them was aboard when the post last looked.
+    got_out: bool,
+    /// A player aboard keeps the bot off the gun.
+    kept_off: bool,
+}
+
 /// A move a bot was refused.
 struct Refusal {
     to_seat: Option<u8>,
@@ -227,14 +237,11 @@ impl<W: Write> Engine<W> {
             self.rest_open_post(post, index, now);
             return Ok(());
         }
-        let (aboard, near): (Vec<_>, Vec<_>) = self
-            .players_wanting(index, gun, now)
-            .partition(|(_, place)| *place == Place::Aboard);
-        let near: Vec<Life> = near.into_iter().map(|(player, _)| player).collect();
-        // Whoever has just got out has the gun left to them from now on.
-        let got_out = near.iter().any(|player| post.aboard.contains(player));
-        post.aboard = aboard.into_iter().map(|(player, _)| player).collect();
-        let kept_off = !post.aboard.is_empty();
+        let Wanted {
+            near,
+            got_out,
+            kept_off,
+        } = self.wanted(post, index, gun, now);
         let yielding_anew = now.saturating_add(YIELD);
         if let Duty::Yielding { crew, until } = &mut post.duty {
             if got_out {
@@ -278,6 +285,22 @@ impl<W: Write> Engine<W> {
         }
         self.rest_open_post(post, index, now);
         Ok(())
+    }
+
+    /// Look for the players who want the post's gun, and remember who is aboard.
+    fn wanted(&self, post: &mut Post, index: u16, gun: u8, now: Duration) -> Wanted {
+        let (aboard, near): (Vec<_>, Vec<_>) = self
+            .players_wanting(index, gun, now)
+            .partition(|(_, place)| *place == Place::Aboard);
+        let near: Vec<Life> = near.into_iter().map(|(player, _)| player).collect();
+        // Whoever has just got out has the gun left to them from now on.
+        let got_out = near.iter().any(|player| post.aboard.contains(player));
+        post.aboard = aboard.into_iter().map(|(player, _)| player).collect();
+        Wanted {
+            near,
+            got_out,
+            kept_off: !post.aboard.is_empty(),
+        }
     }
 
     /// Back from a passenger seat to the gun nobody took. If the gun cannot be
