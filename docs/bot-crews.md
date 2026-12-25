@@ -380,5 +380,11 @@ second.
 Four Escorts driving at once cost 0.09 ms of a world tick on average and 0.12 ms in the
 99th percentile (`bots.vehicles`; three headless runs of 300 s on one map, on a Mac).
 
+Eight headless Acquisition matches on three maps with `turrets,escorts`, bots only: 20 Escorts
+captured, 19 set off, 16 delivered, and three under way when the match ended. Trips waited 0 to
+46 s for teammates. The attackers won all eight; with `turrets` alone the defenders won three of
+three. From the first call of a crew on, `bots.vehicles` cost under 0.1 ms in the 99th percentile
+and 8 ms at most.
+
 How many guns bots reach on the real maps, and how long they take: not measured
 yet.

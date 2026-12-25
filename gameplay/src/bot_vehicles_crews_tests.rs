@@ -558,6 +558,21 @@ fn it_waits_while_a_need_stands_and_a_repaired_one_opens_the_job_again() {
 }
 
 #[test]
+fn an_obstacle_behind_a_standing_vehicle_is_nobodys_work() {
+    // Whoever drove it here has come past the gate, and it was repaired.
+    let (mut engine, _) = camp(&[(1, 160., 102.5), (2, 160., 97.5)]);
+    gate(&mut engine, 1, 130., true);
+    let road = needing(to_delivery(&engine, ESCORT, 0), &[GATE]);
+    roads(&mut engine, vec![road]);
+    let ahead = turned([0., 1., 0.], 90.);
+    put_vehicle(&mut engine, ESCORT, [160., 3., LINE_Z], ahead);
+    run(&mut engine, START_MS, START_MS + 17_000, |engine, _| {
+        assert!(jobs(engine).is_empty());
+    });
+    assert!(x(&engine, ESCORT) > 162.);
+}
+
+#[test]
 fn jobs_ask_for_the_first_obstacle_only_and_for_two_at_a_time() {
     let (mut engine, _) = camp(&BESIDE);
     let state = replication::ObjectiveState::Deactivated;
@@ -802,7 +817,13 @@ fn walk_only(engine: &mut World, bot: u16, now: u64) {
 
 #[test]
 fn a_player_takes_over_and_leaves_and_bots_drive_on_from_there() {
-    let (mut engine, _, now) = at_speed();
+    let (mut engine, _) = camp(&BESIDE);
+    // It has been left to this player once already.
+    walk_to(&mut engine, [START - 25., FLOOR, LINE_Z], START_MS);
+    clear(&mut engine);
+    let now = until(&mut engine, START_MS, 28_000, |engine| {
+        drives(ESCORT)(engine) && speed(engine, ESCORT) > 8.9
+    });
     let who = player(&engine);
     let mut seen = Clients::default();
     let place = x(&engine, ESCORT);
@@ -937,9 +958,9 @@ fn z(engine: &World, vehicle: u16) -> f32 {
 
 #[test]
 fn an_empty_apc_on_the_road_is_driven_aside_once() {
-    let mut bots = BESIDE.to_vec();
-    bots.push((2, 180., 96.));
-    let (mut engine, bots) = camp(&bots);
+    let mut there = BESIDE.to_vec();
+    there.push((2, 180., 96.));
+    let (mut engine, bots) = camp(&there);
     park(&mut engine, 180.);
     let off = until(&mut engine, START_MS, 20_000, drives(ESCORT));
     // Not before the road was clear, by the bot that was nearest to it.
@@ -957,9 +978,10 @@ fn an_empty_apc_on_the_road_is_driven_aside_once() {
     let of_apc = |row: &&Value| row["vehicle_index"] == APC && row["state"] == "started";
     assert_eq!(drives.iter().filter(of_apc).count(), 1);
 
-    // Back on the road by whatever hand, it is not moved again.
-    let (mut engine, _) = camp(&BESIDE);
-    park(&mut engine, 110.);
+    // Back on the road by whatever hand, it is not moved again. It is waited for
+    // like any other vehicle.
+    let (mut engine, _) = camp(&there);
+    park(&mut engine, 180.);
     let key = engine
         .ground_runtime
         .as_ref()
@@ -968,9 +990,12 @@ fn an_empty_apc_on_the_road_is_driven_aside_once() {
         .unwrap()
         .key;
     engine.bot_vehicles.moved.push(key);
-    run(&mut engine, START_MS, START_MS + 10_000, |_, _| {});
+    run(&mut engine, START_MS, START_MS + 15_000, |engine, _| {
+        assert_eq!(engine.bots_aboard(APC).count(), 0);
+    });
     assert_eq!(z(&engine, APC), LINE_Z);
-    assert_eq!(engine.bots_aboard(APC).count(), 0);
+    let trip = &engine.bot_vehicles.trips[&ESCORT];
+    assert_eq!(trip.waits_for, Some(Wait::Vehicle(APC)));
 }
 
 #[test]
