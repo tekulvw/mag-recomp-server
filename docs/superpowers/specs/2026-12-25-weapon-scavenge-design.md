@@ -3,7 +3,7 @@
 Approved by the user on 2026-12-25. 2.12 first; v1.0 follows as its own change on the `v1` branch.
 
 ## What the player gets
-At the body of an enemy who is finally dead, the client offers "PRESS [Action] TO SCAVENGE WEAPON". Pressing swaps primaries: the player gets the dead enemy's primary with its attachments and full ammunition, the body gets the player's. The player keeps it until they die; the next life starts with the chosen loadout. Somebody else can take the weapon from the body, and the same player can swap back. There is no limit by faction, class or level. Bots don't take weapons; their bodies can be used.
+At the body of an enemy who is finally dead, the client shows its own on-screen prompt to take the weapon with the action button. Pressing it swaps primaries: the player gets the dead enemy's primary with its attachments and full ammunition, the body gets the player's. The player keeps it until they die; the next life starts with the chosen loadout. Somebody else can take the weapon from the body, and the same player can swap back. There is no limit by faction, class or level. Bots don't take weapons; their bodies can be used.
 
 ## Behaviour
 1. **Prompt.** Other clients learn that a character is finally dead (death stage 3). The player's own client is told nothing new. Built already.
