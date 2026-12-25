@@ -1,11 +1,11 @@
-# Overlay for manual testing with the current main server images.
+# Overlay for manual testing with the current v1 (retail v1.0) server images.
 # Reapply with a fresh runtime.revision to restart existing Pods.
 images:
   medius:
-    tag: main
+    tag: v1
     digest: ""
     pullPolicy: Always
   gameplay:
-    tag: main
+    tag: v1
     digest: ""
     pullPolicy: Always

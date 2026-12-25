@@ -1,20 +1,22 @@
+# The v1 branch's own copy: patch releases of Medius and gameplay for retail v1.0.
+# The portal and the Helm chart are released from main only.
 name: Release Please, container images and Helm chart
 
 on:
   push:
-    branches: [main]
+    branches: [v1]
   workflow_dispatch:
 
 permissions: {}
 
-# A dispatch also targets main. Serialize PR/release creation and publication.
+# A dispatch also targets v1. Serialize PR/release creation and publication; main has its own group.
 concurrency:
-  group: release-main
+  group: release-v1
   cancel-in-progress: false
 
 jobs:
   release-please:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/v1'
     runs-on: mag-recomp-server
     permissions:
       contents: write
@@ -27,38 +29,32 @@ jobs:
       gameplay_release_created: ${{ steps.release.outputs['gameplay--release_created'] }}
       gameplay_tag_name: ${{ steps.release.outputs['gameplay--tag_name'] }}
       gameplay_version: ${{ steps.release.outputs['gameplay--version'] }}
-      portal_release_created: ${{ steps.release.outputs['portal--release_created'] }}
-      portal_tag_name: ${{ steps.release.outputs['portal--tag_name'] }}
-      portal_version: ${{ steps.release.outputs['portal--version'] }}
-      chart_release_created: ${{ steps.release.outputs['charts/mag-recomp-server--release_created'] }}
-      chart_tag_name: ${{ steps.release.outputs['charts/mag-recomp-server--tag_name'] }}
-      chart_version: ${{ steps.release.outputs['charts/mag-recomp-server--version'] }}
     steps:
+      # The branch, not this run's commit: Release Please also reads its current head.
+      - name: Check out current v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v1
+          persist-credentials: false
+      # Before any tag exists: a merged Release-As must not leave v1's version lines.
+      - name: Check that v1 stays on its own version lines
+        run: .github/scripts/check-v1-versions.sh
       - id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          target-branch: v1
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
   application-release-checks:
     needs: release-please
-    if: needs.release-please.outputs.medius_release_created == 'true' || needs.release-please.outputs.gameplay_release_created == 'true' || needs.release-please.outputs.portal_release_created == 'true'
+    if: needs.release-please.outputs.medius_release_created == 'true' || needs.release-please.outputs.gameplay_release_created == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/check.yml
     with:
-      ref: ${{ needs.release-please.outputs.medius_tag_name || needs.release-please.outputs.gameplay_tag_name || needs.release-please.outputs.portal_tag_name }}
-
-  chart-release-checks:
-    needs: release-please
-    if: needs.release-please.outputs.chart_release_created == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/check.yml
-    with:
-      ref: ${{ needs.release-please.outputs.chart_tag_name }}
-      chart_only: true
+      ref: ${{ needs.release-please.outputs.medius_tag_name || needs.release-please.outputs.gameplay_tag_name }}
 
   # Publish in this run: GITHUB_TOKEN-created releases do not start tag workflows.
   publish-medius:
@@ -86,56 +82,3 @@ jobs:
       context: gameplay
       ref: ${{ needs.release-please.outputs.gameplay_tag_name }}
       version: ${{ needs.release-please.outputs.gameplay_version }}
-
-  publish-portal:
-    needs: [release-please, application-release-checks]
-    if: needs.release-please.outputs.portal_release_created == 'true'
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/publish-image.yml
-    with:
-      image_suffix: portal
-      context: portal
-      ref: ${{ needs.release-please.outputs.portal_tag_name }}
-      version: ${{ needs.release-please.outputs.portal_version }}
-
-  publish-chart:
-    needs: [release-please, chart-release-checks]
-    if: needs.release-please.outputs.chart_release_created == 'true'
-    runs-on: mag-recomp-server
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Check out the chart release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.release-please.outputs.chart_tag_name }}
-          persist-credentials: false
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
-        with:
-          version: v3.19.0
-      - name: Package the chart and verify its release version
-        env:
-          CHART_VERSION: ${{ needs.release-please.outputs.chart_version }}
-          CHART_TAG: ${{ needs.release-please.outputs.chart_tag_name }}
-        run: |
-          test "$CHART_TAG" = "chart-v$CHART_VERSION"
-          mkdir -p "$RUNNER_TEMP/chart-package"
-          helm package charts/mag-recomp-server --destination "$RUNNER_TEMP/chart-package"
-          test -f "$RUNNER_TEMP/chart-package/mag-recomp-server-$CHART_VERSION.tgz"
-      - name: Log in and publish the OCI chart
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          CHART_VERSION: ${{ needs.release-please.outputs.chart_version }}
-          HELM_REGISTRY_CONFIG: ${{ runner.temp }}/helm-registry.json
-        run: |
-          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          helm push "$RUNNER_TEMP/chart-package/mag-recomp-server-$CHART_VERSION.tgz" "oci://ghcr.io/$owner/charts"
-      - name: Remove registry credentials
-        if: always()
-        env:
-          HELM_REGISTRY_CONFIG: ${{ runner.temp }}/helm-registry.json
-        run: rm -f "$HELM_REGISTRY_CONFIG"
