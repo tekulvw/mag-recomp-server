@@ -4063,6 +4063,42 @@ fn a_gun_with_no_exit_left_rests_for_a_minute_and_then_has_them_all_again() {
 }
 
 #[test]
+fn a_gun_does_not_rest_while_another_floor_has_an_open_exit() {
+    // [`behind_the_shell`] on two floors: three bots on the one with the exit
+    // nobody can board from, and farther off one on that of the open exit.
+    let bots = [
+        (16, 40., 20.5),
+        (17, 40., 21.),
+        (18, 40., 21.5),
+        (19, 58., 58.),
+    ];
+    let floors = [[1., 1., 59., 30.], [1., 32., 59., 59.]];
+    let mut engine = staffed_on(2, &bots, &floors);
+    destroy(&mut engine, 6);
+    place_hospital(&mut engine, 5, [20., 9., 20.]);
+    place_exit(&mut engine, 5, [20., 0., 20.]);
+    let exits = [SHUT, OPEN].map(|[x, y, z]| [x - 20., y, z - 20.]);
+    place_exits(&mut engine, 5, &exits);
+    obstruct(&mut engine, &[[25.7, 19., 26., 22.]]);
+    let done = run(&mut engine, 1000, 60_000, |engine| {
+        gunner(engine, 5).is_some()
+    });
+    let sent = crew_rows(&engine, "bot_crew_assigned");
+    assert!(done.is_some(), "{sent:?}");
+    assert_eq!(gunner(&engine, 5), Some(FIRST + 3));
+    // One of the three has found that out for all of them.
+    let sent: Vec<_> = sent.iter().map(|row| row.1).collect();
+    assert_eq!(sent, [FIRST, FIRST + 3]);
+    assert_eq!(
+        crew_rows(&engine, "bot_crew_released"),
+        [(5, FIRST, "exits_closed".to_owned())]
+    );
+    assert!(records(&engine, "bot_crew_unreachable").is_empty());
+    let post = post(&engine, 5);
+    assert!(post.unfit.is_empty() && post.failures.is_empty());
+}
+
+#[test]
 fn closed_exits_open_again_when_no_other_is_left_on_a_bots_floor() {
     let mut engine = behind_the_shell(&[(16, 40., 20.5)]);
     engine.build_posts();

@@ -129,8 +129,9 @@ At some bunkers bots cannot get close enough to every place people get out at. W
 walk to one has stopped **twice within 1 m**, the second time at least **2 seconds**
 after the first, with nobody within 1.5 m of the bot, that place is closed for bots
 until the bunker is rebuilt or the map changes, and the bot goes on to the nearest other
-one it can walk to. If none is left the gun is left for
-**60 seconds**, and then all its places are open again. The bot has not failed. They
+one it can walk to. If it has none left, its walk ends, but it has not failed: the next
+bot goes to a place still open on another floor. When all of them are closed, the gun is
+left for **60 seconds**, and then they are all open again. They
 are also open again when a gun has wanted a bot for 10 seconds and had none to send,
 for whatever reason. A bot that is stopped for good where the navmesh has no floor
 cannot walk on itself: its walk ends, and the next bot goes to a place still open.
@@ -200,7 +201,7 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
   - Three bots failed and the gun is left for a minute: `reason` is `tries_failed`, with
     `rest_ms` and `failures`, the three bots with a `reason` each: `no_progress`, or the
     code of a refusal at the gun.
-  - A walker had no place to get out at left to walk to and the gun is left for a minute:
+  - Every place to get out at is closed for bots and the gun is left for a minute:
     `reason` is `exits_closed`, with `rest_ms`.
   - The gun has wanted a bot for 10 seconds and there was none to send. `open_ms` is
     how long, `candidates` how many bots the bunker's side has, and `dropped` how many of

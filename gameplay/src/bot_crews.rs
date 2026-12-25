@@ -835,7 +835,7 @@ impl<W: Write> Engine<W> {
                     }
                     if self.stop_short(post, crew, index, goal, now, wall)? {
                         let Some(next) = self.next_exit(post, crew.bot, index) else {
-                            return self.rest_without_exits(post, crew, now, wall);
+                            return self.leave_without_exit(post, crew, now, wall);
                         };
                         // To another exit it has another way to go.
                         goal = next;
@@ -878,7 +878,7 @@ impl<W: Write> Engine<W> {
                         // No way to the exit it was to try next.
                         post.way.no_route.push(goal);
                         let Some(next) = self.next_exit(post, crew.bot, index) else {
-                            return self.rest_without_exits(post, crew, now, wall);
+                            return self.leave_without_exit(post, crew, now, wall);
                         };
                         goal = next;
                         post.way.replans = 0;
@@ -978,9 +978,10 @@ impl<W: Write> Engine<W> {
         Ok(true)
     }
 
-    /// `crew` has no exit of the bunker left to walk to: the post rests, and
-    /// then all its exits are open again. The bot has not failed.
-    fn rest_without_exits(
+    /// `crew` has no exit of the bunker left to walk to, but has not failed. If
+    /// another exit is open, on another floor, the next bot goes there at once.
+    /// Without one the post rests, and then all its exits are open again.
+    fn leave_without_exit(
         &mut self,
         post: &mut Post,
         crew: Crew,
@@ -989,6 +990,13 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let reason = Dropped::ExitsClosed.name();
         self.end_walk(post, crew, reason, now, wall)?;
+        let world = self.bunker_world.as_ref();
+        let hospital = post.hospital().and_then(|index| world?.hospital(index));
+        let open = |exit| !post.closed.contains(&exit);
+        if hospital.is_some_and(|own| own.exit_policy.candidate_positions().any(open)) {
+            post.duty = Duty::Open { retry_at: now };
+            return Ok(());
+        }
         self.record(
             json!({"op":"bot_crew_unreachable","timestamp_ms":now.as_millis() as u64,
                 "bunker_index":post.hospital(),"reason":reason,
