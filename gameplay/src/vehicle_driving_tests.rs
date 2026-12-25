@@ -102,6 +102,13 @@ struct Largest {
     yaw: f64,
     pitch: f64,
     roll: f64,
+    /// Radians a second turned beyond what the speed allows.
+    beyond: f64,
+}
+/// The most it may turn in a second: for each metre a fifth of a radian, as at
+/// 1 m/s when slower, and never more than 3 m/s2 sideways.
+fn may_turn(speed: f64) -> f64 {
+    (speed.max(1.) / 5.).min(3. / speed.max(1e-9))
 }
 impl Largest {
     fn take(&mut self, before: Pose, after: Pose) {
@@ -123,17 +130,24 @@ impl Largest {
     }
     fn of(from: Pose, steps: &[Moved]) -> Self {
         let (mut largest, mut before) = (Self::default(), from);
+        let mut speed = 0.;
         for step in steps {
             largest.take(before, step.pose);
-            before = step.pose;
+            largest.turn(before, step.pose, (speed + step.speed) / 2., 0.05);
+            (before, speed) = (step.pose, step.speed);
         }
         largest
+    }
+    /// Counts what one step of `seconds` turned beyond the rule.
+    fn turn(&mut self, before: Pose, after: Pose, speed: f64, seconds: f64) {
+        let turned = turn_between(attitude(before)[0], attitude(after)[0]).to_radians();
+        self.beyond = self.beyond.max(turned / seconds - may_turn(speed));
     }
     /// What a client may see within one tick.
     fn assert_smooth(&self) {
         assert!(self.metres <= 0.5, "{self:?}");
         assert!(self.height <= 0.21, "{self:?}");
-        assert!(self.yaw <= 3., "{self:?}");
+        assert!(self.yaw <= 3. && self.beyond < 1e-3, "{self:?}");
         assert!(self.pitch <= 2.05 && self.roll <= 2.05, "{self:?}");
     }
 }
@@ -332,7 +346,7 @@ fn a_stop_ahead_is_kept_to_from_full_speed_and_released_again() {
         braked |= step.brake && step.throttle == 0.;
     }
     assert!(braked && drive.speed() == 0.);
-    assert!(line - front(&drive) < 0.2, "it stops at the line");
+    assert!(line - front(&drive) < 0.3, "it stops at the line");
 
     // Standing: the same pose each time, and no work.
     let held = drive.step(stop(line), TICK, |_| panic!("asked")).unwrap();
@@ -374,7 +388,7 @@ fn a_stop_in_reach_is_never_passed_however_it_appears() {
             assert!(past < 1e-6, "{past} m past, start {offset}, tick {i}");
         }
         let front = drive.along() + BODY.half_length;
-        assert!(front > line - 0.11, "{} m short", line - front);
+        assert!(front > line - 0.36, "{} m short", line - front);
         assert_eq!(drive.speed(), 0.);
     }
 }
@@ -735,7 +749,7 @@ fn it_settles_on_its_wheels_after_a_stop_on_uneven_ground() {
     };
     let mut steps = Vec::new();
     for _ in 0..400 {
-        steps.push(drive.step(stop(46.), TICK, ground).unwrap());
+        steps.push(drive.step(stop(46.25), TICK, ground).unwrap());
     }
     let stopped = steps.iter().find(|step| step.speed == 0.).unwrap();
     assert!(attitude(stopped.pose)[2] < 24., "it still leans over");
@@ -746,27 +760,30 @@ fn it_settles_on_its_wheels_after_a_stop_on_uneven_ground() {
         "{:?}",
         attitude(last)
     );
-    let held = drive.step(stop(46.), TICK, |_| panic!("asked")).unwrap();
+    let held = drive.step(stop(46.25), TICK, |_| panic!("asked")).unwrap();
     assert_eq!(held.pose, last);
+}
+
+/// The corners of the body in a pose, as `Drive::outline` orders them.
+fn body_of(pose: Pose) -> [[f64; 2]; 4] {
+    [(1., 1.), (-1., 1.), (-1., -1.), (1., -1.)].map(|(left, front)| {
+        let offset = turned(pose, [left * BODY.half_width, 0., front * BODY.half_length]);
+        [
+            f64::from(pose.position.x) + offset[0],
+            f64::from(pose.position.z) + offset[2],
+        ]
+    })
+}
+#[track_caller]
+fn close(a: [[f64; 2]; 4], b: [[f64; 2]; 4], within: f64) {
+    for (a, b) in a.iter().zip(b) {
+        let apart = (a[0] - b[0]).hypot(a[1] - b[1]);
+        assert!(apart < within, "{a:?} {b:?}");
+    }
 }
 
 #[test]
 fn the_outline_is_the_body_on_its_way() {
-    let body_of = |pose: Pose| {
-        [(1., 1.), (-1., 1.), (-1., -1.), (1., -1.)].map(|(left, front)| {
-            let offset = turned(pose, [left * BODY.half_width, 0., front * BODY.half_length]);
-            [
-                f64::from(pose.position.x) + offset[0],
-                f64::from(pose.position.z) + offset[2],
-            ]
-        })
-    };
-    let close = |a: [[f64; 2]; 4], b: [[f64; 2]; 4], within: f64| {
-        for (a, b) in a.iter().zip(b) {
-            let apart = (a[0] - b[0]).hypot(a[1] - b[1]);
-            assert!(apart < within, "{a:?} {b:?}");
-        }
-    };
     // It joins from the side, askew, and then takes a bend.
     let from = standing(303., 20., 110., 40.);
     let mut drive = Drive::start(track(&bend(8., 90., 0.5)), BODY, from).unwrap();
@@ -908,6 +925,378 @@ fn a_line_shorter_than_the_body_is_already_driven() {
     assert!(step.arrived && step.speed == 0. && drive.along() == 0.);
 }
 
+/// Where a vehicle stands that is `left` metres to the left of the road, `along`
+/// it, with its nose the way the road goes.
+fn beside(line: &Track, along: f64, left: f64) -> Pose {
+    let (here, back, ahead) = (line.at(along), line.at(along - 2.), line.at(along + 2.));
+    let a = (ahead[0] - back[0]).atan2(ahead[2] - back[2]);
+    let (x, z) = (here[0] + left * a.cos(), here[2] - left * a.sin());
+    standing(x, here[1], z, a.to_degrees() as f32)
+}
+/// How far along the road the middle of the body's front really is.
+fn front_along(line: &Track, body: Body, pose: Pose) -> f64 {
+    let nose = nose(pose);
+    let at = place(pose);
+    let front = std::array::from_fn(|i| at[i] + nose[i] * body.half_length);
+    let below = [0., body.clearance, 0.];
+    line.nearest(minus(front, below)).0
+}
+/// 13 or 20 m north, a right angle to the left (+x) or right, 100 m on.
+fn corner_after(first: f64, way: f64) -> Vec<[f64; 3]> {
+    let mut points = vec![[300., 20., 300. - first], [300., 20., 300.]];
+    points.extend((1..=33).map(|i| [300. + way * 3. * i as f64, 20., 300.]));
+    points
+}
+
+#[test]
+fn its_real_front_keeps_to_a_stop_while_it_joins_round_a_bend() {
+    for (first, way, left) in [
+        (13., 1., 10.),
+        (20., 1., 10.),
+        (13., -1., -10.),
+        (20., -1., -10.),
+        (20., 1., -10.),
+        (20., -1., 10.),
+    ] {
+        let line = track(&corner_after(first, way));
+        let from = beside(&line, 0., left);
+        let mut drive = Drive::start(line.clone(), BODY, from).unwrap();
+        let gate = first + 15.;
+        let foreseen = [2., 6., 16., 24.].map(|on| {
+            let along = drive.along() + on;
+            (along, drive.outline(along))
+        });
+        let mut seen = 0;
+        let mut as_foreseen = |drive: &Drive| {
+            while seen < foreseen.len() && drive.along() >= foreseen[seen].0 {
+                close(foreseen[seen].1, drive.outline(drive.along()), 0.9);
+                seen += 1;
+            }
+        };
+        let mut steps = Vec::new();
+        for _ in 0..600 {
+            let step = drive.step(stop(gate), TICK, flat(20.)).unwrap();
+            let front = front_along(&line, BODY, step.pose);
+            assert!(front <= gate, "{} m past", front - gate);
+            // What it says of itself is never less than what is so.
+            assert!(front <= drive.along() + BODY.half_length + 0.25);
+            assert!(!step.arrived);
+            // Its outline is where it is, and was foreseen before it set off.
+            close(drive.outline(drive.along()), body_of(step.pose), 0.01);
+            as_foreseen(&drive);
+            steps.push(step);
+        }
+        assert_eq!(drive.speed(), 0.);
+        let short = gate - front_along(&line, BODY, steps.last().unwrap().pose);
+        assert!(short < 1.5, "{short} m short of the gate");
+        let released = |drive: &Drive| {
+            as_foreseen(drive);
+            FREE
+        };
+        steps.extend(until_arrival(&mut drive, released, flat(20.)));
+        assert_eq!(seen, 4);
+        Largest::of(from, &steps).assert_smooth();
+        let front = front_along(&line, BODY, steps.last().unwrap().pose);
+        assert!((line.length() - front).abs() < 0.2);
+    }
+}
+
+#[test]
+fn a_start_that_cannot_join_before_the_end_is_refused() {
+    let line = track(&straight(150.));
+    for left in [-11., 11., 4.] {
+        // One metre in five, and the front stops at the end.
+        let needs = 5. * f64::abs(left) + BODY.half_length;
+        for room in [10., 40., needs - 3.] {
+            let from = beside(&line, 150. - room, left);
+            let got = Drive::start(line.clone(), BODY, from);
+            if room < needs - 2.6 {
+                assert_eq!(got.unwrap_err(), "vehicle_joins_route_too_late");
+            }
+        }
+        let from = beside(&line, 150. - needs - 0.1, left);
+        let mut drive = Drive::start(line.clone(), BODY, from).unwrap();
+        let steps = until_arrival(&mut drive, |_| FREE, flat(20.));
+        let [x, _, z] = place(steps.last().unwrap().pose);
+        assert!((x - 200.).abs() < 0.05 && (z + BODY.half_length - 250.).abs() < 0.2);
+    }
+    // A stop at the very end is no reason not to be there.
+    let from = beside(&line, 100., 2.);
+    let mut drive = Drive::start(line.clone(), BODY, from).unwrap();
+    until_arrival(&mut drive, |_| stop(150.), flat(20.));
+    // Half a metre beside the end is there.
+    let from = beside(&line, 150. - BODY.half_length, 0.4);
+    let mut drive = Drive::start(line, BODY, from).unwrap();
+    assert!(drive.step(FREE, TICK, flat(20.)).unwrap().arrived);
+}
+
+/// Numbers that look random and are the same each time.
+struct Dice(u64);
+impl Dice {
+    fn roll(&mut self, from: f64, to: f64) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(0x5851_F42D_4C95_7F2D)
+            .wrapping_add(0x1405_7B7E_F767_814F);
+        from + (to - from) * ((self.0 >> 33) as f64 / f64::from(1u32 << 31))
+    }
+}
+/// A road of straight pieces and bends of 5 m radius or more that never heads
+/// back past where it came from.
+fn made_up_road(dice: &mut Dice) -> Vec<[f64; 3]> {
+    let (mut at, mut heading) = ([1000., 20., 1000.], 0f64);
+    let mut points = vec![at];
+    while points.len() < 70 {
+        let turn = dice.roll(-1.4, 1.4) - heading;
+        let pieces = ((turn.abs() * dice.roll(5., 25.) / 2.).ceil()).max(turn.abs() / 0.4);
+        for i in 0..pieces as usize + dice.roll(0., 12.) as usize {
+            if i < pieces as usize {
+                heading += turn / pieces.floor();
+            }
+            at[0] += 2. * heading.sin();
+            at[2] += 2. * heading.cos();
+            points.push(at);
+        }
+    }
+    points
+}
+
+/// What one start beside a road came to.
+#[derive(Debug, Default)]
+struct Joined {
+    /// The farthest the real front went past a stop it could hold.
+    past: f64,
+    /// The most the vehicle's own word was behind its real front.
+    behind: f64,
+    /// How far from the end the real front stood on arrival, and beside it.
+    short: f64,
+    beside: f64,
+    largest: Largest,
+}
+/// Joins from beside the road with ticks of any length. Three stops appear on
+/// the way, each at the last point it says it can hold or a little farther, and
+/// each stands for a while.
+fn join(
+    line: &Arc<Track>,
+    body: Body,
+    from: Pose,
+    dice: &mut Dice,
+) -> Result<Joined, &'static str> {
+    let mut drive = Drive::start(line.clone(), body, from)?;
+    let mut joined = Joined::default();
+    let (mut before, mut speed) = (from, 0.);
+    let mut held: Option<f64> = None;
+    let (mut change, mut stops) = (dice.roll(0., 120.) as usize, 0);
+    for i in 0..20_000 {
+        if i == change {
+            held = match held {
+                None if stops < 3 => {
+                    stops += 1;
+                    let least = drive.along() + body.half_length + drive.stopping_distance();
+                    Some(least + dice.roll(-10., 15.).max(0.))
+                }
+                _ => None,
+            };
+            change = i + dice.roll(20., 160.) as usize;
+        }
+        let millis = [50, 50, 50, 7, 100, 33][dice.roll(0., 6.) as usize];
+        let along = drive.along();
+        let height = |p: [f64; 3]| {
+            let (near, _) = line.nearest_between(p, [along - 30., along + 30.], LEVEL);
+            Some(line.at(near)[1])
+        };
+        let allowed = Allowed {
+            stop_at: held,
+            ..FREE
+        };
+        let step = drive.step(allowed, Duration::from_millis(millis), height)?;
+        let seconds = millis as f64 / 1000.;
+        let middle = (speed + step.speed) / 2.;
+        // The mean of a longer step hides its two pieces.
+        if millis <= 50 {
+            joined.largest.take(before, step.pose);
+            joined.largest.turn(before, step.pose, middle, seconds);
+        }
+        let front = front_along(line, body, step.pose);
+        joined.past = joined.past.max(front - held.unwrap_or(f64::INFINITY));
+        joined.behind = joined.behind.max(front - drive.along() - body.half_length);
+        (before, speed) = (step.pose, step.speed);
+        if step.arrived {
+            joined.short = line.length() - front;
+            let end = line.at(line.length() - body.half_length);
+            let [x, _, z] = minus(place(step.pose), end);
+            joined.beside = x.hypot(z);
+            return Ok(joined);
+        }
+    }
+    panic!("it never arrives");
+}
+
+#[test]
+fn joining_made_up_roads_keeps_every_rule() {
+    let mut dice = Dice(7);
+    let (mut worst, mut drives) = (Joined::default(), 0);
+    for _ in 0..500 {
+        let line = track(&made_up_road(&mut dice));
+        let along = dice.roll(0., line.length() - 70.);
+        let left = dice.roll(3., 11.9) * dice.roll(-1., 1.).signum();
+        let from = beside(&line, along, left);
+        let joined = match join(&line, BODY, from, &mut dice) {
+            Ok(joined) => joined,
+            // In a bend the nearest road may be another piece, near the end.
+            Err(reason) => {
+                assert!(reason.starts_with("vehicle_"), "{reason}");
+                continue;
+            }
+        };
+        joined.largest.assert_smooth();
+        assert!(joined.past < 1e-3, "{joined:?}");
+        assert!(joined.behind <= 0.25, "{joined:?}");
+        assert!(
+            joined.short.abs() < 0.6 && joined.beside < 0.6,
+            "{joined:?}"
+        );
+        worst.past = worst.past.max(joined.past);
+        drives += 1;
+    }
+    assert!(drives > 450, "{drives}");
+}
+
+#[test]
+fn it_does_not_turn_while_it_stands_and_then_jump() {
+    let mut dice = Dice(3);
+    let line = track(&straight(150.));
+    let mut turned_in = 0;
+    for _ in 0..1500 {
+        // From a speed that takes whole ticks to brake from, with the stop at
+        // the last point: what is left at the end is nothing but rounding.
+        let slow = Allowed {
+            top_speed: 0.2 * dice.roll(1., 6.).floor(),
+            ..FREE
+        };
+        let from = standing(200., 20., 101., dice.roll(40., 170.) as f32);
+        let mut drive = Drive::start(line.clone(), BODY, from).unwrap();
+        for _ in 0..dice.roll(10., 60.) as usize {
+            let tick = Duration::from_millis(dice.roll(10., 101.) as u64);
+            drive.step(slow, tick, flat(20.)).unwrap();
+        }
+        let gate = stop(drive.along() + BODY.half_length + drive.stopping_distance());
+        let mut last = drive.step(gate, TICK, flat(20.)).unwrap();
+        for _ in 0..200 {
+            last = drive.step(gate, TICK, flat(20.)).unwrap();
+        }
+        turned_in += usize::from(attitude(last.pose)[0].abs() < 10.);
+        let mut largest = Largest::default();
+        let next = drive.step(FREE, TICK, flat(20.)).unwrap();
+        largest.turn(last.pose, next.pose, next.speed / 2., 0.05);
+        assert!(largest.beyond < 1e-3, "{largest:?}");
+    }
+    assert!(turned_in < 500, "{turned_in}");
+}
+
+#[test]
+fn backing_up_obeys_a_vehicle_held_still() {
+    let hold = Allowed {
+        stop_at: None,
+        top_speed: 0.,
+    };
+    let mut drive = begin(&straight(150.), 0.);
+    for _ in 0..60 {
+        drive.step(FREE, TICK, flat(20.)).unwrap();
+    }
+    while drive.speed() > 0. {
+        drive.step(hold, TICK, flat(20.)).unwrap();
+    }
+    let stood = drive.along();
+    drive.back_up(6.);
+    for _ in 0..40 {
+        let step = drive.step(hold, TICK, |_| panic!("asked")).unwrap();
+        assert_eq!((step.speed, drive.along()), (0., stood));
+    }
+    // Held again half way: it brakes, stands, and then does the rest.
+    for _ in 0..40 {
+        drive.step(FREE, TICK, flat(20.)).unwrap();
+    }
+    assert_eq!(drive.speed(), WALKING_MPS);
+    for _ in 0..8 {
+        drive.step(hold, TICK, flat(20.)).unwrap();
+    }
+    let half_way = drive.along();
+    for _ in 0..40 {
+        let step = drive.step(hold, TICK, |_| panic!("asked")).unwrap();
+        assert_eq!((step.speed, drive.along()), (0., half_way));
+    }
+    assert!(half_way < stood - 1. && half_way > stood - 5.);
+    drive.step(FREE, TICK, flat(20.)).unwrap();
+    while drive.speed() > 0. {
+        drive.step(FREE, TICK, flat(20.)).unwrap();
+    }
+    assert!((stood - drive.along() - 6.).abs() < 1e-3);
+}
+
+#[test]
+fn it_backs_round_a_corner_with_its_nose_on_the_road() {
+    let points = corner_after(40., 1.);
+    let mut drive = begin(&points, 0.);
+    let mut last = drive.step(FREE, TICK, flat(20.)).unwrap();
+    while drive.along() < 55. {
+        last = drive.step(FREE, TICK, flat(20.)).unwrap();
+    }
+    drive.back_up(40.);
+    while drive.speed() > 0. {
+        last = drive.step(FREE, TICK, flat(20.)).unwrap();
+    }
+    let (from, stood) = (last.pose, drive.along());
+    let mut steps = Vec::new();
+    while steps.is_empty() || drive.speed() > 0. {
+        assert!(steps.len() < 4000);
+        let step = drive.step(FREE, TICK, flat(20.)).unwrap();
+        // The two points of the road the facing comes from.
+        let (back, ahead) = (
+            drive.track().at(drive.along() - 2.28),
+            drive.track().at(drive.along() + 2.28),
+        );
+        let road = (ahead[0] - back[0]).atan2(ahead[2] - back[2]).to_degrees();
+        let off = turn_between(attitude(step.pose)[0], road);
+        assert!(off < 10., "{off} degrees off the road");
+        steps.push(step);
+    }
+    assert!((stood - drive.along() - 40.).abs() < 1e-3);
+    Largest::of(from, &steps).assert_smooth();
+}
+
+#[test]
+fn it_leans_with_ground_that_slopes_both_ways() {
+    // Up 25 degrees the way it goes, up 20 degrees to its left.
+    let (ahead, left) = (25f64.to_radians().tan(), 20f64.to_radians().tan());
+    let ground = |x: f64, z: f64| 20. + (z - 100.) * ahead + (x - 200.) * left;
+    let points: Vec<_> = (0..40)
+        .map(|i| 100. + 3. * i as f64)
+        .map(|z| [200., ground(200., z), z])
+        .collect();
+    let mut drive = begin(&points, 0.);
+    let mut asked = Vec::new();
+    let steps = until_arrival(
+        &mut drive,
+        |_| FREE,
+        |p| {
+            asked.push(p);
+            Some(ground(p[0], p[2]))
+        },
+    );
+    let last = steps.last().unwrap().pose;
+    // Its floor is the ground's own plane.
+    for (local, name) in [([1., 0., 0.], "left"), ([0., 0., 1.], "nose")] {
+        let [x, y, z] = turned(last, local);
+        assert!((y - x * left - z * ahead).abs() < 1e-3, "{name}");
+    }
+    // Each axle is asked about at the road's height where it is, not the middle's.
+    for p in asked.iter().skip(200) {
+        let road = ground(200., p[2].min(217.));
+        assert!((p[1] - road).abs() < 0.01, "{} for {road}", p[1]);
+    }
+}
+
 /// What one drive over one line came to.
 #[derive(Default)]
 struct Driven {
@@ -996,6 +1385,107 @@ fn drive_line(points: &Arc<[[f64; 3]]>, body: Body, turned_by: f64, stops: bool)
 #[test]
 #[ignore = "needs MAG_VEHICLE_ROUTES_DIR: a directory of vehicle route documents"]
 fn it_drives_every_real_line() {
+    println!(
+        "line length_m seconds average slowest step_m rise_m yaw_dps pitch_dps roll_dps \
+         steepest askew brakes | stops: past_m step_m yaw_dps | turned 100: yaw_dps seconds"
+    );
+    let (mut lines, mut failed) = (0, 0);
+    for (number, (points, body)) in real_lines().into_iter().enumerate() {
+        let length = Track::new(points.clone()).unwrap().length();
+        let free = drive_line(&points, body, 0., false);
+        let stopped = drive_line(&points, body, 0., true);
+        let turned = drive_line(&points, body, 100., false);
+        let average = (length - body.half_length) / free.seconds;
+        let l = &free.largest;
+        println!(
+            "{number} {length:.0} {:.1} {average:.2} {:.2} {:.3} {:.3} {:.1} {:.1} \
+             {:.1} {:.1} {:.1} {} | {:.6} {:.3} {:.1} | {:.1} {:.1}",
+            free.seconds,
+            free.slowest,
+            l.metres,
+            l.height,
+            l.yaw * 20.,
+            l.pitch * 20.,
+            l.roll * 20.,
+            free.steepest,
+            free.askew,
+            free.brakes,
+            stopped.past,
+            stopped.largest.metres,
+            stopped.largest.yaw * 20.,
+            turned.largest.yaw * 20.,
+            turned.seconds,
+        );
+        let smooth = |l: &Largest| l.metres <= 0.5 && l.yaw * 20. <= 60.;
+        let good = [&free, &stopped, &turned]
+            .iter()
+            .all(|driven| smooth(&driven.largest))
+            && stopped.past < 1e-6
+            && (5. ..=9.).contains(&average);
+        lines += 1;
+        if !good {
+            failed += 1;
+            println!("^ FAILED");
+        }
+    }
+    println!("{lines} lines, {failed} failed");
+    assert!(lines > 0 && failed == 0);
+}
+
+/// Starts beside every real line, up to 12 m off, on both sides, every 25 m.
+#[test]
+#[ignore = "needs MAG_VEHICLE_ROUTES_DIR: a directory of vehicle route documents"]
+fn it_joins_every_real_line_from_the_side() {
+    let mut dice = Dice(11);
+    let mut refused = std::collections::BTreeMap::<_, (usize, f64)>::new();
+    let (mut worst, mut drives, mut failed) = (Joined::default(), 0, 0);
+    for (points, body) in real_lines() {
+        let line = Arc::new(Track::new(points).unwrap());
+        for i in 0..(line.length() / 25.) as usize {
+            for side in [-1., 1.] {
+                let along = 25. * i as f64;
+                let from = beside(&line, along, side * dice.roll(1., 12.));
+                let joined = match join(&line, body, from, &mut dice) {
+                    Ok(joined) => joined,
+                    Err(reason) => {
+                        let entry = refused.entry(reason).or_default();
+                        *entry = (entry.0 + 1, entry.1.max(line.length() - along));
+                        continue;
+                    }
+                };
+                drives += 1;
+                let l = &joined.largest;
+                let good = joined.past < 1e-3
+                    && joined.behind <= 0.25
+                    && joined.short.abs() < 0.6
+                    && joined.beside < 0.6
+                    && l.metres <= 0.5
+                    && l.yaw <= 3.
+                    && l.beyond < 1e-3;
+                if !good {
+                    failed += 1;
+                    println!("FAILED {along:.0} of {:.0}: {joined:?}", line.length());
+                }
+                worst.past = worst.past.max(joined.past);
+                worst.behind = worst.behind.max(joined.behind);
+                worst.short = worst.short.max(joined.short.abs());
+                worst.beside = worst.beside.max(joined.beside);
+                let w = &mut worst.largest;
+                w.metres = w.metres.max(l.metres);
+                w.height = w.height.max(l.height);
+                w.yaw = w.yaw.max(l.yaw);
+                w.pitch = w.pitch.max(l.pitch);
+                w.roll = w.roll.max(l.roll);
+                w.beyond = w.beyond.max(l.beyond);
+            }
+        }
+    }
+    println!("{drives} joined, {failed} failed, worst {worst:?}");
+    println!("refused, with the most road left: {refused:?}");
+    assert!(drives > 0 && failed == 0);
+}
+
+fn real_lines() -> Vec<(Arc<[[f64; 3]]>, Body)> {
     let directory = std::env::var("MAG_VEHICLE_ROUTES_DIR").expect("MAG_VEHICLE_ROUTES_DIR");
     let mut files: Vec<_> = std::fs::read_dir(directory)
         .unwrap()
@@ -1003,17 +1493,12 @@ fn it_drives_every_real_line() {
         .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
         .collect();
     files.sort();
-    println!(
-        "file line length_m seconds average slowest step_m rise_m yaw_dps pitch_dps roll_dps \
-         steepest askew brakes | stops: past_m step_m yaw_dps | turned 100: yaw_dps seconds"
-    );
-    let (mut lines, mut failed) = (0, 0);
-    for (number, file) in files.iter().enumerate() {
+    let mut lines = Vec::new();
+    for file in files {
         let document: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        for (index, route) in document["routes"].as_array().unwrap().iter().enumerate() {
+        for route in document["routes"].as_array().unwrap() {
             let points: Vec<[f64; 3]> = serde_json::from_value(route["points"].clone()).unwrap();
-            let points: Arc<[[f64; 3]]> = points.into();
             // The study files name no body.
             let half: Option<[f64; 2]> =
                 serde_json::from_value(route["half_extents"].clone()).unwrap();
@@ -1023,44 +1508,8 @@ fn it_drives_every_real_line() {
                 half_length,
                 ..BODY
             };
-            let length = Track::new(points.clone()).unwrap().length();
-            let free = drive_line(&points, body, 0., false);
-            let stopped = drive_line(&points, body, 0., true);
-            let turned = drive_line(&points, body, 100., false);
-            let average = (length - half_length) / free.seconds;
-            let l = &free.largest;
-            println!(
-                "{number} {index} {length:.0} {:.1} {average:.2} {:.2} {:.3} {:.3} {:.1} {:.1} \
-                 {:.1} {:.1} {:.1} {} | {:.6} {:.3} {:.1} | {:.1} {:.1}",
-                free.seconds,
-                free.slowest,
-                l.metres,
-                l.height,
-                l.yaw * 20.,
-                l.pitch * 20.,
-                l.roll * 20.,
-                free.steepest,
-                free.askew,
-                free.brakes,
-                stopped.past,
-                stopped.largest.metres,
-                stopped.largest.yaw * 20.,
-                turned.largest.yaw * 20.,
-                turned.seconds,
-            );
-            let smooth = |l: &Largest| l.metres <= 0.5 && l.yaw * 20. <= 60.;
-            let good = [&free, &stopped, &turned]
-                .iter()
-                .all(|driven| smooth(&driven.largest))
-                && stopped.past < 1e-6
-                && (5. ..=9.).contains(&average);
-            lines += 1;
-            if !good {
-                failed += 1;
-                println!("^ FAILED");
-            }
+            lines.push((points.into(), body));
         }
     }
-    println!("{lines} lines, {failed} failed");
-    assert!(lines > 0 && failed == 0);
+    lines
 }
