@@ -125,7 +125,7 @@ New behaviour: a capture starts a breach job for whatever still stands on that E
 
 ### Switches and rollout
 
-`MAG_GAMEPLAY_V212_BOT_CREWS`, unset by default, takes any of `turrets`, `escorts`, `apcs` and `rockets`. Each step goes on test212 first, then on play212 once the lab has passed it and the world is empty. Clearing the setting restores today's behaviour.
+`MAG_GAMEPLAY_V212_BOT_CREWS`, unset by default, takes any of `turrets`, `escorts`, `apcs` and `rockets`. Each step goes on the lab server first, then on play212 once the lab has passed it and the world is empty. Clearing the setting restores today's behaviour.
 
 ## Constraints
 

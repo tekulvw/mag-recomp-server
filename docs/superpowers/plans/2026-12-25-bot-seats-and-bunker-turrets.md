@@ -411,7 +411,7 @@ Rules the tests below fix:
 - [ ] **Step 2: Run it.** Expected: FAIL, unknown field `gun`.
 - [ ] **Step 3: Implement**; skip range and walking, nothing else.
 - [ ] **Step 4: Run** `dev_placement` and the full suite. Expected: PASS. Commit `feat(gameplay): seat a bot at a bunker gun from the placement file`.
-- [ ] **Step 5: Lab gate.** Run checks L1 to L6 of Task 12 on test212. Do not start Task 8 until L2 and L3 pass. If the client does not free the gun after the bot's seat change, change only how the bot gives up the gun: `unseat_bot` instead of moving to a passenger seat, which is the spec's own "no free seat" path. Record which form the lab proved in `docs/bot-crews.md`.
+- [ ] **Step 5: Lab gate.** Run checks L1 to L6 of Task 12 on the lab server. Do not start Task 8 until L2 and L3 pass. If the client does not free the gun after the bot's seat change, change only how the bot gives up the gun: `unseat_bot` instead of moving to a passenger seat, which is the spec's own "no free seat" path. Record which form the lab proved in `docs/bot-crews.md`.
 
 ---
 
@@ -607,7 +607,7 @@ Values (constants in `bot_gunners.rs`; the first lab session may tune them):
 
 ### Task 12: Real-client lab checks
 
-On test212, unmodified 2.12 clients, `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, one Domination map and one Acquisition map with turret bunkers. Player A defends; player B attacks. Do bunker checks in the first minutes of a match, before the bunkers fall; hold attackers back with the placement file if needed. L1 to L6 use Task 7's request and run at the lab gate; L7 to L12 need Tasks 8 to 10. Write pass or fail with the map into `docs/bot-crews.md`; keep captures private.
+On the lab server, unmodified 2.12 clients, `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, one Domination map and one Acquisition map with turret bunkers. Player A defends; player B attacks. Do bunker checks in the first minutes of a match, before the bunkers fall; hold attackers back with the placement file if needed. L1 to L6 use Task 7's request and run at the lab gate; L7 to L12 need Tasks 8 to 10. Write pass or fail with the map into `docs/bot-crews.md`; keep captures private.
 
 | | Steps | Expected |
 |---|---|---|
