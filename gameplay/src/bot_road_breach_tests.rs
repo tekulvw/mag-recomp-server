@@ -29,7 +29,13 @@ fn led(squad: u16, distance_m: f64) -> Helper {
 }
 /// The squads of a job, in the order they joined.
 fn squads(jobs: &Jobs, vehicle: u16) -> Vec<u16> {
-    jobs.roads[&vehicle].squads.clone()
+    let mut squads: Vec<_> = jobs
+        .held
+        .iter()
+        .filter(|(_, h)| h.vehicle == vehicle)
+        .collect();
+    squads.sort_by_key(|(_, h)| h.joined);
+    squads.into_iter().map(|(s, _)| *s).collect()
 }
 fn events(jobs: &mut Jobs) -> Vec<String> {
     jobs.changes
@@ -42,7 +48,12 @@ fn events(jobs: &mut Jobs) -> Vec<String> {
 fn one_squad_at_once_and_a_second_after_ninety_seconds() {
     let mut jobs = Jobs::default();
     jobs.set(job(4, &[30, 32]));
-    let all = [helper(0, 50.), helper(1, 40.), helper(2, 60.)];
+    let all = [
+        helper(0, 50.),
+        helper(1, 40.),
+        helper(2, 60.),
+        helper(3, 70.),
+    ];
     jobs.assign(&all, |_| true, NOW);
     assert_eq!(squads(&jobs, 4), [1], "the nearest");
     assert_eq!(events(&mut jobs), ["opened", "assigned"]);
@@ -97,7 +108,7 @@ fn the_first_standing_obstacle_of_the_road_is_worked_again_after_a_repair() {
     let all = [helper(0, 1.)];
     assert_eq!(jobs.work_of(0), None);
     jobs.assign(&all, |_| true, NOW);
-    assert_eq!(jobs.work_of(0), Some(32), "road order, not index order");
+    assert_eq!(jobs.work_of(0), Some(32), "as listed, not by index");
     assert_eq!(jobs.work_of(1), None);
     jobs.assign(&all, |o| o != 32, after(60.));
     assert_eq!(jobs.work_of(0), Some(30));
@@ -114,7 +125,7 @@ fn the_first_standing_obstacle_of_the_road_is_worked_again_after_a_repair() {
 fn an_open_road_frees_its_squads_until_something_on_it_is_repaired() {
     let mut jobs = Jobs::default();
     jobs.set(job(4, &[30, 32]));
-    let all = [helper(0, 1.), helper(1, 2.)];
+    let all = [helper(0, 1.), helper(1, 2.), helper(2, 3.), helper(3, 4.)];
     jobs.assign(&all, |_| true, NOW);
     jobs.assign(&all, |_| false, after(80.));
     assert_eq!(jobs.work_of(0), None);
@@ -146,49 +157,138 @@ fn a_job_has_no_end_of_its_own() {
     );
 }
 
+/// `n` squads, the lowest index nearest.
+fn free(n: u16) -> Vec<Helper> {
+    (0..n).map(|s| helper(s, f64::from(s) + 1.)).collect()
+}
+/// Which squads work which obstacle.
+fn at_work(jobs: &Jobs) -> Vec<(u16, u16)> {
+    (0..16)
+        .filter_map(|s| Some((s, jobs.work_of(s)?)))
+        .collect()
+}
+fn younger(seconds: f64, job: Job) -> Job {
+    Job {
+        since: after(seconds),
+        ..job
+    }
+}
+
 #[test]
-fn two_jobs_share_a_squad_only_while_no_other_is_free() {
+fn the_list_is_worked_in_exactly_its_order() {
+    let mut jobs = Jobs::default();
+    let listed = [32, 7, 40, 30];
+    jobs.set(job(4, &listed));
+    for (fallen, obstacle) in listed.iter().enumerate() {
+        jobs.assign(&free(2), |o| !listed[..fallen].contains(&o), NOW);
+        assert_eq!(jobs.work_of(0), Some(*obstacle));
+    }
+}
+
+#[test]
+fn vehicles_behind_one_obstacle_share_its_two_squads() {
+    let mut jobs = Jobs::default();
+    for (vehicle, obstacles) in [(4, [30, 32]), (5, [30, 34]), (6, [30, 36])] {
+        jobs.set(younger(f64::from(vehicle), job(vehicle, &obstacles)));
+    }
+    jobs.assign(&free(12), |_| true, after(6.));
+    assert_eq!(at_work(&jobs), [(0, 30)]);
+    jobs.assign(&free(12), |_| true, after(1000.));
+    assert_eq!(at_work(&jobs), [(0, 30), (1, 30)]);
+    // It falls: the two part, and the third road gets its own.
+    jobs.assign(&free(12), |o| o != 30, after(1001.));
+    let mut works: Vec<u16> = at_work(&jobs).iter().map(|w| w.1).collect();
+    works.sort_unstable();
+    assert_eq!(works, [32, 32, 34, 34, 36, 36]);
+    assert_eq!(jobs.work_of(0), Some(32));
+    assert_eq!(jobs.work_of(1), Some(34));
+    // It stands again: two of them go back, the others are let go.
+    jobs.assign(&free(12), |_| true, after(1002.));
+    assert_eq!(at_work(&jobs).len(), 2);
+    assert!(at_work(&jobs).iter().all(|w| w.1 == 30));
+}
+
+#[test]
+fn a_squad_stays_at_the_obstacle_when_only_one_of_its_vehicles_is_gone() {
     let mut jobs = Jobs::default();
     jobs.set(job(4, &[30]));
-    jobs.set(Job {
-        since: after(1.),
-        ..job(5, &[34])
-    });
-    jobs.assign(&[helper(0, 1.), helper(1, 900.)], |_| true, after(1.));
-    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![0], vec![1]));
-    // Squad 1 is emptied: squad 0 has both, the older job first.
-    jobs.assign(&[helper(0, 1.)], |_| true, after(100.));
-    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![0], vec![0]));
-    assert_eq!(jobs.work_of(0), Some(30));
-    // Another is free again: the younger job gets it.
-    let mut relieved = jobs.clone();
-    relieved.assign(&[helper(0, 1.), helper(1, 900.)], |_| true, after(101.));
-    assert_eq!(
-        (squads(&relieved, 4), squads(&relieved, 5)),
-        (vec![0], vec![1])
-    );
-    jobs.assign(&[helper(0, 1.)], |o| o == 34, after(101.));
-    assert_eq!(jobs.work_of(0), Some(34), "then the other");
-    // The first is repaired and so the younger one now: a player's squad is
-    // free to take it.
-    jobs.assign(&[helper(0, 1.), led(1, 900.)], |_| true, after(102.));
-    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![1], vec![0]));
+    jobs.set(younger(1., job(5, &[30, 34])));
+    jobs.assign(&[helper(0, 1.), helper(1, 9.)], |_| true, after(1.));
+    jobs.clear(4);
+    // Another one is nearer by now.
+    jobs.assign(&[helper(0, 9.), helper(1, 1.)], |_| true, after(2.));
+    assert_eq!(at_work(&jobs), [(0, 30)]);
+}
+
+#[test]
+fn all_jobs_together_take_at_most_half_of_the_squads() {
+    let mut jobs = Jobs::default();
+    for vehicle in 4..8 {
+        jobs.set(younger(f64::from(vehicle), job(vehicle, &[26 + vehicle])));
+    }
+    // Long enough for second squads, but the first ones come before them,
+    // and the older jobs before the younger ones.
+    for (squads, working) in [(1, 1), (2, 1), (3, 1), (5, 2), (8, 4), (9, 4), (12, 6)] {
+        let mut jobs = jobs.clone();
+        jobs.assign(&free(squads), |_| true, after(500.));
+        let mut obstacles: Vec<u16> = at_work(&jobs).iter().map(|w| w.1).collect();
+        obstacles.sort_unstable();
+        let expected: Vec<u16> = match working {
+            6 => vec![30, 30, 31, 31, 32, 33],
+            n => (30..30 + n).collect(),
+        };
+        assert_eq!(obstacles, expected, "of {squads} squads");
+    }
+    // Squads are lost: the second ones go first.
+    let mut both = jobs.clone();
+    both.assign(&free(12), |_| true, after(500.));
+    both.assign(&free(8), |_| true, after(501.));
+    assert_eq!(at_work(&both), [(0, 30), (1, 31), (2, 32), (3, 33)]);
+    // Then those of the younger jobs.
+    jobs.assign(&free(8), |_| true, after(8.));
+    jobs.assign(&free(4), |_| true, after(9.));
+    assert_eq!(at_work(&jobs), [(0, 30), (1, 31)]);
+    // A job that waits gets the squad of the first road that opens.
+    jobs.assign(&free(4), |o| o != 30, after(10.));
+    assert_eq!(at_work(&jobs), [(0, 32), (1, 31)]);
+}
+
+#[test]
+fn a_new_job_gets_an_older_ones_second_squad_rather_than_none() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    jobs.assign(&free(4), |_| true, after(100.));
+    jobs.assign(&free(4), |_| true, after(190.));
+    assert_eq!(at_work(&jobs), [(0, 30), (1, 30)]);
+    jobs.set(younger(200., job(5, &[34])));
+    jobs.assign(&free(4), |_| true, after(200.));
+    assert_eq!(at_work(&jobs), [(0, 30), (1, 34)]);
+    // It stays that way, however long both take.
+    jobs.assign(&free(4), |_| true, after(1300.));
+    assert_eq!(at_work(&jobs), [(0, 30), (1, 34)]);
 }
 
 #[test]
 fn every_job_gets_its_first_squad_before_any_gets_a_second() {
     let mut jobs = Jobs::default();
     jobs.set(job(4, &[30]));
-    jobs.set(Job {
-        since: after(200.),
-        ..job(5, &[34])
-    });
-    jobs.assign(
-        &[helper(0, 1.), helper(1, 2.), helper(2, 3.)],
-        |_| true,
-        after(200.),
-    );
-    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![0, 2], vec![1]));
+    jobs.set(younger(200., job(5, &[34])));
+    jobs.assign(&free(6), |_| true, after(200.));
+    assert_eq!(at_work(&jobs), [(0, 30), (1, 34), (2, 30)]);
+}
+
+#[test]
+fn an_empty_list_is_no_job() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[]));
+    jobs.set(job(4, &[]));
+    assert!(jobs.is_idle(), "nothing to say about it");
+    jobs.set(job(4, &[30]));
+    jobs.assign(&free(1), |_| true, NOW);
+    jobs.set(job(4, &[]));
+    jobs.set(job(4, &[]));
+    assert_eq!(at_work(&jobs), []);
+    assert_eq!(events(&mut jobs), ["opened", "assigned", "cleared"]);
 }
 
 #[test]
@@ -256,7 +356,10 @@ const SLOTS: [(u8, u16, f32, f32); 8] = [
 ];
 
 fn on_road() -> Engine<Vec<u8>> {
-    let mut engine = engine(&SLOTS, true);
+    on_road_with(&SLOTS)
+}
+fn on_road_with(slots: &[(u8, u16, f32, f32)]) -> Engine<Vec<u8>> {
+    let mut engine = engine(slots, true);
     engine.bot_registry.director.breach.jobs.set(Job {
         since: Duration::from_millis(100),
         ..job(ESCORT, &[PLANTED])
@@ -422,7 +525,9 @@ fn without_a_job_nothing_is_done_or_told() {
 
 #[test]
 fn a_second_squad_joins_after_ninety_seconds_and_a_repair_calls_them_back() {
-    let mut e = on_road();
+    let mut slots = SLOTS;
+    (slots[1], slots[3]) = ((0, 2, 12., 60.), (0, 3, 10., 60.));
+    let mut e = on_road_with(&slots);
     let tick = |e: &mut Engine<Vec<u8>>, ms: u64| {
         e.refresh_road_jobs(Duration::from_millis(ms), 1).unwrap();
         let jobs = &e.bot_registry.director.breach.jobs;

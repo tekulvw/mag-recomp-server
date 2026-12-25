@@ -1,20 +1,22 @@
 //! Breach jobs: squads that open an Escort's road and keep it open.
 //!
 //! Specified in docs/bot-breach-order.md ("Jobs for a road"). A job names the
-//! structures that must be destroyed on one vehicle's road, in road order.
-//! It works beside the lanes' plan (bot_breach), which passes a defence by
-//! after a while and never comes back to one that was repaired. A job reads
-//! the live state, has no give-up time and ends only with its vehicle, the
-//! match, or a call that clears it.
+//! structures that must be destroyed on one vehicle's road, in the order the
+//! attackers reach them. It works beside the lanes' plan (bot_breach), which
+//! passes a defence by after a while and never comes back to one that was
+//! repaired. A job reads the live state, has no give-up time and ends only
+//! with its vehicle, the match, or a call that clears it.
 //!
-//! - A job has one squad at once and a second one once it is 90 s old and the
-//!   road still blocked: the nearest squad without another job, a squad led
-//!   by a player only when there is no other. Two jobs share a squad only
-//!   while every squad of the team has one.
-//! - A job's squads work the first obstacle that stands. Once none does they
-//!   are free, until one is repaired.
-//! - A squad keeps its job until then, unless it has no bots left, its leader
-//!   gives an order, or it is a player's (or shared) and another gets free.
+//! - A job's work is the first obstacle on its list that stands. That
+//!   obstacle has one squad at once and a second one after 90 s, however many
+//!   vehicles wait behind it.
+//! - All jobs together take at most half of the team's free squads, so the
+//!   objective is never left alone. First squads come before second ones and
+//!   older jobs before younger ones; the rest wait.
+//! - A squad led by a player is taken only when there is no other.
+//! - A squad stays until nothing on the road stands, unless it has no bots
+//!   left, its leader gives an order, or one of the rules above needs it
+//!   elsewhere.
 //!
 //! Each bot tick is O(jobs x (obstacles + squads)); without jobs it is one
 //! comparison.
@@ -25,13 +27,19 @@ use std::time::Duration;
 
 /// How long a road may stay blocked before a second squad joins.
 const SECOND_SQUAD_AFTER: Duration = Duration::from_secs(90);
-const SQUADS_PER_JOB: usize = 2;
+const SQUADS_PER_OBSTACLE: usize = 2;
+/// All jobs of a team together take one of this many of its free squads.
+const SQUADS_PER_WORKING_SQUAD: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Job {
     pub vehicle: u16,
     pub team: u8,
-    /// What must be destroyed, in road order.
+    /// What must be destroyed, in the attackers' approach order: first the one
+    /// they can reach with all the others still standing. That is not the
+    /// order the vehicle meets them in, and the route files don't have it, so
+    /// the caller sorts. It also leaves out what must stay whole (a need with
+    /// `destroyed: false`, such as a bridge).
     pub obstacles: Vec<u16>,
     pub since: Duration,
 }
@@ -52,7 +60,7 @@ enum Change {
     Assigned {
         vehicle: u16,
         squad: u16,
-        obstacle: Option<u16>,
+        obstacle: u16,
         second: bool,
     },
     Released {
@@ -119,8 +127,6 @@ impl Change {
 #[derive(Clone, Debug)]
 struct Road {
     job: Job,
-    /// In the order they joined.
-    squads: Vec<u16>,
     /// Whether each obstacle stood when last looked at.
     stood: BTreeMap<u16, bool>,
 }
@@ -135,35 +141,60 @@ impl Road {
     }
 }
 
+/// A squad at work on a road.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    vehicle: u16,
+    /// What it worked when last looked at.
+    obstacle: u16,
+    /// Squads that joined earlier have a lower number.
+    joined: u32,
+}
+
+/// An obstacle that is the work of one or more jobs now.
+struct Front {
+    obstacle: u16,
+    team: u8,
+    /// Since when the oldest of them waits.
+    since: Duration,
+    /// Those jobs' vehicles, the oldest job first.
+    vehicles: Vec<u16>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Jobs {
     roads: BTreeMap<u16, Road>,
+    held: BTreeMap<u16, Held>,
+    joined: u32,
     /// Not recorded yet.
     changes: Vec<Change>,
 }
 impl Jobs {
     /// Add or replace the job for a vehicle; keeps `since` while any of its
-    /// obstacles is the same.
+    /// obstacles is the same. A job without obstacles is none.
+    ///
+    /// A job doesn't know that a player took the vehicle, or that it has
+    /// passed an obstacle that is repaired behind it: whoever set the job
+    /// clears it, or sets it again without that obstacle.
     pub(crate) fn set(&mut self, mut job: Job) {
-        let mut road = match self.roads.remove(&job.vehicle) {
-            Some(road) if road.job.team == job.team => road,
-            _ => Road {
-                job: Job {
-                    obstacles: Vec::new(),
-                    ..job
-                },
-                squads: Vec::new(),
-                stood: BTreeMap::new(),
-            },
-        };
-        if job.obstacles.iter().any(|o| road.job.obstacles.contains(o)) {
-            job.since = road.job.since;
+        if job.obstacles.is_empty() {
+            return self.clear(job.vehicle);
+        }
+        let mut stood = BTreeMap::new();
+        let old = self.roads.remove(&job.vehicle);
+        if let Some(old) = old.filter(|old| old.job.team == job.team) {
+            stood = old.stood;
+            stood.retain(|o, _| job.obstacles.contains(o));
+            if job.obstacles.iter().any(|o| old.job.obstacles.contains(o)) {
+                job.since = old.job.since;
+            } else {
+                self.changes.push(Change::Opened(job.clone()));
+            }
         } else {
+            self.held.retain(|_, held| held.vehicle != job.vehicle);
             self.changes.push(Change::Opened(job.clone()));
         }
-        road.stood.retain(|o, _| job.obstacles.contains(o));
-        road.job = job;
-        self.roads.insert(road.job.vehicle, road);
+        self.roads.insert(job.vehicle, Road { job, stood });
     }
 
     pub(crate) fn clear(&mut self, vehicle: u16) {
@@ -174,31 +205,46 @@ impl Jobs {
         if self.roads.remove(&vehicle).is_some() {
             self.changes.push(Change::Cleared { vehicle, reason });
         }
+        if self.roads.is_empty() {
+            self.held.clear();
+        }
     }
 
-    /// One squad per job, a second after 90 s; squads led by a player only if
-    /// no other is left. Takes the same steps as `refresh_road_jobs`, which
-    /// measures the distances for each job.
+    /// Send the squads (see the module's rules), each to the obstacle its
+    /// `distance_m` was measured to.
     pub(crate) fn assign(
         &mut self,
         squads: &[Helper],
         standing: impl Fn(u16) -> bool,
         now: Duration,
     ) {
-        self.review(squads, standing, now);
-        for vehicle in self.wanting(now) {
-            self.take(vehicle, squads);
+        self.place(squads, standing, |helper, _| helper.distance_m, now);
+    }
+
+    /// As `assign`, with each squad's distance to each obstacle.
+    fn place(
+        &mut self,
+        squads: &[Helper],
+        standing: impl Fn(u16) -> bool,
+        distance: impl Fn(&Helper, u16) -> f64,
+        now: Duration,
+    ) {
+        self.look(standing, now);
+        self.follow(squads);
+        let teams: BTreeSet<u8> = self.roads.values().map(|r| r.job.team).collect();
+        for team in teams {
+            let squads: Vec<Helper> = squads.iter().copied().filter(|h| h.team == team).collect();
+            let fronts = self.fronts(team);
+            // At least one, or a lone squad would never open a road.
+            let limit = (squads.len() / SQUADS_PER_WORKING_SQUAD).max(1);
+            self.release_surplus(&squads, &fronts, limit);
+            self.fill(&squads, &fronts, limit, &distance, now);
         }
     }
 
     /// The first obstacle still standing on the squad's road.
     pub(crate) fn work_of(&self, squad: u16) -> Option<u16> {
-        self.roads
-            .values()
-            .filter(|r| r.squads.contains(&squad))
-            .filter_map(|r| Some((r.job.since, r.work()?)))
-            .min_by_key(|(since, _)| *since)
-            .map(|(_, obstacle)| obstacle)
+        self.roads.get(&self.held.get(&squad)?.vehicle)?.work()
     }
 
     /// How long the road has been blocked; `None` without a job or once
@@ -211,11 +257,7 @@ impl Jobs {
 
     /// What the jobs' squads work now.
     pub(crate) fn worked(&self) -> BTreeSet<u16> {
-        self.roads
-            .values()
-            .filter(|r| !r.squads.is_empty())
-            .filter_map(Road::work)
-            .collect()
+        self.held.keys().filter_map(|s| self.work_of(*s)).collect()
     }
 
     /// No jobs and nothing left to record.
@@ -223,12 +265,8 @@ impl Jobs {
         self.roads.is_empty() && self.changes.is_empty()
     }
 
-    fn has_job(&self, squad: u16) -> bool {
-        self.roads.values().any(|r| r.squads.contains(&squad))
-    }
-
-    /// See which obstacles stand, and let go the squads that no longer fit.
-    fn review(&mut self, squads: &[Helper], standing: impl Fn(u16) -> bool, now: Duration) {
+    /// See which obstacles stand.
+    fn look(&mut self, standing: impl Fn(u16) -> bool, now: Duration) {
         for (&vehicle, road) in &mut self.roads {
             let blocked = road.work().is_some();
             for &obstacle in &road.job.obstacles {
@@ -241,109 +279,237 @@ impl Jobs {
                     _ => {}
                 }
             }
-            if road.work().is_none() {
-                road.squads.clear();
-            } else if !blocked {
+            if !blocked && road.work().is_some() {
                 road.job.since = now;
             }
-            let team = road.job.team;
-            let changes = &mut self.changes;
-            road.squads.retain(|&squad| {
-                let here = squads.iter().any(|h| h.squad == squad && h.team == team);
-                if !here {
-                    changes.push(Change::Released {
-                        vehicle,
-                        squad,
-                        reason: "unavailable",
-                    });
-                }
-                here
-            });
-        }
-        // A player's squad, or one with two jobs, makes room for a free one.
-        let mut free: Vec<&Helper> = squads.iter().filter(|h| !self.has_job(h.squad)).collect();
-        let mut busy: BTreeSet<u16> = BTreeSet::new();
-        for vehicle in self.by_age() {
-            let road = self.roads.get_mut(&vehicle).unwrap();
-            let team = road.job.team;
-            let changes = &mut self.changes;
-            road.squads.retain(|&squad| {
-                let shared = !busy.insert(squad);
-                let player = squads.iter().any(|h| h.squad == squad && h.human_order);
-                let relief = free
-                    .iter()
-                    .position(|h| h.team == team && (shared || (player && !h.human_order)));
-                if let Some(i) = relief {
-                    free.remove(i);
-                    changes.push(Change::Released {
-                        vehicle,
-                        squad,
-                        reason: "relieved",
-                    });
-                }
-                relief.is_none()
-            });
         }
     }
 
-    fn by_age(&self) -> Vec<u16> {
+    /// Keep each squad with its road. One whose road is open or gone goes on
+    /// at the same obstacle for another vehicle, or is free.
+    fn follow(&mut self, squads: &[Helper]) {
+        let old = std::mem::take(&mut self.held);
+        for (squad, mut held) in old {
+            let Some(helper) = squads.iter().find(|h| h.squad == squad) else {
+                self.changes.push(Change::Released {
+                    vehicle: held.vehicle,
+                    squad,
+                    reason: "unavailable",
+                });
+                continue;
+            };
+            let work = |v: u16| self.roads.get(&v).and_then(Road::work);
+            if let Some(obstacle) = work(held.vehicle) {
+                held.obstacle = obstacle;
+            } else if let Some(vehicle) = self
+                .by_age(helper.team)
+                .into_iter()
+                .find(|v| work(*v) == Some(held.obstacle))
+            {
+                held.vehicle = vehicle;
+                self.changes.push(Change::Assigned {
+                    vehicle,
+                    squad,
+                    obstacle: held.obstacle,
+                    second: false,
+                });
+            } else {
+                continue;
+            }
+            self.held.insert(squad, held);
+        }
+    }
+
+    fn by_age(&self, team: u8) -> Vec<u16> {
         let mut roads: Vec<_> = self
             .roads
             .values()
+            .filter(|r| r.job.team == team)
             .map(|r| (r.job.since, r.job.vehicle))
             .collect();
         roads.sort_unstable();
         roads.into_iter().map(|(_, vehicle)| vehicle).collect()
     }
 
-    /// The jobs that want a squad now, one entry per squad: every job's first
-    /// before any job's second, the oldest job first.
-    fn wanting(&self, now: Duration) -> Vec<u16> {
-        let blocked: Vec<u16> = self
-            .by_age()
-            .into_iter()
-            .filter(|v| self.roads[v].work().is_some())
-            .collect();
-        let first = blocked.iter().filter(|v| self.roads[v].squads.is_empty());
-        let second = blocked.iter().filter(|v| {
-            let road = &self.roads[v];
-            road.squads.len() < SQUADS_PER_JOB
-                && now.saturating_sub(road.job.since) >= SECOND_SQUAD_AFTER
-        });
-        first.chain(second).copied().collect()
+    /// The team's fronts, the one that waits longest first.
+    fn fronts(&self, team: u8) -> Vec<Front> {
+        let mut fronts: Vec<Front> = Vec::new();
+        for vehicle in self.by_age(team) {
+            let road = &self.roads[&vehicle];
+            let Some(obstacle) = road.work() else {
+                continue;
+            };
+            match fronts.iter_mut().find(|f| f.obstacle == obstacle) {
+                Some(front) => front.vehicles.push(vehicle),
+                None => fronts.push(Front {
+                    obstacle,
+                    team,
+                    since: road.job.since,
+                    vehicles: vec![vehicle],
+                }),
+            }
+        }
+        fronts
     }
 
-    /// Give a job the best squad there is.
-    fn take(&mut self, vehicle: u16, squads: &[Helper]) {
-        let Some(road) = self.roads.get(&vehicle) else {
-            return;
-        };
-        let second = !road.squads.is_empty();
-        let best = squads
+    /// The squads at a front, in the order they joined.
+    fn crew(&self, front: &Front) -> Vec<u16> {
+        let mut crew: Vec<_> = self
+            .held
             .iter()
-            .filter(|h| h.team == road.job.team && !road.squads.contains(&h.squad))
-            .map(|h| (self.has_job(h.squad), h))
-            // A second squad that has another road to open is no help.
-            .filter(|(busy, _)| !(second && *busy))
-            .min_by(|(a_busy, a), (b_busy, b)| {
-                (a_busy, a.human_order)
-                    .cmp(&(b_busy, b.human_order))
-                    .then(a.distance_m.total_cmp(&b.distance_m))
-                    .then(a.squad.cmp(&b.squad))
-            })
-            .map(|(_, h)| h.squad);
-        if let Some(squad) = best {
-            let road = self.roads.get_mut(&vehicle).unwrap();
-            road.squads.push(squad);
-            let obstacle = road.work();
-            self.changes.push(Change::Assigned {
-                vehicle,
+            .filter(|(_, held)| front.vehicles.contains(&held.vehicle))
+            .map(|(&squad, held)| (held.joined, squad))
+            .collect();
+        crew.sort_unstable();
+        crew.into_iter().map(|(_, squad)| squad).collect()
+    }
+
+    fn release(&mut self, squad: u16, reason: &'static str) {
+        if let Some(held) = self.held.remove(&squad) {
+            self.changes.push(Change::Released {
+                vehicle: held.vehicle,
                 squad,
-                obstacle,
-                second,
+                reason,
             });
         }
     }
+
+    /// Let go what the rules no longer allow: more than two squads at one
+    /// obstacle, more than `limit` in all (second squads first, then the
+    /// youngest jobs'), and players' squads that a free one can relieve.
+    fn release_surplus(&mut self, squads: &[Helper], fronts: &[Front], limit: usize) {
+        let (mut firsts, mut seconds) = (Vec::new(), Vec::new());
+        for front in fronts {
+            for (rank, squad) in self.crew(front).into_iter().enumerate() {
+                match rank {
+                    0 => firsts.push(squad),
+                    r if r < SQUADS_PER_OBSTACLE => seconds.push(squad),
+                    _ => self.release(squad, "enough"),
+                }
+            }
+        }
+        firsts.append(&mut seconds);
+        for squad in firsts.drain(limit.min(firsts.len())..) {
+            self.release(squad, "enough");
+        }
+        let led = |squad: u16| squads.iter().any(|h| h.squad == squad && h.human_order);
+        let mut relief = squads
+            .iter()
+            .filter(|h| !h.human_order && !self.held.contains_key(&h.squad))
+            .count();
+        for squad in firsts {
+            if relief > 0 && led(squad) {
+                relief -= 1;
+                self.release(squad, "relieved");
+            }
+        }
+    }
+
+    /// Every front's first squad, then the second ones that are due.
+    fn fill(
+        &mut self,
+        squads: &[Helper],
+        fronts: &[Front],
+        limit: usize,
+        distance: &impl Fn(&Helper, u16) -> f64,
+        now: Duration,
+    ) {
+        for front in fronts {
+            if self.crew(front).is_empty() {
+                let squad = self
+                    .nearest(squads, front, limit, false, distance)
+                    .or_else(|| self.spare(squads, fronts, front, distance))
+                    .or_else(|| self.nearest(squads, front, limit, true, distance));
+                self.join(squad, front, false);
+            }
+        }
+        for front in fronts {
+            if self.crew(front).len() == 1 && now.saturating_sub(front.since) >= SECOND_SQUAD_AFTER
+            {
+                let squad = self
+                    .nearest(squads, front, limit, false, distance)
+                    .or_else(|| self.nearest(squads, front, limit, true, distance));
+                self.join(squad, front, true);
+            }
+        }
+    }
+
+    /// The nearest squad without a road, while the limit leaves room for one.
+    fn nearest(
+        &self,
+        squads: &[Helper],
+        front: &Front,
+        limit: usize,
+        led: bool,
+        distance: &impl Fn(&Helper, u16) -> f64,
+    ) -> Option<u16> {
+        let working = squads.iter().filter(|h| self.held.contains_key(&h.squad));
+        if working.count() >= limit {
+            return None;
+        }
+        let free = squads
+            .iter()
+            .filter(|h| h.human_order == led && !self.held.contains_key(&h.squad));
+        closest(free, front, distance)
+    }
+
+    /// The nearest of the other fronts' second squads.
+    fn spare(
+        &self,
+        squads: &[Helper],
+        fronts: &[Front],
+        front: &Front,
+        distance: &impl Fn(&Helper, u16) -> f64,
+    ) -> Option<u16> {
+        let seconds: Vec<u16> = fronts
+            .iter()
+            .filter_map(|f| self.crew(f).get(1).copied())
+            .collect();
+        closest(
+            squads.iter().filter(|h| seconds.contains(&h.squad)),
+            front,
+            distance,
+        )
+    }
+
+    fn join(&mut self, squad: Option<u16>, front: &Front, second: bool) {
+        let Some(squad) = squad else {
+            return;
+        };
+        self.release(squad, "needed_elsewhere");
+        // For a vehicle that has no squad of its own yet: once the obstacle
+        // falls, each goes on along its own road.
+        let taken = |v: &u16| self.held.values().any(|held| held.vehicle == *v);
+        let mut vehicles = front.vehicles.iter().copied();
+        let vehicle = vehicles.find(|v| !taken(v)).unwrap_or(front.vehicles[0]);
+        self.joined += 1;
+        self.held.insert(
+            squad,
+            Held {
+                vehicle,
+                obstacle: front.obstacle,
+                joined: self.joined,
+            },
+        );
+        self.changes.push(Change::Assigned {
+            vehicle,
+            squad,
+            obstacle: front.obstacle,
+            second,
+        });
+    }
+}
+
+fn closest<'a>(
+    squads: impl Iterator<Item = &'a Helper>,
+    front: &Front,
+    distance: &impl Fn(&Helper, u16) -> f64,
+) -> Option<u16> {
+    squads
+        .filter(|h| h.team == front.team)
+        .map(|h| (distance(h, front.obstacle), h.squad))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, squad)| squad)
 }
 
 impl<W: Write> Engine<W> {
@@ -359,7 +525,7 @@ impl<W: Write> Engine<W> {
             return Ok(());
         }
         let mut jobs = self.bot_registry.director.breach.jobs.clone();
-        for vehicle in jobs.by_age() {
+        for vehicle in jobs.roads.keys().copied().collect::<Vec<_>>() {
             if !self.match_started || self.match_terminal.is_some() {
                 jobs.end(vehicle, "match_over");
             } else if let Some(reason) = self.road_vehicle_gone(vehicle) {
@@ -368,28 +534,20 @@ impl<W: Write> Engine<W> {
         }
         if !jobs.roads.is_empty() {
             let world = self.objective_world.as_ref();
-            let mut helpers = self.road_helpers();
-            jobs.review(
-                &helpers,
+            let places = std::cell::OnceCell::new();
+            jobs.place(
+                &self.road_helpers(),
                 |o| crate::bot_breach::standing(world.and_then(|w| w.state(o))),
+                |helper, obstacle| {
+                    let places = places.get_or_init(|| self.squad_places());
+                    self.bot_objective_center(obstacle)
+                        .zip(places.get(&helper.squad))
+                        .map_or(f64::INFINITY, |((a, _), b)| {
+                            (f64::from(a[0]) - b[0]).hypot(f64::from(a[2]) - b[2])
+                        })
+                },
                 now,
             );
-            let wanting = jobs.wanting(now);
-            if !wanting.is_empty() {
-                let places = self.squad_places();
-                for vehicle in wanting {
-                    let at = jobs.roads[&vehicle]
-                        .work()
-                        .and_then(|o| self.bot_objective_center(o))
-                        .map(|(at, _)| at.map(f64::from));
-                    for helper in &mut helpers {
-                        helper.distance_m = at
-                            .zip(places.get(&helper.squad))
-                            .map_or(f64::INFINITY, |(a, b)| (a[0] - b[0]).hypot(a[2] - b[2]));
-                    }
-                    jobs.take(vehicle, &helpers);
-                }
-            }
         }
         for change in std::mem::take(&mut jobs.changes) {
             self.record(change.record(now), wall)?;

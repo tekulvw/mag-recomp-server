@@ -272,11 +272,14 @@ pub(crate) struct Reserves {
 }
 
 /// The defence each squad works instead of its lane objective. `open` says
-/// whether a defence still stands and is not yet counted as broken.
+/// whether a defence still stands and is not yet counted as broken. `roads`
+/// are those that the jobs' squads work: the lanes' attackers leave them to
+/// those squads, their defenders still hold them.
 pub(crate) fn assign(
     plan: &Plan,
     squads: &[SquadLane],
     open: impl Fn(u16) -> bool,
+    roads: &BTreeSet<u16>,
     reserves: Reserves,
 ) -> BTreeMap<u16, u16> {
     let mut chosen = BTreeMap::new();
@@ -300,10 +303,22 @@ pub(crate) fn assign(
         let kept = usize::from(reserves.attackers)
             .max(usize::from(reserves.point_attackers).min(attackers.len().saturating_sub(1)));
         let working = attackers.len().saturating_sub(kept);
-        for (rank, s) in attackers.iter().take(working).enumerate() {
-            chosen.insert(s.squad, standing[rank % standing.len()]);
+        let left: Vec<u16> = standing
+            .iter()
+            .copied()
+            .filter(|o| !roads.contains(o))
+            .collect();
+        if !left.is_empty() {
+            for (rank, s) in attackers.iter().take(working).enumerate() {
+                chosen.insert(s.squad, left[rank % left.len()]);
+            }
         }
-        let front = &standing[..standing.len().min(working.max(1))];
+        // Where attackers are.
+        let near = &left[..left.len().min(working.max(1))];
+        let front: Vec<u16> = standing
+            .into_iter()
+            .filter(|o| roads.contains(o) || near.contains(o))
+            .collect();
         let working = defenders
             .len()
             .saturating_sub(usize::from(reserves.defenders));
@@ -620,6 +635,7 @@ impl<W: Write> Engine<W> {
         };
         // A squad that opens a road leaves the lane's defences to the others.
         let jobs = &self.bot_registry.director.breach.jobs;
+        let roads = jobs.worked();
         let lanes: Vec<SquadLane> = squads
             .iter()
             .filter(|(squad, _)| jobs.work_of(**squad).is_none())
@@ -660,6 +676,7 @@ impl<W: Write> Engine<W> {
             &plan,
             &lanes,
             open,
+            &roads,
             Reserves {
                 attackers: policy.attacker_reserve_squads,
                 defenders: policy.defender_reserve_squads,
