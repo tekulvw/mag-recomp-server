@@ -10,6 +10,7 @@ pub(super) fn action_timing(
     ActionTimingModifiers {
         secure_and_hold: modifiers.value("kCharModSecureAndHoldTime"),
         demolition: modifiers.value("kCharModDemolitionTime"),
+        activate_ms: None,
     }
 }
 
@@ -54,7 +55,12 @@ pub(super) fn interaction<W: Write>(
     } else if let Some(actor) = actor(ctx.active) {
         if let Some(mut world) = ctx.engine.objective_world.clone() {
             let previous_owner = world.interaction_owner(request.target_object_id as u16);
-            let timings = action_timing(ctx.active, &plan.leadership);
+            let mut timings = action_timing(ctx.active, &plan.leadership);
+            // 2.12 test lever: a shorter Acquisition capture.
+            if ctx.engine.acquisition_gameplay.is_some() {
+                timings.activate_ms = ctx.engine.v212_dev().acq_capture_ms;
+            }
+            world.set_capture_reach(ctx.engine.v212_capture_reach_m());
             let outcome = world.interact_with_action_timing(request, actor, ctx.now, timings);
             if let Some(delta) = outcome.changed
                 && let Some((player, generation, trigger)) = previous_owner
@@ -159,6 +165,12 @@ impl<W: Write> Engine<W> {
         self.retire_match_selection();
         self.reset_spawn_progression();
         self.objective_world = self.objective_catalog.as_ref().map(ObjectiveWorld::new);
+        // A new round starts a new Escalation match (none outside Escalation).
+        self.escalation = self.fresh_escalation().ok().flatten();
+        self.interdiction = self.fresh_interdiction().ok().flatten();
+        if let Some(ground) = &mut self.interdiction_ground {
+            ground.reset();
+        }
         self.bot_registry.director = Default::default();
         for bot in self.bot_registry.bots.values_mut() {
             bot.task = Default::default();
@@ -314,6 +326,10 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
+        if self.escalation.is_some() {
+            // Escalation's points advance with its round (`tick_match_clock`).
+            return Ok(Vec::new());
+        }
         if self.domination_gameplay.is_some() {
             return self.tick_domination_objectives(now, wall);
         }
@@ -599,6 +615,12 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         use crate::acquisition_match_flow::OwnedRound;
+        if self.escalation.is_some() {
+            return self.tick_escalation(now, wall);
+        }
+        if self.interdiction.is_some() {
+            return self.tick_interdiction(now, wall);
+        }
         if self.acquisition_round.is_some() {
             return self.tick_owned_round(OwnedRound::Acquisition, now, wall);
         }

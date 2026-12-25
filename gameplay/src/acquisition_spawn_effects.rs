@@ -188,6 +188,9 @@ impl<W: Write> Engine<W> {
         } = input;
         let mut audit = Vec::new();
         let mut messages = Vec::new();
+        if self.unsent_ground(source.index) {
+            return Ok((audit, messages));
+        }
         let current = self
             .current_ground_vehicle(source.index)
             .ok_or("ground_vehicle_runtime_required")?;

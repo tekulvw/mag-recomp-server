@@ -1,5 +1,6 @@
 //! Shared retail round scores and native result publication. Values come from disk.
 use super::*;
+use crate::teams::PerTeam;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -24,17 +25,91 @@ pub(crate) struct Outcome {
     pub deadline: Duration,
     pub finalized: bool,
 }
+/// How a mode decides a round's winner from its teams' points. Points count
+/// down in every mode; the modes differ in who a team at 0 makes the winner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutcomeRule {
+    /// The two-team modes (Sabotage, Acquisition, Domination, Suppression):
+    /// once a team is at 0 the round is decided, team 1 winning when team 0
+    /// is at 0 and team 0 otherwise. Major when the winner keeps at least the
+    /// major-victory share of its own maximum.
+    TwoTeam,
+    /// Escalation: points are a team's remaining progress, so the first team
+    /// to reach 0 wins (the lowest team index when several reach it on the
+    /// same tick). Major when every losing team keeps at least the
+    /// major-victory share of its maximum.
+    FirstToZero,
+}
+impl OutcomeRule {
+    pub(crate) fn for_game_type(game_type: i8) -> Self {
+        if game_type == crate::teams::ESCALATION_GAME_TYPE {
+            Self::FirstToZero
+        } else {
+            Self::TwoTeam
+        }
+    }
+    /// The winner and whether the win is major, once a team is at 0.
+    pub(crate) fn decide(
+        self,
+        scores: &PerTeam<i16>,
+        maximum: &PerTeam<i16>,
+        major_victory_percent: u8,
+    ) -> Option<(u8, bool)> {
+        let keeps_share = |team: usize| {
+            i32::from(scores[team]) * 100
+                >= i32::from(maximum[team]) * i32::from(major_victory_percent)
+        };
+        match self {
+            Self::TwoTeam => {
+                if !scores.contains(&0) {
+                    return None;
+                }
+                let winner = u8::from(scores[0] == 0);
+                Some((winner, keeps_share(usize::from(winner))))
+            }
+            Self::FirstToZero => {
+                let winner = scores.iter().position(|points| *points == 0)? as u8;
+                let major = scores
+                    .teams()
+                    .filter(|(team, _)| *team != winner)
+                    .all(|(team, _)| keeps_share(usize::from(team)));
+                Some((winner, major))
+            }
+        }
+    }
+    /// `MatchTerminal::reason` for `winner`.
+    pub(crate) fn terminal_reason(self, winner: u8) -> String {
+        match (self, winner) {
+            (Self::TwoTeam, 0) => "attacker_victory".to_owned(),
+            (Self::TwoTeam, _) => "defender_victory".to_owned(),
+            (Self::FirstToZero, team) => format!("team_{team}_victory"),
+        }
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Round {
-    pub scores: Option<[i16; 2]>,
+    pub scores: Option<PerTeam<i16>>,
     scored: BTreeSet<u16>,
     last_bleed: Option<i16>,
     pub outcome: Option<Outcome>,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum ScorePublication {
-    Sabotage { objective_effect: bool },
-    NativeScoreRate { before_bleed: [i16; 2] },
+    Sabotage {
+        objective_effect: bool,
+    },
+    NativeScoreRate {
+        before_bleed: [i16; 2],
+    },
+    /// Escalation: each changed team's points, with reason 3 for a team whose
+    /// points D's capture changed in this update and reason 4 (bleed) for
+    /// the others. Unchanged teams send nothing. A recipient without scores
+    /// yet (the round start, a late joiner) gets every team's points with
+    /// reason 5 (Initial), and a client entering the game gets them again
+    /// ([`Active::queue_entry_scores`]).
+    Escalation {
+        primary: [bool; 3],
+    },
 }
 
 pub(crate) enum Publication {
@@ -57,6 +132,24 @@ impl Active {
             }
             .encode_with_profile(profile)?,
         ));
+        Ok(())
+    }
+
+    /// Every team's current points with reason 5 (Initial), for a client
+    /// entering an Escalation game. The 2.12 client takes each team's points
+    /// from GameInfo at its claim and from ScoreChange after it, so a client
+    /// entering after the scores moved (mid-round, or past the round-start
+    /// notices) starts with the current ones.
+    pub(crate) fn queue_entry_scores(
+        &mut self,
+        scores: PerTeam<i16>,
+        profile: wire_profile::WireProfile,
+    ) -> Result<(), &'static str> {
+        for (team, points) in scores.into_iter().enumerate() {
+            self.queue_round_score(team, points, protocol::ScoreChangeReason::Initial, profile)?;
+        }
+        self.round_scores = Some(scores);
+        self.last_clock_points = scores[0];
         Ok(())
     }
 
@@ -170,11 +263,11 @@ impl<W: Write> Engine<W> {
                     scores[usize::from(bleed.team)].saturating_sub(lost).max(0);
                 next.last_bleed = Some(base);
             }
-            if scores.contains(&0) {
-                let winner = u8::from(scores[0] == 0);
-                let major = i32::from(scores[usize::from(winner)]) * 100
-                    >= i32::from(profile.maximum_points[usize::from(winner)])
-                        * i32::from(rules.major_victory_percent);
+            if let Some((winner, major)) = OutcomeRule::for_game_type(profile.game_type).decide(
+                &scores,
+                &profile.maximum_points,
+                rules.major_victory_percent,
+            ) {
                 next.outcome = Some(Outcome {
                     winner,
                     major,
@@ -266,12 +359,8 @@ impl<W: Write> Engine<W> {
             Some(MatchTerminal {
                 world_id: world,
                 match_id: format!("world-{world}-round-{:016x}", self.round_number),
-                reason: if outcome.winner == 0 {
-                    "attacker_victory"
-                } else {
-                    "defender_victory"
-                }
-                .to_owned(),
+                reason: OutcomeRule::for_game_type(self.match_profile().game_type)
+                    .terminal_reason(outcome.winner),
                 reservation_ids: self
                     .peers
                     .values()
@@ -449,6 +538,10 @@ pub(crate) fn queue_round_publications(
     publication: ScorePublication,
 ) -> Result<(), &'static str> {
     let scores = round.scores.ok_or("round_scores_unavailable")?;
+    let before = match publication {
+        ScorePublication::NativeScoreRate { before_bleed } => Some(PerTeam::from(before_bleed)),
+        ScorePublication::Sabotage { .. } | ScorePublication::Escalation { .. } => None,
+    };
     let needs_stats = round.outcome.is_some()
         && rewards_settled
         && actors
@@ -493,7 +586,7 @@ pub(crate) fn queue_round_publications(
     {
         use protocol::ScoreChangeReason::{Initial, PrimaryObjective, TimedBleed};
         let score_changed = recipient.round_scores != Some(scores)
-            || matches!(publication,ScorePublication::NativeScoreRate {before_bleed} if recipient.round_scores!=Some(before_bleed));
+            || before.is_some_and(|before_bleed| recipient.round_scores != Some(before_bleed));
         if score_changed && recipient.pending_notifications.len() + 4 > MAX_PENDING_NOTIFICATIONS {
             continue;
         }
@@ -509,6 +602,18 @@ pub(crate) fn queue_round_publications(
                 for (team, points) in scores.into_iter().enumerate() {
                     if before_bleed[team] != points {
                         recipient.queue_round_score(team, points, TimedBleed, profile)?;
+                    }
+                }
+            }
+            (ScorePublication::Escalation { primary }, Some(previous)) => {
+                for (team, points) in scores.into_iter().enumerate() {
+                    if previous.get(team as u8) != Some(&points) {
+                        let reason = if primary.get(team).copied().unwrap_or(false) {
+                            PrimaryObjective
+                        } else {
+                            TimedBleed
+                        };
+                        recipient.queue_round_score(team, points, reason, profile)?;
                     }
                 }
             }

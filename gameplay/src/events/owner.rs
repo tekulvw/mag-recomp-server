@@ -141,6 +141,9 @@ pub(super) fn object_update<W: Write>(
         "life_generation":if plan.replication.spawn_delta.is_some(){active.life.next_generation()}else{None},
         "equipped_inventory_index":plan.session.new_inventory_handle.map(|h|h.inventory_index),
         "replication_sequence":if plan.replication.spawn_delta.is_some() || plan.replication.wave_delta.is_some(){Some(next_sequence)}else{None}});
+    if let Some(dev) = &plan.audit.dev_spawn_point {
+        audit["v212_dev_spawn_point"] = dev.clone();
+    }
     if !plan.audit.ground_grenade_checks.is_empty() {
         audit["ground_grenade_checks"] = json!(plan.audit.ground_grenade_checks);
     }
@@ -149,6 +152,10 @@ pub(super) fn object_update<W: Write>(
     }
     if !plan.audit.hospital_grenade_checks.is_empty() {
         audit["hospital_grenade_checks"] = json!(plan.audit.hospital_grenade_checks);
+    }
+    if !plan.audit.native_grenade_character_misses.is_empty() {
+        audit["native_grenade_character_misses"] =
+            json!(plan.audit.native_grenade_character_misses);
     }
     if !plan.audit.native_grenade_character_checks.is_empty() {
         audit["native_grenade_character_checks"] =
@@ -204,6 +211,9 @@ struct OwnerReport {
     bleed_out_reported: bool,
 }
 
+/// Lost owner updates after which an update without a position no longer proves
+/// that the owner stood still: 750 ms of movement at one update every 50 ms.
+const MAXIMUM_MISSED_OWNER_UPDATES: u32 = 15;
 /// The death state's substate (first state-userdata byte) that the client
 /// enters when a downed player presses Bleed out.
 const BLEEDING_OUT_SUBSTATE: u8 = 3;
@@ -299,6 +309,7 @@ fn plan_owner_report<W: Write>(
     let mut reported_position = None;
     let mut position_status = "absent";
     let mut owner_fields = None;
+    let mut owner_report = crate::owner_movement::Report::default();
     let mut body_supported = true;
     let mut accepted_stance = None;
     let mut bleed_out_reported = false;
@@ -321,7 +332,8 @@ fn plan_owner_report<W: Write>(
             // terminal and the update that consumes it.
             let qualified_owner_route = ctx.accepted_owner_route
                 || (ctx.engine.acquisition_gameplay.is_none()
-                    && ctx.engine.domination_gameplay.is_none());
+                    && ctx.engine.domination_gameplay.is_none()
+                    && ctx.engine.interdiction_ground.is_none());
             if h.client_index == 0 && h.nak_sequence == 0 && qualified_owner_route {
                 plan.session.new_owner_sequence =
                     Some(active.latest_owner_sequence.max(h.sequence));
@@ -605,6 +617,7 @@ fn plan_owner_report<W: Write>(
                 }
             }
             falling::plan_report(ctx, plan, h, &fields)?;
+            owner_report = crate::owner_movement::Report::new(&fields);
             owner_fields = Some(
                 json!({"state":fields.state.map(|s|s.state),"pitch":fields.pitch,"yaw":fields.yaw,
                 "primary_ammo":fields.primary.map(|i|i.ammo_count),"secondary_ammo":fields.secondary.map(|i|i.ammo_count),"primary_equipped":fields.primary_equipped}),
@@ -632,6 +645,23 @@ fn plan_owner_report<W: Write>(
                     plan.session.client_position = Some((position, h.sequence));
                 }
             }
+        }
+    }
+    if ctx.accepted_owner_route
+        && h.client_index == 0
+        && h.nak_sequence == 0
+        && h.sequence > active.latest_owner_sequence
+    {
+        plan.session.owner_movement = Some(crate::owner_movement::Report {
+            // A body the server could not read may have carried a position.
+            may_have_moved: position_status != "absent",
+            ..owner_report
+        });
+        if position_status != "accepted" {
+            // The client leaves its position out while it has not changed.
+            let missed = h.sequence - active.latest_owner_sequence - 1;
+            plan.session.position_follow_up =
+                Some(position_status == "absent" && missed <= MAXIMUM_MISSED_OWNER_UPDATES);
         }
     }
     Ok(OwnerReport {
@@ -788,6 +818,7 @@ fn plan_grenade_blasts<W: Write>(
         ) {
             Ok(effect) => {
                 plan.audit.native_grenade_character_checks = effect.audit;
+                plan.audit.native_grenade_character_misses = effect.misses;
                 if grenade_queue.len() + effect.doses.len() <= queue_limit {
                     grenade_queue.extend(effect.doses);
                 } else {
@@ -1231,46 +1262,31 @@ fn plan_update_reply<W: Write>(
         && active.objective_delta.is_none()
         && (ctx.engine.wire_profile.application_id() == 20231
             || active.emplacement_creation.is_some())
-        && ctx.engine.match_profile().has_objectives
+        && (ctx.engine.match_profile().has_objectives
+            || ctx.engine.escalation.is_some()
+            || ctx.engine.interdiction.is_some())
     {
         let timestamp = now.as_millis() as u32;
-        let catalog = ctx
-            .engine
-            .objective_catalog
-            .as_ref()
-            .ok_or("retail_objective_catalog_required")?;
-        let (packets, sequence_batches) = if let Some(world) = ctx
-            .engine
-            .objective_world
-            .as_ref()
-            .filter(|w| !w.is_pristine())
+        // Escalation sends every point with its owner and controller, so a
+        // late joiner sees owned points as owned.
+        let (packets, sequence_batches, objective_count) = if let Some((packets, count)) =
+            ctx.engine.escalation_bootstrap(next_sequence, timestamp)?
         {
-            let sequences = if let Some(gameplay) = &ctx.engine.domination_gameplay {
-                gameplay.current_sequences()
-            } else if let Some(gameplay) = &ctx.engine.acquisition_gameplay {
-                gameplay.current_structural_sequences()
-            } else {
-                Vec::new()
-            };
-            (
-                world
-                    .snapshot(next_sequence, timestamp)
-                    .encode_bootstrap_batches(ctx.engine.wire_profile)?,
-                replication::ObjectiveSequenceDelta::encode_batches(
-                    &sequences,
-                    timestamp,
-                    ctx.engine.wire_profile,
-                )?,
-            )
+            (packets, Vec::new(), count)
+        } else if let Some(packets) = ctx
+            .engine
+            .interdiction_bootstrap(next_sequence, timestamp)?
+        {
+            (packets, Vec::new(), 3)
         } else {
-            (
-                vec![
-                    catalog
-                        .snapshot(next_sequence, timestamp)
-                        .encode_with_profile(ctx.engine.wire_profile)?,
-                ],
-                Vec::new(),
-            )
+            let catalog = ctx
+                .engine
+                .objective_catalog
+                .as_ref()
+                .ok_or("retail_objective_catalog_required")?;
+            let (packets, sequence_batches) =
+                retail_objective_bootstrap(ctx.engine, catalog, next_sequence, timestamp)?;
+            (packets, sequence_batches, catalog.object_count())
         };
         if (!ctx.engine.world_tick_enabled
             && ctx.engine.maximum_players == 1
@@ -1290,7 +1306,7 @@ fn plan_update_reply<W: Write>(
         plan.outgoing = Some(first.clone());
         plan.replication.objective_delta = Some(first);
         plan.replication.objective_control_tail = packets.collect();
-        plan.replication.objective_count = catalog.object_count();
+        plan.replication.objective_count = objective_count;
         plan.replication.domination_sequence_batches = sequence_batches;
     } else if active.ready_for_updates
         && h.nak_sequence == 0
@@ -1319,6 +1335,10 @@ fn plan_update_reply<W: Write>(
         && !active.objective_assigned
         && !respawn_due
         && (active.spawn_delta.is_none() || active.life.is_alive())
+        // Escalation has no squad assignments: its points come from its own
+        // config, not the retail objective catalog the assignment reads.
+        && ctx.engine.escalation_config.is_none()
+        && ctx.engine.interdiction_config.is_none()
     {
         // Source-list first objective for this actor's current squad.
         let objective_index = ctx
@@ -1573,4 +1593,48 @@ fn plan_update_reply<W: Write>(
         }
     }
     Ok(())
+}
+
+/// Objective control pages and their sequence pages.
+type ObjectivePages = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+/// The objective bootstrap of a catalog world: the live objective world once
+/// it changed (with any Domination or Acquisition sequences), otherwise the
+/// catalog's authored states.
+fn retail_objective_bootstrap<W: Write>(
+    engine: &Engine<W>,
+    catalog: &objective_catalog::ObjectiveCatalog,
+    next_sequence: u32,
+    timestamp: u32,
+) -> Result<ObjectivePages, &'static str> {
+    Ok(
+        if let Some(world) = engine.objective_world.as_ref().filter(|w| !w.is_pristine()) {
+            let sequences = if let Some(gameplay) = &engine.domination_gameplay {
+                gameplay.current_sequences()
+            } else if let Some(gameplay) = &engine.acquisition_gameplay {
+                gameplay.current_structural_sequences()
+            } else {
+                Vec::new()
+            };
+            (
+                world
+                    .snapshot(next_sequence, timestamp)
+                    .encode_bootstrap_batches(engine.wire_profile)?,
+                replication::ObjectiveSequenceDelta::encode_batches(
+                    &sequences,
+                    timestamp,
+                    engine.wire_profile,
+                )?,
+            )
+        } else {
+            (
+                vec![
+                    catalog
+                        .snapshot(next_sequence, timestamp)
+                        .encode_with_profile(engine.wire_profile)?,
+                ],
+                Vec::new(),
+            )
+        },
+    )
 }

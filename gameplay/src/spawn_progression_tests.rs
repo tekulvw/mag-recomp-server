@@ -157,6 +157,20 @@ fn reserve_identity(
         inventories: [[None; 22]; 5],
     };
     saved.inventories[0][0] = Some(2);
+    reserve_character(
+        engine,
+        player,
+        reservation_id,
+        json!({"name":format!("Synthetic {player}"),"faction":faction,"head":0,
+            "voice":0,"universe_id":26,"character_id":u32::from(player)+1,"loadouts":saved}),
+    )
+}
+fn reserve_character(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    reservation_id: &str,
+    character: Value,
+) -> Response {
     engine.handle(
         Request::Reserve {
             v: BRIDGE_VERSION,
@@ -167,11 +181,7 @@ fn reserve_identity(
             account_id: u32::from(player) + 1,
             session_key: "aaaaaaaaaaaaaaaa".into(),
             access_key: "bbbbbbbbbbbbbbbb".into(),
-            character: serde_json::from_value(
-                json!({"name":format!("Synthetic {player}"),"faction":faction,"head":0,
-            "voice":0,"universe_id":26,"character_id":u32::from(player)+1,"loadouts":saved}),
-            )
-            .unwrap(),
+            character: serde_json::from_value(character).unwrap(),
         },
         Duration::ZERO,
         1,
@@ -523,6 +533,15 @@ fn assert_physical(
     expected_yaw: u16,
     position: [f32; 3],
 ) {
+    assert_physical_with_health(engine, expected_state, expected_yaw, position, 400);
+}
+fn assert_physical_with_health(
+    engine: &Engine<Vec<u8>>,
+    expected_state: u8,
+    expected_yaw: u16,
+    position: [f32; 3],
+    expected_health_quarter_points: u32,
+) {
     let packet = physical_packet(engine);
     let update = ObjectUpdate::decode_with_profile(&packet, engine.wire_profile).unwrap();
     assert_eq!(update.header.object_type_mask, 1 << 3); // No vehicle object or mounting.
@@ -556,7 +575,7 @@ fn assert_physical(
             7 => assert_eq!(bits.read(10), Ok(u32::from(expected_yaw))),
             8 => {
                 bits.read(8).unwrap();
-                assert_eq!(bits.read(16), Ok(400));
+                assert_eq!(bits.read(16), Ok(expected_health_quarter_points));
                 bits.read(32).unwrap();
                 bits.read(32).unwrap();
                 bits.read(32).unwrap();
@@ -719,6 +738,68 @@ fn onfoot_respawn_faces_the_authored_point_yaw() {
     owner_update(&mut engine, 200, 0);
     assert_physical(&engine, 1, 509, [120., 3., 100.]);
     assert_eq!(engine.active.as_ref().unwrap().owner_fields.yaw, Some(509));
+}
+
+#[test]
+fn listed_health_skills_raise_the_admitted_and_respawned_maximum() {
+    // SYNTHETIC: a 2.12-shaped skill table (each Default row carries a
+    // `Modifiers` list). Ordinals 140..142 and the amounts are invented.
+    let row = |modifiers: Value| {
+        json!({"MagCharacterSkill":{"Default":{"Modifiers":modifiers},
+            "Green":{"Available":true},"Black":{"Available":true},"Red":{"Available":true}}})
+    };
+    let catalog = skill_catalog::SkillCatalog::from_value(json!({
+        "schema_version":2,"application_id":20231,"table":{"Skills":{
+            "MagCharacterSkill140":row(json!([{"Modifier":"kCharModHealth","ModifierValue":0.0625}])),
+            "MagCharacterSkill141":row(json!([{"Modifier":"kCharModHealth","ModifierValue":0.0625}])),
+            "MagCharacterSkill142":row(json!([
+                {"Modifier":"kCharModSyntheticSwapTime","ModifierValue":-0.5},
+                {"Modifier":"kCharModHealth","ModifierValue":0.125}]))
+        }}
+    }))
+    .unwrap();
+    let mut engine = engine().with_skill_catalog(catalog);
+    let mut saved = loadouts::SavedLoadouts {
+        layout_revision: 0,
+        selected_index: 0,
+        update_ids: [1; 5],
+        inventories: [[None; 22]; 5],
+    };
+    saved.inventories[0][0] = Some(2);
+    let owned = [0, 0, 0, 0, 0b111 << 12];
+    let response = reserve_character(
+        &mut engine,
+        0,
+        "synthetic-reservation-0000",
+        json!({"name":"Synthetic 0","faction":1,"head":0,"voice":0,"universe_id":26,
+            "character_id":1,"loadouts":saved,"skills":owned}),
+    );
+    assert!(response.ok, "{:?}", response.error);
+    let actor = engine.active.as_mut().unwrap();
+    assert_eq!(actor.modifiers.max_health_quarter_points(), Ok(500));
+    ready(actor);
+    actor.life = CharacterLife::Alive {
+        generation: 1,
+        health_quarter_points: 500,
+    };
+    complete_stage(&mut engine);
+    let actor = engine.active.as_mut().unwrap();
+    actor.life = CharacterLife::AwaitingRespawn { generation: 1 };
+    actor.objective_needs_clear = false;
+    actor.objective_assigned = true;
+    select(&mut engine, 1, 100);
+    queue_respawn(&mut engine, 100);
+    owner_update(&mut engine, 200, 0);
+    assert_physical_with_health(&engine, 1, 0, [120., 3., 100.], 500);
+    assert_eq!(
+        engine
+            .active
+            .as_ref()
+            .unwrap()
+            .last_damage
+            .health_quarter_points,
+        500
+    );
 }
 
 #[test]
@@ -922,9 +1003,10 @@ fn forward_objective_links_fail_before_configuration_and_legacy_catalogs_are_unc
             v: BRIDGE_VERSION,
             request_id: "synthetic-config".into(),
             minimum_players: 1,
-            minimum_players_per_team: [0; 2],
+            minimum_players_per_team: [0; 2].into(),
             maximum_players: 8,
             application_id: 20231,
+            protocol: None,
         },
         Duration::ZERO,
         1,
@@ -1020,6 +1102,8 @@ fn parachute_without_resolved_inventory_keeps_the_pending_wave_without_consumpti
 
 #[path = "acquisition_entry_tests.rs"]
 mod acquisition_entry;
+#[path = "client_protocol_tests.rs"]
+mod client_protocol;
 #[path = "control_plane_tests.rs"]
 mod control_plane_rebind;
 #[path = "ground_vehicle_runtime_tests.rs"]

@@ -213,7 +213,7 @@ namespace Server.Medius
                 foreach (var party in parties)
                 {
                     // The same attempt limit and per-exchange deadline as a solo reserve.
-                    var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts);
+                    var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts, canRequeue: true);
                     byte team = party.Ticket.Human.Faction == profile.AttackingFaction ? (byte)0 : (byte)1;
                     while (!_matchmakingCancellation.IsCancellationRequested)
                     {
@@ -291,6 +291,7 @@ namespace Server.Medius
                     parties[index].Ticket.Value.WithPartyOwnership(() => WithAllOwners(index + 1));
                 if (!WithAllOwners(0)) return false;
                 foreach (var owner in owners) ArmoryLoadoutCommitted(owner.Account, owner.CharacterId);
+                foreach (var owner in owners) PublishAdmissionRecord(owner);
                 return true;
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is ArgumentException)

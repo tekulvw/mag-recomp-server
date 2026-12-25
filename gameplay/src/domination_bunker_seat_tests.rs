@@ -295,7 +295,7 @@ fn queued_hospital_respawn_uses_its_own_body_and_authored_passenger_capacity() {
     actor.pending_spawn_deadline = Some(Duration::from_millis(100));
     actor.mounted_seat = None;
     actor.mounted_bunker = None;
-    actor.round_scores = Some([111, 222]);
+    actor.round_scores = Some([111, 222].into());
     for tick in 100..108 {
         let header = replication::UpdateHeader {
             sequence: engine.active.as_ref().unwrap().latest_owner_sequence + 1,
@@ -338,7 +338,7 @@ fn a_full_hospital_without_an_alternate_starts_the_life_on_foot_at_its_point() {
     active.squad_spawn = 2;
     active.life = CharacterLife::AwaitingRespawn { generation: 1 };
     active.pending_spawn_deadline = Some(Duration::from_millis(100));
-    active.round_scores = Some([111, 222]);
+    active.round_scores = Some([111, 222].into());
     let original = replication::CharacterPosition {
         x: 21.,
         y: 4.,
@@ -534,7 +534,7 @@ fn await_squad_respawn_at(engine: &mut Engine<Vec<u8>>, squad: u16, selected: u1
     actor.pending_spawn_deadline = Some(Duration::from_millis(100));
     actor.mounted_seat = None;
     actor.mounted_bunker = None;
-    actor.round_scores = Some([111, 222]);
+    actor.round_scores = Some([111, 222].into());
     engine.spawn_catalog = Some(spawns);
 }
 
@@ -756,4 +756,142 @@ fn an_acquisition_profile_with_field_hospitals_still_allows_squad_changes() {
         engine.active.as_ref().unwrap().squad_catalog.squad_index(),
         17
     );
+}
+
+#[test]
+fn a_1793_world_without_hospitals_starts_a_hospital_life_on_foot() {
+    // The 2.12 client never receives hospitals while emplacements are off, so
+    // a life selected at one starts on foot at the alternate insertion.
+    let mut engine = fixture();
+    await_respawn_at(&mut engine, 2);
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        crate::protocol_v212::live::LiveConfig::default(),
+    ));
+    assert!(engine.v212_mount_hidden(true) && engine.v212_mount_hidden(false));
+    tick_until_alive(&mut engine);
+    let actor = engine.active.as_ref().unwrap();
+    assert!(actor.life.is_alive(), "{:?}", actor.life);
+    assert_eq!(actor.mounted_bunker, None);
+    assert_eq!(actor.mounted_seat, None);
+    let at = actor.tracking.sample.unwrap().position;
+    assert_eq!((at.x, at.z), (11., 13.));
+    let log = String::from_utf8(engine.writer.clone()).unwrap();
+    assert!(
+        log.contains(r#""reason":"v212_hospital_not_sent""#),
+        "{log}"
+    );
+    // With emplacements sent, the hospital seats the player as before.
+    let mut engine = fixture();
+    await_respawn_at(&mut engine, 2);
+    let config = crate::protocol_v212::live::LiveConfig::default()
+        .with_vehicles(Some("emplacement"), None, None)
+        .unwrap();
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    ));
+    assert!(!engine.v212_mount_hidden(true));
+    tick_until_alive(&mut engine);
+    assert_eq!(engine.active.as_ref().unwrap().mounted_bunker, Some(6));
+}
+
+/// `--development-hospital-health` starts operational hospitals at the given
+/// quarter points (per index or for all), keeps their maximum, reapplies on a
+/// match reset and records it; repair still reaches full health.
+#[test]
+fn development_hospital_health_starts_low_and_repairs_to_full() {
+    use crate::development_hospital_health::Config;
+    let config = Config::default()
+        .with_value("108")
+        .unwrap()
+        .with_value("6:500")
+        .unwrap();
+    let mut engine = fixture().with_development_hospital_health(config);
+    let world = engine.bunker_world.as_ref().unwrap();
+    let max = world.bunkers[&5].health.max;
+    assert_eq!(world.bunkers[&5].damage.health_quarter_points, 108);
+    assert_eq!(
+        world.bunkers[&6].damage.health_quarter_points,
+        500.min((max * 4.0) as u16)
+    );
+    assert_eq!(
+        world.bunkers[&5].damage.conditions,
+        world.bunkers[&5].health.conditions()
+    );
+    // A reset restores full health, then the lever applies again.
+    engine.reset_bunker_world(0).unwrap();
+    let world = engine.bunker_world.as_mut().unwrap();
+    assert_eq!(world.bunkers[&5].damage.health_quarter_points, 108);
+    assert_eq!(world.bunkers[&5].health.max, max, "maximum unchanged");
+    world
+        .bunkers
+        .get_mut(&5)
+        .unwrap()
+        .health
+        .repair(max)
+        .unwrap();
+    assert_eq!(world.bunkers[&5].health.wire_health(), (max * 4.0) as u16);
+    let log = String::from_utf8_lossy(&engine.writer).to_string();
+    assert!(
+        log.contains(r#""op":"development_hospital_health""#),
+        "{log}"
+    );
+    assert!(log.contains(r#""quarter_points":108"#), "{log}");
+    // A destroyed hospital is left alone.
+    let mut world = engine.bunker_world.clone().unwrap();
+    world.bunkers.get_mut(&5).unwrap().vehicle_state = VehicleState::Destroyed;
+    let applied = world.apply_development_health(&Config::default().with_value("40").unwrap());
+    assert!(applied.iter().all(|(index, ..)| *index != 5));
+}
+
+/// 2.12: a hospital whose turret damage wrecked keeps its passenger seats;
+/// only the gunner seat is closed until it is repaired.
+#[test]
+fn a_wrecked_turret_closes_only_the_gunner_seat() {
+    let mut engine = fixture();
+    crate::hospital_turrets::tests::enable_synthetic_hospital_turrets(&mut engine);
+    let bunker = engine
+        .bunker_world
+        .as_mut()
+        .unwrap()
+        .bunkers
+        .get_mut(&5)
+        .unwrap();
+    bunker.health.damage(10_000.0).unwrap();
+    bunker.turret_wrecked = true;
+    let hospital = engine.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+    assert!(hospital.operational && !hospital.turret_operational);
+    assert!(mount(&mut engine, 5, 0).is_empty());
+    let log = String::from_utf8_lossy(&engine.writer).to_string();
+    assert!(log.contains("bunker_turret_destroyed"), "{log}");
+    assert!(!mount(&mut engine, 5, 1).is_empty(), "a passenger seat");
+    assert_eq!(engine.active.as_ref().unwrap().mounted_seat, Some(1));
+}
+
+/// A wrecked turret kills only its gunner (seat 0); passengers live. The
+/// objective path (no seat filter) kills every occupant.
+#[test]
+fn a_turret_wreck_kills_only_the_gunner() {
+    let (mut engine, mut native) = occupant_fixture();
+    // The active player gunner of hospital 5, the peer a passenger there.
+    engine.active.as_mut().unwrap().mounted_seat = Some(0);
+    let peer = engine.peers.values_mut().next().unwrap();
+    peer.mounted_bunker = Some(5);
+    peer.mounted_seat = Some(3);
+    let (audit, _) = engine
+        .stage_bunker_occupants(5, u32::MAX, Some(0), &mut native, Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(audit[0]["seat"], 0);
+
+    let (mut engine, mut native) = occupant_fixture();
+    engine.active.as_mut().unwrap().mounted_seat = Some(0);
+    let peer = engine.peers.values_mut().next().unwrap();
+    peer.mounted_bunker = Some(5);
+    peer.mounted_seat = Some(3);
+    let (audit, _) = engine
+        .stage_bunker_occupants(5, u32::MAX, None, &mut native, Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(audit.len(), 2, "the objective path kills everyone");
 }

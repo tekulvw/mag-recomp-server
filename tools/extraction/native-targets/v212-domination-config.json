@@ -1,0 +1,19 @@
+{
+ "schema_version": 1,
+ "format": "mag_native_match_targets",
+ "description": "Domination configuration: the v1.0 Sim squad state constructor, whose 2.12 counterpart gives the value a new squad's manual objective tag starts with (no tag). Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+ "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+ "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+ "functions": [
+  {"name": "domcfg.squad_state_constructor", "v1_address": "00861f2c"}
+ ],
+ "references": [
+  {"name": "domcfg.initial_manual_tag", "v1_instruction": "00861f6c", "kind": "simm"}
+ ],
+ "sections": {
+  "domcfg_initial_squad": {
+   "initial_manual_tag": "domcfg.initial_manual_tag",
+   "constructor": "domcfg.squad_state_constructor"
+  }
+ }
+}

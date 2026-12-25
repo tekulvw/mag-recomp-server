@@ -4,9 +4,148 @@ use serde::Deserialize;
 use std::{collections::BTreeSet, path::Path};
 
 const MAX_BYTES: u64 = 65_536;
+/// v1.0 family 42, the engine's numbering. A 2.12 client names a provider as
+/// family 45; the 1793 transcoder renumbers its `0x020b` target to family 42
+/// before the engine sees it (`protocol_v212::live_objects::RENUMBERED_FAMILIES`),
+/// so a 2.12 world's catalog also lists family-42 targets.
 const FAMILY_PREFIX: u32 = 0x2a80_0000;
 #[cfg(test)]
 const PANAMA: &str = "mag_panama_military_base_final";
+
+/// The 2.12 engine (`retail-v2.12` source set). A catalog that names it is a
+/// 2.12 projection and must name one of [`V212_LEVELS`].
+pub(crate) const V212_ENGINE_SHA256: &str =
+    "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
+
+/// (map, mode, level archive, CLV, authored providers) for the 2.12
+/// projections (`tools/project-retail-human-resupply.py --source-set
+/// retail-v2.12`). 2.12 authors a twelfth VOZ placement. The Interdiction
+/// levels and two of the Escalation ones are the original add-on archives, the
+/// others clean overlays.
+const V212_LEVELS: [(&str, i8, &str, &str, usize); 15] = [
+    (
+        "mag_cosmodrome_final",
+        0,
+        "d49e5bd13f4d92735bb559711850a4600a43f4b97ea4df7447cd021f36d08b72",
+        "43be2c62bb3e6669a7c06bb3e2117b26d99f374ff6571fd6f0ceda4371d9ae4d",
+        5,
+    ),
+    (
+        "mag_kennicott_final",
+        0,
+        "a2840b85384298d916b8011cc0f16ee501e5a936fd8dbd1a8047e8ec5ef70db7",
+        "d841c2705acce2d8da27e90ccb0c7097b4e03f88521579e734c8ab0a91eaf957",
+        4,
+    ),
+    (
+        "mag_remote_comms_final",
+        0,
+        "4581c2c874a62f96933489895d7d20b1dc404e7d4caad33e6b405e1ab04e83da",
+        "85b2bd689fc7cc33ccc43fa646c677f2b6633506fb924e04bfc6eeb3919736fa",
+        5,
+    ),
+    (
+        "mag_alaska_subpen_final",
+        1,
+        "266b774e9ac23a23b3aa80b75ea01a316851a33d5f1b1078d89310f416657ed6",
+        "38d67b1fcc27e96fcdf051dd727d8e05b53d0c7b2e99036674e2cf5c8a2fc310",
+        10,
+    ),
+    (
+        "mag_panama_military_base_final",
+        1,
+        "a1309fe4460d24ce93ed58f7015b71ae6658364e4c6f205e3d7f7b7c69b80d0c",
+        "13cc5cfa6bd2eb335e44421125c00b7d05a7e43bdc60490b5d539f8f9260fb7f",
+        9,
+    ),
+    (
+        "mag_voz_final",
+        1,
+        "4fb4c866e0597849baa086aa34edcfb864d5072630d82237f6bfc537fadac72e",
+        "7c881beb633167fff39caef4a5dc968e4f9f822313f73ec35838c5b22a347b88",
+        12,
+    ),
+    (
+        "mag_baku_final",
+        2,
+        "d65df6f53bc824f574de5cd6be8abebe4bd552547ab2b3b8d0206fcaeead55d8",
+        "be77631333ceb10beb67c8a8145b8cc902cbece3a75a35ef1ce68b502dd3247a",
+        20,
+    ),
+    (
+        "mag_canal_final",
+        2,
+        "29e2dce6365b51db54d12bc20a9de125faabf15b62f59f76bdb6853459ff0e8f",
+        "68bfd55f0c0bb51bc1d48f81422c7f546a9f4869e976be74b4cdc59cb93abec4",
+        20,
+    ),
+    (
+        "mag_unalaska_final",
+        2,
+        "dcac9bfe7bf8039876ecf8c961c136a0d6bebf57550f010ada00c11159e1c74c",
+        "0744e8d0f7ae3eb2234ab907e6ae77e09ea06da65f2cd72924d41d9197b4ccbd",
+        21,
+    ),
+    (
+        "mag_3fsabotage_valor_final",
+        crate::teams::ESCALATION_GAME_TYPE,
+        "bb343069c200da1e6a53315f6291d92ac62942f740ddf9b50a2c379faec17c81",
+        "64858e3f430c2703253da3ec297f98f4ab018439f7ae72c75291c1be61064a84",
+        3,
+    ),
+    (
+        "mag_3fsabotage_raven_final",
+        crate::teams::ESCALATION_GAME_TYPE,
+        "37cc7bb20b834fe771788ebcd42bc9f90f34272a2e820d5a895b9e732405408c",
+        "bc4987efcc9d66caecd59fc23ad2cc58b0b11672a7add891c7f2fcbef615a298",
+        3,
+    ),
+    (
+        "mag_3f_sabotage_sver_final",
+        crate::teams::ESCALATION_GAME_TYPE,
+        "9cf1d717dadb8f8162f0d4ff43c30ec7265fc165801507a2ee5a14fea8e96dda",
+        "32a5f06ee17ac137c3d64a48ad2714d784e305899920eec2b43342e4a46da350",
+        3,
+    ),
+    (
+        "mag_interdiction_raven_final",
+        crate::teams::INTERDICTION_GAME_TYPE,
+        "4a9e7e2d13e29fd95030ecb1cba75e81262ef563064b5bd41b1f1ac20cca587e",
+        "bbb8149c4aa946f064c7f0c87adf6c5bfd8e3e72a647b53e41780e50e4b8f274",
+        5,
+    ),
+    (
+        "mag_interdiction_sver_final",
+        crate::teams::INTERDICTION_GAME_TYPE,
+        "f8e0282501238dbe5ddc63e5f6605256c065a3642db5b94358f341dc50d4339e",
+        "e3ff2fc6b205b0b2aeb884976ad84cf55fc0645439c7b945b357656884233449",
+        8,
+    ),
+    (
+        "mag_interdiction_valor_final",
+        crate::teams::INTERDICTION_GAME_TYPE,
+        "c272f4dcf6c5008cc655f242219eee8f0d70d4c7f83b51318a22f27009b35382",
+        "31027677e990469beed28cd0e2d979aeb3cc2473cf30dcaf5968210df9b3b6d9",
+        9,
+    ),
+];
+
+/// Authored provider count for a catalog: a 2.12 catalog must name a pinned
+/// 2.12 level and CLV; any other catalog keeps the v1.0 inventory.
+fn provider_count(map: &str, mode: i8, source: &Source) -> Option<usize> {
+    if source.retail_elf_sha256 == V212_ENGINE_SHA256 {
+        return V212_LEVELS
+            .iter()
+            .find(|(name, level_mode, level, clv, _)| {
+                *name == map
+                    && *level_mode == mode
+                    && *level == source.level_archive_sha256
+                    && *clv == source.clv_sha256
+            })
+            .map(|row| row.4);
+    }
+    authored_provider_count(map, mode)
+}
 
 fn authored_provider_count(map: &str, mode: i8) -> Option<usize> {
     match (map, mode) {
@@ -152,7 +291,7 @@ impl Catalog {
         if catalog.schema_version != 1
             || catalog.format != "mag_retail_human_static_resupply"
             || catalog.application_id != 20231
-            || authored_provider_count(&catalog.map, catalog.mode) != Some(catalog.providers.len())
+            || provider_count(&catalog.map, catalog.mode, source) != Some(catalog.providers.len())
             || catalog.entity_family != 42
             || catalog.attacking_faction > 2
             || source.id_scope != "retail_fresh_successful_compiled_load"
@@ -203,7 +342,7 @@ impl Catalog {
         &self,
         spawn: &spawn_catalog::SpawnCatalog,
         collision: Option<&collision::CollisionWorld>,
-        objectives: &objective_catalog::ObjectiveCatalog,
+        engine_sha256: &str,
         items: &item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         let world = collision.ok_or("static_resupply_requires_collision")?;
@@ -214,12 +353,19 @@ impl Catalog {
             || profile.attacking_faction != self.attacking_faction
             || spawn.source_sha256() != Some(self.spawn_sha256.as_str())
             || world.source_sha256() != self.collision_sha256
-            || objectives.source().source_image_sha256 != self.source.retail_elf_sha256
+            || engine_sha256 != self.source.retail_elf_sha256
         {
             return Err("static_resupply_profile_source_mismatch");
         }
         items.retail_combat()?;
         Ok(())
+    }
+
+    /// The engine this catalog names, when it is of the level archive and CLV
+    /// a profile's own configuration names.
+    pub(crate) fn engine_of_level(&self, archive: &str, clv: &str) -> Option<&str> {
+        (self.source.level_archive_sha256 == archive && self.source.clv_sha256 == clv)
+            .then_some(self.source.retail_elf_sha256.as_str())
     }
 
     fn provider(&self, target: u32) -> Option<&Provider> {
@@ -318,7 +464,7 @@ impl<W: Write> Engine<W> {
                     .human_static_resupply
                     .as_deref()
             })
-            .or(self.sabotage_static_resupply.as_deref())
+            .or(self.profile_static_resupply.as_deref())
     }
 
     pub(super) fn plan_static_resupply(
@@ -624,6 +770,19 @@ pub(crate) mod tests {
                     "instance_sha256":hash,"parent_instance_sha256":hash,"prefab_path":[300+index,0]}
             })).collect::<Vec<_>>()
         })
+    }
+
+    /// A pinned 2.12 level's supply points, bound to the given spawn catalog
+    /// and collision world.
+    pub(crate) fn level_document(map: &str, spawns: &str, collision: &str) -> Value {
+        let row = V212_LEVELS.iter().find(|row| row.0 == map).unwrap();
+        let mut value = document_for(map, row.1, row.4 as u32);
+        value["spawn_sha256"] = json!(spawns);
+        value["collision_sha256"] = json!(collision);
+        value["source"]["retail_elf_sha256"] = json!(V212_ENGINE_SHA256);
+        value["source"]["level_archive_sha256"] = json!(row.2);
+        value["source"]["clv_sha256"] = json!(row.3);
+        value
     }
 
     fn parse(value: &Value) -> Result<Catalog, &'static str> {
@@ -1020,6 +1179,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn human_static_resupply_catalog_pins_2_12_levels_by_engine() {
+        let voz = V212_LEVELS
+            .iter()
+            .find(|row| row.0 == "mag_voz_final")
+            .unwrap();
+        let v212 = |count: u32| {
+            let mut value = document_for(voz.0, voz.1, count);
+            value["source"]["retail_elf_sha256"] = json!(V212_ENGINE_SHA256);
+            value["source"]["level_archive_sha256"] = json!(voz.2);
+            value["source"]["clv_sha256"] = json!(voz.3);
+            value
+        };
+        // 2.12 authors a twelfth VOZ provider; v1.0 has eleven.
+        assert!(parse(&v212(12)).is_ok());
+        assert!(parse(&v212(11)).is_err());
+        assert!(parse(&document_for(voz.0, voz.1, 12)).is_err());
+        assert!(parse(&document_for(voz.0, voz.1, 11)).is_ok());
+        for (key, value) in [
+            ("level_archive_sha256", "b".repeat(64)),
+            ("clv_sha256", "b".repeat(64)),
+        ] {
+            let mut moved = v212(12);
+            moved["source"][key] = json!(value);
+            assert!(parse(&moved).is_err(), "{key}");
+        }
+        let mut other_mode = v212(12);
+        other_mode["mode"] = json!(2);
+        assert!(parse(&other_mode).is_err());
+        for (map, mode, level, clv, count) in V212_LEVELS {
+            let mut value = document_for(map, mode, count as u32);
+            value["source"]["retail_elf_sha256"] = json!(V212_ENGINE_SHA256);
+            value["source"]["level_archive_sha256"] = json!(level);
+            value["source"]["clv_sha256"] = json!(clv);
+            assert!(parse(&value).is_ok(), "{map}");
+        }
+    }
+
+    #[test]
     fn human_static_resupply_catalog_rejects_unqualified_id_and_shape() {
         let mut invalid = document();
         invalid["providers"][0]["packed_target"] = json!(FAMILY_PREFIX | 1);
@@ -1140,7 +1337,7 @@ pub(crate) mod tests {
         for provider in catalog["providers"].as_array_mut().unwrap() {
             provider["percent_refresh_rate"] = json!(10.0);
         }
-        engine.sabotage_static_resupply = Some(Arc::new(parse(&catalog).unwrap()));
+        engine.profile_static_resupply = Some(Arc::new(parse(&catalog).unwrap()));
         dispatch(&mut engine, &request(0, FAMILY_PREFIX | 1), 1300).unwrap();
         assert_eq!(engine.active.as_ref().unwrap().static_resupply.len(), 1);
         let before_frames = engine.active.as_ref().unwrap().ordinary_shared_len();

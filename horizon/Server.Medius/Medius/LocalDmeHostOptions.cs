@@ -19,6 +19,13 @@ namespace Server.Medius
         /// <summary>The largest world this host may form. A profile above 64 Characters is offered
         /// only when it fits; human admission stays within <see cref="StartupPolicy"/>.</summary>
         public int WorldCapacity { get; }
+        /// <summary>The clients' wire protocol when it is not the application's legacy one: 1793 for
+        /// 2.12 clients, else null. It is named in configure_match and in the DME ProtocolInfo.</summary>
+        public uint? GameplayProtocol { get; init; }
+        /// <summary>Accept a worker that advertises only some ordered faction pairs for a mode (a test
+        /// world serving one map). A join from a faction no advertised pair of its mode includes is
+        /// refused with the ordinary no-world result. Off: every pair is required, as before.</summary>
+        public bool PartialFactionPairs { get; init; }
 
         public LocalDmeHostOptions(int applicationId, int gameType, int minimumPlayers, int maximumPlayers,
             int[] minimumPlayersPerTeam, int[] allowedFactions, IPAddress advertisedAddress, ushort gameTcpPort,
@@ -29,9 +36,7 @@ namespace Server.Medius
             if (advertisedAddress?.AddressFamily != AddressFamily.InterNetwork || advertisedAddress.Equals(IPAddress.Any) ||
                 advertisedAddress.GetAddressBytes()[0] >= 224 || gameTcpPort == 0)
                 throw new ArgumentException("Local gameplay requires a unicast IPv4 address and TCP port.");
-            var factions = allowedFactions == null ? new[] { 0, 1, 2 } : (int[])allowedFactions.Clone();
-            if (factions.Length == 0 || factions.Any(faction => faction < 0 || faction > 2) || factions.Distinct().Count() != factions.Length)
-                throw new ArgumentException("Allowed factions must contain distinct values in 0..2.", nameof(allowedFactions));
+            var factions = MagFactionAvailability.Normalize(allowedFactions);
             var minima = minimumPlayersPerTeam == null ? null : (int[])minimumPlayersPerTeam.Clone();
             StartupPolicy = new MagMatchStartupPolicy(minimumPlayers, maximumPlayers, minima);
             int supportedMaximum = LocalDmeHost.SupportedMaximumPlayers(applicationId, gameType, hasDominationProfiles: true);
@@ -55,7 +60,13 @@ namespace Server.Medius
             var network = MagNetworkSettings.FromEnvironment();
             return new LocalDmeHostOptions(settings.MagApplicationId, settings.MagGameType, settings.MagMinimumPlayers,
                 settings.MagMaximumPlayers, settings.MagMinimumPlayersPerTeam, settings.MagAllowedFactions,
-                network.Address, network.GameTcpPort);
+                network.Address, network.GameTcpPort)
+            {
+                GameplayProtocol = settings.MagApplicationId == 20231 && settings.MagProtocolVersion == 1793 ? 1793u : null,
+                // A 2.12 main world serves the pairs its worker advertises (Sabotage Valor and Raven
+                // against S.V.E.R.), as the 2.12 extra worlds do; v1.0 keeps requiring every pair.
+                PartialFactionPairs = settings.MagApplicationId == 20231 && settings.MagProtocolVersion == 1793,
+            };
         }
     }
 }

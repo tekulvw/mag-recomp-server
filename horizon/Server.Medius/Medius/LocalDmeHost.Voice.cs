@@ -9,10 +9,11 @@ namespace Server.Medius
     // In-match voice relay state for this world (docs/superpowers/specs/2026-11-25-voice-relay-design.md).
     // Off unless MAG_VOICE_RELAY=1 and the worker advertises voice_groups_v1. The table follows the
     // world stream. While the switch is on, the DME hands each group-addressed client send to Voice:
-    // it is parsed (VoiceGroupSend), decided (DecideVoiceRelay) and delivered in the listener form
+    // a voice packet is parsed (VoiceGroupSend), decided (DecideVoiceRelay) and delivered in the listener form
     // (VoiceListenerMessage) to each recipient, over its UDP channel when it has one and TCP
     // otherwise. A talker whose account holds an active voice mute or ban (VoiceSanctionCache) is
-    // dropped as muted. With the switch off the DME never calls Voice and group sends keep today's path.
+    // dropped as muted. With the switch off the DME never hands voice over and it keeps today's path.
+    // Squad requests share Voice and the table (LocalDmeHost.SquadRequests.cs).
     public sealed partial class LocalDmeHost
     {
         readonly VoiceRelayOptions _voiceRelayOptions = VoiceRelayOptions.Current;
@@ -24,9 +25,13 @@ namespace Server.Medius
         long _voiceCountersLoggedPackets;
         bool _supportsVoiceGroups;
         VoiceRelayTable _voiceTable;
+        bool _voiceNumberingWarned;
 
-        /// <summary>Ask the worker for voice_groups. Called with _gate held.</summary>
-        bool WantsVoiceGroups => _voiceRelayOptions.Enabled && _supportsVoiceGroups;
+        /// <summary>The relay group numbering this world's clients use (2.12 for protocol 1793).</summary>
+        VoiceGroupNumbering VoiceNumbering => VoiceGroupNumbering.ForProtocol(_options.GameplayProtocol);
+
+        /// <summary>Ask the worker for voice_groups, for voice or for squad requests. Called with _gate held.</summary>
+        bool WantsVoiceGroups => (_voiceRelayOptions.Enabled || _squadRequestOptions.Enabled) && _supportsVoiceGroups;
 
         /// <summary>The latest relay table, or null before the first voice_groups frame.</summary>
         public VoiceRelayTable VoiceTable { get { lock (_gate) return _voiceTable; } }
@@ -35,10 +40,20 @@ namespace Server.Medius
         public string VoiceCounters { get { lock (_gate) return _voiceCounters.ToString(); } }
 
         /// <summary>Keep the newest table. Called with _gate held, for each routed world frame in
-        /// stream order; each frame carries the full table.</summary>
+        /// stream order; each frame carries the full table. A table in another numbering than this
+        /// world's is refused and clears the table, so nothing is relayed on mismatched groups.</summary>
         void ApplyVoiceGroups(GameplayBridgeResponse reply)
         {
             if (reply?.VoiceGroups == null || !WantsVoiceGroups) return;
+            var numbering = reply.VoiceGroups.Numbering ?? VoiceGroupNumbering.V1;
+            if (numbering != VoiceNumbering)
+            {
+                if (!_voiceNumberingWarned)
+                    Logger.Warn($"Voice relay: {StreamScope} refused voice_groups numbered {numbering} for a {VoiceNumbering} world; relaying nothing.");
+                _voiceNumberingWarned = true;
+                _voiceTable = null;
+                return;
+            }
             _voiceTable = new VoiceRelayTable(reply.VoiceGroups);
         }
 
@@ -68,11 +83,15 @@ namespace Server.Medius
             }
         }
 
-        /// <summary>Relay one group-addressed send from <paramref name="talker"/>: a voice packet is
-        /// decided and its listener form queued for each recipient; anything else is dropped and
-        /// counted as malformed. Audio never reaches the gameplay bridge.</summary>
+        /// <summary>Relay one group-addressed send from <paramref name="talker"/>, told apart by its
+        /// message number, never by its group. A voice packet is decided and its listener form queued for
+        /// each recipient; a squad request goes to RelaySquadRequest; anything else is dropped and
+        /// counted by number and size. Neither reaches the gameplay bridge.</summary>
         public void Voice(DmeClient talker, string transport, byte rtType, byte[] body)
         {
+            if (!GroupSend.TryParse(body, out var send)) { NoteOtherGroupSend(-1, body?.Length ?? 0); return; }
+            if (send.Message == SquadRequestMessage.Type && _squadRequestOptions.Enabled) { RelaySquadRequest(talker, transport, body, send); return; }
+            if (send.Message != VoiceGroupSend.VoiceType) { NoteOtherGroupSend(send.Message, send.AppLength); return; }
             foreach (var (client, message) in PlanVoiceRelay(talker, body))
             {
                 if (client.Udp != null && client.RemoteUdpEndpoint != null) client.EnqueueUdp(message);
@@ -116,7 +135,8 @@ namespace Server.Medius
                 (_voiceCountersLoggedMs != long.MinValue && now - _voiceCountersLoggedMs < VoiceCountersIntervalMs)) return;
             _voiceCountersLoggedMs = now;
             _voiceCountersLoggedPackets = _voiceCounters.ReceivedPackets;
-            Logger.Info($"Voice relay: {StreamScope} tier={VoiceRelayOptions.Name(_voiceRelayOptions.Tier)} {_voiceCounters}");
+            Logger.Info($"Voice relay: {StreamScope} tier={VoiceRelayOptions.Name(_voiceRelayOptions.Tier)}" +
+                $"{(VoiceNumbering == VoiceGroupNumbering.V1 ? "" : $" numbering={VoiceNumbering}")} {_voiceCounters}");
         }
 
         /// <summary>A bound, admitted client of this world's live match. Called with _gate held.</summary>

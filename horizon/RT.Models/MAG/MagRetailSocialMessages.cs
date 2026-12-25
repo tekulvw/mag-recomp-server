@@ -39,6 +39,8 @@ namespace RT.Models.MAG
         public byte GameType { get; set; }
         public byte TrailingValue1 { get; set; } = 0xff;
         public byte TrailingValue2 { get; set; } = 0xff;
+        // Protocol 1793 appends a third trailing byte; 1740 never writes it.
+        public byte TrailingValue3 { get; set; } = 0xff;
 
         public static MagRetailPlayerGameInfoResponse NotInGame(uint accountId) =>
             new MagRetailPlayerGameInfoResponse { AccountId = accountId };

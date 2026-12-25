@@ -11,10 +11,20 @@ SPEC.loader.exec_module(PROJECTOR)
 
 
 class LeadershipRolePolicyTest(unittest.TestCase):
+    def test_rules_must_come_from_the_selected_source_sets_archive(self):
+        record = {"leadership_level": 1, "nominations": 1, "matches_since_last_command": 0}
+        v1_rules = self.rules(PlatoonLeader_LevelWeight=1, PlatoonLeader_MSLCWeight=1)
+        with self.assertRaisesRegex(ValueError, "rules are not from the retail-v2.12 game archive"):
+            PROJECTOR.project(v1_rules, record, platoon_only=True, source_set="retail-v2.12")
+        v212_rules = dict(v1_rules, source_archive_sha256=PROJECTOR.source_sets.identity("retail-v2.12", "game_archive"))
+        policy = PROJECTOR.project(v212_rules, record, platoon_only=True, source_set="retail-v2.12")
+        self.assertEqual(policy["platoon_election"], {"level_weight": 1.0, "mslc_weight": 1.0})
+
     def rules(self, **platoon_weights):
         return {
             "schema_version": 1,
             "application_id": 20231,
+            "source_archive_sha256": PROJECTOR.source_sets.identity("retail-v1.0", "game_archive"),
             "resources": {
                 PROJECTOR.MEMBER: {
                     "sha256": "a" * 64,

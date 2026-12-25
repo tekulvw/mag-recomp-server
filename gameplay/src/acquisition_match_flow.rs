@@ -72,7 +72,7 @@ impl<W: Write> Engine<W> {
             }
             None => {}
         }
-        next.scores = Some(round.points());
+        next.scores = Some(round.points().into());
         let mut effects = Vec::new();
         for (team, points) in bleed.into_iter().enumerate() {
             if let Some(points) = points {
@@ -189,7 +189,7 @@ mod tests {
         engine
             .tick_match_clock(Duration::from_millis(1200), 3)
             .unwrap();
-        assert_eq!(engine.round.scores, Some([1199, 0]));
+        assert_eq!(engine.round.scores, Some([1199, 0].into()));
         assert_eq!(
             engine.match_terminal.as_ref().unwrap().reason,
             "attacker_victory"
@@ -213,7 +213,7 @@ mod tests {
         engine
             .tick_match_clock(Duration::from_millis(3199), 4)
             .unwrap();
-        assert_eq!(engine.round.scores, Some([1199, 0]));
+        assert_eq!(engine.round.scores, Some([1199, 0].into()));
         assert!(!engine.round.outcome.as_ref().unwrap().finalized);
         engine
             .tick_match_clock(Duration::from_millis(3200), 4)
@@ -288,7 +288,7 @@ mod tests {
         engine
             .tick_match_clock(Duration::from_millis(3000), 3)
             .unwrap();
-        assert_eq!(engine.round.scores, Some([1200, 1000]));
+        assert_eq!(engine.round.scores, Some([1200, 1000].into()));
         let expired = engine.handle(
             crate::Request::Event {
                 v: BRIDGE_VERSION,
@@ -306,7 +306,7 @@ mod tests {
             3,
         );
         assert!(!expired.ok);
-        assert_eq!(engine.round.scores, Some([1200, 1000]));
+        assert_eq!(engine.round.scores, Some([1200, 1000].into()));
         let round = engine.acquisition_round.as_mut().unwrap();
         round
             .rates_mut()

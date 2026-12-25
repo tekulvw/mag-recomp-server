@@ -22,6 +22,50 @@ namespace Server.Medius
         public int HumanCapacity => AdvertisedHumanCapacity ?? MaximumPlayers;
         /// <summary>Humans one side admits.</summary>
         public int HumanTeamCapacity => AdvertisedHumanTeamCapacity ?? TeamCapacity;
+
+        /// <summary>Internal game type of Escalation, the one three-faction mode (2.12 game type 1, mask
+        /// <c>0x02</c>; see docs/three-team-design.md). v1.0 has no such game type.</summary>
+        public const int EscalationGameType = 4;
+        /// <summary>2.12 native type 3; separate from legacy Suppression (3).</summary>
+        public const int InterdictionGameType = 5;
+        /// <summary>The attacking and defending faction of a three-faction row, which has neither.</summary>
+        public const byte NoFaction = 255;
+
+        /// <summary>A three-faction row's faction for each team, in team (level slot) order: any order of
+        /// 0..2. Null on a two-faction row, which names <see cref="AttackingFaction"/> and
+        /// <see cref="DefendingFaction"/> instead.</summary>
+        public IReadOnlyList<byte> Factions { get; init; }
+        /// <summary>A three-faction row's home faction (the map's owner); null on a two-faction row.</summary>
+        public byte? OwnerFaction { get; init; }
+
+        /// <summary>A three-faction (Escalation) row.</summary>
+        public bool ThreeFaction => Factions != null;
+        /// <summary>Teams in the world: 2, or 3 for a three-faction row.</summary>
+        public int TeamCount => Factions?.Count ?? 2;
+        /// <summary>Each team's faction in team order: the pair (attacking first) or <see cref="Factions"/>.</summary>
+        public IReadOnlyList<byte> TeamFactions => Factions ?? new[] { AttackingFaction, DefendingFaction };
+        /// <summary>Whether a human of <paramref name="faction"/> plays in this world.</summary>
+        public bool Serves(byte faction) => TeamOf(faction) >= 0;
+        /// <summary>The team a faction plays on (the attacking side is team 0 of a pair), or -1.</summary>
+        public int TeamOf(byte faction)
+        {
+            if (Factions == null) return faction == AttackingFaction ? 0 : faction == DefendingFaction ? 1 : -1;
+            for (int team = 0; team < Factions.Count; team++) if (Factions[team] == faction) return team;
+            return -1;
+        }
+
+        /// <summary>A three-faction (Escalation) row. Its pair fields are <see cref="NoFaction"/>, so code
+        /// that knows only the pair never matches one of its factions.</summary>
+        public static MagMatchProfile ThreeFactions(string profileId, IReadOnlyList<byte> factions, byte ownerFaction,
+            int maximumPlayers, int teamCapacity, int? squadCapacity = null, IReadOnlyList<int> squadCounts = null,
+            int? botFillTotal = null, int? advertisedHumanCapacity = null, int? advertisedHumanTeamCapacity = null) =>
+            new(profileId, EscalationGameType, NoFaction, NoFaction, maximumPlayers, teamCapacity, squadCapacity, squadCounts,
+                botFillTotal, advertisedHumanCapacity, advertisedHumanTeamCapacity)
+            { Factions = factions == null ? null : Array.AsReadOnly(factions.ToArray()), OwnerFaction = ownerFaction };
+
+        /// <summary>A valid three-faction list: three distinct factions in 0..2, in any order.</summary>
+        public static bool ValidFactions(IReadOnlyList<byte> factions) =>
+            factions != null && factions.Count == 3 && factions.All(faction => faction < 3) && factions.Distinct().Count() == 3;
     }
 
     /// <summary>World size and human capacity bounds (the <c>world_capacity_v1</c> contract).</summary>
@@ -45,10 +89,10 @@ namespace Server.Medius
         public static bool IsLarge(int maximumPlayers, int teamCapacity) =>
             maximumPlayers > LegacyWorldCharacters || teamCapacity > LegacyTeamCharacters;
 
-        /// <summary>Human caps a row may advertise for its world size.</summary>
-        public static bool ValidHumanCaps(int maximumPlayers, int teamCapacity, int humans, int humansPerTeam) =>
+        /// <summary>Human caps a row may advertise for its world size (<paramref name="teams"/> teams).</summary>
+        public static bool ValidHumanCaps(int maximumPlayers, int teamCapacity, int humans, int humansPerTeam, int teams = 2) =>
             humansPerTeam >= 1 && humansPerTeam <= Math.Min(MaximumHumansPerTeam, teamCapacity) &&
-            humans >= humansPerTeam && humans <= Math.Min(Math.Min(MaximumHumans, maximumPlayers), 2 * humansPerTeam);
+            humans >= humansPerTeam && humans <= Math.Min(Math.Min(MaximumHumans, maximumPlayers), teams * humansPerTeam);
     }
     public sealed record MagQueuedHuman(string TicketId, int GameType, byte Faction, long Order, int Size = 1);
     public sealed record MagFactionSelection(MagMatchProfile Profile, IReadOnlyList<MagQueuedHuman> Players);
@@ -57,9 +101,14 @@ namespace Server.Medius
     /// persist the selected formation, and commit queue removal themselves.</summary>
     public static class MagFactionMatchmaking
     {
+        /// <param name="lastMaps">Turns on avoiding map repeats: the <see cref="MapKeys"/> key of the map each
+        /// ticket's human was last put on, by ticket; a human without one is absent. Null (the default) leaves
+        /// selection exactly as it is without the feature. It only narrows the choice between matches that can
+        /// form now (<see cref="AvoidRepeats"/>), so it never delays or refuses one.</param>
         public static MagFactionSelection Select(IReadOnlyList<MagQueuedHuman> waiting,
             IReadOnlyList<MagMatchProfile> profiles, int minimumPlayers, int maximumPlayers,
-            int[] minimumPerTeam, Func<int, int> nextRandom)
+            int[] minimumPerTeam, Func<int, int> nextRandom, bool preferQueuedOpponent = false, string pinnedProfileId = null,
+            IReadOnlyDictionary<string, string> lastMaps = null)
         {
             var ordered = ValidateWaiting(waiting);
             ValidateOptions(minimumPlayers, maximumPlayers, minimumPerTeam);
@@ -83,28 +132,125 @@ namespace Server.Medius
             var oldest = feasible.SelectMany(selection => selection.Players)
                 .OrderBy(player => player.Order).ThenBy(player => player.TicketId, StringComparer.Ordinal).First();
             var candidates = feasible.Where(selection => selection.Profile.GameType == oldest.GameType &&
-                (selection.Profile.AttackingFaction == oldest.Faction || selection.Profile.DefendingFaction == oldest.Faction)).ToArray();
-            var opponents = candidates.Select(selection => selection.Profile.AttackingFaction == oldest.Faction
-                ? selection.Profile.DefendingFaction : selection.Profile.AttackingFaction).Distinct().OrderBy(f => f).ToArray();
-            byte opponent = opponents[Draw(nextRandom, opponents.Length)];
-            // Draw roles independently of map/profile count. Multiple maps with
-            // the same ordered factions use the first feasible supplied profile.
-            var orientations = candidates.Where(selection => selection.Profile.AttackingFaction == opponent ||
-                    selection.Profile.DefendingFaction == opponent)
+                selection.Profile.Serves(oldest.Faction)).ToArray();
+            // A development pin (MagDevelopmentProfilePins) forms its profile whenever that profile serves the
+            // oldest human's faction and can form now; otherwise the ordinary choice below applies.
+            if (pinnedProfileId != null &&
+                candidates.FirstOrDefault(selection => selection.Profile.ProfileId == pinnedProfileId) is { } pinned)
+                return pinned;
+            var maps = lastMaps == null ? null : MapKeys(profiles);
+            // A three-faction world has every faction on its own team: no opponent to draw and no
+            // orientation. Its game type has only three-faction rows, so the choice is the map, at random.
+            if (candidates[0].Profile.ThreeFaction)
+            {
+                candidates = AvoidRepeats(candidates, oldest, lastMaps, maps);
+                return candidates[Draw(nextRandom, candidates.Length)];
+            }
+            byte Opponent(MagFactionSelection selection) => selection.Profile.AttackingFaction == oldest.Faction
+                ? selection.Profile.DefendingFaction : selection.Profile.AttackingFaction;
+            byte[] Opponents() => candidates.Select(Opponent).Distinct().OrderBy(f => f).ToArray();
+            // A faction with humans waiting is chosen before map repeats are looked at: humans meeting
+            // humans matters more than a new map. Only a drawn opponent may be narrowed by the map.
+            byte? queued = preferQueuedOpponent ? QueuedOpponent(ordered, oldest.GameType, Opponents()) : null;
+            if (queued is byte waitingFaction) candidates = candidates.Where(selection => Opponent(selection) == waitingFaction).ToArray();
+            candidates = AvoidRepeats(candidates, oldest, lastMaps, maps);
+            var opponents = Opponents();
+            byte opponent = queued ?? opponents[Draw(nextRandom, opponents.Length)];
+            // Draw roles independently of map/profile count.
+            var orientations = candidates.Where(selection => Opponent(selection) == opponent)
                 .GroupBy(selection => selection.Profile.AttackingFaction == oldest.Faction)
-                .OrderByDescending(group => group.Key).Select(group => group.First()).ToArray();
-            return orientations[Draw(nextRandom, orientations.Length)];
+                .OrderByDescending(group => group.Key).Select(group => group.ToArray()).ToArray();
+            var rows = orientations[Draw(nextRandom, orientations.Length)];
+            // Several maps with the same ordered factions: the first feasible supplied profile, or, when
+            // avoiding repeats, a random one, so that every map the operator supplies is played.
+            return lastMaps == null || rows.Length == 1 ? rows[0] : rows[Draw(nextRandom, rows.Length)];
         }
 
-        /// <summary>Human total required to form a new match on this profile.</summary>
-        public static int FormationMinimum(MagMatchProfile profile, int configured) =>
-            profile?.BotFill == true ? Math.Max(1, configured) : Math.Max(2, configured);
+        /// <summary>Which map each profile plays, by profile id: equal keys are the same map. A worker's row does
+        /// not name its map, so the key comes from what it does say. A pair row's defender is always the map's
+        /// home faction (the worker derives it from the map's owner), so its map is the home map of that faction in that
+        /// mode, whichever faction attacks. When a mode has several rows for one ordered pair they are different
+        /// maps, told apart by their position among that pair's rows; workers list the maps in one order. A
+        /// three-faction row is one map, named by its profile id.</summary>
+        public static IReadOnlyDictionary<string, string> MapKeys(IReadOnlyList<MagMatchProfile> profiles)
+        {
+            ArgumentNullException.ThrowIfNull(profiles);
+            var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+            var rowsOfPair = new Dictionary<(int, byte, byte), int>();
+            foreach (var profile in profiles)
+            {
+                if (profile.ThreeFaction) { keys.Add(profile.ProfileId, $"{profile.GameType}:{profile.ProfileId}"); continue; }
+                var pair = (profile.GameType, profile.AttackingFaction, profile.DefendingFaction);
+                rowsOfPair.TryGetValue(pair, out int position);
+                rowsOfPair[pair] = position + 1;
+                keys.Add(profile.ProfileId, $"{profile.GameType}:home{profile.DefendingFaction}:{position}");
+            }
+            return keys;
+        }
 
-        /// <summary>Per-side human minima required to form a new match on this profile.</summary>
+        /// <summary>The candidates whose map is not the one the oldest human was last put on, and of those the
+        /// ones that repeat a map for the fewest others they would seat. All candidates when every one repeats
+        /// (or <paramref name="lastMaps"/> is null). A candidate that would seat fewer humans than another is
+        /// not taken for its map: nobody is left waiting to avoid a repeat.</summary>
+        static MagFactionSelection[] AvoidRepeats(MagFactionSelection[] candidates, MagQueuedHuman oldest,
+            IReadOnlyDictionary<string, string> lastMaps, IReadOnlyDictionary<string, string> maps)
+        {
+            if (lastMaps == null) return candidates;
+            int Repeated(MagFactionSelection selection, IEnumerable<MagQueuedHuman> players) => players
+                .Where(player => lastMaps.TryGetValue(player.TicketId, out var last) && last == maps[selection.Profile.ProfileId])
+                .Sum(player => player.Size);
+            int Seated(MagFactionSelection selection) => selection.Players.Sum(player => player.Size);
+            int seated = candidates.Max(Seated);
+            var fresh = candidates.Where(selection => Seated(selection) == seated && Repeated(selection, new[] { oldest }) == 0).ToArray();
+            if (fresh.Length == 0) return candidates;
+            int fewest = fresh.Min(selection => Repeated(selection, selection.Players));
+            return fresh.Where(selection => Repeated(selection, selection.Players) == fewest).ToArray();
+        }
+
+        /// <summary>Of the opponent factions a formation may face, the one with the most humans queued for the
+        /// mode, the older queue on a tie; null when none has a queued human (the opponent is then drawn).
+        /// 2.12 local worlds use it, so a human whose faction several attackers share (S.V.E.R. on Sabotage)
+        /// is matched against a faction that is waiting rather than one nobody queued for.</summary>
+        static byte? QueuedOpponent(MagQueuedHuman[] ordered, int gameType, IReadOnlyList<byte> opponents)
+        {
+            byte? best = null;
+            int bestSize = 0, bestFirst = int.MaxValue;
+            foreach (byte faction in opponents)
+            {
+                int size = 0, first = int.MaxValue;
+                for (int i = 0; i < ordered.Length; i++)
+                {
+                    if (ordered[i].GameType != gameType || ordered[i].Faction != faction) continue;
+                    size += ordered[i].Size;
+                    first = Math.Min(first, i);
+                }
+                if (size > bestSize || (size == bestSize && size > 0 && first < bestFirst))
+                { best = faction; bestSize = size; bestFirst = first; }
+            }
+            return best;
+        }
+
+        /// <summary>Human total required to form a new match on this profile: one per team unless the
+        /// worker fills it with bots, then one.</summary>
+        public static int FormationMinimum(MagMatchProfile profile, int configured) =>
+            profile?.BotFill == true ? Math.Max(1, configured) : Math.Max(profile?.TeamCount ?? 2, configured);
+
+        /// <summary>Per-team human minima required to form a new match on this profile, in team order: the
+        /// operator's minima (<see cref="TeamMinima"/>), at least one each unless the worker fills the profile
+        /// with bots.</summary>
         public static int[] FormationMinima(MagMatchProfile profile, IReadOnlyList<int> configured) =>
-            profile?.BotFill == true
-                ? new[] { Math.Max(0, configured[0]), Math.Max(0, configured[1]) }
-                : new[] { Math.Max(1, configured[0]), Math.Max(1, configured[1]) };
+            TeamMinima(profile, configured).Select(minimum => Math.Max(profile?.BotFill == true ? 0 : 1, minimum)).ToArray();
+
+        /// <summary>The operator's minima in this profile's team order. A pair's are per role (attacking,
+        /// defending) and stay as given. A three-faction world's are per faction (0 Valor, 1 Raven,
+        /// 2 S.V.E.R.), because each map puts the factions in its own team slots; team t takes the minimum
+        /// of the faction it plays. Without a profile they stay as given.</summary>
+        public static int[] TeamMinima(MagMatchProfile profile, IReadOnlyList<int> configured)
+        {
+            ArgumentNullException.ThrowIfNull(configured);
+            if (profile?.ThreeFaction != true || configured.Count != 3) return configured.ToArray();
+            return profile.Factions.Select(faction => configured[faction]).ToArray();
+        }
 
         /// <summary>Select oldest eligible humans for an already fixed pair.
         /// Unlike new formation, one human may late join either configured side.</summary>
@@ -121,18 +267,23 @@ namespace Server.Medius
             int minimumPlayers, int maximumPlayers, int[] minima)
         {
             int maximum = Math.Min(maximumPlayers, profile.HumanCapacity);
-            if (minimumPlayers > maximum || (long)minima[0] + minima[1] > maximum ||
+            // Minima name one entry per team; a world of another team count cannot form under them.
+            if (minima.Length != profile.TeamCount || minimumPlayers > maximum || minima.Sum(minimum => (long)minimum) > maximum ||
                 minima.Any(minimum => minimum > profile.HumanTeamCapacity)) return null;
-            var eligible = ordered.Where(player => player.GameType == profile.GameType &&
-                (player.Faction == profile.AttackingFaction || player.Faction == profile.DefendingFaction)).ToArray();
+            var eligible = ordered.Where(player => player.GameType == profile.GameType && profile.Serves(player.Faction)).ToArray();
             if (eligible.Any(player => player.Size != 1))
+            {
+                // Parties reach only registry worlds, which serve two teams.
+                if (profile.ThreeFaction)
+                    throw new InvalidOperationException("Three-faction matchmaking places solo humans only.");
                 return GroupedCohort(eligible, profile, minimumPlayers, maximum, minima);
+            }
 
-            var roles = new[] { profile.AttackingFaction, profile.DefendingFaction };
+            var roles = profile.TeamFactions;
             var selected = new List<MagQueuedHuman>();
             var ids = new HashSet<string>(StringComparer.Ordinal);
-            var counts = new int[2];
-            for (int team = 0; team < 2; team++)
+            var counts = new int[roles.Count];
+            for (int team = 0; team < roles.Count; team++)
             {
                 var required = eligible.Where(player => player.Faction == roles[team]).Take(minima[team]).ToArray();
                 if (required.Length < minima[team]) return null;
@@ -143,7 +294,7 @@ namespace Server.Medius
             foreach (var player in eligible)
             {
                 if (selected.Count >= maximum) break;
-                int team = player.Faction == profile.AttackingFaction ? 0 : 1;
+                int team = profile.TeamOf(player.Faction);
                 if (counts[team] >= profile.HumanTeamCapacity || !ids.Add(player.TicketId)) continue;
                 selected.Add(player);
                 counts[team]++;
@@ -231,37 +382,48 @@ namespace Server.Medius
             if (waiting == null) throw new ArgumentNullException(nameof(waiting));
             var ids = new HashSet<string>(StringComparer.Ordinal);
             foreach (var player in waiting)
-                if (player == null || string.IsNullOrWhiteSpace(player.TicketId) || player.GameType < 0 ||
-                    player.GameType > 2 || player.Faction > 2 || player.Size < 1 || player.Size > 32 || !ids.Add(player.TicketId))
-                    throw new ArgumentException("Human tickets require unique identities, mode 0..2 and saved faction 0..2.", nameof(waiting));
+                if (player == null || string.IsNullOrWhiteSpace(player.TicketId) || !MatchmadeMode(player.GameType) ||
+                    player.Faction > 2 || player.Size < 1 || player.Size > 32 || !ids.Add(player.TicketId))
+                    throw new ArgumentException("Human tickets require unique identities, mode 0..2, 4 or 5 and saved faction 0..2.", nameof(waiting));
             return waiting.OrderBy(player => player.Order).ThenBy(player => player.TicketId, StringComparer.Ordinal).ToArray();
         }
+
+        /// <summary>Game types faction matchmaking forms: the two-faction modes 0..2/5 and three-faction Escalation.</summary>
+        static bool MatchmadeMode(int gameType) => gameType is >= 0 and <= 2 || gameType == MagMatchProfile.EscalationGameType || gameType == MagMatchProfile.InterdictionGameType;
+
+        // A pair row: two different factions, modes 0..2/5. A three-faction row: Escalation only, three
+        // distinct factions in any order, an owner faction and no pair.
+        static bool ValidSides(MagMatchProfile profile) => profile.ThreeFaction
+            ? profile.GameType == MagMatchProfile.EscalationGameType && MagMatchProfile.ValidFactions(profile.Factions) &&
+                profile.OwnerFaction is < 3 && profile.AttackingFaction == MagMatchProfile.NoFaction &&
+                profile.DefendingFaction == MagMatchProfile.NoFaction
+            : (profile.GameType is >= 0 and <= 2 || profile.GameType == MagMatchProfile.InterdictionGameType) && profile.OwnerFaction == null && profile.AttackingFaction <= 2 &&
+                profile.DefendingFaction <= 2 && profile.AttackingFaction != profile.DefendingFaction;
 
         static void ValidateProfile(MagMatchProfile profile)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
-            if (string.IsNullOrWhiteSpace(profile.ProfileId) || profile.GameType < 0 || profile.GameType > 2 ||
-                profile.AttackingFaction > 2 || profile.DefendingFaction > 2 ||
-                profile.AttackingFaction == profile.DefendingFaction || profile.MaximumPlayers < 1 ||
+            if (string.IsNullOrWhiteSpace(profile.ProfileId) || !ValidSides(profile) || profile.MaximumPlayers < 1 ||
                 profile.MaximumPlayers > MagWorldCapacity.MaximumWorldCharacters || profile.TeamCapacity < 1 ||
                 profile.TeamCapacity > MagWorldCapacity.MaximumTeamCharacters ||
+                (profile.GameType == MagMatchProfile.InterdictionGameType && (profile.MaximumPlayers > 128 || profile.TeamCapacity > 64)) ||
                 profile.AdvertisedHumanCapacity.HasValue != profile.AdvertisedHumanTeamCapacity.HasValue ||
                 (profile.LargeWorld && !profile.AdvertisedHumanCapacity.HasValue) ||
                 (profile.AdvertisedHumanCapacity.HasValue && !MagWorldCapacity.ValidHumanCaps(profile.MaximumPlayers,
-                    profile.TeamCapacity, profile.AdvertisedHumanCapacity.Value, profile.AdvertisedHumanTeamCapacity.Value)) ||
+                    profile.TeamCapacity, profile.AdvertisedHumanCapacity.Value, profile.AdvertisedHumanTeamCapacity.Value, profile.TeamCount)) ||
                 (profile.SquadCapacity.HasValue && (profile.SquadCapacity < 1 || profile.SquadCapacity > profile.TeamCapacity)) ||
-                (profile.SquadCounts != null && (profile.SquadCounts.Count != 2 || profile.SquadCounts.Any(n => n < 1 || n > 32))) ||
+                (profile.SquadCounts != null && (profile.SquadCounts.Count != profile.TeamCount || profile.SquadCounts.Any(n => n < 1 || n > 32))) ||
                 (profile.BotFillTotal.HasValue && (profile.BotFillTotal < 2 || profile.BotFillTotal > profile.MaximumPlayers)))
-                throw new ArgumentException("Profiles require an identity, mode 0..2, opposing factions and bounded capacities.", nameof(profile));
+                throw new ArgumentException("Profiles require an identity, mode 0..2/5 with opposing factions (or Escalation with three), and bounded capacities.", nameof(profile));
         }
 
         static void ValidateOptions(int minimumPlayers, int maximumPlayers, int[] minimumPerTeam)
         {
             if (minimumPerTeam == null) throw new ArgumentNullException(nameof(minimumPerTeam));
             if (minimumPlayers < 1 || maximumPlayers < minimumPlayers || maximumPlayers > 64 ||
-                minimumPerTeam.Length != 2 || minimumPerTeam.Any(n => n < 0 || n > maximumPlayers) ||
-                (long)minimumPerTeam[0] + minimumPerTeam[1] > maximumPlayers)
-                throw new ArgumentException("Match minima and maximum must fit the bounded total and two nonnegative role minima.");
+                minimumPerTeam.Length is not (2 or 3) || minimumPerTeam.Any(n => n < 0 || n > maximumPlayers) ||
+                minimumPerTeam.Sum(n => (long)n) > maximumPlayers)
+                throw new ArgumentException("Match minima and maximum must fit the bounded total and two or three nonnegative team minima.");
         }
 
         static int Draw(Func<int, int> nextRandom, int count)

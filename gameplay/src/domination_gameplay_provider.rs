@@ -44,7 +44,12 @@ impl World {
         items: &crate::item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         if let Some(catalog) = &self.state.human_static_resupply {
-            catalog.bind(spawns, collision, &self.state.objectives, items)?;
+            catalog.bind(
+                spawns,
+                collision,
+                &self.state.objectives.source().source_image_sha256,
+                items,
+            )?;
         }
         Ok(())
     }
@@ -190,6 +195,7 @@ impl World {
         self.state.collisions = (*self.state.initial_collisions).clone();
         self.state.area = AreaDamageState::default();
         self.state.vehicle_waves = None;
+        self.state.published_vehicle_deadlines.clear();
         self.state.last_ground_update = None;
         self.state.ability_enabled = [u16::MAX; 8];
         self.state.assignments = std::array::from_fn(|i| {
@@ -276,6 +282,9 @@ pub(crate) struct State {
     pub(crate) ground_capabilities: Arc<[(u16, ground::Capabilities)]>,
     pub(crate) ground_material_penetration: f32,
     pub(crate) vehicle_waves: Option<crate::acquisition_vehicle_waves::VehicleWaves>,
+    /// The vehicle-wave deadlines each 2.12 player last received, by
+    /// reservation and team, so a deadline goes out once per change.
+    pub(crate) published_vehicle_deadlines: BTreeMap<(String, u8), u32>,
     pub(crate) last_ground_update: Option<Duration>,
     pub(crate) known_empty_vehicle_spawns: Arc<BTreeSet<u16>>,
     pub(crate) disabled_helo_spawns: Arc<BTreeSet<u16>>,
@@ -528,10 +537,15 @@ pub(crate) fn retire_destroyed_hospital_spawns(
 
 impl<W: Write> Provider<'_, W> {
     fn prepare_hospital_damage_presence(&mut self) -> Result<(), &'static str> {
+        let turret_only = self.engine.hospital_turret_wreck();
+        let wire = self.engine.turret_wreck_wire();
         let Some(bunkers) = self.bunkers.as_mut() else {
             return Ok(());
         };
-        for (update, attribution) in bunkers.advance_domination_hospital_damage(self.now)? {
+        bunkers.set_wreck_wire(wire);
+        for (update, attribution) in
+            bunkers.advance_domination_hospital_damage_with(self.now, turret_only)?
+        {
             self.stage_hospital_update(update, attribution)?;
         }
         Ok(())
@@ -542,11 +556,21 @@ impl<W: Write> Provider<'_, W> {
         update: crate::structures::HospitalUpdate,
         damage_id: u32,
     ) -> Result<(), &'static str> {
+        self.stage_hospital_update_with(update, damage_id)
+    }
+
+    /// [`Self::stage_hospital_update`] with `attacker` as the source of the
+    /// killed occupants and the destroy blast.
+    fn stage_hospital_update_with(
+        &mut self,
+        update: crate::structures::HospitalUpdate,
+        occupant_attacker: u32,
+    ) -> Result<(), &'static str> {
         let mut bunkers = self
             .bunkers
             .take()
             .ok_or("domination_hospital_world_required")?;
-        let result = self.stage_hospital_presence(&mut bunkers, update, damage_id);
+        let result = self.stage_hospital_presence(&mut bunkers, update, occupant_attacker);
         self.bunkers = Some(bunkers);
         result
     }
@@ -555,13 +579,14 @@ impl<W: Write> Provider<'_, W> {
         &mut self,
         bunkers: &mut BunkerWorld,
         update: crate::structures::HospitalUpdate,
-        damage_id: u32,
+        occupant_attacker: u32,
     ) -> Result<(), &'static str> {
-        if update.kills_occupants() {
+        if update.kills_occupants() || update.kills_gunner() {
             let previous = self.engine.bunker_world.replace(bunkers.clone());
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),
-                damage_id,
+                occupant_attacker,
+                (!update.kills_occupants()).then_some(0),
                 self.native,
                 self.now,
             );
@@ -618,11 +643,14 @@ impl<W: Write> Provider<'_, W> {
                 std::mem::replace(&mut self.engine.ground_runtime, self.ground.clone());
             let previous_bunkers = self.engine.bunker_world.replace(bunkers.clone());
             let result = (|| {
+                // On 2.12 the destroy blast is the completing player's, like
+                // the occupant kills (`occupant_attacker`); otherwise the
+                // objective's.
                 let work = self.engine.collect_domination_blast(
                     BlastSource::Hospital {
                         body_id: 0x0d80_0000 | u32::from(update.object_index()),
                     },
-                    damage_id,
+                    occupant_attacker,
                     blast,
                     BlastCollision {
                         filter_rows: &self.state.filter_rows,
@@ -1183,7 +1211,11 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
         Ok(())
     }
 
-    fn prepare_vehicles(&mut self, requests: &[VehicleRequest]) -> Result<(), &'static str> {
+    fn prepare_vehicles(
+        &mut self,
+        requests: &[VehicleRequest],
+        completer: Option<u16>,
+    ) -> Result<(), &'static str> {
         for request in requests {
             let spawn = request.point.native_id as u16;
             if self.state.known_empty_vehicle_spawns.contains(&spawn) {
@@ -1228,7 +1260,19 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
                 request.hook == VehicleHook::OnFspActivate,
                 damage_id,
             )?;
-            self.stage_hospital_update(update, damage_id)?;
+            // 2.12: the occupants of a hospital destroyed by its objective are
+            // killed by the player who completed it (kill feed and credit),
+            // not by the objective, which credits each victim with itself.
+            let occupant_attacker = match completer {
+                Some(player)
+                    if request.hook == VehicleHook::OnFspDeactivate
+                        && self.engine.v212.is_some() =>
+                {
+                    0x0380_0000 | u32::from(player)
+                }
+                _ => damage_id,
+            };
+            self.stage_hospital_update_with(update, occupant_attacker)?;
         }
         Ok(())
     }
@@ -1433,6 +1477,15 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
             Ability::GasBombardment => 4,
             Ability::StrafingRun => 5,
             Ability::GuidedArtillery => 6,
+            // 2.12's two new abilities: their numbers are not known and no
+            // server feature reads them, so the toggle is only recorded.
+            Ability::MortarBarrage | Ability::ReconUav => {
+                self.audit.push(
+                    json!({"op":"domination_ability_unmodelled","platoon":platoon,
+                    "ability":format!("{ability:?}"),"enabled":enabled}),
+                );
+                return Ok(());
+            }
         };
         let mask = self
             .state
@@ -2359,5 +2412,49 @@ impl<W: Write> Engine<W> {
             )?;
         }
         Ok(messages)
+    }
+}
+
+#[cfg(test)]
+impl<W: Write> Engine<W> {
+    /// One motor-pool vehicle hook, as an objective's state change runs it.
+    /// Installs the vehicles and character effects it leaves.
+    pub(crate) fn run_motor_pool_hook(
+        &mut self,
+        hook: VehicleHook,
+        point: crate::domination_fsp::SpawnIdentity,
+        now: Duration,
+    ) -> Result<bool, &'static str> {
+        let state = self
+            .domination_gameplay
+            .as_ref()
+            .ok_or("domination_gameplay_required")?
+            .state
+            .clone();
+        let ground = self.ground_runtime.clone();
+        let mut native = self.owned_acquisition_characters();
+        let mut provider = Provider {
+            engine: self,
+            native: &mut native,
+            state,
+            bunkers: None,
+            ground,
+            phase: MatchPhase::Playing,
+            now,
+            audit: Vec::new(),
+            messages: Vec::new(),
+            packets: Vec::new(),
+        };
+        let handled = provider.prepare_ground_vehicle(
+            VehicleRequest {
+                point,
+                objective_token: 10,
+                hook,
+            },
+            0x0c80_0000,
+        )?;
+        let ground = provider.ground;
+        self.ground_runtime = ground;
+        Ok(handled)
     }
 }

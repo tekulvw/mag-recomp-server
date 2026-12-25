@@ -1398,12 +1398,13 @@ impl Runtime {
             .setup
             .bindings
             .plan_fsp(token, spawn, entry.delta.state_actor.state)?;
+        let completer = demolition_character(&entry, frame.engine);
         let (spawns, ()) = fsp::stage_spawn_effects(frame.spawns, &plan)?.complete(|requests| {
             for &request in requests {
                 if spawn.vehicle {
                     frame.stage_vehicle(request, entry.delta.object_index)?;
                 } else {
-                    frame.stage_hospital(request, entry.delta.object_index)?;
+                    frame.stage_hospital(request, entry.delta.object_index, completer)?;
                 }
             }
             Ok(())
@@ -1411,6 +1412,25 @@ impl Runtime {
         *frame.spawns = spawns;
         Ok(())
     }
+}
+
+/// The character index a structural entry's kills belong to: the human who
+/// armed it (the native reward actor), else the bot whose plant armed it
+/// while that bot's allocation is unchanged, else the entry's wire actor. A
+/// fuse completion carries no wire actor, so before this a bot-armed hospital
+/// credited each occupant with killing itself.
+fn demolition_character<W: Write>(entry: &NativeEntry, engine: &crate::Engine<W>) -> Option<u16> {
+    let human = entry.reward_actor.filter(|actor| *actor != u16::MAX);
+    let bot = entry.bot_plant.and_then(|plant| {
+        engine
+            .bot_registry
+            .bots
+            .get(&plant.player)
+            .filter(|bot| bot.allocation_generation == plant.allocation)
+            .map(|_| plant.player)
+    });
+    let wire = Some(entry.delta.state_actor.actor_index).filter(|actor| *actor != u16::MAX);
+    human.or(bot).or(wire)
 }
 
 impl<W: Write> Frame<'_, W> {
@@ -1434,10 +1454,16 @@ impl<W: Write> Frame<'_, W> {
     /// its seated occupants through the shared character pipeline, and
     /// activation restores it. Points without a bound emplacement have no
     /// vehicle work.
+    ///
+    /// `completer` is the objective entry's actor, if any. On 2.12 the
+    /// occupants of a hospital its objective destroys are killed by that
+    /// player (kill feed and credit), as in Domination; the objective handle
+    /// is not a character, so it would credit each victim with itself.
     fn stage_hospital(
         &mut self,
         request: fsp::VehicleRequest,
         objective: u16,
+        completer: Option<u16>,
     ) -> Result<(), &'static str> {
         let spawn = request.point.native_id as u16;
         // Stage a copy of the emplacements only once a bound one changes.
@@ -1460,10 +1486,17 @@ impl<W: Write> Frame<'_, W> {
         let damage_id = 0x0c80_0000 | u32::from(objective);
         let update = hospitals.apply_hospital_cycle(spawn, operational, damage_id)?;
         if update.kills_occupants() {
+            let occupant_attacker = match completer {
+                Some(player) if !operational && self.engine.v212.is_some() => {
+                    0x0380_0000 | u32::from(player)
+                }
+                _ => damage_id,
+            };
             let previous = self.engine.bunker_world.replace(hospitals.clone());
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),
-                damage_id,
+                occupant_attacker,
+                None,
                 self.native,
                 self.now,
             );

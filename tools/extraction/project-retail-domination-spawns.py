@@ -3,6 +3,11 @@
 
 The projection moves indices only. Spawn eligibility, positions and authored
 active state still come from the existing profile.
+
+`--source-set` (required): retail-v1.0 reads the v1.0 family-35 load proof and its
+factory proof. retail-v2.12 reads the 2.12 pool-census spawn layer (`--pool-bindings`,
+`mag_v212_spawn_pool_bindings`) and installs its indices on a 2.12 base catalog through
+build-retail-spawn-catalog.py's census binding.
 """
 import argparse
 from collections import Counter
@@ -10,8 +15,13 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+import v212_census  # noqa: E402
+
 COMMON = runpy.run_path(str(TOOLS / 'project-retail-acquisition-initial-objectives.py'))
 BUILDER = runpy.run_path(str(TOOLS / 'build-retail-spawn-catalog.py'))
 RETAIL_SHA = COMMON['RETAIL_SHA']
@@ -184,20 +194,50 @@ def project(spawn_bytes, proof_bytes, factory_bytes):
     return catalog
 
 
+def project_v212(spawn_bytes, layer_bytes):
+    """2.12: the census indices on a 2.12 Domination base catalog (no forward rules here)."""
+    require(len(spawn_bytes) <= 1_048_576, 'Input exceeds bound')
+    catalog = json.loads(spawn_bytes)
+    require(catalog['format'] == 'mag_spawn_catalog' and catalog['schema_version'] == 1
+            and catalog['match_profile']['game_type'] == 2 and len(catalog['maps']) == 1
+            and catalog['maps'][0]['name'] in MAPS and not catalog['maps'][0].get('forward_spawns'),
+            'Require an explicit 2.12 Domination spawn profile')
+    binding = v212_census.spawn_pool(layer_bytes, catalog['maps'][0]['name'])
+    try:
+        return BUILDER['bind_pool'](catalog, binding)
+    except SystemExit as error:
+        raise ValueError(str(error)) from error
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('spawn-catalog', 'bindings', 'factory-proof', 'native-elf', 'output'):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
+    for name in ('spawn-catalog', 'native-elf', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    for name, text in (('bindings', 'v1.0: family-35 initial load proof'), ('factory-proof', 'v1.0: factory proof'),
+                       ('pool-bindings', '2.12: mag_v212_spawn_pool_bindings layer')):
+        parser.add_argument('--' + name, type=Path, help=text)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    v212 = args.source_set == source_sets.V212
+    v1_inputs = [args.bindings, args.factory_proof]
+    if (v212 and (args.pool_bindings is None or any(v1_inputs))) or (
+            not v212 and (args.pool_bindings is not None or not all(v1_inputs))):
+        parser.error('retail-v1.0 needs --bindings and --factory-proof; retail-v2.12 needs --pool-bindings only')
     try:
+        inputs = [args.spawn_catalog, args.native_elf, *([args.pool_bindings] if v212 else v1_inputs)]
         output = args.output.resolve()
-        require(not output.is_relative_to(TOOLS.parents[1]) and output not in {
-            path.resolve() for path in (args.spawn_catalog, args.bindings, args.factory_proof, args.native_elf)
-        }, 'Output must be outside the source checkout and inputs')
+        require(not output.is_relative_to(TOOLS.parents[1]) and output not in {path.resolve() for path in inputs},
+                'Output must be outside the source checkout and inputs')
         with args.native_elf.open('rb') as image:
-            require(hashlib.file_digest(image, 'sha256').hexdigest() == RETAIL_SHA, 'Wrong original retail ELF')
-        raw = encode(project(args.spawn_catalog.read_bytes(), args.bindings.read_bytes(), args.factory_proof.read_bytes()))
+            engine = hashlib.file_digest(image, 'sha256').hexdigest()
+        if v212:
+            require(engine == source_sets.identity(source_sets.V212, 'engine'), 'Wrong 2.12 retail ELF')
+            raw = encode(project_v212(args.spawn_catalog.read_bytes(), args.pool_bindings.read_bytes()))
+        else:
+            require(engine == RETAIL_SHA, 'Wrong original retail ELF')
+            raw = encode(project(args.spawn_catalog.read_bytes(), args.bindings.read_bytes(),
+                                 args.factory_proof.read_bytes()))
         if args.check:
             require(args.output.read_bytes() == raw, 'Spawn profiles differ from reproduction')
         else:

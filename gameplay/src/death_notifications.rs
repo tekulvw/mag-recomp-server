@@ -382,6 +382,30 @@ impl<W: Write> Engine<W> {
         .map(Some)
     }
 
+    /// Whoever left the world (`world_bounds`) died by its own hand, on foot.
+    /// Without the retail body catalog the death has no notice.
+    pub(crate) fn plan_out_of_bounds_death(
+        &self,
+        world: u32,
+        victim: u16,
+        source_type: u32,
+    ) -> Result<Option<CharacterEffectNotice>, &'static str> {
+        if self.wire_profile.application_id() != 20231 || self.item_catalog.retail_combat().is_err()
+        {
+            return Ok(None);
+        }
+        self.character_effect_notice(CharacterEffectNoticeRequest {
+            world,
+            victim,
+            attacker: 0x0380_0000 | u32::from(victim),
+            source_type,
+            source_index: -1,
+            location: 0,
+            mounted: protocol::VictimWasMounted::NoAssociatedVehicle,
+        })
+        .map(Some)
+    }
+
     /// A queued projectile keeps the admitted launch equipment, even after an
     /// equipment change, death or respawn of the same owning allocation.
     pub(crate) fn plan_rocket_death_notice(

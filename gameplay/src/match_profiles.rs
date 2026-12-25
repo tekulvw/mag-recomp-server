@@ -1,5 +1,6 @@
 //! Explicit preloaded worlds for one idle, formation-selected retail worker.
 //! Catalogs stay external; selecting never performs disk I/O.
+use crate::teams::{ESCALATION_GAME_TYPE, PerTeam, TeamCount};
 use crate::*;
 use std::{
     collections::BTreeMap,
@@ -17,14 +18,25 @@ const MAX_MANIFEST: u64 = 1_048_576;
 pub struct Summary {
     pub profile_id: String,
     pub game_type: i8,
-    pub attacking_faction: u8,
-    pub defending_faction: u8,
+    /// A two-faction row names its pair; a three-faction row its `factions`
+    /// and `owner_faction` instead (never both; see [`Sides`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attacking_faction: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defending_faction: Option<u8>,
+    /// Each team's faction in team order (three-faction rows only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factions: Option<PerTeam<u8>>,
+    /// The map's home faction (three-faction rows only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_faction: Option<u8>,
     pub maximum_players: usize,
     pub team_capacity: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub squad_capacity: Option<usize>,
+    /// One entry per team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub squad_counts: Option<[usize; 2]>,
+    pub squad_counts: Option<PerTeam<usize>>,
     /// Total world population (humans plus bots) this profile fills to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_fill_total: Option<usize>,
@@ -41,6 +53,77 @@ impl Summary {
     pub fn admitted_humans(&self) -> usize {
         self.human_capacity.unwrap_or(self.maximum_players)
     }
+    /// Each team's faction; `None` for a row with neither or both forms.
+    pub fn team_factions(&self) -> Option<PerTeam<u8>> {
+        Sides::of(
+            self.attacking_faction,
+            self.defending_faction,
+            self.factions,
+            self.owner_faction,
+        )
+        .map(|sides| sides.factions())
+    }
+}
+/// How a profile row or selection names its factions: the two-team pair, or
+/// a three-team faction list (team order) with the map's home faction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sides {
+    Pair { attacking: u8, defending: u8 },
+    Factions { factions: PerTeam<u8>, owner: u8 },
+}
+impl Sides {
+    pub fn from_policy(policy: &spawn_catalog::MatchProfile) -> Self {
+        if policy.team_count == TeamCount::TWO {
+            Self::Pair {
+                attacking: policy.attacking_faction,
+                defending: policy.defending_faction,
+            }
+        } else {
+            Self::Factions {
+                factions: policy.factions,
+                owner: policy.owner_faction,
+            }
+        }
+    }
+    /// The one consistent form of the four optional fields.
+    pub fn of(
+        attacking: Option<u8>,
+        defending: Option<u8>,
+        factions: Option<PerTeam<u8>>,
+        owner: Option<u8>,
+    ) -> Option<Self> {
+        match (attacking, defending, factions, owner) {
+            (Some(attacking), Some(defending), None, None) => Some(Self::Pair {
+                attacking,
+                defending,
+            }),
+            (None, None, Some(factions), Some(owner))
+                if factions.team_count() == TeamCount::THREE =>
+            {
+                Some(Self::Factions { factions, owner })
+            }
+            _ => None,
+        }
+    }
+    /// `(attacking_faction, defending_faction, factions, owner_faction)`.
+    pub fn fields(self) -> (Option<u8>, Option<u8>, Option<PerTeam<u8>>, Option<u8>) {
+        match self {
+            Self::Pair {
+                attacking,
+                defending,
+            } => (Some(attacking), Some(defending), None, None),
+            Self::Factions { factions, owner } => (None, None, Some(factions), Some(owner)),
+        }
+    }
+    pub fn factions(self) -> PerTeam<u8> {
+        match self {
+            Self::Pair {
+                attacking,
+                defending,
+            } => [attacking, defending].into(),
+            Self::Factions { factions, .. } => factions,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -48,8 +131,15 @@ pub struct SelectedMatch {
     pub formation_id: String,
     pub profile_id: String,
     pub game_type: i8,
-    pub attacking_faction: u8,
-    pub defending_faction: u8,
+    /// The same choice as the profile row: the pair or `factions` + `owner_faction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attacking_faction: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defending_faction: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factions: Option<PerTeam<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_faction: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_epoch: Option<u64>,
 }
@@ -77,6 +167,12 @@ struct Source {
     spawn_catalog: PathBuf,
     objective_catalog: Option<PathBuf>,
     active_abilities: Option<PathBuf>,
+    /// Serve this profile without leadership abilities, even where its
+    /// gameplay configuration has an ability sidecar beside it. For worlds
+    /// whose ability inputs are not qualified for their build (2.12 Domination
+    /// carried from v1.0). The selection records it; false keeps the sidecar.
+    #[serde(default)]
+    active_abilities_disabled: bool,
     collision_world: Option<PathBuf>,
     collision_coverage: Option<PathBuf>,
     /// Retail collision filter rows; static rays then skip layers their
@@ -93,6 +189,16 @@ struct Source {
     acquisition_gameplay: Option<PathBuf>,
     domination_round: Option<PathBuf>,
     domination_gameplay: Option<PathBuf>,
+    /// Escalation's per-map objectives and rules (`escalation_config`,
+    /// format `mag_escalation_config`); three-faction profiles only.
+    #[serde(default)]
+    escalation_config: Option<PathBuf>,
+    /// Explicit two-team Interdiction posts and ticket rules (1793 only).
+    interdiction_config: Option<PathBuf>,
+    /// Interdiction's vehicle rules (`mag_interdiction_ground_v1`), required
+    /// by and only valid with this row's `ground_vehicles`.
+    #[serde(default)]
+    interdiction_ground: Option<PathBuf>,
     bunker_placement: Option<PathBuf>,
     bunker_structure: Option<PathBuf>,
     bunker_allocation: Option<PathBuf>,
@@ -108,10 +214,88 @@ struct Source {
     /// Sabotage objectives' own collision per state (`sabotage_structures::SCHEMA`).
     #[serde(default)]
     sabotage_structures: Option<PathBuf>,
-    /// Sabotage static supply points (`human_static_resupply::Catalog`).
+    /// Sabotage, Escalation and Interdiction static supply points
+    /// (`human_static_resupply::Catalog`).
     /// Acquisition and Domination name theirs in their gameplay configuration.
     #[serde(default)]
     human_static_resupply: Option<PathBuf>,
+    /// Each team's map border (`map_border::FORMAT`, 1793 only); without it
+    /// nobody dies for crossing one.
+    #[serde(default)]
+    map_border: Option<PathBuf>,
+}
+impl Source {
+    /// Every file this row names, to resolve against the manifest's directory.
+    /// The pattern lists each field, so a new one cannot be left out: a member
+    /// that is not resolved opens relative to the process's working directory.
+    fn paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        let Self {
+            profile_id: _,
+            active_abilities_disabled: _,
+            bot_fill_total: _,
+            spawn_catalog,
+            objective_catalog,
+            active_abilities,
+            collision_world,
+            collision_coverage,
+            collision_filter_rows,
+            navmesh_world,
+            movement_profile,
+            bot_body_profile,
+            ground_vehicles,
+            character_damage_rules,
+            acquisition_gameplay,
+            domination_round,
+            domination_gameplay,
+            escalation_config,
+            interdiction_config,
+            interdiction_ground,
+            bunker_placement,
+            bunker_structure,
+            bunker_allocation,
+            bot_population,
+            bot_names,
+            bot_kits,
+            bot_resupply_catalog,
+            bot_resupply_approach_policy,
+            sabotage_structures,
+            human_static_resupply,
+            map_border,
+        } = self;
+        std::iter::once(spawn_catalog).chain(
+            [
+                objective_catalog,
+                active_abilities,
+                collision_world,
+                collision_coverage,
+                collision_filter_rows,
+                navmesh_world,
+                movement_profile,
+                bot_body_profile,
+                ground_vehicles,
+                character_damage_rules,
+                acquisition_gameplay,
+                domination_round,
+                domination_gameplay,
+                escalation_config,
+                interdiction_config,
+                interdiction_ground,
+                bunker_placement,
+                bunker_structure,
+                bunker_allocation,
+                bot_population,
+                bot_names,
+                bot_kits,
+                bot_resupply_catalog,
+                bot_resupply_approach_policy,
+                sabotage_structures,
+                human_static_resupply,
+                map_border,
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    }
 }
 /// One profile's bot inputs. A population is map-bound, so startup validates
 /// it against this profile's own world before the worker advertises it.
@@ -217,6 +401,9 @@ struct Loaded {
     acquisition: Option<Arc<acquisition_gameplay_engine::Setup>>,
     domination_round: Option<acquisition_round::Round>,
     domination: Option<domination_gameplay_provider::World>,
+    escalation: Option<Arc<escalation_config::Config>>,
+    interdiction: Option<Arc<interdiction_config::Config>>,
+    interdiction_ground: Option<Arc<interdiction_ground::Setup>>,
     bunkers: Option<structures::BunkerWorld>,
     hospital_turret_source: Option<Arc<[u8]>>,
     hospital_rocket_source: Option<Arc<[u8]>>,
@@ -236,8 +423,40 @@ struct Loaded {
     acquisition_apc_turret_source: Option<Arc<[u8]>>,
     bots: Option<ProfileBots>,
     sabotage_structures: Option<Arc<sabotage_structures::Assets>>,
-    /// Sabotage static supply points; the gameplay providers own the others.
-    sabotage_static_resupply: Option<Arc<crate::human_static_resupply::Catalog>>,
+    /// Sabotage, Escalation or Interdiction static supply points; the gameplay
+    /// providers own the others.
+    profile_static_resupply: Option<Arc<crate::human_static_resupply::Catalog>>,
+    map_border: Option<Arc<crate::map_border::Borders>>,
+}
+impl Loaded {
+    /// The original engine image this profile's supply points must name: its
+    /// objective catalog's, or the `native_image` its Interdiction posts name.
+    /// An Escalation configuration names no engine, only its level, so there
+    /// the supply catalog must be of that level (which pins its engine).
+    fn supply_engine_sha256<'a>(
+        &'a self,
+        supply: &'a crate::human_static_resupply::Catalog,
+    ) -> Result<&'a str, &'static str> {
+        if let Some(config) = &self.escalation {
+            return config
+                .source
+                .get("level_archive")
+                .zip(config.source.get("level_clv"))
+                .and_then(|(archive, clv)| supply.engine_of_level(archive, clv))
+                .ok_or("static_resupply_profile_source_mismatch");
+        }
+        if let Some(config) = &self.interdiction {
+            return config
+                .source
+                .get("native_image")
+                .map(String::as_str)
+                .ok_or("interdiction_static_resupply_requires_native_image");
+        }
+        self.objectives
+            .as_ref()
+            .map(|catalog| catalog.source().source_image_sha256.as_str())
+            .ok_or("sabotage_static_resupply_requires_objective_catalog")
+    }
 }
 pub struct Registry {
     profiles: BTreeMap<String, Loaded>,
@@ -255,6 +474,17 @@ impl Registry {
     ) -> Result<(), &'static str> {
         for profile in self.profiles.values() {
             bindings.validate_for(catalog, profile.vehicles.as_ref())?;
+            if let Some(vehicles) = profile.vehicles.as_ref() {
+                if let Some(setup) = &profile.acquisition {
+                    bindings.validate_ground_hulks(vehicles, &setup.ground_capabilities)?;
+                }
+                if let Some(world) = &profile.domination {
+                    bindings.validate_ground_hulks(vehicles, &world.state.ground_capabilities)?;
+                }
+                if let Some(setup) = &profile.interdiction_ground {
+                    setup.validate_bodies(catalog, bindings, vehicles)?;
+                }
+            }
             if let Some(world) = &profile.domination
                 && world.has_frag_ground_areas()
             {
@@ -336,35 +566,18 @@ impl Registry {
             if !identifier(&source.profile_id, 1) || profiles.contains_key(&source.profile_id) {
                 return Err(io::Error::other("invalid_or_duplicate_match_profile_id"));
             }
-            for path in [
-                Some(&mut source.spawn_catalog),
-                source.objective_catalog.as_mut(),
-                source.active_abilities.as_mut(),
-                source.collision_world.as_mut(),
-                source.collision_coverage.as_mut(),
-                source.navmesh_world.as_mut(),
-                source.movement_profile.as_mut(),
-                source.bot_body_profile.as_mut(),
-                source.ground_vehicles.as_mut(),
-                source.character_damage_rules.as_mut(),
-                source.acquisition_gameplay.as_mut(),
-                source.domination_round.as_mut(),
-                source.domination_gameplay.as_mut(),
-                source.bunker_placement.as_mut(),
-                source.bunker_structure.as_mut(),
-                source.bunker_allocation.as_mut(),
-                source.bot_population.as_mut(),
-                source.bot_names.as_mut(),
-                source.bot_kits.as_mut(),
-                source.bot_resupply_catalog.as_mut(),
-                source.bot_resupply_approach_policy.as_mut(),
-                source.sabotage_structures.as_mut(),
-                source.human_static_resupply.as_mut(),
-            ]
-            .into_iter()
-            .flatten()
-            {
+            let profile_id = source.profile_id.clone();
+            for path in source.paths_mut() {
                 crate::resources::resolve_manifest_path(directory, path)?;
+                if !path.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!(
+                            "match profile {profile_id}: no such file: {}",
+                            path.display()
+                        ),
+                    ));
+                }
             }
             let bots = ProfileBots::load(&source)?;
             let mut spawns = spawn_catalog::SpawnCatalog::load(&source.spawn_catalog)?;
@@ -372,15 +585,90 @@ impl Registry {
                 return Err(io::Error::other("conflicting_match_gameplay_configuration"));
             }
             let policy = spawns.match_profile();
-            if !matches!(policy.game_type, 0..=2)
+            let teams = policy.team_count;
+            // Escalation (internal game type 4) is the one three-team mode, and
+            // it always has three teams; the existing modes keep two.
+            let three_faction = policy.game_type == ESCALATION_GAME_TYPE;
+            if !(matches!(
+                policy.game_type,
+                0..=2 | crate::teams::INTERDICTION_GAME_TYPE
+            ) && teams == TeamCount::TWO
+                || three_faction && teams == TeamCount::THREE)
                 || !policy.auto_assign_teams
                 || (policy.has_bunkers && !matches!(policy.game_type, 1 | 2))
                 || (policy.game_type == 2 && spawns.map_pool().squads.len() != 32)
-                || policy.attacking_faction == policy.defending_faction
-                || spawns.map_pool().owner_faction != Some(policy.defending_faction)
+                || (!three_faction && policy.attacking_faction == policy.defending_faction)
+                || spawns.map_pool().owner_faction != Some(policy.owner_faction)
             {
                 return Err(io::Error::other("unsupported_match_profile_policy"));
             }
+            let is_interdiction = policy.game_type == crate::teams::INTERDICTION_GAME_TYPE;
+            if is_interdiction != source.interdiction_config.is_some() {
+                return Err(io::Error::other(
+                    "interdiction_configuration_required_for_mode",
+                ));
+            }
+            if is_interdiction
+                && (source.objective_catalog.is_some()
+                    || source.escalation_config.is_some()
+                    || source.acquisition_gameplay.is_some()
+                    || source.domination_gameplay.is_some()
+                    || source.domination_round.is_some()
+                    || source.sabotage_structures.is_some()
+                    || (source.active_abilities.is_some() && !source.active_abilities_disabled))
+            {
+                return Err(io::Error::other("interdiction_profile_unsupported_input"));
+            }
+            if source.interdiction_ground.is_some()
+                != (is_interdiction && source.ground_vehicles.is_some())
+            {
+                return Err(io::Error::other(
+                    "interdiction_ground_requires_interdiction_ground_vehicles",
+                ));
+            }
+            let interdiction = source
+                .interdiction_config
+                .as_ref()
+                .map(|path| {
+                    let config = interdiction_config::Config::load(path)?;
+                    config
+                        .validate_match(spawns.map_name(), &policy)
+                        .map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(Arc::new(config))
+                })
+                .transpose()?;
+            if three_faction
+                && (source.objective_catalog.is_some()
+                    || source.acquisition_gameplay.is_some()
+                    || source.domination_round.is_some()
+                    || source.domination_gameplay.is_some()
+                    || source.ground_vehicles.is_some()
+                    || source.sabotage_structures.is_some()
+                    || (source.active_abilities.is_some() && !source.active_abilities_disabled))
+            {
+                // Escalation brings its own objectives (escalation_config) and
+                // grants no leadership abilities; the two-team modules these
+                // inputs load refuse a third team.
+                return Err(io::Error::other("three_faction_profile_unsupported_input"));
+            }
+            if !three_faction && source.escalation_config.is_some() {
+                return Err(io::Error::other(
+                    "escalation_config_requires_three_faction_profile",
+                ));
+            }
+            // The file must name this profile's map and starting points.
+            let escalation = source
+                .escalation_config
+                .as_ref()
+                .map(|path| {
+                    let config = escalation_config::Config::load(path)?;
+                    config
+                        .validate_match(spawns.map_name(), &policy)
+                        .and_then(|()| config.validate_spawns(&spawns))
+                        .map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(Arc::new(config))
+                })
+                .transpose()?;
             if policy.game_type == 1 && policy.has_bunkers && source.acquisition_gameplay.is_none()
             {
                 // Field hospitals follow their Structural objectives' forward spawns.
@@ -401,8 +689,8 @@ impl Registry {
                 (true, ..) => return Err(io::Error::other("incomplete_match_profile_bunkers")),
                 (false, ..) => return Err(io::Error::other("unexpected_match_profile_bunkers")),
             };
-            // Every advertised seat must have an authored squad binding on both sides.
-            let capacities = [0, 1].map(|team| {
+            // Every advertised seat must have an authored squad binding on every team.
+            let capacities = PerTeam::from_fn(teams, |team| {
                 (spawns
                     .map_pool()
                     .squads
@@ -412,8 +700,8 @@ impl Registry {
                     * policy.squad_capacity)
                     .min(policy.team_capacity)
             });
-            if capacities != [policy.team_capacity; 2]
-                || policy.team_capacity * 2 > world_capacity::MAX_WORLD_CHARACTERS
+            if capacities != PerTeam::filled(teams, policy.team_capacity)
+                || policy.team_capacity * teams.len() > world_capacity::MAX_WORLD_CHARACTERS
             {
                 return Err(io::Error::other("match_profile_capacity_mismatch"));
             }
@@ -507,6 +795,13 @@ impl Registry {
                     Ok::<_, io::Error>(world)
                 })
                 .transpose()?;
+            if is_interdiction
+                && collision
+                    .as_ref()
+                    .is_none_or(|world| world.stats().triangles == 0)
+            {
+                return Err(io::Error::other("interdiction_requires_collision_world"));
+            }
             // A world another profile loaded was checked against its own mesh.
             if let (Some(world), Some(expected)) = (&collision, &expected_world)
                 && world.source_sha256() != expected
@@ -614,6 +909,17 @@ impl Registry {
                 .as_ref()
                 .map(|p| ground_vehicles::Catalog::load(p, &spawns))
                 .transpose()?;
+            let interdiction_ground = source
+                .interdiction_ground
+                .as_ref()
+                .zip(vehicles.as_ref())
+                .map(|(path, grounds)| {
+                    let world = collision.as_ref().ok_or_else(|| {
+                        io::Error::other("interdiction_ground_requires_static_world")
+                    })?;
+                    interdiction_ground::Setup::load(path, &spawns, grounds, world).map(Arc::new)
+                })
+                .transpose()?;
             let (
                 acquisition,
                 acquisition_hospital_turrets,
@@ -693,7 +999,7 @@ impl Registry {
                 )
             } else {
                 if objectives.as_ref().is_some_and(|catalog| {
-                    catalog.source().capture_qualification == "native_source_gameplay"
+                    catalog.is_source_gameplay()
                         && !(policy.game_type == 2 && source.domination_gameplay.is_some())
                 }) {
                     return Err(io::Error::other(if policy.game_type == 2 {
@@ -791,14 +1097,24 @@ impl Registry {
                     acquisition_underbarrel_source,
                 )
             };
-            let ability_manifest = active_ability_config::manifest_path(
-                source.active_abilities,
-                source
-                    .acquisition_gameplay
-                    .as_deref()
-                    .or(source.domination_gameplay.as_deref()),
-                spawns.map_name(),
-            )?;
+            if source.active_abilities_disabled && source.active_abilities.is_some() {
+                return Err(profile_error(
+                    &source.profile_id,
+                    &"active_abilities_disabled_conflicts_with_manifest",
+                ));
+            }
+            let ability_manifest = if source.active_abilities_disabled {
+                None
+            } else {
+                active_ability_config::manifest_path(
+                    source.active_abilities,
+                    source
+                        .acquisition_gameplay
+                        .as_deref()
+                        .or(source.domination_gameplay.as_deref()),
+                    spawns.map_name(),
+                )?
+            };
             let active_abilities = ability_manifest
                 .as_ref()
                 .map(|path| {
@@ -843,32 +1159,47 @@ impl Registry {
                         .map_err(io::Error::other)
                 })
                 .transpose()?;
-            let sabotage_static_resupply = source
+            let profile_static_resupply = source
                 .human_static_resupply
                 .as_ref()
                 .map(|path| {
-                    if policy.game_type != 0 || acquisition.is_some() || domination.is_some() {
-                        return Err(io::Error::other(
-                            "profile_static_resupply_requires_sabotage_world",
-                        ));
+                    if policy.game_type != 0 && !is_interdiction && !three_faction
+                        || acquisition.is_some()
+                        || domination.is_some()
+                    {
+                        return Err(io::Error::other("profile_static_resupply_unsupported_mode"));
                     }
                     crate::human_static_resupply::Catalog::load(path).map(Arc::new)
                 })
                 .transpose()?;
+            let map_border = source
+                .map_border
+                .as_ref()
+                .map(|path| {
+                    let borders = crate::map_border::Borders::load(path)?;
+                    borders.bind(&spawns).map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(Arc::new(borders))
+                })
+                .transpose()?;
+            let (attacking_faction, defending_faction, factions, owner_faction) =
+                Sides::from_policy(&policy).fields();
+            let large = world_capacity::is_large_for(policy.team_capacity, teams);
             let summary = Summary {
                 profile_id: source.profile_id.clone(),
                 game_type: policy.game_type,
-                attacking_faction: policy.attacking_faction,
-                defending_faction: policy.defending_faction,
-                maximum_players: policy.team_capacity * 2,
+                attacking_faction,
+                defending_faction,
+                factions,
+                owner_faction,
+                maximum_players: policy.team_capacity * teams.len(),
                 team_capacity: policy.team_capacity,
                 squad_capacity: None,
                 squad_counts: None,
                 bot_fill_total: None,
-                human_capacity: world_capacity::is_large(policy.team_capacity)
-                    .then(|| world_capacity::human_capacity(policy.team_capacity)),
-                human_team_capacity: world_capacity::is_large(policy.team_capacity)
-                    .then(|| world_capacity::human_team_capacity(policy.team_capacity)),
+                human_capacity: large
+                    .then(|| world_capacity::human_capacity_for(policy.team_capacity, teams)),
+                human_team_capacity: large
+                    .then(|| world_capacity::human_team_capacity_for(policy.team_capacity, teams)),
             };
             profiles.insert(
                 source.profile_id,
@@ -884,6 +1215,9 @@ impl Registry {
                     acquisition,
                     domination_round,
                     domination,
+                    escalation,
+                    interdiction,
+                    interdiction_ground,
                     bunkers,
                     hospital_turret_source,
                     hospital_rocket_source,
@@ -903,7 +1237,8 @@ impl Registry {
                     acquisition_apc_turret_source,
                     bots,
                     sabotage_structures,
-                    sabotage_static_resupply,
+                    profile_static_resupply,
+                    map_border,
                 },
             );
         }
@@ -955,6 +1290,14 @@ impl Registry {
 
     pub fn has_bot_fill(&self) -> bool {
         self.profiles.values().any(|profile| profile.bots.is_some())
+    }
+
+    /// Whether any row is a three-faction (Escalation) row, which only a
+    /// Horizon that understands `three_faction_profiles_v1` may accept.
+    pub fn has_three_faction_profiles(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|profile| profile.summary.factions.is_some())
     }
 
     /// Validate every profile's bots against that profile's own spawn catalog,
@@ -1319,6 +1662,16 @@ impl Registry {
         items: &item_catalog::ItemCatalog,
     ) -> Result<(), &'static str> {
         for profile in self.profiles.values_mut() {
+            if let Some(setup) = &profile.interdiction_ground {
+                let grounds = profile
+                    .vehicles
+                    .as_mut()
+                    .ok_or("ground_turret_catalog_required")?;
+                setup
+                    .bind_turrets(grounds, &profile.spawns, items)
+                    .map_err(|_| "invalid_match_profile_ground_turrets")?;
+                continue;
+            }
             let escort_or_domination = profile.ground_turret_source.as_deref();
             let acquisition_apc = profile.acquisition_apc_turret_source.as_deref();
             if escort_or_domination.is_none() && acquisition_apc.is_none() {
@@ -1370,18 +1723,18 @@ impl Registry {
         if wire.application_id() != 20231 || items.application_id() != 20231 {
             return Err("match_profiles_require_explicit_retail_application");
         }
-        if self.has_acquisition_gameplay() || self.has_domination_gameplay() {
+        if self.has_acquisition_gameplay()
+            || self.has_domination_gameplay()
+            || self.has_interdiction_ground()
+        {
             items.retail_combat()?;
         }
         for loaded in self.profiles.values() {
-            if let Some(catalog) = &loaded.sabotage_static_resupply {
+            if let Some(catalog) = &loaded.profile_static_resupply {
                 catalog.bind(
                     &loaded.spawns,
                     loaded.collision.as_ref(),
-                    loaded
-                        .objectives
-                        .as_ref()
-                        .ok_or("sabotage_static_resupply_requires_objective_catalog")?,
+                    loaded.supply_engine_sha256(catalog)?,
                     items,
                 )?;
             }
@@ -1450,8 +1803,9 @@ impl Registry {
                 loaded.spawns.match_profile(),
                 wire,
             )?;
-            items.validate_bootstrap_faction(loaded.summary.attacking_faction)?;
-            items.validate_bootstrap_faction(loaded.summary.defending_faction)?;
+            for faction in loaded.spawns.match_profile().factions {
+                items.validate_bootstrap_faction(faction)?;
+            }
         }
         Ok(())
     }
@@ -1526,9 +1880,16 @@ impl Registry {
             .any(|profile| profile.hospital_rockets.is_some())
     }
 
+    /// Some profile brings its map's team borders.
+    pub fn has_map_borders(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|profile| profile.map_border.is_some())
+    }
+
     pub fn has_human_static_resupply(&self) -> bool {
         self.profiles.values().any(|profile| {
-            profile.sabotage_static_resupply.is_some()
+            profile.profile_static_resupply.is_some()
                 || profile
                     .acquisition
                     .as_ref()
@@ -1655,6 +2016,34 @@ impl Registry {
         Ok(())
     }
 
+    /// Whether any Interdiction profile has ground vehicles.
+    pub fn has_interdiction_ground(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|profile| profile.interdiction_ground.is_some())
+    }
+
+    /// Vehicles never meet static geometry in the queries that clear a
+    /// respawning vehicle's place; each Interdiction map with vehicles needs
+    /// the partition that says so.
+    pub fn validate_interdiction_static_partitions<'a>(
+        &self,
+        partitions: impl IntoIterator<Item = &'a static_collision_partition::Partition> + Clone,
+    ) -> Result<(), &'static str> {
+        for profile in self.profiles.values() {
+            let Some(setup) = &profile.interdiction_ground else {
+                continue;
+            };
+            partitions
+                .clone()
+                .into_iter()
+                .find(|p| p.map_name() == profile.spawns.map_name())
+                .ok_or("match_profile_interdiction_static_partition_missing")?
+                .require_excluded(6, &setup.filter_rows)?;
+        }
+        Ok(())
+    }
+
     pub fn has_acquisition_gameplay(&self) -> bool {
         self.profiles
             .values()
@@ -1667,7 +2056,7 @@ impl Registry {
             .map(|loaded| {
                 let mut summary = loaded.summary.clone();
                 let policy = loaded.spawns.match_profile();
-                let counts = [0, 1].map(|team| {
+                let counts = PerTeam::from_fn(policy.team_count, |team| {
                     loaded
                         .spawns
                         .map_pool()
@@ -1702,9 +2091,14 @@ fn validate_profile_bots(
         .total
         .or(default_total)
         .ok_or("match_profile_bot_fill_total_required")?;
-    // Bot resupply is qualified for Sabotage (0), Acquisition (1) and
-    // Domination (2); the catalog itself pins each map to its one mode.
-    if bots.resupply.is_some() && !(0..=2).contains(&loaded.summary.game_type) {
+    // Bot resupply is qualified for Sabotage (0), Acquisition (1), Domination
+    // (2), Escalation and Interdiction; the catalog itself pins each map to its one mode.
+    if bots.resupply.is_some()
+        && !matches!(
+            loaded.summary.game_type,
+            0..=2 | crate::teams::ESCALATION_GAME_TYPE | crate::teams::INTERDICTION_GAME_TYPE
+        )
+    {
         return Err("bot_resupply_requires_qualified_mode");
     }
     let names = bots.names.clone().unwrap_or_else(|| inputs.names.clone());
@@ -1830,8 +2224,16 @@ impl<W: Write> Engine<W> {
             if registry.has_projectile_contacts() {
                 return Err("acquisition_projectile_contacts_require_dynamic_bodies");
             }
+            if registry.has_interdiction_ground() {
+                return Err("interdiction_ground_requires_dynamic_bodies");
+            }
         }
         registry.validate_domination_static_partitions(
+            self.acquisition_static_partitions
+                .values()
+                .map(AsRef::as_ref),
+        )?;
+        registry.validate_interdiction_static_partitions(
             self.acquisition_static_partitions
                 .values()
                 .map(AsRef::as_ref),
@@ -1929,6 +2331,8 @@ impl<W: Write> Engine<W> {
             game_type: loaded.summary.game_type,
             attacking_faction: loaded.summary.attacking_faction,
             defending_faction: loaded.summary.defending_faction,
+            factions: loaded.summary.factions,
+            owner_faction: loaded.summary.owner_faction,
             admission_epoch: if self.party_reservations.enabled() {
                 Some(
                     self.round_number
@@ -1974,6 +2378,13 @@ impl<W: Write> Engine<W> {
                     .ok_or("domination_gameplay_requires_ground_vehicles")?,
             )?;
         }
+        if let Some(setup) = &loaded.interdiction_ground {
+            setup.configure(
+                ground_runtime
+                    .as_mut()
+                    .ok_or("interdiction_ground_requires_ground_vehicles")?,
+            )?;
+        }
         self.record(
             json!({"op":"match_profile_selected","selected_match":selected,
                 "character_weapons":character_weapons}),
@@ -2008,6 +2419,11 @@ impl<W: Write> Engine<W> {
         };
         self.spawn_catalog = Some(loaded.spawns);
         self.bunker_world = loaded.bunkers;
+        if let (Some(world), Some(config)) =
+            (&mut self.bunker_world, &self.development_hospital_health)
+        {
+            world.apply_development_health(config);
+        }
         self.objective_catalog = loaded.objectives;
         self.objective_world = world;
         self.collision_world = loaded.collision;
@@ -2018,6 +2434,13 @@ impl<W: Write> Engine<W> {
         self.active_abilities = active_abilities;
         self.acquisition_round = acquisition_round;
         self.domination_round = loaded.domination_round;
+        self.install_escalation_config(loaded.escalation);
+        self.interdiction_config = loaded.interdiction;
+        self.map_border = loaded.map_border;
+        self.interdiction = None;
+        self.interdiction_ground = loaded
+            .interdiction_ground
+            .map(interdiction_ground::Runtime::new);
         self.projectile_contacts = match (&self.acquisition_gameplay, &loaded.domination) {
             (Some(runtime), None) => runtime.setup.projectile_contacts.clone(),
             (None, Some(world)) => world.state.projectile_contacts.clone(),
@@ -2047,7 +2470,7 @@ impl<W: Write> Engine<W> {
                 .as_ref()
                 .is_some_and(|world| world.state.frag_character_blast);
         self.domination_gameplay = loaded.domination;
-        self.sabotage_static_resupply = loaded.sabotage_static_resupply;
+        self.profile_static_resupply = loaded.profile_static_resupply;
         self.sabotage_structures = loaded.sabotage_structures.map(|assets| {
             // Placed packs collide with what the character movement row does.
             let row = self.collision_world.as_ref().and_then(|world| {
@@ -2062,7 +2485,7 @@ impl<W: Write> Engine<W> {
             .spawn_catalog
             .as_ref()
             .and_then(|s| s.alternate_position());
-        self.team_waves = [None; 2];
+        self.team_waves = self.empty_team_waves();
         self.parachute_waves.clear();
         self.next_repair.clear();
         self.pending_bunker_damage.clear();
@@ -2077,13 +2500,14 @@ impl<W: Write> Engine<W> {
         self.alpha_turret_reporter = None;
         self.install_profile_bot_resupply(bot_resupply, bot_approach);
         // Bot-filled profiles default to a one-human start; others keep the
-        // two-human, one-per-side formation default.
+        // one-human-per-team formation default.
+        let teams = self.team_count();
         if bot_fill {
             self.minimum_players = 1;
-            self.minimum_players_per_team = [0; 2];
+            self.minimum_players_per_team = PerTeam::filled(teams, 0);
         } else {
-            self.minimum_players = 2;
-            self.minimum_players_per_team = [1; 2];
+            self.minimum_players = teams.len();
+            self.minimum_players_per_team = PerTeam::filled(teams, 1);
         }
         self.maximum_players = loaded.summary.admitted_humans();
         self.match_started = self.starts_without_quorum();
@@ -3178,8 +3602,10 @@ mod tests {
                 summary: Summary {
                     profile_id: "acquisition-world".into(),
                     game_type: 1,
-                    attacking_faction: policy.attacking_faction,
-                    defending_faction: policy.defending_faction,
+                    attacking_faction: Some(policy.attacking_faction),
+                    defending_faction: Some(policy.defending_faction),
+                    factions: None,
+                    owner_faction: None,
                     team_capacity: policy.team_capacity,
                     squad_capacity: None,
                     squad_counts: None,
@@ -3196,6 +3622,9 @@ mod tests {
                 damage: None,
                 domination_round: None,
                 domination: None,
+                escalation: None,
+                interdiction: None,
+                interdiction_ground: None,
                 bunkers: None,
                 hospital_turret_source: None,
                 hospital_rocket_source: None,
@@ -3216,7 +3645,8 @@ mod tests {
                 acquisition: Some(sample.acquisition_gameplay.unwrap().setup),
                 bots: None,
                 sabotage_structures: None,
-                sabotage_static_resupply: None,
+                profile_static_resupply: None,
+                map_border: None,
             },
         );
     }
@@ -3224,6 +3654,9 @@ mod tests {
     #[test]
     fn profile_bunkers_require_all_three_bound_inputs() {
         let files = Files::new();
+        for name in ["placements.json", "structures.json", "allocation.json"] {
+            files.write(name, json!({}));
+        }
         let plain = files.spawns(0, 0, 1);
         for fields in [
             json!({"bunker_placement": files.0.join("placements.json")}),
@@ -3249,8 +3682,123 @@ mod tests {
         }
     }
 
+    /// The worker runs from any directory: every member a row names resolves
+    /// against the manifest's own.
     #[test]
-    fn profile_static_resupply_is_sabotage_only_and_bound_at_startup() {
+    fn every_relative_member_resolves_against_the_manifest_directory() {
+        let members = [
+            "spawn_catalog",
+            "objective_catalog",
+            "active_abilities",
+            "collision_world",
+            "collision_coverage",
+            "collision_filter_rows",
+            "navmesh_world",
+            "movement_profile",
+            "bot_body_profile",
+            "ground_vehicles",
+            "character_damage_rules",
+            "acquisition_gameplay",
+            "domination_round",
+            "domination_gameplay",
+            "escalation_config",
+            "interdiction_config",
+            "bunker_placement",
+            "bunker_structure",
+            "bunker_allocation",
+            "bot_population",
+            "bot_names",
+            "bot_kits",
+            "bot_resupply_catalog",
+            "bot_resupply_approach_policy",
+            "sabotage_structures",
+            "human_static_resupply",
+            "map_border",
+        ];
+        let mut row = json!({"profile_id":"relative"});
+        for member in members {
+            row[member] = json!(format!("{member}.json"));
+        }
+        let mut source: Source = serde_json::from_value(row).unwrap();
+        let mut paths: Vec<_> = source
+            .paths_mut()
+            .map(|path| path.to_str().unwrap().to_owned())
+            .collect();
+        let mut expected = members.map(|member| format!("{member}.json"));
+        paths.sort();
+        expected.sort();
+        assert_eq!(paths, expected);
+
+        // A relative world and its filter rows load from another directory, and
+        // a missing file is named in full.
+        let files = Files::new();
+        assert_ne!(std::env::current_dir().unwrap(), files.0);
+        files.write(
+            "world.json",
+            json!({"format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+                "metadata":{"map_name":"synthetic_home_1","build":"synthetic","coverage":"provisional",
+                    "provenance":["synthetic"],"unknowns":["Not a game map"]},
+                "instances":[{"id":"floor","vertices_xyz":[[0.,0.,0.],[9.,0.,0.],[9.,0.,9.]],
+                    "triangles":[[0,2,1]]}]}),
+        );
+        files.write("rows.json", json!(vec![u32::MAX; 32]));
+        files.spawns(0, 0, 1);
+        let load = |rows: &str| {
+            Registry::load(files.write(
+                "manifest.json",
+                json!({"format":"mag_match_profiles_v1","profiles":[{"profile_id":"relative",
+                    "spawn_catalog":"0-0-1.json","collision_world":"world.json",
+                    "collision_filter_rows":rows}]}),
+            ))
+        };
+        load("rows.json").unwrap();
+        let missing = load("absent.json").err().unwrap().to_string();
+        assert!(
+            missing.contains(files.0.join("absent.json").to_str().unwrap()),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    fn a_map_border_is_checked_at_startup_and_installed_with_its_profile() {
+        use crate::map_border::tests::{document, square};
+        let files = Files::new();
+        let load = |map: &str, high: f64| {
+            let border = files.write(
+                "border.json",
+                document(map, &[square(1., high), square(1., high)]),
+            );
+            Registry::load(files.write(
+                "manifest.json",
+                json!({"format":"mag_match_profiles_v1","profiles":[
+                    {"profile_id":"bordered","spawn_catalog":files.spawns(0, 0, 1),"map_border":border},
+                    {"profile_id":"plain","spawn_catalog":files.spawns(0, 0, 2)}]}),
+            ))
+        };
+        // The synthetic spawn is at (2, 2).
+        for (map, high, error) in [
+            ("synthetic_home_2", 9., "map_border_map_mismatch"),
+            ("synthetic_home_1", 1.5, "map_border_excludes_a_spawn"),
+        ] {
+            assert_eq!(load(map, high).err().unwrap().to_string(), error);
+        }
+        assert!(!files.registry().has_map_borders());
+        for (profile, bordered) in [("bordered", true), ("plain", false)] {
+            let registry = load("synthetic_home_1", 9.).unwrap();
+            assert!(registry.has_map_borders());
+            let mut engine = base_engine(&files, Vec::new(), 100_000)
+                .with_match_profiles(registry)
+                .unwrap();
+            assert!(engine.map_border.is_none());
+            engine
+                .select_match_profile("formation".into(), profile.into(), 1)
+                .unwrap();
+            assert_eq!(engine.map_border.is_some(), bordered);
+        }
+    }
+
+    #[test]
+    fn profile_static_resupply_needs_its_mode_and_is_bound_at_startup() {
         let files = Files::new();
         let catalog = files.write(
             "static-supply.json",
@@ -3267,7 +3815,7 @@ mod tests {
         };
         assert_eq!(
             Registry::load(manifest(1)).err().unwrap().to_string(),
-            "profile_static_resupply_requires_sabotage_world"
+            "profile_static_resupply_unsupported_mode"
         );
         let registry = Registry::load(manifest(0)).unwrap();
         assert!(registry.has_human_static_resupply());
@@ -3639,9 +4187,10 @@ mod tests {
                     v: BRIDGE_VERSION,
                     request_id: "configure".into(),
                     minimum_players: 2,
-                    minimum_players_per_team: teams,
+                    minimum_players_per_team: PerTeam::from(teams),
                     maximum_players: maximum,
                     application_id: 20231,
+                    protocol: None,
                 },
                 Duration::ZERO,
                 1,
@@ -3731,7 +4280,7 @@ mod tests {
             );
             assert_eq!(
                 engine.map_name(),
-                format!("synthetic_home_{}", selected.defending_faction)
+                format!("synthetic_home_{}", selected.defending_faction.unwrap())
             );
             assert_eq!(summary.maximum_players, 2);
             assert_eq!(summary.team_capacity, 1);
@@ -3894,9 +4443,10 @@ mod tests {
                     v: BRIDGE_VERSION,
                     request_id: "configure".into(),
                     minimum_players: minimum,
-                    minimum_players_per_team: teams,
+                    minimum_players_per_team: PerTeam::from(teams),
                     maximum_players: 2,
                     application_id: 20231,
+                    protocol: None,
                 },
                 Duration::ZERO,
                 1,
@@ -3975,9 +4525,10 @@ mod tests {
                 v: BRIDGE_VERSION,
                 request_id: "configure".into(),
                 minimum_players: minimum,
-                minimum_players_per_team: teams,
+                minimum_players_per_team: PerTeam::from(teams),
                 maximum_players: 2,
                 application_id: 20231,
+                protocol: None,
             },
             Duration::ZERO,
             1,
@@ -4010,7 +4561,7 @@ mod tests {
         assert_eq!(engine.bot_names.name_for(0), Some("Profile Alpha"));
         assert_eq!(
             (engine.minimum_players, engine.minimum_players_per_team),
-            (1, [0, 0])
+            (1, PerTeam::from([0, 0]))
         );
         assert!(
             engine.match_started,
@@ -4048,7 +4599,7 @@ mod tests {
         assert!(!engine.bot_registry.enabled());
         assert_eq!(
             (engine.minimum_players, engine.minimum_players_per_team),
-            (2, [1, 1])
+            (2, PerTeam::from([1, 1]))
         );
         assert_eq!(
             configure_quorum(engine, 1, [0, 0]).error.as_deref(),
@@ -4154,7 +4705,7 @@ mod tests {
             "match profile bots: match_profile_bot_settings_require_population"
         );
         assert_eq!(
-            load_error(json!({"bot_kits": files.0.join("kits.json")})),
+            load_error(json!({"bot_kits": files.write("kits.json", json!({}))})),
             "match profile bots: match_profile_bot_settings_require_population"
         );
         let kits = files.write("kits.json", json!({"format":"mag_bot_kits_v1"}));
@@ -4171,7 +4722,7 @@ mod tests {
             Some("bot_kits_require_retail_armory")
         );
         let mut row = bot_ready_row(&files);
-        row["bot_resupply_approach_policy"] = json!(files.0.join("approach.json"));
+        row["bot_resupply_approach_policy"] = json!(files.write("approach.json", json!({})));
         assert_eq!(
             load_error(row),
             "match profile bots: bot_resupply_approach_requires_provider_catalog"
@@ -4210,7 +4761,7 @@ mod tests {
         assert!(reserve(&mut engine).ok);
         let old_match = engine.reward_match_id.clone().unwrap();
         let mut next = engine.round.clone();
-        next.scores = Some([0, 1000]);
+        next.scores = Some([0, 1000].into());
         next.outcome = Some(match_flow::Outcome {
             winner: 1,
             major: true,
@@ -4810,6 +5361,314 @@ mod tests {
         assert_eq!(
             fixed.with_match_profiles(registry).err(),
             Some("match_profiles_require_idle_explicit_retail_engine")
+        );
+    }
+
+    /// Two-team bridge output recorded before the team count existed. Every
+    /// line must stay byte-identical (docs/three-team-design.md, Test plan).
+    fn bridge_lines(engine: &Engine<Vec<u8>>, op: &str) -> Vec<String> {
+        String::from_utf8(engine.writer.clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(&format!("\"op\":\"{op}\"")))
+            .map(str::to_owned)
+            .collect()
+    }
+    #[test]
+    fn golden_two_team_bridge_output_is_unchanged() {
+        let profiles = |hello: &str| hello[hello.find("\"match_profiles\":").unwrap()..].to_owned();
+        let files = Files::new();
+        let engine = party_worker(&files, true);
+        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        assert_eq!(
+            profiles(&hello),
+            r#""match_profiles":[{"profile_id":"party-profile","game_type":0,"attacking_faction":0,"defending_faction":1,"maximum_players":8,"team_capacity":4,"squad_capacity":2,"squad_counts":[2,2]}]}"#
+        );
+        let mut engine = self::engine(&files, Vec::new(), 1_000_000);
+        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        assert_eq!(
+            profiles(&hello),
+            concat!(
+                r#""match_profiles":[{"profile_id":"p-0-0-1","game_type":0,"attacking_faction":0,"defending_faction":1,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-0-2","game_type":0,"attacking_faction":0,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-1-0","game_type":0,"attacking_faction":1,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-1-2","game_type":0,"attacking_faction":1,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-2-0","game_type":0,"attacking_faction":2,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-0-2-1","game_type":0,"attacking_faction":2,"defending_faction":1,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-0-1","game_type":1,"attacking_faction":0,"defending_faction":1,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-0-2","game_type":1,"attacking_faction":0,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-1-0","game_type":1,"attacking_faction":1,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-1-2","game_type":1,"attacking_faction":1,"defending_faction":2,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-2-0","game_type":1,"attacking_faction":2,"defending_faction":0,"maximum_players":2,"team_capacity":1},"#,
+                r#"{"profile_id":"p-1-2-1","game_type":1,"attacking_faction":2,"defending_faction":1,"maximum_players":2,"team_capacity":1}]}"#
+            )
+        );
+        assert!(select(&mut engine, "formation-golden", "p-1-2-0").ok);
+        let configured = engine.handle(
+            Request::ConfigureMatch {
+                v: BRIDGE_VERSION,
+                request_id: "configure".into(),
+                minimum_players: 2,
+                minimum_players_per_team: [1, 1].into(),
+                maximum_players: 2,
+                application_id: 20231,
+                protocol: None,
+            },
+            Duration::ZERO,
+            1,
+        );
+        assert!(configured.ok, "{:?}", configured.error);
+        assert_eq!(
+            bridge_lines(&engine, "match_profile_selected"),
+            [
+                r#"{"character_weapons":{"frag_blast":null,"infantry_rockets":null},"op":"match_profile_selected","selected_match":{"attacking_faction":2,"defending_faction":0,"formation_id":"formation-golden","game_type":1,"profile_id":"p-1-2-0"},"sequence":1,"unix_seconds":1}"#
+            ]
+        );
+        assert_eq!(
+            bridge_lines(&engine, "match_configured"),
+            [
+                r#"{"application_id":20231,"header_bits":148,"inventory_item_bits":12,"maximum_players":2,"minimum_players":2,"minimum_players_per_team":[1,1],"object_type_bits":20,"op":"match_configured","sequence":2,"stat_encoding":"unsigned_continuation_u32","unix_seconds":1}"#
+            ]
+        );
+        // The typed selection still serialises in its declared field order.
+        assert_eq!(
+            serde_json::to_string(engine.selected_match.as_ref().unwrap()).unwrap(),
+            r#"{"formation_id":"formation-golden","profile_id":"p-1-2-0","game_type":1,"attacking_faction":2,"defending_faction":0}"#
+        );
+    }
+
+    /// A synthetic Escalation catalog: three teams of `squads` eight-member
+    /// squads, team i playing `factions[i]`, on a map whose home is `owner`.
+    fn escalation_catalog(factions: [u8; 3], owner: u8, team: usize, squads: usize) -> Value {
+        let squads: Vec<_> = (0..3_usize)
+            .flat_map(|side| (0..squads).map(move |k| (side, k)))
+            .map(|(side, k)| {
+                json!({"index":side * 16 + k,"team":side,"platoon":k / 4,"squad":k % 4,
+                    "faction":factions[side],"available":[0],"default_spawn":0})
+            })
+            .collect();
+        json!({
+            "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC escalation",
+            "active":{"map_name":"synthetic_escalation","squad_index":0,"default_spawn":0,"available":[0]},
+            "match_profile":{"game_type":4,"auto_assign_teams":true,"team_capacity":team,"squad_capacity":8,
+                "factions":factions,"spawn_wave_ms":[20000,20000,20000],
+                "initial_spawn_delay_ms":[15000,15000,15000],"maximum_points":[800,800,800],
+                "has_bunkers":false,"has_objectives":false},
+            "maps":[{"name":"synthetic_escalation","owner_faction":owner,"spawn_count":1,
+                "locations":[{"index":0,"token":7,"kind":"on_foot","position":{"x":2.,"y":0.,"z":2.}}],
+                "squads":squads}]
+        })
+    }
+    fn escalation_registry(files: &Files, catalog: Value) -> io::Result<Registry> {
+        let path = files.write("escalation-spawns.json", catalog);
+        Registry::load(files.write(
+            "escalation-profiles.json",
+            json!({"format":"mag_match_profiles_v1","profiles":[
+                {"profile_id":"escalation-synthetic","spawn_catalog":path},
+                {"profile_id":"sabotage","spawn_catalog":files.spawns(0, 0, 1)}
+            ]}),
+        ))
+    }
+    fn configure_teams(
+        engine: &mut Engine<Vec<u8>>,
+        minimum: usize,
+        teams: PerTeam<usize>,
+        protocol: Option<u32>,
+    ) -> Response {
+        engine.handle(
+            Request::ConfigureMatch {
+                v: BRIDGE_VERSION,
+                request_id: "configure".into(),
+                minimum_players: minimum,
+                minimum_players_per_team: teams,
+                maximum_players: 32,
+                application_id: 20231,
+                protocol,
+            },
+            Duration::ZERO,
+            1,
+        )
+    }
+
+    #[test]
+    fn three_faction_profile_rows_replace_the_pair_and_advertise_the_capability() {
+        let files = Files::new();
+        // Team slots are the level's; factions are the match's choice per slot.
+        let registry =
+            escalation_registry(&files, escalation_catalog([1, 0, 2], 0, 32, 4)).unwrap();
+        assert!(registry.has_three_faction_profiles());
+        assert!(registry.has_large_world());
+        let mut engine = base_engine(&files, Vec::new(), 1_000_000)
+            .with_match_profiles(registry)
+            .unwrap();
+        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        assert!(hello.contains(&format!("\"{}\"", teams::THREE_FACTION_PROFILES_CAPABILITY)));
+        assert!(hello.contains(concat!(
+            r#"{"profile_id":"escalation-synthetic","game_type":4,"factions":[1,0,2],"owner_faction":0,"#,
+            r#""maximum_players":96,"team_capacity":32,"human_capacity":32,"human_team_capacity":16}"#
+        )));
+        // The two-faction row beside it is unchanged.
+        assert!(hello.contains(
+            r#"{"profile_id":"sabotage","game_type":0,"attacking_faction":0,"defending_faction":1,"maximum_players":2,"team_capacity":1}"#
+        ));
+        let party = engine.match_profiles.as_ref().unwrap().party_summaries();
+        assert_eq!(party[0].squad_counts, Some(PerTeam::from([4, 4, 4])));
+        assert_eq!(party[0].team_factions(), Some(PerTeam::from([1, 0, 2])));
+        assert_eq!(party[1].team_factions(), Some(PerTeam::from([0, 1])));
+
+        // Selection carries the same choice and sizes the world for three teams.
+        assert!(select(&mut engine, "formation-escalation", "escalation-synthetic").ok);
+        let line = bridge_lines(&engine, "match_profile_selected")
+            .pop()
+            .unwrap();
+        assert!(line.contains(
+            r#""selected_match":{"factions":[1,0,2],"formation_id":"formation-escalation","game_type":4,"owner_faction":0,"profile_id":"escalation-synthetic"}"#
+        ));
+        assert_eq!(engine.team_count(), TeamCount::THREE);
+        assert_eq!(engine.team_waves.team_count(), TeamCount::THREE);
+        assert!(engine.team_waves.iter().all(Option::is_none));
+        assert_eq!(engine.admission_capacity(), 96);
+        assert_eq!(engine.maximum_players, 32);
+        assert_eq!(engine.human_team_capacity(), 16);
+        assert_eq!(
+            (engine.minimum_players, engine.minimum_players_per_team),
+            (3, PerTeam::from([1, 1, 1]))
+        );
+        let policy = engine.match_profile();
+        assert_eq!(
+            (0..4)
+                .map(|team| policy.faction_of(team))
+                .collect::<Vec<_>>(),
+            [Some(1), Some(0), Some(2), None]
+        );
+        assert_eq!(policy.owner_faction, 0);
+        assert_eq!(policy.maximum_points, [800, 800, 800]);
+
+        // Selecting the two-team row returns every team-sized value to two.
+        assert!(select(&mut engine, "formation-sabotage", "sabotage").ok);
+        assert_eq!(engine.team_count(), TeamCount::TWO);
+        assert_eq!(engine.team_waves.team_count(), TeamCount::TWO);
+        assert_eq!(engine.minimum_players_per_team, [1, 1]);
+    }
+
+    #[test]
+    fn three_teams_configure_only_for_escalation_on_1793() {
+        let files = Files::new();
+        let registry =
+            escalation_registry(&files, escalation_catalog([0, 1, 2], 2, 32, 4)).unwrap();
+        let mut engine = base_engine(&files, Vec::new(), 1_000_000)
+            .with_match_profiles(registry)
+            .unwrap();
+        assert!(select(&mut engine, "formation-escalation", "escalation-synthetic").ok);
+        // v1.0 (protocol 1740) never serves three teams, and says why.
+        let refused = configure_teams(&mut engine, 3, [1, 1, 1].into(), None);
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("three_teams_require_escalation_1793_profile")
+        );
+        assert_eq!(
+            bridge_lines(&engine, "gameplay_team_count_refused").len(),
+            1
+        );
+        assert!(bridge_lines(&engine, "match_configured").is_empty());
+        engine.enable_protocol_1793(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            protocol_v212::live::LiveConfig::default(),
+        );
+        // Two minima for a three-team world are refused, as are zeros without bots.
+        assert_eq!(
+            configure_teams(&mut engine, 2, [1, 1].into(), Some(1793))
+                .error
+                .as_deref(),
+            Some("invalid_team_quorum")
+        );
+        assert_eq!(
+            configure_teams(&mut engine, 2, [1, 0, 1].into(), Some(1793))
+                .error
+                .as_deref(),
+            Some("match_profiles_require_two_human_sides")
+        );
+        assert_eq!(
+            configure_teams(&mut engine, 3, [17, 1, 1].into(), Some(1793))
+                .error
+                .as_deref(),
+            Some("invalid_team_quorum")
+        );
+        let configured = configure_teams(&mut engine, 3, [1, 1, 1].into(), Some(1793));
+        assert!(configured.ok, "{:?}", configured.error);
+        let line = bridge_lines(&engine, "match_configured").pop().unwrap();
+        assert!(
+            line.contains(r#""minimum_players_per_team":[1,1,1]"#),
+            "{line}"
+        );
+        assert_eq!(engine.minimum_players_per_team, [1, 1, 1]);
+    }
+
+    #[test]
+    fn two_team_worlds_refuse_three_minima() {
+        let files = Files::new();
+        let mut engine = engine(&files, Vec::new(), 1_000_000);
+        assert!(select(&mut engine, "formation-two", "p-0-0-1").ok);
+        assert_eq!(
+            configure_teams(&mut engine, 3, [1, 1, 1].into(), None)
+                .error
+                .as_deref(),
+            Some("invalid_team_quorum")
+        );
+        assert!(bridge_lines(&engine, "gameplay_team_count_refused").is_empty());
+    }
+
+    #[test]
+    fn three_faction_rows_are_escalation_only_and_refuse_two_team_inputs() {
+        let files = Files::new();
+        assert!(escalation_registry(&files, escalation_catalog([2, 0, 1], 1, 8, 1)).is_ok());
+        let error = |catalog: Value| {
+            escalation_registry(&files, catalog)
+                .err()
+                .map(|error| error.to_string())
+        };
+        // Game type 4 with two teams, or three teams for another mode.
+        let mut two = escalation_catalog([0, 1, 2], 1, 8, 1);
+        let profile = two["match_profile"].as_object_mut().unwrap();
+        profile.remove("factions");
+        profile.insert("attacking_faction".into(), json!(0));
+        for key in ["spawn_wave_ms", "initial_spawn_delay_ms", "maximum_points"] {
+            profile.insert(key.into(), json!([10, 10]));
+        }
+        two["maps"][0]["squads"] = json!(
+            two["maps"][0]["squads"].as_array().unwrap()[..2]
+                .iter()
+                .cloned()
+                .map(|mut squad| {
+                    if squad["team"] == 0 {
+                        squad["faction"] = Value::Null;
+                    }
+                    squad
+                })
+                .collect::<Vec<_>>()
+        );
+        // The catalog itself refuses game type 4 on two teams.
+        assert_eq!(error(two).as_deref(), Some("invalid_three_faction_profile"));
+        let mut other_mode = escalation_catalog([0, 1, 2], 1, 8, 1);
+        other_mode["match_profile"]["game_type"] = json!(0);
+        assert_eq!(
+            error(other_mode).as_deref(),
+            Some("invalid_three_faction_profile")
+        );
+        // Inputs whose modules only handle two teams.
+        let path = files.write(
+            "escalation-objectives-spawns.json",
+            escalation_catalog([0, 1, 2], 1, 8, 1),
+        );
+        let refused = Registry::load(files.write(
+            "escalation-objectives.json",
+            json!({"format":"mag_match_profiles_v1","profiles":[
+                {"profile_id":"escalation","spawn_catalog":path,"ground_vehicles":path}
+            ]}),
+        ));
+        assert_eq!(
+            refused.err().map(|error| error.to_string()).as_deref(),
+            Some("three_faction_profile_unsupported_input")
         );
     }
 }

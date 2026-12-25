@@ -9,6 +9,8 @@ import re
 APPLICATION_ID = 20231
 MEMBER = "settings/magrootsettings.lua"
 TIMEOUT_KEY = "AssistTimeoutMs"
+# 2.12 renamed the character timeout and added vehicle, turret and repair timeouts beside it.
+TIMEOUT_KEYS = (TIMEOUT_KEY, "CharacterAssistTimeoutMs")
 U32_MAX = (1 << 32) - 1
 
 
@@ -41,14 +43,18 @@ def project(raw):
     if len(matches) != 1:
         raise ValueError("expected one MAGCharacterStats source entry")
     index, entry = matches[0]
-    timeout = entry["value"][TIMEOUT_KEY]
+    keys = [key for key in TIMEOUT_KEYS if key in entry["value"]]
+    if len(keys) != 1:
+        raise KeyError(f"expected exactly one of {', '.join(TIMEOUT_KEYS)}")
+    key = keys[0]
+    timeout = entry["value"][key]
     if type(timeout) is not int or not 0 <= timeout <= U32_MAX:
-        raise ValueError(f"{TIMEOUT_KEY} is outside the u32 integer domain")
-    source_path = f"/$lua_table/{index}/value/{TIMEOUT_KEY}"
+        raise ValueError(f"{key} is outside the u32 integer domain")
+    source_path = f"/$lua_table/{index}/value/{key}"
     literal = resource["source_literals"][source_path]
     if (not isinstance(literal, str) or not re.fullmatch(r"[0-9]+", literal)
             or int(literal) != timeout):
-        raise ValueError(f"{TIMEOUT_KEY} does not match its source literal")
+        raise ValueError(f"{key} does not match its source literal")
     return (
         {"schema_version": 1, "application_id": APPLICATION_ID, "assist_timeout_ms": timeout},
         {"schema_version": 1, "input_sha256": hashlib.sha256(raw).hexdigest(),

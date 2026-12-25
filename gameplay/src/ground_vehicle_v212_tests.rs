@@ -1,0 +1,420 @@
+//! 2.12 ground shapes from synthetic sources: server numbers, counts taken from
+//! the catalog's own sources, and the 2.12 APC seats (5..=15, capacity 11).
+use super::*;
+use crate::retail_build::V212;
+
+const LAYER: &str = "9999999999999999999999999999999999999999999999999999999999999999";
+const BINDING: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const V212_SEATS: std::ops::RangeInclusive<u8> = 5..=15;
+
+/// A vehicle index that is neither contiguous nor in spawn-point order.
+fn slot(point: u16) -> u16 {
+    (point * 7 + 3) % 32
+}
+
+fn level(map: &str) -> (&'static str, &'static str) {
+    V212.levels
+        .iter()
+        .find(|(name, _, _)| *name == map)
+        .map(|(_, archive, clv)| (*archive, *clv))
+        .unwrap()
+}
+
+/// SYNTHETIC spawn provenance of a census-bound 2.12 spawn catalog.
+fn census_source(map: &str, census: bool, binding: Option<&str>) -> String {
+    let (archive, clv) = level(map);
+    let mut source = json!({"level_archive_sha256":archive,"level_clv_sha256":clv});
+    if census {
+        source["pool_census"] = json!({"qualification":"v212_pool_census","engine_sha256":V212.engine,
+            "layer_sha256":LAYER,"format":"mag_v212_spawn_pool_bindings",
+            "census_sha256":["c".repeat(64)],"joiner":"tools/extraction/join-v212-pool-census.py"});
+    }
+    if let Some(binding) = binding {
+        source["domination_ground_sources_sha256"] = json!(binding);
+    }
+    source.to_string()
+}
+
+fn name_map(spawn: &mut Value, map: &str) {
+    spawn["active"]["map_name"] = json!(map);
+    spawn["maps"][0]["name"] = json!(map);
+}
+
+/// SYNTHETIC 2.12 Domination: `apcs` APC passenger points and as many motor
+/// pools, each vehicle at the index of its point.
+fn domination(apcs: u16, source: String, map: &str) -> (SpawnCatalog, Value) {
+    let count = apcs * 2;
+    let mut spawn = apc_spawn_json(1);
+    spawn["match_profile"]["game_type"] = json!(2);
+    name_map(&mut spawn, map);
+    spawn["source"] = json!(source);
+    spawn["active"]["default_spawn"] = json!(0);
+    spawn["active"]["available"] = json!([0, 1]);
+    for squad in spawn["maps"][0]["squads"].as_array_mut().unwrap() {
+        squad["default_spawn"] = json!(0);
+        squad["available"] = json!([0, 1]);
+    }
+    spawn["maps"][0]["spawn_count"] = json!(count);
+    spawn["maps"][0]["locations"] = json!(
+        (0..count)
+            .map(|index| json!({"index":index,"token":1000+index,
+                "kind":if index < apcs {"vehicle_passenger"} else {"unsupported"},
+                "position":{"x":100.,"y":3.,"z":100.}}))
+            .collect::<Vec<_>>()
+    );
+    let spawns = spawns_from_value(spawn);
+    let template = json!({"spawn_point_index":0,"spawn_point_token":1000,
+        "vehicle_type_token":12345,"faction":1,"team":0,"modifier":0,
+        "position":{"x":100.,"y":3.,"z":100.},"rotation":[0.,0.,0.,1.],
+        "health_quarter_points":800});
+    let vehicles: Vec<_> = (0..count)
+        .map(|point| {
+            let mut vehicle = template.clone();
+            vehicle["index"] = json!(slot(point));
+            vehicle["spawn_point_index"] = json!(point);
+            vehicle["spawn_point_token"] = json!(1000 + point);
+            if point < apcs {
+                vehicle["passenger_seats"] = json!(V212_SEATS.collect::<Vec<_>>());
+                vehicle["maximum_occupancy"] = json!(11);
+                vehicle["passenger_exit_candidates"] =
+                    json!([{"ranking_offset":[1.,0.,0.],"position_offset":[3.,0.,0.]}]);
+            } else {
+                vehicle["team"] = json!(1);
+                vehicle["faction"] = json!(2);
+            }
+            vehicle
+        })
+        .collect();
+    let value = json!({"format":"mag_ground_vehicles","schema_version":1,
+        "source":{"spawn_catalog_sha256":spawns.source_sha256().unwrap(),
+            "native_elf_sha256":V212.engine,"index_basis":"server_rule","native_binding_sha256":BINDING,
+            "vehicle_properties_sha256":"c".repeat(64),
+            "creation_scope":"native_domination_vehicle_source_points"},
+        "vehicles":vehicles,
+        "vehicle_sources":(0..count).map(|point| json!({
+            "vehicle_index":slot(point),"spawn_point_index":point,"spawn_point_token":1000+point,
+            "vehicle_type_token":12345,"spawn_type":if point < apcs {3} else {7},
+            "user_class":u8::from(point >= apcs),"source_family":35,"authored_active":true,
+            "team":u8::from(point >= apcs)})).collect::<Vec<_>>(),
+        "passenger_spawns":(0..apcs).map(|point| json!({
+            "spawn_point_index":point,"spawn_point_token":1000+point,"vehicle_index":slot(point)
+        })).collect::<Vec<_>>(),
+        "seat_visibility":{"archive_sha256":V212.game_archive,"registry_member_sha256":"2".repeat(64),
+            "vehicles":(0..apcs).map(|point| json!({
+                "vehicle_index":slot(point),"properties_member_sha256":"3".repeat(64),
+                "seats":V212_SEATS.map(|seat| json!({"seat":seat,"occupant_visible":false}))
+                    .collect::<Vec<_>>()})).collect::<Vec<_>>()}});
+    (spawns, value)
+}
+
+fn canal(apcs: u16) -> (SpawnCatalog, Value) {
+    domination(
+        apcs,
+        census_source("mag_canal_final", true, Some(BINDING)),
+        "mag_canal_final",
+    )
+}
+
+fn load(spawns: &SpawnCatalog, value: &Value) -> Result<Catalog, String> {
+    Catalog::from_json(&value.to_string(), spawns).map_err(|error| error.to_string())
+}
+
+/// Every APC gets driver seat 0 and the mount policy driving requires.
+fn with_drivers(value: &mut Value, apcs: u16) {
+    value["driver_seats"] = json!(
+        (0..apcs)
+            .map(|point| json!({"vehicle_index":slot(point),"seat":0,"maximum_speed_mps":25.}))
+            .collect::<Vec<_>>()
+    );
+    for point in 0..apcs {
+        let vehicle = &mut value["vehicles"][usize::from(point)];
+        vehicle["maximum_mount_distance_m"] = json!(8.);
+        vehicle["maximum_mount_position_age_ms"] = json!(750);
+        value["seat_visibility"]["vehicles"][usize::from(point)]["seats"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"seat":0,"occupant_visible":false}));
+    }
+}
+
+/// The 2.12 APC seats replaced by the v1.0 layout (2..=9, capacity 8).
+fn with_v1_apc_seats(value: &mut Value, apcs: u16, driver: bool) {
+    for point in 0..apcs {
+        let vehicle = &mut value["vehicles"][usize::from(point)];
+        vehicle["passenger_seats"] = json!((2..=9).collect::<Vec<_>>());
+        vehicle["maximum_occupancy"] = json!(8);
+        value["seat_visibility"]["vehicles"][usize::from(point)]["seats"] = json!(
+            std::iter::once(0)
+                .filter(|_| driver)
+                .chain(2..=9)
+                .map(|seat| json!({"seat":seat,"occupant_visible":false}))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn v212_domination_takes_indices_and_counts_from_its_sources() {
+    for apcs in [8, 6, 3] {
+        let (spawns, value) = canal(apcs);
+        let catalog = load(&spawns, &value).unwrap();
+        assert_eq!(catalog.creations().count(), usize::from(apcs * 2));
+        for point in 0..apcs {
+            let apc = catalog.passenger_vehicle(point).unwrap();
+            assert_eq!(apc.index, slot(point));
+            assert!(apc.passenger_seats.iter().copied().eq(V212_SEATS));
+            assert_eq!(apc.maximum_occupancy, Some(11));
+            assert_eq!(
+                catalog.source_spawn_type(catalog.vehicle(slot(apcs + point)).unwrap()),
+                Some(7)
+            );
+        }
+        // The same sources under a v1.0 premise keep the v1.0 errors: sixteen
+        // vehicles in native first-free spawn order.
+        let mut v1 = value.clone();
+        v1["source"]["native_elf_sha256"] = json!("a".repeat(64));
+        v1["source"].as_object_mut().unwrap().remove("index_basis");
+        let expected = if apcs == 8 {
+            "invalid_domination_ground_vehicle_load_order"
+        } else {
+            "incomplete_domination_ground_vehicle_population"
+        };
+        assert_eq!(load(&spawns, &v1).unwrap_err(), expected, "{apcs}");
+    }
+    let (spawns, value) = canal(8);
+    // A passenger spawn without its APC, or an extra creation, is incomplete.
+    let mut missing = value.clone();
+    missing["passenger_spawns"].as_array_mut().unwrap().pop();
+    assert!(load(&spawns, &missing).is_err());
+    let mut unsourced = value.clone();
+    unsourced["vehicle_sources"].as_array_mut().unwrap().pop();
+    assert_eq!(
+        load(&spawns, &unsourced).unwrap_err(),
+        "incomplete_domination_ground_vehicle_population"
+    );
+    let mut no_apc = value.clone();
+    for source in no_apc["vehicle_sources"].as_array_mut().unwrap() {
+        source["spawn_type"] = json!(7);
+    }
+    assert!(load(&spawns, &no_apc).is_err());
+}
+
+#[test]
+fn v212_domination_requires_the_census_bound_spawn_catalog_and_its_ground_source() {
+    const ERROR: &str = "ground_vehicles_require_v212_census_spawn_catalog";
+    for (source, map) in [
+        // No pool census.
+        (
+            census_source("mag_canal_final", false, Some(BINDING)),
+            "mag_canal_final",
+        ),
+        // Another ground source than the one the spawn catalog was bound with.
+        (
+            census_source("mag_canal_final", true, Some(&"e".repeat(64))),
+            "mag_canal_final",
+        ),
+        (
+            census_source("mag_canal_final", true, None),
+            "mag_canal_final",
+        ),
+        // The level of another map.
+        (
+            census_source("mag_baku_final", true, Some(BINDING)),
+            "mag_canal_final",
+        ),
+        ("SYNTHETIC unbound".into(), "mag_canal_final"),
+    ] {
+        let (spawns, value) = domination(8, source, map);
+        assert_eq!(load(&spawns, &value).unwrap_err(), ERROR);
+    }
+    let (spawns, mut value) = canal(8);
+    value["source"]["source_set"] = json!("retail-v2.12");
+    load(&spawns, &value).unwrap();
+    for (engine, set) in [(V212.engine, "retail-v1.0"), ("a", "retail-v2.12")] {
+        let mut crossed = value.clone();
+        crossed["source"]["source_set"] = json!(set);
+        crossed["source"]["native_elf_sha256"] = json!(engine.repeat(64 / engine.len()));
+        assert_eq!(
+            load(&spawns, &crossed).unwrap_err(),
+            "invalid_ground_vehicle_provenance"
+        );
+    }
+}
+
+fn gunports(catalog: &Catalog, index: u16) -> Vec<u32> {
+    (0..=16)
+        .filter(|seat| catalog.is_unserved_gunport(index, *seat))
+        .collect()
+}
+
+#[test]
+fn v212_domination_drivers_take_the_2_12_apc_seats() {
+    for apcs in [8, 5] {
+        let (spawns, mut value) = canal(apcs);
+        with_drivers(&mut value, apcs);
+        let catalog = load(&spawns, &value).unwrap();
+        for point in 0..apcs {
+            assert_eq!(catalog.driver_seat(slot(point)).unwrap().seat, 0);
+            assert_eq!(gunports(&catalog, slot(point)), [2, 3, 4]);
+        }
+        assert!(gunports(&catalog, slot(apcs)).is_empty(), "motor pool");
+        let mut partial = value.clone();
+        partial["driver_seats"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            load(&spawns, &partial).unwrap_err(),
+            "incomplete_domination_ground_vehicle_population"
+        );
+        let mut v1_seats = value.clone();
+        with_v1_apc_seats(&mut v1_seats, apcs, true);
+        assert_eq!(
+            load(&spawns, &v1_seats).unwrap_err(),
+            "invalid_domination_ground_driver_passenger_policy"
+        );
+    }
+}
+
+/// The spawn pool of [`acquisition_crew`], whose points follow the squads' 16.
+pub(super) fn acquisition_crew_spawns(apcs: u16, escorts: u16, census: bool) -> Value {
+    let mut spawn = acquisition_entry::acquisition_spawns();
+    name_map(&mut spawn, "mag_voz_final");
+    let (archive, clv) = level("mag_voz_final");
+    let mut source = json!({"level_archive_sha256":archive,"level_clv_sha256":clv});
+    if census {
+        source["pool_census"] = json!({"qualification":"v212_pool_census",
+            "engine_sha256":V212.engine,"layer_sha256":BINDING});
+    }
+    spawn["source"] = json!(source.to_string());
+    let total = apcs + escorts;
+    spawn["maps"][0]["spawn_count"] = json!(16 + total);
+    let points = spawn["maps"][0]["locations"].as_array_mut().unwrap();
+    for row in 0..total {
+        let apc = row >= escorts;
+        let point = 16 + row;
+        points.push(
+            json!({"index":point,"token":1000 + point,"position":{"x":100.,"y":3.,"z":100.},
+            "kind":if apc {"vehicle_passenger"} else {"unsupported"},"active":apc}),
+        );
+    }
+    spawn
+}
+
+/// SYNTHETIC 2.12 Acquisition crew: Escorts and APCs at census slots that do
+/// not start with the APCs, `apcs` APCs and `escorts` Escorts.
+pub(super) fn acquisition_crew(apcs: u16, escorts: u16, census: bool) -> (SpawnCatalog, Value) {
+    let spawn = acquisition_crew_spawns(apcs, escorts, census);
+    let total = apcs + escorts;
+    let (mut creations, mut sources, mut drivers, mut passengers, mut visibility) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for row in 0..total {
+        // Escorts first: the APCs sit at the last slots.
+        let apc = row >= escorts;
+        let index = row * 3 + 1;
+        let point = 16 + row;
+        let token = 1000 + point;
+        let seats: Vec<u8> = if apc {
+            V212_SEATS.collect()
+        } else {
+            Vec::new()
+        };
+        let mut vehicle = json!({"index":index,"spawn_point_index":point,"spawn_point_token":token,
+            "vehicle_type_token":12345,"faction":1,"team":0,"modifier":0,
+            "position":{"x":100.,"y":3.,"z":100.},"rotation":[0.,0.,0.,1.],
+            "health_quarter_points":800,"initial_state":if apc {2} else {0},
+            "maximum_mount_distance_m":8.,"maximum_mount_position_age_ms":750,
+            "passenger_exit_candidates":[{"position_offset":[3.,0.,0.],"ranking_offset":[3.,0.,0.]}],
+            "passenger_seats":seats});
+        if apc {
+            vehicle["maximum_occupancy"] = json!(11);
+            passengers.push(json!({"vehicle_index":index,"spawn_point_index":point,
+                "spawn_point_token":token}));
+        }
+        visibility.push(
+            json!({"vehicle_index":index,"properties_member_sha256":"d".repeat(64),
+            "seats":std::iter::once(0).chain(seats).map(|seat|
+                json!({"seat":seat,"occupant_visible":false})).collect::<Vec<_>>()}),
+        );
+        creations.push(vehicle);
+        sources.push(json!({"vehicle_index":index,"spawn_point_index":point,
+            "spawn_point_token":token,"vehicle_type_token":12345,
+            "spawn_type":if apc {3} else {9},"user_class":u8::from(!apc),"source_family":35,
+            "authored_active":apc,"team":0}));
+        drivers.push(json!({"vehicle_index":index,"seat":0,"maximum_speed_mps":25.}));
+    }
+    let spawns = spawns_from_value(spawn);
+    let value = json!({"format":"mag_ground_vehicles","schema_version":2,
+        "source":{"spawn_catalog_sha256":spawns.source_sha256().unwrap(),
+            "native_elf_sha256":V212.engine,"index_basis":"server_rule","native_binding_sha256":BINDING,
+            "vehicle_properties_sha256":"c".repeat(64),"creation_scope":"native_vehicle_source_points"},
+        "vehicles":creations,"vehicle_sources":sources,"driver_seats":drivers,
+        "passenger_spawns":passengers,
+        "seat_visibility":{"archive_sha256":V212.game_archive,"registry_member_sha256":"f".repeat(64),
+            "vehicles":visibility}});
+    (spawns, value)
+}
+
+#[test]
+fn v212_acquisition_crew_takes_its_roster_and_slots_from_its_sources() {
+    for (apcs, escorts) in [(4, 4), (3, 2)] {
+        let (spawns, value) = acquisition_crew(apcs, escorts, true);
+        let crew = load(&spawns, &value).unwrap();
+        assert!(crew.has_acquisition_apc_crew());
+        // The first APC sits past slot 4 and keeps the 2.12 passenger seats.
+        let first_apc = escorts * 3 + 1;
+        assert!(first_apc >= 4);
+        let apc = crew.vehicle(first_apc).unwrap();
+        assert_eq!(crew.source_spawn_type(apc), Some(3));
+        assert!(apc.passenger_seats.iter().copied().eq(V212_SEATS));
+        assert_eq!(crew.source_spawn_type(crew.vehicle(1).unwrap()), Some(9));
+        assert_eq!(crew.driver_seat(1).unwrap().seat, 0);
+        assert_eq!(gunports(&crew, first_apc), [2, 3, 4]);
+        assert!(gunports(&crew, 1).is_empty(), "an Escort has none");
+
+        let mut v1_seats = value.clone();
+        for row in escorts..apcs + escorts {
+            let row = usize::from(row);
+            v1_seats["vehicles"][row]["passenger_seats"] = json!((2..=9).collect::<Vec<_>>());
+            v1_seats["vehicles"][row]["maximum_occupancy"] = json!(8);
+            v1_seats["seat_visibility"]["vehicles"][row]["seats"] = json!(
+                std::iter::once(0)
+                    .chain(2..=9)
+                    .map(|seat| json!({"seat":seat,"occupant_visible":false}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            load(&spawns, &v1_seats).unwrap_err(),
+            "invalid_acquisition_apc_crew_seats"
+        );
+        let mut undriven = value.clone();
+        undriven["driver_seats"].as_array_mut().unwrap().remove(0);
+        assert_eq!(
+            load(&spawns, &undriven).unwrap_err(),
+            "invalid_acquisition_apc_crew_scope"
+        );
+        // The v1.0 premise keeps the v1.0 roster of eight crews.
+        let mut v1 = value.clone();
+        v1["source"]["native_elf_sha256"] = json!("a".repeat(64));
+        assert!(load(&spawns, &v1).is_err());
+    }
+    // Every 2.12 index is our server's own; a catalog must say so.
+    let (spawns, mut value) = acquisition_crew(4, 4, true);
+    value["source"]
+        .as_object_mut()
+        .unwrap()
+        .remove("index_basis");
+    assert_eq!(
+        load(&spawns, &value).unwrap_err(),
+        "ground_vehicles_require_v212_server_numbering"
+    );
+    let (spawns, value) = acquisition_crew(4, 4, false);
+    assert_eq!(
+        load(&spawns, &value).unwrap_err(),
+        "ground_vehicles_require_v212_census_spawn_catalog"
+    );
+    // An APC roster needs at least one Escort crew beside it.
+    let (spawns, value) = acquisition_crew(2, 0, true);
+    assert_eq!(
+        load(&spawns, &value).unwrap_err(),
+        "invalid_acquisition_apc_crew_roster"
+    );
+}

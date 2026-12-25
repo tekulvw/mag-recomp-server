@@ -108,7 +108,9 @@ impl<W: Write> Engine<W> {
         let domination_with_ground = self.domination_gameplay.is_some()
             && self.ground_runtime.is_some()
             && self.leadership.is_some();
-        if (self.acquisition_gameplay.is_none() && !domination_with_ground)
+        if (self.acquisition_gameplay.is_none()
+            && !domination_with_ground
+            && self.interdiction_ground.is_none())
             || !self.match_started
             || self.match_terminal.is_some()
         {

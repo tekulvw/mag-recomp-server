@@ -48,6 +48,12 @@ namespace Server.Dme
         public static TcpServer TcpServer = new TcpServer();
         public static PluginsManager Plugins = null;
         public static ILocalGameplaySink LocalGameplay;
+        /// <summary>The protocol the retail ProtocolInfo greeting names: 1740 (v1.0) unless the
+        /// local gameplay host serves 2.12 clients (1793), which announce 1793 themselves.</summary>
+        public static uint RetailGameplayProtocol = 1740;
+        /// <summary>End the match session of a client whose UDP moved to another port for good
+        /// (docs/configured-world-registry.md, "A client whose UDP source changes"). Off: only log it.</summary>
+        public static bool EndMovedUdpSessions = true;
 
         private static FileLoggerProvider _fileLogger = null;
         private static ulong _sessionKeyCounter = 0;

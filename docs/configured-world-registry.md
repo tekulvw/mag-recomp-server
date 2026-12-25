@@ -138,12 +138,43 @@ The integrated DME gives each connected human their own UDP port, the lowest fre
 | --- | --- |
 | `MAG_DME_UDP_PORT_END` | Last forwarded UDP port (`10474`-`65535`). The cap is the range size: `10505` gives 32 humans. The DME also hands out no port past it. |
 | `MAG_DME_HUMAN_CAPACITY` | Optional lower cap, from 1 to the range size. Alone, it also sets the range to that many ports from `10474`. |
+| `MAG_GAME_UDP_BASE_PORT` | Optional client-visible first port (`1`-`65535`), for a server behind port translation. The human bound to `10474` + n is told this + n in `RT_MSG_SERVER_INFO_AUX_UDP`, in every world (main, extra 2.12 worlds and registry worlds; 1740 and 1793 alike). Binding, capacity and the forwarded range are unchanged; the router forwards each advertised port to its bound one. With a base above `10474`, `MAG_DME_UDP_PORT_END` or `MAG_DME_HUMAN_CAPACITY` is required, and the last advertised port must stay within `65535`. |
 
-With neither set, the cap is unbounded as before. Invalid values stop Horizon at startup. The Helm chart sets `MAG_DME_UDP_PORT_END` from `network.udpPortRange.end`, and `MAG_DME_HUMAN_CAPACITY` from `network.dmeHumanCapacity`.
+With neither of the first two set, the cap is unbounded as before. Without `MAG_GAME_UDP_BASE_PORT`, clients are told the bound port as before. Invalid values stop Horizon at startup. The Helm chart sets `MAG_DME_UDP_PORT_END` from `network.udpPortRange.end`, `MAG_DME_HUMAN_CAPACITY` from `network.dmeHumanCapacity`, and `MAG_GAME_UDP_BASE_PORT` from `network.udpAdvertisedBase`.
+
+For example, a second server on the same WAN address as one that forwards UDP `10474`-`10505` binds the same container ports, sets `MAG_DME_UDP_PORT_END=10505` and `MAG_GAME_UDP_BASE_PORT=11474`, and has the router forward WAN UDP `11474`-`11505` to its `10474`-`10505`. Its clients send game traffic to `11474` + n, never to the first server's ports.
 
 Every gameplay reservation, live or showing results, holds one port from admission until its DME transport has stopped. Placement subtracts those ports and the tickets already forwarded to a world from the cap before planning, so new formations, solo late joins and late parties never reserve a human past it. A player who does not fit stays in the global queue and keeps receiving the ordinary waiting updates; no new reply or result is sent. A party needs a port for every member and enters as a unit. While the oldest waiting party does not fit the free ports, players queued after it wait too, so ports freed one at a time go to that party first; players queued before it are unaffected. A party larger than the whole cap can never play together and is refused when queued with the ordinary failure result (2). A reconnecting player queues again and waits like anyone else. If admission still finds every port taken (a race), the world answers its usual full-world result (6), which returns the ticket to the queue. The standalone single-world path applies the same cap to its formation and admission.
 
 Horizon logs the configured capacity at startup (`DME UDP port capacity ...`), `dme_ports=<in use>/<cap>` on each admission, and at most once per 30 seconds `Registry placement held: reason=dme_port_capacity` with the waiting humans and ports in use while players wait only for a port. The admin API's `GET /admin/v1/dme-ports` reports the same numbers (see [admin API](admin-cli.md#admin-api)).
+
+### A client whose UDP source changes
+
+The DME accepts a client's game messages only from the address and port its `RT_MSG_CLIENT_CONNECT_AUX_UDP` came from, and sends to that source only. If a router or load balancer moves the client to another source port, its updates are refused while its TCP session carries on. The player's own screen looks normal, but they stand still for everyone else and, after dying, never respawn. The DME therefore ends such a session (below), so the player can rejoin. Each refusal is counted, and logged at once and then at most every 10 seconds per client, plus once when the transport closes:
+
+`DME UDP dropped from a changed source: player=(worldId:1,clientId:0) dropped=10 total=11 connects=0 address=same known_source_silent_ms=10004 tcp=active`
+
+`known_source_silent_ms` counts from the last message of any kind, keep-alives included. A growing value with `tcp=active` is a client that moved; a small one is someone else's packets, because the real source is still sending. `address=same` compares addresses as the DME sees them, which behind a proxy or source rewriting are the proxy's or a node's. The line holds no address, port or account.
+
+The new source is refused on purpose. DME datagrams are plaintext: world, player and SCERT IDs are small counters, and the object-update sequence is readable and predictable, so nothing in one shows that it comes from the same client. Accepting a move needs a proof only the client can make, such as a keyed message, together with its live TCP session.
+
+Until such a proof exists, a client that moved for good has its match session ended. All of this must hold when a refused message arrives:
+
+- the client is in a running match (its transport bound and connected, no match result yet) and its TCP connection is up;
+- nothing at all, keep-alives included, came from the accepted source for 35 seconds;
+- one new source at the same address has been sending refused messages for 20 seconds, never pausing for more than 5.
+
+The host then releases the reservation on its next tick exactly as after a disconnect: the worker gets the ordinary release, the seat and DME port are freed, the UDP and TCP transports close, and the match goes on. No protocol message announces it. The client sees the same closed connection as when its worker restarts, and its account can queue again at once. One line is logged, and the usual release line carries the same reason:
+
+`DME UDP session ended: player=(worldId:1,clientId:0) reason=udp_source_moved known_source_silent_ms=35012 new_source_ms=34950 address=same tcp=active`
+
+The silence is what protects players from forged packets, since refused messages prove nothing about their sender: whoever forges them cannot end a session whose real source still sends. The 2.12 client sends a UDP keep-alive every 15 seconds besides its updates, so 35 seconds allows one lost keep-alive. Someone who can already silence a player's UDP, or finds one whose UDP has failed, could end that session, never take it over. Behind a proxy or source rewriting every sender may appear at the same address, so there the address rule keeps nobody out and the silence is the only protection.
+
+A client that comes back from another address is only logged, as before: anybody can send from some other address, and an address change usually breaks the TCP connection too, which ends the session anyway.
+
+| Variable | Effect |
+| --- | --- |
+| `MAG_DME_END_MOVED_SESSIONS` | Unset, empty or `1`: end the session of a client that moved, in every world behind this Horizon. `0`: only log the refusals. Any other value stops Horizon at startup, which logs `DME ends sessions whose UDP source moved: on` or `off`. |
 
 ## Worker restart adoption
 

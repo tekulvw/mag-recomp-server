@@ -205,7 +205,9 @@ impl<W: std::io::Write> crate::Engine<W> {
         if self.active.is_some()
             || !self.peers.is_empty()
             || self.wire_profile.application_id() != 20231
-            || !matches!(self.match_profile().game_type, 1 | 2)
+            || !crate::dynamic_collision_runtime::moves_ground_vehicles(
+                self.match_profile().game_type,
+            )
             || partitions.is_empty()
             || partitions.len() > 64
         {

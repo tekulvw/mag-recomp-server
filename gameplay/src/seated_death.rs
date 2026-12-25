@@ -19,21 +19,27 @@ pub(crate) enum SeatIdentity {
 }
 
 impl SeatIdentity {
-    /// Whether a dismount request names this seat.
-    pub(crate) fn matches(self, request: &protocol::DismountSeat) -> bool {
+    /// Whether a dismount request names the vehicle this seat is in. The seat
+    /// number is not compared: a client may show another seat than the server
+    /// holds, and must still get out.
+    pub(crate) fn in_vehicle_of(self, request: &protocol::DismountSeat) -> bool {
         match self {
-            Self::Bunker { index, seat } => {
+            Self::Bunker { index, .. } => {
                 request.vehicle_id == 0x0d00_0000 | u32::from(index.unwrap_or(0))
-                    && request.seat_id == u32::from(seat)
             }
-            Self::Ground(seat) => {
-                request.vehicle_id == 0x0100_0000 | u32::from(seat.vehicle_index)
-                    && request.seat_id == u32::from(seat.seat)
-            }
+            Self::Ground(seat) => request.vehicle_id == 0x0100_0000 | u32::from(seat.vehicle_index),
             Self::Helo(seat) => {
                 request.vehicle_id & 0xff7f_ffff == 0x0200_0000 | u32::from(seat.object_index)
-                    && request.seat_id == u32::from(seat.seat)
             }
+        }
+    }
+
+    /// The seat number within the vehicle.
+    pub(crate) fn number(self) -> u8 {
+        match self {
+            Self::Bunker { seat, .. } => seat,
+            Self::Ground(seat) => seat.seat,
+            Self::Helo(seat) => seat.seat,
         }
     }
 }
@@ -112,6 +118,7 @@ impl<W: Write> Engine<W> {
                 bunker_ownership = Some((index, self.bunker_ownership_after(index, player, None)));
                 self.current_bunker_exit(index, player, u32::MAX)
                     .ok()
+                    .map(|qualified| qualified.exit)
                     .or_else(|| {
                         self.bunker_world
                             .as_ref()?

@@ -235,7 +235,7 @@ impl State {
         actor: &Active,
         catalog: &crate::guided_launchers::Catalog,
     ) -> bool {
-        crate::guided_launchers::owns_skill(actor)
+        crate::guided_launchers::owns(actor, catalog)
             && crate::guided_launchers::equipped(actor, catalog).is_some()
     }
     pub(crate) fn refill_guided_for(
@@ -390,12 +390,12 @@ impl<W: Write> Engine<W> {
     ) -> Result<LaunchDisposition, &'static str> {
         let variant = match request.ammo_index {
             infantry_rockets::GEAR_SLOT => {
-                if let Some(v) = self
+                if let Some((catalog, v)) = self
                     .guided_launchers
                     .as_deref()
-                    .and_then(|c| crate::guided_launchers::equipped(actor, c))
+                    .and_then(|c| crate::guided_launchers::equipped(actor, c).map(|v| (c, v)))
                 {
-                    if !crate::guided_launchers::owns_skill(actor) {
+                    if !crate::guided_launchers::owns(actor, catalog) {
                         return Err("guided_launcher_requires_owned_skill25");
                     }
                     Variant::Guided(*v)

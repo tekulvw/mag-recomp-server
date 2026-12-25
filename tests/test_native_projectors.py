@@ -89,6 +89,15 @@ class NativeProjectorTests(unittest.TestCase):
             self.assertEqual(result['native_rules'], native)
             self.assertEqual(result['repair']['item_id'], 31)
             self.assertEqual(result['source_sha256']['vehicles.zpr'], sha((assets / 'vehicles.zpr').read_bytes()))
+            self.assertNotIn('skipped_emplacement_types', result)
+            # An emplacement family the catalog does not project is named.
+            (assets / 'vehicles.zpr').write_text(
+                'VehicleTable = { Vehicle_Types = { VehicleTypeData9 = { VehicleTypeData = '
+                '{ Type = "IFV_DefensiveEmplacement" } } } }')
+            result = json.loads(tool.render(assets, items, rules))
+            self.assertEqual(result['skipped_emplacement_types'],
+                             [{'vehicle_type': 'IFV_DefensiveEmplacement', 'vehicle_row': 'VehicleTypeData9'}])
+            self.assertEqual(result['profiles'], [])
             native['health_condition_threshold_percent'].reverse()
             rules.write_bytes(encode(native))
             with self.assertRaisesRegex(ValueError, 'invalid_external_native_rules'):

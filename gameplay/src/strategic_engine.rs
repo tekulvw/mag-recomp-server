@@ -7,7 +7,8 @@ impl<W: Write> Engine<W> {
         team: u8,
         base_ms: u32,
     ) -> Result<u32, &'static str> {
-        if team > 1 || base_ms == 0 {
+        // A third team (Escalation) has no strategic abilities: its modifier is 0.
+        if !self.team_count().contains(team) || base_ms == 0 {
             return Err("invalid_strategic_spawn_interval");
         }
         let modifier = self
@@ -90,7 +91,7 @@ impl<W: Write> Engine<W> {
         &self,
         runtime: &active_ability_engine::Runtime,
         _now: Duration,
-    ) -> Result<[Option<TeamWaveClock>; 2], &'static str> {
+    ) -> Result<crate::teams::PerTeam<Option<TeamWaveClock>>, &'static str> {
         let mut clocks = self.team_waves;
         if self.match_profile().game_type != 2 {
             return Ok(clocks);

@@ -36,6 +36,10 @@ pub struct CommittedEntry {
 }
 
 /// The engine joins the authored token to the manager's current packed ID.
+/// `native_id` keeps the v1.0 numbering (family 35, `0x2380_0000 | slot`) in
+/// every world, 2.12 included: only its slot is used, and a 2.12 client's
+/// family-39 spawn IDs are renumbered at the 1793 boundary
+/// (`protocol_v212::live_objects::RENUMBERED_FAMILIES`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpawnIdentity {
     pub token: u32,

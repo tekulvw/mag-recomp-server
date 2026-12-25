@@ -849,7 +849,7 @@ actor_effect_state! {
 struct EffectState {
     gas_cooldowns: crate::active_ability_gas_world::GasCooldowns,
     assists: firearm_assists::State,
-    team_waves: [Option<TeamWaveClock>; 2],
+    team_waves: crate::teams::PerTeam<Option<TeamWaveClock>>,
     objective_world: Option<objective_control::ObjectiveWorld>,
     active_abilities: Option<active_ability_engine::Runtime>,
     actors: std::collections::BTreeMap<String, ActorEffects>,

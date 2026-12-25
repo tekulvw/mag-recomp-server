@@ -35,10 +35,79 @@ struct GroundBlastSource {
     team: u8,
 }
 
+/// What stands between a blast and a vehicle.
+#[derive(Clone, Copy)]
+pub(crate) enum BlastCover<'a> {
+    /// Acquisition and Domination: a ray spends the blast's penetration on
+    /// each represented material it crosses.
+    Represented(BlastCollision<'a>),
+    /// A static-world mode (Interdiction): any static crossing on the blast
+    /// row, or another vehicle, stops it, as for its Character doses.
+    StaticWorld {
+        filter_rows: &'a [u32; 32],
+        limits: dynamic_collision::QueryLimits,
+    },
+}
+
+impl BlastCover<'_> {
+    fn filter_rows(&self) -> &[u32; 32] {
+        match self {
+            Self::Represented(collision) => collision.filter_rows,
+            Self::StaticWorld { filter_rows, .. } => filter_rows,
+        }
+    }
+
+    fn limits(&self) -> dynamic_collision::QueryLimits {
+        match self {
+            Self::Represented(collision) => collision.limits,
+            Self::StaticWorld { limits, .. } => *limits,
+        }
+    }
+
+    fn clear_path(
+        &self,
+        scene: &collision::CollisionWorld,
+        snapshot: &dynamic_collision::Snapshot,
+        ray: BlastRay,
+        budget: &mut usize,
+    ) -> Result<bool, &'static str> {
+        let (filter_rows, limits) = match self {
+            Self::Represented(collision) => {
+                return collision.clear_path(scene, snapshot, ray, budget);
+            }
+            Self::StaticWorld {
+                filter_rows,
+                limits,
+            } => (**filter_rows, *limits),
+        };
+        if ray.start == ray.end {
+            return Ok(true);
+        }
+        let blocked = scene
+            .raycast_row_bounded(
+                ray.start,
+                ray.end,
+                Some(filter_rows[collision::BLAST_QUERY_LAYER]),
+                budget,
+            )
+            .map_err(|_| "static_world_ground_blast_query_failed")?
+            .nearest
+            .is_some();
+        Ok(!blocked
+            && !snapshot.positive_ray_hit_ignoring(
+                ray.start,
+                ray.end,
+                ray.excludes,
+                filter_rows,
+                limits,
+            )?)
+    }
+}
+
 struct GroundBlastPlan<'a> {
     rules: &'a acquisition_frag_ground::Catalog,
     policy: &'a acquisition_ground_damage::Policy,
-    collision: BlastCollision<'a>,
+    collision: BlastCover<'a>,
     scene: &'a collision::CollisionWorld,
     snapshot: dynamic_collision::Snapshot,
     staged: &'a ground::Runtime,
@@ -53,7 +122,7 @@ impl<'a> GroundBlastPlan<'a> {
     fn new(
         rules: &'a acquisition_frag_ground::Catalog,
         policy: &'a acquisition_ground_damage::Policy,
-        collision: BlastCollision<'a>,
+        collision: BlastCover<'a>,
         scene: &'a collision::CollisionWorld,
         snapshot: dynamic_collision::Snapshot,
         staged: &'a ground::Runtime,
@@ -67,7 +136,7 @@ impl<'a> GroundBlastPlan<'a> {
             snapshot,
             staged,
             source,
-            overlap_budget: collision.limits.max_support_points,
+            overlap_budget: collision.limits().max_support_points,
             static_budget: 1_000_000,
             candidate: GroundFragCandidate::default(),
             changes: BTreeMap::new(),
@@ -111,7 +180,7 @@ impl<'a> GroundBlastPlan<'a> {
         for body in self.snapshot.bodies() {
             let key = body.target.key;
             if body.target.kind != TargetKind::GroundVehicle
-                || self.collision.filter_rows[6] & (1 << body.layer) == 0
+                || self.collision.filter_rows()[6] & (1 << body.layer) == 0
                 || seen.contains(&(key.id, key.generation))
             {
                 continue;
@@ -138,7 +207,7 @@ impl<'a> GroundBlastPlan<'a> {
                     Pose::at(dose.origin),
                     &body.shape,
                     body.pose,
-                    self.collision.limits,
+                    self.collision.limits(),
                     &mut self.overlap_budget,
                 )?
             {
@@ -222,7 +291,7 @@ impl<'a> GroundBlastPlan<'a> {
             self.changes.insert(index, 1 << 18);
             let mut row = json!({
                 "vehicle_index":index,
-                "vehicle_generation":key.generation, "location":location, "root":body.root,
+                "vehicle_generation":key.generation, "location":location.area(), "root":body.root,
                 "projectile_id":dose.projectile_id, "source_object":u32::MAX,
                 "attacker":self.source.attacker,
                 "friendly":friendly, "radial_scale":scale, "amount_hp":amount,
@@ -257,6 +326,9 @@ impl<W: Write> Engine<W> {
         if let Some(world) = &self.domination_gameplay {
             return world.state.frag_ground_areas.as_deref();
         }
+        if let Some(runtime) = &self.interdiction_ground {
+            return Some(&runtime.setup.blast_areas);
+        }
         self.acquisition_gameplay
             .as_ref()?
             .setup
@@ -285,18 +357,22 @@ impl<W: Write> Engine<W> {
             .ground_damage_policy()
             .ok_or("frag_ground_requires_damage_policy")?;
         let collision = if let Some(world) = &self.domination_gameplay {
-            world.frag_blast_collision()
+            BlastCover::Represented(world.frag_blast_collision())
+        } else if let Some(runtime) = &self.interdiction_ground {
+            runtime.setup.blast_cover()
         } else {
-            self.acquisition_gameplay
-                .as_ref()
-                .and_then(|runtime| runtime.blast_collision())
-                .ok_or("acquisition_frag_ground_requires_structural")?
+            BlastCover::Represented(
+                self.acquisition_gameplay
+                    .as_ref()
+                    .and_then(|runtime| runtime.blast_collision())
+                    .ok_or("acquisition_frag_ground_requires_structural")?,
+            )
         };
         let scene = self
             .ground_blast_static_world()
             .ok_or("frag_ground_requires_static_world")?;
         let snapshot = self.owner_collision_snapshot(
-            collision.filter_rows[6],
+            collision.filter_rows()[6],
             OwnerCollisionView {
                 active_position: owner_position,
                 ground: Some(staged),
@@ -412,31 +488,44 @@ impl<W: Write> Engine<W> {
         {
             return Err("invalid_infantry_rocket_ground_dose");
         }
-        let runtime = self
-            .acquisition_gameplay
-            .as_ref()
-            .ok_or("infantry_rocket_acquisition_ground_requires_world")?;
         let staged = self
             .ground_runtime
             .as_ref()
             .ok_or("infantry_rocket_acquisition_ground_requires_runtime")?;
-        let rules = runtime
-            .setup
-            .frag_ground_areas
-            .as_deref()
-            .ok_or("infantry_rocket_acquisition_ground_requires_areas")?;
-        let policy = runtime
-            .setup
-            .ground_damage
-            .as_ref()
-            .ok_or("infantry_rocket_acquisition_ground_requires_damage_policy")?;
-        let collision = runtime
-            .blast_collision()
-            .ok_or("infantry_rocket_acquisition_ground_requires_structural")?;
+        let (rules, policy, collision) = if let Some(runtime) = &self.interdiction_ground {
+            let setup = &runtime.setup;
+            (
+                &setup.blast_areas,
+                &setup.ground_damage,
+                setup.blast_cover(),
+            )
+        } else {
+            let runtime = self
+                .acquisition_gameplay
+                .as_ref()
+                .ok_or("infantry_rocket_acquisition_ground_requires_world")?;
+            (
+                runtime
+                    .setup
+                    .frag_ground_areas
+                    .as_deref()
+                    .ok_or("infantry_rocket_acquisition_ground_requires_areas")?,
+                runtime
+                    .setup
+                    .ground_damage
+                    .as_ref()
+                    .ok_or("infantry_rocket_acquisition_ground_requires_damage_policy")?,
+                BlastCover::Represented(
+                    runtime
+                        .blast_collision()
+                        .ok_or("infantry_rocket_acquisition_ground_requires_structural")?,
+                ),
+            )
+        };
         let scene = self
             .ground_blast_static_world()
             .ok_or("infantry_rocket_acquisition_ground_requires_static_world")?;
-        let snapshot = self.dynamic_collision_snapshot(collision.filter_rows[6])?;
+        let snapshot = self.dynamic_collision_snapshot(collision.filter_rows()[6])?;
         if snapshot.context().0.world_id != source.world {
             return Err("stale_infantry_rocket_acquisition_ground_world");
         }

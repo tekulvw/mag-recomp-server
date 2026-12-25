@@ -880,6 +880,20 @@ impl ItemCatalog {
         }
         Ok(())
     }
+    /// The factions whose starting loadouts `profile` needs: its defenders,
+    /// or in a three-team match every team's.
+    pub fn validate_bootstrap_profile(
+        &self,
+        profile: &crate::spawn_catalog::MatchProfile,
+    ) -> Result<(), &'static str> {
+        if profile.team_count == crate::teams::TeamCount::THREE {
+            for &faction in profile.factions.iter() {
+                self.validate_bootstrap_faction(faction)?;
+            }
+            return Ok(());
+        }
+        self.validate_bootstrap_faction(profile.defending_faction)
+    }
     /// Runtime authored defaults, used only when no character edits were saved.
     pub fn valor_loadout(&self, index: u8) -> Option<crate::replication::CharacterLoadout> {
         self.valor_defaults.as_ref()?.loadout(self, index)

@@ -104,9 +104,17 @@ impl ResolvedDamage {
         character_id: u32,
         health_quarter_points: u16,
     ) -> Result<CharacterDamage, &'static str> {
+        Self::terminal_self(character_id, health_quarter_points, DamageKind::Bullet)
+    }
+    /// Kill Self's terminal model with another damage type.
+    pub(crate) fn terminal_self(
+        character_id: u32,
+        health_quarter_points: u16,
+        kind: DamageKind,
+    ) -> Result<CharacterDamage, &'static str> {
         let mut damage = Self {
             amount_hp: 1000.0,
-            kind: DamageKind::Bullet,
+            kind,
             kinetic_response: false,
             location: 0,
             attacker_id: character_id,

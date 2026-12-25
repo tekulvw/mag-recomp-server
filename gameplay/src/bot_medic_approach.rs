@@ -143,7 +143,12 @@ impl<W: Write> Engine<W> {
     }
 
     /// Stop a medic's approach walk and hand it back to its objective task.
-    fn end_medic_approach(&mut self, id: u16, reason: &'static str, now: Duration) -> Value {
+    pub(crate) fn end_medic_approach(
+        &mut self,
+        id: u16,
+        reason: &'static str,
+        now: Duration,
+    ) -> Value {
         let bot = self.bot_registry.bots.get_mut(&id).unwrap();
         let approach = bot.medic_approach.take();
         if bot.health > 0 {
@@ -270,6 +275,7 @@ impl<W: Write> Engine<W> {
                         && r.physics_motion.is_some_and(|m| m.grounded)
                         && !r.navmesh_state.on_player
                         && !bot.has_supply_action()
+                        && !bot.dev_held
                         && !bot.drop_committed
                         && bot.drop_permit.is_none()
                         && bot.drop_waiting.is_none()

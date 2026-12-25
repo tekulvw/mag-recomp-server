@@ -18,6 +18,11 @@ from archive import Psarc
 ROOT = Path(__file__).resolve().parents[2]
 DEV_SHA = 'efea4d5ef0d14915c75382a56c23f5006fd6916b4080b8a386de01603358a09d'
 RETAIL_SHA = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
+V1_BUILD = 'retail-bcus98110-01.00'
+# Supported builds and their exact engine identities. 2.12 proofs bridge the 2.12 engine to the
+# v1.0 retail functions that the v1.0 proofs bridge to the development symbols.
+BUILDS = {V1_BUILD: RETAIL_SHA,
+          'retail-bcus98110-02.12': '705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'}
 MAP = 'mag_cosmodrome_final'
 TERRAIN = 'e38ab022'
 RESOURCE_SHA = '919552ee9cc79f43f71267e763340fce95e882a0abdfc343f4a3edeb56e6d3da'
@@ -49,12 +54,18 @@ def branch_target(word, address):
     return address + displacement
 
 
+def build_elf(build, retail_path, proof_sha, what):
+    """The supported build's engine must be the supplied ELF and the one the proof names."""
+    require(build in BUILDS, f'unsupported {what} build')
+    require(sha(retail_path.read_bytes()) == BUILDS[build] == proof_sha, f'external {what} ELF mismatch')
+
+
 def native_proof(proof_path, retail_path, *, map_name=MAP):
     """Validate identity of an external proof; do not claim to recreate that proof."""
     proof = json.loads(proof_path.read_text())
     require(proof.get('schema') == 'mag_retail_terrain_identity_v1', 'unsupported external terrain proof')
-    require(proof.get('map') == map_name and proof.get('build') == 'retail-bcus98110-01.00', 'external proof map/build mismatch')
-    require(sha(retail_path.read_bytes()) == RETAIL_SHA == proof.get('source_elf_sha256'), 'external proof ELF mismatch')
+    require(proof.get('map') == map_name and proof.get('build') in BUILDS, 'external proof map/build mismatch')
+    build_elf(proof['build'], retail_path, proof.get('source_elf_sha256'), 'proof')
     require(proof.get('world_transform') == dict(translation_xyz=[0,0,0], rotation_xyzw=[0,0,0,1], scale_xyz=[1,1,1]), 'external proof is not identity placement')
     return proof
 

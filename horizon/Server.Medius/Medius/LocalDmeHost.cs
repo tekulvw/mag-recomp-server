@@ -22,7 +22,7 @@ namespace Server.Medius
     {
         sealed class Reservation
         {
-            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
+            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
             public MagMlsSession QueueSession;
             public MagJoinGameRequest QueueRequest;
             // This human's DME UDP port, held until its transport has stopped.
@@ -106,6 +106,8 @@ namespace Server.Medius
         bool _supportsAssistRewards;
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
+        // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
+        bool _sharedDme;
         public DmeWorld World { get; private set; }
         public MagDmePortBudget PortBudget => _portBudget;
         public bool IsReady { get { lock (_gate) return ReadyForAdmission; } }
@@ -143,6 +145,11 @@ namespace Server.Medius
             if (!MagDevelopmentAccountPolicy.ValidAccount(session.AuthenticatedAccount)) return "account_not_allowed";
             return null;
         }
+        /// <summary>What a 2.12 player is told for a named rejection: the queue is disabled when no world serves
+        /// the mode or its world is down, else the generic refusal (a request or session this server cannot place).</summary>
+        public static MagJoinResult212 Result212For(string rejection) =>
+            rejection is "mode_not_current" or "host_not_ready" or "faction_matchmaking_disabled"
+                ? MagJoinResult212.QueueDisabled : MagJoinResult212.Failed;
         string HostJoinSessionRejection(MagMlsSession session) =>
             session?.ApplicationId != _applicationId ? "session_application_mismatch" :
             JoinSessionRejection(session) ?? (IsReady ? null : "host_not_ready");
@@ -151,9 +158,10 @@ namespace Server.Medius
         public static int SupportedMaximumPlayers(int applicationId, int gameType, bool hasDominationProfiles = false)
         {
             bool retail = applicationId == 20231;
-            if (gameType != 2 && gameType != 3 && !(retail && (gameType == 0 || gameType == 1)))
-                throw new ArgumentException("Local gameplay serves types2/3, plus retail Sabotage0 and bounded Acquisition1.");
-            return retail && (gameType == 0 || gameType == 1 || gameType == 3 || (gameType == 2 && hasDominationProfiles)) ? 64 : 8;
+            if (gameType != 2 && gameType != 3 && !(retail && (gameType == 0 || gameType == 1 || gameType == MagMatchProfile.EscalationGameType || gameType == MagMatchProfile.InterdictionGameType)))
+                throw new ArgumentException("Local gameplay serves types2/3, plus retail Sabotage0, bounded Acquisition1, Escalation4 and Interdiction5.");
+            return retail && (gameType == 0 || gameType == 1 || gameType == 3 || gameType == MagMatchProfile.EscalationGameType || gameType == MagMatchProfile.InterdictionGameType ||
+                (gameType == 2 && hasDominationProfiles)) ? 64 : 8;
         }
         public LocalDmeHost(GameplayBridge bridge, LocalCharacterStore store, MagDmePortBudget portBudget = null) :
             this(bridge, store, LocalDmeHostOptions.FromLegacySettings(), portBudget: portBudget) { }
@@ -169,6 +177,9 @@ namespace Server.Medius
             _startupPolicy = options.StartupPolicy;
             _minimumPlayers = _startupPolicy.MinimumPlayers;
             _gameType = options.GameType;
+            // Escalation and Interdiction use internal rows that exist only for 2.12 sessions.
+            if ((_gameType == MagMatchProfile.EscalationGameType || _gameType == MagMatchProfile.InterdictionGameType) && options.GameplayProtocol != 1793)
+                throw new ArgumentException("Escalation and Interdiction worlds (game types 4/5) serve only 2.12 clients (protocol 1793).", nameof(options));
             _maximumPlayers = _startupPolicy.MaximumPlayers;
             _allowedFactions = options.AllowedFactions.Select(faction => (byte)faction).ToHashSet();
             _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
@@ -200,17 +211,11 @@ namespace Server.Medius
             BeginStart();
             try
             {
-                var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" });
-                InitializeGameplayHello(hello);
-                bool hasDominationProfiles = UsesFactionMatchmaking && _matchProfiles.Any(profile => profile.GameType == 2);
-                if (_maximumPlayers > SupportedMaximumPlayers(_applicationId, _gameType, hasDominationProfiles))
-                    throw new IOException("Expanded retail Domination admission requires all ordered faction profiles.");
-                if (!UsesFactionMatchmaking && !await ConfigureGameplayAsync("startup"))
-                    throw new IOException("Gameplay match configuration was not acknowledged.");
+                await HelloAndConfigureAsync();
                 DmeProgram.SERVER_IP = _options.AdvertisedAddress;
+                DmeProgram.RetailGameplayProtocol = _options.GameplayProtocol ?? 1740;
                 DmeProgram.Settings.TCPPort = 10073;
-                DmeProgram.Settings.UDPPort = MagDmePortBudget.FirstPort;
-                DmeProgram.Settings.UDPPortLast = _portBudget.LastPort ?? 0;
+                _portBudget.ApplyTo(DmeProgram.Settings);
                 Logger.Info($"DME UDP port capacity: {_portBudget.Describe()}");
                 DmeProgram.Plugins = Program.Plugins ?? new Server.Plugins.PluginsManager("plugins/");
                 var manager = new Server.Dme.MediusManager(_applicationId) { LocalOnly = true };
@@ -220,6 +225,41 @@ namespace Server.Medius
                 DmeProgram.LocalGameplay = this;
                 await StartWorldStreamAsync();
                 await DmeProgram.TcpServer.StartAsync(); lock (_gate) _ready = true;
+            }
+            catch { await DisposeAsync(); throw; }
+        }
+        async Task HelloAndConfigureAsync()
+        {
+            var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" });
+            InitializeGameplayHello(hello);
+            bool hasDominationProfiles = UsesFactionMatchmaking && _matchProfiles.Any(profile => profile.GameType == 2);
+            if (_maximumPlayers > SupportedMaximumPlayers(_applicationId, _gameType, hasDominationProfiles))
+                throw new IOException("Expanded retail Domination admission requires all ordered faction profiles.");
+            if (!UsesFactionMatchmaking && !await ConfigureGameplayAsync("startup"))
+                throw new IOException("Gameplay match configuration was not acknowledged.");
+        }
+        /// <summary>Start this world on a local DME another owner runs (<see cref="MagLocalGameplayWorlds"/>):
+        /// the same worker handshake and configuration as <see cref="StartAsync"/>, a world on
+        /// <paramref name="manager"/>, and no DME globals, listener or transport of its own. The owner
+        /// ticks it with <see cref="TickWorldAsync"/> and <see cref="FlushWorldOutput"/>.</summary>
+        public async Task StartSharedAsync(Server.Dme.MediusManager manager)
+        {
+            if (InRegistry) throw new InvalidOperationException("Use registry startup for a configured gameplay worker.");
+            if (manager?.LocalOnly != true || manager.ApplicationId != _applicationId)
+                throw new ArgumentException("A shared local world requires the local DME manager for its application.", nameof(manager));
+            BeginStart();
+            try
+            {
+                lock (_gate) _sharedDme = true;
+                await HelloAndConfigureAsync();
+                CreateWorld(manager);
+                await StartWorldStreamAsync();
+                lock (_gate) _ready = true;
+            }
+            catch (TimeoutException error)
+            {
+                await DisposeAsync();
+                throw new IOException("Shared local gameplay did not establish its world stream.", error);
             }
             catch { await DisposeAsync(); throw; }
         }
@@ -234,14 +274,14 @@ namespace Server.Medius
         /// world stream retries on its normal one-second cadence.</remarks>
         async Task<bool> ConfigureGameplayAsync(string reason)
         {
-            var reply = await _bridge.RequestControlAsync(_startupPolicy.ConfigureRequest(Id(), _applicationId));
+            var reply = await _bridge.RequestControlAsync(_startupPolicy.ConfigureRequest(Id(), _applicationId, _options.GameplayProtocol));
             if (reply?.Ok != true)
             {
                 Logger.Warn($"Gameplay worker configuration refused: reason={reason} max={_maximumPlayers} min={_minimumPlayers} error={reply?.Error ?? "none"} failure={reply?.Failure.ToString() ?? "Unavailable"}; admission stays closed");
                 return false;
             }
             lock (_gate) _gameplayConfigured = true;
-            Logger.Info($"Configured gameplay worker: max={_maximumPlayers} min={_minimumPlayers} application={_applicationId} reason={reason}");
+            Logger.Info($"Configured gameplay worker: max={_maximumPlayers} min={_minimumPlayers} application={_applicationId}{(_options.GameplayProtocol is uint protocol ? $" protocol={protocol}" : "")} reason={reason}");
             return true;
         }
         /// <summary>A legacy worker refused admission as unconfigured: it restarted
@@ -270,6 +310,7 @@ namespace Server.Medius
             RequireLoadoutSelectionCapability(hello);
             _supportsLoadoutLayoutChanges = hello.SupportsLoadoutLayoutChanges;
             InitializeFactionMatchmaking(hello);
+            CheckDevelopmentProfilePin();
             _independentMatchCohorts = hello.Capabilities.Contains("independent_match_cohorts_v1", StringComparer.Ordinal);
             _supportsFragoKillBonus = hello.Capabilities.Contains("frago_kill_bonus_v1", StringComparer.Ordinal);
             _supportsFragoActionBonus = hello.Capabilities.Contains("frago_action_bonus_v1", StringComparer.Ordinal);
@@ -294,10 +335,13 @@ namespace Server.Medius
         {
             lock (_gate)
             {
+                // An Escalation world's arrays carry its internal game type's row after the v1.0 rows.
+                int slots = Mag212LobbyTranslation.LobbySlots(_gameType);
                 var status = new MagServerStatusResponse
                 {
                     TransactionId = transactionId, ContractOwners = Enumerable.Repeat((byte)255, 9).ToArray(),
-                    MinimumPlayers = Enumerable.Repeat((uint)_minimumPlayers, 4).ToArray(), QueueEnabled = new bool[12]
+                    MinimumPlayers = Enumerable.Repeat((uint)_minimumPlayers, slots / 3).ToArray(), QueueEnabled = new bool[slots],
+                    PlayersInGame = new uint[slots], QueueSizes = new uint[slots]
                 };
                 if (!UsesFactionMatchmaking && ReadyForAdmission)
                     foreach (var faction in _allowedFactions) status.QueueEnabled[_gameType * 3 + faction] = true;
@@ -320,15 +364,16 @@ namespace Server.Medius
             }
         }
         public Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify = null) =>
-            JoinAsync(session, request, notify, null);
+            JoinAsync(session, request, notify, null, requeueOnFailure: false);
 
         /// <summary>Admission attempts left for one join. A reserve the worker never answered
         /// may be retried while any remain.</summary>
         sealed class AdmissionAttempts
         {
             public readonly int Total;
+            public readonly bool CanRequeue;
             public int Used = 1;
-            public AdmissionAttempts(int total) => Total = total;
+            public AdmissionAttempts(int total, bool canRequeue) { Total = total; CanRequeue = canRequeue; }
             public bool TryTake() { if (Used >= Total) return false; Used++; return true; }
         }
         /// <summary>A join's reply, or the released reservation to retry after.</summary>
@@ -339,19 +384,25 @@ namespace Server.Medius
 
         // ownerCurrent is checked under _gate. An old callback cannot allocate
         // or reserve after its exact forwarded queue entry was replaced.
-        async Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request,
-            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent)
+        internal Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request,
+            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent) =>
+            JoinAsync(session, request, notify, ownerCurrent, requeueOnFailure: true);
+
+        // A direct multi-world join also needs an ownership fence, but has no
+        // queue pump. Its unanswered reserve must still end with failure 2.
+        internal async Task<MagJoinGameResponse> JoinAsync(MagMlsSession session, MagJoinGameRequest request,
+            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent, bool requeueOnFailure)
         {
-            var response = await JoinWithRetriesAsync(session, request, notify, ownerCurrent);
+            var response = await JoinWithRetriesAsync(session, request, notify, ownerCurrent, requeueOnFailure);
             MagMetrics.Shared.Admission(MetricsWorld, response.Result);
             return response;
         }
         async Task<MagJoinGameResponse> JoinWithRetriesAsync(MagMlsSession session, MagJoinGameRequest request,
-            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent)
+            Action<MagCharacterRecord> notify, Func<bool> ownerCurrent, bool requeueOnFailure)
         {
             // A reserve the worker never answered is retried here, up to the
             // policy's attempts: an idle bridge's first exchange can be lost.
-            var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts);
+            var attempts = new AdmissionAttempts(AdmissionPolicy.Attempts, requeueOnFailure);
             while (true)
             {
                 var outcome = await JoinOnceAsync(session, request, notify, ownerCurrent, attempts);
@@ -360,8 +411,8 @@ namespace Server.Medius
                 // before the same account can reserve again.
                 if (!await SettleAdmissionReleaseAsync(outcome.Retry))
                 {
-                    Logger.Warn($"Gameplay admission retry abandoned: reason=release_unacknowledged attempts={attempts.Used}/{attempts.Total} queued={ownerCurrent != null}");
-                    return UnansweredAdmissionResponse(request.TransactionId, ownerCurrent);
+                    Logger.Warn($"Gameplay admission retry abandoned: reason=release_unacknowledged attempts={attempts.Used}/{attempts.Total} queued={attempts.CanRequeue}");
+                    return UnansweredAdmissionResponse(request.TransactionId, attempts.CanRequeue);
                 }
             }
         }
@@ -372,10 +423,10 @@ namespace Server.Medius
         /// and is offered to a world again. The direct legacy join has no queue to return to and
         /// keeps the ordinary failure result 2. No reply that returns the retail client from its
         /// queue screen to the lobby has been recovered.</remarks>
-        MagJoinGameResponse UnansweredAdmissionResponse(int transactionId, Func<bool> ownerCurrent)
+        MagJoinGameResponse UnansweredAdmissionResponse(int transactionId, bool canRequeue)
         {
             MagMetrics.Shared.AdmissionUnanswered(MetricsWorld);
-            return JoinResponse(transactionId, ownerCurrent != null ? (byte)6 : (byte)2);
+            return JoinResponse(transactionId, canRequeue ? (byte)6 : (byte)2, MagJoinResult212.QueueDisabled);
         }
 
         /// <summary>Wait, within the admission deadline, for the worker to acknowledge the
@@ -420,6 +471,9 @@ namespace Server.Medius
             if (rejection != null)
             {
                 LogJoinRejection(rejection, request);
+                // With faction matchmaking the mode was accepted when the join was queued: a mismatch here is a
+                // formation that has just changed, not a mode without a world.
+                failure.Result212 = rejection == "mode_not_current" && UsesFactionMatchmaking ? MagJoinResult212.Failed : Result212For(rejection);
                 return InRegistry && rejection == "host_not_ready" ? JoinResponse(request.TransactionId, 6) : failure;
             }
             await _admission.WaitAsync();
@@ -453,15 +507,16 @@ namespace Server.Medius
                         else if (_reservations.Values.Any(r => r.TerminalMatchId != null)) return JoinResponse(request.TransactionId, 6);
                         if (_pendingReleases.Values.Any(p => !IsResultsCohort(p.Reservation) &&
                             (p.Reservation.TerminalMatchId != null || p.Reservation.Account == session.AuthenticatedAccount))) return JoinResponse(request.TransactionId, 6);
-                        if (_rewardOwners.Count >= 4096 || _reservations.Values.Count(IsLiveCohort) >= _maximumPlayers ||
-                            _reservations.Values.Any(r => IsLiveCohort(r) && r.AccountId == session.AccountId)) return JoinResponse(request.TransactionId, 6);
+                        if (_rewardOwners.Count >= 4096 || _reservations.Values.Any(r => IsLiveCohort(r) && r.AccountId == session.AccountId))
+                            return JoinResponse(request.TransactionId, 6);
+                        if (_reservations.Values.Count(IsLiveCohort) >= _maximumPlayers) return JoinResponse(request.TransactionId, 6, MagJoinResult212.Full);
                         // Every DME port is in use: the same "not now" answer as a
                         // full world, which keeps a queued player waiting.
                         lease = _portBudget.TryAcquire();
                         if (lease == null)
                         {
                             LogPortHold("Gameplay join held: reason=dme_port_capacity");
-                            return JoinResponse(request.TransactionId, 6);
+                            return JoinResponse(request.TransactionId, 6, MagJoinResult212.Full);
                         }
                         admissionWorld = AdmissionWorld;
                     }
@@ -469,7 +524,7 @@ namespace Server.Medius
                     try { character = _store.ReadForAccount(session.AuthenticatedAccount).SingleOrDefault(c => c.Id == session.CharacterId); }
                     catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException) { return failure; }
                     if (character == null) return failure;
-                    if (UsesFactionMatchmaking ? character.Faction!=_formedProfile.AttackingFaction&&character.Faction!=_formedProfile.DefendingFaction : !_allowedFactions.Contains(character.Faction)) return JoinResponse(request.TransactionId, 4);
+                    if (UsesFactionMatchmaking ? !_formedProfile.Serves(character.Faction) : !_allowedFactions.Contains(character.Faction)) return JoinResponse(request.TransactionId, 4);
                     var record = character.ToRecord();
                     GameplayAdmissionLoadouts admissionLoadouts;
                     try { admissionLoadouts = GameplayLoadoutAdmission.Project(character, record, _store.LoadoutCatalog, _supportsLoadoutLayoutChanges); }
@@ -486,9 +541,9 @@ namespace Server.Medius
                     lock (_gate)
                     {
                         bool owned = ownerCurrent == null || ownerCurrent();
-                        bool registered = !InRegistry || (ReadyForAdmission &&
+                        bool registered = (!InRegistry || ReadyForAdmission) &&
                             admissionWorld.Manager.GetClientByAccessToken(client.Token) == client &&
-                            admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) == client);
+                            admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) == client;
                         if (owned && registered)
                         {
                             _reservations.Add(reservation.Id, reservation);
@@ -550,10 +605,12 @@ namespace Server.Medius
                     }
                     if (unanswered)
                     {
-                        var unansweredReply = UnansweredAdmissionResponse(request.TransactionId, ownerCurrent);
-                        Logger.Warn($"Gameplay admission unanswered after {attempts.Used} attempt(s): player={client.DmeId} result={unansweredReply.Result} queued={ownerCurrent != null}");
+                        var unansweredReply = UnansweredAdmissionResponse(request.TransactionId, attempts.CanRequeue);
+                        Logger.Warn($"Gameplay admission unanswered after {attempts.Used} attempt(s): player={client.DmeId} result={unansweredReply.Result} queued={attempts.CanRequeue}");
                         return unansweredReply;
                     }
+                    failure.Result212 = !ready ? MagJoinResult212.QueueDisabled :
+                        admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "match_full" ? MagJoinResult212.Full : MagJoinResult212.Failed;
                     return terminalRefusal || (InRegistry && !ready) ? JoinResponse(request.TransactionId, 6) : failure;
                 }
                 lock (_gate)
@@ -563,6 +620,7 @@ namespace Server.Medius
                     {
                         reservation.Invalidated = true;
                         reservation.ReleaseReason = HasWorldStreamLease ? "admission_closed" : "world_stream_gap";
+                        if (!ReadyForAdmission) failure.Result212 = MagJoinResult212.QueueDisabled;
                         return InRegistry ? JoinResponse(request.TransactionId, 6) : failure;
                     }
                     if (!IsResultsCohort(reservation))
@@ -581,6 +639,7 @@ namespace Server.Medius
                 // the initial store read and registration/reserve acknowledgement.
                 ArmoryLoadoutCommitted(reservation.Account, reservation.CharacterId);
                 Logger.Info($"Gameplay admission accepted: {StreamScope} player={client.DmeId} dme_ports={_portBudget.InUse}/{_portBudget.Capacity?.ToString() ?? "unbounded"}");
+                PublishAdmissionRecord(reservation);
                 return PrepareJoinDescriptor(request.TransactionId, client);
             }
             finally
@@ -590,6 +649,23 @@ namespace Server.Medius
                 _admission.Release();
             }
         }
+        /// <summary>A 2.12 client takes its in-match level, XP, skill points and leadership from the last
+        /// 0x0267 character record it received, and its results screen compares that record with the one
+        /// published after rewards. Each admitted 2.12 player is therefore sent its current record through
+        /// its reservation's callback, which writes it in the session's own protocol. v1.0 sessions are
+        /// sent nothing new here.</summary>
+        void PublishAdmissionRecord(Reservation reservation)
+        {
+            if (reservation.WireProtocol != 1793 || reservation.Notify == null) return;
+            StoredCharacter current;
+            try { current = _store.ReadCharacter(reservation.Account, reservation.CharacterId); }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+            { Logger.Warn($"Gameplay admission record not sent: character={reservation.CharacterId} error={e.GetType().Name}"); return; }
+            if (current == null) { Logger.Warn($"Gameplay admission record not sent: character={reservation.CharacterId} reason=character_missing"); return; }
+            try { reservation.Notify(current.ToRecord()); }
+            catch (ArgumentException e) { Logger.Warn($"Gameplay admission record not sent: character={reservation.CharacterId} error={e.GetType().Name}"); }
+        }
+
         (Reservation Owner, Dictionary<string, object> Character) PrepareReservation(
             MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify,
             StoredCharacter character, MagCharacterRecord record, GameplayAdmissionLoadouts admissionLoadouts, DmeClient client)
@@ -600,7 +676,7 @@ namespace Server.Medius
         client.RoundTripMeasured = elapsed => MagMetrics.Shared.RoundTrip(metricsWorld, elapsed);
         var reservation = new Reservation {
             Id = Id(), AccountId = character.Id, Account = session.AuthenticatedAccount, CharacterId = character.Id,
-            Faction = character.Faction, Notify = notify, Client = client, Deadline = DateTime.UtcNow.AddSeconds(30),
+            Faction = character.Faction, Notify = notify, WireProtocol = session.WireProtocolVersion, Client = client, Deadline = DateTime.UtcNow.AddSeconds(30),
             QueueSession = request == null ? null : session,
             QueueRequest = request,
             FragoActionBonusEnabled = _supportsFragoActionBonus && _applicationId == 20231 && progressionCatalog?.FragoActionBonusEnabled == true,
@@ -650,12 +726,18 @@ namespace Server.Medius
             return response;
         }
 
-        MagJoinGameResponse JoinResponse(int transactionId, byte result)
+        /// <param name="result">The lobby's own result: 6 keeps a queued player waiting.</param>
+        /// <param name="result212">What a 2.12 session is told if this answer refuses its join.</param>
+        MagJoinGameResponse JoinResponse(int transactionId, byte result, MagJoinResult212? result212 = null)
         {
             MagJoinGameResponse response = _applicationId == 20231 ? new MagRetailJoinGameResponse() : new MagJoinGameResponse();
-            response.TransactionId = transactionId; response.Result = result; return response;
+            response.TransactionId = transactionId; response.Result = result; response.Result212 = result212; return response;
         }
         static byte[] FixedAscii(string value, int length) { var b = new byte[length]; Encoding.ASCII.GetBytes(value).CopyTo(b, 0); return b; }
+        internal bool HasClaimedAdmission(string account)
+        {
+            lock (_gate) return _reservations.Values.Any(r => IsLiveCohort(r) && r.Account == account && r.Claimed && !r.Invalidated);
+        }
         Reservation Find(DmeClient client) => _reservations.Values.FirstOrDefault(r => r.Client == client);
         bool Current(Reservation r) => r != null && _reservations.TryGetValue(r.Id, out var current) && current == r;
         public bool TryBind(DmeClient client, RT_MSG_CLIENT_CONNECT_TCP_AUX_UDP connect)
@@ -682,6 +764,20 @@ namespace Server.Medius
                 bool archived = IsArchivedTransport(r);
                 var queue = archived ? _resultsEvents : _events;
                 if (!queue.Writer.TryWrite((r, message)) && !archived) { r.Invalidated = true; r.ReleaseReason = "event_queue_full"; }
+            }
+        }
+        /// <summary>End a client whose UDP moved to another port for good. The next world tick releases it
+        /// exactly as after a disconnect. False outside a running match: before its transport is bound and
+        /// connected, on the results screen, once its TCP connection is gone, or already being released.</summary>
+        public bool EndMovedSession(DmeClient client)
+        {
+            lock (_gate)
+            {
+                if (!CanUse(client) || !client.IsAuthenticated || client.IsDestroyed || client.Disconnected || client.Tcp?.Active != true) return false;
+                var r = Find(client);
+                if (IsResultsCohort(r) || r.TerminalMatchId != null) return false;
+                r.Invalidated = true; r.ReleaseReason = Server.Dme.UdpSourceDrops.EndedReason;
+                return true;
             }
         }
         // Called with _gate held; validate the entire batch before queueing anything.
@@ -1165,7 +1261,7 @@ namespace Server.Medius
         }
         public async Task TickAsync()
         {
-            if (InRegistry) throw new InvalidOperationException("The registry owns the shared DME server tick.");
+            if (InRegistry || _sharedDme) throw new InvalidOperationException("The DME owner runs the shared DME server tick.");
             if (!await MaintainWorldAsync()) return;
             await DmeProgram.TcpServer.HandleIncomingMessages();
             var clients = ClientsForTick();
@@ -1175,7 +1271,7 @@ namespace Server.Medius
         }
         public async Task TickWorldAsync(bool flushOutput = true)
         {
-            if (!InRegistry) throw new InvalidOperationException("Only a configured worker has a registry-owned tick.");
+            if (!InRegistry && !_sharedDme) throw new InvalidOperationException("Only a configured or shared world has an owner tick.");
             if (!await MaintainWorldAsync()) return;
             var clients = ClientsForTick();
             await Task.WhenAll(clients.Select(client => client.HandleIncomingMessages()));
@@ -1185,7 +1281,7 @@ namespace Server.Medius
         /// <summary>Flush worker application output after the shared TCP server sends its SCERT control output.</summary>
         public void FlushWorldOutput()
         {
-            if (!InRegistry) throw new InvalidOperationException("Only a configured worker has a registry-owned tick.");
+            if (!InRegistry && !_sharedDme) throw new InvalidOperationException("Only a configured or shared world has an owner tick.");
             foreach (var client in ClientsForTick()) client.HandleOutgoingMessages();
         }
         DmeClient[] ClientsForTick()
@@ -1238,7 +1334,7 @@ namespace Server.Medius
                 _loadoutSelections.Forget(r.Id);
                 _loadoutRefreshes.Forget(r.Id);
                 _progressionRefreshes.Remove(r.Id);
-                if (r.Client != null) _voiceBudget.Forget(r.Client.DmeId);
+                if (r.Client != null) { _voiceBudget.Forget(r.Client.DmeId); _squadRequestAllowance.Forget(r.Client.DmeId); }
                 if (notifyGameplay)
                 {
                     pending = new PendingRelease { Reservation = r, RequestId = Id() };

@@ -782,3 +782,75 @@ mod profile_binding {
         assert!(turret(&engine, 5).grant_matches(actor));
     }
 }
+
+fn mount_seat(
+    engine: &mut Engine<Vec<u8>>,
+    index: u16,
+    seat: u32,
+    now: u64,
+) -> Result<Vec<OutboundMessage>, &'static str> {
+    let mut wire = 0x0216u16.to_be_bytes().to_vec();
+    wire.extend((0x0d00_0000 | u32::from(index)).to_be_bytes());
+    wire.extend(seat.to_be_bytes());
+    wire.extend(
+        (0x0380_0000 | u32::from(engine.active.as_ref().unwrap().reservation.player)).to_be_bytes(),
+    );
+    dispatch(engine, &wire, now)
+}
+
+fn seat_of(engine: &Engine<Vec<u8>>) -> (Option<u16>, Option<u8>) {
+    let actor = engine.active.as_ref().unwrap();
+    (actor.mounted_bunker, actor.mounted_seat)
+}
+
+/// The 2.12 client's [C] sends only a MountSeat for the new seat: a seated
+/// occupant changes seats in the same hospital without exiting first.
+#[test]
+fn a_seated_occupant_changes_seats_within_the_same_hospital() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    assert!(!mount_seat(&mut engine, 5, 1, 1000).unwrap().is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(1)));
+
+    // Passenger 1 → gunner 0: the turret is granted.
+    let to_gunner = mount_seat(&mut engine, 5, 0, 1010).unwrap();
+    assert!(!to_gunner.is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(0)));
+    assert!(turret(&engine, 5).has_grant());
+    assert_eq!(
+        engine
+            .active
+            .as_ref()
+            .unwrap()
+            .owner_fields
+            .state
+            .unwrap()
+            .user_data,
+        [13, 5, 0]
+    );
+
+    // Gunner 0 → passenger 1: the turret is released.
+    assert!(!mount_seat(&mut engine, 5, 1, 1020).unwrap().is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(1)));
+    assert!(!turret(&engine, 5).has_grant());
+
+    // Another hospital still needs an exit first.
+    assert!(mount_seat(&mut engine, 6, 2, 1030).unwrap().is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(1)));
+}
+
+#[test]
+fn a_seat_change_to_an_occupied_seat_is_refused() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    assert!(!mount_seat(&mut engine, 5, 1, 1000).unwrap().is_empty());
+    let mut other = fixture().active.take().unwrap();
+    other.reservation.id = "synthetic-hospital-gunner".into();
+    other.reservation.player = 1;
+    other.mounted_bunker = Some(5);
+    other.mounted_seat = Some(0);
+    engine.peers.insert(other.reservation.id.clone(), other);
+    assert!(mount_seat(&mut engine, 5, 0, 1010).unwrap().is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(1)));
+    assert!(!turret(&engine, 5).has_grant());
+}

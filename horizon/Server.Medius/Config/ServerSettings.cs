@@ -73,7 +73,8 @@ namespace Server.Medius.Config
         public int[] MagMinimumPlayersPerTeam { get; set; } = null;
         /// <summary>Opt-in local capacity: 1..64 for retail Sabotage/Suppression, otherwise 1..8. Rust must acknowledge its matching disk-backed admission policy.</summary>
         public int MagMaximumPlayers { get; set; } = 8;
-        /// <summary>Optional served faction values0..2, derived from the attached match profile. Null preserves legacy availability for all three factions.</summary>
+        /// <summary>Optional served faction values0..2, derived from the attached match profile. Null preserves legacy availability for all three factions.
+        /// The same list sets the MAPS hello faction mask (the factions offered at character creation) and refuses creating any other faction.</summary>
         public int[] MagAllowedFactions { get; set; } = null;
         public string MagCharacterStorePath { get; set; } = string.Empty;
         public string MagItemCatalogPath { get; set; } = string.Empty;

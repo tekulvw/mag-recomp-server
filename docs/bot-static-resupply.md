@@ -32,6 +32,23 @@ other than the pinned one. Sabotage level and CLV digests come from
 Acquisition and Domination digests and modes come from `MAPS` in
 `tools/project-retail-human-resupply.py`.
 
+Retail 2.12 catalogs use the `v212` source set: each map's clean 2.12 level
+overlay (the disc archive with the 2.12 HDD patches applied) and its CLV, with
+the same modes and selections. Its qualification digest is the selection
+witness the tool writes from that level with `--witness`: the selected
+placements' offsets, name tokens and record digests. `--build v212`
+recomputes the witness and refuses a level whose selection differs. 2.12
+authors 12 VOZ placements (11 in 1.0); every other count is unchanged. The
+worker accepts either source set's identities for a map, never a mix of the
+two.
+
+2.12 also has add-on levels. Escalation (the worker's mode 4) has
+`mag_3fsabotage_valor_final`, `mag_3fsabotage_raven_final` and
+`mag_3f_sabotage_sver_final` (3 providers each), and Interdiction (mode 5) has three
+levels read from their original archives: `mag_interdiction_raven_final` (5 providers),
+`mag_interdiction_sver_final` (8) and `mag_interdiction_valor_final` (9). All
+select every authored placement and have no `v1` source.
+
 On the Acquisition and Domination maps the Sabotage allowlist would select no
 placement on Canal (every supply placement is authored invisible) or Panama
 (every one is authored snapped to terrain). Those maps therefore select every
@@ -54,6 +71,8 @@ python3 tools/project-retail-bot-resupply.py \
   --out /absolute/SUPPLY.json \
   --receipt /absolute/SUPPLY.receipt.json
 ```
+
+Add `--build v212 --witness /absolute/SUPPLY.witness.json` for a 2.12 level.
 
 The spawn catalog and collision world must select the same map in its
 qualified mode. Add `--check` to reproduce existing bytes. The receipt records

@@ -20,7 +20,7 @@ const lock = 'version = 4\n\n[[package]]\nname = "mag-gameplay"\nversion = "0.1.
 const portalCargo = '[package]\nname = "mag-portal"\nversion = "0.1.0"\nedition = "2024"\n';
 const portalLock = 'version = 4\n\n[[package]]\nname = "mag-portal"\nversion = "0.1.0"\n\n[[package]]\nname = "example-dependency"\nversion = "1.2.3"\n';
 
-async function candidates(changes, versions=seed, allReleased=false) {
+async function candidates(changes, versions=seed, allReleased=false, released=[]) {
   const boundaries = {horizon:'b'.repeat(40), gameplay:'c'.repeat(40), portal:'a'.repeat(40), [chartPath]:'d'.repeat(40)};
   const files = {'horizon/version.txt':'0.1.0\n', 'gameplay/Cargo.toml':cargo,
     'gameplay/Cargo.lock':lock, 'portal/Cargo.toml':portalCargo, 'portal/Cargo.lock':portalLock,
@@ -50,6 +50,7 @@ async function candidates(changes, versions=seed, allReleased=false) {
       if (allReleased) {
         for (const directory of paths) yield {sha:boundaries[directory], message:'chore: release', files:[`${directory}/CHANGELOG.md`]};
       }
+      for (const [index, change] of released.entries()) yield {sha:`9${index}`.repeat(20), ...change};
       yield {sha:config['bootstrap-sha'], message:'chore: release chart 0.1.0', files:[`${chartPath}/Chart.yaml`]};
       // An existing feature predates the migration. It must never bump new packages.
       yield {sha:'e'.repeat(40), message:'feat: historical published implementation', files:['horizon/Server.Medius/Program.cs','gameplay/src/main.rs']};
@@ -65,8 +66,8 @@ async function candidates(changes, versions=seed, allReleased=false) {
   return {prs, releases:await manifest.buildReleases()};
 }
 
-async function check(name, changes, bumps, versions=seed, allReleased=false) {
-  const {prs,releases} = await candidates(changes, versions, allReleased);
+async function check(name, changes, bumps, versions=seed, allReleased=false, released=[]) {
+  const {prs,releases} = await candidates(changes, versions, allReleased, released);
   assert.equal(prs.length, Object.keys(bumps).length ? 1 : 0, `${name}: one combined PR`);
   for (const pr of prs) {
     assert.equal(pr.headRefName,'release-please--branches--main');
@@ -171,5 +172,17 @@ function publicationContract() {
     {message:'feat: select explicit retail catalogs',files:['gameplay/src/main.rs',`${chartPath}/values.yaml`]}
   ],{gameplay:'0.2.0',[chartPath]:'0.2.0'},
   {horizon:'0.1.0',gameplay:'0.1.1',portal:'0.1.0',[chartPath]:'0.1.1'},true);
+  // An empty commit reaches every component, so one Release-As footer sets all four versions.
+  const line = {message:'feat!: make retail 2.12 the main line\n\nRetail 2.12 is developed on main.\n\n'
+    + 'BREAKING CHANGE: retail v1.0 patches come from the v1 branch.\nRelease-As: 1.0.0\nCo-Authored-By: Example <example@example.com>',files:[]};
+  await check('an empty Release-As commit brings every component to 1.0.0',[
+    line,{message:'fix: synthetic gameplay fix',files:['gameplay/src/main.rs']}
+  ],{horizon:'1.0.0',gameplay:'1.0.0',portal:'1.0.0',[chartPath]:'1.0.0'},divergent,true);
+  const stable = {horizon:'1.0.0',gameplay:'1.0.0',portal:'1.0.0',[chartPath]:'1.0.0'};
+  await check('a released Release-As commit does not hold later versions',[
+    {message:'fix: synthetic Medius fix',files:['horizon/Server.Medius/Program.cs']},
+    {message:'feat: synthetic gameplay feature',files:['gameplay/src/main.rs']},
+    {message:'feat!: synthetic portal change',files:['portal/src/web.rs']}
+  ],{horizon:'1.0.1',gameplay:'1.1.0',portal:'2.0.0'},stable,true,[line]);
   publicationContract();
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -186,10 +186,10 @@ fn large_worlds_admit_humans_against_their_own_cap() {
         assert!(engine_limits(shape, 1, 32).is_ok());
         let quorum = self::engine(shape, world);
         assert_eq!(
-            quorum.validate_team_quorum([17, 1], 32),
+            quorum.validate_team_quorum([17, 1].into(), 32),
             Err("invalid_team_quorum")
         );
-        assert_eq!(quorum.validate_team_quorum([16, 16], 32), Ok(()));
+        assert_eq!(quorum.validate_team_quorum([16, 16].into(), 32), Ok(()));
     }
 }
 
@@ -690,4 +690,73 @@ fn bot_state_reaches_only_recipients_that_hold_its_snapshot() {
             .pending_shared
             .contains(&frame)
     );
+}
+
+/// A 2.12 world with `MAG_GAMEPLAY_V212_DEV_SQUAD` set to `squads`.
+fn v212_engine(squads: &str) -> Engine<Vec<u8>> {
+    let mut engine = engine(DOMINATION_64, 64);
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        crate::protocol_v212::live::LiveConfig::default()
+            .with_dev_squads(Some(squads))
+            .unwrap(),
+    ));
+    engine
+}
+
+/// The squad and spawn point of the human in `player`'s slot.
+fn squad_of(engine: &Engine<Vec<u8>>, player: u16) -> (u16, u16) {
+    let actor = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|actor| actor.reservation.player == player)
+        .unwrap();
+    (actor.squad_catalog.squad_index(), actor.squad_spawn)
+}
+
+#[test]
+fn the_squad_lever_places_the_first_human_and_later_joiners() {
+    // Squad 40 does not exist here; 18 is on the other faction's side.
+    let mut engine = v212_engine("40,18,2,5");
+    for player in 0..SQUAD as u16 {
+        assert!(reserve(&mut engine, player, 0).ok);
+        assert_eq!(squad_of(&engine, player), (2, 2));
+    }
+    // A full squad gives way to the next one listed.
+    assert!(reserve(&mut engine, 8, 0).ok);
+    assert_eq!(squad_of(&engine, 8), (5, 5));
+    // A group stays together in the first listed squad with room for it.
+    let squad = |engine: &Engine<Vec<u8>>, faction, members| {
+        engine
+            .allocate_squad_for(faction, members)
+            .unwrap()
+            .squad_index()
+    };
+    assert_eq!(squad(&engine, 0, 7), 5);
+    // With no listed squad that fits, the ordinary rule applies.
+    assert_eq!(squad(&engine, 0, 8), 0);
+    // The other side uses its own listed squad.
+    assert!(reserve(&mut engine, 16, 1).ok);
+    assert_eq!(squad_of(&engine, 16).0, 18);
+
+    // The first member of a match that replaces a finished one.
+    let fresh = |engine: &Engine<Vec<u8>>, faction| {
+        engine.allocate_fresh_squad(faction).unwrap().squad_index()
+    };
+    assert_eq!((fresh(&engine, 0), fresh(&engine, 1)), (2, 18));
+    assert_eq!(fresh(&v212_engine("18"), 0), 0);
+}
+
+#[test]
+fn without_the_squad_lever_or_a_v212_world_allocation_is_unchanged() {
+    let mut v1 = v212_engine("2");
+    v1.v212 = None;
+    for mut engine in [v1, v212_engine("")] {
+        assert_eq!(engine.allocate_fresh_squad(0).unwrap().squad_index(), 0);
+        for player in 0..3 {
+            assert!(reserve(&mut engine, player, 0).ok);
+            assert_eq!(squad_of(&engine, player).0, player);
+        }
+    }
 }

@@ -28,7 +28,7 @@ def validate_bootstrap(bootstrap, catalog_sha, snapshot_sha):
             'different original retail bootstrap binding')
 
 
-def select_stock(bootstrap, items, ids, original):
+def select_stock(bootstrap, items, ids, original, kit_of=None):
     by_faction = {row['faction']: row for row in bootstrap['factions']}
     require(len(bootstrap['factions']) == 3 and set(by_faction) == {0, 1, 2},
             'expected one stock launcher loadout per faction')
@@ -38,7 +38,7 @@ def select_stock(bootstrap, items, ids, original):
     for faction, faction_row in sorted(by_faction.items()):
         require(type(faction) is int and len(faction_row['loadouts']) >= STOCK_KIT + 1,
                 'invalid stock faction loadouts')
-        kit = faction_row['loadouts'][STOCK_KIT]['items']
+        kit = (kit_of or (lambda row: row['loadouts'][STOCK_KIT]))(faction_row)['items']
         require(isinstance(kit, list) and len(kit) == 22, 'invalid stock Heavy kit')
         group = f'FactionItemList{faction + 1}'
         row = {'faction': faction}
@@ -302,13 +302,145 @@ def project(catalog_raw, binding_raw, bootstrap_raw, read_game, native):
     return rules, proof
 
 
+# --- retail 2.12 --------------------------------------------------------------------------------
+INFANTRY_KINDS = {name: 'code' for name in ('client_launch', 'impact_arming_and_callback', 'dumb_update',
+                                            'dumb_auto_explosion_distance', 'base_range_explosion', 'dispatch_a')}
+INFANTRY_UNMAPPED = ('server_launch_and_deduct', 'finite_magazine_initialization', 'age_explosion',
+                     'projectile_debris_root_position', 'capsule spine endpoint factor and its constructor',
+                     'four of the five launcher dispatch targets')
+
+
+def heavy_kit(faction_row):
+    """The class default kit whose Heavy slot is equipped (exactly one per faction)."""
+    heavy = SOURCE['COMBAT']['KIT_SLOTS'].index('Heavy')
+    kits = [row for row in faction_row['loadouts'] if row['items'][heavy] is not None]
+    require(len(kits) == 1, f"expected one 2.12 default kit with a Heavy launcher for faction {faction_row['faction']}")
+    return kits[0]
+
+
+def native_v212(witnesses_raw, engine_raw):
+    image = SOURCE['native_matcher'].Image(engine_raw)
+    launch = ROCKETS['native_launch_v212'](witnesses_raw, engine_raw, image)
+    infantry = SOURCE['native_values'](witnesses_raw, engine_raw, 'rocket_infantry', INFANTRY_KINDS, image)
+    slots = SOURCE['COMBAT']['KIT_SLOTS']
+    return {
+        'retail_elf_sha256': launch['retail_elf_sha256'],
+        'native_witnesses_sha256': launch['native_witnesses_sha256'],
+        'gear_slot': slots.index('Heavy'), 'gear_slot_basis': '2.12 Armory class default kit slot order',
+        'projectile_slot_families': launch['projectile_slot_families'],
+        'raw_contact_layer': launch['raw_collision_layer'],
+        'age_grace_seconds': launch['age_grace_seconds'],
+        'blast_origin': 'projectile_root_position',
+        'launch': {key: launch[key] for key in ('values', 'places', 'unmapped')},
+        'infantry': {'values': infantry['values'], 'places': infantry['places'], 'unmapped': list(INFANTRY_UNMAPPED)},
+    }
+
+
+def project_v212(catalog_raw, armory_raw, game_raw, engine_raw, witnesses_raw, native=None):
+    """2.12: the stock Heavy launchers of the 2.12 Armory class default kits, 2.12 ballistics."""
+    V212 = SOURCE['V212']
+    source_sets = SOURCE['source_sets']
+    source_sets.check(V212, 'game_archive', game_raw)
+    game = SOURCE['NATIVE']['Psarc'](game_raw)
+
+    def read_game(name):
+        return SOURCE['archive_member'](game, name)
+
+    catalog, ids, members = SOURCE['require_armory_binding'](catalog_raw, armory_raw, read_game)
+    armory = parse(armory_raw)
+    native = native or native_v212(witnesses_raw, engine_raw)
+    require(native['retail_elf_sha256'] == SOURCE['V212_ENGINE_SHA256'], 'different 2.12 engine')
+    original_items = authored_table(read_game, 'item_list.zpr', 'ItemList')['factionItemLists']
+    stock = select_stock(armory, catalog['items'], ids, original_items, heavy_kit)
+    definitions = {
+        group: indexed_definitions(authored_table(read_game, file, kind + 'Table'), kind)
+        for file, (group, kind) in ITEMS['GROUPS'].items()
+        if group in ('weapons', 'projectile_ammo', 'attachments')
+    }
+    attachment_member = SCRIPT_ROOT + 'attachments.lua'
+    members[attachment_member] = sha(read_game(attachment_member))
+    require(members[attachment_member] == catalog['sources']['attachments.lua']['sha256'],
+            '2.12 attachment catalog source differs')
+
+    def qualified_definition(group, name):
+        original = definitions[group][name]
+        require(original == catalog['definitions'][group][name]['parameters'],
+                f'2.12 launcher definition differs for {group}/{name}')
+        return original
+
+    ammo_names = [qualified_definition('weapons', variant['weapon_name'])['ammo_name'] for variant in stock]
+    token_raw = read_game(ROCKETS['TOKEN_OVERRIDE'])
+    tokens, aliases = ROCKETS['project_tokens'](token_raw, ammo_names)
+    members[ROCKETS['TOKEN_OVERRIDE']] = sha(token_raw)
+    variants, witnesses = [], []
+    for selected, ammo_name in zip(stock, ammo_names):
+        weapon = qualified_definition('weapons', selected['weapon_name'])
+        ammo = qualified_definition('projectile_ammo', ammo_name)
+        sight = selected['sight_name']
+        qualified_definition('attachments', sight)
+        require(weapon['required_sight_attachment'] == sight
+                and [row['WeaponAttachment']['name'] for row in weapon['attachment_list'].values()] == [sight],
+                'stock launcher sight conflicts with the 2.12 weapon definition')
+        inventory, flight, blast = project_ballistics(weapon, ammo, native['age_grace_seconds'])
+        variants.append({'faction': selected['faction'], 'item_id': selected['item_id'],
+                         'stock_sight_item_id': selected['stock_sight_item_id'], 'ammo_token': tokens[ammo_name],
+                         'weapon': inventory, 'flight': flight, 'blast': blast})
+        witnesses.append({**selected, 'ammo_name': ammo_name, 'weapon_definition_sha256': sha(encode(weapon)),
+                          'ammo_definition_sha256': sha(encode(ammo))})
+    armory_sha = sha(armory_raw)
+    rules = {
+        'schema': 'mag_retail_infantry_rockets_v1', 'application_id': APPLICATION_ID,
+        'source': {'retail_elf_sha256': native['retail_elf_sha256'],
+                   'retail_archive_sha256': SOURCE['V212_GAME_ARCHIVE_SHA256'],
+                   'item_catalog_sha256': sha(catalog_raw),
+                   # 2.12: the Armory binds the wire IDs and holds the class default kits.
+                   'item_bindings_sha256': armory_sha, 'bootstrap_sha256': armory_sha,
+                   'native_proof_sha256': sha(encode(native))},
+        'variants': variants,
+    }
+    proof = {'format': 'mag_retail_v212_infantry_rocket_proof_v1', 'source_set': V212,
+             'rules_sha256': sha(encode(rules)), 'armory_sha256': armory_sha,
+             'selection': 'the 2.12 Armory class default kit with an equipped Heavy slot, per faction: its '
+                          'Heavy launcher and HeavySight',
+             'native': native, 'source_members_sha256': members, 'token_override': aliases,
+             'variants': witnesses}
+    SOURCE['refuse_v1'](encode(proof), '2.12 infantry rocket proof')
+    return rules, proof
+
+
+def main_v212(parser, args):
+    names = ('item_catalog', 'armory', 'game_archive', 'elf', 'native_witnesses')
+    missing = [name for name in names if getattr(args, name) is None]
+    if missing or args.item_bindings is not None or args.bootstrap_loadouts is not None:
+        parser.error('retail-v2.12 takes --item-catalog, --armory, --game-archive, --elf and --native-witnesses')
+    inputs = [getattr(args, name) for name in names]
+    outputs = [args.output, *([args.proof_output] if args.proof_output else [])]
+    SOURCE['output_paths'](inputs, outputs)
+    rules, proof = project_v212(*(path.read_bytes() for path in inputs))
+    rendered = [(args.output, encode(rules))] + ([(args.proof_output, encode(proof))] if args.proof_output else [])
+    SOURCE['write_outputs'](inputs, rendered, check=args.check)
+    print('Verified three retail 2.12 stock infantry launcher variants')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('elf', 'game-archive', 'item-catalog', 'item-bindings', 'bootstrap-loadouts', 'output'):
-        parser.add_argument('--' + name, type=Path, required=True)
+    SOURCE['source_sets'].add_argument(parser)
+    for name in ('elf', 'game-archive', 'item-catalog', 'item-bindings', 'bootstrap-loadouts', 'output',
+                 'armory', 'native-witnesses'):
+        parser.add_argument('--' + name, type=Path)
     parser.add_argument('--proof-output', type=Path)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.output is None:
+        parser.error('--output is required')
+    if args.source_set == SOURCE['V212']:
+        try:
+            return main_v212(parser, args)
+        except (KeyError, ValueError, TypeError, OSError) as exc:
+            parser.exit(1, f'{parser.prog}: {exc}\n')
+    if args.armory is not None or args.native_witnesses is not None or None in (
+            args.elf, args.game_archive, args.item_catalog, args.item_bindings, args.bootstrap_loadouts):
+        parser.error('retail-v1.0 takes --elf, --game-archive, --item-catalog, --item-bindings and --bootstrap-loadouts')
     inputs = [args.elf, args.game_archive, args.item_catalog, args.item_bindings, args.bootstrap_loadouts]
     output_paths = [args.output, *([args.proof_output] if args.proof_output else [])]
     try:

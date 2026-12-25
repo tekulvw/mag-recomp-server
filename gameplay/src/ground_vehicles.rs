@@ -3,6 +3,7 @@ use crate::hospital_turret_wire::{Fields, InventoryDefinition};
 use crate::replication::{
     BitReader, BitWriter, CharacterPosition, ObjectUpdate, UpdateHeader, VehicleDamage,
 };
+use crate::retail_build::SERVER_RULE;
 use crate::wire_profile::WireProfile;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -371,9 +372,82 @@ struct Source {
     vehicle_properties_sha256: String,
     #[serde(default)]
     creation_scope: Option<String>,
+    /// 2.12 producers may name their source set; it must then be 2.12's.
+    #[serde(default)]
+    source_set: Option<String>,
+    /// How the vehicle indices were chosen. Absent: the v1.0 native
+    /// allocation, whose first four Acquisition indices are the APCs.
+    /// [`SERVER_RULE`]: our server's own numbering (every 2.12 catalog).
+    #[serde(default)]
+    index_basis: Option<String>,
 }
 fn operational_state() -> u8 {
     2
+}
+
+const V212_SOURCE_SET: &str = "retail-v2.12";
+
+/// Interdiction's creation scope: every vehicle is one side's APC insertion
+/// (spawn type 3), and both sides have some. Only 2.12 has the mode.
+const INSERTION_SCOPE: &str = "native_interdiction_vehicle_source_points";
+
+/// The population and seat shapes a catalog's build fixes.
+///
+/// v1.0 shapes are engine facts proven for that build: sixteen Domination
+/// vehicles in native first-free load order (eight APCs), four APC and four
+/// Escort crews in Acquisition, and APC passenger seats 2..=9 behind the
+/// driver (0) and turret (1) with capacity 8. A 2.12 catalog takes its counts
+/// from its own sources instead (`None` below), and its APC seats
+/// from the 2.12 authored properties (stryker, mrav and btr_80 alike, see
+/// `project-retail-v212-ground-sources.py`): seats 2..=4 are
+/// gunports the worker does not admit, passengers sit in 5..=15 and the worker
+/// capacity is 11 (16 authored MaxOccupancy, capped at the passenger seats).
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    domination: Option<DominationPopulation>,
+    /// [APC crews, Escort crews].
+    acquisition_crew: Option<[usize; 2]>,
+    apc_passenger_seats: (u8, u8),
+    /// Seats the client offers as gunports, which the worker does not serve.
+    apc_gunports: Option<(u8, u8)>,
+    apc_maximum_occupancy: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DominationPopulation {
+    vehicles: usize,
+    apcs: usize,
+}
+
+impl Shape {
+    const V1: Self = Self {
+        domination: Some(DominationPopulation {
+            vehicles: 16,
+            apcs: 8,
+        }),
+        acquisition_crew: Some([4, 4]),
+        apc_passenger_seats: (2, 9),
+        apc_gunports: None,
+        apc_maximum_occupancy: 8,
+    };
+    const V212: Self = Self {
+        domination: None,
+        acquisition_crew: None,
+        apc_passenger_seats: (5, 15),
+        apc_gunports: Some((2, 4)),
+        apc_maximum_occupancy: 11,
+    };
+
+    fn of(v212: bool) -> Self {
+        if v212 { Self::V212 } else { Self::V1 }
+    }
+
+    /// The creation carries exactly this build's APC passenger layout.
+    fn apc_passengers(self, vehicle: &Creation) -> bool {
+        let (first, last) = self.apc_passenger_seats;
+        vehicle.maximum_occupancy == Some(self.apc_maximum_occupancy)
+            && vehicle.passenger_seats.iter().copied().eq(first..=last)
+    }
 }
 
 /// Explicit player spawn pool identity to ground vehicle network identity.
@@ -437,6 +511,10 @@ struct OccupantVisibility {
 pub struct Catalog {
     #[serde(skip)]
     raw_sha256: String,
+    /// The catalog names the 2.12 engine: its shapes are the 2.12 ones
+    /// ([`Shape`]), never the v1.0 constants.
+    #[serde(skip)]
+    v212: bool,
     #[serde(skip)]
     turret_policies: std::collections::BTreeMap<u16, crate::ground_turrets::Policy>,
     format: String,
@@ -468,12 +546,19 @@ impl Catalog {
             return Err(io::Error::other("ground_vehicle_catalog_too_large"));
         }
         let mut value: Self = serde_json::from_str(text).map_err(io::Error::other)?;
+        value.v212 = crate::retail_build::by_engine(&value.source.native_elf_sha256)
+            .is_some_and(crate::retail_build::Build::is_v212);
         value.validate_for(spawns).map_err(io::Error::other)?;
         use sha2::Digest;
         value.raw_sha256 = format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
         value.vehicles.sort_by_key(|v| v.index);
         Ok(value)
     }
+    /// Interdiction's two-sided APC insertions ([`INSERTION_SCOPE`]).
+    pub(crate) fn has_interdiction_insertions(&self) -> bool {
+        self.source.creation_scope.as_deref() == Some(INSERTION_SCOPE)
+    }
+
     pub(crate) fn has_turrets(&self) -> bool {
         !self.turret_policies.is_empty()
     }
@@ -540,28 +625,90 @@ impl Catalog {
         if spawns.source_sha256() != Some(self.source.spawn_catalog_sha256.as_str()) {
             return Err("ground_vehicle_spawn_catalog_mismatch");
         }
+        let shape = Shape::of(self.v212);
+        if self
+            .source
+            .source_set
+            .as_deref()
+            .is_some_and(|set| !self.v212 || set != V212_SOURCE_SET)
+            || self
+                .source
+                .index_basis
+                .as_deref()
+                .is_some_and(|basis| basis != SERVER_RULE)
+        {
+            return Err("invalid_ground_vehicle_provenance");
+        }
+        if self.v212 && !self.server_numbered() {
+            return Err("ground_vehicles_require_v212_server_numbering");
+        }
+        if self.v212 {
+            self.validate_v212_spawn_basis(spawns)?;
+        }
         let policy = spawns.match_profile();
         let domination = policy.game_type == 2;
         let scope = self.source.creation_scope.as_deref();
         let domination_scope = scope == Some("native_domination_vehicle_source_points");
-        if domination != domination_scope || (!domination && policy.game_type != 1) {
+        let interdiction = policy.game_type == crate::teams::INTERDICTION_GAME_TYPE;
+        if domination != domination_scope
+            || interdiction != self.has_interdiction_insertions()
+            || (!domination && !interdiction && policy.game_type != 1)
+        {
             return Err("ground_vehicles_require_matching_profile_scope");
         }
         let acquisition_apc_crew = self.has_acquisition_apc_crew();
+        let crew_roles = |role: u8| {
+            self.vehicle_sources
+                .iter()
+                .filter(|source| source.spawn_type == role)
+                .count()
+        };
         if acquisition_apc_crew
             && (policy.game_type != 1
                 || scope != Some("native_vehicle_source_points")
-                || self.driver_seats.len() != 8
+                || self.driver_seats.len()
+                    != shape
+                        .acquisition_crew
+                        .map_or(crew_roles(3) + crew_roles(9), |[apcs, escorts]| {
+                            apcs + escorts
+                        })
                 || self.seat_visibility.is_none())
         {
             return Err("invalid_acquisition_apc_crew_scope");
         }
+        if interdiction {
+            let apcs = crew_roles(3);
+            if !self.v212
+                || self.schema_version != 1
+                || self.vehicles.len() != apcs
+                || self.vehicle_sources.len() != apcs
+                || self.passenger_spawns.len() != apcs
+                || !matches!(self.driver_seats.len(), n if n == 0 || n == apcs)
+                || (0..2).any(|team| self.vehicles.iter().all(|vehicle| vehicle.team != team))
+            {
+                return Err("incomplete_interdiction_ground_vehicle_population");
+            }
+        }
         let domination_drivers = domination && !self.driver_seats.is_empty();
         if domination
-            && (self.vehicles.len() != 16
-                || self.vehicle_sources.len() != 16
-                || self.passenger_spawns.len() != 8
-                || (domination_drivers && self.driver_seats.len() != 8))
+            && !match shape.domination {
+                Some(population) => {
+                    self.vehicles.len() == population.vehicles
+                        && self.vehicle_sources.len() == population.vehicles
+                        && self.passenger_spawns.len() == population.apcs
+                        && (!domination_drivers || self.driver_seats.len() == population.apcs)
+                }
+                // 2.12: the server-numbered source names every vehicle once;
+                // each APC source is a passenger spawn and, when driven, a
+                // driver seat.
+                None => {
+                    let apcs = crew_roles(3);
+                    apcs > 0
+                        && self.vehicles.len() == self.vehicle_sources.len()
+                        && self.passenger_spawns.len() == apcs
+                        && (!domination_drivers || self.driver_seats.len() == apcs)
+                }
+            }
         {
             return Err("incomplete_domination_ground_vehicle_population");
         }
@@ -571,6 +718,7 @@ impl Catalog {
                 "native_requested_free_slot_hidden_state0"
                     | "native_vehicle_source_points"
                     | "native_domination_vehicle_source_points"
+                    | INSERTION_SCOPE
             )
         }) {
             return Err("invalid_ground_vehicle_creation_scope");
@@ -579,7 +727,11 @@ impl Catalog {
         if !self.vehicle_sources.is_empty()
             && !matches!(
                 scope,
-                Some("native_vehicle_source_points" | "native_domination_vehicle_source_points")
+                Some(
+                    "native_vehicle_source_points"
+                        | "native_domination_vehicle_source_points"
+                        | INSERTION_SCOPE
+                )
             )
         {
             return Err("vehicle_source_qualification_required");
@@ -588,7 +740,18 @@ impl Catalog {
             let vehicle = self
                 .vehicle(source.vehicle_index)
                 .ok_or("unknown_vehicle_source_identity")?;
-            let source_kind_valid = if domination {
+            let source_kind_valid = if interdiction {
+                source.authored_active
+                    && (source.spawn_type, source.user_class) == (3, 0)
+                    && self.has_passenger_spawn_binding(vehicle)
+                    && spawns.point(source.spawn_point_index).is_some_and(|point| {
+                        point.active
+                            && matches!(
+                                point.kind,
+                                crate::spawn_catalog::SpawnKind::VehiclePassenger
+                            )
+                    })
+            } else if domination {
                 source.authored_active
                     && match (source.spawn_type, source.user_class, source.team) {
                         (3, 0, 0) => {
@@ -612,7 +775,13 @@ impl Catalog {
                     }
             } else {
                 match (
-                    source.vehicle_index < 4,
+                    // v1.0: the four initial APC slots; server numbering: an
+                    // APC is its source row, at whatever index it holds.
+                    if self.server_numbered() {
+                        source.spawn_type == 3
+                    } else {
+                        source.vehicle_index < 4
+                    },
                     source.spawn_type,
                     source.user_class,
                 ) {
@@ -644,29 +813,39 @@ impl Catalog {
                 return Err("invalid_native_vehicle_source");
             }
         }
+        // v1.0 proves the native first-free load order: sixteen slots in
+        // spawn order. Server-numbered indices follow our own rule instead.
         if domination
-            && (source_points
-                .values()
-                .filter(|source| source.spawn_type == 3)
-                .count()
-                != 8
-                || source_points.keys().copied().ne(0..16)
-                || source_points
+            && shape.domination.is_some_and(|population| {
+                source_points
                     .values()
-                    .zip(source_points.values().skip(1))
-                    .any(|(before, after)| before.spawn_point_index >= after.spawn_point_index))
+                    .filter(|source| source.spawn_type == 3)
+                    .count()
+                    != population.apcs
+                    || (!self.server_numbered()
+                        && (source_points
+                            .keys()
+                            .copied()
+                            .ne(0..population.vehicles as u16)
+                            || source_points
+                                .values()
+                                .zip(source_points.values().skip(1))
+                                .any(|(before, after)| {
+                                    before.spawn_point_index >= after.spawn_point_index
+                                })))
+            })
         {
             return Err("invalid_domination_ground_vehicle_load_order");
         }
         let mut drivers = BTreeSet::new();
-        let driver_spawn_type = if domination { 3 } else { 9 };
+        let driver_spawn_type = if domination || interdiction { 3 } else { 9 };
         for driver in &self.driver_seats {
             let vehicle = self
                 .vehicle(driver.vehicle_index)
                 .ok_or("unknown_ground_driver_vehicle")?;
             if !drivers.insert(driver.vehicle_index)
                 || driver.seat >= 16
-                || ((domination || acquisition_apc_crew) && driver.seat != 0)
+                || ((domination || interdiction || acquisition_apc_crew) && driver.seat != 0)
                 || !driver.maximum_speed_mps.is_finite()
                 || driver.maximum_speed_mps <= 0.
                 || vehicle.passenger_seats.contains(&driver.seat)
@@ -682,12 +861,17 @@ impl Catalog {
             }
         }
         if acquisition_apc_crew {
-            for (role, expected) in [(3, 4), (9, 4)] {
-                if source_points
-                    .values()
-                    .filter(|source| source.spawn_type == role)
-                    .count()
-                    != expected
+            for (role, expected) in [3, 9].into_iter().zip(
+                shape
+                    .acquisition_crew
+                    .unwrap_or([crew_roles(3), crew_roles(9)]),
+            ) {
+                if expected == 0
+                    || source_points
+                        .values()
+                        .filter(|source| source.spawn_type == role)
+                        .count()
+                        != expected
                     || drivers
                         .iter()
                         .filter(|index| source_points[*index].spawn_type == role)
@@ -705,8 +889,7 @@ impl Catalog {
                         .ok_or("unknown_ground_driver_vehicle")?;
                     if !source.authored_active
                         || source.team != 0
-                        || vehicle.maximum_occupancy != Some(8)
-                        || !vehicle.passenger_seats.iter().copied().eq(2..=9)
+                        || !shape.apc_passengers(vehicle)
                         || self.seat_occupant_visible(*index, 0) != Some(false)
                         || !self.passenger_spawns.iter().any(|spawn| {
                             (
@@ -724,7 +907,7 @@ impl Catalog {
         let mut ids = BTreeSet::new();
         let mut points = BTreeSet::new();
         for v in &self.vehicles {
-            v.validate(drivers.contains(&v.index))?;
+            v.validate_with(drivers.contains(&v.index), self.is_apc_slot(v))?;
             let point = spawns
                 .point(v.spawn_point_index)
                 .ok_or("unknown_ground_vehicle_spawn")?;
@@ -734,9 +917,12 @@ impl Catalog {
                 policy.defending_faction
             };
             let source = source_points.get(&v.index);
+            if interdiction && !shape.apc_passengers(v) {
+                return Err("invalid_interdiction_apc_seats");
+            }
             if domination_drivers {
                 let invalid_seats = if drivers.contains(&v.index) {
-                    v.passenger_seats.iter().copied().ne(2..=9) || v.maximum_occupancy != Some(8)
+                    !shape.apc_passengers(v)
                 } else {
                     !v.passenger_seats.is_empty()
                 };
@@ -745,7 +931,7 @@ impl Catalog {
                 }
             }
             if self.source.creation_scope.as_deref() == Some("native_vehicle_source_points")
-                && v.index >= 4
+                && !self.is_apc_slot(v)
                 && source.is_none()
             {
                 return Err("missing_native_vehicle_source");
@@ -807,12 +993,66 @@ impl Catalog {
         }
         Ok(())
     }
+    /// A 2.12 catalog stands on a spawn catalog bound to a 2.12 pool census
+    /// (`pool_census`, written by `build-retail-spawn-catalog.py`) for the
+    /// map's pinned 2.12 level, and names that binding: the census spawn layer
+    /// itself (APC insertion) or, in Domination, the 2.12 ground source
+    /// document the spawn catalog records (`domination_ground_sources_sha256`).
+    fn validate_v212_spawn_basis(
+        &self,
+        spawns: &crate::spawn_catalog::SpawnCatalog,
+    ) -> Result<(), &'static str> {
+        #[derive(Deserialize)]
+        struct Census {
+            qualification: String,
+            engine_sha256: String,
+            layer_sha256: String,
+        }
+        #[derive(Deserialize)]
+        struct Provenance {
+            pool_census: Option<Census>,
+            #[serde(default)]
+            level_archive_sha256: String,
+            #[serde(default)]
+            level_clv_sha256: String,
+            domination_ground_sources_sha256: Option<String>,
+        }
+        const ERROR: &str = "ground_vehicles_require_v212_census_spawn_catalog";
+        let provenance: Provenance =
+            serde_json::from_str(spawns.authored_source()).map_err(|_| ERROR)?;
+        let census = provenance.pool_census.ok_or(ERROR)?;
+        let v212 = &crate::retail_build::V212;
+        let binding = &self.source.native_binding_sha256;
+        let bound = if spawns.match_profile().game_type == 2 {
+            provenance.domination_ground_sources_sha256.as_ref() == Some(binding)
+        } else {
+            &census.layer_sha256 == binding
+        };
+        if census.qualification != crate::objective_catalog::V212_POOL_CENSUS
+            || census.engine_sha256 != v212.engine
+            || !crate::retail_build::digest(&census.layer_sha256)
+            || !v212.names_level(
+                spawns.map_name(),
+                &provenance.level_archive_sha256,
+                &provenance.level_clv_sha256,
+            )
+            || !bound
+        {
+            return Err(ERROR);
+        }
+        Ok(())
+    }
+
     fn validate_seat_visibility(&self, visibility: &SeatVisibility) -> Result<(), &'static str> {
         let valid_hash =
             |hash: &str| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
         if !matches!(
             self.source.creation_scope.as_deref(),
-            Some("native_vehicle_source_points" | "native_domination_vehicle_source_points")
+            Some(
+                "native_vehicle_source_points"
+                    | "native_domination_vehicle_source_points"
+                    | INSERTION_SCOPE
+            )
         ) || !valid_hash(&visibility.archive_sha256)
             || !valid_hash(&visibility.registry_member_sha256)
         {
@@ -882,13 +1122,54 @@ impl Catalog {
             .find(|seat| seat.vehicle_index == index)
     }
 
+    /// `seat` is a 2.12 APC gunport: a seat the client can ask for that the
+    /// worker does not serve. Never true of a v1.0 APC or of an Escort, whose
+    /// seats 2..=4 are ordinary passenger seats.
+    pub(crate) fn is_unserved_gunport(&self, index: u16, seat: u32) -> bool {
+        let shape = Shape::of(self.v212);
+        shape
+            .apc_gunports
+            .is_some_and(|(first, last)| (first.into()..=last.into()).contains(&seat))
+            && self
+                .vehicle(index)
+                .is_some_and(|vehicle| shape.apc_passengers(vehicle))
+    }
+
+    /// Gives every APC of a synthetic v1.0 catalog the 2.12 seats.
+    #[cfg(test)]
+    pub(crate) fn use_v212_apc_seats(&mut self) {
+        self.v212 = true;
+        for vehicle in &mut self.vehicles {
+            if Shape::V1.apc_passengers(vehicle) {
+                let (first, last) = Shape::V212.apc_passenger_seats;
+                vehicle.passenger_seats = (first..=last).collect();
+                vehicle.maximum_occupancy = Some(Shape::V212.apc_maximum_occupancy);
+            }
+        }
+    }
+
     pub(crate) fn vehicle_source(&self, index: u16) -> Option<&VehicleSource> {
         self.vehicle_sources
             .iter()
             .find(|source| source.vehicle_index == index)
     }
+    /// The vehicle indices are our server's own ([`SERVER_RULE`]).
+    fn server_numbered(&self) -> bool {
+        self.source.index_basis.as_deref() == Some(SERVER_RULE)
+    }
+
+    /// v1.0 reserves the four initial slots for APCs; a server-numbered APC is
+    /// any creation with a passenger spawn binding, whatever its index.
+    fn is_apc_slot(&self, creation: &Creation) -> bool {
+        if self.server_numbered() {
+            self.has_passenger_spawn_binding(creation)
+        } else {
+            creation.index < 4
+        }
+    }
+
     fn is_existing_apc_source(&self, creation: &Creation) -> bool {
-        creation.index < 4
+        self.is_apc_slot(creation)
             && creation.team == 0
             && creation.initial_state == 2
             && self.has_passenger_spawn_binding(creation)
@@ -1128,10 +1409,15 @@ impl Creation {
         })
     }
     fn validate(&self, driver_bound: bool) -> Result<(), &'static str> {
+        // Four initial static slots stay reserved (v1.0 native allocation).
+        self.validate_with(driver_bound, self.index < 4)
+    }
+    /// `apc_slot`: this creation holds an APC slot, which is never hidden.
+    fn validate_with(&self, driver_bound: bool, apc_slot: bool) -> Result<(), &'static str> {
         self.validate_common()?;
         if !matches!(self.initial_state, 0 | 2)
             || (self.initial_state == 0
-                && (self.index < 4 || (!driver_bound && !self.passenger_seats.is_empty())))
+                && (apc_slot || (!driver_bound && !self.passenger_seats.is_empty())))
             || self.health_quarter_points == 0
         {
             return Err("invalid_ground_vehicle_creation");

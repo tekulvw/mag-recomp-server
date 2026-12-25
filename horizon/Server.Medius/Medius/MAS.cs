@@ -160,18 +160,20 @@ namespace Server.Medius
                             data.MagMasSession.CharacterDataEnabled = Program.Settings.EnableMagCharacterData;
                             data.MagMasSession.LoginRegistry = Program.MagLoginTickets;
                             data.MagMasSession.CharacterStore = Program.CreateCharacterStore();
+                            data.MagMasSession.AllowedFactions = Program.Settings.MagAllowedFactions;
                             data.MagMasSession.PortalTickets = Program.PortalTickets;
                             data.MagMasSession.PortalLiveTimeoutSeconds = Program.GetAppSettingsOrDefault(data.ApplicationId).ClientTimeoutSeconds;
                             replies = data.MagMasSession.HandleMany(true, data.ApplicationId, plugin, Utils.GetHighPrecisionUtcTime());
                             sessionState = data.MagMasSession.State + "/" + data.MagMasSession.StorageStatus;
                             if (Program.PortalTickets != null) sessionState += "/ticket=" + data.MagMasSession.PortalTicketStatus;
-                            refusal = data.MagMasSession.PortalTicketRefusal;
+                            refusal = data.MagMasSession.PortalTicketRefusal ?? data.MagMasSession.CharacterCreateRefusal;
                         }
                         else
                         {
                             data.MagMapsSession.DevelopmentAuthEnabled = Program.Settings.EnableMagDevelopmentAuth;
                             data.MagMapsSession.CharacterStorageEnabled = Program.Settings.EnableMagCharacterStorage;
                             data.MagMapsSession.CharacterStore = Program.CreateCharacterStore();
+                            data.MagMapsSession.AllowedFactions = Program.Settings.MagAllowedFactions;
                             data.MagMapsSession.PortalTickets = Program.PortalTickets;
                             data.MagMapsSession.PortalLiveTimeoutSeconds = Program.GetAppSettingsOrDefault(data.ApplicationId).ClientTimeoutSeconds;
                             replies = data.MagMapsSession.HandleMany(true, data.ApplicationId, plugin, Utils.GetHighPrecisionUtcTime());
@@ -182,8 +184,12 @@ namespace Server.Medius
                         if (refusal != null) Logger.Warn($"MAG {pluginService} app={data.ApplicationId} {refusal}");
                         // Tickets and logins are bearer credentials, from this protocol or another: never log their bytes.
                         if (data.ApplicationId == 20231 && replies.Count == 0)
-                            Logger.Info(MagPayloadLog.RetailNoReplyLine(data.ApplicationId, plugin.PluginId, plugin.Payload));
+                            Logger.Info(MagPayloadLog.RetailNoReplyLine(data.ApplicationId, plugin.PluginId, plugin.Payload,
+                                pluginService == MagPluginService.Mas ? data.MagMasSession.WireProtocolVersion : data.MagMapsSession.WireProtocolVersion));
                         Logger.Info($"MAG {pluginService} app={data.ApplicationId} plugin={plugin.PluginId} appMessage=0x{appMessageId:X4} length={plugin.Payload.Length} state={sessionState} replies={replies.Count}");
+                        if (MagPayloadCapture.Current is { } capture && MagPayloadCapture.Applies(data.ApplicationId,
+                            pluginService == MagPluginService.Mas ? data.MagMasSession.WireProtocolVersion : data.MagMapsSession.WireProtocolVersion))
+                            capture.Record(pluginService == MagPluginService.Mas ? "mas" : "maps", clientChannel.Id.AsShortText(), plugin.Payload, sessionState, replies.Count);
                         foreach (var reply in replies) Queue(reply, clientChannel);
                         break;
                     }

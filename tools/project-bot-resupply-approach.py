@@ -38,6 +38,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
+# Sabotage, Acquisition, Domination, 2.12 Escalation and Interdiction, by the worker's mode numbers.
+MODES = (0, 1, 2, 4, 5)
+
+
 def number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
@@ -61,7 +65,7 @@ def in_box(provider, position):
 def project(provider_raw, world_sha, parameters, query):
     source = json.loads(provider_raw)
     require(integer(source["schema_version"], 1, 1) and integer(source["application_id"], 20231, 20231)
-            and integer(source["mode"], 0, 2) and source["collision_sha256"] == world_sha,
+            and type(source["mode"]) is int and source["mode"] in MODES and source["collision_sha256"] == world_sha,
             "provider catalog does not bind the current world")
     samples = parameters["sample_offsets"]
     require(isinstance(samples, list) and 1 <= len(samples) <= MAX_SAMPLES

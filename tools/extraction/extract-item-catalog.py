@@ -18,6 +18,8 @@ import tempfile
 import zlib
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tools/extraction'))
+import source_sets  # noqa: E402
 RETAIL_ARCHIVE_HASH = 'b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f'
 ELF_HASH = 'efea4d5ef0d14915c75382a56c23f5006fd6916b4080b8a386de01603358a09d'
 GROUPS = {
@@ -247,7 +249,7 @@ def extract_item_rows(node, definitions, retail=False):
     return items
 
 
-def extract(assets, retail=False, token_proof_path=None):
+def extract(assets, retail=False, token_proof_path=None, archive_sha256=RETAIL_ARCHIVE_HASH):
     equipment = Parser((assets/'equipment.zpr').read_text(), 'equipment.zpr').parse()
     equipment_table = equipment.entries[0][1]
     equipment_files = set(fields(equipment_table).values())
@@ -361,8 +363,10 @@ def extract(assets, retail=False, token_proof_path=None):
               'duplicate_definitions': [{'group': g, 'name': n, 'variant_count': len(d['variants'])}
                                         for g, records in definitions.items() for n, d in records.items() if 'variants' in d]}
     if retail:
+        # `name` is this extractor's fixed retail-profile label (kept so the pinned outputs reproduce);
+        # `source_archive_sha256` names the build actually read.
         build = {'name': 'original retail BCUS98110 v1.0', 'platform': 'ps3', 'resource_build_path': '/run/mag/ps3/scripts',
-                 'source_archive': 'game.psarc (decrypted)', 'source_archive_sha256': RETAIL_ARCHIVE_HASH}
+                 'source_archive': 'game.psarc (decrypted)', 'source_archive_sha256': archive_sha256}
         derivation = {'algorithm': 'ASCII lowercase, backslash to slash, reflected CRC32 polynomial0xedb88320; init/final XOR0xffffffff',
             'evidence': None, 'limitation': 'Prototype HashString algorithm applied unverified to the retail ELF; Retail ItemListData ordinals restart in each FactionItemList. Namespace-qualified authored references are NOT numeric wire IDs; runtime binding remains unverified.'}
     else:
@@ -416,23 +420,23 @@ def render(value):
     return (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + '\n').encode()
 
 
-def retail_assets(archive_path, directory):
-    """Copy the retail script members the extractor reads out of the hash-checked archive."""
+def retail_assets(archive_path, directory, source_set):
+    """Copy the retail script members the extractor reads out of the source set's game archive."""
     sys.path.insert(0, str(REPO / 'tools/collision'))
     from archive import Psarc
     raw = archive_path.read_bytes()
-    if sha(raw) != RETAIL_ARCHIVE_HASH:
-        raise ValueError('wrong retail game.psarc')
+    digest = source_sets.check(source_set, 'game_archive', raw)
     archive = Psarc(raw)
     for name in [*GROUPS, 'equipment.zpr', 'item_list.zpr', 'damagemodel.lua', 'collision_info.lua']:
         (directory / name).write_bytes(archive.extract(archive.names.index('/run/mag/ps3/scripts/' + name) + 1))
+    return digest
 
 
 def retail_main(args):
     output = args.output
     with tempfile.TemporaryDirectory() as directory:
-        retail_assets(args.game_archive, Path(directory))
-        data = render(extract(Path(directory), retail=True))
+        digest = retail_assets(args.game_archive, Path(directory), args.source_set)
+        data = render(extract(Path(directory), retail=True, archive_sha256=digest))
     if args.check:
         if output.read_bytes() != data:
             raise ValueError('retail catalog differs from original source regeneration')
@@ -448,15 +452,21 @@ def main():
     cli.add_argument('--output', type=Path, required=True)
     cli.add_argument('--elf', type=Path, help='original prototype ELF')
     cli.add_argument('--token-proof', type=Path, help='independent prototype token proof JSON')
-    cli.add_argument('--game-archive', type=Path, help='decrypted retail game.psarc: extract the retail catalog instead of the prototype one')
+    cli.add_argument('--game-archive', type=Path, help="retail mode: the --source-set's game_archive (v1.0 decrypted game.psarc, 2.12 script overlay)")
+    cli.add_argument('--source-set', choices=sorted(source_sets.SOURCE_SETS),
+                     help='retail mode (required with --game-archive): build whose pinned archive must be read')
     cli.add_argument('--check', action='store_true', help='require byte-identical regeneration; write nothing')
     args = cli.parse_args()
     sources = [v.resolve() for v in (args.game_archive, args.elf, args.token_proof) if v]
     if args.output.resolve() in sources or (args.assets and args.output.resolve().is_relative_to(args.assets.resolve())):
         cli.error('output must be separate from source inputs')
     if args.game_archive:
+        if not args.source_set:
+            cli.error('--game-archive requires --source-set')
         retail_main(args)
         return
+    if args.source_set:
+        cli.error('--source-set selects a retail archive; prototype mode takes none')
     if not all((args.assets, args.elf, args.token_proof)):
         cli.error('prototype mode requires --assets, --elf and --token-proof')
     if sha(args.elf.read_bytes()) != ELF_HASH:

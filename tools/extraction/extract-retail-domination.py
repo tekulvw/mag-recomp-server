@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Project authored Domination metadata from retail files you are entitled to use."""
+"""Project authored Domination metadata from retail files you are entitled to use.
+
+`--source-set` (required) selects the build: its game archive and, for retail-v2.12, its
+pinned clean level overlays and their CLVs are the only accepted inputs.
+"""
 
 import argparse
 import json
 from pathlib import Path
 import runpy
+import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
 MODE = 'GameType256'
 SCRIPT_ROOT = '/run/mag/ps3/scripts/'
 OBJECTIVE_FIELDS = frozenset(    """Active InitialActiveState AdvanceOnLockOnly CanDeactivate CanRepair Category
@@ -171,25 +178,77 @@ def read_script_bindings(disc, row, spawns, helpers, archive, digests):
     return bindings, hooks
 
 
-def extract(disc, game_archive):
+def authored_maps(disc, game, source_set):
+    """Every configured Domination map's spawns, bunkers and objectives (extract-retail-maps.py
+    rows, read from this source set's archives)."""
+    x = tool('extract-retail-spawns.py')
+    maps_tool = tool('extract-retail-maps.py')
+    h = tool('retail_map_helpers.py')
+    arc = x['Psarc'](game)
+
+    def member(name):
+        return arc.extract(arc.names.index('/run/mag/ps3/' + name) + 1)
+
+    configured = x['catalog_settings'](member('settings/gameproperties.zpr').decode())
+    by_name = {row['map']: row for row in configured if row['mode_enum'] == MODE}
+    registry = h['vehicle_registry'](h['parse_zpr'](member('scripts/vehicles.zpr').decode()))
+    properties, sources = {}, {}
+    for name in arc.names:
+        if name.startswith('/run/mag/ps3/scripts/vehicle/') and (
+                name.endswith('_defensive_emplacement.zpr')
+                or name.endswith('/red_defensive_emplacement_no_turret.zpr')):
+            content = arc.extract(arc.names.index(name) + 1)
+            properties[Path(name).name] = h['dismount_properties'](h['parse_zpr'](content.decode()))
+            sources[name] = {'bytes': len(content), 'sha256': maps_tool['sha'](content)}
+    paths = sorted((disc / 'PS3_GAME/USRDIR/run/mag/ps3/levels').glob('*.psarc'))
+    if not paths:
+        raise ValueError('No original retail level archives found')
+    missing = set(by_name) - {path.stem for path in paths}
+    if not by_name or missing:
+        raise ValueError(f'Incomplete {MODE} map set. Missing archives: {sorted(missing)}')
+    maps = []
+    for path in [path for path in paths if path.stem in by_name]:
+        row = x['extract_map'](path, by_name[path.stem], source_set)
+        row['source']['archive'] = 'PS3_GAME/USRDIR/run/mag/ps3/levels/' + path.name
+        row['runtime_pool_indices_verified'] = False
+        level = x['Psarc'](path.read_bytes())
+        data = level.extract(level.names.index(row['source']['clv_member']) + 1)
+        links = h['objective_links'](data)
+        bunkers = []
+        for point in row['points']:
+            bunker = h['catalog_point'](point, registry, properties)
+            if bunker:
+                bunker['objective_links'] = links.get(point['name_token'], [])
+                bunkers.append(bunker)
+        row['bunkers'] = bunkers
+        row['objectives'] = maps_tool['objective_graph'](data, h)
+        maps.append(row)
+    return {'property_sources': sources, 'maps': maps}
+
+
+def extract(disc, game_archive, source_set=source_sets.V1):
     builder = tool('build-retail-spawn-catalog.py')
     game = game_archive.read_bytes()
     game_hash = builder['sha'](game)
-    if game_hash != builder['GAME_ARCHIVE_SHA256']:
-        raise ValueError('Wrong original retail game.psarc')
+    try:
+        expected_game, expected_settings = builder['game_identities'](source_set)
+    except SystemExit as error:
+        raise ValueError(str(error)) from error
+    if game_hash != expected_game:
+        raise ValueError(f'Wrong original retail game.psarc for {source_set}')
     spawns = builder['extractor']()
     archive = spawns.Psarc(game)
     settings_member = '/run/mag/ps3/settings/gameproperties.zpr'
     settings = archive.extract(archive.names.index(settings_member) + 1)
-    rules, provenance = builder['original_rules'](settings, MODE)
+    rules, provenance = builder['original_rules'](settings, MODE, None, expected_settings)
 
-    map_data = tool('extract-retail-maps.py')['extract'](disc, game_archive, mode=MODE)
+    map_data = authored_maps(disc, game, source_set)
     maps = map_data['maps']
     owners = sorted(row['map']['owner_faction'] for row in maps)
     if owners != sorted(builder['FACTIONS']):
         raise ValueError('Require exactly one authored Domination map per faction')
     names = [row['map']['map'] for row in maps]
-    volume_data = tool('extract-retail-objective-volumes.py')['extract'](disc, only=names)
+    volume_data = tool('extract-retail-objective-volumes.py')['extract'](disc, only=names, source_set=source_set)
     volumes = index(volume_data['maps'], 'map')
     script_helper = tool('project-retail-sabotage-objectives.py')
     script_sources = {}
@@ -200,9 +259,11 @@ def extract(disc, game_archive):
             disc, row, spawns, script_helper, archive, script_sources,
         )
         projected.append(level)
+    built = {} if source_set == source_sets.V1 else {'source_set': source_set}
     return {
         'format': 'mag_retail_domination_map_metadata',
         'schema_version': 1,
+        **built,
         'source_archive_sha256': game_hash,
         'mode_enum': MODE,
         'authored_rules': rules,
@@ -223,8 +284,10 @@ def extract(disc, game_archive):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--disc', type=Path, required=True, help='Retail dump containing PS3_GAME')
-    parser.add_argument('--game-archive', type=Path, required=True, help='Decrypted retail game.psarc')
+    source_sets.add_argument(parser)
+    parser.add_argument('--disc', type=Path, required=True,
+                        help="disc-layout directory with PS3_GAME/USRDIR/run/mag/ps3/levels (2.12: the set's clean level overlays)")
+    parser.add_argument('--game-archive', type=Path, required=True, help="the source set's game_archive")
     parser.add_argument('--output', type=Path, required=True, help='Private JSON outside the source checkout')
     parser.add_argument('--check', action='store_true', help='Compare with existing output without writing')
     args = parser.parse_args()
@@ -236,7 +299,7 @@ def main():
     if not args.check and args.output.exists():
         parser.error('Refusing existing output. Use --check to reproduce it.')
     try:
-        data = extract(args.disc, args.game_archive)
+        data = extract(args.disc, args.game_archive, args.source_set)
         raw = (json.dumps(data, indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             if args.output.read_bytes() != raw:

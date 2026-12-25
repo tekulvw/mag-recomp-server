@@ -3,7 +3,8 @@ use crate::*;
 
 impl Active {
     pub(super) fn team(&self) -> u8 {
-        // SquadCatalog validates the native 0..31 squad address on load/selection.
+        // SquadCatalog validates the native squad address (below 16 per team)
+        // on load/selection.
         (self.squad_catalog.squad_index() / 16) as u8
     }
 }
@@ -14,9 +15,15 @@ impl<W: Write> Engine<W> {
     /// Characters (humans plus bots) the world holds.
     pub(super) fn admission_capacity_for(&self, application_id: u32) -> usize {
         let policy = self.match_profile();
-        if application_id == 20231 && matches!(policy.game_type, 0..=3) && policy.auto_assign_teams
+        // Escalation and Interdiction are sized like the retail modes; anything else keeps
+        // the legacy eight-character world.
+        if application_id == 20231
+            && (matches!(policy.game_type, 0..=3)
+                || policy.game_type == crate::teams::ESCALATION_GAME_TYPE
+                || policy.game_type == crate::teams::INTERDICTION_GAME_TYPE)
+            && policy.auto_assign_teams
         {
-            policy.team_capacity * 2
+            policy.team_capacity * policy.team_count.len()
         } else {
             8
         }
@@ -25,8 +32,10 @@ impl<W: Write> Engine<W> {
     /// size, and the separate human cap above it.
     pub(super) fn human_admission_capacity_for(&self, application_id: u32) -> usize {
         let world = self.admission_capacity_for(application_id);
-        if world_capacity::is_large(world / 2) {
-            world_capacity::human_capacity(world / 2)
+        let teams = self.team_count();
+        let team_capacity = world / teams.len();
+        if world_capacity::is_large_for(team_capacity, teams) {
+            world_capacity::human_capacity_for(team_capacity, teams)
         } else {
             world
         }
@@ -34,20 +43,15 @@ impl<W: Write> Engine<W> {
     /// Humans one side admits; the world's team capacity up to the legacy
     /// world size.
     pub(super) fn human_team_capacity(&self) -> usize {
-        world_capacity::human_team_capacity(self.match_profile().team_capacity)
+        let policy = self.match_profile();
+        world_capacity::human_team_capacity_for(policy.team_capacity, policy.team_count)
     }
     /// Per-recipient reliable queue bound for this world's size.
     pub(super) fn shared_queue_limit(&self) -> usize {
         world_capacity::shared_queue_limit(self.admission_capacity())
     }
     pub(super) fn actor_matches_team(&self, actor: &Active) -> bool {
-        let policy = self.match_profile();
-        let faction = if actor.team() == 0 {
-            policy.attacking_faction
-        } else {
-            policy.defending_faction
-        };
-        actor.reservation.character.faction == faction
+        self.match_profile().faction_of(actor.team()) == Some(actor.reservation.character.faction)
     }
     pub(super) fn squad_reservation_count(&self, squad: u16) -> usize {
         self.peers
@@ -82,13 +86,8 @@ impl<W: Write> Engine<W> {
         let preferred_team = catalog.squad_index() / 16;
         let mut teams = Vec::new();
         let mut faction_allowed = false;
-        for team in 0..2_u8 {
-            let expected = if team == 0 {
-                policy.attacking_faction
-            } else {
-                policy.defending_faction
-            };
-            if faction != expected {
+        for team in policy.team_count.teams() {
+            if policy.faction_of(team) != Some(faction) {
                 continue;
             }
             faction_allowed = true;
@@ -103,6 +102,18 @@ impl<W: Write> Engine<W> {
             }
         }
         teams.sort_unstable();
+        // The 2.12 test lever's squads first; teams with room only.
+        if let Some(index) = self.v212_dev().squads.indexes().find(|index| {
+            teams.iter().any(|(_, _, team)| {
+                catalog
+                    .map_pool()
+                    .squads
+                    .iter()
+                    .any(|b| b.index == *index && b.team == *team)
+            }) && self.squad_reservation_count(*index) + members <= policy.squad_capacity
+        }) {
+            return catalog.for_squad(index);
+        }
         for (_, _, team) in teams {
             if let Some(binding) = catalog
                 .map_pool()
@@ -176,18 +187,18 @@ impl<W: Write> Engine<W> {
             return Ok(catalog);
         }
         let preferred = catalog.squad_index() / 16;
-        let mut teams = (0..2_u8)
-            .filter(|t| {
-                faction
-                    == if *t == 0 {
-                        policy.attacking_faction
-                    } else {
-                        policy.defending_faction
-                    }
-            })
-            .collect::<Vec<_>>();
+        let mut teams = policy.teams_of(faction).collect::<Vec<_>>();
         if teams.is_empty() {
             return Err("unsupported_match_character");
+        }
+        if let Some(index) = self.v212_dev().squads.indexes().find(|index| {
+            catalog
+                .map_pool()
+                .squads
+                .iter()
+                .any(|b| b.index == *index && teams.contains(&b.team))
+        }) {
+            return catalog.for_squad(index);
         }
         teams.sort_unstable_by_key(|t| (u16::from(*t) != preferred, *t));
         for team in teams {
@@ -277,6 +288,9 @@ impl<W: Write> Engine<W> {
             primary_equipped: true,
             dummy_created: false,
             development_target: None,
+            spawn_correction: None,
+            movement_watch: None,
+            bounds_watch: Default::default(),
             target_commands: std::collections::BTreeMap::new(),
             dummy_health: None,
             latest_owner_sequence: 0,
@@ -293,6 +307,9 @@ impl<W: Write> Engine<W> {
             hospital_bootstrap: 0..0,
             smoke_bootstrap: 0..0,
             state_frames: Default::default(),
+            seat_frames: Default::default(),
+            seated_spawn_frame: None,
+            seat_since: None,
             ordered_health_pending: false,
             replication_backlogged: false,
             shared_queue_limit: self.shared_queue_limit(),
@@ -331,6 +348,7 @@ impl<W: Write> Engine<W> {
             published_wave_deadline: None,
             entered_game: false,
             owner_fields: player_tracking::ClientCharacterFields::default(),
+            refused_protocol: None,
         });
     }
 }

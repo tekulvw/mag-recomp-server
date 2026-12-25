@@ -109,11 +109,13 @@ A profile row can fill its world with bots. The optional row fields are:
 | `bot_fill_total` | Total world population (humans plus bots). Defaults to the worker's `--bot-fill-total`. |
 | `bot_names` | Bot names for this profile. Defaults to the worker's `--bot-names` (or the synthetic names). |
 | `bot_kits` | Optional `mag_bot_kits_v1` catalog of varied bot kits, apparel, heads and voices ([bot-kits.md](bot-kits.md)). Without it every bot carries its faction's bootstrap kit with head and voice 0. |
-| `bot_resupply_catalog` | Optional bot resupply providers for a Sabotage, Acquisition or Domination profile on a qualified map ([bot-static-resupply.md](bot-static-resupply.md)). |
+| `bot_resupply_catalog` | Optional bot resupply providers for a Sabotage, Acquisition, Domination or 2.12 Escalation or Interdiction profile on a qualified map ([bot-static-resupply.md](bot-static-resupply.md)). |
 | `bot_resupply_approach_policy` | Optional approach policy. Requires `bot_resupply_catalog` and the profile's navmesh. |
 | `bot_body_profile` | Optional bot body profile: the box (default) or a capsule ([extraction.md](extraction.md#optional-bot-body-shape)). Needs only the profile's `navmesh_world`, which must be certified for that body shape. |
 | `sabotage_structures` | Optional `mag_sabotage_objective_collision_v1` index of the Sabotage objectives' own collision. Bots move and route against it in each objective's current state ([sabotage-structures.md](sabotage-structures.md)). Needs the profile's Sabotage objective catalog and collision world. |
-| `human_static_resupply` | Optional owner-projected static supply catalog for a Sabotage profile ([human-static-resupply-runtime.md](human-static-resupply-runtime.md)). Needs the profile's objective catalog and collision world. Acquisition and Domination set theirs in the gameplay configuration instead, and a profile with either gameplay configuration refuses this field. |
+| `interdiction_ground` | Optional vehicle rules (`mag_interdiction_ground_v1`) for a 2.12 Interdiction profile. Required by, and only valid with, that row's `ground_vehicles` ([interdiction-gameplay.md](interdiction-gameplay.md), "Vehicles"). |
+| `human_static_resupply` | Optional owner-projected static supply catalog for a Sabotage or 2.12 Escalation or Interdiction profile ([human-static-resupply-runtime.md](human-static-resupply-runtime.md)). Needs the collision world, and the objective catalog (Sabotage) an `interdiction_config` whose source names its `native_image` (Interdiction), or an `escalation_config` whose source names the catalog's `level_archive` and `level_clv` (Escalation). Acquisition and Domination set theirs in the gameplay configuration instead, and a profile with either gameplay configuration refuses this field. |
+| `map_border` | Optional `mag_map_borders` file with each team's map border, projected from the 2.12 level ([retail-v212-integration.md](retail-v212-integration.md#crossing-the-map-border)). 1793 worlds only. The worker refuses a file of another map, with another number of teams, or with a team's own spawn outside its border. |
 
 Paths resolve like the other row resources. Bots that route need the
 profile's own `navmesh_world` (and its `collision_world`). An example row with
@@ -145,6 +147,13 @@ refused unless at least one row has a population. Populations that use
 regional collision or a regional team are refused: they need a
 coverage-qualified regional navmesh and live structure state that profile rows
 cannot supply.
+
+`tools/build-bot-population.py` builds a squad-bound population for a row from
+its spawn catalog and static collision world alone: eight (or `--per-squad`)
+slots per squad, shared between the squad's default and other active insertion
+or alternate points, on grounded, clear cells that join the point's ground
+without a step over 0.4 m. The AI policy blocks come from an operator policy
+file. The tool reads no earlier population.
 
 Selecting a profile installs that profile's validated population, names and
 resupply inputs; selecting a profile without bots leaves bots disabled. Bots
@@ -191,6 +200,14 @@ Acquisition worker can use `--active-abilities` for the same override. Startup r
 election without development bindings and validates the manifest against the
 profile's collision world and objective catalog. Sabotage grants no active
 squad commands.
+
+A profile whose ability inputs are not qualified for its build (2.12
+Domination, for example, whose world is carried from v1.0 data) can set
+`"active_abilities_disabled": true` instead. The worker then serves it
+without leadership abilities and does not look for the sidecar. Setting it
+together with `active_abilities` is refused
+(`active_abilities_disabled_conflicts_with_manifest`). It defaults to false,
+so existing profiles are unchanged.
 
 The setup manifest accepts absolute paths and paths relative to its own directory.
 

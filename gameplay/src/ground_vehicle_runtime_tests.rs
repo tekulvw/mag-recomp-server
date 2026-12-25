@@ -1324,10 +1324,13 @@ fn runtime_ground_delta_contains_only_requested_existing_object_fields() {
 }
 
 pub(crate) fn escort_driver_engine() -> Engine<Vec<u8>> {
+    escort_driver_engine_from(acquisition_entry::acquisition_spawns())
+}
+
+fn escort_driver_engine_from(mut spawn_input: Value) -> Engine<Vec<u8>> {
     let mut engine = acquisition_entry::acquisition()
         .with_match_limits(1, 64)
         .unwrap();
-    let mut spawn_input = acquisition_entry::acquisition_spawns();
     spawn_input["maps"][0]["spawn_count"] = json!(17);
     spawn_input["maps"][0]["locations"]
         .as_array_mut()
@@ -1587,7 +1590,7 @@ fn escort_driver_pose_rolls_back_on_record_failure_and_rejects_new_pending_death
 }
 
 #[test]
-fn escort_dismount_without_supported_current_floor_keeps_driver_and_vehicle_owner() {
+fn escort_driver_with_no_floor_beside_it_leaves_at_the_squads_insertion() {
     let mut engine = escort_driver_engine();
     assert!(!ground_seat_event(&mut engine, true, 0x01000004, 0, 3, 20).is_empty());
     let runtime = engine.ground_runtime.as_mut().unwrap();
@@ -1596,16 +1599,40 @@ fn escort_dismount_without_supported_current_floor_keeps_driver_and_vehicle_owne
     runtime
         .force_pose(runtime.get(4).unwrap().key, pose)
         .unwrap();
-    assert!(ground_seat_event(&mut engine, false, 0x01000004, 0, 3, 30).is_empty());
-    assert_eq!(engine.ground_driver_owner(4), Some(3));
-    assert!(engine.active.as_ref().unwrap().ground_seat.is_some());
+    // This exit used to be refused, which kept the driver in an Escort that
+    // stood where no exit point was usable for as long as it stood there.
+    assert!(!ground_seat_event(&mut engine, false, 0x01000004, 0, 3, 30).is_empty());
+    assert_eq!(engine.ground_driver_owner(4), None);
+    let actor = engine.active.as_ref().unwrap();
+    assert!(actor.ground_seat.is_none() && actor.life.is_alive());
+    // The squad's own on-foot insertion, at x 100 + 2 * point, on the floor.
+    let spawn = actor
+        .squad_catalog
+        .alpha(actor.squad_catalog.default_spawn())
+        .unwrap()
+        .position;
+    let feet = actor.tracking.sample.unwrap().position;
+    assert_eq!((feet.x, feet.z), (spawn.x, spawn.z));
+    assert!((2. ..2.1).contains(&feet.y), "{feet:?}");
 }
 
 #[path = "domination_ground_driver_tests.rs"]
 pub(crate) mod domination_ground_driver;
 
+#[path = "ground_vehicle_exit_tests.rs"]
+mod ground_vehicle_exit;
+
+#[path = "ground_mount_position_tests.rs"]
+mod ground_mount_position;
+
+#[path = "dev_placement_vehicle_tests.rs"]
+mod dev_placement_vehicle;
+
 #[path = "ground_redeploy_tests.rs"]
 mod ground_redeploy;
+
+#[path = "ground_vehicle_v212_tests.rs"]
+mod v212;
 
 #[test]
 fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
@@ -1689,6 +1716,65 @@ fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
         crew.vehicle(0).unwrap().passenger_seats,
         (2..=9).collect::<Vec<_>>()
     );
+    // SYNTHETIC: the same crew at our server's own numbers (16..=23, the
+    // Escorts first): roles come from the source rows, not from the index.
+    let mut moved = claim.clone();
+    for (list, key) in [
+        ("vehicles", "index"),
+        ("vehicle_sources", "vehicle_index"),
+        ("driver_seats", "vehicle_index"),
+        ("passenger_spawns", "vehicle_index"),
+    ] {
+        for row in moved[list].as_array_mut().unwrap() {
+            row[key] = json!(16 + (row[key].as_u64().unwrap() + 4) % 8);
+        }
+    }
+    for row in moved["seat_visibility"]["vehicles"].as_array_mut().unwrap() {
+        row["vehicle_index"] = json!(16 + (row["vehicle_index"].as_u64().unwrap() + 4) % 8);
+    }
+    // The v1.0 allocation keeps its APCs at 0..4.
+    assert_eq!(
+        Catalog::from_json(&moved.to_string(), &spawns)
+            .unwrap_err()
+            .to_string(),
+        "invalid_native_vehicle_source"
+    );
+    moved["source"]["index_basis"] = json!("server_rule");
+    let server = Catalog::from_json(&moved.to_string(), &spawns).unwrap();
+    for index in 16..24 {
+        let vehicle = server.vehicle(index).unwrap();
+        let apc = index >= 20;
+        assert_eq!(
+            server.source_spawn_type(vehicle),
+            Some(if apc { 3 } else { 9 })
+        );
+        assert_eq!(vehicle.initial_state, if apc { 2 } else { 0 });
+        // The spawn point stays the vehicle's own.
+        let point = if apc { index - 4 } else { index + 4 };
+        assert_eq!(vehicle.spawn_point_index, point);
+    }
+    // The client's pool holds 32; it does not check the index itself.
+    let mut outside = moved.clone();
+    for list in ["vehicles", "vehicle_sources", "driver_seats"] {
+        let key = if list == "vehicles" {
+            "index"
+        } else {
+            "vehicle_index"
+        };
+        for row in outside[list].as_array_mut().unwrap() {
+            if row[key] == 16 {
+                row[key] = json!(32);
+            }
+        }
+    }
+    assert!(Catalog::from_json(&outside.to_string(), &spawns).is_err());
+    moved["source"]["index_basis"] = json!("v212_pool_census");
+    assert_eq!(
+        Catalog::from_json(&moved.to_string(), &spawns)
+            .unwrap_err()
+            .to_string(),
+        "invalid_ground_vehicle_provenance"
+    );
     claim["driver_seats"].as_array_mut().unwrap().remove(0);
     assert_eq!(
         Catalog::from_json(&claim.to_string(), &spawns)
@@ -1697,3 +1783,5 @@ fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
         "invalid_acquisition_apc_crew_scope"
     );
 }
+#[path = "owner_movement_engine_tests.rs"]
+mod owner_movement_engine;

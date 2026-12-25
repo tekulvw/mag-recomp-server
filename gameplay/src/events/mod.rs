@@ -6,7 +6,9 @@ mod abilities;
 mod combat;
 mod control;
 mod corrections;
+mod escalation;
 mod falling;
+mod interdiction;
 mod objectives;
 mod orders;
 pub(crate) use objectives::exit_message as objective_hold_exit;
@@ -75,7 +77,7 @@ struct EventPlan {
     helo_runtime: Option<domination_helo::FleetRuntime>,
     hospital_blast: Option<domination_structural_world::HospitalBlastCandidate>,
     active_ability_runtime: Option<crate::active_ability_engine::Runtime>,
-    strategic_waves: Option<[Option<TeamWaveClock>; 2]>,
+    strategic_waves: Option<crate::teams::PerTeam<Option<TeamWaveClock>>>,
     squad_order_candidate: Option<crate::squad_order_engine::Candidate>,
     helo_damage_relay: Vec<Vec<u8>>,
     helo_damage_requires_creation: bool,
@@ -168,9 +170,23 @@ struct SessionChanges {
         player_tracking::PositionOrigin,
     )>,
     new_owner_sequence: Option<u32>,
+    /// A fresh owner update that did not replace the tracked position, and
+    /// whether that means the owner has not moved.
+    position_follow_up: Option<bool>,
+    /// What a fresh owner update says about movement (see owner_movement.rs).
+    owner_movement: Option<crate::owner_movement::Report>,
     flash_yaw: Option<crate::flash_grenades::YawWitness>,
     clear_flash_yaw: bool,
     new_turret_fields: Option<turret::ClientTurretFields>,
+}
+
+impl SessionChanges {
+    /// Whether the event puts the player in a seat.
+    fn takes_seat(&self) -> bool {
+        self.new_ground_seat.flatten().is_some()
+            || self.new_mounted_seat.flatten().is_some()
+            || self.new_helo_seat.flatten().is_some()
+    }
 }
 
 #[derive(Default)]
@@ -229,6 +245,8 @@ struct CombatChanges {
 struct ReplicationChanges {
     /// Health/life bodies waiting behind already queued world publications.
     ordered_health: Option<Vec<u8>>,
+    /// The seat transition, when it waits behind the player's queued updates.
+    ordered_seat: Option<Vec<u8>>,
     initial_objects: Option<Vec<u8>>,
     spawn_delta: Option<Vec<u8>>,
     wave_delta: Option<Vec<u8>>,
@@ -251,7 +269,7 @@ struct ReplicationChanges {
 
 impl ReplicationChanges {
     fn history_packet(&self) -> Option<&Vec<u8>> {
-        if self.ordered_health.is_some() {
+        if self.ordered_health.is_some() || self.ordered_seat.is_some() {
             return None;
         }
         self.initial_objects
@@ -283,6 +301,8 @@ struct EventAudit {
     grenade_blast_checks: Vec<blast_visibility::GrenadeBlastCheck>,
     ground_grenade_checks: Vec<Value>,
     native_grenade_character_checks: Vec<Value>,
+    /// Characters inside a frag's outer radius that took no dose (log only).
+    native_grenade_character_misses: Vec<Value>,
     helo_grenade_checks: Vec<Value>,
     hospital_grenade_checks: Vec<Value>,
     applied_damage: Option<Value>,
@@ -290,6 +310,9 @@ struct EventAudit {
     spawned_point: Option<u16>,
     /// (selected point, point used, reason) when a vehicle or hospital could not seat the life.
     spawn_fallback: Option<(u16, u16, &'static str)>,
+    /// `MAG_GAMEPLAY_V212_DEV_SPAWN_POINT`: the token, the point's index and
+    /// the position used, or the reason it was not.
+    dev_spawn_point: Option<Value>,
 }
 
 fn plan_message<W: Write>(
@@ -632,6 +655,46 @@ impl<W: Write> Engine<W> {
         {
             return self.event_acquisition_arrival_request(&event, *request, chain, now, wall_secs);
         }
+        if self.interdiction.is_some()
+            && self.match_started
+            && self.match_terminal.is_none()
+            && event.rt_type == 0x3d
+            && event.plugin_id == Some(1)
+            && matches!(event.direction, Direction::ClientToServer)
+            && let Ok(protocol::GameMessage::ObjectiveInteraction(request)) = &decoded.message
+            && matches!(
+                request.kind,
+                protocol::ObjectiveInteractionKind::Activate
+                    | protocol::ObjectiveInteractionKind::Deactivate
+                    | protocol::ObjectiveInteractionKind::Release
+            )
+            && let Some(actor) = objectives::actor(active)
+        {
+            return self.event_interdiction_interaction(&event, *request, actor, now, wall_secs);
+        }
+        // Escalation's capture points take their requests here; anything else
+        // (a release after a lost life, a server-only kind) keeps the
+        // generic objective path below.
+        if self.escalation.is_some()
+            && self.match_started
+            && self.match_terminal.is_none()
+            && event.rt_type == 0x3d
+            && event.plugin_id == Some(1)
+            && matches!(event.direction, Direction::ClientToServer)
+            && (self.world_tick_enabled
+                || self.maximum_players > 1
+                || active.replication_history.len() < MAX_REPLICATION_HISTORY)
+            && let Ok(protocol::GameMessage::ObjectiveInteraction(request)) = &decoded.message
+            && matches!(
+                request.kind,
+                protocol::ObjectiveInteractionKind::Activate
+                    | protocol::ObjectiveInteractionKind::Deactivate
+                    | protocol::ObjectiveInteractionKind::Release
+            )
+            && let Some(actor) = objectives::actor(active)
+        {
+            return self.event_escalation_interaction(&event, *request, actor, now, wall_secs);
+        }
         if (self.domination_gameplay.is_some() || self.acquisition_gameplay.is_some())
             && self.match_started
             && self.match_terminal.is_none()
@@ -726,6 +789,18 @@ impl<W: Write> Engine<W> {
                 // model already waiting in this recipient's reliable FIFO.
                 // Assign its sequence only when that FIFO actually drains.
                 plan.replication.ordered_health = plan.outgoing.take();
+            }
+            if self.maximum_players > 1
+                && plan.replication.seat_transition.is_some()
+                && !active.pending_shared.is_empty()
+                && (plan.session.takes_seat() || active.seat_update_waiting())
+            {
+                // The queue may still hold the update that takes the last
+                // occupant out of this seat; granted ahead of it, the client
+                // would see its own seat as taken. A later seat change of the
+                // same player waits for that grant, or for a queued respawn
+                // into a seat, in turn.
+                plan.replication.ordered_seat = plan.outgoing.take();
             }
             if let Some(payload) = plan.outgoing.take() {
                 plan.messages.push(OutboundMessage {
@@ -869,6 +944,7 @@ impl<W: Write> Engine<W> {
                 "bot_firearm_kd": plan.combat.bot_firearm_kd.as_ref().map(bot_firearm_kd::Plan::audit),
                 "firearm_assists": plan.combat.firearm_assists.as_ref().map(firearm_assists::Plan::audit),
                 "ordered_health": plan.replication.ordered_health.as_ref().map(|p| protocol::encode_hex(p)),
+                "ordered_seat": plan.replication.ordered_seat.as_ref().map(|p| protocol::encode_hex(p)),
                 "domination_sequence_batches": plan.replication.domination_sequence_batches.iter()
                     .map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
                 "ground_turret_packets": plan.ground_turret_packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
@@ -896,7 +972,12 @@ impl<W: Write> Engine<W> {
         if let Some(code) = plan.rejection {
             return Err(code);
         }
-        self.commit_event(&event, decoded, plan, now)
+        let movement = plan.session.owner_movement;
+        let messages = self.commit_event(&event, decoded, plan, now)?;
+        if let Some(report) = movement {
+            self.watch_owner_movement(report, now, wall_secs);
+        }
+        Ok(messages)
     }
 
     fn stage_ground_gunner_revocations(
@@ -1029,6 +1110,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         let previously_driving = self.active_ground_drivers();
+        let takes_seat = plan.session.takes_seat();
         let seating_transition = plan.replication.seat_transition.is_some();
         let reconcile_hospital_grants = plan.hospital_turret.is_some()
             || plan.combat.new_life.is_some()
@@ -1132,6 +1214,11 @@ impl<W: Write> Engine<W> {
             }
         }
         let source_frag_owner_updates = self.source_frag_owner_updates();
+        // An Escalation round's current scores, for a client entering it.
+        let entry_scores = (self.escalation.is_some() || self.interdiction.is_some())
+            .then_some(self.round.scores)
+            .flatten();
+        let wire_profile = self.wire_profile;
         let active = self.active.as_mut().unwrap();
         if let Some((update, report)) = decoded.owner_update()
             && update.header.client_index == 0
@@ -1179,6 +1266,9 @@ impl<W: Write> Engine<W> {
             active
                 .tracking
                 .queue_correction_report(position, sequence, now.as_millis() as u64);
+        }
+        if let Some(unchanged) = plan.session.position_follow_up {
+            active.tracking.follow_up(unchanged, now.as_millis() as u64);
         }
         if let Some((position, sequence)) = plan.session.client_position {
             active
@@ -1409,6 +1499,9 @@ impl<W: Write> Engine<W> {
             active.ground_vehicle_batch += 1;
         }
         active.helo_creation_sent |= plan.replication.helo_creation.is_some();
+        if takes_seat {
+            active.seat_since = Some(now);
+        }
         if let Some(seat) = plan.session.new_helo_seat {
             active.helo_seat = seat;
             if let Some(yaw) = plan.session.exit_yaw {
@@ -1421,7 +1514,13 @@ impl<W: Write> Engine<W> {
                 active.owner_fields.yaw = Some(yaw);
             }
         }
-        if let Some(delta) = plan.replication.seat_transition {
+        // A queued transition is kept once it leaves the queue with its
+        // sequence number (see `drain_shared`).
+        if let Some(delta) = plan
+            .replication
+            .seat_transition
+            .filter(|_| plan.replication.ordered_seat.is_none())
+        {
             active.seat_transitions.push(delta);
         }
         if let Some(seat) = plan.session.new_mounted_seat {
@@ -1506,6 +1605,12 @@ impl<W: Write> Engine<W> {
         if plan.session.clear_selected_spawn {
             // The squad lost the stored point; follow its shared spawn again.
             active.selected_spawn = None;
+        }
+        if plan.session.entered_game
+            && !active.entered_game
+            && let Some(scores) = entry_scores
+        {
+            active.queue_entry_scores(scores, wire_profile)?;
         }
         active.entered_game |= plan.session.entered_game;
         if plan.session.server_position.is_some()
@@ -1640,6 +1745,13 @@ impl<W: Write> Engine<W> {
             self.install_squad_order_candidate(candidate);
         }
         if let Some(packet) = plan.replication.ordered_health {
+            if takes_seat && let Some(active) = self.active.as_mut() {
+                active.seated_spawn_frame = Some(
+                    active
+                        .shared_frames_drained
+                        .saturating_add(active.pending_shared.len() as u64),
+                );
+            }
             for recipient in self
                 .active
                 .iter_mut()
@@ -1751,6 +1863,24 @@ impl<W: Write> Engine<W> {
         }
         if let Some(candidate) = plan.guided_warnings {
             self.commit_guided_warnings(candidate);
+        }
+        if let Some(packet) = plan.replication.ordered_seat {
+            for peer in self
+                .peers
+                .values_mut()
+                .filter(|peer| peer.initial_objects.is_some())
+            {
+                peer.queue_shared(packet.clone());
+            }
+            if let Some(active) = self.active.as_mut() {
+                active.queue_seat_transition(packet);
+            }
+        }
+        if let Some(active) = self.active.as_mut()
+            && active.seat_update_waiting()
+        {
+            // The player's own view of its seat is out of date until then.
+            active.seat_since = Some(now);
         }
         Ok(plan.messages)
     }

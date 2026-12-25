@@ -349,13 +349,16 @@ impl<W: Write> Engine<W> {
                     continue;
                 }
                 let location = rules.location(faction, live_pose, origin)?;
+                let row = location
+                    .row(armor.body_rows())
+                    .ok_or("unsupported_vehicle_hit_location")?;
                 let profile = damage.profile(faction)?;
                 let amount = item_catalog::apply_vehicle_armor(
                     dose.damage,
-                    scale,
+                    location.falloff(scale),
                     friendly_factor,
                     armor.armor(profile.armor_type)?,
-                    armor.body(location)?,
+                    armor.body(row)?,
                 )?;
                 let user_data = character::explosion_direction_user_data(direction(
                     displacement,
@@ -369,7 +372,7 @@ impl<W: Write> Engine<W> {
                     DamageDose {
                         hp: amount,
                         attacker,
-                        location_and_type: 0xa0 | location,
+                        location_and_type: 0xa0 | row,
                         source_object: u32::MAX,
                         user_data,
                     },
@@ -379,7 +382,7 @@ impl<W: Write> Engine<W> {
                 let wire = carrier.damage.wire;
                 changed.insert(index);
                 candidate.audit.push(json!({
-                    "vehicle_index": index, "target": target, "location": location,
+                    "vehicle_index": index, "target": target, "location": location.area(),
                     "projectile_id": projectile_id, "attacker": attacker,
                     "friendly": friendly, "radial_scale": scale, "amount_hp": amount,
                     "user_data": user_data, "health_before_quarter_points": before,
@@ -807,6 +810,7 @@ pub(crate) mod tests {
                             vehicle_type_token,
                             faction,
                             template: "invented-vehicle".to_owned(),
+                            hulk_template: None,
                         })
                         .into(),
                 },

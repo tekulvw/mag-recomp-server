@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "scope": "All 74 catalog filenames known to this source import; presence in this inventory does not mean every file is required by every runtime mode.",
+  "scope": "All 79 catalog filenames known to this source; presence in this inventory does not mean every file is required by every runtime mode.",
   "status_definitions": {
     "direct": "Included parser/projector reads explicit original data or an included earlier catalog; no unpublished evidence input.",
     "direct-with-policy": "Included projector also requires explicit local operator policy.",
@@ -202,8 +202,8 @@
     {
       "output": "retail-combat.json",
       "status": "external-proof",
-      "command": "project-retail-combat.py --catalog ITEMS --bindings BINDINGS --bootstrap BOOTSTRAP --bullet-witness BULLET_PROOF --melee-witness MELEE_PROOF --selection SELECTION --runtime-policy POLICY --output COMBAT",
-      "inputs": "Authored retail item catalog; exact hash-qualified binding report, bootstrap and bullet witness; independently qualified external melee witness; explicit equipment-name selection with melee witness digest; explicit supported server runtime policy",
+      "command": "project-retail-combat.py --source-set retail-v1.0 --catalog ITEMS --bindings BINDINGS --bootstrap BOOTSTRAP --bullet-witness BULLET_PROOF --melee-witness MELEE_PROOF --selection SELECTION --runtime-policy POLICY --output COMBAT; project-retail-combat.py --source-set retail-v2.12 --catalog ITEMS --armory ARMORY --native-witnesses WITNESSES --game-archive GAME_ARCHIVE --runtime-policy POLICY [--mounted-usage USAGE ...] --output COMBAT",
+      "inputs": "v1.0: authored retail item catalog; exact hash-qualified binding report, bootstrap and bullet witness; independently qualified external melee witness; explicit equipment-name selection with melee witness digest. 2.12: the set's item catalog and script overlay, the 2.12 Armory (extract-retail-v212-bootstrap.py) and the 2.12 native witnesses (melee and bullet sections); the selection is derived from the Armory and class default kits. Both: explicit supported server runtime policy",
       "dependencies": [
         "Python 3.11+ standard library"
       ],
@@ -212,7 +212,7 @@
     {
       "output": "retail-extraction-coverage.json",
       "status": "direct",
-      "command": "extract-retail-rules.py --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
+      "command": "extract-retail-rules.py --source-set SET --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
       "inputs": "Original retail archive and regenerated retail-items.json",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -256,7 +256,7 @@
     {
       "output": "retail-incapacitation.json",
       "status": "direct",
-      "command": "extract-retail-incapacitation-rules.py --game-archive GAME_ARCHIVE --output INCAPACITATION_RULES; project-retail-combat-incapacitation.py --combat COMBAT --item-catalog ITEMS --output COMBAT_WITH_DOWNED_BODY",
+      "command": "extract-retail-incapacitation-rules.py --source-set SET --game-archive GAME_ARCHIVE --output INCAPACITATION_RULES; project-retail-combat-incapacitation.py --combat COMBAT --item-catalog ITEMS --output COMBAT_WITH_DOWNED_BODY",
       "inputs": "Exact supported retail game archive (SHA256 checked); for an older combat catalog, the same item catalog its provenance names",
       "dependencies": [
         "Python 3.11+ standard library",
@@ -288,7 +288,7 @@
     {
       "output": "retail-items.json",
       "status": "direct",
-      "command": "extract-item-catalog.py --game-archive GAME --output OUTPUT",
+      "command": "extract-item-catalog.py --source-set SET --game-archive GAME --output OUTPUT",
       "inputs": "Decrypted original retail game.psarc",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -308,7 +308,7 @@
     {
       "output": "retail-leadership-role-policy-native.json",
       "status": "direct-with-policy",
-      "command": "project-retail-leadership-role-policy.py --rules RULES --default-record POLICY --output OUTPUT",
+      "command": "project-retail-leadership-role-policy.py --source-set SET --rules RULES --default-record POLICY --output OUTPUT",
       "inputs": "Regenerated rules and explicit fallback record",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -326,7 +326,7 @@
     {
       "output": "retail-domination-map-metadata.json",
       "status": "direct",
-      "command": "extract-retail-domination.py --disc DISC --game-archive GAME --output OUTPUT",
+      "command": "extract-retail-domination.py --source-set SET --disc DISC --game-archive GAME --output OUTPUT",
       "inputs": "Original retail disc directory and decrypted game.psarc",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -336,7 +336,7 @@
     {
       "output": "retail-maps.json",
       "status": "direct",
-      "command": "extract-retail-maps.py --disc DISC --game-archive GAME --output OUTPUT",
+      "command": "extract-retail-maps.py --source-set SET --disc DISC --game-archive GAME --output OUTPUT",
       "inputs": "Original retail disc directory and decrypted game.psarc",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -362,7 +362,7 @@
     {
       "output": "retail-objective-trigger-volumes.json",
       "status": "direct",
-      "command": "extract-retail-objective-volumes.py --disc DISC [--game-archive GAME] --output OUTPUT",
+      "command": "extract-retail-objective-volumes.py --source-set SET --disc DISC [--game-archive GAME] --output OUTPUT",
       "inputs": "Original retail disc directory; optional decrypted game.psarc for map mode/faction labels",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -382,7 +382,7 @@
     {
       "output": "retail-rules.json",
       "status": "direct",
-      "command": "extract-retail-rules.py --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
+      "command": "extract-retail-rules.py --source-set SET --game-archive GAME --items ITEMS --output RULES --coverage-output COVERAGE",
       "inputs": "Original retail archive and regenerated retail-items.json",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -392,7 +392,7 @@
     {
       "output": "retail-sabotage-objective-observer.json",
       "status": "external-proof",
-      "command": "project-retail-objective-observer.py --catalog CATALOG --spawn-observer SPAWN --pool-proof POOL --binding-proof BINDING --startup-proof STARTUP --output OUTPUT",
+      "command": "project-retail-objective-observer.py --source-set SET --catalog CATALOG --spawn-observer SPAWN --pool-proof POOL --binding-proof BINDING --startup-proof STARTUP --output OUTPUT",
       "inputs": "Authored objective metadata, external spawn observer config and three reviewed native witnesses",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -421,7 +421,7 @@
     {
       "output": "retail-skills.json",
       "status": "external-proof",
-      "command": "extract-retail-catalogs.py --game-archive GAME --items ITEMS --native-rules NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES",
+      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS --structures-output STRUCTURES [--native-rules NATIVE_RULES (retail-v1.0) | --elf ENGINE --native-witnesses WITNESSES (retail-v2.12)]",
       "inputs": "Original retail archive, regenerated item catalog and external structure native_rules object",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -431,7 +431,7 @@
     {
       "output": "retail-structures.json",
       "status": "external-proof",
-      "command": "extract-retail-catalogs.py --game-archive GAME --items ITEMS --native-rules NATIVE_RULES --skills-output SKILLS --structures-output STRUCTURES",
+      "command": "extract-retail-catalogs.py --source-set SET --game-archive GAME --items ITEMS --skills-output SKILLS --structures-output STRUCTURES [--native-rules NATIVE_RULES (retail-v1.0) | --elf ENGINE --native-witnesses WITNESSES (retail-v2.12)]",
       "inputs": "Original retail archive, regenerated item catalog and external structure native_rules object",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -469,7 +469,7 @@
     {
       "output": "retail-sver-sab-local-objective-interactions.json",
       "status": "external-proof",
-      "command": "project-retail-objective-runtime.py --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions --local-end-game-delay-ms MS [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
+      "command": "project-retail-objective-runtime.py --source-set SET --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions --local-end-game-delay-ms MS [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
       "inputs": "Same objective inputs and explicit local timing policy",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -479,7 +479,7 @@
     {
       "output": "retail-sver-sab-objective-interactions.json",
       "status": "external-proof",
-      "command": "project-retail-objective-runtime.py --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
+      "command": "project-retail-objective-runtime.py --source-set SET --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --include-interactions [--trigger-volumes OBJECTIVE_VOLUMES] --output OUTPUT",
       "inputs": "Same inputs as objective runtime projection",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -489,7 +489,7 @@
     {
       "output": "retail-sver-sab-objective-runtime.json",
       "status": "external-proof",
-      "command": "project-retail-objective-runtime.py --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --output OUTPUT",
+      "command": "project-retail-objective-runtime.py --source-set SET --catalog CATALOG --bindings BINDINGS --startup-proof STARTUP --rules RULES --output OUTPUT",
       "inputs": "Authored objective catalog, reviewed normalized token/slot bindings, native startup witness and regenerated rules",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -507,7 +507,7 @@
     {
       "output": "retail-sver-sab-objectives.json",
       "status": "direct",
-      "command": "project-retail-sabotage-objectives.py --disc DISC --game-archive GAME [--map SABOTAGE_MAP] --output OUTPUT",
+      "command": "project-retail-sabotage-objectives.py --source-set SET --disc DISC --game-archive GAME [--map SABOTAGE_MAP] --output OUTPUT",
       "inputs": "Original retail disc and game archive",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -517,7 +517,7 @@
     {
       "output": "retail-sver-sab-spawns.json",
       "status": "direct",
-      "command": "build-retail-spawn-catalog.py --disc DISC --game-archive GAME --map MAP --active TEAM/PLATOON/SQUAD [--attacking-faction FACTION] --output OUTPUT",
+      "command": "build-retail-spawn-catalog.py --source-set SET --disc DISC --game-archive GAME --map MAP --active TEAM/PLATOON/SQUAD [--attacking-faction FACTION] --output OUTPUT",
       "inputs": "Original retail disc and game archive; explicit selection policy",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -527,7 +527,7 @@
     {
       "output": "retail-sver-sup-spawns.json",
       "status": "direct",
-      "command": "build-retail-spawn-catalog.py --disc DISC --game-archive GAME --map MAP --active TEAM/PLATOON/SQUAD [--attacking-faction FACTION] --output OUTPUT",
+      "command": "build-retail-spawn-catalog.py --source-set SET --disc DISC --game-archive GAME --map MAP --active TEAM/PLATOON/SQUAD [--attacking-faction FACTION] --output OUTPUT",
       "inputs": "Original retail disc and game archive; explicit selection policy",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -573,7 +573,7 @@
     {
       "output": "domination-initial-objectives.json",
       "status": "external-proof",
-      "command": "project-retail-domination-initial-objectives.py --metadata METADATA --bindings BINDINGS --native-replay REPLAY --native-elf ELF --map MAP --output OUTPUT",
+      "command": "project-retail-domination-initial-objectives.py --source-set SET --metadata METADATA --bindings BINDINGS --native-replay REPLAY --native-elf ELF --map MAP --output OUTPUT",
       "inputs": "Retail metadata, original ELF and qualified client factory/load/native replay receipts",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -583,7 +583,7 @@
     {
       "output": "domination-round.json",
       "status": "direct",
-      "command": "project-retail-domination-round.py --game-archive GAME --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
+      "command": "project-retail-domination-round.py --source-set SET --game-archive GAME --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
       "inputs": "Original retail game archive and exact projected worker resources",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -593,7 +593,7 @@
     {
       "output": "domination-spawns.json",
       "status": "external-proof",
-      "command": "project-retail-domination-spawns.py --spawn-catalog SPAWNS --bindings BINDINGS --factory-proof FACTORY --native-elf ELF --output OUTPUT",
+      "command": "project-retail-domination-spawns.py --source-set SET --spawn-catalog SPAWNS --bindings BINDINGS --factory-proof FACTORY --native-elf ELF --output OUTPUT",
       "inputs": "Original retail ELF, qualified initial SpawnPoint pool proof and authored profile",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -603,7 +603,7 @@
     {
       "output": "domination-triggers.json",
       "status": "external-proof",
-      "command": "project-retail-domination-triggers.py --metadata METADATA --bindings BINDINGS --objective-catalog OBJECTIVES --native-elf ELF --output OUTPUT",
+      "command": "project-retail-domination-triggers.py --source-set SET --metadata METADATA --bindings BINDINGS --objective-catalog OBJECTIVES --native-elf ELF --output OUTPUT",
       "inputs": "Original retail ELF and qualified initial trigger registration proof",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -613,7 +613,7 @@
     {
       "output": "domination-fsp-bindings.json",
       "status": "external-proof",
-      "command": "project-retail-domination-fsp.py --metadata METADATA --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
+      "command": "project-retail-domination-fsp.py --source-set SET --metadata METADATA --spawn-catalog SPAWNS --objective-catalog OBJECTIVES --output OUTPUT",
       "inputs": "Retail metadata and qualified matching objective/spawn catalogs",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -623,7 +623,7 @@
     {
       "output": "character-damage-rules.json",
       "status": "direct",
-      "command": "project-retail-character-damage-rules.py --game-archive GAME --spawn-catalog SPAWNS --output OUTPUT",
+      "command": "project-retail-character-damage-rules.py --source-set SET --game-archive GAME --spawn-catalog SPAWNS --output OUTPUT",
       "inputs": "Original retail game archive and exact selected-mode spawn profile",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -663,7 +663,7 @@
     {
       "output": "domination-lalo-spawns.json",
       "status": "external-proof",
-      "command": "project-retail-domination-lalo.py --spawn-catalog SPAWNS --lalo-poses POSES --output OUTPUT",
+      "command": "project-retail-domination-lalo.py --source-set SET --spawn-catalog SPAWNS --lalo-poses POSES --output OUTPUT",
       "inputs": "Original type5 position, rotation, native lane spacing/state and static clearance receipt",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -673,7 +673,7 @@
     {
       "output": "acquisition-lalo-spawns.json",
       "status": "direct",
-      "command": "project-retail-acquisition-lalo.py --catalog SPAWNS --source SPAWN_EXTRACTION --output OUTPUT",
+      "command": "project-retail-acquisition-lalo.py --source-set SET --catalog SPAWNS --source SPAWN_EXTRACTION --output OUTPUT",
       "inputs": "Projected Acquisition spawn catalog and the authored type5 drop-zone position, rotation, radius and squad link",
       "dependencies": [
         "Python 3.11+ standard library"
@@ -699,10 +699,50 @@
       "limitations": "Opt-in bounded core policy keeps Helo human insertion unavailable until the independent carrier backend is qualified. Initial catalogs alone do not enable gameplay."
     },
     {
+      "output": "domination-helo-aircraft-links.json",
+      "status": "external-proof",
+      "command": "project-retail-domination-helo.py --source-set retail-v2.12 --mode aircraft-links --spawn-catalog SPAWNS --vehicle-slots VEHICLE_SLOTS --output OUTPUT",
+      "inputs": "A census-bound 2.12 Domination spawn catalog and the map's mag_v212_server_vehicle_slots layer (v212_vehicle_slots.py)",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. Helo indices are our server's own numbers, spawn indices the census family-39 slots; no census, no links."
+    },
+    {
+      "output": "MAP--borders.json",
+      "status": "direct",
+      "command": "project-retail-v212-map-borders.py --source-set retail-v2.12 --level MAP=LEVEL_ARCHIVE ... --output-dir OUTPUT_DIRECTORY",
+      "inputs": "2.12 level archives (clean level overlays; add-on levels as shipped)",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. One flat outline per team from the level's own game info record and path table; which characters it kills is the worker's rule."
+    },
+    {
+      "output": "domination-helo-paths.json",
+      "status": "direct",
+      "command": "project-retail-domination-helo-paths.py --source-set retail-v2.12 --level MAP=LEVEL_ARCHIVE ... --output OUTPUT",
+      "inputs": "The 2.12 clean level overlays of Baku, Canal and Unalaska",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. Authored spline per Helo spawn point from the level path table; runtime flight evaluation is the worker's."
+    },
+    {
+      "output": "domination-helo-models.json",
+      "status": "direct",
+      "command": "project-retail-domination-helo-models.py --source-set retail-v2.12 --elf ELF --game-archive GAME --main-archive MAIN --native-witnesses WITNESSES --output OUTPUT",
+      "inputs": "2.12 engine, game archive, main archive overlay and native witnesses",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. Properties, seats, flight timing and the single physics resource per faction; engine facts from the native witnesses."
+    },
+    {
       "output": "domination-helo-fleet.json",
       "status": "external-proof",
-      "command": "project-retail-domination-helo.py --spawn-catalog SPAWNS --aircraft-links LINKS --paths PATHS --models MODELS --output OUTPUT",
-      "inputs": "Exact Domination spawn bytes and independently qualified original aircraft allocation, spline, model, seat and body receipts",
+      "command": "project-retail-domination-helo.py --source-set SET --spawn-catalog SPAWNS --aircraft-links LINKS --paths PATHS --models MODELS --output OUTPUT",
+      "inputs": "Exact Domination spawn bytes and qualified aircraft link, spline, model, seat and body receipts of the same source set (2.12: the census aircraft links, project-retail-domination-helo-paths.py and project-retail-domination-helo-models.py outputs)",
       "dependencies": [
         "Python 3.11+ standard library"
       ],
@@ -731,8 +771,8 @@
     {
       "output": "domination-helo-damage.json",
       "status": "direct",
-      "command": "project-retail-domination-helo-damage.py --elf ELF --game-archive GAME --models MODELS --output OUTPUT",
-      "inputs": "Supported original retail ELF/game archive and qualified matching Helo model receipt",
+      "command": "project-retail-domination-helo-damage.py --source-set SET --elf ELF --game-archive GAME --models MODELS [--native-witnesses WITNESSES] --output OUTPUT",
+      "inputs": "Supported retail ELF/game archive and the matching Helo model receipt; 2.12 adds the native witnesses",
       "dependencies": [
         "Python 3.11+ standard library"
       ],
@@ -747,6 +787,46 @@
         "Python 3.11+ standard library"
       ],
       "limitations": "Projects neutral runtime fields and native wave/material settings. Body/hulk geometry and lifecycle qualification are external; private instruction witnesses are omitted."
+    },
+    {
+      "output": "interdiction-authored.json",
+      "status": "direct",
+      "command": "project-retail-interdiction.py extract --map-name MAP --level-archive LEVEL --settings SETTINGS --control-script SCRIPT --output OUTPUT",
+      "inputs": "Exact pinned 2.12 settings, Interdiction control script and selected Raven/SVER/Valor DLC level archive",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Authored inventory only; no native indices or runtime acceptance."
+    },
+    {
+      "output": "interdiction-config.json",
+      "status": "external-proof",
+      "command": "project-retail-interdiction.py configure --metadata METADATA --bindings BINDINGS --policy POLICY --native-elf ELF --output OUTPUT",
+      "inputs": "Matching authored inventory, exact source-approved native initial-binding receipt, explicit tie/recheck policy and original 2.12 ELF",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Private native class/factory/traversal reconstruction is not supplied. Only pinned complete receipts qualify. Three capture posts; two mortars remain unsupported. Initial identities do not prove live state."
+    },
+    {
+      "output": "interdiction-infantry-spawns.json",
+      "status": "external-proof",
+      "command": "project-retail-interdiction-spawns.py --source-set SET --metadata METADATA --bindings BINDINGS --native-elf ELF --infantry-policy authored-basic-alternates --attacking-faction FACTION --output OUTPUT",
+      "inputs": "Matching authored inventory, exact source-approved native spawn-binding receipt and original 2.12 ELF",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Explicit Basic alternate policy with 32 identities and sixteen sparse squads. APCs unsupported; final snapped heights, collision/navigation and live acceptance require separate qualification."
+    },
+    {
+      "output": "retail-v212-bot-kits.json",
+      "status": "direct-with-policy",
+      "command": "project-retail-v212-bot-kits.py --items ITEMS --armory ARMORY --bootstrap-loadouts BOOTSTRAP --combat COMBAT [--combat COMBAT ...] --output OUTPUT",
+      "inputs": "2.12 item catalog, 2.12 Armory, 2.12 class default kits and the 2.12 combat metadata files the kits must satisfy",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "Role weights, caps, role recipes, heads, voices and apparel chances are operator policy declared in the projector. Firearm, armor, grenade and healing choices are limited to what the given combat metadata simulates. The worker re-validates every kit at startup."
     }
   ]
 }

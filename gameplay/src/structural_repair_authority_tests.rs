@@ -186,6 +186,66 @@ fn loads_authored_retail_tool_without_a_hospital_world() {
 }
 
 #[test]
+fn per_level_game_rules_are_read_and_must_agree() {
+    // 2.12 authors the rules per level of each creation mode.
+    let levels = |second: f64| {
+        json!({"GameCreationType": {"m_gameLevels": {
+            "GameLevelData0": {"GameLevelData": {"m_gameRules": {"FriendlyFireDamageMultiplier": 0.25}}},
+            "GameLevelData1": {"GameLevelData": {"m_gameRules": {"FriendlyFireDamageMultiplier": second}}}
+        }}})
+    };
+    let mut raw = catalog_value();
+    let modes =
+        "/resources/settings~1gameproperties.zpr/GameCreationPropertiesTable/m_gameCreationTypes";
+    *raw.pointer_mut(modes).unwrap() = json!({"synthetic": levels(0.25)});
+    assert_eq!(load_catalog(&raw).unwrap().item_id, 2);
+    *raw.pointer_mut(modes).unwrap() = json!({"synthetic": levels(0.5)});
+    assert_eq!(
+        load_catalog(&raw).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    *raw.pointer_mut(modes).unwrap() =
+        json!({"synthetic": {"GameCreationType": {"m_gameLevels": {}}}});
+    assert_eq!(
+        load_catalog(&raw).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn the_vehicle_body_table_may_be_shorter_than_sixteen_rows() {
+    let body = "/resources/vehicle_collision_info.lua/VehicleCollisionData/CollisionBodyMapping";
+    let rows = |count: usize| {
+        Value::Object(
+            (0..count)
+                .map(|i| {
+                    (
+                        format!("CollisionBodyInfo{i}"),
+                        json!({"CollisionBodyInfo": {"armorArea": 0, "hitpointArea": 0, "hitpointMult": 1.}}),
+                    )
+                })
+                .collect(),
+        )
+    };
+    let load = |raw: Value| {
+        crate::structure_catalog::StructureCatalog::from_value_for_application(raw, 20231)
+    };
+    // 2.12 authors 11 hit locations.
+    let mut raw = catalog_value();
+    *raw.pointer_mut(body).unwrap() = rows(11);
+    let catalog = load(raw.clone()).unwrap();
+    assert!(catalog.body(10).is_ok());
+    assert_eq!(
+        catalog.body(11).unwrap_err(),
+        "unsupported_vehicle_hit_location"
+    );
+    for count in [0, 17] {
+        *raw.pointer_mut(body).unwrap() = rows(count);
+        assert!(load(raw.clone()).is_err(), "{count} rows");
+    }
+}
+
+#[test]
 fn loader_rejects_legacy_application_and_invalid_retail_tool_settings() {
     for (field, value) in [
         ("/application_id", json!(20230)),

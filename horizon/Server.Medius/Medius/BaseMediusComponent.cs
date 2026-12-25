@@ -95,6 +95,10 @@ namespace Server.Medius
         }
 
         protected ConcurrentQueue<IChannel> _forceDisconnectQueue = new ConcurrentQueue<IChannel>();
+        // Channels already queued for removal. A channel that should be destroyed stays in the
+        // handler's list until its delayed close completes, so each tick would otherwise queue,
+        // log and schedule its close again.
+        protected readonly ChannelRemovalSchedule _removals = new ChannelRemovalSchedule();
         protected ConcurrentQueue<IChannel> _disconnectedQueue = new ConcurrentQueue<IChannel>();
         protected ConcurrentDictionary<string, ChannelData> _channelDatas = new ConcurrentDictionary<string, ChannelData>();
 
@@ -278,6 +282,7 @@ namespace Server.Medius
                 Logger.Warn($"REMOVING CHANNEL {channel},{d},{d?.ClientObject}");
 
                 // close after 5 seconds
+                string removalKey = channel.Id.AsLongText();
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(5000);
@@ -287,6 +292,8 @@ namespace Server.Medius
                         await closeTask.TryAwait(TimeSpan.FromMilliseconds(2000));
                     }
                     catch (Exception) { }
+                    // A channel still open after its close may be queued, and logged, once more.
+                    if (channel.Active) _removals.End(removalKey);
                 });
             }
 
@@ -294,6 +301,7 @@ namespace Server.Medius
             while (_disconnectedQueue.TryDequeue(out var channel))
             {
                 string key = channel.Id.AsLongText();
+                _removals.End(key);
                 if (_channelDatas.TryRemove(key, out var data))
                 {
                     data.State = ClientState.DISCONNECTED;
@@ -334,7 +342,7 @@ namespace Server.Medius
                     // Destroy
                     if (data.ShouldDestroy)
                     {
-                        _forceDisconnectQueue.Enqueue(clientChannel);
+                        QueueRemoval(clientChannel);
                         return;
                     }
 
@@ -402,9 +410,15 @@ namespace Server.Medius
             catch (Exception e)
             {
                 Logger.Error(e);
-                _forceDisconnectQueue.Enqueue(clientChannel);
+                QueueRemoval(clientChannel);
                 //await DisconnectClient(clientChannel);
             }
+        }
+
+        /// <summary>Queues a channel's removal once; later requests wait for that removal to finish.</summary>
+        protected void QueueRemoval(IChannel channel)
+        {
+            if (_removals.TryBegin(channel.Id.AsLongText())) _forceDisconnectQueue.Enqueue(channel);
         }
 
         protected virtual void QueueBanMessage(ChannelData data, string msg = "You have been banned!")

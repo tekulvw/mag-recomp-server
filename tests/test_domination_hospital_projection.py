@@ -1,8 +1,12 @@
 """Synthetic tests for hospital source projection and qualified spawn promotion."""
 
+import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / 'tools/extraction/project-retail-domination-hospitals.py'
@@ -130,6 +134,195 @@ class AcquisitionHospitalProjectionTests(unittest.TestCase):
         seats['structure_catalog_sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'structure catalog'):
             self.project(spawn, exits, model, structure_raw, seats)
+
+
+
+sys.path.insert(0, str(SOURCE.parent))
+import source_sets  # noqa: E402
+from test_v212_vehicle_slots import numbering  # noqa: E402
+
+MAP = 'mag_voz_final'
+
+
+def numbered_inputs():
+    """An invented 2.12 Acquisition spawn catalog with three field-hospital points and the server numbering."""
+    level = source_sets.identity(source_sets.V212, 'level:' + MAP)
+    points = [dict(index=i, token=0x500 + i, kind='alternate' if i >= 3 else 'unsupported', active=True)
+              for i in range(5)]
+    links = [dict(index=i, spawn_type=8, category=2, user_class=0, active=True, squad_links=[[1, 0, i, 2]])
+             for i in range(3)]
+    spawn = dict(format='mag_spawn_catalog', schema_version=1, active=dict(map_name=MAP),
+                 match_profile=dict(game_type=1, attacking_faction=0),
+                 maps=[dict(name=MAP, owner_faction=2, locations=points, squads=[])],
+                 source=json.dumps(dict(map=MAP, level_archive_sha256=level, level_clv_sha256='c' * 64,
+                                        game_archive_sha256=source_sets.identity(source_sets.V212, 'game_archive'),
+                                        pool_census=dict(qualification='v212_pool_census', census_sha256=['f' * 64],
+                                                         engine_sha256=source_sets.identity(source_sets.V212, 'engine')),
+                                        unsupported_spawn_links=links)))
+    return spawn, numbering(MAP, [(0x500 + i, 8, i, 0x78078fd3) for i in range(3)], emplacement=5)
+
+
+class ServerAllocationTests(unittest.TestCase):
+    def allocate(self, spawn, slots, source_set=source_sets.V212):
+        encode = lambda value: json.dumps(value).encode()
+        return json.loads(PROJECTOR.server_allocation(encode(spawn), encode(slots), source_set))
+
+    def test_indices_come_from_the_server_numbering(self):
+        spawn, slots = numbered_inputs()
+        result = self.allocate(spawn, slots)
+        self.assertEqual(result['format'], PROJECTOR.ALLOCATION)
+        self.assertEqual(result['allocation_scope'], PROJECTOR.SCOPE)
+        self.assertEqual((result['qualification'], result['client_entity_family']), ('v212_server_rule', 14))
+        self.assertEqual(result['vehicle_slots_sha256'], PROJECTOR.sha(json.dumps(slots).encode()))
+        self.assertEqual(result['retail_elf_sha256'], source_sets.identity(source_sets.V212, 'engine'))
+        self.assertEqual([(row['object_index'], row['spawn_index'], row['spawn_token'], row['object_id'])
+                          for row in result['maps'][0]['objects']],
+                         [(5, 0, '0x00000500', '0x0e000005'), (6, 1, '0x00000501', '0x0e000006'),
+                          (7, 2, '0x00000502', '0x0e000007')])
+
+    def test_refuses_incomplete_moved_or_foreign_numbering(self):
+        spawn, slots = numbered_inputs()
+        cases = [(spawn, numbering(MAP, [(0x501, 8, 1, None), (0x502, 8, 2, None)]),
+                  'no emplacement number for spawn 0x00000500'),
+                 (spawn, numbering(MAP, [(0x500, 8, 4, None), (0x501, 8, 1, None), (0x502, 8, 2, None)]),
+                  'index 0, not the family-39 slot 4'),
+                 (spawn, numbering('mag_other', []), "not 'mag_voz_final'")]
+        bad = copy.deepcopy(slots); bad['source']['engine_sha256'] = source_sets.identity(source_sets.V1, 'engine')
+        cases.append((spawn, bad, 'v1.0 input'))
+        foreign = copy.deepcopy(spawn)
+        foreign['source'] = foreign['source'].replace(
+            source_sets.identity(source_sets.V212, 'game_archive'), source_sets.identity(source_sets.V1, 'game_archive'))
+        cases.append((foreign, slots, 'not the retail-v2.12 mag_voz_final level'))
+        unbound = copy.deepcopy(spawn)
+        unbound['source'] = unbound['source'].replace('v212_pool_census', 'native_initial_load')
+        cases.append((unbound, slots, 'not bound by a 2.12 pool census'))
+        for candidate, layer, error in cases:
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.allocate(candidate, layer)
+        with self.assertRaisesRegex(ValueError, '2.12 source'):
+            self.allocate(spawn, slots, source_sets.V1)
+
+
+class V212PlacerTests(unittest.TestCase):
+    """SYNTHETIC: 2.12 placements from the server numbering and invented 2.12 placer sources."""
+
+    def setUp(self):
+        self.saved = copy.deepcopy(source_sets.SOURCE_SETS)
+        self.saved_clvs = copy.deepcopy(source_sets.LEVEL_CLVS)
+        source_sets.LEVEL_CLVS[source_sets.V212][MAP] = 'c' * 64
+
+    def tearDown(self):
+        source_sets.SOURCE_SETS.clear()
+        source_sets.SOURCE_SETS.update(self.saved)
+        source_sets.LEVEL_CLVS.clear()
+        source_sets.LEVEL_CLVS.update(self.saved_clvs)
+
+    def inputs(self, game_type=1):
+        encode = lambda value: json.dumps(value).encode()  # noqa: E731
+        spawn, layer = numbered_inputs()
+        spawn['match_profile'].update(game_type=game_type, auto_assign_teams=True, has_bunkers=False)
+        spawn['active'].update(squad_index=16, available=[])
+        world = spawn['maps'][0]
+        world['runtime_indices_verified'] = True
+        world['squads'] = [dict(index=16 + i, available=[3, 4]) for i in range(3)]
+        V212 = source_sets.V212
+        props = dict(faction_id=2, properties_source='vehicle/invented.zpr', sha256='a' * 64,
+                     neutral_body=dict(member='m', member_sha256='b' * 64),
+                     mounts=[dict(local_offset=[1.0, 0.0, 0.0], radius=2.0)],
+                     seats=dict(MaxOccupancy=12, SeatPropertiesList=dict(
+                         SeatProperties0=dict(SeatProperties=dict(SeatType='TurretOperatorSeat')),
+                         SeatProperties1=dict(SeatProperties=dict(SeatType='PassengerSeat', SeatCount=12)))),
+                     dismount_offsets=[dict(index=0, local_xyz=[2.0, -1.0, 0.0]), dict(index=1, local_xyz=[-2.0, -1.0, 0.0])])
+        hospitals = [dict(spawn_token='0x%08x' % (0x500 + i), team=1, vehicle_type_token='0x78078fd3',
+                          squad_link=dict(team=1, platoon_id=0, squad=('Alpha', 'Bravo', 'Charlie')[i], slot=2))
+                     for i in range(3)]
+        placer = dict(format=PROJECTOR.V212_PLACER, source_set=V212,
+                      retail_elf_sha256=source_sets.identity(V212, 'engine'),
+                      retail_game_sha256=source_sets.identity(V212, 'game_archive'),
+                      main_archive_sha256=source_sets.identity(V212, 'main_archive'),
+                      faction_sources=dict(SVER=props),
+                      maps=[dict(map=MAP, owner_faction='SVER', owner_faction_id=2, hospitals=hospitals,
+                                 level_source=dict(archive_sha256=source_sets.identity(V212, 'level:' + MAP),
+                                                   clv_sha256='c' * 64))])
+        placer_raw = encode(placer)
+        rotation = [0.0, 1.0, 0.0, 0.0]  # half a turn about world Y
+        placements = [dict(spawn_token=row['spawn_token'], placement_xyz=[10.0 * i, 5.0, 0.0], rotation_xyzw=rotation,
+                           neutral_exits=[dict(index=1, feet_xyz=[10.0 * i + 2.0, 3.5, 0.0])])
+                      for i, row in enumerate(hospitals)]
+        clearance = dict(format=PROJECTOR.V212_CLEARANCE, source_set=V212, placer_inputs_sha256=PROJECTOR.sha(placer_raw),
+                         maps=[dict(map=MAP, placements=placements)])
+        pose = dict(format=PROJECTOR.V212_POSE, source_set=V212, scope=PROJECTOR.PASSENGER_SCOPE,
+                    placer_inputs_sha256=PROJECTOR.sha(placer_raw),
+                    models=[dict(faction='SVER', properties_sha256='a' * 64, body_member_sha256='b' * 64,
+                                 local_position_xyz=[0.0, 0.0, 0.0], seats=12, occupant_visible=None)])
+        structures = dict(application_id=20231, source_set=V212,
+                          source_archive_sha256=source_sets.identity(V212, 'game_archive'),
+                          source_sha256={'vehicle/invented.zpr': 'a' * 64})
+        return [encode(value) for value in (spawn, layer, structures, clearance, pose)] + [placer_raw]
+
+    def project(self, spawn, layer, structures, clearance, pose, placer):
+        allocation = PROJECTOR.server_allocation(spawn, layer, source_sets.V212)
+        level = PROJECTOR.v212_sources(placer, clearance, pose, MAP)[1]
+        promoted = PROJECTOR.promote_v212_spawns(spawn, level, allocation)
+        return json.loads(promoted), PROJECTOR.project_v212(promoted, structures, placer, clearance, pose, allocation)
+
+    def test_numbering_and_placer_sources_make_the_placements(self):
+        promoted, result = self.project(*self.inputs())
+        self.assertTrue(promoted['match_profile']['has_bunkers'])
+        self.assertEqual([row['available'] for row in promoted['maps'][0]['squads']], [[3, 4, 0], [3, 4, 1], [3, 4, 2]])
+        self.assertEqual([(row['object_index'], row['spawn_index']) for row in result['placements']],
+                         [(5, 0), (6, 1), (7, 2)])
+        first = result['placements'][0]
+        self.assertEqual(first['exit']['candidates'][0]['ranking_offset'], [-2.0, -1.0, 0.0])
+        self.assertEqual([round(v, 6) for v in first['exit']['candidates'][0]['position_offset']], [-2.0, -1.5, 0.0])
+        self.assertEqual((first['max_occupancy'], first['passenger_seats'], first['properties_source']),
+                         (12, 12, 'vehicle/invented.zpr'))
+        self.assertEqual(result['vehicle_type_token'], 0x78078fd3)
+
+    def test_a_promoted_catalog_only_takes_its_placements(self):
+        names = ('spawn_catalog', 'vehicle_slots', 'structures', 'clearance', 'passenger_pose', 'authored_hospitals')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(mode='acquisition', source_set=source_sets.V212, check=False, allocation=None,
+                                   allocation_model=None, field_hospitals=None, seat_reference=None,
+                                   allocation_output=root / 'allocation', qualified_spawn_output=root / 'promoted',
+                                   output=root / 'placements')
+            for name, raw in zip(names, self.inputs()):
+                setattr(args, name, root / name)
+                (root / name).write_bytes(raw)
+            PROJECTOR.main_v212_placer(args)
+            # A later projector changed the promoted catalog: only the placements and allocation follow it.
+            changed = json.loads((root / 'promoted').read_bytes())
+            changed['note'] = 'later step'
+            args.spawn_catalog = root / 'final'
+            args.spawn_catalog.write_bytes(json.dumps(changed).encode())
+            args.allocation_output, args.output = root / 'allocation-2', root / 'placements-2'
+            with self.assertRaisesRegex(ValueError, 'a promoted one takes none'):
+                PROJECTOR.main_v212_placer(args)
+            args.qualified_spawn_output = None
+            PROJECTOR.main_v212_placer(args)
+            self.assertEqual((root / 'allocation').read_bytes(), (root / 'allocation-2').read_bytes())
+            first, final = (json.loads((root / name).read_bytes()) for name in ('placements', 'placements-2'))
+            self.assertEqual(final['spawn_catalog_sha256'], PROJECTOR.sha(args.spawn_catalog.read_bytes()))
+            self.assertEqual(first['placements'], final['placements'])
+
+    def test_unbound_or_v1_sources_are_refused(self):
+        spawn, layer, structures, clearance, pose, placer = self.inputs()
+        doc = json.loads(clearance); doc['placer_inputs_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'clearance is not bound'):
+            self.project(spawn, layer, structures, json.dumps(doc).encode(), pose, placer)
+        doc = json.loads(placer); doc['retail_elf_sha256'] = source_sets.identity(source_sets.V1, 'engine')
+        with self.assertRaisesRegex(ValueError, 'not the 2.12 placer sources'):
+            self.project(spawn, layer, structures, clearance, pose, json.dumps(doc).encode())
+        doc = json.loads(pose); doc['models'][0]['local_position_xyz'] = [0.0, 1.0, 0.0]
+        doc = json.dumps(doc).encode()
+        bound = json.loads(clearance)
+        with self.assertRaisesRegex(ValueError, 'passenger local pose'):
+            self.project(spawn, layer, structures, json.dumps(bound).encode(), doc, placer)
+        doc = json.loads(spawn); doc['maps'][0]['runtime_indices_verified'] = False
+        with self.assertRaisesRegex(ValueError, 'not bound by the 2.12 pool census'):
+            self.project(json.dumps(doc).encode(), layer, structures, clearance, pose, placer)
 
 
 if __name__ == '__main__':

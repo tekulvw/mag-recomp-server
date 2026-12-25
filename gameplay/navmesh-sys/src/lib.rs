@@ -126,6 +126,7 @@ unsafe extern "C" {
         floors: *const std::ffi::c_void,
         position: *const f32,
     ) -> c_int;
+    pub fn mag_nav_poly_component(handle: *mut std::ffi::c_void, poly: u64) -> c_int;
     pub fn mag_nav_goals(
         handle: *mut std::ffi::c_void,
         floors: *const std::ffi::c_void,

@@ -15,6 +15,11 @@ six current Acquisition profile pairs, with `--output` and optional
 `--proof-output`. Repeat the same command with `--check` for exact reproduction.
 The output must be outside the public checkout.
 
+`--source-set` is required. `retail-v2.12` takes the 2.12 overlays, the set's
+`items`, `--armory` and `--native-witnesses` (as the APC gunner projector) and
+writes the three 2.12 Escort gunner variants; Escort profiles need a census-bound
+2.12 Acquisition ground source and are refused until one exists.
+
 The projector resolves `turret_01` by its authored name in each original model.
 It preserves the full reference parent chain and derives the weapon ID from the
 attested item mapping. It does not assume the Domination APC's model node index.

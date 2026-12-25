@@ -102,6 +102,14 @@ internal static class PayloadLogChecks
         Check(!Leaks(masked, keyed[2..66]) && masked == Convert.ToHexString(zeroed).ToLowerInvariant() + " (rsa-header-masked)",
             "A parsed request's RSA words reached the log");
 
+        // A 1793 session reads IDs as 2.12 does. Its Unlocks message carries identities, so it gets no
+        // digest at any length; credentials stay redacted; a parsed 2.12 request keeps its hex.
+        foreach (var body in new[] { unknown, unknown[..10] })
+            foreach (var line in new[] { MagPayloadLog.RetailNoReplyLine(20231, 1, body, 1793), MagPayloadLog.MlsUnhandledLine(20231, 1, body, "r", 1793) })
+                Check(line.EndsWith("=redacted(identity)", StringComparison.Ordinal), $"A 1793 Unlocks message reached the log: {line}");
+        Check(MagPayloadLog.Describe(20231, TicketShaped(0x0036), protocol: 1793) == "redacted(credential)", "A 1793 ticket was not redacted");
+        var request212 = MagMessageCodec.SerializeForProtocol(new MagCharacterDataRequest { TransactionId = 4, QueryKind = 2, AccountId = 1, RequestId = 1 }, 20231, 1793);
+        Check(MagPayloadLog.Describe(20231, request212, protocol: 1793) == Convert.ToHexString(request212).ToLowerInvariant(), "A parsed 2.12 request lost its hex");
         Check(MagPayloadLog.Describe(20231, null) == "" && MagPayloadLog.Describe(20231, Array.Empty<byte>()) == "" &&
             MagPayloadLog.RetailNoReplyLine(20231, 0, new byte[] { 0x36 }).EndsWith("length=1 payload=36", StringComparison.Ordinal),
             "Empty or one-byte payloads are described wrongly");

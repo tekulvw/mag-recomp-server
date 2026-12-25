@@ -465,7 +465,7 @@ impl<W: Write> Engine<W> {
             .hospital_turrets
             .get(&index)
             .ok_or("hospital_turret_unqualified")?;
-        if !bunker.operational
+        if !bunker.turret_operational
             || !actor.entered_game
             || !actor.ready_for_updates
             || actor.emplacement_creation.is_none()
@@ -608,7 +608,7 @@ impl<W: Write> Engine<W> {
                     });
                 let operational = world
                     .hospital(index)
-                    .is_some_and(|bunker| bunker.operational);
+                    .is_some_and(|bunker| bunker.turret_operational);
                 let mut fields = if operational {
                     turret.aim
                 } else {

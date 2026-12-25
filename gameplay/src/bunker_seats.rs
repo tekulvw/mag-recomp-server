@@ -76,7 +76,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<acquisition_character_effects::Candidate, &'static str> {
         self.prepare_acquisition_character_callback(native, now, |engine, native| {
-            engine.stage_bunker_occupants(index, last_attacker, native, now)
+            engine.stage_bunker_occupants(index, last_attacker, None, native, now)
         })
     }
 
@@ -84,6 +84,7 @@ impl<W: Write> Engine<W> {
         &mut self,
         index: u16,
         last_attacker: u32,
+        only_seat: Option<u8>,
         native: &mut std::collections::BTreeMap<u32, acquisition_character_effects::NativeState>,
         now: Duration,
     ) -> Result<(Vec<Value>, Vec<OutboundMessage>), &'static str> {
@@ -99,6 +100,7 @@ impl<W: Write> Engine<W> {
             .iter()
             .chain(self.peers.values())
             .filter(|actor| actor.mounted_bunker == Some(index))
+            .filter(|actor| only_seat.is_none_or(|seat| actor.mounted_seat == Some(seat)))
             .filter_map(|actor| {
                 Some((
                     actor.mounted_seat?,
@@ -127,8 +129,11 @@ impl<W: Write> Engine<W> {
                 *state,
                 now,
             )?;
-            audit.push(json!({"op":"hospital_occupant_damage","bunker_index":index,"seat":seat,
-                "character_id":target.character_id,"generation":target.generation,"effect":plan.audit()}));
+            audit.push(
+                json!({"op":"hospital_occupant_damage","bunker_index":index,"seat":seat,
+                "character_id":target.character_id,"generation":target.generation,
+                "last_attacker":last_attacker,"effect":plan.audit()}),
+            );
             messages.extend(self.commit_acquisition_character_effect(plan, state)?);
         }
         let after = self.bunker_ownership_after(index, u16::MAX, None);
@@ -161,14 +166,38 @@ impl<W: Write> Engine<W> {
             .ok_or("bunker_seats_full")
     }
 
-    /// Source-projected exits are static candidates. Recheck the quantized body
-    /// against the current world and dynamic participants before admitting one.
+    /// The solid world a standing place is looked for in: `scene` and the
+    /// structures the mode has placed in it.
+    pub(crate) fn exit_world<'a>(&'a self, scene: &'a collision::CollisionWorld) -> ExitWorld<'a> {
+        ExitWorld {
+            scene,
+            structures: self
+                .domination_gameplay
+                .as_ref()
+                .map(|gameplay| &gameplay.state.collisions),
+            acquisition: self
+                .acquisition_gameplay
+                .as_ref()
+                .and_then(|runtime| runtime.blast_collision())
+                .map(|collision| collision.sequences),
+        }
+    }
+
+    /// Find where an occupant leaves a hospital. Each authored exit point only
+    /// says roughly where to stand: the feet go just above the walkable surface
+    /// found on that vertical (scene, placed structures), the standing body
+    /// above it must be free, and the player must be able to step away from it.
+    /// Points needing at most a small step are preferred over higher landings.
+    /// When no authored point qualifies, a bounded search around them is tried,
+    /// then the best standing point even with a body on it, then the squad's
+    /// alternate insertion, so an occupant is never kept inside a hospital by
+    /// geometry or other bodies. Missing geometry resources still refuse.
     pub(crate) fn current_bunker_exit(
         &self,
         index: u16,
         player: u16,
         camera: u32,
-    ) -> Result<vehicle_exit::BunkerExit, &'static str> {
+    ) -> Result<QualifiedBunkerExit, &'static str> {
         let bunker = self
             .bunker_world
             .as_ref()
@@ -187,84 +216,352 @@ impl<W: Write> Engine<W> {
             return Err("bunker_exit_dynamic_geometry_required");
         }
         let snapshot = self.owned_dynamic_collision_snapshot(u32::MAX, Some(player))?;
-        let limits = dynamic_collision::QueryLimits::default();
-        let mut support_budget = limits.max_support_points;
-        let mut static_budget = 1_000_000;
-        let half_extents = [0.35, 0.9, 0.35];
-        let shape = dynamic_collision::Geometry::Box {
-            half_extents,
-            radius: 0.,
-        };
-        for candidate_index in std::iter::once(preferred.candidate_index)
+        let world = self.exit_world(scene);
+        let order: Vec<usize> = std::iter::once(preferred.candidate_index)
             .chain((0..policy.candidates.len()).filter(|i| *i != preferred.candidate_index))
-        {
-            let offset = policy
-                .transform
-                .rotate(policy.candidates[candidate_index].position_offset);
-            let position = correction_ack::quantized(replication::CharacterPosition {
-                x: policy.transform.position.x + offset[0],
-                y: policy.transform.position.y + offset[1],
-                z: policy.transform.position.z + offset[2],
-            })?;
-            let centre = [
-                f64::from(position.x),
-                f64::from(position.y) + half_extents[1],
-                f64::from(position.z),
-            ];
-            if scene
-                .sweep_aabb(centre, centre, half_extents, &mut static_budget)
-                .map_err(|_| "bunker_exit_static_query_failed")?
-                .is_some()
-            {
-                continue;
-            }
-            if let Some(gameplay) = &self.domination_gameplay
-                && gameplay.state.collisions.positive_box_hit(
-                    centre,
-                    half_extents,
-                    &mut static_budget,
-                )?
-            {
-                continue;
-            }
-            // Acquisition's Structural sequences (standing or wrecked
-            // objective bodies) block an exit the same way.
-            if let Some(collision) = self
-                .acquisition_gameplay
-                .as_ref()
-                .and_then(|runtime| runtime.blast_collision())
-                && collision
-                    .sequences
-                    .positive_box_hit(centre, half_extents, &mut static_budget)?
-            {
-                continue;
-            }
-            let mut occupied = false;
-            for body in snapshot
-                .bodies()
-                .iter()
-                .filter(|body| body.target.key.id != u64::from(0x0380_0000 | u32::from(player)))
-            {
-                if dynamic_collision::geometry::penetrates(
-                    &shape,
-                    dynamic_collision::Pose::at(centre),
-                    &body.shape,
-                    body.pose,
-                    limits,
-                    &mut support_budget,
-                )? {
-                    occupied = true;
-                    break;
-                }
-            }
-            if !occupied {
-                return Ok(vehicle_exit::BunkerExit {
-                    candidate_index,
-                    position,
-                    packed_yaw: preferred.packed_yaw,
-                });
-            }
-        }
-        Err("bunker_exit_no_qualified_current_candidate")
+            .collect();
+        let authored: Vec<[f64; 3]> = (0..policy.candidates.len())
+            .map(|candidate| {
+                let offset = policy
+                    .transform
+                    .rotate(policy.candidates[candidate].position_offset);
+                [
+                    f64::from(policy.transform.position.x + offset[0]),
+                    f64::from(policy.transform.position.y + offset[1]),
+                    f64::from(policy.transform.position.z + offset[2]),
+                ]
+            })
+            .collect();
+        // The player's squad's on-foot alternate insertion: where a life starts
+        // when its hospital cannot seat it. The last place an occupant is put
+        // when no exit point near the hospital can take them.
+        let alternate = self
+            .active
+            .iter()
+            .chain(self.peers.values())
+            .find(|actor| actor.reservation.player == player)
+            .and_then(|actor| actor.squad_catalog.alternate_position());
+        // MAG_GAMEPLAY_V212_DEV_FORCE_BUNKER_EXIT_FALLBACK: a test world shows
+        // the last step on every exit.
+        let forced = self
+            .v212
+            .is_some_and(|dialect| dialect.config().dev.force_bunker_exit_fallback);
+        let choice = match alternate.filter(|_| forced) {
+            Some(alternate) => ExitChoice {
+                candidate: preferred.candidate_index,
+                position: correction_ack::quantized(alternate)?,
+                fallback: Some("alternate_insertion_forced"),
+            },
+            None => world.choose(&order, &authored, alternate, |position| {
+                occupied_by_body(&snapshot, player, position, true)
+            })?,
+        };
+        Ok(QualifiedBunkerExit {
+            exit: vehicle_exit::BunkerExit {
+                candidate_index: choice.candidate,
+                position: choice.position,
+                packed_yaw: preferred.packed_yaw,
+            },
+            lift_m: (f64::from(choice.position.y) - authored[choice.candidate][1]) as f32,
+            fallback: choice.fallback,
+        })
     }
 }
+
+/// A hospital exit chosen by [`Engine::current_bunker_exit`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QualifiedBunkerExit {
+    pub(crate) exit: vehicle_exit::BunkerExit,
+    /// Feet height above the authored exit point (negative: below it).
+    pub(crate) lift_m: f32,
+    /// Why the exit is not a clear authored point, if it is not.
+    pub(crate) fallback: Option<&'static str>,
+}
+
+impl QualifiedBunkerExit {
+    pub(crate) fn audit(&self) -> Value {
+        let p = self.exit.position;
+        json!({"candidate_index":self.exit.candidate_index,"position":[p.x,p.y,p.z],
+            "lift_m":self.lift_m,"fallback":self.fallback})
+    }
+}
+
+/// How far above an authored exit point a standing surface is looked for.
+const EXIT_STEP_UP_M: f64 = 1.0;
+/// How far below it.
+const EXIT_DROP_M: f64 = 2.0;
+/// Points needing at most this step up are tried before higher landings.
+const EXIT_PREFERRED_LIFT_M: f64 = 0.3;
+/// Feet are placed this far above the surface (before wire rounding, which
+/// only ever lowers a positive height by under 1/32 m).
+const EXIT_FEET_GAP_M: f64 = 0.05;
+/// The standing body is checked from this height above the feet. The feet
+/// already clear every sampled surface under the footprint; this only allows
+/// for unsampled roughness between the samples.
+pub(crate) const EXIT_BODY_CLEARANCE_M: f64 = 0.05;
+/// A step the player can walk up: the room-to-step-away check starts here.
+const EXIT_STEP_HEIGHT_M: f64 = 0.35;
+const EXIT_BODY_HEIGHT_M: f64 = 1.8;
+const EXIT_HALF_WIDTH_M: f64 = 0.35;
+/// The player must have room to step this far in at least one direction.
+const EXIT_STEP_AWAY_M: f64 = 0.75;
+pub(crate) const EXIT_SEARCH_RADII_M: [f64; 4] = [0.75, 1.5, 2.25, 3.0];
+
+pub(crate) fn compass() -> impl Iterator<Item = (f64, f64)> {
+    (0..8).map(|k| {
+        let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
+        (angle.cos(), angle.sin())
+    })
+}
+
+pub(crate) struct ExitWorld<'a> {
+    scene: &'a collision::CollisionWorld,
+    structures: Option<&'a domination_structural_world::SequenceCollisionState>,
+    acquisition: Option<&'a domination_structural_world::SequenceCollisionState>,
+}
+
+/// Where an exit search put the occupant.
+#[derive(Clone, Copy, Debug)]
+struct ExitChoice {
+    candidate: usize,
+    position: replication::CharacterPosition,
+    fallback: Option<&'static str>,
+}
+
+impl ExitWorld<'_> {
+    /// The highest surface met going down one vertical, from any solid source.
+    fn surface(&self, x: f64, z: f64, top: f64, bottom: f64) -> Result<Option<f64>, &'static str> {
+        let mut budget = 1_000_000;
+        let mut highest = self
+            .scene
+            .raycast_segment_bounded([x, top, z], [x, bottom, z], &mut budget)
+            .map_err(|_| "bunker_exit_static_query_failed")?
+            .nearest
+            .map(|hit| hit.position[1]);
+        for sequences in [self.structures, self.acquisition].into_iter().flatten() {
+            if let Some(y) = sequences.highest_surface_below(x, z, top, bottom, &mut budget)? {
+                highest = Some(highest.map_or(y, |h| h.max(y)));
+            }
+        }
+        Ok(highest)
+    }
+
+    /// The highest surface under the body's footprint (its centre, corners
+    /// and edge midpoints), so the feet clear a lip or slope under any part
+    /// of it, not only under its centre.
+    fn footprint_surface(
+        &self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+    ) -> Result<Option<f64>, &'static str> {
+        let mut highest: Option<f64> = None;
+        for dx in [-EXIT_HALF_WIDTH_M, 0., EXIT_HALF_WIDTH_M] {
+            for dz in [-EXIT_HALF_WIDTH_M, 0., EXIT_HALF_WIDTH_M] {
+                if let Some(y) = self.surface(x + dx, z + dz, top, bottom)? {
+                    highest = Some(highest.map_or(y, |h| h.max(y)));
+                }
+            }
+        }
+        Ok(highest)
+    }
+
+    /// No scene or structure surface meets the body standing on `feet`,
+    /// checked from `clearance` above the feet up to the body's height.
+    pub(crate) fn body_clear(
+        &self,
+        x: f64,
+        feet: f64,
+        z: f64,
+        clearance: f64,
+    ) -> Result<bool, &'static str> {
+        let half_height = (EXIT_BODY_HEIGHT_M - clearance) / 2.;
+        let centre = [x, feet + clearance + half_height, z];
+        let half = [EXIT_HALF_WIDTH_M, half_height, EXIT_HALF_WIDTH_M];
+        let mut budget = 1_000_000;
+        if self
+            .scene
+            .sweep_aabb(centre, centre, half, &mut budget)
+            .map_err(|_| "bunker_exit_static_query_failed")?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        for sequences in [self.structures, self.acquisition].into_iter().flatten() {
+            if sequences.positive_box_hit(centre, half, &mut budget)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A wire position with the feet just above the highest surface under the
+    /// footprint at (x, z), a clear body and room to step away (up at most a
+    /// step); None when there is no such place.
+    pub(crate) fn stand_at(
+        &self,
+        x: f64,
+        z: f64,
+        authored_y: f64,
+    ) -> Result<Option<replication::CharacterPosition>, &'static str> {
+        let Some(floor) =
+            self.footprint_surface(x, z, authored_y + EXIT_STEP_UP_M, authored_y - EXIT_DROP_M)?
+        else {
+            return Ok(None);
+        };
+        let position = correction_ack::quantized(replication::CharacterPosition {
+            x: x as f32,
+            y: (floor + EXIT_FEET_GAP_M) as f32,
+            z: z as f32,
+        })?;
+        let [x, feet, z] = [position.x, position.y, position.z].map(f64::from);
+        if !self.body_clear(x, feet, z, EXIT_BODY_CLEARANCE_M)? {
+            return Ok(None);
+        }
+        for (dx, dz) in compass() {
+            let (x, z) = (x + EXIT_STEP_AWAY_M * dx, z + EXIT_STEP_AWAY_M * dz);
+            if self.body_clear(x, feet, z, EXIT_STEP_HEIGHT_M)? {
+                return Ok(Some(position));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether nothing solid lies between two places (a thin body against the
+    /// scene, a line against placed structures).
+    pub(crate) fn open_between(&self, from: [f64; 3], to: [f64; 3]) -> Result<bool, &'static str> {
+        let mut budget = 1_000_000;
+        if self
+            .scene
+            .sweep_aabb(from, to, [0.25; 3], &mut budget)
+            .map_err(|_| "bunker_exit_static_query_failed")?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        for sequences in [self.structures, self.acquisition].into_iter().flatten() {
+            if sequences.blocks_ray(from, to, u32::MAX, &mut budget)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Authored points with a clear standing place (small steps first, then
+    /// camera preference), then a bounded search around them, then the best
+    /// such point even with a body on it. With no standing place at all, the
+    /// squad's on-foot alternate insertion (no death, no ticket), and only
+    /// without one the preferred authored point on its highest surface.
+    fn choose(
+        &self,
+        order: &[usize],
+        authored: &[[f64; 3]],
+        alternate: Option<replication::CharacterPosition>,
+        occupied: impl Fn(replication::CharacterPosition) -> Result<bool, &'static str>,
+    ) -> Result<ExitChoice, &'static str> {
+        let choice = |candidate, position, fallback| ExitChoice {
+            candidate,
+            position,
+            fallback,
+        };
+        let mut standing = Vec::new();
+        for (rank, &candidate) in order.iter().enumerate() {
+            let [x, y, z] = authored[candidate];
+            if let Some(position) = self.stand_at(x, z, y)? {
+                let high = f64::from(position.y) - y > EXIT_PREFERRED_LIFT_M;
+                standing.push((high, rank, candidate, position));
+            }
+        }
+        standing.sort_by_key(|(high, rank, ..)| (*high, *rank));
+        for &(_, _, candidate, position) in &standing {
+            if !occupied(position)? {
+                return Ok(choice(candidate, position, None));
+            }
+        }
+        for &candidate in order {
+            let [x, y, z] = authored[candidate];
+            for radius in EXIT_SEARCH_RADII_M {
+                for (dx, dz) in compass() {
+                    if let Some(position) = self.stand_at(x + radius * dx, z + radius * dz, y)?
+                        && !occupied(position)?
+                    {
+                        return Ok(choice(candidate, position, Some("nearby_search")));
+                    }
+                }
+            }
+        }
+        if let Some(&(_, _, candidate, position)) = standing.first() {
+            return Ok(choice(candidate, position, Some("occupied_point")));
+        }
+        let candidate = *order.first().ok_or("bunker_exit_policy_required")?;
+        if let Some(alternate) = alternate {
+            return Ok(choice(
+                candidate,
+                correction_ack::quantized(alternate)?,
+                Some("alternate_insertion"),
+            ));
+        }
+        let [x, y, z] = authored[candidate];
+        let feet = self
+            .surface(x, z, y + EXIT_STEP_UP_M, y - EXIT_DROP_M)?
+            .map_or(y, |floor| floor + EXIT_FEET_GAP_M);
+        let position = correction_ack::quantized(replication::CharacterPosition {
+            x: x as f32,
+            y: feet as f32,
+            z: z as f32,
+        })?;
+        Ok(choice(
+            candidate,
+            position,
+            Some("unqualified_authored_point"),
+        ))
+    }
+}
+
+/// Another character (unless `characters` is false) or a vehicle body
+/// overlaps the standing body.
+pub(crate) fn occupied_by_body(
+    snapshot: &dynamic_collision::Snapshot,
+    player: u16,
+    position: replication::CharacterPosition,
+    characters: bool,
+) -> Result<bool, &'static str> {
+    let half_extents = [
+        EXIT_HALF_WIDTH_M,
+        EXIT_BODY_HEIGHT_M / 2.,
+        EXIT_HALF_WIDTH_M,
+    ];
+    let centre = [
+        f64::from(position.x),
+        f64::from(position.y) + half_extents[1],
+        f64::from(position.z),
+    ];
+    let shape = dynamic_collision::Geometry::Box {
+        half_extents,
+        radius: 0.,
+    };
+    let limits = dynamic_collision::QueryLimits::default();
+    let mut support_budget = limits.max_support_points;
+    let actor = u64::from(0x0380_0000 | u32::from(player));
+    for body in snapshot.bodies().iter().filter(|body| {
+        body.target.key.id != actor
+            && (characters || body.target.kind != acquisition_volume_damage::TargetKind::Character)
+    }) {
+        if dynamic_collision::geometry::penetrates(
+            &shape,
+            dynamic_collision::Pose::at(centre),
+            &body.shape,
+            body.pose,
+            limits,
+            &mut support_budget,
+        )? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+#[path = "bunker_exit_tests.rs"]
+mod exit_tests;

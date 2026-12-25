@@ -1,4 +1,4 @@
-"""Read-only bounded PSARC1.3 zlib member reader.
+"""Read-only bounded PSARC 1.0/1.3 zlib member reader.
 Adapted from mag_decomp/tools/psarc.py, with bounded zlib output and limits.
 """
 import struct,zlib
@@ -6,12 +6,14 @@ from packfile import CollisionFormatError
 
 MAX_ARCHIVE=2*1024**3
 MAX_MEMBER=512*1024**2
+VERSIONS=(0x10000,0x10003)
 class Psarc:
     def __init__(self,data):
         if len(data)<32 or len(data)>MAX_ARCHIVE:raise CollisionFormatError('archive size outside limit')
         self.data=data
         magic,version,compression,toc,size,count,block,flags=struct.unpack_from('>4sI4sIIIII',data)
-        if (magic,version,compression,size)!=(b'PSAR',0x10003,b'zlib',30):raise CollisionFormatError('unsupported archive format')
+        # PSARC 1.3 (disc archives) and 1.0 (the two largest 2.12 content patches) share this header and table layout.
+        if (magic,compression,size)!=(b'PSAR',b'zlib',30) or version not in VERSIONS:raise CollisionFormatError('unsupported archive format')
         if block<2 or block>1024**2 or block&(block-1) or not 1<=count<=100_000:raise CollisionFormatError('archive count/block limit')
         width=((block-1).bit_length()+7)//8;start=32+size*count
         if not start<=toc<=len(data) or (toc-start)%width:raise CollisionFormatError('invalid archive table bounds')

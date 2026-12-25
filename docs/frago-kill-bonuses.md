@@ -42,6 +42,15 @@ progression catalog and the owned original retail ELF. Supply `--objective-catal
 `--check` reproduces exact output bytes. Original inputs and populated outputs
 remain external to the public source tree.
 
+For a 2.12 world, pass the map's 2.12 authored catalog (bound to the 2.12 game
+archive) and the 2.12 lobby progression catalog read from the compiled patch
+tables. The objective catalog must be bound by the 2.12 pool census: it names the
+2.12 engine and `capture_qualification: v212_pool_census` (a v1.0 source image or
+capture is refused for a 2.12 map). 2.12 maps author every target's
+`FRAGOBonusRange`; the v1.0 constructor default is not applied to them. Authored 2.12 targets that
+the objective catalog does not network (two Unalaska structures) are skipped and
+listed on standard error.
+
 The projection preserves the catalog and adds complete geometry bound to the
 selected map, mode, source image, authored catalog and progression input. Explicit
 zero radii stay zero. Missing definition values use the verified constructor

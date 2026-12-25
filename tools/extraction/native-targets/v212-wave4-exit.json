@@ -1,0 +1,337 @@
+{
+ "schema_version": 1,
+ "format": "mag_native_match_targets",
+ "description": "Wave 4 exit lane: v1.0 retail engine places of the ground-vehicle passenger dismount (the class dispatcher and its fallback lift, the ground exit candidate generator around the vehicle's inflated physics bounds, the shared exit test: floor ray, vertical rejection, feet offset, character clearance query and line of sight, the vehicle class registration) and of the vehicle placer (the placement height property, its use at initial creation and respawn, the spawn data and transform paths). Addresses are v1.0 virtual addresses; a function target names any v1.0 address inside the function (a code witness); a reference with `block` is located by the value-aware block search over that v1.0 range. No original bytes are recorded here.",
+ "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+ "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+ "functions": [
+  {
+   "name": "w4exit.ground_candidates",
+   "v1_address": "0047348c"
+  },
+  {
+   "name": "w4exit.test_position",
+   "v1_address": "004726f8"
+  },
+  {
+   "name": "w4exit.line_of_sight",
+   "v1_address": "00472150"
+  },
+  {
+   "name": "w4exit.dismount_occupant",
+   "v1_address": "0087e5ac"
+  },
+  {
+   "name": "w4exit.dismount_codec",
+   "v1_address": "00451aa0"
+  },
+  {
+   "name": "w4exit.transform_math",
+   "v1_address": "00f08438"
+  },
+  {
+   "name": "w4exit.set_transform_dispatch",
+   "v1_address": "002f4ec0"
+  },
+  {
+   "name": "w4exit.get_spawn_data",
+   "v1_address": "0084fcc8"
+  }
+ ],
+ "references": [
+  {
+   "name": "w4exit.longitudinal_margin_vector",
+   "v1_instruction": "00473574",
+   "kind": "tocptr_f32x4"
+  },
+  {
+   "name": "w4exit.longitudinal_extra_vector",
+   "v1_instruction": "0047359c",
+   "kind": "tocptr_f32x4"
+  },
+  {
+   "name": "w4exit.longitudinal_half",
+   "v1_instruction": "00473654",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.longitudinal_minimum_step",
+   "v1_instruction": "00473664",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.longitudinal_minimum_rear_step",
+   "v1_instruction": "00473a14",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.moving_threshold",
+   "v1_instruction": "0047370c",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.lateral_margin",
+   "v1_instruction": "00473714",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.centre_margin_vector",
+   "v1_instruction": "0047374c",
+   "kind": "tocptr_f32x4"
+  },
+  {
+   "name": "w4exit.longitudinal_last_index",
+   "v1_instruction": "00473778",
+   "kind": "simm"
+  },
+  {
+   "name": "w4exit.ray_start",
+   "v1_instruction": "00472768",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.vertical_threshold",
+   "v1_instruction": "0047276c",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.ray_length_vector",
+   "v1_instruction": "00472778",
+   "kind": "tocptr_f32x4"
+  },
+  {
+   "name": "w4exit.feet_offset",
+   "v1_instruction": "00472860",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.clearance_query_offset",
+   "v1_instruction": "00472870",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.sight_retest_height",
+   "v1_instruction": "00472908",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.sight_radius",
+   "v1_instruction": "00472928",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4exit.test_ground_class_first",
+   "v1_instruction": "0047275c",
+   "kind": "simm"
+  },
+  {
+   "name": "w4exit.test_ground_class_span",
+   "v1_instruction": "00472760",
+   "kind": "uimm"
+  },
+  {
+   "name": "w4exit.test_helo_class",
+   "v1_instruction": "00472784",
+   "kind": "simm"
+  },
+  {
+   "name": "w4exit.dispatch_ground_class_first",
+   "v1_instruction": "00473acc",
+   "kind": "simm",
+   "block": [
+    "00473a38",
+    "00473b20"
+   ]
+  },
+  {
+   "name": "w4exit.dispatch_ground_class_span",
+   "v1_instruction": "00473ad0",
+   "kind": "uimm",
+   "block": [
+    "00473a38",
+    "00473b20"
+   ]
+  },
+  {
+   "name": "w4exit.dispatch_fallback_lift_vector",
+   "v1_instruction": "00473a7c",
+   "kind": "tocptr_f32x4",
+   "block": [
+    "00473a38",
+    "00473b20"
+   ]
+  },
+  {
+   "name": "w4exit.dispatch_emplacement_class",
+   "v1_instruction": "00473a54",
+   "kind": "simm",
+   "block": [
+    "00473a38",
+    "00473b20"
+   ],
+   "scope": "w4exit.dispatch_ground_class_first"
+  },
+  {
+   "name": "w4exit.dispatch_helo_class",
+   "v1_instruction": "00473a64",
+   "kind": "simm",
+   "block": [
+    "00473a38",
+    "00473b20"
+   ],
+   "scope": "w4exit.dispatch_ground_class_first"
+  },
+  {
+   "name": "w4exit.class_tracked",
+   "v1_instruction": "00473d74",
+   "kind": "simm",
+   "role": {
+    "follows_string": "VehicleClass_Tracked",
+    "indirection": 1,
+    "within": 2,
+    "search": "image"
+   }
+  },
+  {
+   "name": "w4exit.class_emplacement",
+   "v1_instruction": "00473d94",
+   "kind": "simm",
+   "role": {
+    "follows_string": "VehicleClass_DefensiveEmplacement",
+    "indirection": 1,
+    "within": 2,
+    "search": "image"
+   }
+  },
+  {
+   "name": "w4exit.class_wheeled",
+   "v1_instruction": "00473d64",
+   "kind": "simm",
+   "role": {
+    "near_string": "VehicleClass_Wheeled",
+    "indirection": 1,
+    "within": 2,
+    "search": "image"
+   }
+  },
+  {
+   "name": "w4exit.bounds_tolerance",
+   "v1_instruction": "0087a9d0",
+   "kind": "toc_f32"
+  },
+  {
+   "name": "w4placer.placement_offset_field",
+   "v1_instruction": "00466f2c",
+   "kind": "simm",
+   "role": {
+    "follows_string": "Placement_Y_Offset",
+    "indirection": 2,
+    "within": 3,
+    "search": "image"
+   }
+  },
+  {
+   "name": "w4placer.snap_to_terrain_field",
+   "v1_instruction": "0031c95c",
+   "kind": "simm",
+   "role": {
+    "follows_string": "SnapToTerrain_M",
+    "indirection": 2,
+    "within": 3,
+    "search": "image"
+   }
+  },
+  {
+   "name": "w4placer.initial_offset_read",
+   "v1_instruction": "008809dc",
+   "kind": "simm",
+   "block": [
+    "0088090c",
+    "00880a20"
+   ]
+  },
+  {
+   "name": "w4placer.respawn_offset_read",
+   "v1_instruction": "008797d8",
+   "kind": "simm",
+   "block": [
+    "008797c0",
+    "00879878"
+   ]
+  },
+  {
+   "name": "w4placer.respawn_operational_state",
+   "v1_instruction": "00879894",
+   "kind": "simm",
+   "block": [
+    "008797c0",
+    "008798a4"
+   ]
+  },
+  {
+   "name": "w4placer.instance_degrees_to_radians",
+   "v1_instruction": "00336f4c",
+   "kind": "toc_f32",
+   "block": [
+    "00336ee0",
+    "00336fa0"
+   ]
+  }
+ ],
+ "sections": {
+  "w4exit_ground_candidates": {
+   "code": "w4exit.ground_candidates",
+   "longitudinal_margin_vector": "w4exit.longitudinal_margin_vector",
+   "longitudinal_extra_vector": "w4exit.longitudinal_extra_vector",
+   "longitudinal_half": "w4exit.longitudinal_half",
+   "longitudinal_minimum_step": "w4exit.longitudinal_minimum_step",
+   "longitudinal_minimum_rear_step": "w4exit.longitudinal_minimum_rear_step",
+   "longitudinal_last_index": "w4exit.longitudinal_last_index",
+   "moving_threshold": "w4exit.moving_threshold",
+   "lateral_margin": "w4exit.lateral_margin",
+   "centre_margin_vector": "w4exit.centre_margin_vector",
+   "bounds_tolerance": "w4exit.bounds_tolerance"
+  },
+  "w4exit_exit_test": {
+   "code": "w4exit.test_position",
+   "line_of_sight_code": "w4exit.line_of_sight",
+   "ray_start": "w4exit.ray_start",
+   "vertical_threshold": "w4exit.vertical_threshold",
+   "ray_length_vector": "w4exit.ray_length_vector",
+   "feet_offset": "w4exit.feet_offset",
+   "clearance_query_offset": "w4exit.clearance_query_offset",
+   "sight_retest_height": "w4exit.sight_retest_height",
+   "sight_radius": "w4exit.sight_radius",
+   "ground_class_first": "w4exit.test_ground_class_first",
+   "ground_class_span": "w4exit.test_ground_class_span",
+   "helo_class": "w4exit.test_helo_class"
+  },
+  "w4exit_dismount_dispatch": {
+   "emplacement_class": "w4exit.dispatch_emplacement_class",
+   "helo_class": "w4exit.dispatch_helo_class",
+   "ground_class_first": "w4exit.dispatch_ground_class_first",
+   "ground_class_span": "w4exit.dispatch_ground_class_span",
+   "fallback_lift_vector": "w4exit.dispatch_fallback_lift_vector",
+   "dismount_occupant_code": "w4exit.dismount_occupant",
+   "dismount_codec": "w4exit.dismount_codec"
+  },
+  "w4exit_vehicle_classes": {
+   "wheeled": "w4exit.class_wheeled",
+   "tracked": "w4exit.class_tracked",
+   "defensive_emplacement": "w4exit.class_emplacement"
+  },
+  "w4placer_height_offset": {
+   "placement_offset_field": "w4placer.placement_offset_field",
+   "initial_offset_read": "w4placer.initial_offset_read",
+   "respawn_offset_read": "w4placer.respawn_offset_read",
+   "respawn_operational_state": "w4placer.respawn_operational_state",
+   "get_spawn_data": "w4exit.get_spawn_data"
+  },
+  "w4placer_transform": {
+   "snap_to_terrain_field": "w4placer.snap_to_terrain_field",
+   "instance_degrees_to_radians": "w4placer.instance_degrees_to_radians",
+   "transform_math": "w4exit.transform_math",
+   "set_transform_dispatch": "w4exit.set_transform_dispatch"
+  }
+ }
+}

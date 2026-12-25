@@ -75,11 +75,17 @@ class IncapacitationProjectorTests(unittest.TestCase):
         member = (b'Invented = {\n  Other = "3",\n  fIncapacitatedDamageThreshold = "61.5",\n'
                   b'  fIncapacitatedTime = "9", -- invented comment\n}\n')
         arc = archive_bytes({tool.MEMBER: member})
+        roles = tool.source_sets.SOURCE_SETS['retail-v2.12']['roles']['game_archive']
+        saved = roles['sha256']
+        self.addCleanup(roles.__setitem__, 'sha256', saved)
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / 'invented-archive'
             archive.write_bytes(arc)
-            tool.ARCHIVE_SHA256 = sha(arc)
-            rules = tool.produce(archive)
+            roles['sha256'] = sha(arc)
+            rules = tool.produce(archive, 'retail-v2.12')
+            self.assertEqual(rules['provenance']['game_archive_sha256'], sha(arc))
+            with self.assertRaisesRegex(ValueError, 'game_archive: input is not the retail-v1.0 source .it is the retail-v2.12'):
+                tool.produce(archive, 'retail-v1.0')
             self.assertEqual(rules['schema_version'], 1)
             self.assertEqual(rules['incapacitated_damage_threshold_hp'], 61.5)
             self.assertEqual(rules['incapacitated_duration_seconds'], 9.0)
@@ -88,13 +94,13 @@ class IncapacitationProjectorTests(unittest.TestCase):
             self.assertEqual(rules['provenance']['json_pointers']['incapacitated_duration_seconds'],
                              '/Invented/fIncapacitatedTime')
             archive.write_bytes(arc + b'x')
-            with self.assertRaisesRegex(ValueError, 'SHA256 mismatch'):
-                tool.produce(archive)
+            with self.assertRaisesRegex(ValueError, 'not the retail-v2.12 source'):
+                tool.produce(archive, 'retail-v2.12')
             other = archive_bytes({'/run/mag/ps3/scripts/other.zpr': member})
             archive.write_bytes(other)
-            tool.ARCHIVE_SHA256 = sha(other)
+            roles['sha256'] = sha(other)
             with self.assertRaisesRegex(ValueError, 'Missing character gameplay member'):
-                tool.produce(archive)
+                tool.produce(archive, 'retail-v2.12')
 
     def test_rules_reject_missing_duplicate_nonpositive_and_nonnumeric_scalars(self):
         tool = load('extract-retail-incapacitation-rules')

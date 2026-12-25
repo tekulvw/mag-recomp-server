@@ -124,7 +124,10 @@ impl<W: Write> Engine<W> {
             payload_hex: protocol::encode_hex(&kill_self_payload(player_id)),
         };
         self.last_gameplay_denial = None;
-        let mut response = self.handle(event, now, wall_secs);
+        // This event is already in the engine's internal v1 dialect. The
+        // enclosing AdminKill request owns the 1793 outbound conversion;
+        // re-entering handle would misread 0215 as native CharacterStats.
+        let mut response = self.handle_v1(event, now, wall_secs);
         if !response.ok {
             return response;
         }

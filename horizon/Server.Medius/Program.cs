@@ -49,14 +49,26 @@ namespace Server.Medius
         /// <summary>Portal ticket sign-in (MAG_PORTAL_TICKETS=required); null keeps the development identity policy.</summary>
         public static MagPortalTicketPolicy PortalTickets { get; private set; }
         public static LocalDmeHost LocalDme;
+        /// <summary>The local DME's worlds when extra worlds serve other modes (2.12 Domination, Acquisition), else null.</summary>
+        public static MagLocalGameplayWorlds LocalWorlds;
         public static MagWorldRegistry WorldRegistry;
         /// <summary>DME humans across every world (MAG_DME_UDP_PORT_END, MAG_DME_HUMAN_CAPACITY).</summary>
         public static MagDmePortBudget DmePortBudget { get; private set; } = MagDmePortBudget.Unbounded();
-        public static IMagGameplayLobby GameplayLobby => (IMagGameplayLobby)WorldRegistry ?? LocalDme;
+        public static IMagGameplayLobby GameplayLobby => (IMagGameplayLobby)WorldRegistry ?? (IMagGameplayLobby)LocalWorlds ?? LocalDme;
         public static MagLoadoutCatalog LoadoutCatalog { get; private set; }
         public static MagSkillCatalog SkillCatalog { get; private set; }
         public static MagProgressionCatalog ProgressionCatalog { get; private set; }
         public static MagTrainingCompletionCatalog TrainingCompletionCatalog { get; private set; }
+        /// <summary>The 2.12 lobby profile's "everything owned" switch (MAG_V212_EVERYTHING_OWNED).</summary>
+        public static bool EverythingOwned212 { get; private set; }
+        /// <summary>Refuse 2.12 add-on mode joins the client's Unlocks says it does not own (MAG_V212_DLC_JOIN_GUARD, default on).</summary>
+        public static bool V212DlcJoinGuard { get; private set; } = true;
+        /// <summary>Choose one mode for a 2.12 join that names several (MAG_V212_MULTIQUEUE, default on).</summary>
+        public static bool V212Multiqueue { get; private set; } = true;
+        /// <summary>0 only logs a client whose UDP source moved for good; otherwise its match session is ended.</summary>
+        public const string EndMovedUdpSessionsVariable = "MAG_DME_END_MOVED_SESSIONS";
+        /// <summary>Tells 2.12 clients which Deploy queues are open (MAG_V212_QUEUE_CONTROLS, default on); null when off.</summary>
+        public static MagV212QueueControls V212QueueControls { get; private set; }
         public static byte InitialSkillPoints { get; private set; }
         /// <summary>Optional operator starting level for new characters (MAG_STARTING_LEVEL).</summary>
         public static byte? StartingLevel { get; private set; }
@@ -86,6 +98,7 @@ namespace Server.Medius
             store.InitialSkillPoints = Settings.EnableMagCharacterCatalogs ? InitialSkillPoints : (byte)0;
             store.StartingLevel = StartingLevel; store.TrainingLevel = TrainingLevel; store.OpenMatchRowTtl = OpenMatchRowTtl;
             store.RespecPointsFloor = RespecPointsFloor; store.RespecFeeCap = RespecFeeCap;
+            store.EverythingOwned212 = EverythingOwned212;
             store.LedgerMaintenance = message => Logger.Info(message);
             return store;
         }
@@ -186,6 +199,45 @@ namespace Server.Medius
         }
         internal static void LoadCharacterCatalog()
         {
+            EverythingOwned212 = false;
+            if (Settings.MagProtocolVersion == 1793 &&
+                MagRetail212CharacterProfile.IsCharacterManifest(Environment.GetEnvironmentVariable(MagRetail212BootstrapProfile.ProfileVariable)))
+            {
+                // The full 2.12 character profile: skills, Training and the operator level/respec settings apply.
+                var character = MagRetail212CharacterProfile.Load(Settings.MagApplicationId, Settings.MagProtocolVersion, Environment.GetEnvironmentVariable);
+                Logger.Info(character.EntitlementCatalogSha256 == null
+                    ? "2.12 entitled items: no depot catalog; only creation grants and skill awards own items."
+                    : $"2.12 entitled items: {character.Armory.EntitledItemCount} granted to every character (depot {character.EntitlementCatalogSha256}).");
+                LoadoutCatalog = character.Armory;
+                ProgressionCatalog = character.Progression;
+                InitialSkillPoints = 0;
+                SkillCatalog = character.Skills;
+                TrainingCompletionCatalog = character.Training;
+                EverythingOwned212 = character.EverythingOwned;
+                StartingLevel = ParseStartingLevel(Environment.GetEnvironmentVariable("MAG_STARTING_LEVEL"), ProgressionCatalog);
+                TrainingLevel = ParseTrainingLevel(Environment.GetEnvironmentVariable("MAG_TRAINING_LEVEL"), ProgressionCatalog, TrainingCompletionCatalog);
+                OpenMatchRowTtl = ParseOpenMatchRowTtl(Environment.GetEnvironmentVariable("MAG_REWARD_LEDGER_OPEN_MATCH_TTL_HOURS"));
+                RespecPointsFloor = ParseRespecPointsFloor(Environment.GetEnvironmentVariable("MAG_RESPEC_POINTS_FLOOR"));
+                RespecFeeCap = ParseRespecFeeCap(Environment.GetEnvironmentVariable("MAG_RESPEC_FEE_CAP"));
+                return;
+            }
+            if (Settings.MagProtocolVersion == 1793 ||
+                !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(MagRetail212BootstrapProfile.ProfileVariable)))
+            {
+                var bootstrap = MagRetail212BootstrapProfile.Load(Settings.MagApplicationId,
+                    Settings.MagProtocolVersion, Environment.GetEnvironmentVariable);
+                LoadoutCatalog = bootstrap.Armory;
+                ProgressionCatalog = bootstrap.Progression;
+                InitialSkillPoints = ProgressionCatalog.InitialSkillPoints;
+                StartingLevel = 1;
+                SkillCatalog = null;
+                TrainingCompletionCatalog = null;
+                TrainingLevel = null;
+                RespecPointsFloor = null;
+                RespecFeeCap = null;
+                OpenMatchRowTtl = ParseOpenMatchRowTtl(Environment.GetEnvironmentVariable("MAG_REWARD_LEDGER_OPEN_MATCH_TTL_HOURS"));
+                return;
+            }
             string trainingCatalog = Environment.GetEnvironmentVariable("MAG_TRAINING_COMPLETION_CATALOG");
             TrainingCompletionCatalog = string.IsNullOrEmpty(trainingCatalog) ? null : MagTrainingCompletionCatalog.Load(trainingCatalog);
             string progressionCatalog = Environment.GetEnvironmentVariable("MAG_PROGRESSION_CATALOG");
@@ -327,6 +379,7 @@ namespace Server.Medius
                 // Tick manager
                 await Manager.Tick();
                     if (WorldRegistry != null) await WorldRegistry.TickAsync();
+                    else if (LocalWorlds != null) await LocalWorlds.TickAsync();
                     else if (LocalDme != null) await LocalDme.TickAsync();
 
                 // Tick plugins
@@ -353,6 +406,7 @@ namespace Server.Medius
                 Logger.Error(ex);
 
                 if (WorldRegistry != null) await WorldRegistry.DisposeAsync();
+                else if (LocalWorlds != null) await LocalWorlds.DisposeAsync();
                 else if (LocalDme != null) await LocalDme.DisposeAsync();
                 await AuthenticationServer.Stop();
                 await LobbyServer.Stop();
@@ -375,7 +429,7 @@ namespace Server.Medius
 
         /// <summary>The hosts an operator kill searches: every configured world, or the one local world.</summary>
         static IReadOnlyList<MagAdminGameplayHost> AdminGameplayHosts() =>
-            WorldRegistry?.AdminGameplayHosts() ??
+            WorldRegistry?.AdminGameplayHosts() ?? LocalWorlds?.AdminGameplayHosts() ??
             (LocalDme != null ? new[] { new MagAdminGameplayHost("gameplay", LocalDme) } : Array.Empty<MagAdminGameplayHost>());
 
         /// <summary>The in-memory voice mutes and bans the DME relay checks per talker; only main Medius
@@ -398,7 +452,7 @@ namespace Server.Medius
             // The status reads the registry or local world when asked, so it follows their start.
             AdminApi = new MagAdminApi(settings.Listen, settings.Secret, CreateCharacterStore(),
                 MagAdminOperations.BackupDirectory(storePath), markers, () => DateTime.UtcNow, message => Logger.Info(message),
-                DmePortBudget, now => MagServerStatus.Capture(WorldRegistry, LocalDme, DmePortBudget, markers, now),
+                DmePortBudget, now => MagServerStatus.Capture(WorldRegistry, LocalDme, LocalWorlds, DmePortBudget, markers, now),
                 AdminGameplayHosts, () => VoiceSanctionCache.Current?.RequestRefresh());
             AdminApi.Start();
             Logger.Info($"Admin API listening on {AdminApi.LocalEndPoint}.");
@@ -424,6 +478,27 @@ namespace Server.Medius
         static async Task StartServerAsync()
         {
             int waitMs = sleepMS;
+            string registryPath = Environment.GetEnvironmentVariable("MAG_WORLD_REGISTRY");
+            bool localDme = Environment.GetEnvironmentVariable("MAG_LOCAL_DME") == "1";
+            ExtraWorldSettings.CheckDominationSoloStartup(Environment.GetEnvironmentVariable);
+            MagDevelopmentProfilePins.CheckStartup(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
+            V212DlcJoinGuard = MagV212DlcJoinGuard.EnabledFromEnvironment(Environment.GetEnvironmentVariable);
+            V212Multiqueue = MagV212Switch.OnUnlessZero(MagV212Multiqueue.Variable, Environment.GetEnvironmentVariable);
+            Server.Dme.Program.EndMovedUdpSessions = MagV212Switch.OnUnlessZero(EndMovedUdpSessionsVariable, Environment.GetEnvironmentVariable);
+            if (localDme) Logger.Info($"DME ends sessions whose UDP source moved: {(Server.Dme.Program.EndMovedUdpSessions ? "on" : $"off ({EndMovedUdpSessionsVariable}=0)")}");
+            bool avoidMapRepeats = MagV212Switch.OnUnlessZero(MagMapHistory.Variable, Environment.GetEnvironmentVariable) &&
+                Settings.MagProtocolVersion == 1793 && localDme && registryPath == null;
+            V212QueueControls = MagV212QueueControls.FromEnvironment(Environment.GetEnvironmentVariable,
+                Settings.MagProtocolVersion == 1793 && localDme && string.IsNullOrEmpty(registryPath), () => GameplayLobby);
+            if (Settings.MagProtocolVersion == 1793 && localDme)
+            {
+                Logger.Info($"2.12 queue controls: {(V212QueueControls != null ? "on" : "off")}");
+                string labFlags = Environment.GetEnvironmentVariable(MagV212QueueControls.LabVariable);
+                if (!string.IsNullOrEmpty(labFlags)) Logger.Warn($"2.12 queue controls overridden for the lab: {MagV212QueueControls.LabVariable}={labFlags}");
+                Logger.Info($"2.12 DLC join guard: {(V212DlcJoinGuard ? "on" : $"off ({MagV212DlcJoinGuard.Variable}=0)")}");
+                Logger.Info($"2.12 Multiqueue: {(V212Multiqueue ? "on" : $"off ({MagV212Multiqueue.Variable}=0)")}");
+                Logger.Info($"2.12 avoid map repeats: {(avoidMapRepeats ? "on" : registryPath != null ? "off (MAG_WORLD_REGISTRY)" : $"off ({MagMapHistory.Variable}=0)")}");
+            }
             LoadCharacterCatalog();
             ConfigureCharacterBackend(CharacterSchemaPolicy.Migrate);
             if (CharacterDatabase != null)
@@ -443,10 +518,9 @@ namespace Server.Medius
             StartAdminApi();
             StartMetrics();
 
-            string registryPath=Environment.GetEnvironmentVariable("MAG_WORLD_REGISTRY");
-            if (registryPath!=null && Environment.GetEnvironmentVariable("MAG_LOCAL_DME")!="1")
+            if (registryPath!=null && !localDme)
                 throw new InvalidDataException("MAG_WORLD_REGISTRY requires MAG_LOCAL_DME=1.");
-            if (Environment.GetEnvironmentVariable("MAG_LOCAL_DME") == "1")
+            if (localDme)
             {
                 if(registryPath!=null) {
                     var registryConfig=MagWorldRegistryConfig.Load(registryPath);
@@ -456,7 +530,36 @@ namespace Server.Medius
                 } else {
                     LocalDme = new LocalDmeHost(new GameplayBridge(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_HOST") ?? "mag-gameplay",
                         int.Parse(Environment.GetEnvironmentVariable("MAG_GAMEPLAY_PORT") ?? "31000")), CreateCharacterStore(), DmePortBudget);
-                    await LocalDme.StartAsync();
+                    var extras = ExtraWorldSettings.FromEnvironment(Environment.GetEnvironmentVariable, Settings.MagApplicationId, (uint)Settings.MagProtocolVersion);
+                    // Development lever, off unless set: pins the profile a 2.12 local world forms next.
+                    var pins = MagDevelopmentProfilePins.FromEnvironment(Environment.GetEnvironmentVariable, Settings.MagApplicationId,
+                        (uint)Settings.MagProtocolVersion, new[] { MagDevelopmentProfilePins.MainWorld }.Concat(extras.Select(extra => extra.Mode.Name)),
+                        message => Logger.Warn(message), message => Logger.Error(message));
+                    if (pins != null) Logger.Warn($"Development profile pins: {pins.Describe()}");
+                    LocalDme.PinDevelopmentProfiles(pins, MagDevelopmentProfilePins.MainWorld);
+                    // One history for every 2.12 local world: a player's last map is the last one in any mode.
+                    var mapHistory = avoidMapRepeats ? new MagMapHistory() : null;
+                    LocalDme.AvoidMapRepeats(mapHistory);
+                    if (extras.Count == 0) await LocalDme.StartAsync();
+                    else
+                    {
+                        // 2.12 test worlds: one more worker per configured mode (Domination, Acquisition, Escalation) on the same local DME.
+                        var network = MagNetworkSettings.FromEnvironment();
+                        LocalWorlds = new MagLocalGameplayWorlds(LocalDme, extras.Select(extra => new MagExtraWorldSpec(extra.GameType, extra.Mode.Name,
+                                () =>
+                                {
+                                    var host = new LocalDmeHost(new GameplayBridge(extra.Host, extra.Port), CreateCharacterStore(),
+                                        extra.Options(network.Address, network.GameTcpPort), portBudget: DmePortBudget);
+                                    host.PinDevelopmentProfiles(pins, extra.Mode.Name);
+                                    host.AvoidMapRepeats(mapHistory);
+                                    return host;
+                                })).ToArray(),
+                            Settings.MagApplicationId, network.Address, 1793u, DmePortBudget);
+                        Logger.Info($"Local gameplay worlds: main game_type={Settings.MagGameType}, " + string.Join(", ", extras.Select(extra =>
+                            $"{extra.Mode.Name} worker={extra.Host}:{extra.Port} humans={extra.MinimumPlayers}..{extra.MaximumPlayers} " +
+                            $"{(extra.Mode.ThreeFactions ? "per_faction" : "per_team")}={string.Join("/", extra.MinimumPlayersPerTeam)} world_capacity={extra.WorldCapacity}")));
+                        await LocalWorlds.StartAsync();
+                    }
                 }
             }
             Logger.Info("Starting medius components...");

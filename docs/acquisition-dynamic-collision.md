@@ -31,6 +31,16 @@ The caller supplies the **current** raw filter6 mask. The query applies it to
 each body's current low five layer bits. A source's initial filter table is not
 assumed to remain current forever.
 
+## 2.12 resource
+
+`tools/extraction/project-retail-dynamic-bodies.py --source-set retail-v2.12` builds this
+resource from the 2.12 engine (native witnesses), script archive and main archive overlay; see
+[native projectors](native-projectors.md#212-dynamic-bodies). It keeps this schema. Its runtime
+bindings use the worker's faction numbering and bind the engine's old Truck type alias for every
+Truck variant; hulk templates are named after the destroyed hulk model, and each binding names
+its variant's hulk, which every gameplay configuration's hulk for that vehicle must equal. EMP
+mines get no body (out of scope).
+
 ## Actual Engine collection
 
 `Engine::dynamic_collision_snapshot` collects the current owned human, bot,

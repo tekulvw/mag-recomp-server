@@ -179,6 +179,11 @@ impl ObjectiveRange<'_> {
     pub(crate) fn contains(&self, p: CharacterPosition) -> bool {
         self.contains_feet([p.x, p.y, p.z].map(f64::from), 0.0)
     }
+    /// [`Self::contains`] with a trigger box grown by `reach_m` more than the
+    /// body radius (a point sphere is unchanged).
+    pub(crate) fn contains_with_reach(&self, p: CharacterPosition, reach_m: f64) -> bool {
+        self.contains_feet([p.x, p.y, p.z].map(f64::from), reach_m)
+    }
     /// Bot plans keep a margin so small motion does not leave the range.
     pub(crate) fn contains_planned(&self, feet: [f64; 3]) -> bool {
         if self.volumes.is_empty() {

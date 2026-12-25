@@ -209,3 +209,7 @@ Those vehicle poses are scripted too; native driving remains separate.
 Original extraction and source replay are separate from native input and
 live-match acceptance.
 Releases remain manual after the maintainer's live-match review.
+
+On 2.12, `core.hospital_rocket_ground` names the 2.12 chassis bounds document with hit areas and
+`core.helo.hospital_rocket_damage_areas` the `_v2` Helo areas. See
+[native projectors](native-projectors.md#worker-212-hit-areas).

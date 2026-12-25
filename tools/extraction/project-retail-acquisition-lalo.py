@@ -24,6 +24,11 @@ The pose is the authored drop zone itself:
 
 Every other field is unchanged. The tool refuses a catalog whose drop zones do
 not match their authored identity, or that is already projected.
+
+`--source-set` (required) names the build of both inputs. For retail-v2.12 the catalog
+must be built from the 2.12 set with pool-census indices and the extraction must be the
+set's retail maps catalog or a per-map extraction of the same pinned 2.12 CLV; a v1.0
+input is refused.
 """
 import argparse
 import hashlib
@@ -31,6 +36,10 @@ import json
 import math
 from pathlib import Path
 import runpy
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_sets  # noqa: E402
 
 FACING = runpy.run_path(str(Path(__file__).with_name('add-spawn-facing.py')))
 LALO_TYPE = 5
@@ -74,10 +83,32 @@ def source_points(source, name):
     return points
 
 
-def produce(catalog, source, source_raw=b''):
+def check_build(source_set, catalog, source, source_raw):
+    """Both inputs come from `source_set`; a 2.12 catalog takes only 2.12 authored poses."""
+    provenance = json.loads(catalog['source'])
+    name = catalog['active']['map_name']
+    v212_game = source_sets.identity(source_sets.V212, 'game_archive')
+    if source_set != source_sets.V212:
+        require(provenance.get('game_archive_sha256') != v212_game, 'Catalog is from the 2.12 source set')
+        require(source_sets.set_of('retail_maps', sha(source_raw)) in (None, source_set),
+                'Extraction is the 2.12 retail maps catalog')
+        return
+    pool = [m for m in catalog['maps'] if m['name'] == name]
+    require(provenance.get('game_archive_sha256') == v212_game
+            and provenance.get('level_clv_sha256') == source_sets.level_clv(source_set, name)
+            and len(pool) == 1 and str(pool[0].get('runtime_indices_basis', '')).startswith('v212_pool_census'),
+            'Require a 2.12 catalog with pool-census indices')
+    if source_sets.set_of('retail_maps', sha(source_raw)) == source_set:
+        return
+    rows = [m for m in source.get('maps', [source]) if isinstance(m, dict) and m.get('map', {}).get('map') == name]
+    require(len(rows) == 1 and rows[0].get('source', {}).get('clv_sha256') == source_sets.level_clv(source_set, name),
+            'Extraction is not of the 2.12 level')
+
+
+def produce(catalog, source, source_raw=b'', game_types=(1,), label='acquisition_lalo'):
     require(catalog.get('format') == 'mag_spawn_catalog', 'Not a spawn catalog')
-    require((catalog.get('match_profile') or {}).get('game_type') == 1,
-            'Require an Acquisition spawn catalog')
+    require((catalog.get('match_profile') or {}).get('game_type') in game_types,
+            'Require an Acquisition spawn catalog' if game_types == (1,) else 'Unsupported spawn catalog mode')
     name = catalog['active']['map_name']
     result = json.loads(json.dumps(catalog))
     pools = [m for m in result['maps'] if m['name'] == name]
@@ -116,7 +147,7 @@ def produce(catalog, source, source_raw=b''):
         location['parachute'] = drop_pose(point['rotation_xyz'])
         projected.append(index)
     require(projected, 'Map has no unprojected drop zones')
-    provenance['acquisition_lalo'] = {
+    provenance[label] = {
         'tool': 'tools/extraction/project-retail-acquisition-lalo.py',
         'source_sha256': sha(source_raw), 'points': projected,
         'spacing_m': DEFAULT_SPACING_M}
@@ -129,6 +160,7 @@ def produce(catalog, source, source_raw=b''):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
     parser.add_argument('--catalog', type=Path, required=True,
                         help='projected Acquisition mag_spawn_catalog JSON')
     parser.add_argument('--source', type=Path, required=True,
@@ -139,7 +171,9 @@ def main():
     require(args.output.resolve() not in (args.catalog.resolve(), args.source.resolve()),
             'Output must not replace an input')
     source_raw = args.source.read_bytes()
-    value = produce(json.loads(args.catalog.read_bytes()), json.loads(source_raw), source_raw)
+    catalog, source = json.loads(args.catalog.read_bytes()), json.loads(source_raw)
+    check_build(args.source_set, catalog, source, source_raw)
+    value = produce(catalog, source, source_raw)
     raw = json.dumps(value, indent=2) + '\n'
     if args.check:
         require(args.output.read_text() == raw, 'Output does not match')

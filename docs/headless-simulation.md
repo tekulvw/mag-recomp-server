@@ -13,6 +13,19 @@ How it works:
   registry profile (the selection configures the match, as it does live), or
   `configure_match` otherwise, for every human seat the loaded spawn catalog
   admits (64 in a 64-character world, the human cap in a larger one).
+- With `MAG_GAMEPLAY_PROTOCOL_1793=1` (and the worker's other
+  `MAG_GAMEPLAY_V212_*` settings), a selected profile is then configured for
+  protocol 1793 the way Horizon configures a 2.12 world after a selection: one
+  human for a bot-filled profile (else one per team), zero per team, and at most
+  the profile's humans. The observers then get the 1793 wire 2.12 clients get,
+  which a three-team Escalation or an Interdiction profile needs; without the
+  opt-in they get the legacy wire. Their 1793 join holds are switched off,
+  because an observer never sends the EnterGame a hold waits for.
+- `MAG_SIM_START_MATCH=1` starts the match and its clock as the observers
+  join, standing in for the first human's first spawn, which starts them live
+  (observers never spawn). Mode round clocks, Escalation and Interdiction
+  (including bot captures) run only once the clock has started. Off by
+  default.
 - `MAG_SIM_OBSERVERS` observers (default `1`) are reserved as players
   `0..N`. Each is ready for updates and drains its reliable FIFO and
   notification queue the way a connected client does. Its one-time creation
@@ -93,9 +106,11 @@ Without `MAG_SIM_PROFILE`, pass the single-map arguments instead
 (`--spawn-catalog`, `--collision-world`, `--navmesh-world`, `--bot-population`,
 `--bot-fill-total` and so on).
 
-The run is deterministic for identical inputs, except for wall-clock timings,
-so compare policy changes on the same inputs; a single run does not show
-variance. Invalid `MAG_SIM_*` values fail the run instead of falling back.
+The virtual clock and the random streams are the same for identical inputs, but
+two runs with bots can still part: route planning stops on a wall-clock budget
+(`planning_slice_us`), and the answer of a one-off background job (cover, squad
+routes, structures) lands on whichever tick follows it. Compare policy changes
+on the same inputs, and run the baseline twice to see that noise. Invalid `MAG_SIM_*` values fail the run instead of falling back.
 
 ## Measurements
 

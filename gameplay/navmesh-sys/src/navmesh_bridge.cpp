@@ -1250,6 +1250,11 @@ int mag_nav_add_gate(MagNavGates* h,unsigned long long ref,float ox,float oz,flo
     h->gates[static_cast<dtPolyRef>(ref)]=std::move(g);
     return 1;
 }
+// Walking component of polygon `ref`, or -1 for an unknown polygon. Offline discovery.
+int mag_nav_poly_component(MagNav* h,unsigned long long ref) {
+    const auto found=h->core->component.find(static_cast<dtPolyRef>(ref));
+    return found==h->core->component.end()?-1:found->second;
+}
 int mag_nav_component_id(MagNav* h,const MagNavGates* floors,const float* position) {
     const GateScope scope(h,floors);
     GateFilter f(h,true);const float e[3]={.75f,2.f,.75f};dtPolyRef ref=0;float p[3];

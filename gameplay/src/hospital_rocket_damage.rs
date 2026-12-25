@@ -93,6 +93,26 @@ impl<W: Write> Engine<W> {
         snapshot: &dynamic_collision::Snapshot,
         accepted: OnFootBlastPose,
     ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
+        self.collect_character_blast_audited(
+            world,
+            shape,
+            collision,
+            snapshot,
+            accepted,
+            &mut Vec::new(),
+        )
+    }
+    /// [`Self::collect_character_blast`], recording each Character body inside
+    /// the outer radius that the blast does not reach in `misses` (log only).
+    pub(crate) fn collect_character_blast_audited(
+        &self,
+        world: u32,
+        shape: CharacterBlastShape,
+        collision: BlastCollision<'_>,
+        snapshot: &dynamic_collision::Snapshot,
+        accepted: OnFootBlastPose,
+        misses: &mut Vec<serde_json::Value>,
+    ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
         let origin = shape.origin;
         let origin_f32 = origin.map(|component| component as f32);
         if !origin_f32.into_iter().all(f32::is_finite)
@@ -148,21 +168,32 @@ impl<W: Write> Engine<W> {
             let distance = distance_squared.sqrt();
             let scale =
                 armor::native_radial_scale(distance, shape.half_radius_m, shape.outer_radius_m)?;
-            if scale <= 0.
-                || !collision.clear_path(
-                    scene,
-                    snapshot,
-                    BlastRay {
-                        start: origin,
-                        end: anchor.map(f64::from),
-                        excludes: [Some(body.target.key.id), None],
-                        penetration: shape.material_penetration,
-                        zero_penetration_strike: false,
-                        filter_static: true,
-                    },
-                    &mut static_budget,
-                )?
-            {
+            if scale <= 0. {
+                misses.push(serde_json::json!({
+                    "character_id": target.character_id, "distance": distance,
+                    "anchor": anchor, "scale": scale, "visibility": "no_falloff_dose",
+                }));
+                continue;
+            }
+            if !collision.clear_path(
+                scene,
+                snapshot,
+                BlastRay {
+                    start: origin,
+                    end: anchor.map(f64::from),
+                    excludes: [Some(body.target.key.id), None],
+                    penetration: shape.material_penetration,
+                    zero_penetration_strike: false,
+                    filter_static: true,
+                },
+                &mut static_budget,
+            )? {
+                // The represented path reports only that the ray is blocked
+                // (static or dynamic cover, past the material penetration).
+                misses.push(serde_json::json!({
+                    "character_id": target.character_id, "distance": distance,
+                    "anchor": anchor, "scale": scale, "visibility": "occluded",
+                }));
                 continue;
             }
             admitted.insert(key);

@@ -1,0 +1,86 @@
+{
+ "schema_version": 1,
+ "format": "mag_native_match_targets",
+ "description": "Wave 4 sim-schedule lane: v1.0 retail engine places whose 2.12 counterparts the Domination Sim schedule producer (project-retail-v212-domination-sim-schedule.py) reads. completed_predicate: the base Objective completion predicate (the virtual every Sim objective class inherits) with its state-field displacement and the two state numbers it accepts. update_walk: the per-frame object-manager update and the pool walk it calls (ascending slot by allocation bitmap). registration: the networked-object lookup by type and 16-bit ID, and the pool's first-free allocation bound, full-word test and handle flag. objective_create_by_class is listed for the report only (its 2.12 counterpart has no confident match; the allocator references stand for it). Addresses are v1.0 virtual addresses; kinds name how the value is read. No original bytes are recorded here.",
+ "old_elf_sha256": "0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c",
+ "new_elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+ "functions": [
+  {
+   "name": "simsched.objective_is_completed",
+   "v1_address": "00e65ea0"
+  },
+  {
+   "name": "simsched.object_manager_update",
+   "v1_address": "0034e098"
+  },
+  {
+   "name": "simsched.object_pool_tick_walk",
+   "v1_address": "0034d33c"
+  },
+  {
+   "name": "simsched.net_object_lookup",
+   "v1_address": "00181f00"
+  },
+  {
+   "name": "simsched.objective_create_by_class",
+   "v1_address": "002fc8a4"
+  }
+ ],
+ "references": [
+  {
+   "name": "simsched.objective_state_offset",
+   "v1_instruction": "00e65ea0",
+   "kind": "simm"
+  },
+  {
+   "name": "simsched.completed_state_xor",
+   "v1_instruction": "00e65ea8",
+   "kind": "uimm"
+  },
+  {
+   "name": "simsched.completed_state_compare",
+   "v1_instruction": "00e65eac",
+   "kind": "simm"
+  },
+  {
+   "name": "simsched.pool_full_word",
+   "v1_instruction": "002fb344",
+   "kind": "simm"
+  },
+  {
+   "name": "simsched.pool_slot_limit",
+   "v1_instruction": "002fb380",
+   "kind": "uimm"
+  },
+  {
+   "name": "simsched.pool_handle_flag_high",
+   "v1_instruction": "002fb394",
+   "kind": "uimm",
+   "block": [
+    "002fb37c",
+    "002fb39c"
+   ]
+  }
+ ],
+ "sections": {
+  "w4simsched_completed_predicate": {
+   "predicate": "simsched.objective_is_completed",
+   "state_field_offset": "simsched.objective_state_offset",
+   "completed_state_a": "simsched.completed_state_xor",
+   "completed_state_b": "simsched.completed_state_compare"
+  },
+  "w4simsched_update_walk": {
+   "object_manager_update": "simsched.object_manager_update",
+   "object_pool_tick_walk": "simsched.object_pool_tick_walk"
+  },
+  "w4simsched_registration": {
+   "net_object_lookup": "simsched.net_object_lookup",
+   "pool_full_word": "simsched.pool_full_word",
+   "pool_slot_limit": "simsched.pool_slot_limit",
+   "pool_handle_flag_high": "simsched.pool_handle_flag_high"
+  },
+  "w4simsched_report_only": {
+   "objective_create_by_class": "simsched.objective_create_by_class"
+  }
+ }
+}

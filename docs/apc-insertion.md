@@ -19,6 +19,20 @@ compiled position and unit quaternion, matching level hashes and the explicit
 load before dynamic creation, without a live occupancy claim. Every location,
 squad/default/available/active reference follows the same remapping.
 
+`--source-set` is required; the inputs above are the `retail-v1.0` path.
+`retail-v2.12` takes `--game-archive` (the 2.12 overlay), a `--spawn-catalog`
+already bound to a 2.12 pool census, that census spawn layer
+(`--pool-bindings`), the map's server numbering (`--vehicle-slots`,
+`mag_v212_server_vehicle_slots`, see [native-projectors.md](native-projectors.md)),
+the 2.12 authored spawn extraction (`--authored-spawns`, positions and Euler
+rotations) and `--exits`; v1.0 evidence in any of them is refused. The census
+layer replaces the native binding (its spawn indices are the 2.12 client slots).
+Each APC's vehicle index is the number our server gives its spawn point, not the
+v1.0 local sequence in spawn order: every active player APC insertion point needs
+one, made for the same family-39 slot and the same authored vehicle. The APC facts come
+from the 2.12 properties, whose APCs author 11 passenger seats (5–15)
+behind three gunport seats.
+
 The projector reads the selected attacking faction's modifier-zero vehicle
 variant and properties. It expands physical seat counts in authored order and
 keeps maximum occupancy separate, applies the placement offset once using f32,
@@ -97,7 +111,11 @@ explicit finite positive `maximum_mount_distance_m` and positive
 denies manual remount while preserving authorized spawn insertion and exit.
 The server checks distance from the current tracked position to the current
 static vehicle transform; missing, future, expired or stale-sequence position
-samples deny the request. There is no inferred native distance or timeout. Dismount requires that exact owned vehicle and physical seat.
+samples deny the request. 2.12 worlds count the age from the client's last update
+instead; see [ground vehicles](ground-vehicles.md#position-age-for-a-mount).
+There is no inferred native distance or timeout. Dismount requires that exact owned
+vehicle; the seat it leaves is the one the server holds, whatever seat the request names
+(except [just after a new seat](retail-v212-integration.md#which-seat-an-exit-leaves)).
 It takes the first externally prequalified candidate in supplied native order,
 transforms its settled offset by that vehicle's current static position/rotation,
 and publishes a character state/position/yaw correction. No Alpha object ID or

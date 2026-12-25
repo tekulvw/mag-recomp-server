@@ -20,9 +20,13 @@ The Sabotage maps have no gate or door entities. Their satellite dishes only tur
 ```sh
 python3 tools/collision/retail_compiled.py ... --exclude-animated-parented \
   --animated-root-packs ROOTS_DIRECTORY        # Remote Comms only; the world is unchanged
-python3 tools/extraction/project-retail-sabotage-structures.py \
+python3 tools/extraction/project-retail-sabotage-structures.py [--build v1|v212] \
   --level-archive LEVEL_PSARC [--animated-root-packs ROOTS_DIRECTORY] --output OUTPUT_DIRECTORY
 ```
+
+`--build v212` reads a 2.12 clean level overlay (`tools/collision/overlay_levels.py`)
+instead of a v1.0 disc archive. The archive must match its row in the `maps.json`
+beside it (referenced blocks only), and its CLV must be the pinned 2.12 CLV.
 
 `--animated-root-packs` writes each excluded instance's packs that have no parent
 node. Each pack is written as its own world-coordinate mesh at the instance's

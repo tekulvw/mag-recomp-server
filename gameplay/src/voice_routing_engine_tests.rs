@@ -283,3 +283,88 @@ fn talk_channel_decodes_one_known_byte() {
         ));
     }
 }
+
+/// A world behind the 1793 transcoder, with the engine's squad 16 sent to 2.12 clients as 20.
+fn v212_voice_engine() -> Engine<Vec<u8>> {
+    use crate::protocol_v212::{OptIn, live::Dialect, live::LiveConfig};
+    let mut engine = voice_engine(true);
+    let config = LiveConfig::default()
+        .with_index_maps(Some("16=20"), None)
+        .unwrap();
+    engine.v212 = Some(Dialect::new(OptIn::from_value(Some("1")).unwrap(), config));
+    engine
+}
+
+#[test]
+fn a_v212_world_publishes_the_v212_numbering_with_the_client_squad() {
+    use crate::voice_routing::Numbering;
+    let mut engine = v212_voice_engine();
+    assert_eq!(engine.voice_numbering(), Numbering::V212);
+    reserve(&mut engine, PLATOON_LEADER, A);
+    reserve(&mut engine, MEMBER, B);
+    engine.subscribe_voice_groups(true);
+    let first = tick(&mut engine, 200).voice_groups.unwrap();
+    assert_eq!(first.numbering, Numbering::V212);
+    assert_eq!(
+        first.members,
+        vec![
+            entry(A, PLATOON_LEADER, 0, &[0], &[]),
+            entry(B, MEMBER, 0, &[0], &[])
+        ]
+    );
+    let encoded = serde_json::to_value(&first).unwrap();
+    assert_eq!(encoded["numbering"], "v212");
+
+    // Squad 0 (platoon 0): squad 30, platoon 6, broadcast 18, company 3. One platoon a side,
+    // so the platoon leader reaches the team.
+    place(&mut engine, A);
+    place(&mut engine, B);
+    let placed = tick(&mut engine, 400).voice_groups.unwrap();
+    assert_eq!(
+        placed.members,
+        vec![
+            entry(A, PLATOON_LEADER, 0, &[0, 3, 6, 18, 30], &[0, 6, 30]),
+            entry(B, MEMBER, 0, &[0, 18, 30], &[30])
+        ]
+    );
+
+    // Engine squad 16 is the client's squad 20 (platoon 5): squad 50, broadcast 23, team 1.
+    let catalog = actor(&mut engine, B).squad_catalog.for_squad(16).unwrap();
+    actor(&mut engine, B).squad_catalog = std::sync::Arc::new(catalog);
+    let moved = tick(&mut engine, 600).voice_groups.unwrap();
+    assert_eq!(moved.members[1], entry(B, MEMBER, 1, &[1, 23, 50], &[50]));
+}
+
+#[test]
+fn a_v1_world_keeps_frames_without_a_numbering() {
+    let mut engine = voice_engine(true);
+    assert_eq!(
+        engine.voice_numbering(),
+        crate::voice_routing::Numbering::V1
+    );
+    reserve(&mut engine, MEMBER, B);
+    place(&mut engine, B);
+    engine.subscribe_voice_groups(true);
+    let frame = tick(&mut engine, 200).voice_groups.unwrap();
+    assert!(
+        serde_json::to_value(&frame)
+            .unwrap()
+            .get("numbering")
+            .is_none()
+    );
+    assert_eq!(
+        frame.members,
+        vec![entry(B, MEMBER, 0, &[0, 12, 20], &[20])]
+    );
+}
+
+#[test]
+fn the_v212_talk_channel_reaches_the_engine_as_the_v1_message() {
+    use crate::protocol_v212::{OptIn, live::Dialect, live::Inbound, live::LiveConfig};
+    let dialect = Dialect::new(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    assert_eq!(
+        dialect.inbound(&[0x02, 0x71, 0x05]),
+        Ok(Inbound::Forward(vec![0x02, 0x59, 0x05]))
+    );
+    assert_eq!(dialect.client_squad(16), 16, "identity without a remap");
+}

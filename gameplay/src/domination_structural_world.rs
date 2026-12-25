@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "acquisition_frag_ground_damage.rs"]
 mod acquisition_frag_ground_damage;
+pub(crate) use acquisition_frag_ground_damage::BlastCover;
 
 #[path = "domination_hospital_blast.rs"]
 pub(crate) mod domination_hospital_blast;
@@ -205,6 +206,10 @@ pub struct BlastCollision<'a> {
     pub material_costs: &'a BTreeMap<u8, f32>,
     pub terrain_materials: Option<&'a TerrainMaterialGrid>,
 }
+
+/// Slack around a structure's footprint when deciding whether it encloses a
+/// hospital (and so is that hospital's own bunker).
+const HOSPITAL_STRUCTURE_TOLERANCE_M: f64 = 0.25;
 
 #[derive(Clone, Copy)]
 struct BlastRay {
@@ -1588,6 +1593,30 @@ struct HospitalDestruction {
     hulk_fade_seconds: f32,
 }
 
+/// The (main, game) archives a model document must name for the world's
+/// engine: the 2.12 main archive overlay (2.12 hospital, hulk and vehicle
+/// models are patch members there) and script overlay for the 2.12 engine,
+/// otherwise the v1.0 archives.
+fn shared_archives(retail_elf_sha256: &str) -> (&'static str, &'static str) {
+    use crate::retail_build::{V1, V212};
+    let build = if retail_elf_sha256 == V212.engine {
+        &V212
+    } else {
+        &V1
+    };
+    (build.main_archive, build.game_archive)
+}
+
+/// The collision-world build label of the world's engine (the labels of
+/// `tools/collision`): 2.12 for the 2.12 engine, otherwise v1.0.
+fn build_label(retail_elf_sha256: &str) -> &'static str {
+    if retail_elf_sha256 == crate::retail_build::V212.engine {
+        "retail-bcus98110-02.12"
+    } else {
+        "retail-bcus98110-01.00"
+    }
+}
+
 impl HospitalHulkAssets {
     pub fn from_json(
         raw: &[u8],
@@ -1629,8 +1658,7 @@ impl HospitalHulkAssets {
                     .all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase())
         };
         if doc.schema != "mag_private_retail_hospital_hulks_v1"
-            || doc.main_archive_sha256
-                != "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad"
+            || doc.main_archive_sha256 != shared_archives(retail_elf_sha256).0
             || !digest(retail_elf_sha256)
             || !digest(structures_sha256)
             || doc.retail_elf_sha256 != retail_elf_sha256
@@ -1678,7 +1706,7 @@ impl HospitalHulkAssets {
                 "schema_version": 1,
                 "coordinate_space": "world",
                 "metadata": {
-                    "map_name": map, "build": "retail-bcus98110-01.00",
+                    "map_name": map, "build": build_label(retail_elf_sha256),
                     "coverage": "provisional",
                     "provenance": [row.packfile_sha256, row.source_member_sha256],
                     "unknowns": [],
@@ -1712,7 +1740,7 @@ impl HospitalHulkAssets {
                 let document = json!({
                     "format": "mag_collision_world", "schema_version": 1, "coordinate_space": "world",
                     "metadata": {
-                        "map_name": map, "build": "retail-bcus98110-01.00",
+                        "map_name": map, "build": build_label(retail_elf_sha256),
                         "coverage": "provisional",
                         "provenance": [body.packfile_sha256, body.source_member_sha256],
                         "unknowns": [],
@@ -1811,10 +1839,10 @@ impl HeloCollisionAssets {
         let doc: Document =
             serde_json::from_slice(raw).map_err(|_| "invalid_domination_helo_mesh_assets")?;
         if doc.schema != "mag_private_retail_domination_helo_models_v1"
-            || doc.main_archive_sha256
-                != "a2e8345cd9f5c650ac22544096ba83e8c9e6f0fffd0ef69eb8791fb265f9baad"
-            || doc.game_archive_sha256
-                != "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d353bc769f"
+            || (
+                doc.main_archive_sha256.as_str(),
+                doc.game_archive_sha256.as_str(),
+            ) != shared_archives(retail_elf_sha256)
             || doc.retail_elf_sha256 != retail_elf_sha256
             || doc.collision_layer != 22
             || doc.motion_type != 6
@@ -1851,7 +1879,7 @@ impl HeloCollisionAssets {
                 "schema_version": 1,
                 "coordinate_space": "world",
                 "metadata": {
-                    "map_name": map, "build": "retail-bcus98110-01.00",
+                    "map_name": map, "build": build_label(retail_elf_sha256),
                     "coverage": "provisional",
                     "provenance": [row.packfile_sha256, row.physics_member_sha256],
                     "unknowns": [],
@@ -2131,6 +2159,17 @@ impl SequenceSurface {
         }
     }
 
+    /// Whether a world point lies within this surface's footprint (its mesh
+    /// bounds in the horizontal plane, in the surface's own frame).
+    fn encloses_horizontally(&self, point: [f64; 3]) -> bool {
+        let local = self.local(point);
+        self.mesh.stats().bounds.is_some_and(|bounds| {
+            [0, 2].into_iter().all(|axis| {
+                bounds.min[axis] - HOSPITAL_STRUCTURE_TOLERANCE_M <= local[axis]
+                    && local[axis] <= bounds.max[axis] + HOSPITAL_STRUCTURE_TOLERANCE_M
+            })
+        })
+    }
     fn local(&self, point: [f64; 3]) -> [f64; 3] {
         let delta = geometry::sub(point, self.pose.translation);
         std::array::from_fn(|axis| {
@@ -2442,6 +2481,38 @@ impl SequenceCollisionState {
         self.helos.remove(&index);
     }
 
+    /// Height of the first placed body surface (structures, hulks, hospitals
+    /// and helicopters) met going from `top` down to `bottom` on one vertical.
+    pub(crate) fn highest_surface_below(
+        &self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+        budget: &mut usize,
+    ) -> Result<Option<f64>, &'static str> {
+        let (start, end) = ([x, top, z], [x, bottom, z]);
+        let mut highest: Option<f64> = None;
+        for surface in self
+            .active
+            .values()
+            .flatten()
+            .chain(self.hulks.values())
+            .chain(self.hospitals.values())
+            .chain(self.helos.values())
+        {
+            let ray = surface
+                .mesh
+                .raycast_segment_bounded(surface.local(start), surface.local(end), budget)
+                .map_err(|_| "objective_collision_mesh_surface_failed")?;
+            if let Some(hit) = ray.nearest {
+                let y = top + hit.fraction * (bottom - top);
+                highest = Some(highest.map_or(y, |h| h.max(y)));
+            }
+        }
+        Ok(highest)
+    }
+
     /// Check active objective collision against a world-axis-aligned body box.
     pub fn positive_box_hit(
         &self,
@@ -2592,7 +2663,22 @@ impl SequenceCollisionState {
                 && !excludes.contains(&Some(u64::from(0x0d80_0000 | u32::from(index)))))
             .then_some(surface)
         });
-        for surface in self.active.values().flatten().chain(helos).chain(hospitals) {
+        // An excluded hospital's own structure (the bunker objective placed at
+        // the hospital's position) is part of the target, not cover for it.
+        let own_structures: Vec<[f64; 3]> = self
+            .hospitals
+            .iter()
+            .filter(|(index, _)| {
+                excludes.contains(&Some(u64::from(0x0d80_0000 | u32::from(**index))))
+            })
+            .map(|(_, surface)| surface.pose.translation)
+            .collect();
+        let structures = self.active.values().flatten().filter(|surface| {
+            !own_structures
+                .iter()
+                .any(|at| surface.encloses_horizontally(*at))
+        });
+        for surface in structures.chain(helos).chain(hospitals) {
             hits.extend(
                 surface
                     .mesh
@@ -3390,5 +3476,91 @@ mod flash_cover_tests {
             context.flash_clear_path(&static_world, &snapshot, ray, &contacts, &mut 100),
             Err("flash_sequence_binding_required")
         );
+    }
+}
+
+#[cfg(test)]
+mod model_archive_tests {
+    use super::*;
+    use crate::retail_build::{V1, V212};
+    use sha2::Digest;
+
+    fn hulks(main: &str, elf: &str) -> Vec<u8> {
+        let faction = json!({"body_local":{},"destruction_damage":{"raw_hp":1.0,"half_radius":1.0,
+            "outer_radius":2.0,"material_penetration":0.0,"hulk_fade_seconds":1.0},
+            "collision_tag":0,"material_indices":[0],"initial_rigid_body_filter":17,"motion_type":6,
+            "collision_margin":0.0,"extrusion_xyz":[0.0,0.0,0.0],"packfile_sha256":"a".repeat(64),
+            "source_member_sha256":"a".repeat(64),"operational":null});
+        serde_json::to_vec(&json!({"schema":"mag_private_retail_hospital_hulks_v1",
+            "main_archive_sha256":main,"retail_elf_sha256":elf,"structures_sha256":"b".repeat(64),
+            "factions":{"0":faction,"1":faction,"2":faction}}))
+        .unwrap()
+    }
+
+    fn helo_models(main: &str, game: &str, elf: &str) -> Vec<u8> {
+        let variant = json!({"body_local":[],"collision_tag":9,"material_indices":[],
+            "packfile_sha256":"a".repeat(64),"physics_member_sha256":"a".repeat(64)});
+        serde_json::to_vec(
+            &json!({"schema":"mag_private_retail_domination_helo_models_v1",
+            "main_archive_sha256":main,"game_archive_sha256":game,"retail_elf_sha256":elf,
+            "collision_layer":22,"motion_type":6,
+            "variants":{"A":variant,"B":variant,"C":variant}}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn hulk_models_name_the_main_archive_of_the_world_s_engine() {
+        let load = |main: &str, elf: &str| {
+            HospitalHulkAssets::from_json(&hulks(main, elf), "map", elf, &"b".repeat(64))
+                .err()
+                .unwrap()
+        };
+        // A matching source reaches the shape checks (the synthetic rows are unqualified).
+        assert_eq!(
+            load(V1.main_archive, V1.engine),
+            "unqualified_domination_hulk_shape"
+        );
+        assert_eq!(
+            load(V1.main_archive, &"c".repeat(64)),
+            "unqualified_domination_hulk_shape"
+        );
+        assert_eq!(
+            load(V212.main_archive, V212.engine),
+            "unqualified_domination_hulk_shape"
+        );
+        for (main, elf) in [
+            (V212.main_archive, V1.engine),
+            (V1.main_archive, V212.engine),
+            (V212.main_archive, &"c".repeat(64) as &str),
+        ] {
+            assert_eq!(load(main, elf), "domination_hulk_asset_source_mismatch");
+        }
+    }
+
+    #[test]
+    fn helo_models_name_the_archives_of_the_world_s_engine() {
+        let load = |main: &str, game: &str, elf: &str| {
+            let raw = helo_models(main, game, elf);
+            let receipt = format!("{:x}", sha2::Sha256::digest(&raw));
+            HeloCollisionAssets::from_json(&raw, "map", elf, &receipt)
+                .err()
+                .unwrap()
+        };
+        let unbound = "unbound_domination_helo_faction_mesh";
+        let mismatch = "domination_helo_mesh_source_mismatch";
+        assert_eq!(load(V1.main_archive, V1.game_archive, V1.engine), unbound);
+        assert_eq!(
+            load(V212.main_archive, V212.game_archive, V212.engine),
+            unbound
+        );
+        for (main, game, elf) in [
+            (V212.main_archive, V212.game_archive, V1.engine),
+            (V1.main_archive, V1.game_archive, V212.engine),
+            (V212.main_archive, V1.game_archive, V212.engine),
+            (V1.main_archive, V212.game_archive, V212.engine),
+        ] {
+            assert_eq!(load(main, game, elf), mismatch);
+        }
     }
 }

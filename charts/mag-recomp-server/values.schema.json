@@ -211,6 +211,14 @@
           "minimum": 1,
           "maximum": 256
         },
+        "udpAdvertisedBase": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 65535
+        },
         "udpPortRange": {
           "type": "object",
           "additionalProperties": false,
