@@ -267,6 +267,13 @@ impl RewardRecipient {
         }
     }
 }
+/// How long after its start a heal can still earn a healer who left something.
+/// A patient's ticks run on their own updates, so a client that sends none can
+/// hold them back for as long as it stays connected. Horizon forgets a player
+/// five minutes after their release (`_rewardOwnerRetention` in its
+/// LocalDmeHost.RewardOwners.cs) and cannot settle a reward that comes later.
+/// A heal starts before its healer is released, so this must stay below that.
+pub(crate) const DEPARTED_HEALER_CREDIT: Duration = Duration::from_secs(240);
 #[derive(Clone, Debug)]
 pub(crate) struct HealingSession {
     pub effect: crate::healing::HealingEffect,
@@ -566,6 +573,18 @@ impl<W: Write> Engine<W> {
             Ok(())
         }
     }
+    /// Whether a tick of this heal still earns its healer something. One who
+    /// came back has a new reservation, but the credit names the old one.
+    pub(crate) fn heal_earns_credit(&self, session: &HealingSession, now: Duration) -> bool {
+        session.age(now) <= DEPARTED_HEALER_CREDIT
+            || session.healer.as_ref().is_some_and(|healer| {
+                self.active
+                    .iter()
+                    .chain(self.peers.values())
+                    .any(|actor| actor.reservation.id == healer.reservation_id)
+            })
+    }
+
     pub(crate) fn commit_rewards(&mut self, rewards: Vec<RewardEvent>) {
         for reward in rewards {
             if self.pending_rewards.contains_key(&reward.reward_id)

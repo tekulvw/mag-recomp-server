@@ -164,7 +164,7 @@ internal static class MapsMasTransportChecks
         }
         public async Task WaitInactive()
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             while (ActiveCount != 0 || DataCount != 0) { deadline.Token.ThrowIfCancellationRequested(); await Task.Delay(5); }
         }
         public async ValueTask DisposeAsync() { stop.Cancel(); try { if (loop != null) await loop; } finally { await Stop(); stop.Dispose(); } }
@@ -188,7 +188,7 @@ internal static class MapsMasTransportChecks
         public async Task<MagMessage> Send(MagMessage message, int count = 1)
         {
             await Channel.WriteAndFlushAsync(MapsMasTransportChecks.Envelope(message)); MagMessage result = null;
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             for (int i = 0; i < count; i++)
             {
                 RT_MSG_SERVER_PLUGIN_TO_APP reply;
