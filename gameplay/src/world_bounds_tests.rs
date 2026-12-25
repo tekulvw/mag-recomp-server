@@ -257,6 +257,148 @@ fn states_the_player_does_not_control_are_never_judged() {
     assert!(!alive(&engine, PLAYER));
 }
 
+/// The world's three humans are attackers inside a 50-200 m square.
+fn bordered(rule: &str) -> Engine<Vec<u8>> {
+    use crate::map_border::{Borders, tests::*};
+    let mut engine = world();
+    let document = document("synthetic", &[square(50., 200.), square(500., 900.)]);
+    engine.map_border = Some(std::sync::Arc::new(
+        Borders::from_json(&document.to_string()).unwrap(),
+    ));
+    set_border(&mut engine, rule);
+    engine
+}
+fn set_border(engine: &mut Engine<Vec<u8>>, rule: &str) {
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_map_border(Some(rule))
+            .unwrap(),
+    ));
+}
+
+#[test]
+fn a_player_who_crosses_its_own_border_dies_by_explosion_at_its_own_hand() {
+    let mut engine = bordered("1");
+    report(&mut engine, 1, point(100., 3., 100.), 1000);
+    assert!(tick(&mut engine, 1000).is_empty());
+    report(&mut engine, 2, point(199.5, 3., 100.), 1100);
+    tick(&mut engine, 1100);
+    assert!(alive(&engine, PLAYER));
+    // Height plays no part.
+    report(&mut engine, 3, point(200.5, 90., 100.), 1200);
+    assert!(!tick(&mut engine, 1200).is_empty());
+    let player = find(&engine, PLAYER);
+    assert!(matches!(
+        player.life,
+        CharacterLife::AwaitingRespawn { generation: 1 }
+    ));
+    let damage = player.last_damage;
+    assert_eq!(
+        (
+            damage.health_quarter_points,
+            damage.last_location_and_type,
+            damage.last_attacker,
+            damage.last_source_object
+        ),
+        (0, 0x20, 0x0380_0000, u32::MAX)
+    );
+    assert_eq!(player.reward_statistics.get(&12), Some(&1));
+    assert_eq!(player.reward_statistics.get(&13), Some(&1));
+    assert!(engine.pending_reward_batch().is_empty());
+    for id in [FRIEND, OTHER_SQUAD] {
+        assert!(alive(&engine, id));
+        assert!(find(&engine, id).reward_statistics.is_empty());
+    }
+    let mine = notices(find(&engine, PLAYER));
+    assert_eq!(mine.len(), 1);
+    assert_eq!(notices(find(&engine, FRIEND)), mine);
+    // The border names another source than the kill box.
+    assert_ne!(mine[0], "01ff0000000000ffffffff00");
+    let rows = records(&engine, "out_of_bounds_death");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["cause"], "map_border");
+}
+
+#[test]
+fn the_border_spares_seats_and_maps_without_one_and_can_be_switched_off() {
+    type Change = fn(&mut Engine<Vec<u8>>);
+    let cases: [(&str, Change); 5] = [
+        ("vehicle seat", |e| {
+            e.active.as_mut().unwrap().ground_seat = Some(ground_seats::PassengerSeat {
+                vehicle_index: 1,
+                seat: 1,
+            });
+        }),
+        ("bunker seat", |e| {
+            e.active.as_mut().unwrap().mounted_seat = Some(0);
+        }),
+        ("no border data", |e| e.map_border = None),
+        ("switched off", |e| set_border(e, "0")),
+        ("a v1.0 world", |e| e.v212 = None),
+    ];
+    for (name, change) in cases {
+        let mut engine = bordered("1");
+        report(&mut engine, 1, point(100., 3., 100.), 1000);
+        tick(&mut engine, 1000);
+        report(&mut engine, 2, point(300., 3., 100.), 1100);
+        change(&mut engine);
+        for ms in [1100, 9000] {
+            assert!(tick(&mut engine, ms).is_empty(), "{name}");
+        }
+        assert!(alive(&engine, PLAYER), "{name}");
+    }
+    // The border works without the kill box, and the kill box comes first.
+    let mut engine = bordered("1");
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_kill_box(Some("0"))
+            .unwrap(),
+    ));
+    report(&mut engine, 1, point(100., 3., 100.), 1000);
+    tick(&mut engine, 1000);
+    report(&mut engine, 2, point(100., -400., 100.), 1100);
+    tick(&mut engine, 1100);
+    assert!(alive(&engine, PLAYER));
+    report(&mut engine, 3, point(300., -400., 100.), 1200);
+    let mut boxed = bordered("1");
+    report(&mut boxed, 1, point(100., 3., 100.), 1000);
+    tick(&mut boxed, 1000);
+    report(&mut boxed, 2, point(300., -400., 100.), 1200);
+    for (engine, cause) in [(&mut engine, "map_border"), (&mut boxed, "kill_box")] {
+        tick(engine, 1200);
+        assert_eq!(records(engine, "out_of_bounds_death")[0]["cause"], cause);
+    }
+}
+
+#[test]
+fn bots_cross_the_border_freely_unless_the_switch_includes_them() {
+    use crate::map_border::{Borders, tests::*};
+    for (rule, deaths) in [("1", 0), ("all", 1), ("0", 0)] {
+        // An attacker inside its own outline, a defender outside its own.
+        let (mut engine, medic) =
+            bot_world(&[(1, 0, [5., 0., 5.], 400), (2, 1, [5., 0., 5.], 400)]);
+        let teams = [1, 2].map(|offset| {
+            let bot = &engine.bot_registry.bots[&(medic + offset)];
+            usize::from(bot.target.squad.team())
+        });
+        assert_ne!(teams[0], teams[1]);
+        let mut outlines = [square(1., 9.), square(1., 9.)];
+        outlines[teams[1]] = square(500., 900.);
+        let document = document("synthetic", &outlines);
+        engine.map_border = Some(std::sync::Arc::new(
+            Borders::from_json(&document.to_string()).unwrap(),
+        ));
+        set_border(&mut engine, rule);
+        tick(&mut engine, 1000);
+        let bot = |offset| &engine.bot_registry.bots[&(medic + offset)];
+        assert_eq!(bot(1).firearm_kd.deaths, 0, "{rule}");
+        assert_eq!(bot(2).firearm_kd.deaths, deaths, "{rule}");
+        assert_eq!(bot(2).health, if deaths == 1 { 0 } else { 400 }, "{rule}");
+    }
+}
+
 #[test]
 fn nobody_dies_after_the_match_ended() {
     let mut engine = world();

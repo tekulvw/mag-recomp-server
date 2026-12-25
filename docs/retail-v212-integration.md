@@ -467,6 +467,7 @@ to one of them:
 | `MAG_GAMEPLAY_V212_ORDER_HOLD_MS` | `0` (off) | `<ms>` (0–60000): a squad's next automatic (bot-led) order waits this long after the objective its current order names closes (completed or destroyed). The 2.12 client drops that objective's completion banner, XP toast and marker change when the squad's order changes in the same update; 4000 lets them show. Human leaders' own orders are unaffected. Recorded as `v212_order_hold_ms`. |
 | `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
 | `MAG_GAMEPLAY_V212_KILL_BOX` | `1` | A living character on foot below -300 m, or outside the 0-2048 m world square, dies by its own hand (see [Leaving the world](#leaving-the-world)). `0` turns it off; any other value refuses startup (`invalid_v212_kill_box`). Recorded as `v212_kill_box`. |
+| `MAG_GAMEPLAY_V212_MAP_BORDER` | `1` | On maps whose profile has a `map_border`, a living player on foot outside its own team's border dies by its own hand (see [Crossing the map border](#crossing-the-map-border)). `all` judges bots too, `0` turns it off; any other value refuses startup (`invalid_v212_map_border`). Recorded as `v212_map_border`: `humans`, `humans_and_bots`, `off`, or `no_data` when the selected map has no border file. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 **Vehicle index ranges.** The 2.12 client accepts any free index the server
@@ -728,6 +729,47 @@ worker computes.
 
 The cost is one look at a stored position per character and 50 ms tick, linear
 in the number of characters. Only a death writes or sends anything.
+
+#### Crossing the map border
+
+Each 2.12 level draws one closed line per team on the ground. The client warns
+its player within 15 m of its own team's line by itself; the server kills
+whoever is outside it, at once and without a countdown, with 1000 damage of
+type 2 (explosive) from the character to itself, source type 8. Height plays no
+part. The line keeps, for example, the defenders out of the attackers' rear.
+
+The worker applies it to players on foot, on maps whose match profile names a
+`map_border` ([worker-match-profiles.md](worker-match-profiles.md)). The file
+is private data, projected from the 2.12 level by
+`tools/extraction/project-retail-v212-map-borders.py`
+([native-projectors.md](native-projectors.md#212-map-borders)). A map without
+one has no border rule, and its `match_configured` record says so once per
+match (`v212_map_border: no_data`). Delivering the file therefore is what
+starts the rule on a map; `MAG_GAMEPLAY_V212_MAP_BORDER=0` stops it everywhere
+without a new bundle.
+
+Everything else is as in [Leaving the world](#leaving-the-world): the same
+final death with one death and one suicide, the same characters left alone, the
+same protection for the first moments of a life, and the same
+`out_of_bounds_death` record, with the cause `map_border`. A vehicle that
+crosses the border is not stopped yet, and its occupants are safe while seated;
+who gets out beyond the border dies with the next position its client reports.
+
+The worker checks at startup that the file is of the profile's map, has a line
+for each team, and has every spawn of every squad, parachute lines and
+objective-opened spawns included, inside that squad's own line
+(`map_border_excludes_a_spawn`).
+
+**Bots are left out by default.** Their goals and routes do not know the
+borders. In simulated Acquisition matches the defenders' bots go to the
+attackers' extraction points, far outside the defenders' line, and bots of both
+sides cut corners of their own line there and, rarely, on other maps. `all` judges them as well,
+which today costs them lives a player would not lose.
+
+The cost is one box comparison per living player on foot and 50 ms tick, and
+for those inside the box one pass over the outline (at most 256 corners, fewer
+than 40 on the retail maps). It grows with the number of players and the
+number of corners, and nothing else.
 
 #### Acquisition test levers (2.12 only)
 

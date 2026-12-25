@@ -248,6 +248,7 @@ pub mod loadout_selection;
 #[cfg(test)]
 mod loadout_selection_tests;
 pub mod loadouts;
+mod map_border;
 mod match_cohorts;
 mod match_flow;
 pub mod match_profiles;
@@ -1617,6 +1618,8 @@ pub struct Engine<W: Write> {
     /// The running Escalation match (three-team worlds with a config only).
     escalation: Option<escalation_match_flow::EscalationMatch>,
     interdiction_config: Option<std::sync::Arc<interdiction_config::Config>>,
+    /// The selected 2.12 map's team borders (`world_bounds`); no rule without.
+    map_border: Option<std::sync::Arc<map_border::Borders>>,
     interdiction: Option<interdiction_rules::Interdiction>,
     /// Interdiction's ground vehicles; `None` unless its profile opts in.
     interdiction_ground: Option<interdiction_ground::Runtime>,
@@ -3046,6 +3049,9 @@ impl<W: Write> Engine<W> {
                 {
                     return Err("interdiction_requires_protocol_1793");
                 }
+                if self.map_border.is_some() && dialect.is_none() {
+                    return Err("map_border_requires_protocol_1793");
+                }
                 // Three teams exist only for a selected Escalation profile on a
                 // 1793 world; anything else is refused here, never at runtime.
                 let teams = self.team_count();
@@ -3157,6 +3163,14 @@ impl<W: Write> Engine<W> {
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
                     configured["v212_kill_box"] = json!(config.kill_box);
+                    // `no_data`: this map's profile names no border file.
+                    let no_border = self.map_border.is_none()
+                        && config.map_border != protocol_v212::live::MapBorderRule::Off;
+                    configured["v212_map_border"] = json!(if no_border {
+                        "no_data"
+                    } else {
+                        config.map_border.name()
+                    });
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
                     configured["v212_ground_rotation"] =

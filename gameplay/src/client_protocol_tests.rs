@@ -916,6 +916,33 @@ fn interdiction_configuration_requires_opted_in_1793_and_never_legacy_protocol()
     assert!(!plain.match_configured);
 }
 
+#[test]
+fn a_map_border_needs_a_1793_world_and_the_match_names_the_rule() {
+    use crate::map_border::{Borders, tests::*};
+    let border = || {
+        let document = document("synthetic", &[square(1., 9.), square(1., 9.)]);
+        Some(std::sync::Arc::new(
+            Borders::from_json(&document.to_string()).unwrap(),
+        ))
+    };
+    for (border, rule) in [(border(), "humans"), (None, "no_data")] {
+        let mut engine = v212_engine();
+        engine.map_border = border;
+        assert!(configure(&mut engine, Some(1793)).ok);
+        let configured = crate::bot_teammate_healing_tests::records(&engine, "match_configured");
+        assert_eq!(configured.len(), 1);
+        assert_eq!(configured[0]["v212_map_border"], rule);
+        assert_eq!(configured[0]["v212_kill_box"], true);
+    }
+    let mut engine = v212_engine();
+    engine.map_border = border();
+    assert_eq!(
+        configure(&mut engine, Some(1740)).error.as_deref(),
+        Some("map_border_requires_protocol_1793")
+    );
+    assert!(!engine.match_configured);
+}
+
 fn rejected_or_ignored_enter_keeps_v212_snapshot_held(route: u8) {
     let mut engine = loading_v212_engine();
     engine.enable_world_ticks();

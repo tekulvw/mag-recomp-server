@@ -310,6 +310,23 @@ random source and flight update code (`helo_flight`), and the property keys the 
 Helo and path-controller registrations read, with the field offset `MaxHitpoints` is registered at
 (`helo_properties`).
 
+### 2.12 map borders
+
+```sh
+python3 tools/extraction/project-retail-v212-map-borders.py --source-set retail-v2.12 \
+  --level MAP=LEVEL_ARCHIVE [--level MAP=LEVEL_ARCHIVE ...] --output-dir PRIVATE_DIRECTORY
+```
+
+writes one `mag_map_borders` document (`MAP--borders.json`) per level for the `map_border` member
+of that map's match profiles. Every level archive must be the set's pinned `level:<map>`. The
+level's one `GameInfoObjectProperties` record names a border path per team (attackers, defenders
+and, on Escalation levels, the third team), and the level's one path table, the same that holds
+the Helo flights, holds the knots. Only their X and Z are kept, as a closed outline. The tool
+refuses a level with no or several such records or tables, a named path that is missing, and an
+outline with fewer than three corners, no area or a corner outside the world square. `--check`
+compares existing files instead of writing. How the worker uses them is described in
+[retail-v212-integration.md](retail-v212-integration.md#crossing-the-map-border).
+
 ### 2.12 Domination Helo
 
 The Helo chain takes a required `--source-set`; retail-v1.0 reproduces its private receipts
