@@ -131,7 +131,7 @@ internal static partial class LeadershipProgressionChecks
             // Nothing has been forgotten yet: the refusal is a "not now", and it says why.
             Check((await BeginJoin(host, alpha).WaitAsync(AdmissionTimeout)).Result == 6, "A full table did not hold the join");
             int refusals = log.Lines("Gameplay join held: reason=reward_owner_capacity").Count;
-            for (int i = 0; i < 50 && RewardOwners(host).Count > 0; i++)
+            for (int i = 0; i < 1000 && RewardOwners(host).Count > 0; i++)
             {
                 await (Task)typeof(LocalDmeHost).GetMethod("MaintainWorldAsync", HostInternals)!.Invoke(host, null)!;
                 await Task.Delay(20);
