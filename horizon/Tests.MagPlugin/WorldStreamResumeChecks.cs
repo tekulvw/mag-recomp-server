@@ -163,6 +163,8 @@ internal static partial class LeadershipProgressionChecks
         public int LateReserves;
         /// <summary>Releases are answered once this completes.</summary>
         public Task ReleasesAnswered = Task.CompletedTask;
+        /// <summary>A configuration takes effect and is answered once this completes.</summary>
+        public Task ConfigurationAnswered = Task.CompletedTask;
         /// <summary>No process is listening: every connection closes unanswered.</summary>
         public volatile bool Offline;
 
@@ -304,7 +306,11 @@ internal static partial class LeadershipProgressionChecks
                             .Concat(Capabilities).Select(capability => (JsonNode)JsonValue.Create(capability)).ToArray());
                         if (Profiles != null) response["match_profiles"] = Profiles();
                     }
-                    if (op == "configure_match") lock (_gate) _configured = true;
+                    if (op == "configure_match")
+                    {
+                        await ConfigurationAnswered.WaitAsync(_stop.Token);
+                        lock (_gate) _configured = true;
+                    }
                     if (op == "select_match_profile")
                     {
                         lock (_gate) _selected = true;

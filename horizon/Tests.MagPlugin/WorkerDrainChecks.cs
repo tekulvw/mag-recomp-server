@@ -35,6 +35,7 @@ internal static class WorkerDrainChecks
     public static void SameWorkerDuringAdmission() => LeadershipProgressionChecks.LegacyStreamLossDuringAdmissionKeepsTheMatchOpen();
     public static void SilentReplacement() => LeadershipProgressionChecks.LegacySilentReplacementKeepsTheQueue();
     public static void SilentReplacementInAGap() => LeadershipProgressionChecks.LegacyUnconfiguredWorkerEndsAResume();
+    public static void SilentReplacementInAReconnect() => LeadershipProgressionChecks.LegacyUnconfiguredWorkerDuringAReconnect();
     public static void ForgottenFormation() => LeadershipProgressionChecks.LegacyForgottenFormationKeepsTheQueue();
 
     // A configured registry world.
@@ -420,6 +421,23 @@ internal static partial class LeadershipProgressionChecks
         await AllAdmitted("after the gap", queue("late"));
     });
 
+    /// <summary>The news arrives after the lobby decided to resume, while it configures the worker for that.
+    /// The position is gone, so the next stream is a new one and not a resume.</summary>
+    public static void LegacyUnconfiguredWorkerDuringAReconnect() => WithLegacyWorld(DrainCapabilities, async (host, gameplay, join) =>
+    {
+        Check((await join()).Result == 0, "Synthetic admission failed");
+        int configurations = gameplay.Count("configure_match");
+        var configured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gameplay.ConfigurationAnswered = configured.Task;
+        gameplay.Restart();
+        await WaitUntil(() => gameplay.Count("configure_match") > configurations);
+        typeof(LocalDmeHost).GetMethod("GameplayConfigurationLost", HostInternals)!.Invoke(host, null);
+        configured.SetResult();
+        await WaitUntil(() => host.IsReady);
+        Check(LiveReservations(host) == 0, "A player of the lost worker was kept on a stream that did not resume");
+        Check((await join()).Result == 0, "The player could not join the next worker");
+    });
+
     /// <summary>The worker records a reserve but its answer comes too late. The release empties the worker, which
     /// then forgets the formation and refuses the retry. The player waits for a new formation; the healthy
     /// stream stays.</summary>
@@ -447,6 +465,13 @@ internal static partial class LeadershipProgressionChecks
             await TickUntil(registry, () => worker.Requests.Any(r => r["op"]!.GetValue<string>() == "reserve"), "No reserve reached the worker");
             await TickFor(registry, TimeSpan.FromMilliseconds(300));
             Check(queued.All(t => !t.IsCompleted), "A registry player lost their place when the worker had forgotten the formation");
+            // The worker refused before it stored anything, so there is nothing to release and no reward can follow.
+            var host = ((System.Collections.IEnumerable)typeof(MagWorldRegistry).GetField("_slots", HostInternals)!.GetValue(registry)!)
+                .Cast<object>().Select(slot => (LocalDmeHost)slot.GetType().GetField("Host")!.GetValue(slot)!).Single();
+            var owners = (System.Collections.IDictionary)typeof(LocalDmeHost).GetField("_rewardOwners", HostInternals)!.GetValue(host)!;
+            await TickUntil(registry, () => worker.Requests.Count(r => r["op"]!.GetValue<string>() == "reserve") > 2 && owners.Count == 0,
+                "Refused reserves left reward owners behind");
+            Check(worker.Requests.All(r => r["op"]!.GetValue<string>() != "release"), "A refused reserve was released on the worker");
             worker.RefuseReservesWith = null;
             await TickUntil(registry, () => queued.All(t => t.IsCompleted), "The players were not placed again");
             Check(queued.All(t => t.Result.Result == 0), "A placed registry player was refused");

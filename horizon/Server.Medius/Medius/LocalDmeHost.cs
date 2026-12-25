@@ -622,9 +622,9 @@ namespace Server.Medius
                     bool unanswered = ready && (admittedReply == null || admittedReply.IsTransientFailure);
                     bool retry;
                     lock (_gate) retry = unanswered && (ownerCurrent == null || ownerCurrent()) && attempts.TryTake();
-                    // Terminal and draining rejections precede any Rust reservation. A release
-                    // retry would hold the next live admission against an unused ID.
-                    await ReleaseReservationAsync(reservation, !terminalRefusal && !drainRefusal);
+                    // These refusals precede any Rust reservation: nothing is left to release, and no reward can
+                    // follow. A release retry would hold the next live admission against an unused ID.
+                    await ReleaseReservationAsync(reservation, !terminalRefusal && !drainRefusal && !formationForgotten);
                     if (retry)
                     {
                         Logger.Warn($"Gameplay admission retrying: player={client.DmeId} attempt={attempts.Used}/{attempts.Total} after release of the unanswered reservation");
@@ -885,6 +885,9 @@ namespace Server.Medius
                                 throw new IOException("Gameplay worker lost its match configuration.");
                             if (InRegistry && _worldStreamHealthy && !HasWorldStreamLease)
                                 throw new IOException("Gameplay world stream lease expired.");
+                            // The worker was found replaced after this loop decided to resume. A new stream must not keep its players.
+                            if (_worldStreamResuming && resumeAfter == null)
+                                throw new IOException("Gameplay worker was replaced during the gap.");
                             bool first = !acknowledged; acknowledged = true;
                             AdvanceWorldStream(reply, first, resumeAfter);
                             if (!Route(reply)) throw new InvalidDataException("World stream recipient mismatch.");
