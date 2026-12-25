@@ -361,7 +361,7 @@ pub(super) struct Task {
     pub(super) repair_next_at: Duration,
     /// The bot waits at its squad's rally place before the push (bot_assault).
     pub(super) rally: bool,
-    continuing: bool,
+    pub(super) continuing: bool,
     routed: bool,
     wide: bool,
     unavailable_reported: bool,
@@ -375,8 +375,18 @@ pub(super) struct Task {
     /// The ladder this segment walks to and climbs: its goal is on another
     /// navmesh island (bot_escalation_objectives::ladders).
     pub(super) ladder: Option<crate::bot_escalation_objectives::ladders::Hop>,
+    /// Off the ground since then.
+    airborne_since: Option<Duration>,
+    /// The place beyond the gates standing then that a road job's supporter
+    /// could not reach. It waits before them until they change.
+    shut: Option<(replication::CharacterPosition, GateKey)>,
 }
 impl Task {
+    /// Whether the bot, if it is off the ground, has only just left it.
+    fn in_short_hop(&self, now: Duration) -> bool {
+        self.airborne_since
+            .is_none_or(|since| now.saturating_sub(since) <= SHORT_HOP)
+    }
     pub(crate) fn is_operator_for(&self, index: u16, generation: u32) -> bool {
         self.operator && self.objective == Some(index) && self.generation == generation
     }
@@ -567,9 +577,13 @@ pub(crate) fn mode_operator_action<'a>(
 }
 pub(crate) fn operator_safe(bot: &crate::bot_registry::WorldBot) -> bool {
     let r = bot.target.runtime.unwrap();
+    r.physics_motion.is_some_and(|m| m.grounded) && operator_free(bot)
+}
+/// [`operator_safe`], but it may be off the ground.
+fn operator_free(bot: &crate::bot_registry::WorldBot) -> bool {
+    let r = bot.target.runtime.unwrap();
     bot.health > 0
         && !bot.has_supply_action()
-        && r.physics_motion.is_some_and(|m| m.grounded)
         && !r.navmesh_state.on_player
         && !bot.drop_committed
         && bot.drop_waiting.is_none()
@@ -593,18 +607,25 @@ fn position(p: [f64; 3]) -> replication::CharacterPosition {
         z: p[2] as f32,
     }
 }
+/// A step or a ledge on the way to an Escort's obstacle takes a planter off
+/// the ground for a moment. It keeps the job for this long.
+const SHORT_HOP: Duration = Duration::from_secs(1);
 /// How long a task's routes may all be out of reach before it walks to the
 /// nearest reachable approach instead (`nearest_approach`).
 const UNREACHABLE_FALLBACK_AFTER: Duration = Duration::from_secs(20);
 /// The approach must bring the bot at least this much closer to its goal.
-const APPROACH_GAIN_M: f64 = 5.;
+pub(crate) const APPROACH_GAIN_M: f64 = 5.;
+/// The gates standing on the navmesh (`NavMesh::structure_gate_key`).
+type GateKey = Option<(u64, u32)>;
+/// The route failure of a place behind a standing gate. The search looked at
+/// all the ground there is, which makes it the dearest one.
+const SHUT: &str = "navmesh_ground_segment_incomplete";
 /// Route failures that say the destination cannot be reached from here, as
 /// opposed to a busy spot, a planning budget or a blast zone.
 fn unreachable(reason: &str) -> bool {
     matches!(
         reason,
-        "navmesh_ground_segment_incomplete"
-            | "navmesh_no_survivable_drop_route"
+        SHUT | "navmesh_no_survivable_drop_route"
             | "bot_navigation_unreachable"
             | "bot_navigation_query_failed"
     )
@@ -1056,19 +1077,18 @@ impl<W: Write> Engine<W> {
     /// The objective a squad's bots work on now (its lane), if any.
     /// Domination squads follow the mode runtime's own current assignment,
     /// the one their human members see. While their lane's defences stand,
-    /// squads break those first (bot_breach).
+    /// squads break those first (bot_breach). A squad with a job on an
+    /// Escort's road works that, even once its lane is exhausted.
     pub(crate) fn bot_squad_lane(&self, squad: u16) -> Option<u16> {
         // Escalation squads follow their team's goals (bot_escalation_objectives).
         if self.bot_escalation_board().is_some() {
             return self.bot_escalation_goal(squad).map(|goal| goal.objective());
         }
-        self.bot_mode_lane(squad).map(|lane| {
-            self.bot_registry
-                .director
-                .breach
-                .instead_of(squad, lane)
-                .unwrap_or(lane)
-        })
+        let breach = &self.bot_registry.director.breach;
+        match self.bot_mode_lane(squad) {
+            Some(lane) => Some(breach.instead_of(squad, lane).unwrap_or(lane)),
+            None => breach.jobs.work_of(squad),
+        }
     }
     /// An objective's centre and the team that owns (defends) it. An
     /// Escalation point's owner changes with its captures; a neutral one has
@@ -3050,6 +3070,7 @@ impl<W: Write> Engine<W> {
                 .director
                 .failed_operators
                 .retain(|_, until| *until > now);
+            let jobs = &self.bot_registry.director.breach.jobs;
             for object in &catalog.objects {
                 let index = object.object_index;
                 let owner = world.interaction_owner(index);
@@ -3065,7 +3086,11 @@ impl<W: Write> Engine<W> {
                     // A medic on its way to a downed teammate is not drafted
                     // for an ordinary interaction; an armed duty releases it.
                     if target_of(id, bot.target.squad.squad_index()) != Some(index)
-                        || !operator_safe(bot)
+                        || !(operator_safe(bot)
+                            || (jobs.works(bot.target.squad.team(), index)
+                                && bot.task.is_operator_for(index, r.generation)
+                                && bot.task.in_short_hop(now)
+                                && operator_free(bot)))
                         || rallies(id, bot.target.squad.squad_index())
                         || (bot.medic_approach.is_some() && !duties.contains_key(&id))
                     {
@@ -3150,6 +3175,11 @@ impl<W: Write> Engine<W> {
             self.tick_timing_end(crate::tick_timing::Phase::BotsMedics, timing);
             approaching
         };
+        // The gates that stand, while a road is opened.
+        let gates = (!self.bot_registry.director.breach.jobs.is_idle()).then(|| {
+            let mesh = self.navmesh_world.as_ref();
+            mesh.and_then(|m| m.structure_gate_key())
+        });
         let mut covered = self.bot_cover.controlled_ids();
         let mut preempted: Vec<u16> = approaching.intersection(&covered).copied().collect();
         let mut mounts = Vec::new();
@@ -3176,6 +3206,11 @@ impl<W: Write> Engine<W> {
                     generation: r.generation,
                     ..Default::default()
                 };
+            }
+            if r.physics_motion.is_some_and(|m| m.grounded) {
+                t.airborne_since = None;
+            } else {
+                t.airborne_since.get_or_insert(now);
             }
             let armed = duties.get(&id).copied();
             let target = target_of(id, bot.target.squad.squad_index());
@@ -3223,6 +3258,7 @@ impl<W: Write> Engine<W> {
                 t.unavailable_reported = false;
                 t.unreachable_since = None;
                 t.ladder = None;
+                t.shut = None;
                 // A new duty taken by a bot already covering the objective
                 // keeps its spot: it stops here instead of walking to a ring place.
                 // A guard inside its objective's blast zone walks out instead.
@@ -3266,6 +3302,15 @@ impl<W: Write> Engine<W> {
                 }
                 t.progress_at = now;
                 continue;
+            }
+            // It waited before a gate; a gate has changed or the job is over.
+            if t.shut.is_some_and(|(_, then)| gates != Some(then)) {
+                t.shut = None;
+                t.goal = None;
+                t.role_goal = None;
+                t.continuing = false;
+                t.routed = false;
+                t.retry_at = now;
             }
             if let Some((waypoint, remaining)) = bot.target.registry_route_progress()
                 && t.progress_distance.is_none_or(|(old, d)| {
@@ -3868,6 +3913,17 @@ impl<W: Write> Engine<W> {
             let mut fallback = None;
             let mut ladder_hop = None;
             let ladders = self.bot_ladder_links().to_vec();
+            // Whether the bot only supports the one that opens a road. Guards of
+            // an armed charge have a whole ring to choose from.
+            let supporter = !operator
+                && !recovering
+                && armed.is_none()
+                && self.bot_registry.director.breach.jobs.work_of(squad) == Some(objective);
+            let mut gate_wait = None;
+            let mut look_again = None;
+            // On its way again to where it was going, such as its wait spot.
+            let task = &self.bot_registry.bots[&id].task;
+            let resumed = task.continuing && task.goal.is_none();
             let result = (|| {
                 let mut goal = static_goal?;
                 if !recovering
@@ -3972,7 +4028,15 @@ impl<W: Write> Engine<W> {
                             policy.spawn_exit_goal_weight,
                         )
                     };
-                    let direct = match route(&mut bot.target, goal) {
+                    let here = bot.target.runtime.unwrap().physical_position();
+                    let shut = supporter && bot.task.shut.is_some_and(|(place, _)| place == goal);
+                    let first = if shut {
+                        Err(SHUT)
+                    } else {
+                        route(&mut bot.target, goal)
+                    };
+                    let direct = match first {
+                        result if shut => result,
                         // On another navmesh island: walk to the first ladder
                         // towards it (bot_escalation_objectives::ladders).
                         Err(reason) if unreachable(reason) && !ladders.is_empty() => {
@@ -3992,6 +4056,64 @@ impl<W: Write> Engine<W> {
                         result => result,
                     };
                     match direct {
+                        // A gate of the road is in the way: wait before it.
+                        // Where the ground ends takes a second search, so that
+                        // one waits for the next tick.
+                        Err(SHUT) if supporter && !shut => {
+                            look_again = gates.map(|gates| (goal, gates));
+                            Err(SHUT)
+                        }
+                        Err(SHUT) if supporter => {
+                            let team = bot.target.squad.team();
+                            let safe = |at: [f64; 3]| {
+                                !zones
+                                    .values()
+                                    .any(|z| z.attackers == team && z.contains(at))
+                            };
+                            let spacing = policy.reservation_spacing_m;
+                            let free = |at: [f64; 3]| {
+                                safe(at)
+                                    && !reservations
+                                        .iter()
+                                        .any(|p| distance(*p, position(at)) < spacing)
+                                    && actors.occupied(id, at, actors.probe()) == Ok(false)
+                            };
+                            let spot = crate::bot_road_breach::wait_spot(
+                                &mesh,
+                                here,
+                                point(goal),
+                                spacing,
+                                free,
+                            );
+                            let walked = spot.map(|at| (at, route(&mut bot.target, position(at))));
+                            match walked {
+                                Some((at, Ok(()))) => {
+                                    gate_wait = Some(goal);
+                                    goal = position(at);
+                                    Ok(())
+                                }
+                                Some((_, Err(other))) if !unreachable(other) => Err(other),
+                                // No better place: it stays where it is.
+                                _ if safe(here) => {
+                                    gate_wait = Some(goal);
+                                    goal = bot.target.runtime.unwrap().position;
+                                    bot.target.pending_move = None;
+                                    bot.target.runtime.as_mut().unwrap().phase = BotPhase::Complete;
+                                    let t = &mut bot.task;
+                                    t.goal = Some(goal);
+                                    t.role_goal = Some(goal);
+                                    t.continuing = false;
+                                    t.recovering = false;
+                                    t.ladder = None;
+                                    t.routed = true;
+                                    t.progress_at = now;
+                                    t.retry_at = now + Duration::from_millis(policy.stall_ms);
+                                    query_us = query_started.elapsed().as_micros() as u64;
+                                    return Ok(goal);
+                                }
+                                _ => Err(SHUT),
+                            }
+                        }
                         // Every candidate of this objective has been out of
                         // reach for a while: walk as far towards it as the
                         // ground goes instead of standing where it is.
@@ -4061,6 +4183,13 @@ impl<W: Write> Engine<W> {
             })();
             {
                 let t = &mut self.bot_registry.bots.get_mut(&id).unwrap().task;
+                if look_again.is_some() {
+                    t.shut = look_again;
+                    t.attempts = attempt;
+                    t.candidate_attempts = candidate_attempt;
+                } else if result.is_ok() && gate_wait.is_none() && !resumed {
+                    t.shut = None;
+                }
                 match result {
                     Ok(_) => t.unreachable_since = None,
                     Err(reason) if unreachable(reason) => {
@@ -4074,6 +4203,9 @@ impl<W: Write> Engine<W> {
             }
             if let (Ok(_), Some((goal, approach))) = (result, fallback) {
                 receipts.push(json!({"op":"bot_objective_fallback","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"destination_role":role.name,"unreachable_goal":goal,"approach":approach}));
+            }
+            if let (Ok(spot), Some(goal)) = (result, gate_wait) {
+                receipts.push(json!({"op":"bot_breach_wait","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"destination_role":role.name,"unreachable_goal":goal,"spot":spot}));
             }
             if matches!(result, Err("bot_planning_slice_yield")) {
                 let t = &mut self.bot_registry.bots.get_mut(&id).unwrap().task;

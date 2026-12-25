@@ -398,6 +398,32 @@ fn an_attacking_squad_breaks_the_bunker_before_its_point_and_teams_leave_it() {
 }
 
 #[test]
+fn a_squad_that_opens_a_road_is_not_counted_in_its_lane() {
+    let (mut engine, _) = demolition_fixture();
+    let config = engine.bot_registry.config.as_mut().unwrap();
+    config.breach.domination_reach_m = 2048.;
+    engine.refresh_breach(test_time(1000), 1).unwrap();
+    let lane =
+        |engine: &Engine<Vec<u8>>| rows(engine, "bot_breach").pop().unwrap()["squads"].clone();
+    let sent = json!([{"squad_index":0,"lane_objective":1,"objective":0}]);
+    assert_eq!(lane(&engine), sent);
+    let jobs = &mut engine.bot_registry.director.breach.jobs;
+    jobs.set(crate::bot_road_breach::Job {
+        vehicle: 4,
+        team: 0,
+        obstacles: vec![0],
+        since: test_time(1050),
+    });
+    engine.refresh_breach(test_time(1050), 1).unwrap();
+    assert_eq!(engine.bot_squad_lane(0), Some(0));
+    assert_eq!(lane(&engine), json!([]), "left to the lane's other squads");
+    let jobs = &mut engine.bot_registry.director.breach.jobs;
+    jobs.clear(4);
+    engine.refresh_breach(test_time(1100), 1).unwrap();
+    assert_eq!(lane(&engine), sent, "and back in its lane");
+}
+
+#[test]
 fn a_bot_on_its_way_to_a_gun_joins_no_demolition_team_and_is_not_led_away() {
     let on_duty = |engine: &mut Engine<Vec<u8>>, bot: u16| {
         engine.bot_registry.bots.get_mut(&bot).unwrap().crew_walk = true;

@@ -29,6 +29,8 @@
 //! - A defence counts as broken once destroyed, so a repair does not send the
 //!   lane back, or once attacking squads have worked it for `give_up_ms`
 //!   without destroying it.
+//! - Squads with a breach job for an Escort's road (bot_road_breach) work it
+//!   before any of this and are not counted in their lane.
 //! - A human leader's FRAGO still comes first (bot_squad_orders). Demolition
 //!   teams (bot_demolition) leave the defences attacking squads work to them.
 //!
@@ -270,11 +272,14 @@ pub(crate) struct Reserves {
 }
 
 /// The defence each squad works instead of its lane objective. `open` says
-/// whether a defence still stands and is not yet counted as broken.
+/// whether a defence still stands and is not yet counted as broken. `roads`
+/// are those that the jobs' squads work: the lanes' attackers leave them to
+/// those squads, their defenders still hold them.
 pub(crate) fn assign(
     plan: &Plan,
     squads: &[SquadLane],
     open: impl Fn(u16) -> bool,
+    roads: &BTreeSet<u16>,
     reserves: Reserves,
 ) -> BTreeMap<u16, u16> {
     let mut chosen = BTreeMap::new();
@@ -298,10 +303,22 @@ pub(crate) fn assign(
         let kept = usize::from(reserves.attackers)
             .max(usize::from(reserves.point_attackers).min(attackers.len().saturating_sub(1)));
         let working = attackers.len().saturating_sub(kept);
-        for (rank, s) in attackers.iter().take(working).enumerate() {
-            chosen.insert(s.squad, standing[rank % standing.len()]);
+        let left: Vec<u16> = standing
+            .iter()
+            .copied()
+            .filter(|o| !roads.contains(o))
+            .collect();
+        if !left.is_empty() {
+            for (rank, s) in attackers.iter().take(working).enumerate() {
+                chosen.insert(s.squad, left[rank % left.len()]);
+            }
         }
-        let front = &standing[..standing.len().min(working.max(1))];
+        // Where attackers are.
+        let near = &left[..left.len().min(working.max(1))];
+        let front: Vec<u16> = standing
+            .into_iter()
+            .filter(|o| roads.contains(o) || near.contains(o))
+            .collect();
         let working = defenders
             .len()
             .saturating_sub(usize::from(reserves.defenders));
@@ -323,19 +340,27 @@ pub(crate) struct Book {
     worked_since: BTreeMap<u16, Duration>,
     /// Squad -> (its lane objective, the defence it works instead).
     assigned: BTreeMap<u16, (u16, u16)>,
+    /// The Escort roads squads open now, before any lane's defence.
+    pub(crate) jobs: crate::bot_road_breach::Jobs,
 }
 impl Book {
     /// The objective a squad works instead of `lane`, if any.
     pub(crate) fn instead_of(&self, squad: u16, lane: u16) -> Option<u16> {
-        self.assigned
-            .get(&squad)
-            .filter(|(base, _)| *base == lane)
-            .map(|&(_, target)| target)
+        self.jobs.work_of(squad).or_else(|| {
+            self.assigned
+                .get(&squad)
+                .filter(|(base, _)| *base == lane)
+                .map(|&(_, target)| target)
+        })
     }
     /// The defences attacking squads work now.
     pub(crate) fn attacked(&self) -> BTreeSet<u16> {
-        self.worked_since.keys().copied().collect()
+        let mut attacked = self.jobs.worked();
+        attacked.extend(self.worked_since.keys());
+        attacked
     }
+    /// Forget the lanes' progress; the jobs end by themselves
+    /// (`refresh_road_jobs`).
     fn reset(&mut self) {
         self.plan_key = None;
         self.plan = None;
@@ -543,6 +568,7 @@ impl<W: Write> Engine<W> {
     /// Bring the lanes' defence progress and each squad's defence up to date
     /// for this bot tick. Records `bot_breach` when they change.
     pub(super) fn refresh_breach(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
+        self.refresh_road_jobs(now, wall)?;
         let policy = self
             .bot_registry
             .config
@@ -608,8 +634,12 @@ impl<W: Write> Engine<W> {
         let Some(plan) = self.bot_registry.director.breach.plan.clone() else {
             return Ok(());
         };
+        // A squad that opens a road leaves the lane's defences to the others.
+        let jobs = &self.bot_registry.director.breach.jobs;
+        let roads = jobs.worked();
         let lanes: Vec<SquadLane> = squads
             .iter()
+            .filter(|(squad, _)| jobs.work_of(**squad).is_none())
             .filter_map(|(&squad, &team)| {
                 let objective = self.bot_mode_lane(squad)?;
                 self.breach_capturable(objective)?;
@@ -647,6 +677,7 @@ impl<W: Write> Engine<W> {
             &plan,
             &lanes,
             open,
+            &roads,
             Reserves {
                 attackers: policy.attacker_reserve_squads,
                 defenders: policy.defender_reserve_squads,
