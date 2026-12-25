@@ -388,6 +388,11 @@ fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
 pub(crate) const GRENADE_GEARS: [u8; 2] = [4, 5];
 
 impl Active {
+    /// Whether its EnterGame counts: it claimed, reported ready and was given
+    /// its initial objects.
+    pub(crate) fn may_enter_game(&self) -> bool {
+        self.claimed.is_some() && self.initial_objects.is_some() && self.ready_for_updates
+    }
     /// Remaining throws for the item in an equipment gear.
     fn grenade_count(&self, gear: u8) -> u8 {
         if gear == GRENADE_GEARS[1] {
@@ -2236,9 +2241,14 @@ impl<W: Write> Engine<W> {
             // The shared engine validates identity, route and entry readiness.
             // Raw EnterGame bytes alone must never open a recipient's holds.
             if let Some(reservation_id) = entering_reservation
-                && self
+                && (self
                     .reservation_actor(&reservation_id)
                     .is_some_and(|actor| actor.entered_game)
+                    // Its match was archived while it loaded: it enters for the results.
+                    || self
+                        .results_owner(&reservation_id)
+                        .and_then(|cohort| cohort.actors.get(&reservation_id))
+                        .is_some_and(Active::may_enter_game))
                 && let Some(holds) = self.v212_holds.as_mut()
             {
                 holds.entered(&reservation_id);
@@ -3255,9 +3265,15 @@ impl<W: Write> Engine<W> {
                 self.sync_escalation_forward_spawns(now)?;
                 self.interdiction = interdiction;
                 self.v212 = dialect;
+                // Players still on a finished match's results keep their holds.
+                let old_holds = self.v212_holds.take();
                 self.v212_holds = dialect.map(|d| {
-                    protocol_v212::hold::Holds::new(d.config().hold)
-                        .with_deferred_delay(d.config().defer_delay)
+                    let holds = protocol_v212::hold::Holds::new(d.config().hold)
+                        .with_deferred_delay(d.config().defer_delay);
+                    match old_holds {
+                        Some(old) => holds.with_kept(old, |id| self.results_owner(id).is_some()),
+                        None => holds,
+                    }
                 });
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;

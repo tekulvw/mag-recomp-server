@@ -148,7 +148,7 @@ namespace Server.Medius
                         _formationId != formation || _formationEverAdmitted != late || _admissionTerminal ||
                         (!late && (_pendingReleases.Values.Any(pending => !IsResultsCohort(pending.Reservation)) ||
                             _reservations.Values.Any(IsLiveCohort))) ||
-                        _rewardOwners.Count + tickets.Sum(ticket => ticket.Human.Size) > 4096)
+                        !HasRewardOwnerCapacity(tickets.Sum(ticket => ticket.Human.Size)))
                         return false;
                     var accounts = tickets.SelectMany(ticket => ticket.Value.Accounts).ToArray();
                     if (accounts.Length != accounts.Distinct(StringComparer.Ordinal).Count() ||

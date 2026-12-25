@@ -210,6 +210,10 @@ Test("three-faction matchmaking has no opponent draw and honours per-faction min
 Test("configure_match names three team minima for a three-faction world only", ThreeFactionChecks.Configure);
 Test("pending human queue ownership and cancellation", PendingHumanQueueChecks.Run);
 Test("independent terminal cohort transport and requeue", LeadershipProgressionChecks.IndependentMatchCohortAdmission);
+Test("reward owners do not fill a world after 4096 admissions", RewardOwnerChecks.ManyJoins);
+Test("reward owners outlast late rewards", RewardOwnerChecks.LateRewards);
+Test("reward owners of an abandoned release are forgotten", RewardOwnerChecks.AbandonedReleases);
+Test("reward owners in a registry world with a party", RewardOwnerChecks.Registry);
 Test("faction cohort formation while previous results are connected", LeadershipProgressionChecks.IndependentFactionCohortFormation);
 Test("mag-admin raises levels safely and honours live logins", AdminCliChecks.Run);
 Test("admin API is off by default and validates its configuration", AdminApiChecks.Settings);
