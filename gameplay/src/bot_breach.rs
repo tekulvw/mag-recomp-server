@@ -342,6 +342,8 @@ pub(crate) struct Book {
     assigned: BTreeMap<u16, (u16, u16)>,
     /// The Escort roads squads open now, before any lane's defence.
     pub(crate) jobs: crate::bot_road_breach::Jobs,
+    /// Ways their supporters found shut.
+    pub(crate) reach: crate::bot_road_breach::Reach,
 }
 impl Book {
     /// The objective a squad works instead of `lane`, if any.

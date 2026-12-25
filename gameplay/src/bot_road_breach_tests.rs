@@ -633,3 +633,176 @@ fn a_drop_and_a_planter_without_a_road_are_handed_over_as_before() {
     plan_tick(&mut e, 150);
     assert_ne!(on_lane(&e), Some(id));
 }
+
+/// Where two tiles of the synthetic navmesh meet, so that the gate parts whole
+/// polygons.
+const GATE_X: f64 = 50.2;
+/// A closed gate across the whole floor, between the attackers at
+/// x = 20 and PLANTED.
+fn behind_a_gate(with_job: bool) -> Engine<Vec<u8>> {
+    let slots = [
+        (0, 0, 20., 60.),
+        (0, 0, 22., 60.),
+        (0, 0, 24., 60.),
+        (0, 1, 10., 10.),
+        (1, 16, 100., 60.),
+        (1, 16, 102., 60.),
+        (1, 17, 90., 90.),
+        (1, 17, 92., 90.),
+    ];
+    let mut e = on_road_with(&slots);
+    if !with_job {
+        // Its lane's objective is beyond the gate as well.
+        e.bot_registry.director.breach.jobs = Jobs::default();
+    }
+    e = e.with_fall_damage_rules(fall_damage::Rules {
+        schema_version: 1,
+        source_build: "synthetic".into(),
+        application_id: 20231,
+        min_height: 10.,
+        damage_factor: 1.,
+        minimum_damage_exclusive: 0.,
+        jump_fall_state: 0,
+        damage_type: 5,
+        damage_source_type: 1,
+    });
+    let (lo, hi) = ([-0.2, 0., -1.], [0.2, 3., 121.]);
+    let corner = |k: usize| -> [f64; 3] {
+        std::array::from_fn(|axis| {
+            if k >> axis & 1 == 0 {
+                lo[axis]
+            } else {
+                hi[axis]
+            }
+        })
+    };
+    let sides = [
+        [0, 1, 3, 2],
+        [4, 6, 7, 5],
+        [0, 4, 5, 1],
+        [2, 3, 7, 6],
+        [0, 2, 6, 4],
+        [1, 5, 7, 3],
+    ];
+    let triangles: Vec<[usize; 3]> = sides
+        .iter()
+        .flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]])
+        .collect();
+    let gate = collision::CollisionWorld::from_bytes(
+        &serde_json::to_vec(&json!({"format":"mag_collision_world","schema_version":1,
+            "coordinate_space":"world","metadata":{"map_name":"synthetic","build":"synthetic",
+                "coverage":"provisional","provenance":["synthetic"],"unknowns":[]},
+            "instances":[{"id":"gate","vertices_xyz":(0..8).map(corner).collect::<Vec<_>>(),
+                "triangles":triangles}]}))
+        .unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let standing = std::sync::Arc::new(
+        crate::bot_structure_collision::StructureObstacles::from_surfaces(
+            (1, 1),
+            vec![(
+                "gate".into(),
+                crate::dynamic_collision::Pose::at([GATE_X, 0., 0.]),
+                gate,
+            )],
+        ),
+    );
+    let mesh = e.navmesh_world.clone().unwrap();
+    crate::navmesh_structure_gates::install_now(&mesh, Some(&standing)).unwrap();
+    e
+}
+/// Where the squad's bots without the job of planting are sent.
+fn supporters(e: &Engine<Vec<u8>>) -> Vec<Option<[f32; 2]>> {
+    let bots = e.bot_registry.bots.values();
+    bots.filter(|b| b.target.squad.squad_index() == 0 && !b.task.operator)
+        .map(|b| b.task.goal.map(|g| [g.x, g.z]))
+        .collect()
+}
+/// When supporters looked for a way in vain.
+fn failed_searches(e: &Engine<Vec<u8>>) -> Vec<u64> {
+    records(e, "bot_objective_waiting")
+        .iter()
+        .filter(|r| r["squad_index"] == 0 && r["destination_role"] != "operator")
+        .map(|r| r["timestamp_ms"].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn supporters_wait_before_a_standing_gate_and_go_on_once_it_is_open() {
+    let mut e = behind_a_gate(true);
+    for ms in (100..2000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    let sent = supporters(&e);
+    assert_eq!(sent.len(), 2);
+    let at: Vec<[f32; 2]> = sent.iter().map(|g| g.expect("sent at once")).collect();
+    assert!(at.iter().all(|g| (40. ..50.).contains(&g[0])), "{at:?}");
+    let apart = (at[0][0] - at[1][0]).hypot(at[0][1] - at[1][1]);
+    assert!(apart >= 1.9, "not on one spot: {at:?}");
+    let waits = records(&e, "bot_breach_wait");
+    assert_eq!(waits.len(), 2);
+    // Looking twice was no second attempt: they keep their first places.
+    let tasks = records(&e, "bot_objective_task");
+    let mut own = tasks.iter().filter(|r| r["squad_index"] == 0);
+    assert!(own.all(|r| r["attempt"] == 0), "{tasks:?}");
+    // From the same place to the same place: one search is enough.
+    assert_eq!(waits.iter().filter(|w| w["searched"] == true).count(), 1);
+    // One tick finds the way shut, the next one where it ends.
+    assert_eq!(failed_searches(&e).len(), 1, "no trying again");
+    assert_eq!(waits[0]["timestamp_ms"], failed_searches(&e)[0] + 50);
+    // The gate falls: they are sent to their places beyond it.
+    let mesh = e.navmesh_world.clone().unwrap();
+    crate::navmesh_structure_gates::install_now(&mesh, None).unwrap();
+    for ms in (2000..3000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    // (The fixture has two places for the three of them.)
+    let sent = supporters(&e);
+    assert!(
+        sent.iter().any(|g| g.is_some_and(|g| g[0] > 51.)),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter().all(|g| g.is_none_or(|g| g[0] > 51.)),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_supporter_already_at_the_gate_stays_there() {
+    let mut e = behind_a_gate(true);
+    // The spots before the gate are less than 5 m nearer to PLANTED.
+    let mut n = 0.;
+    for bot in e.bot_registry.bots.values_mut() {
+        if bot.target.squad.squad_index() == 0 {
+            n += 1.;
+            let runtime = bot.target.runtime.as_mut().unwrap();
+            let motion = runtime.physics_motion.as_mut().unwrap();
+            motion.position[0] = 46.;
+            motion.position[2] = 57. + 2. * n;
+            runtime.position.x = 46.;
+            runtime.position.z = motion.position[2] as f32;
+        }
+    }
+    for ms in (100..2000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    let sent = supporters(&e);
+    assert!(
+        sent.iter().all(|g| g.is_some_and(|g| g[0] == 46.)),
+        "{sent:?}"
+    );
+    assert_eq!(failed_searches(&e).len(), 1, "one for both");
+}
+
+#[test]
+fn without_a_job_a_standing_gate_is_tried_again_as_before() {
+    let mut e = behind_a_gate(false);
+    for ms in (100..2000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    assert!(records(&e, "bot_breach_wait").is_empty());
+    assert!(failed_searches(&e).len() > 2);
+    assert!(supporters(&e).iter().all(Option::is_none));
+}

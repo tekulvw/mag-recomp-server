@@ -141,9 +141,19 @@ defences. The lanes' other attackers leave the obstacle to it, as demolition
 teams do; defenders still hold it. Breach jobs run whether or not the lanes'
 plan is enabled for the mode.
 
-The planter of a job keeps its task while it is off the ground for up to a
-second, for example on a step. Otherwise each step hands the task to another
-bot. An action to drop from a height still ends it.
+Two rules apply only to the squads on a job:
+
+- The planter keeps its task while it is off the ground for up to a second,
+  for example on a step. Otherwise each step hands the task to another bot.
+  An action to drop from a height still ends it.
+- A supporter whose place lies beyond the standing obstacle waits before it at
+  once, instead of after 20 s of failed searches. Bots queue 2 m apart
+  (`reservation_spacing_m`) along the way that ends nearest to their place, or
+  stay where they are if that is not at least 5 m nearer. The server remembers
+  such a way by start area (8 m) and goal area (4 m) until any gate changes,
+  and then the bots look for their places again. A failed search covers all
+  the ground there is and is the most expensive one. Finding the end of the
+  way is a second one, so it happens a tick later.
 
 ## Configuration
 
@@ -182,6 +192,8 @@ The population file's `breach` object. Omitted fields use these defaults:
   - `broken`, `repaired`: an `objective` on the road fell or stands again.
   - `cleared`: the job ended, with `reason` `delivered`, `destroyed`,
     `match_over` or `released`. A new match or map drops jobs without a record.
+- `bot_breach_wait`: a job's supporter waits at `spot` because it cannot reach
+  `unreachable_goal`. `searched` is false when the way was remembered.
 - `bot_objective_task` and `bot_squad_orders` show the defence as the
   squad's objective.
 
