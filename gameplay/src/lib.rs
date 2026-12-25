@@ -1386,6 +1386,10 @@ struct Active {
     /// FIFO frame numbers (counted like `shared_frames_drained`) of queued
     /// objective and spawn state, which nothing re-sends; it has its own bound.
     state_frames: std::collections::VecDeque<u64>,
+    /// The bots this client has created, or will once its queue drains. Unlike
+    /// `BotRegistry::known`, a stay on the deploy screen does not end this: the
+    /// client keeps them until it is told that they have gone.
+    created_bots: std::collections::BTreeSet<u16>,
     /// Health replies must join the FIFO until scheduled health drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
