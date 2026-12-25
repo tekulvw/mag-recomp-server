@@ -1139,6 +1139,21 @@ fn the_kill_box_is_on_unless_switched_off() {
 }
 
 #[test]
+fn the_map_border_judges_humans_unless_told_otherwise() {
+    assert_eq!(LiveConfig::default().map_border, MapBorderRule::Humans);
+    let rule = |value| {
+        LiveConfig::default()
+            .with_map_border(value)
+            .map(|config| config.map_border)
+    };
+    assert_eq!(rule(None), Ok(MapBorderRule::Humans));
+    assert_eq!(rule(Some("1")), Ok(MapBorderRule::Humans));
+    assert_eq!(rule(Some("all")), Ok(MapBorderRule::Everyone));
+    assert_eq!(rule(Some("0")), Ok(MapBorderRule::Off));
+    assert_eq!(rule(Some("bots")), Err("invalid_v212_map_border"));
+}
+
+#[test]
 fn the_defer_delay_is_bounded() {
     let config = LiveConfig::default();
     assert!(config.defer_delay.is_zero());

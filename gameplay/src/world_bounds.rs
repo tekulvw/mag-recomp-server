@@ -1,10 +1,16 @@
-//! Deaths for leaving the world (docs/retail-v212-integration.md, "Leaving the
-//! world").
+//! Deaths for leaving the world or the team's map border
+//! (docs/retail-v212-integration.md, "Leaving the world" and "Crossing the map
+//! border").
 //!
 //! The 2.12 server settings give every map the same kill box: a character
 //! below -300 m, or outside the 0-2048 m world square, takes 1000 damage of
 //! type 1 from itself. That is what Kill Self does, so a death here is
 //! published, counted and followed by a respawn exactly like one.
+//!
+//! The border is a flat X/Z outline per team, on maps whose profile brings one
+//! (`map_border`): a human outside its own team's outline takes the same 1000
+//! damage as an explosion. Bots are judged only when the switch says so,
+//! because their routes do not know the borders.
 //!
 //! Who is judged, each world tick:
 //!
@@ -43,17 +49,24 @@ fn outside_kill_box([x, y, z]: [f64; 3]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
     KillBox,
+    MapBorder,
 }
 impl Cause {
     fn name(self) -> &'static str {
         match self {
             Self::KillBox => "kill_box",
+            Self::MapBorder => "map_border",
         }
     }
     /// The terminal damage model. The attacker is always the victim.
     fn damage(self, character_id: u32, health: u16) -> Result<CharacterDamage, &'static str> {
         match self {
             Self::KillBox => damage::ResolvedDamage::kill_self(character_id, health),
+            Self::MapBorder => damage::ResolvedDamage::terminal_self(
+                character_id,
+                health,
+                damage::DamageKind::Explosive,
+            ),
         }
     }
     /// The damage source type named by the death notice.
@@ -61,6 +74,8 @@ impl Cause {
         match self {
             // Kill Self's own source.
             Self::KillBox => 0,
+            // The border's own source, as the 2.12 server names it.
+            Self::MapBorder => 8,
         }
     }
 }
@@ -113,14 +128,23 @@ struct Victim {
 }
 
 impl<W: Write> Engine<W> {
-    /// Kills every character outside the world. One comparison of a stored
-    /// position per character; only a death records or publishes anything.
+    /// Kills every character outside the world or its team's border. One look
+    /// at a stored position per character; only a death records or publishes
+    /// anything.
     pub(crate) fn tick_world_bounds(
         &mut self,
         now: Duration,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
-        if !self.v212.is_some_and(|dialect| dialect.config().kill_box)
+        use protocol_v212::live::MapBorderRule;
+        let Some(config) = self.v212.map(|dialect| dialect.config()) else {
+            return Ok(Vec::new());
+        };
+        let border = self.map_border.clone();
+        let border_for = |judged: bool| border.as_deref().filter(|_| judged);
+        let human_border = border_for(config.map_border != MapBorderRule::Off);
+        let bot_border = border_for(config.map_border == MapBorderRule::Everyone);
+        if !config.kill_box && human_border.is_none()
             || self.match_terminal.is_some()
             || !self.round_combat_allowed(now)
         {
@@ -136,7 +160,15 @@ impl<W: Write> Engine<W> {
         else {
             return Ok(Vec::new());
         };
-        let cause = |position| outside_kill_box(position).then_some(Cause::KillBox);
+        let cause = |[x, y, z]: [f64; 3], team, border: Option<&map_border::Borders>| {
+            if config.kill_box && outside_kill_box([x, y, z]) {
+                Some(Cause::KillBox)
+            } else {
+                border
+                    .is_some_and(|border| border.outside(team, x, z))
+                    .then_some(Cause::MapBorder)
+            }
+        };
         let round = self.round_number;
         let mut victims = Vec::new();
         for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
@@ -162,7 +194,8 @@ impl<W: Write> Engine<W> {
                 })
                 .map(|sample| [sample.position.x, sample.position.y, sample.position.z])
                 .map(|position| position.map(f64::from));
-            let broken = reported.map(|position| (position, cause(position)));
+            let team = actor.team();
+            let broken = reported.map(|position| (position, cause(position, team, human_border)));
             let dies = actor.bounds_watch.observe(
                 round,
                 generation,
@@ -173,7 +206,7 @@ impl<W: Write> Engine<W> {
                 victims.push(Victim {
                     reservation: Some(actor.reservation.id.clone()),
                     index: actor.reservation.player,
-                    team: actor.team(),
+                    team,
                     generation,
                     health,
                     position,
@@ -189,11 +222,12 @@ impl<W: Write> Engine<W> {
                 continue;
             }
             let position = runtime.physical_position();
-            if let Some(cause) = cause(position) {
+            let team = bot.target.squad.team();
+            if let Some(cause) = cause(position, team, bot_border) {
                 victims.push(Victim {
                     reservation: None,
                     index,
-                    team: bot.target.squad.team(),
+                    team,
                     generation: runtime.generation,
                     health: bot.health,
                     position,
