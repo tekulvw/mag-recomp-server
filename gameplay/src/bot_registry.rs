@@ -1905,7 +1905,21 @@ impl<W: Write> Engine<W> {
                 player: index,
             }
             .encode_with_profile(self.wire_profile)?;
-            self.broadcast_bot_state_packet(index, packet);
+            let gate = self.shared_drain_gate();
+            self.broadcast_bot_state_packet(index, packet.clone());
+            // One that takes no bot updates now, such as one on its deploy
+            // screen, still has the bot. Nothing tells it of this later.
+            for recipient in self.peers.values_mut().chain(self.active.iter_mut()) {
+                let current = gate.admits(recipient)
+                    && self
+                        .bot_registry
+                        .known
+                        .get(&recipient.reservation.id)
+                        .is_some_and(|known| known.contains(&index));
+                if recipient.created_bots.remove(&index) && !current {
+                    recipient.queue_state_shared(packet.clone());
+                }
+            }
             for known in self.bot_registry.known.values_mut() {
                 known.remove(&index);
             }
@@ -2078,6 +2092,7 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(packet);
                 if recipient.pending_shared.len() > queued {
                     known.insert(index);
+                    recipient.created_bots.insert(index);
                     self.bot_registry
                         .stats_publication
                         .register(&id, index, allocation, through);
