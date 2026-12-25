@@ -470,6 +470,12 @@ impl Target {
     pub(super) fn registry_move_destination(&self) -> Option<replication::CharacterPosition> {
         self.pending_move.as_ref().map(|p| p.movement.destination)
     }
+    /// How long the way to the destination was when it was planned, past the
+    /// end of the route too.
+    pub(super) fn registry_whole_way(&self) -> Option<f64> {
+        let navigation = self.pending_move.as_ref()?.navigation.as_ref()?;
+        Some(navigation.whole_way_m)
+    }
     pub(super) fn registry_route(&self) -> Option<&navmesh::Route> {
         Some(
             self.pending_move
@@ -759,6 +765,7 @@ impl Target {
             },
             speed: retail_movement::WALK_FORWARD_MPS,
             length,
+            whole_way_m: length,
         };
         self.pending_move = Some(PendingMove {
             movement_id: format!(
@@ -2037,6 +2044,8 @@ struct NavigationMove {
     bounds: bot_navigation::PlanningBounds,
     speed: f64,
     length: f64,
+    /// How long the way to the destination is. The route may end before it.
+    whole_way_m: f64,
 }
 struct NavigationStep {
     motion: bot_physics::Motion,
@@ -2389,6 +2398,7 @@ impl NavigationMove {
             bounds,
             speed,
             length,
+            whole_way_m: length,
         })
     }
     /// A physically supported edge can lack the full-footprint grid support
@@ -2472,6 +2482,7 @@ impl NavigationMove {
             bounds,
             speed: length / (movement.duration_ms as f64 / 1000.),
             length,
+            whole_way_m: length,
         })
     }
     fn plan_navmesh(
@@ -2549,12 +2560,16 @@ impl NavigationMove {
         {
             return Err("bot_objective_projection_too_far");
         }
+        let whole_way_m = route.length_m;
         let route = if let Some(limit) = segment_limit {
             route.bounded_prefix(limit).map_err(|e| e.0)?
         } else {
             route
         };
-        Self::from_complete_navmesh_route(mesh, route)
+        Ok(Self {
+            whole_way_m,
+            ..Self::from_complete_navmesh_route(mesh, route)?
+        })
     }
 
     fn from_complete_navmesh_route(
@@ -2573,6 +2588,7 @@ impl NavigationMove {
         }
         Ok(Self {
             length: route.length_m,
+            whole_way_m: route.length_m,
             speed,
             bounds: bot_navigation::PlanningBounds {
                 min_xz: [0.; 2],

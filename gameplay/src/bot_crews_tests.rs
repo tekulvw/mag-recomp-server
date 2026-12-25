@@ -2544,14 +2544,14 @@ fn a_walk_ends_the_bots_cover_in_its_own_record() {
             generation: bot_life(&engine, bot),
         },
         squad: 16,
-        again: None,
+        no_route: None,
         from_elsewhere: true,
         medic: false,
         goal: position([22., 0., 20.]),
         distance_m: 1.,
     };
     let sent = engine.send_gunner(&mut post, &choice, &mesh, at(2000), 1);
-    assert_eq!(sent, Ok(true), "{:?}", post.no_route);
+    assert_eq!(sent, Ok(true), "{:?}", engine.bot_crews.unroutable);
     assert!(engine.bot_cover.episode(bot).is_none());
     let row = records(&engine, "bot_crew_assigned").pop().unwrap();
     assert_eq!(row["ended"][0]["op"], "bot_cover_end");
@@ -2675,18 +2675,34 @@ const MAZE: &[[f32; 4]] = &[
 ];
 
 #[test]
-fn a_way_that_is_too_long_is_no_failure_and_is_planned_again_after_five_seconds() {
+fn a_way_that_is_too_long_is_no_failure_and_is_planned_again_when_it_can_be_short_enough() {
     let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.), (19, 8., 50.)];
     let mut engine = staffed_on(2, &bots, MAZE);
     destroy(&mut engine, 6);
     ticks(&mut engine, 1000, 3000);
-    // One gets nearer, but its way is not planned again before its time.
+    // One is where the way is short, but nobody looks before it can have
+    // walked there. Two are planned in a tick, the nearest first.
+    let mesh = engine.navmesh_world.clone().unwrap();
+    let way = mesh.route([5., 0.005, 50.], [22., 0., 20.], 5.).unwrap();
+    assert!(
+        way.length_m > 192.,
+        "longer than a route may be: {}",
+        way.length_m
+    );
+    let walk_ms = ((way.length_m - 120.) / 4.5 * 1000.) as u64;
     put(&mut engine, 20, [20., 0.005, 30.]);
-    ticks(&mut engine, 3000, 6000);
-    assert!(records(&engine, "bot_crew_assigned").is_empty());
-    ticks(&mut engine, 6000, 6300);
+    let mut now = 3000;
+    while walker(&engine, 5).is_none() && now < 60_000 {
+        tick(&mut engine, now);
+        now += 50;
+    }
     assert_eq!(walker(&engine, 5), Some(20));
-    assert!(post(&engine, 5).failures.is_empty() && post(&engine, 5).unfit.is_empty());
+    assert!(
+        (1000 + walk_ms..1500 + walk_ms).contains(&now),
+        "{now} {walk_ms}"
+    );
+    let post_5 = post(&engine, 5);
+    assert!(post_5.failures.is_empty() && post_5.unfit.is_empty());
     // With nobody nearer the gun stays open, and says why once.
     let mut engine = staffed_on(2, &bots, MAZE);
     destroy(&mut engine, 6);
@@ -3255,7 +3271,7 @@ fn ticks(engine: &mut World, from: u64, to: u64) {
 fn a_gun_nobody_can_be_sent_to_says_why_once() {
     type Change = fn(&mut World);
     let floor: &[[f32; 4]] = &[[1., 1., 59., 59.]];
-    let cases: [(&str, &[[f32; 4]], Change); 8] = [
+    let cases: [(&str, &[[f32; 4]], Change); 9] = [
         ("no_navmesh", floor, |engine| engine.navmesh_world = None),
         ("dead", floor, |engine| {
             for bot in engine.bot_registry.bots.values_mut() {
@@ -3273,6 +3289,12 @@ fn a_gun_nobody_can_be_sent_to_says_why_once() {
         }),
         ("too_far", floor, |engine| {
             place_exit(engine, 5, [20., 0., 190.])
+        }),
+        // Whatever else they do.
+        ("too_far", floor, |engine| {
+            place_exit(engine, 5, [20., 0., 190.]);
+            order(engine, 16);
+            engine.bot_registry.bots.get_mut(&21).unwrap().task.operator = true;
         }),
         ("no_exit_on_foot", ISLAND, |_| {}),
         ("off_navmesh", &[[15., 15., 30., 30.]], |_| {}),
@@ -3604,6 +3626,9 @@ fn a_blocked_walk_is_planned_again_and_goes_on_when_the_way_is_clear() {
     assert!(done.is_some_and(|ms| ms > blocked + 6000), "{done:?}");
     assert_eq!(records(&engine, "bot_crew_assigned").len(), 1);
     assert!(records(&engine, "bot_crew_released").is_empty());
+    // Its only exit was closed meanwhile, and is not any more.
+    assert_eq!(records(&engine, "bot_crew_exit_closed").len(), 1);
+    assert!(post(&engine, 5).closed.is_empty());
 }
 
 #[test]
@@ -3660,6 +3685,14 @@ fn a_walk_that_pauses_for_a_fight_or_a_player_is_not_planned_again() {
     assert_eq!(post(&engine, 5).way.planned_at, at(1000));
 }
 
+/// How many bots no route was found for to the gun of hospital `index`.
+fn no_routes(engine: &World, index: u16) -> usize {
+    let known = engine.bot_crews.unroutable.values();
+    known
+        .filter(|known| known.hospitals.contains_key(&index))
+        .count()
+}
+
 #[test]
 fn stopped_walks_and_new_ones_share_two_routes_a_tick() {
     let bots = [(16, 5., 50.), (17, 6., 50.), (18, 7., 50.), (19, 8., 50.)];
@@ -3674,7 +3707,7 @@ fn stopped_walks_and_new_ones_share_two_routes_a_tick() {
     let look_again = |engine: &mut World| {
         let post = &mut engine.bot_crews.posts[0];
         assert_eq!(post.seat, GUN);
-        post.no_route.clear();
+        engine.bot_crews.unroutable.clear();
         engine.bot_crews.pick_at = at(0);
     };
     // Not yet: its way was planned less than a second ago.
@@ -3683,11 +3716,11 @@ fn stopped_walks_and_new_ones_share_two_routes_a_tick() {
     post_6(&mut engine, at(blocked));
     look_again(&mut engine);
     tick(&mut engine, blocked + 950);
-    assert_eq!(post(&engine, 5).no_route.len(), 2);
+    assert_eq!(no_routes(&engine, 5), 2);
     look_again(&mut engine);
     tick(&mut engine, blocked + 1000);
     assert!(follows_route(&engine, other));
-    assert_eq!(post(&engine, 5).no_route.len(), 1);
+    assert_eq!(no_routes(&engine, 5), 1);
 }
 
 #[test]
@@ -3706,20 +3739,27 @@ fn a_bot_not_yet_tried_goes_before_those_whose_way_was_too_long() {
     assert_eq!(walker(&engine, 5), Some(22));
 }
 
-/// Both guns at the end of the `MAZE`, and `count` bots at its start, for all
-/// of whom the way is too long. They stand nearer to both guns than `others`,
-/// who come after them and whose way from (57, 30) is short.
+/// Both guns at the end of the `MAZE`, and `count` bots in the middle of it, for
+/// all of whom the way is a little too long. They stand nearer to both guns than
+/// `others`, who come after them and whose way from (57, 30) is short.
 fn hopeless(count: u16, others: &[(u16, f32, f32)]) -> World {
     let mut bots: Vec<_> = (0..count)
         .map(|i| {
             let (column, row) = (f32::from(i % 30), f32::from(i / 30));
-            (17 + i % 8, 5. + column * 0.25, 49. + row * 0.125)
+            (17 + i % 8, 31. + column * 0.1, 39. + row * 0.125)
         })
         .collect();
     bots.extend(others);
     let mut engine = staffed_on(2, &bots, MAZE);
     place_hospital(&mut engine, 6, [14., 1.5, 20.]);
     place_exit(&mut engine, 6, [14., 0., 20.]);
+    let mesh = engine.navmesh_world.clone().unwrap();
+    for (x, z) in [(31., 39.), (33.9, 39.875)] {
+        for exit in [[22., 0., 20.], [16., 0., 20.]] {
+            let way = mesh.route([x, 0.005, z], exit, 5.).unwrap().length_m;
+            assert!((120.5..142.).contains(&way), "{way}");
+        }
+    }
     engine
 }
 
@@ -3728,8 +3768,6 @@ fn a_bot_whose_way_was_too_long_gets_another_turn_however_many_there_are() {
     // 240 pairs of bot and gun, and 200 routes in five seconds.
     let mut engine = hopeless(120, &[]);
     ticks(&mut engine, 1000, 8000);
-    let tried = |index| post(&engine, index).no_route.len();
-    assert_eq!((tried(5), tried(6)), (120, 120));
     // One has come to where the way is short, though it is no nearer.
     let last = FIRST + 119;
     put(&mut engine, last, [57., 0.005, 30.]);
@@ -3749,6 +3787,24 @@ fn a_squads_second_gunner_gets_its_turn_however_many_ways_are_too_long() {
     let mut sent = [5, 6].map(|index| walker(&engine, index));
     sent.sort_unstable();
     assert_eq!(sent, [Some(FIRST + 210), Some(FIRST + 211)]);
+}
+
+#[test]
+fn a_way_that_is_too_long_takes_one_route_of_a_tick() {
+    let mut engine = hopeless(1, &[(16, 57., 30.), (16, 57., 29.)]);
+    let health = |engine: &mut World, bots: [u16; 2], health| {
+        for bot in bots {
+            engine.bot_registry.bots.get_mut(&bot).unwrap().health = health;
+        }
+    };
+    health(&mut engine, [FIRST, FIRST + 2], 0);
+    tick(&mut engine, 1000);
+    assert_eq!(walker(&engine, 5), Some(FIRST + 1));
+    // The first bot's way to the other gun is too long. The tick's second
+    // route is for the second gunner of the squad that has one.
+    health(&mut engine, [FIRST, FIRST + 2], 400);
+    tick(&mut engine, 1250);
+    assert_eq!(walker(&engine, 6), Some(FIRST + 2));
 }
 
 #[test]
@@ -3838,6 +3894,10 @@ fn an_exit_no_bot_gets_close_enough_to_is_left_for_the_next_one() {
         [json!(position(SHUT)), json!(position(OPEN))]
     );
     assert_eq!(records(&engine, "bot_crew_exit_closed").len(), 1);
+    // Whoever has the gun, the exit stays closed.
+    let generation = bot_life(&engine, bot);
+    engine.bot_crews.man(GUN, Crew { bot, generation });
+    assert_eq!(post(&engine, 5).closed, [position(SHUT)]);
     // A rebuilt bunker has all its exits again.
     let mut engine = behind_the_shell(&bots);
     engine.build_posts();
@@ -3858,6 +3918,12 @@ fn an_exit_is_closed_only_by_two_stops_in_one_place_with_nobody_in_the_way() {
         at_work(engine, FIRST) && !records(engine, "bot_crew_released").is_empty()
     });
     assert!(gone.is_some());
+    assert!(records(&engine, "bot_crew_exit_closed").is_empty());
+    // One stop is not enough.
+    let mut engine = behind_the_shell(&[(16, 40., 20.5)]);
+    let blocked = run(&mut engine, 1000, 9000, |engine| is_blocked(engine, FIRST)).unwrap();
+    run(&mut engine, blocked + 50, blocked + 50, |_| false);
+    assert!(post(&engine, 5).way.stopped_at.is_some());
     assert!(records(&engine, "bot_crew_exit_closed").is_empty());
     // It was stopped before, but somewhere else.
     let mut engine = behind_the_shell(&[(16, 40., 20.5)]);
@@ -3891,4 +3957,25 @@ fn a_bot_gives_up_when_no_exit_is_left() {
     let (reason, _, candidates, dropped) = &empty(&engine)[0];
     assert_eq!((&reason[..], *candidates), ("exits_closed", 2));
     assert_eq!(dropped, &json!({"barred":1,"exits_closed":1}));
+}
+
+#[test]
+fn a_bot_passes_over_an_exit_it_finds_no_way_to() {
+    // The way on along the first corridor of the `MAZE` is blocked. Of the
+    // other two exits the nearer one is 130 m to walk, the other one behind.
+    let mut engine = staffed_on(2, &[(16, 25., 50.)], MAZE);
+    destroy(&mut engine, 6);
+    place_hospital(&mut engine, 5, [20., 9., 20.]);
+    place_exit(&mut engine, 5, [20., 0., 20.]);
+    let [shut, far, behind] = [[35., 0., 50.], [40., 0., 30.], [3., 0., 50.]];
+    let exits = [shut, far, behind].map(|[x, y, z]| [x - 20., y, z - 20.]);
+    place_exits(&mut engine, 5, &exits);
+    obstruct(&mut engine, &[[30., 46., 30.3, 54.]]);
+    let done = run(&mut engine, 1000, 30_000, |engine| {
+        gunner(engine, 5).is_some()
+    });
+    assert!(done.is_some());
+    let rows = records(&engine, "bot_crew_exit_closed");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["next"], json!(position(far)));
 }

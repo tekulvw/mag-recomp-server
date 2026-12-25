@@ -130,8 +130,9 @@ goes on to the nearest other one it can walk to. If none is left it keeps trying
 last one until it gives up. A place where a bot boards after all is open again.
 
 At most two routes are planned in one tick, for all guns together. A bot whose way turns
-out to be longer than 120 m, or that has none, is no choice for that gun for the next
-**5 seconds**. It has not failed: it may be nearer later. Bots not yet tried go first,
+out to be longer than 120 m is no choice for that gun until it can have walked the rest
+at 4.5 m/s, and for **5 seconds** at least; one that has no way at all, for 5 seconds.
+It has not failed: it may be nearer later. Bots not yet tried go first,
 also a squad's second gunner; then the others have another turn, the one that has waited
 longest first.
 
@@ -195,10 +196,10 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
     | Cause | |
     |---|---|
     | `dead` | dead or downed |
+    | `too_far` | every place to get out at is more than 120 m away |
     | `busy` | has other work, is at or on its way to a gun, is held, or is off the ground |
     | `squad_order` | its squad follows its player leader's order |
     | `barred` | failed to get to this gun in its present life; `barred_for` counts what for |
-    | `too_far` | every place to get out at is more than 120 m away |
     | `no_navmesh` | the server has no navmesh for this map; always the `reason` then |
     | `off_navmesh` | stands where the navmesh has no floor |
     | `no_exit_on_foot` | no place to get out at is on the floor it stands on |

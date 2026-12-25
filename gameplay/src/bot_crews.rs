@@ -55,8 +55,8 @@ const NEVER: Duration = Duration::MAX;
 const PICK_EVERY: Duration = Duration::from_millis(250);
 /// The most routes planned in one tick, for new walks and stopped ones.
 const ROUTES_PER_TICK: usize = 2;
-/// A bot whose way to a gun was too long, or none, has it planned again only
-/// after this long.
+/// A bot no route to a gun was found for has it planned again only after this
+/// long; one whose way was too long only once it can have become short enough.
 const PLAN_AGAIN: Duration = Duration::from_secs(5);
 /// A walk whose route stopped early has it planned again at most this often.
 const REPLAN: Duration = Duration::from_secs(1);
@@ -176,9 +176,6 @@ pub(crate) struct Post {
     unfit: BTreeMap<Crew, &'static str>,
     /// Those of them since a bot last boarded or the post last rested.
     failures: Vec<Failure>,
-    /// The bots no route here was found for, why, and when that may be tried
-    /// again. It says where they were, not that they cannot come.
-    no_route: BTreeMap<Crew, (&'static str, Duration)>,
     /// How the bot walking here gets on.
     way: Way,
     /// Exits bots stop short of: no goals until the bunker is rebuilt.
@@ -202,7 +199,6 @@ impl Post {
             waits_until: None,
             unfit: BTreeMap::new(),
             failures: Vec::new(),
-            no_route: BTreeMap::new(),
             way: Way::default(),
             closed: Vec::new(),
             empty_since: None,
@@ -252,6 +248,24 @@ pub(crate) struct Crews {
     built: bool,
     /// When open posts next look for a bot.
     pick_at: Duration,
+    /// The bots no route to some gun was found for.
+    unroutable: BTreeMap<u16, Unroutable>,
+}
+
+/// One life of a bot, and the hospitals no route was found to.
+#[derive(Clone, Debug, PartialEq)]
+struct Unroutable {
+    generation: u32,
+    hospitals: BTreeMap<u16, NoRoute>,
+}
+
+/// Why a bot had no route to a gun from where it stood. It may have one later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NoRoute {
+    reason: &'static str,
+    planned_at: Duration,
+    /// When it may be planned again.
+    again_at: Duration,
 }
 
 impl Crews {
@@ -271,6 +285,7 @@ impl Crews {
             posts: guns.map(|seat| Post::new(seat, duty)).collect(),
             built: true,
             pick_at: Duration::ZERO,
+            unroutable: BTreeMap::new(),
         }
     }
 
@@ -285,6 +300,19 @@ impl Crews {
             }
             None => self.posts.push(post),
         }
+    }
+
+    /// No route was found for `crew` to the gun of hospital `index`.
+    fn note_no_route(&mut self, crew: Crew, index: u16, why: NoRoute) {
+        let known = self.unroutable.entry(crew.bot).or_insert(Unroutable {
+            generation: crew.generation,
+            hospitals: BTreeMap::new(),
+        });
+        if known.generation != crew.generation {
+            known.generation = crew.generation;
+            known.hospitals.clear();
+        }
+        known.hospitals.insert(index, why);
     }
 
     /// The post `bot` is at the gun or in a passenger seat of.
@@ -316,8 +344,8 @@ struct Choice {
     /// The post.
     slot: usize,
     crew: Crew,
-    /// When it may have another turn, if no route was found for it before.
-    again: Option<Duration>,
+    /// When and why no route was found for it before.
+    no_route: Option<NoRoute>,
     squad: u16,
     /// Its life did not start at the post's bunker.
     from_elsewhere: bool,
@@ -335,11 +363,11 @@ struct Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Dropped {
     Dead,
+    TooFar,
     Busy,
     SquadOrder,
     /// It has failed to get there in its present life.
     Barred,
-    TooFar,
     NoNavmesh,
     OffNavmesh,
     NoExitOnFoot,
@@ -369,12 +397,21 @@ impl Dropped {
     }
 }
 
+/// What a look for a bot needs to know of an open post.
+struct OpenPost<'a> {
+    hospital: IndexedHospital<'a>,
+    /// The places people get out at.
+    exits: Vec<(replication::CharacterPosition, [f64; 3])>,
+    /// The walking floors of those, once a bot needs them.
+    floors: Option<Vec<Option<i32>>>,
+    look: Look,
+}
+
 /// One look for a bot for an open post.
 struct Look {
-    /// The post.
+    /// The post, and the hospital its gun is on.
     slot: usize,
-    /// The places people get out of its bunker at, on their walking floors.
-    exits: Vec<(replication::CharacterPosition, i32)>,
+    index: u16,
     /// The bots of the bunker's side.
     candidates: usize,
     dropped: BTreeMap<Dropped, usize>,
@@ -393,6 +430,21 @@ impl Look {
             .iter()
             .max_by_key(|&(why, count)| (*count, *why));
         main.map_or("no_bots", |(why, _)| why.name())
+    }
+}
+
+/// Why there is no way for a bot to a gun, and for how long at least.
+struct NoWalk {
+    reason: &'static str,
+    pause: Duration,
+}
+
+impl From<&'static str> for NoWalk {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            pause: PLAN_AGAIN,
+        }
     }
 }
 
@@ -1000,7 +1052,6 @@ impl<W: Write> Engine<W> {
         // Whoever declined the gun while the bot waited still does.
         post.duty = Duty::Manned(crew);
         post.failures.clear();
-        post.no_route.clear();
         post.empty_told = None;
         Ok(())
     }
@@ -1123,15 +1174,15 @@ impl<W: Write> Engine<W> {
             .map(|bot| bot.target.squad.squad_index())
             .collect();
         let mut sent = BTreeSet::new();
+        let mut tried = vec![false; choices.len()];
         // Those left over have their turn in the next tick.
         let mut all_tried = true;
         for (again, second_gunner) in [(false, false), (false, true), (true, true)] {
-            for choice in &choices {
+            for (choice, tried) in choices.iter().zip(&mut tried) {
                 let post = &self.bot_crews.posts[choice.slot];
-                let planned = post.no_route.get(&choice.crew);
-                if !matches!(post.duty, Duty::Open { retry_at } if retry_at <= now)
-                    || planned.is_some() != again
-                    || planned.is_some_and(|&(_, again)| again > now)
+                if *tried
+                    || choice.no_route.is_some() != again
+                    || !matches!(post.duty, Duty::Open { retry_at } if retry_at <= now)
                     || sent.contains(&choice.crew.bot)
                     || (!second_gunner && squads.contains(&choice.squad))
                 {
@@ -1142,6 +1193,7 @@ impl<W: Write> Engine<W> {
                     break;
                 };
                 routes -= 1;
+                *tried = true;
                 let mut post = post.clone();
                 if self.send_gunner(&mut post, choice, mesh, now, wall)? {
                     squads.insert(choice.squad);
@@ -1161,16 +1213,19 @@ impl<W: Write> Engine<W> {
     /// Count the choices of each post among the bots that dropped out, now that
     /// the bots in `sent` have gone.
     fn count_not_sent(&self, choices: &[Choice], sent: &BTreeSet<u16>, looks: &mut [Look]) {
-        for look in looks {
-            let post = &self.bot_crews.posts[look.slot];
-            for choice in choices.iter().filter(|choice| choice.slot == look.slot) {
-                let why = match post.no_route.get(&choice.crew) {
-                    _ if sent.contains(&choice.crew.bot) => Dropped::Busy,
-                    Some((code, _)) => Dropped::NoRoute(code),
-                    None => Dropped::NotYetTried,
-                };
-                *look.dropped.entry(why).or_default() += 1;
-            }
+        for choice in choices {
+            // They are in the order of their posts.
+            let Ok(look) = looks.binary_search_by_key(&choice.slot, |look| look.slot) else {
+                continue;
+            };
+            let look = &mut looks[look];
+            let known = self.bot_crews.unroutable.get(&choice.crew.bot);
+            let why = match known.and_then(|known| known.hospitals.get(&look.index)) {
+                _ if sent.contains(&choice.crew.bot) => Dropped::Busy,
+                Some(no_route) => Dropped::NoRoute(no_route.reason),
+                None => Dropped::NotYetTried,
+            };
+            *look.dropped.entry(why).or_default() += 1;
         }
     }
 
@@ -1188,27 +1243,35 @@ impl<W: Write> Engine<W> {
             let mut unfit = std::mem::take(&mut self.bot_crews.posts[slot].unfit);
             unfit.retain(|&crew, _| self.crew_lives(crew));
             self.bot_crews.posts[slot].unfit = unfit;
-            let mut no_route = std::mem::take(&mut self.bot_crews.posts[slot].no_route);
-            no_route.retain(|&crew, _| self.crew_lives(crew));
-            self.bot_crews.posts[slot].no_route = no_route;
         }
+        let mut unroutable = std::mem::take(&mut self.bot_crews.unroutable);
+        unroutable.retain(|&bot, known| {
+            let generation = known.generation;
+            self.crew_lives(Crew { bot, generation })
+        });
+        self.bot_crews.unroutable = unroutable;
         let Some(world) = self.bunker_world.as_ref().filter(|_| !slots.is_empty()) else {
             return Default::default();
         };
+        // What does not depend on the bot is worked out once for each post.
         let mut posts: Vec<_> = slots
             .iter()
             .filter_map(|&slot| {
-                let hospital = world.hospital(self.bot_crews.posts[slot].hospital()?)?;
-                let floor = |exit| Some((exit, mesh?.component_id(point(exit)).ok()?));
+                let index = self.bot_crews.posts[slot].hospital()?;
+                let hospital = world.hospital(index)?;
                 let exits = hospital.exit_policy.candidate_positions();
-                let look = Look {
-                    slot,
-                    exits: exits.filter_map(floor).collect(),
-                    candidates: 0,
-                    dropped: BTreeMap::new(),
-                    barred_for: BTreeMap::new(),
-                };
-                Some((hospital, look))
+                Some(OpenPost {
+                    exits: exits.map(|exit| (exit, point(exit))).collect(),
+                    floors: None,
+                    look: Look {
+                        slot,
+                        index,
+                        candidates: 0,
+                        dropped: BTreeMap::new(),
+                        barred_for: BTreeMap::new(),
+                    },
+                    hospital,
+                })
             })
             .collect();
         let busy: BTreeSet<_> = self
@@ -1221,8 +1284,12 @@ impl<W: Write> Engine<W> {
         let mut choices = Vec::new();
         for (&id, bot) in &self.bot_registry.bots {
             let squad = bot.target.squad;
+            let place = bot
+                .target
+                .runtime
+                .filter(|_| bot_seats::living(bot).is_ok());
+            let here = place.map(|runtime| point(runtime.position));
             let free = match free_for_crew(bot).filter(|_| !busy.contains(&id)) {
-                _ if bot_seats::living(bot).is_err() => Err(Dropped::Dead),
                 None => Err(Dropped::Busy),
                 Some(_) if self.follows_order(squad.squad_index()) => Err(Dropped::SquadOrder),
                 Some(generation) => Ok(Crew {
@@ -1230,50 +1297,64 @@ impl<W: Write> Engine<W> {
                     generation,
                 }),
             };
+            let known = self.bot_crews.unroutable.get(&id);
             // The bot's floor and its kit are looked at only where they matter.
             let mut floor = None;
             let mut medic = None;
-            for (hospital, look) in &mut posts {
+            for OpenPost {
+                hospital,
+                exits,
+                floors,
+                look,
+            } in &mut posts
+            {
                 if hospital.team != squad.team() || hospital.faction != bot.target.faction {
                     continue;
                 }
                 look.candidates += 1;
-                let unfit = &self.bot_crews.posts[look.slot].unfit;
-                let way = free.and_then(|crew| {
-                    if let Some(reason) = unfit.get(&crew) {
+                let post = &self.bot_crews.posts[look.slot];
+                let no_route = known.and_then(|known| known.hospitals.get(&look.index));
+                let mut way = || {
+                    let here = here.ok_or(Dropped::Dead)?;
+                    if !exits
+                        .iter()
+                        .any(|&(_, exit)| distance(here, exit) <= MAX_ROUTE_M)
+                    {
+                        return Err(Dropped::TooFar);
+                    }
+                    let crew = free?;
+                    if let Some(reason) = post.unfit.get(&crew) {
                         *look.barred_for.entry(reason).or_default() += 1;
                         return Err(Dropped::Barred);
                     }
-                    let here = bot.target.runtime.ok_or(Dropped::Dead)?.position;
-                    let near = hospital
-                        .exit_policy
-                        .candidate_positions()
-                        .any(|exit| distance(point(here), point(exit)) <= MAX_ROUTE_M);
-                    if !near {
-                        return Err(Dropped::TooFar);
+                    if let Some(no_route) = no_route.filter(|no_route| no_route.again_at > now) {
+                        return Err(Dropped::NoRoute(no_route.reason));
                     }
                     let mesh = mesh.ok_or(Dropped::NoNavmesh)?;
                     let own = floor
-                        .get_or_insert_with(|| mesh.component_id(point(here)).ok())
+                        .get_or_insert_with(|| mesh.component_id(here).ok())
                         .ok_or(Dropped::OffNavmesh)?;
-                    let mut exits = look
-                        .exits
+                    let floors = floors.get_or_insert_with(|| {
+                        let floor = |&(_, exit): &_| mesh.component_id(exit).ok();
+                        exits.iter().map(floor).collect()
+                    });
+                    let mut exits = exits
                         .iter()
-                        .filter(|(_, floor)| *floor == own)
-                        .map(|&(exit, _)| (exit, distance(point(here), point(exit))))
+                        .zip(floors)
+                        .filter(|(_, floor)| **floor == Some(own))
+                        .map(|(&(exit, at), _)| (exit, distance(here, at)))
                         .peekable();
                     exits.peek().ok_or(Dropped::NoExitOnFoot)?;
-                    let closed = &self.bot_crews.posts[look.slot].closed;
                     let (goal, distance_m) = exits
-                        .filter(|(exit, _)| !closed.contains(exit))
+                        .filter(|(exit, _)| !post.closed.contains(exit))
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                         .ok_or(Dropped::ExitsClosed)?;
                     if distance_m > MAX_ROUTE_M {
                         return Err(Dropped::TooFar);
                     }
                     Ok((crew, goal, distance_m))
-                });
-                let (crew, goal, distance_m) = match way {
+                };
+                let (crew, goal, distance_m) = match way() {
                     Ok(way) => way,
                     Err(why) => {
                         *look.dropped.entry(why).or_default() += 1;
@@ -1289,10 +1370,7 @@ impl<W: Write> Engine<W> {
                 choices.push(Choice {
                     slot: look.slot,
                     crew,
-                    again: self.bot_crews.posts[look.slot]
-                        .no_route
-                        .get(&crew)
-                        .map(|&(_, again)| again),
+                    no_route: no_route.copied(),
                     squad: squad.squad_index(),
                     from_elsewhere: bot.life_spawn != Some(hospital.spawn_index),
                     medic,
@@ -1304,12 +1382,13 @@ impl<W: Write> Engine<W> {
         choices.sort_by(|a, b| {
             // Every bot has its turn before any has another, and the one that
             // has waited longest is the next to have one.
-            (a.again, a.from_elsewhere, a.medic)
-                .cmp(&(b.again, b.from_elsewhere, b.medic))
+            let last = |choice: &Choice| choice.no_route.map(|no_route| no_route.planned_at);
+            (last(a), a.from_elsewhere, a.medic)
+                .cmp(&(last(b), b.from_elsewhere, b.medic))
                 .then(a.distance_m.total_cmp(&b.distance_m))
                 .then((a.crew.bot, a.slot).cmp(&(b.crew.bot, b.slot)))
         });
-        (choices, posts.into_iter().map(|(_, look)| look).collect())
+        (choices, posts.into_iter().map(|post| post.look).collect())
     }
 
     /// Record why an open post has had no bot to send for [`EMPTY`]: once,
@@ -1393,9 +1472,13 @@ impl<W: Write> Engine<W> {
         let (crew, goal) = (choice.crew, choice.goal);
         let Walk { target, route_m } = match self.plan_walk(crew.bot, index, goal, mesh, now) {
             Ok(walk) => walk,
-            Err(reason) => {
-                let again = now.saturating_add(PLAN_AGAIN);
-                post.no_route.insert(crew, (reason, again));
+            Err(NoWalk { reason, pause }) => {
+                let no_route = NoRoute {
+                    reason,
+                    planned_at: now,
+                    again_at: now.saturating_add(pause),
+                };
+                self.bot_crews.note_no_route(crew, index, no_route);
                 return Ok(false);
             }
         };
@@ -1414,7 +1497,9 @@ impl<W: Write> Engine<W> {
             bot.crew_walk = true;
             bot.move_attempted = true;
         }
-        post.no_route.remove(&crew);
+        if let Some(known) = self.bot_crews.unroutable.get_mut(&crew.bot) {
+            known.hospitals.remove(&index);
+        }
         post.way = Way {
             planned_at: now,
             under_way: true,
@@ -1441,7 +1526,7 @@ impl<W: Write> Engine<W> {
         goal: replication::CharacterPosition,
         mesh: &std::sync::Arc<navmesh::NavMesh>,
         now: Duration,
-    ) -> Result<Walk, &'static str> {
+    ) -> Result<Walk, NoWalk> {
         let world = self.bunker_world.as_ref().ok_or("bunker_missing")?;
         let hospital = world.hospital(index).ok_or("bunker_missing")?;
         let held = self.bot_registry.bots.get(&bot).ok_or("removed")?;
@@ -1473,11 +1558,17 @@ impl<W: Write> Engine<W> {
         let route_m = route.length_m;
         // It would hold no permit for a passage, and wait at it for good.
         if route.waypoint_drop_ids.iter().any(Option::is_some) {
-            Err("route_through_passage")
+            Err("route_through_passage".into())
         } else if route_m > MAX_ROUTE_M {
-            Err("route_too_long")
+            // Sooner it cannot have come near enough on foot.
+            let whole_way_m = target.registry_whole_way().unwrap_or(route_m);
+            let walk_s = (whole_way_m - MAX_ROUTE_M) / retail_movement::WALK_FORWARD_MPS;
+            Err(NoWalk {
+                reason: "route_too_long",
+                pause: PLAN_AGAIN.max(Duration::from_secs_f64(walk_s)),
+            })
         } else if !can_board_from(&hospital, position_of(route.projected_goal), goal) {
-            Err("exit_off_navmesh")
+            Err("exit_off_navmesh".into())
         } else {
             Ok(Walk { target, route_m })
         }
