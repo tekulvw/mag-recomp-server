@@ -270,6 +270,7 @@ impl<W: Write> Engine<W> {
             world_epoch: None,
             bot_registry: Default::default(),
             bot_crews: Default::default(),
+            bot_gunners: Default::default(),
             bot_perception: Default::default(),
             bot_cover: Default::default(),
             bot_spawn_routes: Default::default(),

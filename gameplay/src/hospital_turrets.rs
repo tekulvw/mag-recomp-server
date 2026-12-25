@@ -293,6 +293,27 @@ impl Runtime {
         self.grant = None;
     }
 
+    pub(crate) fn primary_item(&self) -> Option<u16> {
+        self.items[0]
+    }
+
+    pub(crate) fn secondary_item(&self) -> Option<u16> {
+        self.items[1]
+    }
+
+    pub(crate) fn version(&self) -> u8 {
+        self.version
+    }
+
+    /// Where the gun points and what its gunner has loaded, as clients were
+    /// told last.
+    pub(crate) fn shown(&self) -> Fields {
+        Fields {
+            primary: self.grant.as_ref().and_then(|grant| grant.primary),
+            ..self.aim
+        }
+    }
+
     pub(crate) fn yaw(&self) -> Option<f32> {
         self.aim.yaw.map(|yaw| yaw.radians())
     }
@@ -585,6 +606,24 @@ impl<W: Write> Engine<W> {
                 .then_some(grant)
             }
         }
+    }
+
+    /// The guns bots hold now: the turret, the bot and its life.
+    pub(crate) fn bot_held_guns(&self) -> Vec<(u16, u16, u32)> {
+        self.bunker_world
+            .iter()
+            .flat_map(|world| &world.hospital_turrets)
+            .filter(|(_, turret)| turret.held_by_bot())
+            .filter_map(
+                |(&index, _)| match self.hospital_gunner_grant(index)?.gunner {
+                    Gunner::Bot {
+                        index: bot,
+                        generation,
+                    } => Some((index, bot, generation)),
+                    Gunner::Player { .. } => None,
+                },
+            )
+            .collect()
     }
 
     pub(crate) fn revoke_inactive_hospital_turrets(&mut self) {

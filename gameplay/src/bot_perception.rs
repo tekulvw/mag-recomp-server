@@ -579,6 +579,10 @@ impl World {
         }
         self.pending.push(sound);
     }
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> &[Sound] {
+        &self.pending
+    }
     fn clear(&mut self) {
         self.minds.clear();
         self.pending.clear();

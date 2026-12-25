@@ -71,7 +71,7 @@ impl Policy {
         }
         Ok(())
     }
-    fn within_range(&self, distance: f64, weapon_range: f64) -> bool {
+    pub(super) fn within_range(&self, distance: f64, weapon_range: f64) -> bool {
         distance.is_finite()
             && weapon_range.is_finite()
             && weapon_range > 0.
@@ -86,7 +86,7 @@ impl Policy {
         let (_, angle) = turn(yaw, wanted, 0.);
         angle <= self.acquisition_fov_degrees.to_radians() * 0.5
     }
-    fn accuracy_at(&self, distance: f64, weapon_range: f64) -> u16 {
+    pub(super) fn accuracy_at(&self, distance: f64, weapon_range: f64) -> u16 {
         if !self.within_range(distance, weapon_range) {
             return 0;
         }
@@ -283,10 +283,10 @@ pub(crate) struct Actor {
 
 impl Actor {
     /// Where shots aim and leave from: the torso at this body's height.
-    fn torso(&self) -> [f64; 3] {
+    pub(super) fn torso(&self) -> [f64; 3] {
         [self.feet[0], self.feet[1] + self.height * 0.6, self.feet[2]]
     }
-    fn bounds(&self) -> Bounds {
+    pub(super) fn bounds(&self) -> Bounds {
         Bounds::body(
             self.feet,
             bot_physics::Body {
@@ -358,10 +358,10 @@ fn safe_for(bot: &WorldBot, allow_owned_walk: bool, held: bool) -> bool {
         && !bot.drop_reroute
         && (standing || bot.traffic_yield.is_none())
 }
-fn length(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn length(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
 }
-fn intersects(from: [f64; 3], to: [f64; 3], bounds: Bounds) -> bool {
+pub(super) fn intersects(from: [f64; 3], to: [f64; 3], bounds: Bounds) -> bool {
     let mut lo: f64 = 0.;
     let mut hi: f64 = 1.;
     for i in 0..3 {
@@ -490,7 +490,7 @@ fn visit_order(bots: &BTreeMap<u16, WorldBot>, cursor: u16) -> Vec<u16> {
         bots[&id].firearm.target.is_some()
     })
 }
-fn order_engaged_first(
+pub(super) fn order_engaged_first(
     ids: impl Iterator<Item = u16>,
     cursor: u16,
     engaged: impl Fn(u16) -> bool,
@@ -507,7 +507,7 @@ fn order_engaged_first(
 }
 // Character pitch pack operation is statically crosschecked against original
 // retail0x61fde0..0x61fe60; see docs/BOT-FIREARMS.md for provenance and limits.
-fn deferred(reason: &str) -> bool {
+pub(super) fn deferred(reason: &str) -> bool {
     matches!(
         reason,
         "perception_budget" | "geometry_query_budget" | "body_query_budget"
@@ -537,7 +537,7 @@ fn turn(yaw: f64, wanted: f64, maximum: f64) -> (f64, f64) {
         (delta - moved).abs(),
     )
 }
-fn accurate(id: u16, generation: u32, shot: u64, threshold: u16) -> bool {
+pub(super) fn accurate(id: u16, generation: u32, shot: u64, threshold: u16) -> bool {
     let mut x =
         (u64::from(id) << 32) ^ u64::from(generation) ^ shot.wrapping_mul(0x9e3779b97f4a7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);

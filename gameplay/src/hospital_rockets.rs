@@ -681,6 +681,15 @@ pub(crate) mod tests {
         Fixture::new().load().unwrap()
     }
 
+    /// [`synthetic_catalog`] with `item` as every faction's rocket.
+    pub(crate) fn catalog_with_secondary(item: u16) -> Catalog {
+        let mut catalog = synthetic_catalog();
+        for variant in &mut catalog.variants {
+            variant.secondary_item_id = item;
+        }
+        catalog
+    }
+
     fn encode(value: &Value) -> Vec<u8> {
         serde_json::to_vec(value).unwrap()
     }

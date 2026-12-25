@@ -1,0 +1,1263 @@
+//! SYNTHETIC gunners at a bunker's gun: what they shoot at, what a shot does,
+//! and what clients see of the gun. Weapon, muzzle and geometry are invented.
+use super::*;
+use crate::{
+    bot_seats::tests::{at, clear_queue, fixture, life, position, records, stand, turret},
+    bot_shots::tests::armed,
+    dynamic_collision::Pose,
+    hospital_turret_wire::decode_objects,
+    human_kill_reward_tests as rewards,
+    replication::BitReader,
+    retail_combat::hospital_primary_tests::mounted_gun,
+};
+use std::sync::Arc;
+
+type World = Engine<Vec<u8>>;
+
+/// The gun of the fixtures: hospital 5 at (20, 1.5, 20), pointing along +z.
+const GUN: u16 = 5;
+const TURRET: u16 = 4;
+const MAGAZINE: u8 = 30;
+/// On the floor 30 m ahead of the gun's muzzle.
+const AHEAD: [f32; 3] = [21.25, 0., 50.];
+/// Out of the gun's arc.
+const BEHIND: [f32; 3] = [20., 0., -40.];
+
+/// A flat floor with `boxes` on it, all of it verified ground.
+fn arena(map: &str, boxes: &[([f64; 3], [f64; 3])]) -> collision::CollisionWorld {
+    let floor = [[-300., -1., -300.], [300., 0., 300.]];
+    solid(map, &[&[(floor[0], floor[1])], boxes].concat())
+}
+
+/// `boxes` alone, with nothing around them.
+fn solid(map: &str, boxes: &[([f64; 3], [f64; 3])]) -> collision::CollisionWorld {
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for (low, high) in boxes {
+        let first = vertices.len();
+        for corner in 0..8 {
+            vertices
+                .push([0, 1, 2].map(|axis| if corner >> axis & 1 == 0 { low } else { high }[axis]));
+        }
+        for face in [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ] {
+            let [a, b, c, d] = face.map(|corner: usize| first + corner);
+            triangles.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    collision::CollisionWorld::from_bytes(
+        json!({
+            "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+            "metadata":{"map_name":map,"build":"synthetic",
+                "coverage":"provisional","provenance":["synthetic"],"unknowns":[],
+                "physics_regions":[{"min":[-301.,-5.,-301.],"max":[301.,60.,301.],
+                    "ground_verified":true,"obstacles_verified":true,"provenance":["synthetic"]}]},
+            "instances":[{"id":"arena","triangles":triangles,"vertices_xyz":vertices}]
+        })
+        .to_string()
+        .as_bytes(),
+        Default::default(),
+    )
+    .unwrap()
+}
+
+/// The rifle and an armour that holds back part of a hit, with the gun `row`.
+fn items(row: Option<Value>) -> Arc<item_catalog::ItemCatalog> {
+    let (raw, mut combat) = rewards::combat_fixture_documents(false, 0., 0., None, true, false);
+    combat["armor"]["3"]["rating"] = json!(2.);
+    combat["armor"]["3"]["prevention"] = json!(0.25);
+    combat["armor"]["3"]["coverage"] = json!([1., 1., 1., 1.]);
+    if let Some(row) = row {
+        combat["bullets"]["4"] = row;
+    }
+    let blast = rewards::synthetic_blast_rules();
+    let items = item_catalog::ItemCatalog::from_value_for_application(raw, blast, 20231).unwrap();
+    rewards::finish_combat_fixture(items, &combat)
+}
+
+/// Policy whose hits only the spread of the gun decides.
+fn sharp(policy: &mut Policy) {
+    policy.enabled = true;
+    policy.accuracy_per_mille = 1000;
+    policy.far_accuracy_per_mille = 1000;
+}
+
+fn policy(engine: &mut World) -> &mut Policy {
+    let config = engine.bot_registry.config.as_mut().unwrap();
+    &mut config.firearms
+}
+
+fn walk(engine: &mut World, to: [f32; 3]) {
+    let actor = engine.active.as_mut().unwrap();
+    let origin = player_tracking::PositionOrigin::ServerSpawn;
+    actor.tracking.server_position(position(to), origin, 3);
+}
+
+/// Hospital 5 with a bot at its gun since second 1, the player, an enemy, on
+/// foot [`AHEAD`] and the enemy bot out of the arc. The queue is empty.
+fn manned() -> (World, u16, u16) {
+    let (mut engine, bot, player) = armed();
+    engine.collision_world = Some(arena(engine.map_name(), &[]));
+    engine.item_catalog = items(Some(mounted_gun()));
+    sharp(policy(&mut engine));
+    walk(&mut engine, AHEAD);
+    let actor = engine.active.as_mut().unwrap();
+    let CharacterLife::Alive { generation, .. } = actor.life else {
+        panic!("the fixture's player lives");
+    };
+    actor.life = CharacterLife::Alive {
+        generation,
+        health_quarter_points: 400,
+    };
+    stand(&mut engine, bot + 1, BEHIND);
+    engine.seat_bot(bot, GUN, 0, "test", at(1000), 1).unwrap();
+    clear_queue(&mut engine);
+    assert_eq!(engine.unusable_bunker_gun(GUN), None);
+    assert!(engine.gunners_may_fire(at(1000)).is_some());
+    (engine, bot, player)
+}
+
+/// Tick the gunners every 50 ms from `from` until before `to`.
+fn run(engine: &mut World, from: u64, to: u64) {
+    for ms in (from..to).step_by(50) {
+        engine.tick_bot_gunners(at(ms), 1).unwrap();
+    }
+}
+
+fn shots(engine: &World) -> Vec<Value> {
+    records(engine, "bot_gunner_shot")
+}
+
+fn blocks(engine: &World) -> Vec<String> {
+    records(engine, "bot_gunner_blocked")
+        .iter()
+        .map(|row| row["reason"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn health(engine: &World) -> u16 {
+    match engine.active.as_ref().unwrap().life {
+        CharacterLife::Alive {
+            health_quarter_points,
+            ..
+        } => health_quarter_points,
+        _ => 0,
+    }
+}
+
+/// Every turret row of the packets waiting for the player.
+fn shown(engine: &World) -> Vec<(u16, Fields)> {
+    let actor = engine.active.as_ref().unwrap();
+    actor
+        .pending_shared
+        .iter()
+        .flat_map(|packet| turret_rows(packet, engine.wire_profile))
+        .collect()
+}
+
+fn turret_rows(packet: &[u8], profile: wire_profile::WireProfile) -> Vec<(u16, Fields)> {
+    let mask = replication::ObjectUpdate::decode_with_profile(packet, profile)
+        .unwrap()
+        .header
+        .object_type_mask;
+    if mask != 1 << 13 {
+        return Vec::new();
+    }
+    let mut bits = BitReader::with_profile(packet, profile);
+    bits.position = profile.header_bits();
+    // An ownership row is not a turret's.
+    decode_objects(&mut bits)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| (row.index, row.fields))
+        .collect()
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let size = |v: [f64; 3]| length([0.; 3], v);
+    (0..3).map(|axis| a[axis] * b[axis]).sum::<f64>() / (size(a) * size(b))
+}
+
+fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|axis| a[axis] - b[axis])
+}
+
+fn point(row: &Value) -> [f64; 3] {
+    [0, 1, 2].map(|axis| row[axis].as_f64().unwrap())
+}
+
+fn time(row: &Value) -> u64 {
+    row["timestamp_ms"].as_u64().unwrap()
+}
+
+/// The way the barrel points when clients are shown `fields`.
+fn barrel(engine: &World, fields: Fields) -> ([f64; 3], [f64; 3]) {
+    let gun = engine.bunker_gun(GUN).unwrap();
+    let (from, rotation) = muzzle_pose(
+        gun.body,
+        gun.muzzle,
+        fields.yaw.unwrap().radians(),
+        fields.pitch.unwrap().radians(),
+    )
+    .unwrap();
+    (from, rotate(rotation, [0., 0., 1.]))
+}
+
+#[test]
+fn the_aim_points_the_muzzle_at_the_target() {
+    let node = |position_xyz| hospital_rockets::MuzzleNode {
+        position_xyz,
+        rotation_xyzw: [0., 0., 0., 1.],
+    };
+    let turned = |[x, y, z]: [f64; 3], angle: f64| {
+        let (sin, cos) = (angle / 2.).sin_cos();
+        [x * sin, y * sin, z * sin, cos]
+    };
+    let muzzle = Muzzle {
+        root: node([0.1, 0.2, -0.3]),
+        yaw: hospital_rockets::MuzzleNode {
+            position_xyz: [0., 1.1, 0.2],
+            rotation_xyzw: turned([0., 1., 0.], -0.4),
+        },
+        pitch: node([0.3, 0.6, 0.1]),
+        firepoint: node([0.9, 0.25, 0.7]),
+    };
+    // Turned, and on a slope.
+    let rotation = unit(multiply(
+        turned([0., 1., 0.], 2.1),
+        turned([1., 0., 0.], 0.15),
+    ))
+    .unwrap();
+    let body = BunkerTransform {
+        position: position([12., 3., -7.]),
+        rotation_xyzw: rotation.map(|part| part as f32),
+    };
+    let mut checked = 0;
+    for yaw in [-60, -42, -25, -8, 0, 11, 37, 60] {
+        for (pitch, distance) in [(-30, 9.), (-14, 120.), (0, 25.), (6, 60.), (10, 14.)] {
+            let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+            let (from, turn) = muzzle_pose(body, muzzle, yaw as f32, pitch as f32).unwrap();
+            let target = ahead(from, turn, [0., 0., 1.], distance);
+            let (found_yaw, found_pitch) = turret_aim(body, muzzle, target).unwrap();
+            assert!((found_yaw - yaw).abs() < 0.01 && (found_pitch - pitch).abs() < 0.01);
+            let (from, turn) =
+                muzzle_pose(body, muzzle, found_yaw as f32, found_pitch as f32).unwrap();
+            let aligned = dot(rotate(turn, [0., 0., 1.]), minus(target, from));
+            assert!(aligned > 0.9999, "{yaw} {pitch} {distance}: {aligned}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 40);
+    // A barrel that rests at an angle is not one these angles describe.
+    let mut bent = muzzle;
+    bent.firepoint.rotation_xyzw = turned([1., 0., 0.], 0.2);
+    assert_eq!(
+        turret_aim(body, bent, [0.; 3]),
+        Err("unsupported_turret_muzzle_rotation")
+    );
+}
+
+#[test]
+fn angles_round_to_the_nearest_wire_step_and_refuse_overflow() {
+    let yaw = |radians| Yaw::from_radians(radians).map(Yaw::packed);
+    let pitch = |radians| Pitch::from_radians(radians).map(Pitch::packed);
+    assert_eq!(yaw(0.), Ok(0));
+    assert_eq!(yaw(-0.0), Ok(0));
+    assert_eq!(yaw(-0.4 / 128.), Ok(0), "no negative zero");
+    assert_eq!(yaw(3.4 / 128.), Ok(3));
+    assert_eq!(yaw(3.6 / 128.), Ok(4));
+    assert_eq!(yaw(-3.6 / 128.), Ok(1 << 10 | 4));
+    assert_eq!(yaw(1023.4 / 128.), Ok(1023));
+    assert_eq!(pitch(-10.2 / 256.), Ok(1 << 9 | 10));
+    assert_eq!(pitch(511.4 / 256.), Ok(511));
+    for steps in [1023.6, -1023.6, f64::NAN, f64::INFINITY] {
+        assert_eq!(yaw(steps / 128.), Err("hospital_turret_yaw_out_of_range"));
+    }
+    for steps in [511.6, -511.6, f64::NAN, f64::NEG_INFINITY] {
+        let refused = Err("hospital_turret_pitch_out_of_range");
+        assert_eq!(pitch(steps / 256.), refused);
+    }
+    for step in -1023..=1023 {
+        let radians = f64::from(step) / 128.;
+        let shown = Yaw::from_radians(radians).unwrap().radians();
+        assert_eq!(f64::from(shown), radians);
+    }
+}
+
+#[test]
+fn a_gunner_hits_a_visible_enemy_with_the_turrets_own_damage() {
+    let (mut engine, bot, player) = manned();
+    run(&mut engine, 1000, 2600);
+    let shots = shots(&engine);
+    assert!(!shots.is_empty());
+    let hits: Vec<_> = shots.iter().filter(|shot| shot["hit"] == true).collect();
+    assert!(!hits.is_empty(), "{shots:?}");
+    for shot in &shots {
+        assert_eq!(shot["object_index"], json!(bot));
+        assert_eq!(shot["generation"], json!(life(&engine, bot)));
+        assert_eq!(shot["bunker_index"], json!(GUN));
+        assert_eq!(shot["target"], json!(player));
+        assert_eq!(shot["weapon_item"], json!(TURRET));
+    }
+    // 25 HP less a rating of 2, less a quarter: never the rifle's 40.
+    let each = (25. - 2.) * 0.75;
+    for hit in &hits {
+        assert_eq!(hit["amount_hp"], json!(each));
+    }
+    // Health is told in quarter points, and each hit is rounded on its own.
+    let lost = f64::from(400 - health(&engine)) / 4.;
+    assert!((lost - each * hits.len() as f64).abs() <= 0.25 * hits.len() as f64);
+    let after = shots.last().unwrap()["health_after"].as_u64().unwrap();
+    assert_eq!(after, u64::from(health(&engine)));
+    let damage = engine.active.as_ref().unwrap().last_damage;
+    assert_eq!(damage.last_attacker, 0x0380_0000 | u32::from(bot));
+}
+
+#[test]
+fn it_reacts_and_turns_no_faster_than_the_policy() {
+    let (mut engine, _, _) = manned();
+    // 45 degrees to the side, so half a second of turning at 90 degrees/s.
+    walk(&mut engine, [50., 0., 50.]);
+    policy(&mut engine).reaction_ms = 300;
+    run(&mut engine, 1000, 3000);
+    let first = time(&shots(&engine)[0]);
+    assert!((1450..=1650).contains(&first), "{first}");
+    let mut before = 0.;
+    for (_, fields) in shown(&engine) {
+        let yaw = fields.yaw.unwrap().radians();
+        // At most 100 ms of turning between two updates, and a step's rounding.
+        assert!((yaw - before).abs() <= 90_f32.to_radians() * 0.15 + 1. / 128.);
+        before = yaw;
+    }
+
+    // Straight ahead only the reaction counts.
+    let (mut engine, _, _) = manned();
+    policy(&mut engine).reaction_ms = 1300;
+    run(&mut engine, 1000, 2300);
+    assert!(shots(&engine).is_empty());
+    run(&mut engine, 2300, 2400);
+    assert_eq!(shots(&engine).len(), 1);
+}
+
+#[test]
+fn the_hit_chance_of_the_policy_counts() {
+    let (mut engine, _, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    run(&mut engine, 1000, 6000);
+    assert!(shots(&engine).len() > 10);
+    assert!(shots(&engine).iter().all(|shot| shot["hit"] == false));
+    assert_eq!(health(&engine), 400);
+}
+
+#[test]
+fn it_holds_fire_outside_arc_or_range_or_behind_cover() {
+    // Where a body stands so that the gun must turn `degrees` to it.
+    let beside = |degrees: f64, distance: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [
+            (21.25 + distance * sin) as f32,
+            0.,
+            (20.125 + distance * cos) as f32,
+        ]
+    };
+    let fired = |place: [f32; 3], boxes: &[([f64; 3], [f64; 3])]| {
+        let (mut engine, _, _) = manned();
+        engine.collision_world = Some(arena(engine.map_name(), boxes));
+        walk(&mut engine, place);
+        run(&mut engine, 1000, 4000);
+        let fired = !shots(&engine).is_empty();
+        assert_eq!(fired, blocks(&engine).is_empty() && fired);
+        (fired, blocks(&engine).first().cloned())
+    };
+    assert_eq!(fired(AHEAD, &[]), (true, None));
+    // The muzzle is off the axis, so the angle is not quite the gun's own.
+    assert_eq!(fired(beside(57., 60.), &[]), (true, None));
+    assert_eq!(fired(beside(-59., 60.), &[]), (true, None));
+    assert_eq!(fired(beside(62.5, 60.), &[]), (false, None));
+    assert_eq!(fired(beside(-64., 60.), &[]), (false, None));
+    assert_eq!(fired(BEHIND, &[]), (false, None));
+    // Too steep below the gun, and up on a roof.
+    assert_eq!(fired(beside(0., 8.), &[]), (false, None));
+    let [x, _, z] = beside(0., 20.);
+    assert_eq!(fired([x, 13., z], &[]), (true, None));
+    assert_eq!(fired([x, 16., z], &[]), (false, None));
+    assert_eq!(fired(beside(0., 119.), &[]), (true, None));
+    assert_eq!(fired(beside(0., 121.), &[]), (false, None));
+    let wall = ([15., 0., 35.], [30., 6., 36.]);
+    let blocked = Some("world_blocked".to_owned());
+    assert_eq!(fired(AHEAD, &[wall]), (false, blocked));
+}
+
+/// Engine whose placed structures the sight lines see: none yet.
+fn with_structures(engine: &mut World) -> &mut domination_structural_world::SequenceCollisionState {
+    let mut donor = hospital_rocket_runtime::tests::tick_fixture();
+    engine.domination_gameplay = donor.domination_gameplay.take();
+    let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+    state.filter_rows[collision::PROJECTILE_QUERY_LAYER] = 1 << 22 | 1 << 17;
+    &mut state.collisions
+}
+
+#[test]
+fn a_structure_or_a_teammate_in_the_line_holds_its_fire() {
+    let (mut engine, _, _) = manned();
+    let wall = solid("synthetic", &[([-5., 0., 0.], [5., 6., 1.])]);
+    with_structures(&mut engine).synthetic_structure_mesh(3, Pose::at([21., 0., 35.]), wall, None);
+    run(&mut engine, 1000, 4000);
+    assert!(shots(&engine).is_empty());
+    assert_eq!(blocks(&engine)[0], "structure_blocked");
+    // Destroyed, it hides nobody.
+    with_structures(&mut engine);
+    run(&mut engine, 4000, 6000);
+    assert!(!shots(&engine).is_empty());
+
+    let (mut engine, bot, _) = manned();
+    let mate = bot_seats::tests::crewmate(&mut engine, bot);
+    stand(&mut engine, mate, [21.25, 0.9, 40.]);
+    run(&mut engine, 1000, 4000);
+    assert!(shots(&engine).is_empty());
+    assert_eq!(blocks(&engine)[0], "body_blocked");
+}
+
+#[test]
+fn someone_stepping_into_the_line_stops_the_fire_at_once() {
+    let (mut engine, bot, _) = manned();
+    let mate = bot_seats::tests::crewmate(&mut engine, bot);
+    run(&mut engine, 1000, 2100);
+    let before = shots(&engine).len();
+    assert!(before > 0);
+    stand(&mut engine, mate, [21.25, 0.9, 40.]);
+    run(&mut engine, 2100, 2700);
+    assert_eq!(shots(&engine).len(), before);
+
+    // A player who gets behind a wall is not followed through it, and is a new
+    // target when it comes out: the gunner needs its reaction again.
+    let (mut engine, _, _) = manned();
+    run(&mut engine, 1000, 2100);
+    let before = shots(&engine).len();
+    let wall = ([15., 0., 35.], [30., 6., 36.]);
+    engine.collision_world = Some(arena(engine.map_name(), &[wall]));
+    run(&mut engine, 2100, 2500);
+    let aimed = engine.bot_gunners.guns[&GUN].yaw;
+    walk(&mut engine, [35., 0., 50.]);
+    run(&mut engine, 2500, 3500);
+    assert_eq!(engine.bot_gunners.guns[&GUN].yaw, aimed);
+    engine.collision_world = Some(arena(engine.map_name(), &[]));
+    run(&mut engine, 3500, 4300);
+    assert_eq!(shots(&engine).len(), before);
+    run(&mut engine, 4300, 5500);
+    assert!(shots(&engine).len() > before);
+}
+
+#[test]
+fn it_never_fires_at_vehicles_seated_people_teammates_or_the_downed() {
+    let quiet = |change: fn(&mut World, u16)| {
+        let (mut engine, bot, _) = manned();
+        change(&mut engine, bot);
+        run(&mut engine, 1000, 4000);
+        assert!(shots(&engine).is_empty());
+        assert!(blocks(&engine).is_empty());
+    };
+    // Its own side.
+    quiet(|engine, _| {
+        let own = engine.spawn_catalog.as_ref().unwrap().for_squad(17);
+        engine.active.as_mut().unwrap().squad_catalog = Arc::new(own.unwrap());
+    });
+    // In a seat: the vehicle it is in is no target either.
+    quiet(|engine, _| {
+        let actor = engine.active.as_mut().unwrap();
+        actor.mounted_bunker = Some(6);
+        actor.mounted_seat = Some(1);
+    });
+    quiet(|engine, _| {
+        engine.active.as_mut().unwrap().ground_seat = Some(ground_seats::PassengerSeat {
+            vehicle_index: 3,
+            seat: 0,
+        });
+    });
+    quiet(|engine, bot| {
+        walk(engine, BEHIND);
+        stand(engine, bot + 1, AHEAD);
+        let enemy = engine.bot_registry.bots.get_mut(&(bot + 1)).unwrap();
+        enemy.seat = Some(character_seats::BotSeat {
+            seat: seated_death::SeatIdentity::Bunker {
+                index: Some(6),
+                seat: 1,
+            },
+            since: at(0),
+        });
+    });
+    // Dead, downed and not in the world yet.
+    quiet(|engine, _| engine.active.as_mut().unwrap().life = CharacterLife::AwaitingFirstSpawn);
+    quiet(|engine, _| engine.active.as_mut().unwrap().entered_game = false);
+    quiet(|engine, bot| {
+        walk(engine, BEHIND);
+        stand(engine, bot + 1, AHEAD);
+        // What a downed bot is: no health, but not dead.
+        engine.bot_registry.bots.get_mut(&(bot + 1)).unwrap().health = 0;
+    });
+}
+
+#[test]
+fn a_downed_enemy_is_left_alone() {
+    let (engine, bot, _) = manned();
+    let mut engine = engine
+        .with_incapacitation_rules(incapacitation_tests::rules())
+        .unwrap();
+    walk(&mut engine, BEHIND);
+    stand(&mut engine, bot + 1, AHEAD);
+    engine.bot_registry.bots.get_mut(&(bot + 1)).unwrap().health = 60;
+    let mut now = 1000;
+    while engine.bot_registry.bots[&(bot + 1)].downed.is_none() {
+        run(&mut engine, now, now + 50);
+        now += 50;
+        assert!(now < 20_000, "never downed");
+    }
+    let fired = shots(&engine).len();
+    run(&mut engine, now, now + 4000);
+    assert_eq!(shots(&engine).len(), fired);
+    assert!(engine.bot_registry.bots[&(bot + 1)].downed.is_some());
+}
+
+#[test]
+fn it_fires_in_bursts_and_reloads_at_the_loaded_schedule() {
+    let (mut engine, _, _) = manned();
+    // Nobody dies in this one.
+    policy(&mut engine).accuracy_per_mille = 0;
+    run(&mut engine, 1000, 12_000);
+    let shots: Vec<_> = shots(&engine).iter().map(time).collect();
+    let gaps: Vec<_> = shots.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    // A tick is 50 ms, so 0.12 s between shots is three ticks.
+    assert!(gaps.iter().all(|&gap| gap >= 120), "{gaps:?}");
+    assert_eq!(gaps.iter().min(), Some(&150));
+    let mut start = shots[0];
+    let mut bursts = 1;
+    for pair in shots.windows(2) {
+        if pair[1] - pair[0] >= 750 {
+            assert!(pair[0] < start + 1000, "a burst lasts a second at most");
+            assert!(pair[1] >= start + 1800, "and is followed by a pause");
+            start = pair[1];
+            bursts += 1;
+        }
+    }
+    assert!(bursts >= 5);
+
+    // 29 shots, and then the reload.
+    let (mut engine, _, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    let mut previous = MAGAZINE;
+    let mut reload = None;
+    for ms in (1000..16_000).step_by(50) {
+        run(&mut engine, ms, ms + 50);
+        let state = &engine.bot_gunners.guns[&GUN];
+        match (reload, state.reload_until) {
+            (None, Some(_)) => {
+                assert_eq!((previous, state.ammo), (2, 1));
+                reload = Some(ms);
+            }
+            (Some(begun), None) => {
+                assert_eq!(ms - begun, 600);
+                assert_eq!(state.ammo, MAGAZINE);
+                return;
+            }
+            _ => {}
+        }
+        previous = state.ammo;
+    }
+    panic!("never reloaded");
+}
+
+#[test]
+fn every_shot_lowers_the_published_ammunition_and_it_never_reaches_zero() {
+    let (mut engine, _, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    let version = turret(&engine, GUN).version();
+    let mut last = MAGAZINE;
+    let mut lowest = MAGAZINE;
+    let mut refills = 0;
+    let mut fired = 0;
+    for ms in (1000..14_000).step_by(50) {
+        clear_queue(&mut engine);
+        run(&mut engine, ms, ms + 50);
+        let shots = shots(&engine);
+        let shot = shots.get(fired).cloned();
+        fired = shots.len();
+        let rows = shown(&engine);
+        assert!(rows.len() <= 1, "one update of a gun per tick");
+        if ms == 1000 {
+            let first = rows[0].1.primary.unwrap();
+            assert_eq!((first.ammo_count, first.reloading), (MAGAZINE, false));
+        }
+        let Some((index, fields)) = rows.first() else {
+            assert!(shot.is_none(), "a shot nobody was told of");
+            continue;
+        };
+        assert_eq!(*index, GUN);
+        let item = fields.primary.unwrap();
+        assert_eq!(
+            (item.inventory_update_id, item.gear_slot, item.ammo_pool),
+            (version, 0, 0)
+        );
+        if let Some(shot) = shot {
+            assert_eq!(item.ammo_count, last - 1);
+            assert_eq!(shot["magazine"], json!(item.ammo_count));
+            // Shown in the same update: the way the shot went.
+            let (from, way) = barrel(&engine, *fields);
+            let went = minus(point(&shot["aim_endpoint"]), point(&shot["origin"]));
+            let most = (SPREAD_DEGREES + 0.5).to_radians().cos();
+            assert!(dot(way, went) >= most, "{shot}");
+            assert!(length(from, point(&shot["origin"])) < 0.02);
+        } else if item.ammo_count != last {
+            assert_eq!((last, item.ammo_count), (1, MAGAZINE), "refilled at one");
+            refills += 1;
+        }
+        assert_eq!(item.reloading, item.ammo_count == 1);
+        last = item.ammo_count;
+        lowest = lowest.min(last);
+    }
+    assert!(refills > 0);
+    assert_eq!(lowest, 1);
+}
+
+#[test]
+fn a_kill_is_credited_to_the_bot_with_the_turret_as_weapon() {
+    for human in [true, false] {
+        let (mut engine, bot, player) = manned();
+        let victim = if human { player } else { bot + 1 };
+        if human {
+            let actor = engine.active.as_mut().unwrap();
+            let CharacterLife::Alive { generation, .. } = actor.life else {
+                unreachable!()
+            };
+            actor.life = CharacterLife::Alive {
+                generation,
+                health_quarter_points: 100,
+            };
+        } else {
+            walk(&mut engine, BEHIND);
+            stand(&mut engine, victim, AHEAD);
+            let enemy = engine.bot_registry.bots.get_mut(&victim).unwrap();
+            enemy.health = 100;
+            enemy.damage.health_quarter_points = 100;
+        }
+        let mut messages = Vec::new();
+        for ms in (1000..12_000).step_by(50) {
+            messages.extend(engine.tick_bot_gunners(at(ms), 1).unwrap());
+        }
+        let deaths = records(&engine, "bot_firearm_death_planned");
+        assert_eq!(deaths.len(), 1, "human {human}");
+        let notice = &deaths[0]["notification"];
+        assert_eq!(notice["attacker"], json!(bot));
+        assert_eq!(notice["defender"], json!(victim));
+        assert_eq!(notice["weapon_item"], json!(TURRET));
+        // The shot that killed it names its credit, and none came after it.
+        let shots = shots(&engine);
+        let last = shots.last().unwrap();
+        assert_eq!(last["health_after"], json!(0));
+        assert!(last["bot_firearm_kd"].is_array(), "{last}");
+        assert_eq!(engine.bot_registry.bots[&bot].firearm_kd.kills, 1);
+        if human {
+            assert!(matches!(
+                engine.active.as_ref().unwrap().life,
+                CharacterLife::AwaitingRespawn { .. }
+            ));
+        } else {
+            let bots = &engine.bot_registry.bots;
+            assert_eq!(
+                (bots[&victim].health, bots[&victim].firearm_kd.deaths),
+                (0, 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_yielding_bot_does_not_fire_and_starts_a_new_reaction_when_back() {
+    let (mut engine, bot, _) = manned();
+    run(&mut engine, 1000, 2500);
+    let before = shots(&engine).len();
+    assert!(before > 0);
+    engine.seat_bot(bot, GUN, 3, "test", at(2500), 1).unwrap();
+    run(&mut engine, 2500, 5000);
+    assert_eq!(shots(&engine).len(), before);
+    assert!(engine.bot_gunners.guns.is_empty());
+    engine.seat_bot(bot, GUN, 0, "test", at(5000), 1).unwrap();
+    run(&mut engine, 5000, 5800);
+    assert_eq!(shots(&engine).len(), before);
+    run(&mut engine, 5800, 6300);
+    assert!(shots(&engine).len() > before);
+}
+
+/// Everything a shot or a turn of the gun changes.
+fn gun_state(engine: &World) -> impl PartialEq + std::fmt::Debug + use<> {
+    let actor = engine.active.as_ref().unwrap();
+    (
+        engine.bot_gunners.guns.clone(),
+        turret(engine, GUN).clone(),
+        health(engine),
+        actor.pending_shared.len(),
+        actor.pending_notifications.len(),
+    )
+}
+
+#[test]
+fn a_failed_record_keeps_ammunition_health_and_aim() {
+    let (mut engine, _, _) = manned();
+    // One damaging shot is enough to see that a failed one does none.
+    let mut now = 1000;
+    while shots(&engine).iter().all(|shot| shot["hit"] == false) {
+        run(&mut engine, now, now + 50);
+        now += 50;
+        assert!(now < 10_000, "never hit");
+    }
+    let mut failures = 0;
+    for ms in (now..now + 3000).step_by(50) {
+        let limit = engine.max_log;
+        let before = gun_state(&engine);
+        engine.max_log = engine.written;
+        let failed = engine.tick_bot_gunners(at(ms), 1);
+        engine.max_log = limit;
+        if let Err(error) = failed {
+            assert_eq!(error, "log_limit_reached");
+            assert_eq!(gun_state(&engine), before);
+            failures += 1;
+            break;
+        }
+    }
+    assert_eq!(failures, 1);
+}
+
+#[test]
+fn a_recipient_with_a_full_queue_misses_aim_but_is_not_evicted() {
+    let (mut engine, _, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    run(&mut engine, 1000, 1050);
+    let actor = engine.active.as_mut().unwrap();
+    // Just over half: what is left is for updates it cannot do without.
+    let full = actor.shared_queue_limit / 2 + 1;
+    actor.pending_shared.clear();
+    actor.pending_shared.extend(vec![Vec::new(); full]);
+    run(&mut engine, 1050, 4000);
+    assert!(!shots(&engine).is_empty());
+    let actor = engine.active.as_mut().unwrap();
+    assert_eq!(actor.pending_shared.len(), full);
+    assert!(!actor.replication_backlogged);
+
+    // With room again it gets the whole state at once, even if the gun rests.
+    actor.pending_shared.clear();
+    walk(&mut engine, BEHIND);
+    let state = engine.bot_gunners.guns[&GUN].clone();
+    run(&mut engine, 4000, 4050);
+    let rows = shown(&engine);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, GUN);
+    assert_eq!(rows[0].1.primary.unwrap().ammo_count, state.ammo);
+    assert_eq!(rows[0].1, turret(&engine, GUN).shown());
+    clear_queue(&mut engine);
+    run(&mut engine, 4050, 5000);
+    assert!(shown(&engine).is_empty(), "once");
+}
+
+#[test]
+fn without_a_loaded_muzzle_or_weapon_row_the_turret_is_not_manned() {
+    type Change = fn(&mut World);
+    let no_schedule: Change = |engine| {
+        let mut row = mounted_gun();
+        row.as_object_mut().unwrap().remove("firearm");
+        engine.item_catalog = items(Some(row));
+    };
+    let cases: [(&str, Change); 5] = [
+        ("turret_muzzle_missing", |engine| {
+            engine.hospital_rockets = None;
+        }),
+        ("turret_muzzle_missing", |engine| {
+            let other = hospital_rockets::tests::catalog_with_secondary(77);
+            engine.hospital_rockets = Some(Arc::new(other));
+        }),
+        ("unsupported_hospital_primary_bullet", |engine| {
+            engine.item_catalog = items(None);
+        }),
+        ("unsupported_firearm_schedule", no_schedule),
+        ("unsupported_turret_magazine", |engine| {
+            let mut row = mounted_gun();
+            row["magazine_capacity"] = json!(1);
+            engine.item_catalog = items(Some(row));
+        }),
+    ];
+    for (reason, change) in cases {
+        let (mut engine, _) = fixture(2);
+        change(&mut engine);
+        for ms in [1000, 1050, 9000] {
+            engine.tick_bot_crews(at(ms), 1).unwrap();
+        }
+        let mut found: Vec<_> = records(&engine, "bot_crew_unavailable")
+            .iter()
+            .map(|row| {
+                assert_eq!(row["reason"], json!(reason));
+                row["bunker_index"].as_u64().unwrap()
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, [5, 6], "{reason}: once for each turret");
+        assert!(engine.bot_registry.bots.values().all(|bot| !bot.crew_walk));
+        // A bot put there all the same sits still.
+        let bot = *engine.bot_registry.bots.keys().next().unwrap();
+        engine.seat_bot(bot, GUN, 0, "test", at(9000), 1).unwrap();
+        run(&mut engine, 9000, 12_000);
+        assert!(shots(&engine).is_empty());
+        engine.unseat_bot(bot, "test", at(12_000), 1).unwrap();
+    }
+    let (mut engine, _) = fixture(2);
+    engine.tick_bot_crews(at(1000), 1).unwrap();
+    assert!(records(&engine, "bot_crew_unavailable").is_empty());
+}
+
+#[test]
+fn a_match_that_ends_while_a_gunner_fires_ends_the_fire() {
+    let ends: [fn(&mut World); 4] = [
+        |engine| {
+            engine.match_terminal = Some(match_flow::MatchTerminal {
+                world_id: 1,
+                match_id: "synthetic-ending".into(),
+                reason: "synthetic".into(),
+                reservation_ids: Vec::new(),
+            });
+        },
+        |engine| engine.match_started = false,
+        |engine| policy(engine).enabled = false,
+        |engine| engine.active.as_mut().unwrap().ready_for_updates = false,
+    ];
+    for end in ends {
+        let (mut engine, _, _) = manned();
+        run(&mut engine, 1000, 2200);
+        let before = shots(&engine).len();
+        assert!(before > 0);
+        end(&mut engine);
+        run(&mut engine, 2200, 4000);
+        assert_eq!(shots(&engine).len(), before);
+        assert!(engine.bot_gunners.guns[&GUN].target.is_none());
+    }
+}
+
+#[test]
+fn whoever_takes_the_gun_over_finds_it_full_and_where_it_pointed() {
+    type Leave = fn(&mut World, u16);
+    let ways: [Leave; 3] = [
+        |engine, bot| engine.seat_bot(bot, GUN, 3, "test", at(2200), 1).unwrap(),
+        |engine, bot| {
+            engine.unseat_bot(bot, "test", at(2200), 1).unwrap();
+        },
+        |engine, bot| engine.release_bot_seat(bot, at(2200)).unwrap(),
+    ];
+    for leave in ways {
+        let (mut engine, bot, _) = manned();
+        policy(&mut engine).accuracy_per_mille = 0;
+        run(&mut engine, 1000, 2200);
+        let version = turret(&engine, GUN).version();
+        let aim = turret(&engine, GUN).shown();
+        assert!(aim.primary.unwrap().ammo_count < MAGAZINE);
+        // Even a client that takes no more ordinary updates is told.
+        let actor = engine.active.as_mut().unwrap();
+        actor.pending_shared.clear();
+        actor
+            .pending_shared
+            .extend(vec![Vec::new(); actor.shared_queue_limit - 1]);
+        let waiting = actor.pending_shared.len();
+        leave(&mut engine, bot);
+        let actor = engine.active.as_ref().unwrap();
+        let sent: Vec<_> = actor.pending_shared.iter().skip(waiting).collect();
+        // Before the update that empties the seat: after it, nobody holds the
+        // inventory the count belongs to.
+        let rows = turret_rows(sent[0], engine.wire_profile);
+        assert_eq!(rows.len(), 1);
+        let (index, fields) = rows[0];
+        assert_eq!(index, GUN);
+        assert_eq!((fields.yaw, fields.pitch), (aim.yaw, aim.pitch));
+        assert_eq!(fields.primary, Some(primary(version, MAGAZINE, false)));
+        assert!(sent.len() > 1);
+        assert_eq!(turret(&engine, GUN).shown().yaw, aim.yaw);
+        assert_eq!(turret(&engine, GUN).shown().primary, None);
+        // Nothing of the bot's reaches the gun after that.
+        clear_queue(&mut engine);
+        run(&mut engine, 2250, 4000);
+        assert!(shown(&engine).is_empty());
+    }
+}
+
+#[test]
+fn a_gun_taken_over_starts_from_where_it_points() {
+    let (mut engine, bot, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    walk(&mut engine, [50., 0., 50.]);
+    run(&mut engine, 1000, 3000);
+    let aim = turret(&engine, GUN).shown();
+    assert!(aim.yaw.unwrap().radians() > 0.7);
+    engine.unseat_bot(bot, "test", at(3000), 1).unwrap();
+    walk(&mut engine, BEHIND);
+    stand(&mut engine, bot, [15., 0., 20.]);
+    engine.seat_bot(bot, GUN, 0, "test", at(4000), 1).unwrap();
+    clear_queue(&mut engine);
+    run(&mut engine, 4000, 5000);
+    let rows = shown(&engine);
+    assert_eq!(rows.len(), 1, "it says what it has once, and waits");
+    assert_eq!((rows[0].1.yaw, rows[0].1.pitch), (aim.yaw, aim.pitch));
+    assert_eq!(rows[0].1.primary.unwrap().ammo_count, MAGAZINE);
+}
+
+#[test]
+fn a_late_joiner_sees_the_gun_as_it_is() {
+    let (mut engine, _, _) = manned();
+    run(&mut engine, 1000, 2600);
+    let now = turret(&engine, GUN).shown();
+    assert!(now.primary.unwrap().ammo_count < MAGAZINE);
+    let packets = engine.hospital_turret_late_join(at(2600)).unwrap();
+    let mut bits = BitReader::with_profile(&packets[0], engine.wire_profile);
+    bits.position = engine.wire_profile.header_bits();
+    assert_eq!(bits.read(1 + 16).unwrap(), 1 << 16 | u32::from(GUN));
+    let mut found = Fields::default();
+    for field in 0..25 {
+        if bits.read(1).unwrap() == 0 {
+            continue;
+        }
+        if field == 10 {
+            // The inventory the bot was granted.
+            assert_eq!(
+                bits.read(8).unwrap(),
+                u32::from(turret(&engine, GUN).version())
+            );
+            for _ in 0..3 {
+                if bits.read(1).unwrap() != 0 {
+                    bits.read(12).unwrap();
+                }
+            }
+        } else {
+            assert!(found.read_present(field, &mut bits).unwrap());
+        }
+    }
+    assert_eq!(found, now);
+}
+
+/// One Turret (21) of a 2.12 client's update: slot, yaw, pitch, ammunition and
+/// whether it reloads. None: the update holds no turret.
+fn client_turret(packet: &[u8], engine: &World) -> Option<(u32, u32, u32, u32, u32)> {
+    let map = &engine.v212.as_ref().unwrap().config().indices;
+    let done = protocol_v212::live_objects::to_v212(packet, 1, u32::MAX, map);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    assert!(done.ahead.is_none());
+    let mut bits = BitReader::with_profile(&done.bytes, engine.wire_profile);
+    bits.position = 16 + 32 + 32 + 16;
+    let mask = bits.read(23).unwrap();
+    bits.read(32).unwrap();
+    if mask & 1 << 21 == 0 {
+        return None;
+    }
+    // The bunker the gun belongs to, with nothing changed.
+    assert_eq!(mask, 1 << 21 | 1 << 14);
+    assert_eq!(bits.read(1 + 16).unwrap(), 1 << 16 | u32::from(GUN));
+    assert_eq!(bits.read(16 + 1).unwrap(), 0);
+    assert_eq!(bits.read(1).unwrap(), 1);
+    let slot = bits.read(16).unwrap();
+    assert_eq!(bits.read(3).unwrap(), 0, "active, owner, turret_owner");
+    assert_eq!(bits.read(1).unwrap(), 1);
+    let yaw = bits.read(11).unwrap();
+    assert_eq!(bits.read(1).unwrap(), 1);
+    let pitch = bits.read(10).unwrap();
+    assert_eq!(bits.read(2).unwrap(), 1, "no inventory, a primary");
+    assert_eq!(bits.read(8 + 5 + 2).unwrap() >> 7, 3, "the grant's version");
+    let ammo = bits.read(8).unwrap();
+    let reloading = bits.read(1).unwrap();
+    assert_eq!(bits.read(2 + 1).unwrap(), 0, "nothing else, and the end");
+    Some((slot, yaw, pitch, ammo, reloading))
+}
+
+#[test]
+fn a_v212_client_sees_the_gun_turn_and_its_count_fall() {
+    let (mut engine, _, _) = manned();
+    policy(&mut engine).accuracy_per_mille = 0;
+    walk(&mut engine, [40., 0., 50.]);
+    run(&mut engine, 1000, 2800);
+    let engine = &engine;
+    let actor = engine.active.as_ref().unwrap();
+    let seen: Vec<_> = actor
+        .pending_shared
+        .iter()
+        .filter_map(|packet| client_turret(packet, engine))
+        .collect();
+    assert!(seen.iter().all(|row| row.0 == 2 * u32::from(GUN)));
+    assert_eq!((seen[0].1, seen[0].3), (0, u32::from(MAGAZINE)));
+    let last = seen.last().unwrap();
+    // To the right and down: the sign bit is clear in both.
+    assert!(last.1 > 60 && last.1 < 1 << 10, "yaw {}", last.1);
+    assert!(last.2 > 0 && last.2 < 1 << 9, "pitch {}", last.2);
+    assert_eq!(last.3, u32::from(MAGAZINE) - shots(engine).len() as u32);
+    for pair in seen.windows(2) {
+        assert!(pair[0].1 <= pair[1].1, "it turns one way");
+        assert!(pair[0].3 - pair[1].3 <= 1, "no count is left out");
+    }
+}
+
+#[test]
+fn a_gun_that_does_not_move_is_sent_to_nobody() {
+    let (mut engine, _, _) = manned();
+    walk(&mut engine, BEHIND);
+    run(&mut engine, 1000, 1050);
+    clear_queue(&mut engine);
+    run(&mut engine, 1050, 9000);
+    assert!(engine.active.as_ref().unwrap().pending_shared.is_empty());
+    // A target that keeps moving is shown ten times a second at most.
+    policy(&mut engine).reaction_ms = 10_000;
+    for ms in (9000..12_000).step_by(50) {
+        walk(&mut engine, [21.25 + (ms - 9000) as f32 / 200., 0., 50.]);
+        run(&mut engine, ms, ms + 50);
+    }
+    let sent = shown(&engine).len();
+    assert!((8..=30).contains(&sent), "{sent}");
+}
+
+#[test]
+fn the_bunkers_own_walls_do_not_stop_its_gun_but_hide_what_is_behind_them() {
+    let (mut engine, bot, _) = manned();
+    // Shaped as the bunkers are: a body under the gun with a parapet behind the
+    // muzzle's back and to both sides, and the seat inside.
+    let bunker = solid(
+        "synthetic",
+        &[
+            ([-3., -1.5, -4.], [3., 1.6, 1.5]),
+            ([-3., 1.6, -4.], [3., 3.4, -3.4]),
+            ([-3., 1.6, -3.4], [-2.6, 3.4, 1.]),
+            ([2.6, 1.6, -3.4], [3., 3.4, 1.]),
+        ],
+    );
+    let sequences = with_structures(&mut engine);
+    sequences.synthetic_hospital_mesh(GUN, Pose::at([20., 1.5, 20.]), bunker);
+    run(&mut engine, 1000, 2600);
+    assert!(!shots(&engine).is_empty(), "{:?}", blocks(&engine));
+    // To the side the parapet is in the way of whoever stands low behind it.
+    engine.writer.clear();
+    walk(&mut engine, BEHIND);
+    stand(&mut engine, bot + 1, [43., 0., 34.]);
+    run(&mut engine, 2600, 5000);
+    assert!(shots(&engine).is_empty());
+    assert_eq!(blocks(&engine)[0], "structure_blocked");
+}
+
+#[test]
+fn a_guns_own_barrel_in_the_bunkers_shape_does_not_stop_it() {
+    // The bunkers' shapes hold the gun as it stands at rest. Turned to the
+    // side, the muzzle is beside that barrel and fires past where it was.
+    let barrel = ([1.1, 2.3, -0.5], [1.4, 2.7, 0.1]);
+    for (place, boxes) in [
+        ([60., 0., 60.], vec![barrel]),
+        ([-20., 0., 60.], vec![barrel]),
+        (AHEAD, vec![barrel]),
+        // A gun that rests turned away sees whoever it could turn to.
+        (AHEAD, vec![([0.9, 2.3, -0.9], [1.1, 2.7, -0.3])]),
+    ] {
+        let (mut engine, _, _) = manned();
+        let sequences = with_structures(&mut engine);
+        let bunker = solid("synthetic", &boxes);
+        sequences.synthetic_hospital_mesh(GUN, Pose::at([20., 1.5, 20.]), bunker);
+        walk(&mut engine, place);
+        if boxes[0] != barrel {
+            run(&mut engine, 1000, 1050);
+            engine.bot_gunners.guns.get_mut(&GUN).unwrap().yaw = 1.;
+        }
+        run(&mut engine, 1050, 4000);
+        assert!(
+            !shots(&engine).is_empty(),
+            "{place:?} {:?}",
+            blocks(&engine)
+        );
+    }
+    // What stands farther from the muzzle than the barrel is long still counts,
+    // and so does the map right at it.
+    let (mut engine, _, _) = manned();
+    let sequences = with_structures(&mut engine);
+    let shield = solid("synthetic", &[([0., 2., 1.2], [3., 3., 1.3])]);
+    sequences.synthetic_hospital_mesh(GUN, Pose::at([20., 1.5, 20.]), shield);
+    run(&mut engine, 1000, 3000);
+    assert!(shots(&engine).is_empty());
+    assert_eq!(blocks(&engine)[0], "structure_blocked");
+    let (mut engine, _, _) = manned();
+    let post = ([21., 3., 20.4], [21.5, 5., 20.5]);
+    engine.collision_world = Some(arena(engine.map_name(), &[post]));
+    run(&mut engine, 1000, 3000);
+    assert!(shots(&engine).is_empty());
+    assert_eq!(blocks(&engine)[0], "world_blocked");
+}
+
+#[test]
+fn all_gunners_together_stay_within_the_ray_budget() {
+    let (mut engine, bot, _) = manned();
+    let mate = bot_seats::tests::crewmate(&mut engine, bot);
+    // Every candidate of both guns is hidden, so every look costs four rays.
+    let wall = ([-100., 0., 47.], [100., 9., 48.]);
+    engine.collision_world = Some(arena(engine.map_name(), &[wall]));
+    walk(&mut engine, [22., 0., 60.]);
+    let enemy = engine.bot_registry.bots[&(bot + 1)].clone();
+    for index in 100..130 {
+        let mut one = enemy.clone();
+        one.target.object_index = index;
+        engine.bot_registry.bots.insert(index, one);
+        stand(&mut engine, index, [f32::from(index) - 90., 0., 62.]);
+    }
+    engine.seat_bot(mate, 6, 0, "test", at(1000), 1).unwrap();
+    // Out in the open behind all of the others.
+    engine.bot_registry.bots.insert(140, enemy);
+    engine
+        .bot_registry
+        .bots
+        .get_mut(&140)
+        .unwrap()
+        .target
+        .object_index = 140;
+    stand(&mut engine, 140, [21.25, 35., 110.]);
+    run(&mut engine, 1000, 6000);
+    let shots = shots(&engine);
+    assert!(!shots.is_empty(), "the looks never got to it");
+    assert!(shots.iter().all(|shot| shot["target"] == json!(140)));
+}
+
+#[test]
+fn an_enemy_of_the_gunner_hears_its_shots() {
+    let (mut engine, bot, _) = manned();
+    engine.set_bot_perception_override(Some(true));
+    engine.tick_bot_perception(at(950), 1).unwrap();
+    run(&mut engine, 1000, 2000);
+    let heard = engine.bot_perception.pending();
+    assert!(heard.iter().any(|sound| sound.source == bot
+        && sound.kind == bot_perception::SoundKind::Firearm
+        && sound.path_end.is_some()));
+}
+
+#[test]
+fn without_a_bot_at_a_gun_nothing_is_done() {
+    let (mut engine, bot, _) = manned();
+    engine.unseat_bot(bot, "test", at(1000), 1).unwrap();
+    clear_queue(&mut engine);
+    let written = engine.written;
+    run(&mut engine, 1050, 4000);
+    assert_eq!(engine.written, written);
+    assert!(engine.active.as_ref().unwrap().pending_shared.is_empty());
+}
+
+/// [`manned`] with the player on the gunner's side and the enemy bot [`AHEAD`].
+fn manned_for_a_teammate() -> (World, u16) {
+    let (mut engine, bot, _) = manned();
+    let own = engine.spawn_catalog.as_ref().unwrap().for_squad(16);
+    engine.active.as_mut().unwrap().squad_catalog = Arc::new(own.unwrap());
+    walk(&mut engine, [10., 0., 0.]);
+    stand(&mut engine, bot + 1, AHEAD);
+    (engine, bot)
+}
+
+#[test]
+fn a_player_who_takes_the_gun_in_mid_burst_gets_all_of_it() {
+    let (mut engine, bot) = manned_for_a_teammate();
+    policy(&mut engine).accuracy_per_mille = 0;
+    run(&mut engine, 1000, 2200);
+    let version = turret(&engine, GUN).version();
+    let aim = turret(&engine, GUN).shown();
+    assert!(aim.primary.unwrap().ammo_count < MAGAZINE);
+    clear_queue(&mut engine);
+    bot_crews::tests::board(&mut engine, GUN, 0, 2200);
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(
+        (actor.mounted_bunker, actor.mounted_seat),
+        (Some(GUN), Some(0))
+    );
+    let order: Vec<_> = actor.pending_shared.iter().cloned().collect();
+    // The gun, full and still; the bot out of its seat; the player into it.
+    let rows: Vec<_> = order
+        .iter()
+        .map(|packet| turret_rows(packet, engine.wire_profile))
+        .collect();
+    assert_eq!(rows[0].len(), 1);
+    assert_eq!((rows[0][0].1.yaw, rows[0][0].1.pitch), (aim.yaw, aim.pitch));
+    let full = Some(primary(version, MAGAZINE, false));
+    assert_eq!(rows[0][0].1.primary, full);
+    assert!(rows[1..].iter().all(Vec::is_empty));
+    let seats: Vec<_> = order[1..]
+        .iter()
+        .filter_map(|packet| seated_death::tests::decode(packet, engine.wire_profile))
+        .collect();
+    let last = seats.last().unwrap();
+    assert_eq!(
+        last.bunker.map(|(index, _, owner)| (index, owner)),
+        Some((GUN, 0))
+    );
+    assert_eq!(last.inventory, Some(version + 1));
+    // The bot, now a passenger, does nothing more to it.
+    let fired = shots(&engine).len();
+    let held = turret(&engine, GUN).clone();
+    clear_queue(&mut engine);
+    run(&mut engine, 2250, 5000);
+    assert_eq!(shots(&engine).len(), fired);
+    assert_eq!(*turret(&engine, GUN), held);
+    assert!(shown(&engine).is_empty());
+    assert!(engine.bot_registry.bots[&bot].seat.is_some());
+}
+
+#[test]
+fn two_guns_share_a_kill() {
+    let (engine, bot, _) = manned();
+    let mut engine = engine
+        .with_firearm_assist_rules(firearm_assists::Rules {
+            schema_version: 1,
+            application_id: 20231,
+            assist_timeout_ms: 60_000,
+        })
+        .unwrap();
+    let mate = bot_seats::tests::crewmate(&mut engine, bot);
+    engine.seat_bot(mate, 6, 0, "test", at(1000), 1).unwrap();
+    walk(&mut engine, BEHIND);
+    stand(&mut engine, bot + 1, [30., 0., 75.]);
+    engine.bot_registry.bots.get_mut(&(bot + 1)).unwrap().health = 400;
+    run(&mut engine, 1000, 15_000);
+    let shots = shots(&engine);
+    let hit = |by: u16| {
+        let mut hits = shots.iter().filter(|shot| shot["hit"] == true);
+        hits.any(|shot| shot["object_index"] == json!(by))
+    };
+    assert!(hit(bot) && hit(mate), "both hit it");
+    let last = shots.last().unwrap();
+    assert_eq!(last["health_after"], json!(0));
+    let killer = last["object_index"].as_u64().unwrap() as u16;
+    let other = if killer == bot { mate } else { bot };
+    let bots = &engine.bot_registry.bots;
+    assert_eq!(
+        (
+            bots[&killer].firearm_kd.kills,
+            bots[&other].firearm_kd.kills
+        ),
+        (1, 0)
+    );
+    assert!(
+        last["firearm_assists"]
+            .to_string()
+            .contains(&other.to_string()),
+        "{last}"
+    );
+    let notices = records(&engine, "bot_firearm_death_planned");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["notification"]["attacker"], json!(killer));
+    assert_eq!(notices[0]["notification"]["weapon_item"], json!(TURRET));
+}
+
+#[test]
+fn a_wrecked_turret_falls_silent() {
+    let (mut engine, _, _) = manned();
+    run(&mut engine, 1000, 2100);
+    let fired = shots(&engine).len();
+    assert!(fired > 0);
+    clear_queue(&mut engine);
+    structures::domination_bunker_seat_tests::destroy_hospital(&mut engine, GUN);
+    run(&mut engine, 2100, 4000);
+    assert_eq!(shots(&engine).len(), fired);
+    assert!(shown(&engine).is_empty());
+}

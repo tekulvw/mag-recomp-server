@@ -35,7 +35,7 @@ fn turret_primary() -> RetailBulletProfile {
 
 /// The bot of [`fixture`] and its player, now an enemy of the bot 5 m ahead of
 /// it. Both carry the synthetic rifle and armour.
-fn armed() -> (Engine<Vec<u8>>, u16, u16) {
+pub(crate) fn armed() -> (Engine<Vec<u8>>, u16, u16) {
     let (mut engine, bot) = fixture(2);
     let mut armed = human_kill_reward_tests::fixture().active.take().unwrap();
     engine.item_catalog = bot_firearm_items();

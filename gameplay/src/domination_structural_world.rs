@@ -2814,6 +2814,24 @@ impl SequenceCollisionState {
         );
     }
 
+    /// Hospital `index` standing at `pose` with `mesh` for a body.
+    pub(crate) fn synthetic_hospital_mesh(
+        &mut self,
+        index: u16,
+        pose: Pose,
+        mesh: collision::CollisionWorld,
+    ) {
+        self.hospitals.insert(
+            index,
+            SequenceSurface {
+                projectile: None,
+                pose,
+                mesh,
+            },
+        );
+        self.touch();
+    }
+
     pub(crate) fn synthetic_projectile_hospital(&mut self, index: u16, x: f64, digest: String) {
         let payload = json!({
             "format":"mag_collision_world", "schema_version":1, "coordinate_space":"world",
