@@ -2038,6 +2038,12 @@ impl<W: Write> Engine<W> {
             .and_then(|dialect| dialect.config().team_damage_scale)
             .map(protocol_v212::live::TeamDamageScale::get)
     }
+    /// The crews bots form (`MAG_GAMEPLAY_V212_BOT_CREWS`); none for v1.0.
+    pub fn v212_bot_crews(&self) -> protocol_v212::live::BotCrews {
+        self.v212
+            .map(|dialect| dialect.config().bot_crews)
+            .unwrap_or_default()
+    }
     /// The state a held Escalation point goes out in
     /// (`MAG_GAMEPLAY_V212_ESC_HELD_STATE`); the default for v1.0.
     pub(crate) fn v212_esc_held_state(&self) -> protocol_v212::live::EscHeldState {
@@ -3151,6 +3157,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_vehicle_wave_deadlines"] =
                         json!(config.vehicle_wave_deadlines);
                     configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
+                    configured["v212_bot_crews"] = json!(config.bot_crews.describe());
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
                     configured["v212_ground_create_fields"] =

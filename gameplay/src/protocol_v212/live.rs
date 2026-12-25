@@ -110,6 +110,11 @@ pub const ORDER_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_ORDER_HOLD_MS";
 /// elsewhere). A rules file's `friendly_fire_multiplier` still wins (see
 /// [`LiveConfig::team_damage_scale`]).
 pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
+/// The vehicle and turret crews bots form, `,`-separated: `turrets` (bots man
+/// bunker turrets). Unset or empty: none. `escorts`, `apcs` and `rockets` are
+/// planned but not built, so they refuse startup, as unknown names do (see
+/// [`BotCrews`]).
+pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
 /// Test aid: Acquisition timed captures take this many seconds (the base
 /// before the capture modifier) instead of the objective's authored time.
 pub const DEV_ACQ_CAPTURE_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS";
@@ -315,8 +320,38 @@ pub struct LiveConfig {
     pub turret_wreck_wire: crate::structures::WreckWire,
     /// The state an Escalation point held after a capture goes out in.
     pub esc_held_state: EscHeldState,
+    /// The crews bots form ([`BOT_CREWS_ENV`]); none by default.
+    pub bot_crews: BotCrews,
     /// Test levers, all off by default.
     pub dev: DevLevers,
+}
+
+/// The crews bots form in a 2.12 world ([`BOT_CREWS_ENV`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BotCrews {
+    /// Bots man bunker turrets.
+    pub turrets: bool,
+}
+impl BotCrews {
+    /// Parses [`BOT_CREWS_ENV`] (unset or blank: no crews).
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        let mut crews = Self::default();
+        let Some(list) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(crews);
+        };
+        for name in list.split(',') {
+            match name.trim() {
+                "turrets" => crews.turrets = true,
+                "escorts" | "apcs" | "rockets" => return Err("v212_bot_crews_not_built"),
+                _ => return Err("unknown_v212_bot_crews"),
+            }
+        }
+        Ok(crews)
+    }
+    /// The crews switched on, for records.
+    pub fn describe(self) -> Vec<&'static str> {
+        self.turrets.then_some("turrets").into_iter().collect()
+    }
 }
 
 /// A teammate damage scale: finite and within 0..=1, so never NaN, which
@@ -609,6 +644,7 @@ impl Default for LiveConfig {
             team_damage_scale: None,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             esc_held_state: EscHeldState::Deactivated,
+            bot_crews: BotCrews::default(),
             dev: DevLevers::default(),
         }
     }
@@ -668,7 +704,20 @@ impl LiveConfig {
         .with_team_damage_scale(var(TEAM_DAMAGE_SCALE_ENV).as_deref())?
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
-        .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+        .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())?
+        .with_bot_crews(var(BOT_CREWS_ENV).as_deref())
+    }
+    /// Selects the crews bots form ([`BotCrews::parse`]). Call it after
+    /// [`Self::with_vehicles`]: turret crews need the `emplacement` and
+    /// `turret` families, or no client could show or take the gun.
+    pub fn with_bot_crews(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        let crews = BotCrews::parse(value)?;
+        let sent = self.indices.vehicles();
+        if crews.turrets && !(sent.emplacements() && sent.turrets()) {
+            return Err("v212_bot_crews_require_emplacement_and_turret");
+        }
+        self.bot_crews = crews;
+        Ok(self)
     }
     pub fn with_objective_field_overrides(
         mut self,

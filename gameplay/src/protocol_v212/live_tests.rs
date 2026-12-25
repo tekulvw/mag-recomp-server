@@ -1184,3 +1184,42 @@ fn the_order_hold_is_off_by_default_and_bounded() {
         Some("invalid_v212_order_hold")
     );
 }
+
+#[test]
+fn bot_crews_are_off_by_default_and_refuse_what_is_not_built() {
+    assert_eq!(LiveConfig::default().bot_crews, BotCrews::default());
+    let sent = || {
+        LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), None, None)
+            .unwrap()
+    };
+    for off in [None, Some(""), Some("  ")] {
+        assert!(!sent().with_bot_crews(off).unwrap().bot_crews.turrets);
+    }
+    assert!(
+        sent()
+            .with_bot_crews(Some(" turrets "))
+            .unwrap()
+            .bot_crews
+            .turrets
+    );
+    for (value, error) in [
+        ("escorts", "v212_bot_crews_not_built"),
+        ("turrets,apcs", "v212_bot_crews_not_built"),
+        ("rockets", "v212_bot_crews_not_built"),
+        ("turret", "unknown_v212_bot_crews"),
+        ("turrets,,", "unknown_v212_bot_crews"),
+        ("1", "unknown_v212_bot_crews"),
+    ] {
+        assert_eq!(
+            sent().with_bot_crews(Some(value)).err(),
+            Some(error),
+            "{value}"
+        );
+    }
+    // A client that is sent no turret could never show or take the gun.
+    assert_eq!(
+        LiveConfig::default().with_bot_crews(Some("turrets")).err(),
+        Some("v212_bot_crews_require_emplacement_and_turret")
+    );
+}

@@ -200,6 +200,33 @@ fn the_opt_in_alone_keeps_1740_worlds_byte_identical() {
 }
 
 #[test]
+fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
+    use crate::protocol_v212::{
+        OptIn,
+        live::{BotCrews, LiveConfig},
+    };
+    let turrets = BotCrews { turrets: true };
+    for (setting, protocol, crews, recorded) in [
+        (None, 1793, BotCrews::default(), Some(json!([]))),
+        (Some("turrets"), 1793, turrets, Some(json!(["turrets"]))),
+        (Some("turrets"), 1740, BotCrews::default(), None),
+    ] {
+        let mut engine = engine();
+        let config = LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), None, None)
+            .unwrap()
+            .with_bot_crews(setting)
+            .unwrap();
+        engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
+        assert_eq!(engine.v212_bot_crews(), BotCrews::default());
+        assert!(configure(&mut engine, Some(protocol)).ok);
+        assert_eq!(engine.v212_bot_crews(), crews, "{setting:?} {protocol}");
+        let configured = records(&engine, "match_configured");
+        assert_eq!(configured[0].get("v212_bot_crews"), recorded.as_ref());
+    }
+}
+
+#[test]
 fn a_212_world_joins_through_the_live_transcoder() {
     use crate::protocol_v212::{OptIn, first_match};
     let opt_in = OptIn::from_value(Some("1")).unwrap();
