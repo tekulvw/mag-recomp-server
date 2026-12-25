@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import runpy
 import sys
@@ -212,6 +213,11 @@ class VehicleRouteTests(unittest.TestCase):
         row, = project([line])
         self.assertEqual(row['points'][-4:], [[130.0, 10.0, 100.0], [134.1, 11.0, 100.0], [138.2, 12.0, 100.0],
                                               [142.3, 13.0, 100.0]])
+        # A gap of 35 m that would make seven steps of 5 m, some longer by the rounding of their points.
+        row, = project([{'name': 'T0V4-O1', 'points': [[100.0, 10.0, 100.0], [121.9, 10.0, 127.3]]}])
+        steps = [math.dist(a, b) for a, b in zip(row['points'], row['points'][1:])]
+        self.assertEqual(len(steps), 8)
+        self.assertLessEqual(max(steps), 5.0)
         self.refuses('too short', [{'name': 'T0V4-O1', 'points': [[100.0, 10.0, 100.0], [100.2, 10.0, 100.0]]}])
 
     def test_another_road_names_the_parked_vehicles_it_goes_round(self):
@@ -271,6 +277,18 @@ class VehicleRouteTests(unittest.TestCase):
         for placed in (wall('objective-31-1-0', 140.0), deck('objective-31-1-0', 131.0, 139.0)):
             with self.assertRaisesRegex(ValueError, 'T0V4-aside depends on objective 31'):
                 run(aside(104.1), [placed])
+        # The APC drives it, not the Escort the study's half extents are of: its row has the APC's body, which
+        # must fit past the parked 5 (3.45 m from the line) and past a wall 1.6 m beside the line.
+        wide = {**BODIES, APC: [1.8, 3.5]}
+        apc = project([road('P1a'), aside(104.5)], parked, chains, bodies=wide)[1]
+        self.assertEqual(apc['half_extents'], wide[APC])
+        near = ground([(0, 0, ESCORT, 100.0, 100.0), (4, 0, APC, 130.0, 100.0), (5, 0, APC, 149.0, 107.95)])
+        beside = [wall('objective-31-1-0', 146.0, sides=(106.1, 110.0))]
+        for catalog, placed, message in ((near, (), 'meets parked vehicle 5'),
+                                         (parked, beside, 'depends on objective 31')):
+            project([road('P1a'), aside(104.5)], catalog, chains, placed)
+            with self.assertRaisesRegex(ValueError, f'T0V4-aside {message}'):
+                project([road('P1a'), aside(104.5)], catalog, chains, placed, bodies=wide)
         # It reads neither goals nor chains.
         apc, = project([aside(104.1)], parked, goals())
         self.assertEqual(apc['goal'], 'aside')

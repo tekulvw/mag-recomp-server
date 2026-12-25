@@ -25,7 +25,8 @@ catalog parks them, the main road crosses and it does not. A `_parked` road must
 They have the size `--parked-body` gives for their spawn type, not that of the vehicle driven.
 
 An `aside` line moves a parked APC off the Escorts' roads. It ends at least 1 m clear of all of them
-in the study, meets no other parked vehicle and needs nothing destroyed or standing.
+in the study, meets no other parked vehicle and needs nothing destroyed or standing. Its body is the
+APC's own of `--parked-body`, not that of `--half-extents`.
 
 A road to a place, not to a delivery, whose last 2 m touch a structure ends short of it.
 """
@@ -52,7 +53,7 @@ ESCORT_NAME = re.compile(r'(P(\d)([ab]))n?(_alt)?')
 APC_NAME = re.compile(r'(T([01])V(\d+)-(bunker|aside|outer|mid|inner|O\d))(_parked|_alt)?')
 OBJECTIVE_LABEL = re.compile(r'objective-(\d+)(-.+)?')
 
-STEP_MIN_M, STEP_MAX_M = 0.5, 5.0  # As the worker checks them (`vehicle_routes.rs`).
+STEP_MIN_M, STEP_MAX_M = 0.5, 4.99  # The worker takes 0.5 to 5 m (`vehicle_routes.rs`); points are rounded.
 START_WITHIN_M = 3.0
 BODY_LOW_M, BODY_HIGH_M = 0.4, 2.0
 CARRY_M = 0.3  # How far a surface may be above or below the road and still be the road.
@@ -167,7 +168,7 @@ def spaced(points):
                 continue
             kept.pop()
             step = math.dist(kept[-1], point)
-        parts = math.ceil(step / STEP_MAX_M - 1e-9)
+        parts = math.ceil(step / STEP_MAX_M)
         last = kept[-1]
         kept += [[round(a + (b - a) * n / parts, 3) for a, b in zip(last, point)] for n in range(1, parts)]
         kept.append(point)
@@ -370,18 +371,19 @@ def project(study, ground, goals, placed, half, parked_bodies):
     rows = []
     for (vehicle, _), variants in sorted(roads.items(), key=lambda road: (road[0][0], road[1][0][0])):
         for alternative, (variant, (name, kind, goal, line)) in enumerate(sorted(variants.items())):
-            hit = parked_met(line, vehicle, parked, half)
+            # The study's body drives every road but the one aside, which is for the parked APC itself.
+            body = parked_bodies[SPAWN_TYPES['apc']] if goal == 'aside' else half
+            hit = parked_met(line, vehicle, parked, body)
             require(VARIANTS[variant] != '_parked' or not hit, f'{name} meets parked vehicle {min(hit, default=0)}')
-            needs = needs_of(name, line, half, structures)
+            needs = needs_of(name, line, body, structures)
             if goal == 'aside':
                 require(not hit, f'{name} meets parked vehicle {min(hit, default=0)}')
                 require(not needs, f'{name} depends on objective {needs[0]["objective"] if needs else 0}')
-                clear_of_the_roads(name, line, parked_bodies[SPAWN_TYPES[kind]], escorts,
-                                   parked_bodies.get(SPAWN_TYPES['escort'], half))
-            avoided = parked_met(variants[0][3], vehicle, parked, half) - hit
+                clear_of_the_roads(name, line, body, escorts, parked_bodies.get(SPAWN_TYPES['escort'], half))
+            avoided = parked_met(variants[0][3], vehicle, parked, body) - hit
             rows.append({'name': name, 'vehicle': vehicle, 'kind': kind, 'goal': goal, 'alternative': alternative,
                          'needs': needs, 'parked': sorted(avoided),
-                         'half_extents': list(half), 'points': line.points})
+                         'half_extents': list(body), 'points': line.points})
     return rows
 
 
