@@ -850,6 +850,7 @@ actor_effect_state! {
     created_bots: std::collections::BTreeSet<u16>,
     absent_frames: std::collections::VecDeque<u64>,
     missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
+    state_frames: std::collections::VecDeque<u64>,
     ordered_health_pending: bool,
     replication_backlogged: bool,
     mounted_seat: Option<u8>,
@@ -1035,6 +1036,7 @@ impl Candidate {
                 .checked_sub(actor.hospital_bootstrap.len())
                 .and_then(|ordinary| ordinary.checked_sub(actor.smoke_bootstrap.len()))
                 .and_then(|ordinary| ordinary.checked_sub(staged.absent_frames.len()))
+                .and_then(|ordinary| ordinary.checked_sub(staged.state_frames.len()))
                 .and_then(|ordinary| ordinary.checked_add(count))
                 .is_some_and(|total| total <= actor.shared_queue_limit);
             if staged.replication_backlogged || !fits {

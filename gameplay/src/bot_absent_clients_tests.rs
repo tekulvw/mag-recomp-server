@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     bot_crews::tests::{board, join},
-    bot_seats::tests::{at, crewmate, fixture, life},
+    bot_seats::tests::{arm, at, crewmate, fixture, life},
     replication::{BitReader, ObjectUpdate},
     seated_death::tests::decode,
 };
@@ -369,5 +369,52 @@ fn a_client_still_loading_the_hospital_ends_with_its_owner() {
             }
         }
         assert_eq!(owner, (now.owner, now.turret_owner), "seat {seat}");
+    }
+}
+
+/// The other way round: a player dies in a seat while the client is away, and
+/// a bot takes it.
+#[test]
+fn a_seat_that_passes_from_a_dead_player_to_a_bot_is_never_shown_twice() {
+    for (which, seat) in [(0, 0), (1, 2)] {
+        let (mut engine, bots, mut seen) = watched();
+        let bot = bots[which];
+        engine.unseat_bot(bot, "test", at(400), 1).unwrap();
+        let replies = board(&mut engine, 5, seat, 500);
+        deliver(&mut engine, &mut seen, replies);
+        // Dressed so that it can be hurt.
+        arm(&mut engine);
+        let armed = human_kill_reward_tests::fixture().active.take().unwrap();
+        let victim = actor(&mut engine, PLAYER);
+        victim.spawned_loadout = armed.spawned_loadout;
+        victim.current_inventory_handle = armed.current_inventory_handle;
+        assert_eq!(victim.mounted_seat, Some(seat as u8));
+        let CharacterLife::Alive { generation, .. } = victim.life else {
+            panic!("the player lives");
+        };
+        let target = acquisition_character_effects::Target {
+            character_id: 0x0380_0000 | u32::from(PLAYER),
+            generation,
+            world: victim.reservation.world,
+        };
+        let lethal = acquisition_character_effects::Request::VolumeLethal {
+            victim_vector: [0., 1., 0.],
+        };
+        let mut native = engine.owned_acquisition_characters();
+        let death = engine
+            .prepare_acquisition_character_effects(&[(target, lethal)], &native, at(9000))
+            .unwrap();
+        engine
+            .install_acquisition_character_effects(death, &mut native)
+            .unwrap();
+        assert_eq!(actor(&mut engine, PLAYER).mounted_seat, None);
+        engine
+            .seat_bot(bot, 5, seat as u8, "test", at(9100), 1)
+            .unwrap();
+        back(&mut engine, &mut seen, 9200);
+        let client = &seen[&WATCHER];
+        assert_eq!(client.seats[&PLAYER], None);
+        assert_eq!(client.seats[&bot], Some([13, 5, seat as u8]));
+        assert_eq!(client.guns[&5], bots[0]);
     }
 }

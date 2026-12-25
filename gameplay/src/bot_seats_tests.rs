@@ -562,7 +562,7 @@ fn a_failed_record_changes_nothing() {
 }
 
 /// Arm the bots, and let them fire at once, always missing.
-fn arm(engine: &mut Engine<Vec<u8>>) {
+pub(crate) fn arm(engine: &mut Engine<Vec<u8>>) {
     let armed = human_kill_reward_tests::fixture().active.take().unwrap();
     for bot in engine.bot_registry.bots.values_mut() {
         bot.target.loadout = armed.equipped_loadout().unwrap();
