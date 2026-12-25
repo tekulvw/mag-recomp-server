@@ -10,6 +10,10 @@
 {{- $medius := eq $component "medius" }}
 {{- $registry := and $medius (not (empty $root.Values.gameplayWorkers)) }}
 {{- $shutdown := $root.Values.gameplayShutdown | default dict }}
+{{- $metrics := $root.Values.metrics | default dict }}
+{{- if and $metrics.enabled (has (int $metrics.port) (list 10073 10471 10472 10474 10475 10476 10477 10478 31000 (ternary (int $root.Values.adminApi.port) 0 $root.Values.adminApi.enabled))) }}
+{{- fail "metrics.port must not reuse another listener's port" }}
+{{- end }}
 {{- $graceful := and (not $medius) (or (not (kindIs "invalid" $shutdown.drainSeconds)) (not (kindIs "invalid" $shutdown.receiptFlushSeconds))) }}
 ---
 apiVersion: apps/v1
@@ -226,6 +230,9 @@ spec:
             - {name: MAG_ADMIN_API_LISTEN, value: {{ printf "0.0.0.0:%d" (int $root.Values.adminApi.port) | quote }}}
             - {name: MAG_ADMIN_API_SECRET_FILE, value: /admin-api/secret}
             {{- end }}
+            {{- if and $main $metrics.enabled }}
+            - {name: MAG_METRICS_LISTEN, value: {{ printf "0.0.0.0:%d" (int $metrics.port) | quote }}}
+            {{- end }}
           ports:
             {{- if $main }}
             - {name: auth, containerPort: 10475, protocol: TCP}
@@ -238,6 +245,9 @@ spec:
             {{- end }}
             {{- if $root.Values.adminApi.enabled }}
             - {name: admin-api, containerPort: {{ int $root.Values.adminApi.port }}, protocol: TCP}
+            {{- end }}
+            {{- if $metrics.enabled }}
+            - {name: metrics, containerPort: {{ int $metrics.port }}, protocol: TCP}
             {{- end }}
             {{- else }}
             - {name: maps-auth, containerPort: 10471, protocol: TCP}
@@ -304,8 +314,14 @@ spec:
             - {name: WORKER_ID, value: {{ .id | quote }}}
             - {name: MATCH_PROFILES, value: {{ printf "/data/%s" .matchProfiles | quote }}}
             {{- end }}
+            {{- if $metrics.enabled }}
+            - {name: MAG_METRICS_LISTEN, value: {{ printf "0.0.0.0:%d" (int $metrics.port) | quote }}}
+            {{- end }}
           ports:
             - {name: bridge, containerPort: 31000, protocol: TCP}
+            {{- if $metrics.enabled }}
+            - {name: metrics, containerPort: {{ int $metrics.port }}, protocol: TCP}
+            {{- end }}
           startupProbe:
             {{- include "mag.listenerProbe" (dict "port" 31000) | nindent 12 }}
             periodSeconds: 2
