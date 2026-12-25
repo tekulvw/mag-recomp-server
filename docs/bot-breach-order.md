@@ -95,6 +95,40 @@ the squad's objective. Demolition teams leave out the defences that whole
 squads work now and take other structures. Their team size, team count, rest
 and give-up settings are unchanged.
 
+## Jobs for a road
+
+An Escort can only drive once the gates and barricades on its road are gone,
+and it needs them gone until it has passed. The lanes' plan does not promise
+that: it passes a defence by after `give_up_ms` and never returns to a
+repaired one. A breach job does. It names one vehicle, its team and the
+structures on its road, in road order.
+
+Nothing sets a job yet. The Escort crews will. Without one, nothing in this
+section runs and the squads act as described above.
+
+1. A job gets one squad at once: the one whose living bots are nearest, on
+   average, to the first obstacle that stands. It gets a second squad once the
+   road has been blocked for 90 s. Every job gets its first squad before any
+   job gets a second.
+2. A squad that follows its player's open order is never used. A squad led by
+   a player who gave none is used only when the team has no other squad free,
+   and is let go as soon as one is. Two jobs share a squad only while no other
+   is free. A squad that has a road is never the second one of another.
+3. The job's squads work the first obstacle on the road that stands now. There
+   is no give-up time. An obstacle repaired behind them is work again.
+4. When nothing on the road stands, the squads return to their lanes, but the
+   job stays. If an obstacle is repaired later, the job calls squads again and
+   its 90 s start anew.
+5. Otherwise a squad keeps its job until it has no bots left or its player
+   gives an order.
+6. The job ends when its vehicle is delivered or destroyed, when the match has
+   a result, or when it is cleared. A new match or map starts without jobs.
+
+A squad with a job works it instead of its lane, also when its lane has no
+objective left. It is left out when the lane's squads are spread over the
+defences. Demolition teams leave the obstacle to it. Breach jobs run whether
+or not the lanes' plan is enabled for the mode.
+
 ## Configuration
 
 The population file's `breach` object. Omitted fields use these defaults:
@@ -120,6 +154,15 @@ The population file's `breach` object. Omitted fields use these defaults:
   breaks. It carries the defences that broke this tick, with `reason`
   `destroyed` or `gave_up`, each lane's standing defences, and each squad's
   `lane_objective` and the defence `objective` it works instead.
+- `bot_road_breach`: one record per change of a breach job, with its
+  `vehicle_index` and an `event`:
+  - `opened`: a job for a road, with its `team` and `obstacles`.
+  - `assigned`, `second_squad`: a squad joins, with the `objective` it works.
+  - `released`: a squad leaves a blocked road, `unavailable` (no bots left, or
+    its player gave an order) or `relieved` (another squad is free).
+  - `broken`, `repaired`: an `objective` on the road fell or stands again.
+  - `cleared`: the job ended, with `reason` `delivered`, `destroyed`,
+    `match_over` or `released`. A new match or map drops jobs without a record.
 - `bot_objective_task` and `bot_squad_orders` show the defence as the
   squad's objective.
 
@@ -128,3 +171,7 @@ The population file's `breach` object. Omitted fields use these defaults:
 - Telling gates from barricades. Both are obstacles.
 - Attacking structures with weapons. Bots only plant charges.
 - Breaking defences in Sabotage.
+- Winning the ground around an obstacle first. A breach job sends at most two
+  squads, and they walk there bot by bot as they respawn. Where defenders
+  outnumber them at an obstacle, planters keep dying, and in headless runs one
+  barricade often took far longer than five minutes to fall.

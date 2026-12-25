@@ -195,6 +195,41 @@ fn a_book_only_replaces_the_lane_objective_it_was_computed_for() {
 }
 
 #[test]
+fn a_road_comes_before_the_lane_and_leaves_every_other_answer_alone() {
+    use crate::bot_road_breach::{Helper, Job};
+    let mut book = Book::default();
+    book.assigned.insert(0, (10, 30));
+    book.assigned.insert(1, (10, 31));
+    book.worked_since.insert(31, Duration::ZERO);
+    let answers = |book: &Book| {
+        let of = |s: u16| [10u16, 12].map(|lane| book.instead_of(s, lane));
+        ([0u16, 1, 2].map(of), book.attacked())
+    };
+    let before = answers(&book);
+    assert_eq!(before.0, [[Some(30), None], [Some(31), None], [None; 2]]);
+    book.jobs.set(Job {
+        vehicle: 4,
+        team: 0,
+        obstacles: vec![40],
+        since: Duration::ZERO,
+    });
+    // Nobody has taken the job yet.
+    assert_eq!(answers(&book), before);
+    let helper = Helper {
+        squad: 0,
+        team: 0,
+        human_order: false,
+        distance_m: 1.,
+    };
+    book.jobs.assign(&[helper], |_| true, Duration::ZERO);
+    let (of, attacked) = answers(&book);
+    assert_eq!(of, [[Some(40); 2], [Some(31), None], [None; 2]]);
+    assert_eq!(attacked, [31, 40].into());
+    book.jobs.clear(4);
+    assert_eq!(answers(&book), before);
+}
+
+#[test]
 fn reach_bounds_a_lanes_defences_and_reserves_keep_squads_on_the_capture() {
     let structures = [
         structure(30, 0., 150., Role::Obstacle),

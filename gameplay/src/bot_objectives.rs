@@ -1056,19 +1056,18 @@ impl<W: Write> Engine<W> {
     /// The objective a squad's bots work on now (its lane), if any.
     /// Domination squads follow the mode runtime's own current assignment,
     /// the one their human members see. While their lane's defences stand,
-    /// squads break those first (bot_breach).
+    /// squads break those first (bot_breach). A squad with a job on an
+    /// Escort's road works that, even once its lane is exhausted.
     pub(crate) fn bot_squad_lane(&self, squad: u16) -> Option<u16> {
         // Escalation squads follow their team's goals (bot_escalation_objectives).
         if self.bot_escalation_board().is_some() {
             return self.bot_escalation_goal(squad).map(|goal| goal.objective());
         }
-        self.bot_mode_lane(squad).map(|lane| {
-            self.bot_registry
-                .director
-                .breach
-                .instead_of(squad, lane)
-                .unwrap_or(lane)
-        })
+        let breach = &self.bot_registry.director.breach;
+        match self.bot_mode_lane(squad) {
+            Some(lane) => Some(breach.instead_of(squad, lane).unwrap_or(lane)),
+            None => breach.jobs.work_of(squad),
+        }
     }
     /// An objective's centre and the team that owns (defends) it. An
     /// Escalation point's owner changes with its captures; a neutral one has

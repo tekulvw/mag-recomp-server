@@ -1,0 +1,462 @@
+use super::*;
+
+const NOW: Duration = Duration::from_secs(1000);
+
+fn after(seconds: f64) -> Duration {
+    NOW + Duration::from_secs_f64(seconds)
+}
+fn job(vehicle: u16, obstacles: &[u16]) -> Job {
+    Job {
+        vehicle,
+        team: 0,
+        obstacles: obstacles.to_vec(),
+        since: NOW,
+    }
+}
+fn helper(squad: u16, distance_m: f64) -> Helper {
+    Helper {
+        squad,
+        team: 0,
+        human_order: false,
+        distance_m,
+    }
+}
+fn led(squad: u16, distance_m: f64) -> Helper {
+    Helper {
+        human_order: true,
+        ..helper(squad, distance_m)
+    }
+}
+/// The squads of a job, in the order they joined.
+fn squads(jobs: &Jobs, vehicle: u16) -> Vec<u16> {
+    jobs.roads[&vehicle].squads.clone()
+}
+fn events(jobs: &mut Jobs) -> Vec<String> {
+    jobs.changes
+        .drain(..)
+        .map(|c| c.record(NOW)["event"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn one_squad_at_once_and_a_second_after_ninety_seconds() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30, 32]));
+    let all = [helper(0, 50.), helper(1, 40.), helper(2, 60.)];
+    jobs.assign(&all, |_| true, NOW);
+    assert_eq!(squads(&jobs, 4), [1], "the nearest");
+    assert_eq!(events(&mut jobs), ["opened", "assigned"]);
+    jobs.assign(&all, |_| true, after(89.9));
+    assert_eq!(squads(&jobs, 4), [1]);
+    jobs.assign(&all, |_| true, after(90.));
+    assert_eq!(squads(&jobs, 4), [1, 0]);
+    assert_eq!(events(&mut jobs), ["second_squad"]);
+    // Never a third.
+    jobs.assign(&all, |_| true, after(1200.));
+    assert_eq!(squads(&jobs, 4), [1, 0]);
+    assert!(events(&mut jobs).is_empty(), "nothing said twice");
+}
+
+#[test]
+fn squads_of_the_other_team_never_help() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    let other = Helper {
+        team: 1,
+        ..helper(16, 1.)
+    };
+    jobs.assign(&[other], |_| true, NOW);
+    assert!(squads(&jobs, 4).is_empty());
+    assert_eq!(jobs.waited(4, after(5.)), Some(Duration::from_secs(5)));
+    jobs.assign(&[other, helper(0, 900.)], |_| true, after(6.));
+    assert_eq!(squads(&jobs, 4), [0]);
+}
+
+#[test]
+fn a_players_squad_comes_last_and_is_let_go_when_another_is_free() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    jobs.assign(&[led(0, 5.), helper(1, 500.)], |_| true, NOW);
+    assert_eq!(squads(&jobs, 4), [1]);
+    // A player takes the squad's lead and nobody else is there: it goes on.
+    jobs.assign(&[led(1, 5.)], |_| true, after(10.));
+    assert_eq!(squads(&jobs, 4), [1]);
+    // Another squad can do it now.
+    jobs.assign(&[led(1, 5.), helper(2, 500.)], |_| true, after(11.));
+    assert_eq!(squads(&jobs, 4), [2]);
+    assert_eq!(
+        events(&mut jobs),
+        ["opened", "assigned", "released", "assigned"]
+    );
+}
+
+#[test]
+fn the_first_standing_obstacle_of_the_road_is_worked_again_after_a_repair() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[32, 30]));
+    let all = [helper(0, 1.)];
+    assert_eq!(jobs.work_of(0), None);
+    jobs.assign(&all, |_| true, NOW);
+    assert_eq!(jobs.work_of(0), Some(32), "road order, not index order");
+    assert_eq!(jobs.work_of(1), None);
+    jobs.assign(&all, |o| o != 32, after(60.));
+    assert_eq!(jobs.work_of(0), Some(30));
+    // The defenders repair the one behind them.
+    jobs.assign(&all, |_| true, after(70.));
+    assert_eq!(jobs.work_of(0), Some(32));
+    assert_eq!(
+        events(&mut jobs),
+        ["opened", "assigned", "broken", "repaired"]
+    );
+}
+
+#[test]
+fn an_open_road_frees_its_squads_until_something_on_it_is_repaired() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30, 32]));
+    let all = [helper(0, 1.), helper(1, 2.)];
+    jobs.assign(&all, |_| true, NOW);
+    jobs.assign(&all, |_| false, after(80.));
+    assert_eq!(jobs.work_of(0), None);
+    assert!(squads(&jobs, 4).is_empty());
+    assert_eq!(jobs.waited(4, after(81.)), None, "nothing to wait for");
+    events(&mut jobs);
+    // Repaired while the squad walks away: the nearest is sent at once, and
+    // the second one 90 s later, not at once.
+    jobs.assign(&all, |o| o == 30, after(200.));
+    assert_eq!(jobs.work_of(0), Some(30));
+    assert_eq!(squads(&jobs, 4), [0]);
+    assert_eq!(jobs.waited(4, after(210.)), Some(Duration::from_secs(10)));
+    assert_eq!(events(&mut jobs), ["repaired", "assigned"]);
+    jobs.assign(&all, |o| o == 30, after(290.));
+    assert_eq!(squads(&jobs, 4), [0, 1]);
+}
+
+#[test]
+fn a_job_has_no_end_of_its_own() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    for second in 0..=1200 {
+        jobs.assign(&[helper(0, 1.)], |_| true, after(f64::from(second)));
+    }
+    assert_eq!(jobs.work_of(0), Some(30));
+    assert_eq!(
+        jobs.waited(4, after(1200.)),
+        Some(Duration::from_secs(1200))
+    );
+}
+
+#[test]
+fn two_jobs_share_a_squad_only_while_no_other_is_free() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    jobs.set(Job {
+        since: after(1.),
+        ..job(5, &[34])
+    });
+    jobs.assign(&[helper(0, 1.), helper(1, 900.)], |_| true, after(1.));
+    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![0], vec![1]));
+    // Squad 1 is emptied: squad 0 has both, the older job first.
+    jobs.assign(&[helper(0, 1.)], |_| true, after(100.));
+    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![0], vec![0]));
+    assert_eq!(jobs.work_of(0), Some(30));
+    // Another is free again: the younger job gets it.
+    let mut relieved = jobs.clone();
+    relieved.assign(&[helper(0, 1.), helper(1, 900.)], |_| true, after(101.));
+    assert_eq!(
+        (squads(&relieved, 4), squads(&relieved, 5)),
+        (vec![0], vec![1])
+    );
+    jobs.assign(&[helper(0, 1.)], |o| o == 34, after(101.));
+    assert_eq!(jobs.work_of(0), Some(34), "then the other");
+    // The first is repaired and so the younger one now: a player's squad is
+    // free to take it.
+    jobs.assign(&[helper(0, 1.), led(1, 900.)], |_| true, after(102.));
+    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![1], vec![0]));
+}
+
+#[test]
+fn every_job_gets_its_first_squad_before_any_gets_a_second() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    jobs.set(Job {
+        since: after(200.),
+        ..job(5, &[34])
+    });
+    jobs.assign(
+        &[helper(0, 1.), helper(1, 2.), helper(2, 3.)],
+        |_| true,
+        after(200.),
+    );
+    assert_eq!((squads(&jobs, 4), squads(&jobs, 5)), (vec![0, 2], vec![1]));
+}
+
+#[test]
+fn a_job_set_again_keeps_its_age_and_squads_while_an_obstacle_is_the_same() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30, 32]));
+    jobs.assign(&[helper(0, 1.)], |_| true, NOW);
+    events(&mut jobs);
+    // Every tick the same, or only what still stands.
+    for (second, obstacles) in [(10., vec![30, 32]), (20., vec![32])] {
+        jobs.set(Job {
+            since: after(second),
+            ..job(4, &obstacles)
+        });
+    }
+    assert_eq!(jobs.waited(4, after(20.)), Some(Duration::from_secs(20)));
+    assert_eq!(jobs.work_of(0), Some(32));
+    assert!(events(&mut jobs).is_empty());
+    // Another road: its own time, but the squad it has stays.
+    jobs.set(Job {
+        since: after(30.),
+        ..job(4, &[37])
+    });
+    assert_eq!(jobs.waited(4, after(30.)), Some(Duration::ZERO));
+    assert_eq!(jobs.work_of(0), Some(37));
+    assert_eq!(events(&mut jobs), ["opened"]);
+    // The same index for the other team is another job.
+    jobs.set(Job {
+        team: 1,
+        since: after(40.),
+        ..job(4, &[37])
+    });
+    assert_eq!(jobs.work_of(0), None);
+}
+
+#[test]
+fn a_cleared_job_leaves_nothing_behind() {
+    let mut jobs = Jobs::default();
+    jobs.set(job(4, &[30]));
+    jobs.assign(&[helper(0, 1.)], |_| true, NOW);
+    jobs.clear(4);
+    jobs.clear(4);
+    assert_eq!(jobs.work_of(0), None);
+    assert_eq!(jobs.waited(4, NOW), None);
+    assert_eq!(events(&mut jobs), ["opened", "assigned", "cleared"]);
+    assert!(jobs.is_idle());
+}
+
+// ---- Engine checks -------------------------------------------------------
+
+use crate::bot_armed_objectives::tests::{PLANTED, engine, plan_tick, records};
+
+const LANE: u16 = 11;
+const ESCORT: u16 = 4;
+/// PLANTED stands at (60, 60); squad 0 is nearer to it than squad 1.
+const SLOTS: [(u8, u16, f32, f32); 8] = [
+    (0, 0, 54., 60.),
+    (0, 0, 52., 60.),
+    (0, 1, 20., 60.),
+    (0, 1, 22., 60.),
+    (1, 16, 100., 60.),
+    (1, 16, 102., 60.),
+    (1, 17, 90., 90.),
+    (1, 17, 92., 90.),
+];
+
+fn on_road() -> Engine<Vec<u8>> {
+    let mut engine = engine(&SLOTS, true);
+    engine.bot_registry.director.breach.jobs.set(Job {
+        since: Duration::from_millis(100),
+        ..job(ESCORT, &[PLANTED])
+    });
+    engine
+}
+fn objective(engine: &Engine<Vec<u8>>, squad: u16) -> Option<u16> {
+    engine.bot_squad_current_objective(squad)
+}
+fn told(engine: &Engine<Vec<u8>>) -> Vec<Value> {
+    records(engine, "bot_road_breach")
+}
+
+#[test]
+fn the_nearest_squad_breaks_the_road_and_one_of_its_bots_goes_to_plant() {
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    assert_eq!(objective(&e, 0), Some(PLANTED));
+    assert_eq!(objective(&e, 1), Some(LANE));
+    assert_eq!(objective(&e, 16), Some(LANE), "the other side");
+    let planters = e.bot_registry.bots.values().filter(|b| b.task.operator);
+    assert_eq!(
+        planters
+            .filter(|b| b.task.objective == Some(PLANTED))
+            .count(),
+        1
+    );
+    assert_eq!(
+        e.bot_registry.director.breach.attacked(),
+        [PLANTED].into(),
+        "demolition teams leave it"
+    );
+    let told = told(&e);
+    assert_eq!(told[0]["event"], "opened");
+    assert_eq!(told[0]["obstacles"], json!([PLANTED]));
+    assert_eq!(told[1]["event"], "assigned");
+    assert_eq!(told[1]["squad_index"], 0);
+    assert_eq!(told[1]["objective"], PLANTED);
+    assert_eq!(told[1]["vehicle_index"], ESCORT);
+    assert_eq!(told.len(), 2);
+}
+
+#[test]
+fn a_squad_whose_own_lane_is_done_still_does_its_job() {
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    assert_eq!(e.bot_squad_lane(0), Some(PLANTED));
+    e.objective_catalog = None;
+    assert_eq!(e.bot_mode_lane(0), None);
+    assert_eq!(e.bot_squad_lane(0), Some(PLANTED));
+    assert_eq!(e.bot_squad_lane(1), None);
+}
+
+#[test]
+fn a_squad_with_a_players_order_is_left_to_it() {
+    let mut e = on_road();
+    let order = |e: &mut Engine<Vec<u8>>| {
+        e.bot_registry.director.squad_orders.ordered.insert(0);
+    };
+    order(&mut e);
+    e.refresh_road_jobs(Duration::from_millis(100), 1).unwrap();
+    assert_eq!(e.bot_registry.director.breach.jobs.work_of(0), None);
+    assert_eq!(
+        e.bot_registry.director.breach.jobs.work_of(1),
+        Some(PLANTED)
+    );
+    // An order given to a squad that has a job already.
+    let mut e = on_road();
+    e.refresh_road_jobs(Duration::from_millis(100), 1).unwrap();
+    assert_eq!(
+        e.bot_registry.director.breach.jobs.work_of(0),
+        Some(PLANTED)
+    );
+    order(&mut e);
+    e.refresh_road_jobs(Duration::from_millis(150), 1).unwrap();
+    assert_eq!(e.bot_registry.director.breach.jobs.work_of(0), None);
+    assert_eq!(
+        e.bot_registry.director.breach.jobs.work_of(1),
+        Some(PLANTED)
+    );
+}
+
+#[test]
+fn an_emptied_squad_is_replaced() {
+    let mut e = on_road();
+    e.refresh_road_jobs(Duration::from_millis(100), 1).unwrap();
+    e.bot_registry
+        .bots
+        .retain(|_, b| b.target.squad.squad_index() != 0);
+    e.refresh_road_jobs(Duration::from_millis(150), 1).unwrap();
+    assert_eq!(e.bot_registry.director.breach.jobs.work_of(0), None);
+    assert_eq!(
+        e.bot_registry.director.breach.jobs.work_of(1),
+        Some(PLANTED)
+    );
+}
+
+#[test]
+fn the_match_result_and_a_new_world_end_every_job() {
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    e.match_started = false;
+    plan_tick(&mut e, 150);
+    assert!(e.bot_registry.director.breach.jobs.is_idle());
+    assert_eq!(objective(&e, 0), Some(LANE));
+    let last = told(&e).pop().unwrap();
+    assert_eq!(
+        (&last["event"], &last["reason"]),
+        (&json!("cleared"), &json!("match_over"))
+    );
+    // Nothing more is said about it.
+    let n = told(&e).len();
+    plan_tick(&mut e, 200);
+    assert_eq!(told(&e).len(), n);
+
+    let mut e = on_road();
+    plan_tick(&mut e, 100);
+    e.clear_bot_world();
+    assert!(e.bot_registry.director.breach.jobs.is_idle());
+}
+
+#[test]
+fn a_delivered_or_destroyed_escort_ends_its_job() {
+    use crate::spawn_progression::tests::dynamic_bodies::acquisition_gameplay_tests::delivery;
+    for (delivered, reason) in [(true, "delivered"), (false, "destroyed")] {
+        let mut e = delivery::delivery_fixture();
+        e.match_started = true;
+        e.bot_registry.director.breach.jobs.set(job(ESCORT, &[100]));
+        e.refresh_road_jobs(NOW, 1).unwrap();
+        assert!(!e.bot_registry.director.breach.jobs.roads.is_empty());
+        let ground = e.ground_runtime.as_mut().unwrap();
+        let key = ground.get(ESCORT).unwrap().key;
+        if delivered {
+            ground.deliver(key).unwrap();
+        } else {
+            ground.apply_lethal(key, u32::MAX, false).unwrap();
+        }
+        e.refresh_road_jobs(after(1.), 1).unwrap();
+        assert!(e.bot_registry.director.breach.jobs.is_idle());
+        assert_eq!(told(&e).pop().unwrap()["reason"], reason);
+    }
+}
+
+#[test]
+fn a_job_is_not_changed_when_its_record_fails() {
+    let mut e = on_road();
+    e.max_log = e.written;
+    assert!(e.refresh_road_jobs(NOW, 1).is_err());
+    let jobs = &e.bot_registry.director.breach.jobs;
+    assert_eq!(jobs.changes.len(), 1, "said again next time");
+}
+
+#[test]
+fn without_a_job_nothing_is_done_or_told() {
+    let mut e = on_road();
+    e.bot_registry.director.breach.jobs = Jobs::default();
+    let (written, log) = (e.written, e.writer.clone());
+    for ms in 0..100 {
+        e.refresh_road_jobs(Duration::from_millis(ms), 1).unwrap();
+    }
+    assert_eq!((e.written, e.writer), (written, log));
+}
+
+#[test]
+fn a_second_squad_joins_after_ninety_seconds_and_a_repair_calls_them_back() {
+    let mut e = on_road();
+    let tick = |e: &mut Engine<Vec<u8>>, ms: u64| {
+        e.refresh_road_jobs(Duration::from_millis(ms), 1).unwrap();
+        let jobs = &e.bot_registry.director.breach.jobs;
+        [jobs.work_of(0), jobs.work_of(1)]
+    };
+    assert_eq!(tick(&mut e, 100), [Some(PLANTED), None]);
+    assert_eq!(tick(&mut e, 90_099), [Some(PLANTED), None]);
+    assert_eq!(tick(&mut e, 90_100), [Some(PLANTED); 2]);
+    let waited = |e: &Engine<Vec<u8>>, ms| {
+        let jobs = &e.bot_registry.director.breach.jobs;
+        jobs.waited(ESCORT, Duration::from_millis(ms))
+    };
+    assert_eq!(waited(&e, 90_100), Some(Duration::from_secs(90)));
+    let world = e.objective_world.clone();
+    // The charge goes off: the live state is what counts.
+    let objects = e.objective_world.as_mut().unwrap();
+    objects
+        .development_arm(PLANTED, Duration::from_millis(91_000))
+        .unwrap();
+    objects.tick(Duration::from_millis(122_000), &Default::default());
+    assert!(!crate::bot_breach::standing(objects.state(PLANTED)));
+    assert_eq!(tick(&mut e, 122_000), [None; 2]);
+    assert_eq!(waited(&e, 122_000), None);
+    // It stands again.
+    e.objective_world = world;
+    assert_eq!(tick(&mut e, 200_000), [Some(PLANTED), None]);
+    let said: Vec<_> = told(&e).iter().map(|r| r["event"].clone()).collect();
+    let expected = [
+        "opened",
+        "assigned",
+        "second_squad",
+        "broken",
+        "repaired",
+        "assigned",
+    ];
+    assert_eq!(said, expected);
+}
