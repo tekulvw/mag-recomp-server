@@ -1055,14 +1055,15 @@ namespace Server.Medius
             try
             {
                 var owners = new List<(GameplayReward reward, Reservation owner)>();
+                var unknown = new List<string>();
                 lock (_gate)
                 {
                     // Validate the whole reward batch against authenticated admission,
                     // never an account name supplied by a gameplay/client packet alone.
                     foreach (var reward in reply.Rewards)
                     {
-                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner))
-                        { _rewardRetry = true; Logger.Warn($"Gameplay reward rejected: {StreamScope} unknown owner reservation={reward.ReservationId}"); return; }
+                        // No one is left to credit. It stays with the worker, and the others are settled.
+                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner)) { unknown.Add(reward.ReservationId); continue; }
                         if (reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
                             reward.AccountId != owner.Account || reward.CharacterId != owner.CharacterId)
                         { _rewardRetry = true; Logger.Warn($"Gameplay reward rejected: {StreamScope} admission identity mismatch"); return; }
@@ -1079,8 +1080,9 @@ namespace Server.Medius
                         { _rewardRetry = true; Logger.Warn("Gameplay reward rejected: FRAGO objectives were disabled at admission"); return; }
                         owners.Add((reward, owner));
                     }
+                    LogUnknownRewardOwners(unknown);
                 }
-                bool retry = false; bool pending = false;
+                bool retry = unknown.Count > 0; bool pending = false;
                 foreach (var pair in owners)
                 {
                     lock (_gate) if (_disposed && _independentMatchCohorts) return;

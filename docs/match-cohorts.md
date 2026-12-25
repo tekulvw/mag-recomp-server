@@ -59,8 +59,12 @@ gave up on the release because the worker had refused it for 150 seconds. The
 worker must then also have listed all the rewards it still holds, with none for
 that player. While the
 worker does not answer, or has more rewards waiting than fit in one reply, owners
-stay. At 4096 owners new admissions wait and Horizon logs
-`reason=reward_owner_capacity`.
+stay. The five minutes (`_rewardOwnerRetention`) belong together with the worker's
+240 seconds (`DEPARTED_HEALER_CREDIT`): that long after a heal began, its ticks can
+still earn a healer who has left something. The worker's limit must stay the
+shorter one, or a reward arrives whose owner is forgotten. Horizon leaves such a
+reward with the worker, logs it and settles the others. At 4096 owners new
+admissions wait and Horizon logs `reason=reward_owner_capacity`.
 
 ## Bounds and remaining acceptance
 
