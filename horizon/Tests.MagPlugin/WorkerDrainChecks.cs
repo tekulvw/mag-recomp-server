@@ -32,6 +32,10 @@ internal static class WorkerDrainChecks
         LeadershipProgressionChecks.LegacyReplacementDuringAdmissionKeepsTheQueue(2000, drain: false);
     }
     public static void DuringRetry() => LeadershipProgressionChecks.LegacyDrainDuringARetryKeepsTheQueue();
+    public static void SameWorkerDuringAdmission() => LeadershipProgressionChecks.LegacyStreamLossDuringAdmissionKeepsTheMatchOpen();
+    public static void SilentReplacement() => LeadershipProgressionChecks.LegacySilentReplacementKeepsTheQueue();
+    public static void SilentReplacementInAGap() => LeadershipProgressionChecks.LegacyUnconfiguredWorkerEndsAResume();
+    public static void ForgottenFormation() => LeadershipProgressionChecks.LegacyForgottenFormationKeepsTheQueue();
 
     // A configured registry world.
     public static void RegistryReplacedWorker()
@@ -42,6 +46,7 @@ internal static class WorkerDrainChecks
         {
             LeadershipProgressionChecks.RegistryDrainEndsWithItsWorker();
             LeadershipProgressionChecks.RegistryDrainRefusalKeepsTheQueue();
+            LeadershipProgressionChecks.RegistryForgottenFormationKeepsTheQueue();
         }
         finally { Server.Medius.Program.Settings.MagApplicationId = previous; }
     }
@@ -362,13 +367,91 @@ internal static partial class LeadershipProgressionChecks
         }
         int selections = gameplay.Count("select_match_profile");
         gameplay.Restart();
-        var replies = await Task.WhenAll(players.Select(player => player.Reply)).WaitAsync(AdoptionDeadline);
-        Check(replies.All(reply => reply.Result == 0),
-            $"{label}: a queued player lost their place: {string.Join(", ", replies.Select(reply => $"{reply.Result}/{reply.Result212}"))}");
+        await AllAdmitted(label, players);
         Check(gameplay.Count("select_match_profile") == selections + 1, $"{label}: the next worker was not given a new formation");
         // The unanswered reserve, at most one retry of it under the old formation, and one for each player at last.
         Check(gameplay.Count("reserve") <= 4, $"{label}: the second player was sent to the next worker with the old formation");
     }, new GameplayAdmissionPolicy(GameplayAdmissionPolicy.DefaultAttempts, TimeSpan.FromMilliseconds(deadlineMilliseconds)));
+
+    static async Task AllAdmitted(string label, params (Task<MagJoinGameResponse> Reply, Func<int> Notices)[] players)
+    {
+        try { await Task.WhenAll(players.Select(player => player.Reply)).WaitAsync(TimeSpan.FromSeconds(20)); }
+        catch (TimeoutException) { }
+        Check(players.All(player => player.Reply.IsCompleted && player.Reply.Result.Result == 0), $"{label}: a queued player was not admitted: " +
+            string.Join(", ", players.Select(player => player.Reply.IsCompleted ? $"{player.Reply.Result.Result}/{player.Reply.Result.Result212}" : "still waiting")));
+    }
+
+    /// <summary>The first of two reserves goes unanswered while the stream is lost and reopens on the same worker
+    /// process. Its retry must not enter that worker's old formation alone: the others would never follow.</summary>
+    public static void LegacyStreamLossDuringAdmissionKeepsTheMatchOpen() => WithLegacyQueue(2, async (host, gameplay, queue) =>
+    {
+        gameplay.UnansweredReserves = 1;
+        var players = new[] { queue("valor"), queue("sver") };
+        await WaitUntil(() => gameplay.Count("reserve") == 1);
+        gameplay.DropStreamAndFrames();
+        await WaitUntil(() => gameplay.Refusals == 1);
+        await AllAdmitted("same worker", players);
+        await AllAdmitted("same worker, late", queue("late"));
+    }, new GameplayAdmissionPolicy(GameplayAdmissionPolicy.DefaultAttempts, TimeSpan.FromSeconds(4)));
+
+    /// <summary>The worker vanishes without closing its stream, and its replacement answers the retry before the
+    /// lobby misses a frame. It was never configured, which tells the lobby that the stream it holds is dead.</summary>
+    public static void LegacySilentReplacementKeepsTheQueue() => WithLegacyQueue(2, async (host, gameplay, queue) =>
+    {
+        int subscriptions = gameplay.Count("subscribe_world");
+        gameplay.UnansweredReserves = 1;
+        var players = new[] { queue("valor"), queue("sver") };
+        await WaitUntil(() => gameplay.Count("reserve") == 1);
+        gameplay.RestartSilently();
+        await AllAdmitted("silent replacement", players);
+        Check(gameplay.Count("subscribe_world") > subscriptions, "Players were admitted while the lobby still held the dead worker's stream");
+    }, new GameplayAdmissionPolicy(GameplayAdmissionPolicy.DefaultAttempts, TimeSpan.FromSeconds(1)));
+
+    /// <summary>The same news while the lobby waits to resume a broken stream. The next worker does not know the
+    /// players of the match, so they are released instead of kept as if the stream had resumed.</summary>
+    public static void LegacyUnconfiguredWorkerEndsAResume() => WithLegacyQueue(1, async (host, gameplay, queue) =>
+    {
+        await AllAdmitted("before the gap", queue("valor"));
+        gameplay.Restart();
+        await WaitUntil(() => (bool)typeof(LocalDmeHost).GetField("_worldStreamResuming", HostInternals)!.GetValue(host)!);
+        typeof(LocalDmeHost).GetMethod("GameplayConfigurationLost", HostInternals)!.Invoke(host, null);
+        await WaitUntil(() => host.IsReady);
+        Check(host.GetAccountOwnership("valor") == LocalDmeAccountOwnership.None, "A player of the lost worker was kept on one that does not know them");
+        await AllAdmitted("after the gap", queue("late"));
+    });
+
+    /// <summary>The worker records a reserve but its answer comes too late. The release empties the worker, which
+    /// then forgets the formation and refuses the retry. The player waits for a new formation; the healthy
+    /// stream stays.</summary>
+    public static void LegacyForgottenFormationKeepsTheQueue() => WithLegacyQueue(2, async (host, gameplay, queue) =>
+    {
+        int subscriptions = gameplay.Count("subscribe_world"), selections = gameplay.Count("select_match_profile");
+        gameplay.LateReserves = 1;
+        await AllAdmitted("forgotten formation", queue("valor"), queue("sver"));
+        Check(gameplay.Count("select_match_profile") == selections + 2, "The worker was not given a new formation");
+        Check(gameplay.Count("subscribe_world") == subscriptions, "A healthy worker's stream was closed");
+    }, new GameplayAdmissionPolicy(GameplayAdmissionPolicy.DefaultAttempts, TimeSpan.FromSeconds(1)));
+
+    /// <summary>The same refusal in a configured registry returns the players to the shared queue.</summary>
+    public static void RegistryForgottenFormationKeepsTheQueue() => WithDirectory(directory =>
+    {
+        var store = AdoptionStore(directory, "formation-forgotten", ("alpha", 0), ("bravo", 1));
+        Run().GetAwaiter().GetResult();
+
+        async Task Run()
+        {
+            await using var worker = new RegistryWorker("first") { Fence = true, RefuseReservesWith = "match_profile_not_selected" };
+            await using var registry = AdoptionRegistry(store, null, AdoptionWorkerRow("first", worker.Port));
+            await registry.InitializeAsync();
+            var queued = new[] { QueueRegistryJoin(registry, store, "alpha", 1), QueueRegistryJoin(registry, store, "bravo", 2) };
+            await TickUntil(registry, () => worker.Requests.Any(r => r["op"]!.GetValue<string>() == "reserve"), "No reserve reached the worker");
+            await TickFor(registry, TimeSpan.FromMilliseconds(300));
+            Check(queued.All(t => !t.IsCompleted), "A registry player lost their place when the worker had forgotten the formation");
+            worker.RefuseReservesWith = null;
+            await TickUntil(registry, () => queued.All(t => t.IsCompleted), "The players were not placed again");
+            Check(queued.All(t => t.Result.Result == 0), "A placed registry player was refused");
+        }
+    });
 
     /// <summary>A first reserve goes unanswered and the drain is announced before the join tries again.</summary>
     public static void LegacyDrainDuringARetryKeepsTheQueue() => WithLegacyQueue(1, async (host, gameplay, queue) =>
@@ -395,7 +478,7 @@ internal static partial class LeadershipProgressionChecks
 
         async Task Run()
         {
-            await using var worker = new RegistryWorker("first") { Fence = true, SupportsDrain = true, RefuseReservesAsDraining = true };
+            await using var worker = new RegistryWorker("first") { Fence = true, SupportsDrain = true, RefuseReservesWith = "worker_draining" };
             await using var registry = AdoptionRegistry(store, null, AdoptionWorkerRow("first", worker.Port));
             await registry.InitializeAsync();
             var queued = new[] { QueueRegistryJoin(registry, store, "alpha", 1), QueueRegistryJoin(registry, store, "bravo", 2) };
@@ -405,7 +488,8 @@ internal static partial class LeadershipProgressionChecks
             await TickFor(registry, TimeSpan.FromMilliseconds(300));
             Check(queued.All(t => !t.IsCompleted), "A solo player the draining worker refused lost their place");
             Check(worker.Requests.All(r => r["op"]!.GetValue<string>() != "release"), "A refused reserve was released on the worker");
-            worker.Draining = worker.RefuseReservesAsDraining = false;
+            worker.Draining = false;
+            worker.RefuseReservesWith = null;
             await RestartWorker(registry, worker, "first", "fixture-second");
             await TickUntil(registry, () => queued.All(t => t.IsCompleted), "The refused players were not placed on the next worker");
             Check(queued.All(t => t.Result.Result == 0), "The next worker's world refused a waiting player");

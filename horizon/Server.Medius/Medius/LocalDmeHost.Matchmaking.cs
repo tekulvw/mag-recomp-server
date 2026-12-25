@@ -43,7 +43,8 @@ namespace Server.Medius
         string _formationId;
         bool _formationConfigured;
         bool _formationEverAdmitted;
-        // The world stream ended without a resume since this formation was made.
+        // The worker does not hold this formation any more: the world stream ended without a resume since it
+        // was made, or the worker said so. No one is admitted into it; the next round forms another.
         bool _formationLost;
         DateTime _nextQueueNotice;
         DateTime _nextFormationAttempt;

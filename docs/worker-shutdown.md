@@ -78,7 +78,14 @@ Players already waiting in a world's queue keep their place during the drain and
 are placed on the next worker. That includes a player whose admission was under
 way when the worker drained, crashed or was replaced, or that the worker refused
 with `worker_draining` before its notice arrived. In a configured registry such a
-player goes back to the shared queue. A player who asks to
+player goes back to the shared queue.
+
+A worker can also vanish without closing its stream, which Medius notices only
+after 12 seconds without a frame. If a replacement refuses an admission with
+`match_not_configured` before that, Medius closes the single world at once,
+releases the old worker's players, reconnects the stream and keeps the queue.
+
+A player who asks to
 join a single world during the drain is refused (2.12 shows the queue as
 disabled); a configured registry keeps the player waiting for any open world.
 

@@ -283,12 +283,13 @@ namespace Server.Medius
             Logger.Info($"Configured gameplay worker: max={_maximumPlayers} min={_minimumPlayers} application={_applicationId}{(_options.GameplayProtocol is uint protocol ? $" protocol={protocol}" : "")} reason={reason}");
             return true;
         }
-        /// <summary>A legacy worker refused admission as unconfigured: it restarted
-        /// behind a still-open world stream. Close admission and reconnect the stream,
-        /// which reconfigures the worker before it can become healthy again.</summary>
+        /// <summary>A single world's worker refused admission as unconfigured: it is another process than
+        /// the one behind the still-open world stream. Close admission and reconnect the stream, which
+        /// releases the lost worker's players. The next worker is configured before the stream can become
+        /// healthy again, or by the next formation.</summary>
         void GameplayConfigurationLost()
         {
-            if (UsesFactionMatchmaking) return;
+            if (UsesFactionMatchmaking && InRegistry) return;
             CancellationTokenSource subscription;
             lock (_gate)
             {
@@ -561,7 +562,8 @@ namespace Server.Medius
                     lock (_gate)
                     {
                         bool owned = ownerCurrent == null || ownerCurrent();
-                        bool registered = (!InRegistry || ReadyForAdmission) &&
+                        // A reserve for a lost formation could enter the match alone: the others would never follow.
+                        bool registered = (InRegistry ? ReadyForAdmission : !(UsesFactionMatchmaking && _formationLost)) &&
                             admissionWorld.Manager.GetClientByAccessToken(client.Token) == client &&
                             admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) == client;
                         if (owned && registered)
@@ -608,6 +610,10 @@ namespace Server.Medius
                     if (admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "match_not_configured")
                         GameplayConfigurationLost();
                     Logger.Warn($"Gameplay admission refused: player={client.DmeId} reason={reservation.ReleaseReason} error={admittedReply?.Error ?? "none"} failure={admittedReply?.Failure.ToString() ?? "Unavailable"} elapsed_ms={admittedReply?.ElapsedMilliseconds ?? -1} ready={readyFlag} world_stream={streamHealthy} attempt={attempts.Used}/{attempts.Total}");
+                    // A worker forgets its formation when its last player leaves, for example after the release
+                    // of a reserve it answered too late. The process is the same and its stream stays.
+                    bool formationForgotten = UsesFactionMatchmaking && admittedReply?.Failure == GameplayBridgeFailure.None &&
+                        admittedReply.Error == "match_profile_not_selected";
                     bool drainRefusal = admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "worker_draining";
                     bool terminalRefusal = _independentMatchCohorts && admittedReply?.Failure == GameplayBridgeFailure.None &&
                         admittedReply.Error is "results_cohort_limit" or "match_finished";
@@ -630,11 +636,15 @@ namespace Server.Medius
                         Logger.Warn($"Gameplay admission unanswered after {attempts.Used} attempt(s): player={client.DmeId} result={unansweredReply.Result} queued={attempts.CanRequeue}");
                         return unansweredReply;
                     }
-                    // The worker started to shut down before its notice arrived; do not ask it again at once.
-                    if (drainRefusal) lock (_gate) _nextFormationAttempt = DateTime.UtcNow.AddSeconds(1);
+                    // The worker started to shut down before its notice arrived, or needs a new formation; do not ask it again at once.
+                    if (drainRefusal || formationForgotten) lock (_gate)
+                    {
+                        _nextFormationAttempt = DateTime.UtcNow.AddSeconds(1);
+                        if (formationForgotten) _formationLost = true;
+                    }
                     failure.Result212 = !ready || drainRefusal ? MagJoinResult212.QueueDisabled :
                         admittedReply?.Failure == GameplayBridgeFailure.None && admittedReply.Error == "match_full" ? MagJoinResult212.Full : MagJoinResult212.Failed;
-                    return terminalRefusal || (InRegistry && !ready) || (attempts.CanRequeue && (!ready || drainRefusal)) ? JoinResponse(request.TransactionId, 6) : failure;
+                    return terminalRefusal || (InRegistry && !ready) || (attempts.CanRequeue && (!ready || drainRefusal || formationForgotten)) ? JoinResponse(request.TransactionId, 6) : failure;
                 }
                 lock (_gate)
                 {
@@ -1004,9 +1014,14 @@ namespace Server.Medius
         }
         async Task ReleaseExpiredWorldStreamGapAsync()
         {
-            bool expired;
-            lock (_gate) expired = _worldStreamResuming && _timeProvider.GetElapsedTime(_worldStreamGapStarted) >= _worldStreamResumeGrace;
-            if (expired) await ReleaseWorldStreamReservationsAsync("resume grace expired");
+            bool replaced, expired;
+            lock (_gate)
+            {
+                // GameplayConfigurationLost drops the position: another process answered during the gap.
+                replaced = _worldStreamResuming && _worldStreamPosition == null;
+                expired = _worldStreamResuming && _timeProvider.GetElapsedTime(_worldStreamGapStarted) >= _worldStreamResumeGrace;
+            }
+            if (replaced || expired) await ReleaseWorldStreamReservationsAsync(replaced ? "worker replaced during the gap" : "resume grace expired");
         }
         async Task ReleaseWorldStreamReservationsAsync(string cause)
         {

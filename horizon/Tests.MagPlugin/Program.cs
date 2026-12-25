@@ -136,6 +136,10 @@ Test("worker drain keeps waiting players for the next worker", WorkerDrainChecks
 Test("worker drain refusal before its notice keeps the player waiting", WorkerDrainChecks.RefusedBeforeNotice);
 Test("worker drain or crash during an admission keeps its players waiting", WorkerDrainChecks.DuringAdmission);
 Test("worker drain during an admission retry keeps the player waiting", WorkerDrainChecks.DuringRetry);
+Test("a stream lost during an admission does not shut the match to other players", WorkerDrainChecks.SameWorkerDuringAdmission);
+Test("a silently replaced worker keeps its players waiting", WorkerDrainChecks.SilentReplacement);
+Test("a silently replaced worker ends a stream resume", WorkerDrainChecks.SilentReplacementInAGap);
+Test("a worker that forgot the formation keeps its players waiting", WorkerDrainChecks.ForgottenFormation);
 Test("worker drain ends with its incarnation in the registry and the operator's drain stays", WorkerDrainChecks.RegistryReplacedWorker);
 Test("bundled server NEWS formatting and bounds", ServerNewsChecks.Formatting);
 Test("bundled server NEWS and EULA wire responses", ServerNewsChecks.Run);

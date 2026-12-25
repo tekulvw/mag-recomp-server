@@ -143,6 +143,7 @@ internal static partial class LeadershipProgressionChecks
         private bool _refuse;
         private bool _configured, _selected, _noticesAsked;
         private bool _stopAfterRefusal;
+        private readonly HashSet<string> _recorded = new();
         public GameplayBridge Client { get; }
         public string Epoch { get { lock (_gate) return $"synthetic-epoch-{_epochNumber:D4}"; } }
         public ulong Sequence { get; private set; }
@@ -158,6 +159,8 @@ internal static partial class LeadershipProgressionChecks
         public volatile bool RefuseReservesAsDraining;
         /// <summary>The next reserves that are never answered, as from a process that is gone without closing them.</summary>
         public int UnansweredReserves;
+        /// <summary>The next reserves that are recorded but answered too late to be heard.</summary>
+        public int LateReserves;
         /// <summary>Releases are answered once this completes.</summary>
         public Task ReleasesAnswered = Task.CompletedTask;
         /// <summary>No process is listening: every connection closes unanswered.</summary>
@@ -191,19 +194,34 @@ internal static partial class LeadershipProgressionChecks
             finally { _stream.Release(); }
         }
 
+        /// <summary>Close the stream of a process that keeps running but cannot replay what was missed.</summary>
+        public void DropStreamAndFrames()
+        {
+            DropStream(lostFrames: 1);
+            _stream.Wait();
+            try { _journal.Clear(); }
+            finally { _stream.Release(); }
+        }
+
         /// <summary>The next refused resume also ends the process that refused it.</summary>
         public void StopAfterNextRefusal() { lock (_gate) _stopAfterRefusal = true; }
 
-        public void Restart()
+        public void Restart() => Restart(silent: false);
+
+        /// <summary>The process is replaced without closing its stream, as when its host vanishes: the
+        /// subscriber hears nothing more, while new requests reach the replacement.</summary>
+        public void RestartSilently() => Restart(silent: true);
+
+        void Restart(bool silent)
         {
             _stream.Wait();
             try
             {
-                lock (_gate) { _epochNumber++; _attempts.Clear(); _configured = _selected = false; }
+                lock (_gate) { _epochNumber++; _attempts.Clear(); _recorded.Clear(); _configured = _selected = false; }
                 Draining = RefuseReservesAsDraining = false;
                 Sequence = 0;
                 _journal.Clear();
-                _subscription?.Cancel();
+                if (!silent) _subscription?.Cancel();
                 _subscriber = null;
             }
             finally { _stream.Release(); }
@@ -295,7 +313,12 @@ internal static partial class LeadershipProgressionChecks
                         foreach (string key in new[] { "profile_id", "game_type", "attacking_faction", "defending_faction" })
                             response["selected_match"]![key] = profile[key]!.DeepClone();
                     }
-                    if (op == "release") await ReleasesAnswered.WaitAsync(_stop.Token);
+                    if (op == "release")
+                    {
+                        await ReleasesAnswered.WaitAsync(_stop.Token);
+                        // A worker forgets the selected formation when its last player leaves.
+                        lock (_gate) if (_recorded.Remove(request["reservation_id"]!.GetValue<string>()) && _recorded.Count == 0) _selected = false;
+                    }
                     if (op == "reserve")
                     {
                         if (Interlocked.Decrement(ref UnansweredReserves) >= 0) await Task.Delay(Timeout.Infinite, _stop.Token);
@@ -303,6 +326,11 @@ internal static partial class LeadershipProgressionChecks
                         lock (_gate) error = !_configured ? "match_not_configured" : Draining || RefuseReservesAsDraining ? "worker_draining" :
                             Profiles != null && !_selected ? "match_profile_not_selected" : null;
                         if (error != null) { response["ok"] = false; response["error"] = error; }
+                        else
+                        {
+                            lock (_gate) _recorded.Add(request["reservation_id"]!.GetValue<string>());
+                            if (Interlocked.Decrement(ref LateReserves) >= 0) await Task.Delay(Timeout.Infinite, _stop.Token);
+                        }
                     }
                     if (op == "event")
                     {
