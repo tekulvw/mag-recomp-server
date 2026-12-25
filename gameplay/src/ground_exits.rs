@@ -106,8 +106,9 @@ impl<W: Write> Engine<W> {
 /// A clear, unoccupied standing place near the vehicle's exit points and the
 /// exit point it belongs to. It is never nearer to the vehicle than its
 /// closest exit point, which keeps it off the hull where no bodies are
-/// loaded, and nothing solid separates it from the vehicle.
-fn beside(
+/// loaded, and nothing solid separates it from the vehicle's origin or from
+/// 1 m above that, which uneven ground hides less.
+pub(crate) fn beside(
     world: &ExitWorld<'_>,
     pose: [f64; 3],
     offsets: &[[f64; 3]],
@@ -123,6 +124,8 @@ fn beside(
             .into_iter()
             .flat_map(|radius| compass().map(move |(dx, dz)| (radius * dx, radius * dz))),
     );
+    let [x, y, z] = pose;
+    let above = [x, y + 1., z];
     for (dx, dz) in rings {
         for (index, offset) in offsets.iter().enumerate() {
             let (x, z) = (offset[0] + dx, offset[2] + dz);
@@ -130,8 +133,9 @@ fn beside(
                 continue;
             }
             if let Some(position) = world.stand_at(pose[0] + x, pose[2] + z, pose[1] + offset[1])?
-                && world.open_between(chest(position), pose)?
                 && !occupied(position, true)?
+                && (world.open_between(chest(position), pose)?
+                    || world.open_between(chest(position), above)?)
             {
                 return Ok(Some((index, position)));
             }

@@ -454,9 +454,10 @@ impl ExitWorld<'_> {
     }
 
     /// Authored points with a clear standing place (small steps first, then
-    /// camera preference), then a bounded search around them, then the best
-    /// such point even with a body on it. With no standing place at all, the
-    /// squad's on-foot alternate insertion (no death, no ticket).
+    /// camera preference), then the nearest place found around them that is in
+    /// the open from one of those, then the best such point even with another
+    /// character on it. Otherwise the squad's on-foot alternate insertion (no
+    /// death, no ticket).
     fn choose(
         &self,
         order: &[usize],
@@ -483,20 +484,33 @@ impl ExitWorld<'_> {
                 return Ok(choice(candidate, position, None));
             }
         }
-        for &candidate in order {
-            let [x, y, z] = authored[candidate];
-            for radius in EXIT_SEARCH_RADII_M {
+        // The bunker is hollow and has room to stand in: only a clear exit
+        // point shows which places are outside.
+        let outside = |position| {
+            for &(_, _, _, point) in &standing {
+                if self.open_between(chest(position), chest(point))? {
+                    return Ok(true);
+                }
+            }
+            Ok::<_, &'static str>(false)
+        };
+        for radius in EXIT_SEARCH_RADII_M {
+            for &candidate in order {
+                let [x, y, z] = authored[candidate];
                 for (dx, dz) in compass() {
                     if let Some(position) = self.stand_at(x + radius * dx, z + radius * dz, y)?
                         && !occupied(position, true)?
+                        && outside(position)?
                     {
                         return Ok(choice(candidate, position, Some("nearby_search")));
                     }
                 }
             }
         }
-        if let Some(&(_, _, candidate, position)) = standing.first() {
-            return Ok(choice(candidate, position, Some("occupied_point")));
+        for &(_, _, candidate, position) in &standing {
+            if !occupied(position, false)? {
+                return Ok(choice(candidate, position, Some("occupied_point")));
+            }
         }
         let candidate = *order.first().ok_or("bunker_exit_policy_required")?;
         insertion

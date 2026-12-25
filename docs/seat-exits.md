@@ -24,10 +24,16 @@ The player leaves at the first of these that exists:
 
 1. a point that passes and has no character or vehicle body on it; points that
    need at most a 0.3 m step come before higher landings (`fallback` is `null`);
-2. a place that passes the same test 0.75 m to 3 m from a point
-   (`nearby_search`);
-3. the best point that passes, even with a body on it (`occupied_point`);
+2. the nearest free place that passes the same test 0.75 m to 3 m from a point,
+   with nothing solid between it and a point that passes (`nearby_search`).
+   Without that line it could be inside the bunker, which is hollow, or behind a
+   wall;
+3. the best point that passes, even with another character on it, but not with a
+   vehicle on it (`occupied_point`);
 4. the squad's on-foot insertion, see below (`alternate_insertion`).
+
+When no point passes, nothing shows which places nearby are outside, and the
+player goes straight to the insertion. No bunker in the v1.0 data is like that.
 
 The `dismount_seat` record carries `exit`: `candidate_index`, `position`,
 `lift_m` (feet above the authored point), `fallback`, `map` and `bunker_index`.
@@ -40,7 +46,7 @@ where the vehicle now stands. With none clear:
 1. the server searches at those points and 0.75 m to 3 m around them for a place
    that passes the bunker standing test above, has no body on it, is no nearer
    to the vehicle than its closest exit point, and has nothing solid between it
-   and the vehicle (`nearby_search`);
+   and the vehicle's origin or 1 m above that (`nearby_search`);
 2. otherwise the occupant goes to the squad's insertion, see below
    (`alternate_insertion`).
 
@@ -54,7 +60,8 @@ from a bunker, ground vehicle or helicopter therefore needs only the right
 character and the right vehicle. The seat number in the request is ignored: the
 driver, gunner, turret and passenger clean-up follow the seat the server holds.
 When the two differ, the `dismount_seat` record has the server's in
-`server_seat` beside the client's `seat_id`. Another vehicle and another
+`server_seat` beside the client's `seat_id`. (A helicopter's record is called
+`helo_dismount`.) Another vehicle and another
 character are refused as before.
 
 A request can also be left over from an earlier seat: a repeated packet, or a
@@ -84,5 +91,7 @@ such place, the exit is refused with
 `bunker_exit_no_qualified_current_candidate` or
 `ground_exit_no_qualified_current_candidate` and the player keeps the seat.
 
-A dead occupant never goes to the insertion; the body stays at the bunker's or
-vehicle's authored exit.
+A dead occupant never goes to the insertion. The body stays at the bunker, at the
+place the rules above give or else at its preferred authored exit, or at the
+vehicle's clear or else preferred authored exit. Repeated exits of a dead player
+are answered for the vehicle it died in, whatever seat they name.
