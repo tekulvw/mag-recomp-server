@@ -145,6 +145,8 @@ namespace Server.Medius
                 lock (_gate) extra.NextAttempt = DateTime.MaxValue;
                 return;
             }
+            // These worlds have no worker ID; without a name each would count as the main world.
+            host.MetricsWorld = spec.Name;
             try
             {
                 await host.StartSharedAsync(_manager);
@@ -404,6 +406,10 @@ namespace Server.Medius
             foreach (var (spec, extra) in StartedExtras()) hosts.Add(new MagAdminGameplayHost(spec.Name, extra));
             return hosts;
         }
+
+        /// <summary>Every started world's status, under its admin name.</summary>
+        public IReadOnlyList<MagWorldStatus> StatusWorlds(int? portCapacity) => AdminGameplayHosts()
+            .Select(host => MagServerStatus.Describe(host.WorkerId, false, host.Host.GetPlacement(), portCapacity)).ToArray();
 
         public async ValueTask DisposeAsync()
         {

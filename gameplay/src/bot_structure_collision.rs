@@ -157,6 +157,36 @@ impl StructureObstacles {
         self.key
     }
 
+    /// The standing structures' triangles in world space, for baking chosen
+    /// floors into a navmesh (`tools/navmesh/prepare.py --placed-structures`).
+    pub(crate) fn snapshot_document(&self, map: &str, world_sha256: &str) -> serde_json::Value {
+        let structures: Vec<_> = self
+            .obstacles
+            .iter()
+            .map(|o| {
+                let triangles = o.mesh.local_triangles();
+                let vertices: Vec<[f64; 3]> = triangles
+                    .iter()
+                    .flatten()
+                    .map(|&v| {
+                        let turned = crate::dynamic_collision::geometry::rotate(o.pose, v);
+                        std::array::from_fn(|i| o.pose.translation[i] + turned[i])
+                    })
+                    .collect();
+                let faces: Vec<[usize; 3]> = (0..triangles.len())
+                    .map(|n| [3 * n, 3 * n + 1, 3 * n + 2])
+                    .collect();
+                serde_json::json!({"label": o.label, "vertices_xyz": vertices, "triangles": faces})
+            })
+            .collect();
+        serde_json::json!({
+            "format": "mag_placed_structures_v1",
+            "map_name": map,
+            "world_sha256": world_sha256,
+            "structures": structures,
+        })
+    }
+
     pub(crate) fn obstacles(&self) -> &[Obstacle] {
         &self.obstacles
     }
@@ -524,6 +554,16 @@ fn start_analysis(
 }
 
 impl<W: Write> crate::Engine<W> {
+    /// The placed structures standing now, as `mag_placed_structures_v1`.
+    pub fn placed_structures_snapshot(&self) -> Option<serde_json::Value> {
+        let world = self.collision_world.as_ref()?;
+        Some(
+            world
+                .bot_structures()?
+                .snapshot_document(&world.metadata().map_name, world.source_sha256()),
+        )
+    }
+
     /// The current mode's placed structures and its movement filter row.
     fn bot_structure_source(
         &self,

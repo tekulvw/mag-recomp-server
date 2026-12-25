@@ -312,7 +312,9 @@ internal static partial class LeadershipProgressionChecks
                 Hears(bravo.client, VoiceForwardingChecks.Uplink(4, 6, 37), "a member cannot use platoon chat");
                 Hears(alpha.client, VoiceForwardingChecks.Uplink(83 + alpha.client.DmeId, 7, 37), "the proximity copy is dropped");
                 Hears(charlie.client, VoiceForwardingChecks.Uplink(20, 8, 37), "the other side cannot reach a side-0 squad");
-                Hears(alpha.client, new byte[] { 0x81, 20 }, "a malformed group send");
+                Hears(alpha.client, VoiceForwardingChecks.Uplink(20, 9, 37)[..^1], "a malformed voice packet");
+                Hears(alpha.client, new byte[] { 0x81, 20 }, "an unreadable group send");
+                Check(host.OtherGroupSendCounts == "unreadable/2B=1", "an unreadable group send is not voice: " + host.OtherGroupSendCounts);
                 string counters = host.VoiceCounters;
                 foreach (var expected in new[] { "unbound=1", "not_allowed_group=1", "proximity_off=1", "malformed=1" })
                     Check(counters.Contains(expected), $"counters missing {expected}: {counters}");

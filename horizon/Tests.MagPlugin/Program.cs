@@ -104,6 +104,11 @@ Test("voice group sends parse by their address block, any group number", VoiceFo
 Test("the voice listener form carries the talker index and the library message; a removed form switch is ignored", VoiceForwardingChecks.ListenerForms);
 Test("voice routing end to end by tier, side, proximity, mute and budget", VoiceForwardingChecks.Routing);
 Test("voice relay host delivers group sends to bound listeners only", LeadershipProgressionChecks.VoiceRelayHost);
+Test("squad requests are on by default and handed over without the voice relay", SquadRequestChecks.Options);
+Test("squad requests parse by message number, exact size and byte order", SquadRequestChecks.Parsing);
+Test("squad request decisions by match, squad, side, sender, value and rate", SquadRequestChecks.Decisions);
+Test("group sends that are neither voice nor squad requests are counted by number and size", SquadRequestChecks.OtherSends);
+Test("squad request host delivers to the sender's squad only and logs each request", LeadershipProgressionChecks.SquadRequestHost);
 Test("voice sanctions are stored per account, expire, journal and refuse what they must", LeadershipProgressionChecks.VoiceSanctionStore);
 Test("voice sanction cache refreshes on change, checks expiry per lookup and survives a bad read", LeadershipProgressionChecks.VoiceSanctionCacheRefresh);
 Test("voice sanctions through mag-admin and the admin API: dry run, apply, list and refusals", LeadershipProgressionChecks.VoiceSanctionAdmin);
@@ -201,6 +206,12 @@ Test("admin kill replies parse strictly and admin_kill_v1 is read from a hello",
 Test("admin kill reaches only the owning world, refuses each case and needs admin_kill_v1", AdminKillChecks.Run);
 Test("mag-admin character kill acts through the admin API", AdminKillChecks.Cli);
 Test("admin API reports DME ports in use against the cap", AdminApiChecks.DmePorts);
+Test("metrics are off by default and validate their address", MetricsChecks.Settings);
+Test("metrics text escapes labels and fills cumulative buckets", MetricsChecks.Totals);
+Test("metrics status gauges come from the server status", MetricsChecks.Status);
+Test("metrics name each extra local world", MetricsChecks.ExtraWorldNames);
+Test("metrics endpoint serves only GET /metrics", MetricsChecks.Endpoint);
+Test("metrics round trips time each server echo once", MetricsChecks.RoundTrips);
 Test("server status world states and match counts", ServerStatusChecks.Describe);
 Test("server status effective human limit within the DME port cap", ServerStatusChecks.HumanLimit);
 Test("server status versions from the bundled changelogs", ServerStatusChecks.Versions);
@@ -312,6 +323,7 @@ Test("portal ticket nonce use limit", PortalTicketChecks.Replay);
 Test("portal ticket one live session per account", PortalTicketChecks.LiveSessions);
 Test("portal ticket environment configuration", PortalTicketChecks.Configuration);
 Test("portal ticket MAS and MAPS sign-in, off mode unchanged", PortalTicketChecks.Sessions);
+Test("unanswered plugin payload logs redact credentials and long unknown bodies", PayloadLogChecks.Run);
 
 Test("bounded retail mode capacities", () =>
 {

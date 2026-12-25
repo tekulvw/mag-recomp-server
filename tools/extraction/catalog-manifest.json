@@ -709,6 +709,16 @@
       "limitations": "2.12 only. Helo indices are our server's own numbers, spawn indices the census family-39 slots; no census, no links."
     },
     {
+      "output": "MAP--borders.json",
+      "status": "direct",
+      "command": "project-retail-v212-map-borders.py --source-set retail-v2.12 --level MAP=LEVEL_ARCHIVE ... --output-dir OUTPUT_DIRECTORY",
+      "inputs": "2.12 level archives (clean level overlays; add-on levels as shipped)",
+      "dependencies": [
+        "Python 3.11+ standard library"
+      ],
+      "limitations": "2.12 only. One flat outline per team from the level's own game info record and path table; which characters it kills is the worker's rule."
+    },
+    {
       "output": "domination-helo-paths.json",
       "status": "direct",
       "command": "project-retail-domination-helo-paths.py --source-set retail-v2.12 --level MAP=LEVEL_ARCHIVE ... --output OUTPUT",

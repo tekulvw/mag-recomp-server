@@ -371,14 +371,16 @@ impl NavMesh {
             .artifact
             .drop_links
             .iter()
-            .map(|l| {
-                Ok((
-                    self.component_id(l.launch)?,
-                    self.component_id(l.landing)?,
+            // Every end was on the mesh at load; one that is not now stood on
+            // a placed floor that is missing.
+            .filter_map(|l| {
+                Some((
+                    self.component_id(l.launch).ok()?,
+                    self.component_id(l.landing).ok()?,
                     l,
                 ))
             })
-            .collect::<Result<_, Error>>()?;
+            .collect();
         let selected = choose_links_with_costs(
             &links,
             source,
@@ -407,6 +409,7 @@ impl NavMesh {
             predicted_remaining_health: Some(hp),
             search_nodes: 0,
             stages: 0,
+            placed_floors: Vec::new(),
         };
         let mut from = start;
         let mut remaining = hp;
@@ -436,6 +439,7 @@ impl NavMesh {
                 .waypoint_drop_ids
                 .extend(vec![None; ground.waypoints.len()]);
             route.corridor_refs.extend(ground.corridor_refs);
+            route.placed_floors.extend(ground.placed_floors);
             route.search_nodes = route.search_nodes.saturating_add(ground.search_nodes);
             route.stages = route.stages.saturating_add(ground.stages);
             if let Some(link) = link {

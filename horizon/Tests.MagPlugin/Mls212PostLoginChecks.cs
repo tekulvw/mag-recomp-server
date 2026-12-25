@@ -101,8 +101,8 @@ internal static class Mls212PostLoginChecks
         Check(Send(Wire(new MagKeepAlive())).Single().Payload.SequenceEqual(Wire(new MagKeepAlive())), "1793 keepalive changed");
         Check(MagMessageCodec.TryParseForProtocol(Send(Wire(new MagRetailAccountLogoutRequest { TransactionId = 9 })).Single().Payload, 20231, 1793, out var logout) &&
             logout is MagRetailAccountLogoutResponse { Success: true }, "1793 logout changed");
-        Check(mls.LoggedHead(signIn) == "redacted" && mls.LoggedHead(Wire(new MagRetailAccountLoginRequest { AccountName = "x" })) == "redacted" &&
-            mls.LoggedHead(new byte[] { 0x00, 0x03 }) == "0003", "1793 credential head not redacted");
+        Check(mls.PayloadHead(signIn) == "redacted(credential)" && mls.PayloadHead(Wire(new MagRetailAccountLoginRequest { AccountName = "x" })) == "redacted(credential)" &&
+            mls.PayloadHead(new byte[] { 0x00, 0x03 }) == "0003", "1793 credential head not redacted");
         registry.Release("synthetic-212-mls");
         return 0;
     });
@@ -221,7 +221,7 @@ internal static class Mls212PostLoginChecks
             var unlocks = MagUnlocks212Codec.Serialize(new[] { 0, 1, 2, 3, 4 }, false, Array.Empty<int>(), tail);
             Check(Send(unlocks).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-received-no-reply/owned=5/title=0/all-products-owned",
                 "Unlocks not recorded: " + mls.StorageStatus + "/" + mls.LastRefusal);
-            Check(mls.LoggedHead(unlocks) == "redacted" && !mls.StorageStatus.Contains("5a"), "Unlocks bytes reach the log");
+            Check(mls.PayloadHead(unlocks) == "redacted(identity)" && !mls.StorageStatus.Contains("5a"), "Unlocks bytes reach the log");
             Check(Send(unlocks[..60]).Count == 0 && mls.LastRefusal == null && mls.StorageStatus == "unlocks-unreadable-no-reply/bytes=60/reason=tail-not-52/owned-count=5/all-products-owned",
                 "Unreadable unlocks not taken: " + mls.StorageStatus);
             registry.Release("synthetic-212-post");

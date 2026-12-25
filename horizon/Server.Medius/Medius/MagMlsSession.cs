@@ -58,16 +58,9 @@ namespace Server.Medius
         public MagV212QueueControls.SessionState QueueControls212 { get; } = new MagV212QueueControls.SessionState();
         // Why the last plugin message went unanswered before reaching a handler, or null.
         public string LastRefusal { get; private set; }
-        // Lower-case hex of the first bytes of an unanswered message, so a capture can name it.
-        public static string PayloadHead(byte[] payload, int limit = 64) =>
-            payload == null ? "" : Convert.ToHexString(payload, 0, Math.Min(payload.Length, limit)).ToLowerInvariant() +
-                (payload.Length > limit ? "..." : "");
-        // Under 1793 the NP sign-in (0x0036) and account login (0x0030) carry credentials, and Unlocks (0x0257)
-        // ends with the console's OpenPSID and the player's SceNpId: never log their bytes.
-        public string LoggedHead(byte[] payload) =>
-            WireProtocolVersion == 1793 && payload != null && payload.Length >= 2 &&
-            ((payload[0] == 0 && (payload[1] == 0x36 || payload[1] == 0x30)) || MagUnlocks212Codec.IsMessage(payload))
-                ? "redacted" : PayloadHead(payload);
+        // The first bytes of an unanswered message as hex, so a capture can name it; credentials,
+        // 2.12 player identities and long unknown bodies are redacted (see MagPayloadLog).
+        public string PayloadHead(byte[] payload, int limit = 64) => MagPayloadLog.Describe(ApplicationId, payload, limit, WireProtocolVersion);
         public IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> HandleMany(RT_MSG_CLIENT_APP_TO_PLUGIN envelope, DateTime now)
         {
             LastRefusal = null;

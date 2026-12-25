@@ -125,6 +125,7 @@ impl ReferenceNavMesh {
                 drop_links: Vec::new(),
                 character_movement_layers: None,
                 body_shape: None,
+                placed_floors: None,
             },
             world_sha256,
             map_name,

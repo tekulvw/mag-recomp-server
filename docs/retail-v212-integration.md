@@ -1,49 +1,19 @@
-# MAG 2.12 integration builds
+# MAG 2.12 support
 
-The integration branch is `codex/retail-v2.12`. It starts from current main;
-source increments go through focused PRs into that branch. Main and released
-versions retain their existing behavior until the human approves the switch.
+`main` is the retail 2.12 line, released as 1.0.0 and later. The `v1` branch
+keeps the last v1.0 line (gameplay 0.21, Medius 0.16) and releases its patches.
 
-## Candidate versions
+2.12 is protocol 1793 and off by default. `MagProtocolVersion: 1793` selects it
+in Medius (chart value `runtime.protocolVersion`), and
+`MAG_GAMEPLAY_PROTOCOL_1793=1` lets a gameplay worker accept 1793 worlds (see
+[Gameplay protocol selection](#gameplay-protocol-selection)). Without them a
+server built from `main` serves v1.0, protocol 1740. The Helm chart has no value
+for the worker's switch yet, so a 2.12 deployment adds that variable itself.
 
-`v212-release-please.yml` prepares prerelease PRs against the integration branch.
-It uses separate config/manifest files and component names ending in `-212`,
-with the `v212` prerelease identifier. This is a server component version, not
-MAG's game version. The candidate action has `skip-github-release: true`:
-it creates no release or Git tag, and never merges its own PR.
-
-The human merges release candidate PRs and manually creates/publishes any
-prerelease tags when wanted. Without human-created tags, Release Please may
-continue accumulating commits in a candidate rather than advance a released
-sequence. Test image publishing does not depend on merging a candidate PR.
-Do not merge the candidate config, prerelease manifest/version bumps or branch
-workflow routing blindly into main during the eventual transition.
-
-## Integration images
-
-Use the existing **Main container images** workflow, select
-`codex/retail-v2.12`, and run it manually. Its integration-only job calls
-`v212-integration-images.yml`; the main jobs remain guarded to main. Reusing the
-existing entry point allows dispatch while the new workflow exists only on the
-integration branch. Equivalent command after branch publication:
-
-```sh
-gh workflow run main-images.yml --ref codex/retail-v2.12
-```
-
-The workflow checks the exact selected commit, then builds linux/amd64 Medius,
-gameplay and portal images. Tags are:
-
-```text
-ghcr.io/<owner>/mag-recomp-server-<medius|game|portal>:v212-<full-sha>-<run-id>-<attempt>
-```
-
-Each component job reports its `image@sha256:...` reference. Homelab must pin
-those digests and record the source SHA and workflow run for each rollout.
-Run-specific tags avoid collisions between reruns; digest references establish
-immutable deployed bytes. This path does not update main/latest/stable aliases,
-write main build caches, create releases or publish a chart. Passing build
-checks does not establish native 2.12 compatibility.
+Checks, `main` images and releases are the ordinary ones; see
+[releasing.md](releasing.md). Until this line became `main` it lived on the
+branch `codex/retail-v2.12`, with its own `v212-` image tags and `-v212`
+versions. Older documents and plans still name them.
 
 ## Current readiness and deployment handoff
 
@@ -467,6 +437,8 @@ to one of them:
 | `MAG_GAMEPLAY_V212_ORDER_HOLD_MS` | `0` (off) | `<ms>` (0–60000): a squad's next automatic (bot-led) order waits this long after the objective its current order names closes (completed or destroyed). The 2.12 client drops that objective's completion banner, XP toast and marker change when the squad's order changes in the same update; 4000 lets them show. Human leaders' own orders are unaffected. Recorded as `v212_order_hold_ms`. |
 | `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
 | `MAG_GAMEPLAY_V212_BOT_CREWS` | unset (none) | `,`-separated crews bots form. Only `turrets` is built (defending bots man bunker turrets). Unset or empty, bots form no crews. Three refusals stop startup: `escorts`, `apcs` or `rockets` (`v212_bot_crews_not_built`); any other name, including an empty one between commas (`unknown_v212_bot_crews`); and `turrets` without both `emplacement` and `turret` in `MAG_GAMEPLAY_V212_VEHICLES`, because a client that is sent no turret could never show or take the gun (`v212_bot_crews_require_emplacement_and_turret`). Recorded as `v212_bot_crews`, `[]` or `["turrets"]`. |
+| `MAG_GAMEPLAY_V212_KILL_BOX` | `1` | A living character on foot below -300 m, or outside the 0-2048 m world square, dies by its own hand (see [Leaving the world](#leaving-the-world)). `0` turns it off; any other value refuses startup (`invalid_v212_kill_box`). Recorded as `v212_kill_box`. |
+| `MAG_GAMEPLAY_V212_MAP_BORDER` | `1` | On maps whose profile has a `map_border`, a living player on foot outside its own team's border dies by its own hand (see [Crossing the map border](#crossing-the-map-border)). `all` judges bots too, `0` turns it off; any other value refuses startup (`invalid_v212_map_border`). Recorded as `v212_map_border`: `humans`, `humans_and_bots`, `off`, or `no_data` when the selected map has no border file. |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 **Vehicle index ranges.** The 2.12 client accepts any free index the server
@@ -695,6 +667,80 @@ players' updates still wait in that player's queue (such as the exit that freed
 the seat), the grant waits behind them and is recorded as `ordered_seat`. An
 exit waits in the same way behind the player's own queued grant or seated
 respawn.
+
+#### Leaving the world
+
+The 2.12 server settings give every map the same kill box: a character whose
+height is below -300 m, or whose X or Z is outside 0-2048 m, takes 1000 damage
+of type 1 from itself. The worker applies it in every mode of a 1793 world
+(`MAG_GAMEPLAY_V212_KILL_BOX`, on by default). Without it a player who gets
+under the map falls forever, because no other rule ends that life.
+
+The death is the one Kill Self gives: final (never a down), with Kill Self's
+death notice to the squad, one death and one suicide for a human or one death
+for a bot, nothing for anybody else, and the usual place in the next respawn
+wave. Each one is recorded as `out_of_bounds_death` with the cause (`kill_box`)
+and the position.
+
+| Character | Judged? |
+|---|---|
+| Human on foot or under a parachute | Yes, at the last position its own client reported. There is no upper height limit, so a parachute drop is never too high. |
+| Bot, also while climbing or under its parachute | Yes, at its simulated position. |
+| Anyone in a vehicle, helicopter insertion or bunker seat | No. The vehicle places its occupants. They can always get out, and are then on foot. |
+| Downed | No. The client's position is not followed while downed; the life ends by bleed-out, give-up or a finishing hit. |
+| Dead, waiting to spawn, loading or on the deploy screen | No. |
+| Human whose last position came from the server (spawn, vehicle exit, correction) | Not until its client reports a position. |
+| Human in the first moments of a life | A report from outside counts only once the same life was reported inside, or 3 s after it began. Reports the client sent before it saw the respawn still show the old body, which may be falling. |
+| Anyone after the round ended | No. |
+
+On the wire a character's X and Z are unsigned and stop just short of 2048, so
+no client can report a position outside the square; for humans the height is
+the part of the box that acts. The sides act for bots, whose position the
+worker computes.
+
+The cost is one look at a stored position per character and 50 ms tick, linear
+in the number of characters. Only a death writes or sends anything.
+
+#### Crossing the map border
+
+Each 2.12 level draws one closed line per team on the ground. The client warns
+its player within 15 m of its own team's line by itself; the server kills
+whoever is outside it, at once and without a countdown, with 1000 damage of
+type 2 (explosive) from the character to itself, source type 8. Height plays no
+part. The line keeps, for example, the defenders out of the attackers' rear.
+
+The worker applies it to players on foot, on maps whose match profile names a
+`map_border` ([worker-match-profiles.md](worker-match-profiles.md)). The file
+is private data, projected from the 2.12 level by
+`tools/extraction/project-retail-v212-map-borders.py`
+([native-projectors.md](native-projectors.md#212-map-borders)). A map without
+one has no border rule, and its `match_configured` record says so once per
+match (`v212_map_border: no_data`). Delivering the file therefore is what
+starts the rule on a map; `MAG_GAMEPLAY_V212_MAP_BORDER=0` stops it everywhere
+without a new bundle.
+
+Everything else is as in [Leaving the world](#leaving-the-world): the same
+final death with one death and one suicide, the same characters left alone, the
+same protection for the first moments of a life, and the same
+`out_of_bounds_death` record, with the cause `map_border`. A vehicle that
+crosses the border is not stopped yet, and its occupants are safe while seated;
+who gets out beyond the border dies with the next position its client reports.
+
+The worker checks at startup that the file is of the profile's map, has a line
+for each team, and has every spawn of every squad, parachute lines and
+objective-opened spawns included, inside that squad's own line
+(`map_border_excludes_a_spawn`).
+
+**Bots are left out by default.** Their goals and routes do not know the
+borders. In simulated Acquisition matches the defenders' bots go to the
+attackers' extraction points, far outside the defenders' line, and bots of both
+sides cut corners of their own line there and, rarely, on other maps. `all` judges them as well,
+which today costs them lives a player would not lose.
+
+The cost is one box comparison per living player on foot and 50 ms tick, and
+for those inside the box one pass over the outline (at most 256 corners, fewer
+than 40 on the retail maps). It grows with the number of players and the
+number of corners, and nothing else.
 
 #### Acquisition test levers (2.12 only)
 
@@ -1677,8 +1723,6 @@ substituted for the changed 2.12 resource fields.
 
 ```sh
 dotnet run --project horizon/Tests.MagPlugin -- patch
-python3 -m unittest discover -s tests -p test_v212_workflows.py
-NODE_PATH=/path/to/release-please-17.6.0/node_modules node tests/release-routing-v212.cjs
 python3 tools/check_public_tree.py
 ```
 

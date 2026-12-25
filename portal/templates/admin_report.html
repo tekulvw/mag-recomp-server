@@ -10,6 +10,7 @@
   <dt>Trigger</dt><dd>{{ trigger }}</dd>
   <dt>Platform</dt><dd>{{ platform }}</dd>
   <dt>Version</dt><dd>{{ version }}</dd>
+  <dt>Game version</dt><dd>{% if let Some(g) = retail_target %}{{ g }}{% else %}<span class="quiet">unknown (the launcher did not say)</span>{% endif %}</dd>
   <dt>Logs</dt><dd>{% if log_names.is_empty() %}none{% else %}{{ log_names.len() }} ({{ log_bytes }} bytes compressed){% endif %}</dd>
 </dl>
 <h2>Player comment</h2>

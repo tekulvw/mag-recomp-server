@@ -19,6 +19,7 @@ namespace Server.Medius
             public PartySession[] PartySessions;
             public uint PartyId;
             public IEnumerable<string> Accounts => Party == null ? new[] { Account } : Party.Select(member => member.Account);
+            public readonly long Queued = System.Diagnostics.Stopwatch.GetTimestamp();
             public Slot Assigned; public int Cancelled; public bool Prepared; public Task Preparation;
             public bool Alive => Volatile.Read(ref Cancelled) == 0 && Connected() && Session.State == MagMlsSession.SessionState.Ready &&
                 !Session.IsExpired(DateTime.UtcNow) && Session.AuthenticatedAccount == Account && Session.CharacterId == Character && (Party == null || Party.All(member => member.Current()));
@@ -224,7 +225,10 @@ namespace Server.Medius
                     cleanup = !current && response.Result == 0;
                     if (current && response.Result == 6) ticket.Value.Assigned = null;
                     else if (current) {
-                        if(response.Result==0)_acknowledged[ticket.Owner]=ticket.Value;
+                        if(response.Result==0) {
+                            _acknowledged[ticket.Owner]=ticket.Value;
+                            NoteQueueWait(ticket.Value);
+                        }
                         _humans.Remove(ticket); deliver = true;
                     }
                 }
@@ -233,6 +237,8 @@ namespace Server.Medius
             if (cleanup) target.Host.CancelQueuedJoin(ticket.Value.Session,ticket.Value.Request);
             if (deliver && ticket.Value.Alive) ticket.Value.Send(message);
         }
+        static void NoteQueueWait(QueueEntry entry, int humans = 1) => MagMetrics.Shared.QueueWait((int)entry.Request.Value,
+            System.Diagnostics.Stopwatch.GetElapsedTime(entry.Queued), humans);
         void SendQueueNotices(bool force = false)
         {
             QueueEntry[] entries; var counts = new uint[12];

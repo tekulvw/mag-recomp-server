@@ -186,7 +186,10 @@ fn a_bot_asked_to_yield_under_a_roof_stages_beside_itself() {
             retry_at: Duration::ZERO,
             resume: false,
         });
-    let policy = deployed_policy();
+    let mut policy = deployed_policy();
+    // This checks where the bot stages, not how fast: a slow or busy machine
+    // would end the search on the wall-clock slice instead.
+    policy.planning_slice_us = u64::MAX;
     let actors = crate::actor_collision::ActorGrid::default();
     let mut receipts = Vec::new();
     let mut queries = 0;

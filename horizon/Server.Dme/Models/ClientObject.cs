@@ -106,6 +106,11 @@ namespace Server.Dme.Models
         public uint LatencyMs { get; protected set; }
 
         /// <summary>
+        /// Told each measured round trip. Runs on the network thread, so it must be brief.
+        /// </summary>
+        public Action<TimeSpan> RoundTripMeasured { get; set; }
+
+        /// <summary>
         /// 
         /// </summary>
         public DateTime TimeCreated { get; protected set; } = Utils.GetHighPrecisionUtcTime();
@@ -152,7 +157,11 @@ namespace Server.Dme.Models
         public Action<ClientObject> OnDestroyed;
 
 
-        private DateTime _lastServerEchoValue = DateTime.UnixEpoch;
+        // The unanswered echo. The wire carries whole seconds, so the round trip is timed here
+        // and the wire value only tells which echo an answer belongs to.
+        private readonly object _echoGate = new object();
+        private uint? _echoSentValue = null;
+        private long _echoSentAt;
         private DateTime? _lastForceDisconnect = null;
         private int _isStopping = 0;
 
@@ -187,18 +196,34 @@ namespace Server.Dme.Models
 
         public void QueueServerEcho()
         {
-            TcpSendMessageQueue.Enqueue(new RT_MSG_SERVER_ECHO());
+            var echo = new RT_MSG_SERVER_ECHO();
+            TcpSendMessageQueue.Enqueue(echo);
+            OnServerEchoSent(echo);
+        }
+
+        public void OnServerEchoSent(RT_MSG_SERVER_ECHO echo)
+        {
             UtcLastServerEchoSent = Utils.GetHighPrecisionUtcTime();
+            lock (_echoGate)
+            {
+                _echoSentValue = echo.UnixTimestamp;
+                _echoSentAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
         }
 
         public void OnRecvServerEcho(RT_MSG_SERVER_ECHO echo)
         {
-            var echoTime = echo.UnixTimestamp.ToUtcDateTime();
-            if (echoTime > _lastServerEchoValue)
+            TimeSpan elapsed;
+            lock (_echoGate)
             {
-                _lastServerEchoValue = echoTime;
-                LatencyMs = (uint)(Utils.GetHighPrecisionUtcTime() - echoTime).TotalMilliseconds;
+                // Only the first answer to the newest echo is a measurement.
+                if (_echoSentValue != echo.UnixTimestamp)
+                    return;
+                _echoSentValue = null;
+                elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_echoSentAt);
             }
+            LatencyMs = (uint)elapsed.TotalMilliseconds;
+            RoundTripMeasured?.Invoke(elapsed);
         }
 
         public void OnRecvClientEcho(RT_MSG_CLIENT_ECHO echo)

@@ -1,4 +1,5 @@
 use mag_gameplay::collision::{CollisionLimits, CollisionWorld};
+use mag_gameplay::metrics::{self, WorldMetrics};
 use mag_gameplay::telemetry::{TickRecorder, TickSample};
 use mag_gameplay::worker_identity::{WORKER_ID_ERROR, WorkerIdentity};
 use mag_gameplay::world_stream::{self, EventReplies, Journal, ResumeFrom};
@@ -2191,6 +2192,11 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             ));
         }
         let mut validated = serde_json::json!({"event":"catalogs_validated","application_id":application_id,"skill_application_id":skill_catalog.application_id(),"bunkers":bunker_info,"fall_damage_enabled":fall_rules.is_some(),"vehicle_collision_enabled":vehicle_collision_rules.is_some(),"incapacitation_enabled":incapacitation_rules.is_some(),"character_damage_rules_enabled":character_damage_rules.is_some(),"firearm_assists_enabled":firearm_assist_rules.is_some(),"bot_resupply_validated":bot_resupply_catalog.is_some(),"bot_resupply_approach_validated":bot_resupply_approach_policy.is_some(),"bot_resupply_drop_validated":bot_resupply_approach_policy.as_ref().is_some_and(|policy|policy.allowed_drop_id().is_some()),"profile_bot_fill_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_bot_fill()),"dynamic_body_catalog_validated":dynamic_bodies.is_some(),"static_partitions_validated":static_partitions.len(),"acquisition_gameplay_validated":acquisition_setup.is_some(),"acquisition_apc_crew_validated":ground_vehicles.as_ref().is_some_and(|ground|ground.has_acquisition_apc_crew()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_acquisition_apc_crew()),"acquisition_hospital_turrets_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_acquisition_hospital_turrets()),"squad_orders_validated":squad_orders.is_some(),"frago_geometry":frago_geometry_info,"active_abilities_validated":active_abilities.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_active_abilities()),"domination_gameplay_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_domination_gameplay()),"sabotage_structures_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_sabotage_structures()),"guided_launchers_validated":guided_launchers.is_some() ||match_profiles.as_ref().is_some_and(|p|p.has_guided_launchers()),"infantry_rockets_validated":infantry_rockets.is_some() || matches!(static_world_rockets, Some(Ok(_))) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_infantry_rockets() || profiles.has_static_world_rockets()),"flash_grenades_validated":flash_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_flash_grenades()),"gas_grenades_validated":gas_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_gas_grenades()),"smoke_grenades_validated":smoke_grenades.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_smoke_grenades()),"static_world_infantry_rockets":static_world_rocket_info,"underbarrel_launchers_validated":underbarrel_launchers.is_some() || match_profiles.as_ref().is_some_and(|profiles|profiles.has_underbarrel_launchers()),"hospital_rockets_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rockets()),"hospital_rocket_ground_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rocket_ground()),"hospital_rocket_helo_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_rocket_helo()),"frag_character_blast_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.frag_character_blast) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_character_blast()),"static_world_frag_blast":static_world_frag_info,"human_static_resupply_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_human_static_resupply()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_human_static_resupply()),"frag_ground_areas_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_frag_ground_areas()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_ground_areas()),"frag_helo_areas_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_frag_helo_areas()),"hospital_blast_areas_validated":match_profiles.as_ref().is_some_and(|profiles|profiles.has_hospital_blast_areas()),"projectile_contacts_validated":acquisition_setup.as_ref().is_some_and(|setup|setup.has_projectile_contacts()) || match_profiles.as_ref().is_some_and(|profiles|profiles.has_projectile_contacts()),"scope":"schema_and_profile_validation_not_client_acceptance"});
+        validated["map_borders_validated"] = serde_json::json!(
+            match_profiles
+                .as_ref()
+                .is_some_and(|profiles| profiles.has_map_borders())
+        );
         // Authored 2.12 skill modifier kinds the worker loads but does not apply.
         validated["skill_unmodelled_modifiers"] =
             serde_json::json!(skill_catalog.unmodelled_modifiers().collect::<Vec<_>>());
@@ -2458,6 +2464,12 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             if let Some(out) = ticks.as_mut() {
                 out.flush()?;
             }
+            if let Some(path) = std::env::var_os("MAG_SIM_PLACED_STRUCTURES") {
+                let value = engine
+                    .placed_structures_snapshot()
+                    .ok_or_else(|| io::Error::other("sim_has_no_placed_structures"))?;
+                std::fs::write(path, serde_json::to_vec(&value)?)?;
+            }
             for error in &report.first_tick_errors {
                 eprintln!("tick error {error}");
             }
@@ -2482,6 +2494,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         fatal_panic::install(journal_writer.clone());
         let engine = Arc::new(Mutex::new(engine));
         let listener = TcpListener::bind(bind)?;
+        let world_metrics = start_metrics(std::env::var(metrics::LISTEN_VARIABLE).ok())?;
         let started = Instant::now();
         let active = Arc::new(AtomicUsize::new(0));
         let subscriber: SharedSubscriber = Arc::new(Mutex::new(None));
@@ -2493,6 +2506,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             started,
             telemetry.clone(),
             tick_budget_us,
+            world_metrics.clone(),
         );
         worker_shutdown::spawn_monitor(Arc::clone(&engine), drain_policy, journal_writer);
         println!(
@@ -2504,6 +2518,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             started,
             telemetry,
             tick_budget_us,
+            metrics: world_metrics,
             subscriber,
             worker_identity,
             journal,
@@ -2580,6 +2595,7 @@ struct ConnectionContext {
     started: Instant,
     telemetry: Option<TickRecorder>,
     tick_budget_us: Option<u64>,
+    metrics: Option<Arc<WorldMetrics>>,
     subscriber: SharedSubscriber,
     worker_identity: Option<WorkerIdentity>,
     journal: Arc<Mutex<Journal>>,
@@ -2596,6 +2612,7 @@ fn serve(
         started,
         telemetry,
         tick_budget_us,
+        metrics,
         subscriber,
         worker_identity,
         journal,
@@ -2647,6 +2664,7 @@ fn serve(
             let update = telemetry
                 .as_ref()
                 .is_some_and(|_| request.is_gameplay_update());
+            let client_event = matches!(request, Request::Event { .. });
             let waiting = Instant::now();
             let started_us = started.elapsed().as_micros() as u64;
             let (response, wait_us, engine_us) = match engine.lock() {
@@ -2669,6 +2687,9 @@ fn serve(
                     0,
                 ),
             };
+            if let Some(metrics) = metrics.as_ref().filter(|_| client_event) {
+                metrics.record_event(wait_us.saturating_add(engine_us));
+            }
             // The engine lock has been released before telemetry enqueue.
             if let Some(recorder) = telemetry.as_ref() {
                 recorder.record(TickSample::new(
@@ -3085,6 +3106,22 @@ impl Drop for SubscriptionOwner {
     }
 }
 
+/// Serve this worker's metrics when `MAG_METRICS_LISTEN` asks for them (docs/metrics.md).
+fn start_metrics(listen: Option<String>) -> io::Result<Option<Arc<WorldMetrics>>> {
+    let Some(address) = metrics::listen_address(listen)? else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(address).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("{} {address}: {error}", metrics::LISTEN_VARIABLE),
+        )
+    })?;
+    let metrics = Arc::new(WorldMetrics::default());
+    metrics::serve(listener, Arc::clone(&metrics))?;
+    Ok(Some(metrics))
+}
+
 fn spawn_world_scheduler(
     engine: Arc<Mutex<Engine<LogWriter>>>,
     subscriber: SharedSubscriber,
@@ -3092,11 +3129,12 @@ fn spawn_world_scheduler(
     started: Instant,
     telemetry: Option<TickRecorder>,
     budget: Option<u64>,
+    world_metrics: Option<Arc<WorldMetrics>>,
 ) {
     let scheduler = std::thread::Builder::new().name("world-scheduler".into());
     scheduler
         .spawn(move || {
-            let interval = Duration::from_millis(50);
+            let interval = metrics::STEP_INTERVAL;
             let mut deadline = Instant::now() + interval;
             let mut heartbeat = Instant::now();
             loop {
@@ -3104,6 +3142,7 @@ fn spawn_world_scheduler(
                 let now = Instant::now();
                 // Skip missed deadlines: never run an unbounded burst of catch-up steps.
                 deadline += interval;
+                let skipped = metrics::skipped_steps(deadline, now, interval);
                 if deadline <= now {
                     deadline = now + interval;
                 }
@@ -3142,6 +3181,10 @@ fn spawn_world_scheduler(
                 };
                 if let Some(failure) = failure {
                     let _ = writeln!(io::stdout().lock(), "{failure}");
+                }
+                if let Some(metrics) = world_metrics.as_ref() {
+                    metrics.record_step(wait_us, engine_us, response.ok);
+                    metrics.record_skipped(skipped);
                 }
                 if let Some(recorder) = telemetry.as_ref() {
                     recorder.record(

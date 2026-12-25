@@ -144,6 +144,7 @@ pub mod leadership_progression;
 pub mod leadership_runtime;
 #[cfg(test)]
 mod melee_death_tests;
+pub mod metrics;
 pub mod navmesh;
 mod navmesh_structure_gates;
 #[cfg(test)]
@@ -192,6 +193,7 @@ mod repair_rewards;
 mod resources;
 mod vehicle_hit_areas;
 mod verified_read;
+mod world_bounds;
 mod world_tick;
 pub use resources::EngineResources;
 /// Whether two certified drops can never be served at the same time (their
@@ -249,6 +251,7 @@ pub mod loadout_selection;
 #[cfg(test)]
 mod loadout_selection_tests;
 pub mod loadouts;
+mod map_border;
 mod match_cohorts;
 mod match_flow;
 pub mod match_profiles;
@@ -1398,6 +1401,8 @@ struct Active {
     spawn_correction: Option<development_spawn_correction::LifeCorrection>,
     /// Whether this life's client has moved its character (2.12 worlds).
     movement_watch: Option<owner_movement::Watch>,
+    /// Whether this life has been reported inside the world yet (2.12 worlds).
+    bounds_watch: world_bounds::Watch,
     target_commands: std::collections::BTreeMap<
         String,
         (u32, replication::CharacterPosition, Option<BotScript>),
@@ -1616,6 +1621,8 @@ pub struct Engine<W: Write> {
     /// The running Escalation match (three-team worlds with a config only).
     escalation: Option<escalation_match_flow::EscalationMatch>,
     interdiction_config: Option<std::sync::Arc<interdiction_config::Config>>,
+    /// The selected 2.12 map's team borders (`world_bounds`); no rule without.
+    map_border: Option<std::sync::Arc<map_border::Borders>>,
     interdiction: Option<interdiction_rules::Interdiction>,
     /// Interdiction's ground vehicles; `None` unless its profile opts in.
     interdiction_ground: Option<interdiction_ground::Runtime>,
@@ -3051,6 +3058,9 @@ impl<W: Write> Engine<W> {
                 {
                     return Err("interdiction_requires_protocol_1793");
                 }
+                if self.map_border.is_some() && dialect.is_none() {
+                    return Err("map_border_requires_protocol_1793");
+                }
                 // Three teams exist only for a selected Escalation profile on a
                 // 1793 world; anything else is refused here, never at runtime.
                 let teams = self.team_count();
@@ -3162,6 +3172,15 @@ impl<W: Write> Engine<W> {
                     configured["v212_bot_crews"] = json!(config.bot_crews.describe());
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
+                    configured["v212_kill_box"] = json!(config.kill_box);
+                    // `no_data`: this map's profile names no border file.
+                    let no_border = self.map_border.is_none()
+                        && config.map_border != protocol_v212::live::MapBorderRule::Off;
+                    configured["v212_map_border"] = json!(if no_border {
+                        "no_data"
+                    } else {
+                        config.map_border.name()
+                    });
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
                     configured["v212_ground_rotation"] =

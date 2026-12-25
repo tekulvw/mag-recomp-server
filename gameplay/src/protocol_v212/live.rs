@@ -115,6 +115,12 @@ pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// planned but not built, so they refuse startup, as unknown names do (see
 /// [`BotCrews`]).
 pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
+/// `0`: nobody dies for leaving the world (see [`LiveConfig::kill_box`]).
+/// Unset or `1`: a character below -300 m or outside the 2048 m world square
+/// dies.
+pub const KILL_BOX_ENV: &str = "MAG_GAMEPLAY_V212_KILL_BOX";
+/// Who dies for crossing its own team's map border (see [`MapBorderRule`]).
+pub const MAP_BORDER_ENV: &str = "MAG_GAMEPLAY_V212_MAP_BORDER";
 /// Test aid: Acquisition timed captures take this many seconds (the base
 /// before the capture modifier) instead of the objective's authored time.
 pub const DEV_ACQ_CAPTURE_SECONDS_ENV: &str = "MAG_GAMEPLAY_V212_DEV_ACQ_CAPTURE_SECONDS";
@@ -316,6 +322,13 @@ pub struct LiveConfig {
     /// Teammate damage scale without a character-damage rules file
     /// ([`TEAM_DAMAGE_SCALE_ENV`]); `None` keeps the mode's authored default.
     pub team_damage_scale: Option<TeamDamageScale>,
+    /// On (the default): a character below -300 m or outside the 2048 m world
+    /// square dies by its own hand, as the 2.12 server settings say
+    /// ([`KILL_BOX_ENV`]; `world_bounds`).
+    pub kill_box: bool,
+    /// Who dies for crossing its own team's map border, on maps whose profile
+    /// has the border data ([`MAP_BORDER_ENV`]; `world_bounds`).
+    pub map_border: MapBorderRule,
     /// How a wrecked turret's hospital goes on the wire.
     pub turret_wreck_wire: crate::structures::WreckWire,
     /// The state an Escalation point held after a capture goes out in.
@@ -622,6 +635,25 @@ impl SeatMountEcho {
         }
     }
 }
+/// Who the map border kills. Bots are left out by default: their routes and
+/// goals do not know the borders, so some lead across them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapBorderRule {
+    Off,
+    #[default]
+    Humans,
+    Everyone,
+}
+impl MapBorderRule {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Humans => "humans",
+            Self::Everyone => "humans_and_bots",
+        }
+    }
+}
+
 impl Default for LiveConfig {
     fn default() -> Self {
         Self {
@@ -642,6 +674,8 @@ impl Default for LiveConfig {
             vehicle_wave_deadlines: true,
             order_hold: std::time::Duration::ZERO,
             team_damage_scale: None,
+            kill_box: true,
+            map_border: MapBorderRule::Humans,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             esc_held_state: EscHeldState::Deactivated,
             bot_crews: BotCrews::default(),
@@ -702,6 +736,8 @@ impl LiveConfig {
         .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
         .with_order_hold(var(ORDER_HOLD_ENV).as_deref())?
         .with_team_damage_scale(var(TEAM_DAMAGE_SCALE_ENV).as_deref())?
+        .with_kill_box(var(KILL_BOX_ENV).as_deref())?
+        .with_map_border(var(MAP_BORDER_ENV).as_deref())?
         .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
         .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
         .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())?
@@ -761,6 +797,26 @@ impl LiveConfig {
     /// `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE`: 0..=1, unset the mode's default.
     pub fn with_team_damage_scale(mut self, value: Option<&str>) -> Result<Self, &'static str> {
         self.team_damage_scale = TeamDamageScale::parse(value)?;
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_KILL_BOX`: unset or `1` on, `0` off.
+    pub fn with_kill_box(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.kill_box = match value.unwrap_or("").trim() {
+            "" | "1" => true,
+            "0" => false,
+            _ => return Err("invalid_v212_kill_box"),
+        };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_MAP_BORDER`: unset or `1` humans, `all` humans and
+    /// bots, `0` nobody.
+    pub fn with_map_border(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.map_border = match value.unwrap_or("").trim() {
+            "" | "1" => MapBorderRule::Humans,
+            "all" => MapBorderRule::Everyone,
+            "0" => MapBorderRule::Off,
+            _ => return Err("invalid_v212_map_border"),
+        };
         Ok(self)
     }
     pub fn with_vehicle_wave_deadlines(

@@ -290,6 +290,7 @@ impl<W: Write> Engine<W> {
             development_target: None,
             spawn_correction: None,
             movement_watch: None,
+            bounds_watch: Default::default(),
             target_commands: std::collections::BTreeMap::new(),
             dummy_health: None,
             latest_owner_sequence: 0,

@@ -123,7 +123,7 @@ internal static class Dlc212JoinGuardChecks
         Check(Send(noEscalation).Count == 0 && mls.LastRefusal == null && mls.Unlocks212 == MagMlsSession.Unlocks212State.Read &&
             mls.OwnedProducts212.OrderBy(v => v).SequenceEqual(new[] { 0, 2, 3, 4 }), "Owned products not kept");
         Check(mls.StorageStatus == "unlocks-received-no-reply/owned=4/title=0/all-products-owned", "Unlocks status: " + mls.StorageStatus);
-        Check(mls.LoggedHead(noEscalation) == "redacted", "Unlocks head not redacted");
+        Check(mls.PayloadHead(noEscalation) == "redacted(identity)", "Unlocks head not redacted");
         NoIdentity(mls.StorageStatus, "Storage status");
         // The session keeps no copy of the message: no property holds the tail.
         foreach (var property in typeof(MagMlsSession).GetProperties())
@@ -170,7 +170,7 @@ internal static class Dlc212JoinGuardChecks
             byte[] wire = HandWritten(new[] { 0, 2, 3, 4 }, true, Array.Empty<int>(), tail);
             wire = wire[..^drop];
             Send(wire);
-            return string.Join("|", mls.StorageStatus, mls.LoggedHead(wire), mls.Unlocks212, mls.OwnedProducts212 == null ? "-" : string.Join(",", mls.OwnedProducts212),
+            return string.Join("|", mls.StorageStatus, mls.PayloadHead(wire), mls.Unlocks212, mls.OwnedProducts212 == null ? "-" : string.Join(",", mls.OwnedProducts212),
                 MagPayloadCapture.Line("mls", "c1", wire, "Ready", 0, new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
         }
         foreach (int drop in new[] { 0, 1, 20 })

@@ -4,7 +4,7 @@ mod synthetic_runtime_catalogs;
 
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -27,6 +27,10 @@ struct Worker {
 
 impl Worker {
     fn spawn(worker_id: Option<&str>) -> Self {
+        Self::spawn_with(worker_id, None)
+    }
+
+    fn spawn_with(worker_id: Option<&str>, metrics: Option<SocketAddr>) -> Self {
         let catalogs = SyntheticCatalogs::new();
         let log = catalogs.0.join("worker.jsonl");
         let mut command = Command::new(env!("CARGO_BIN_EXE_mag-gameplay"));
@@ -38,6 +42,10 @@ impl Worker {
             .stderr(Stdio::inherit());
         if let Some(id) = worker_id {
             command.args(["--worker-id", id]);
+        }
+        command.env_remove("MAG_METRICS_LISTEN");
+        if let Some(address) = metrics {
+            command.env("MAG_METRICS_LISTEN", address.to_string());
         }
         let mut worker = Self {
             child: command.spawn().unwrap(),
@@ -600,4 +608,48 @@ fn served_world_stream_resumes_on_the_same_process_and_events_apply_once() {
     };
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(refused["error"], "world_resume_unavailable");
+}
+
+fn scrape(address: SocketAddr, series: &str) -> f64 {
+    let mut stream = TcpStream::connect_timeout(&address, DEADLINE).unwrap();
+    stream.set_read_timeout(Some(DEADLINE)).unwrap();
+    write!(stream, "GET /metrics HTTP/1.1\r\n\r\n").unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    reply
+        .lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("missing {series} in\n{reply}"))
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn served_worker_reports_world_steps_and_client_events_as_metrics() {
+    // Reserved and released, so the worker can bind it; the variable takes no ephemeral port.
+    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let worker = Worker::spawn_with(None, Some(metrics));
+    assert_eq!(scrape(metrics, "mag_world_step_seconds_count"), 0.0);
+
+    let _world = worker.open(
+        &json!({"op":"subscribe_world","v":2,"request_id":"metrics","world_id":WORLD}).to_string(),
+    );
+    let deadline = Instant::now() + DEADLINE;
+    while scrape(metrics, "mag_world_step_seconds_count") < 3.0 {
+        assert!(Instant::now() < deadline, "the world never stepped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(scrape(metrics, "mag_bridge_event_seconds_count"), 0.0);
+    // Even a refused event took the world lock and its time.
+    worker.request(&event());
+    assert_eq!(scrape(metrics, "mag_bridge_event_seconds_count"), 1.0);
+    worker.hello();
+    assert_eq!(
+        scrape(metrics, "mag_bridge_event_seconds_count"),
+        1.0,
+        "only client events are timed as events"
+    );
 }

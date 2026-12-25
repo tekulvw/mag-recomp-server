@@ -941,6 +941,18 @@
         }
       ]
     },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "port": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        }
+      }
+    },
     "gameplayShutdown": {
       "type": "object",
       "additionalProperties": false,

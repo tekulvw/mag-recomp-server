@@ -120,6 +120,7 @@ namespace Server.Medius
                 }
                 _humans.Remove(ticket);
                 _publishedParties[entry.PartyId] = (entry, target);
+                NoteQueueWait(entry, replies.Count);
                 _parties.SetQueueState(entry.Party[0], entry.PartyId, entry.Party, 3, (sbyte)entry.Request.Value);
                 for (int i = 0; i < replies.Count; i++) entry.PartySessions[i].Send(replies[i]);
             }

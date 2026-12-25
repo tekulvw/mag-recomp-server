@@ -52,8 +52,9 @@ internal static partial class LeadershipProgressionChecks
             byte[] unknown = { 0x7F, 0xF0, 0x02, 0x00, 0x00, 0x00, 0x09 };
             Check(session.HandleMany(RawEnvelope(unknown, id), now).Count == 0 && session.LastRefusal == "unknown-or-malformed-type",
                 "An unknown plugin type was not reported");
-            Check(MagMlsSession.PayloadHead(unknown) == "7ff00200000009" &&
-                MagMlsSession.PayloadHead(Enumerable.Repeat((byte)0xAB, 70).ToArray()) == string.Concat(Enumerable.Repeat("ab", 64)) + "...",
+            // A short unknown body keeps its hex; a long one is redacted to a digest (see PayloadLogChecks).
+            Check(session.PayloadHead(unknown) == "7ff00200000009" &&
+                session.PayloadHead(Enumerable.Repeat((byte)0xAB, 70).ToArray()).StartsWith("redacted(unknown,hmac=", StringComparison.Ordinal),
                 "Unhandled payload hex head is wrong");
             Check(session.HandleMany(PluginEnvelope(new MagKeepAlive(), 20231, id), now).Count == 1 && session.LastRefusal == null,
                 "The refusal reason outlived its message");

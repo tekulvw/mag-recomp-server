@@ -52,6 +52,12 @@ impl<W: Write> Engine<W> {
             })?;
             timed!(self, Phase::Cover, self.tick_bot_cover(now, wall))?;
             messages.extend(timed!(self, Phase::Bots, self.tick_bots(now, wall))?);
+            // Before the waves, so whoever left the world joins the next one.
+            messages.extend(timed!(
+                self,
+                Phase::Support,
+                self.tick_world_bounds(now, wall)
+            )?);
             timed!(self, Phase::Waves, {
                 self.advance_strategic_player_waves(now, wall)?;
                 self.queue_dead_humans_for_next_wave(now, wall)?;

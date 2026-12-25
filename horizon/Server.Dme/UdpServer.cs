@@ -268,10 +268,10 @@ namespace Server.Dme
                         
                         break;
                     }
-                // Voice relay (docs/superpowers/specs/2026-11-25-voice-relay-design.md). With the
-                // switch off this case never matches and group sends keep the default path.
-                case RawScertMessage groupSend when Program.LocalGameplay != null && VoiceRelayOptions.Current.Enabled &&
-                    VoiceGroupSend.IsTransport((byte)groupSend.Id):
+                // Voice and squad requests (docs/superpowers/specs/2026-11-25-voice-relay-design.md). With
+                // both switches off this case never matches and group sends keep the default path.
+                case RawScertMessage groupSend when Program.LocalGameplay != null &&
+                    GroupSend.IsHandled((byte)groupSend.Id, groupSend.Contents):
                     {
                         if (!IsFromClientSource(packet) || ClientObject == null ||
                             !ClientObject.IsAuthenticated) break;

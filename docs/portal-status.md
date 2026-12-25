@@ -69,11 +69,17 @@ as loaded.
 
 ## Configuration
 
+The MAG 2.12 world shows beside live with, for example, `PORTAL_STATUS_SERVERS=live,play212`,
+`PORTAL_STATUS_PLAY212_ADMIN_URL`, `PORTAL_STATUS_PLAY212_ADMIN_SECRET_FILE` and
+`PORTAL_STATUS_PLAY212_HOST=play212.magtest.online`. Its worlds' modes (Sabotage, Acquisition,
+Domination) and factions use the same names as v1.0's; game types 4 and 5 are named Escalation and
+Interdiction should a server report them.
+
 | Variable | Meaning |
 | --- | --- |
 | `PORTAL_STATUS_SERVERS` | Comma-separated server ids, in display order, such as `live,modes`. Ids are 1 to 32 lowercase letters, digits or `-`. Unset: `live` when `PORTAL_GAME_ADMIN_URL` is set, otherwise no status. |
 | `PORTAL_STATUS_<ID>_ADMIN_URL`, `PORTAL_STATUS_<ID>_ADMIN_SECRET_FILE` | That server's admin API origin and shared-secret file, both or neither (`<ID>` is the id in upper case, `-` as `_`). `live` without them uses `PORTAL_GAME_ADMIN_URL` and `PORTAL_GAME_ADMIN_SECRET_FILE`. |
-| `PORTAL_STATUS_<ID>_NAME` | Display name (default `Live` for `live`, else the id). |
+| `PORTAL_STATUS_<ID>_NAME` | Display name (default `Live` for `live`, `MAG 2.12` for `play212`, else the id). |
 | `PORTAL_STATUS_<ID>_HOST` | Host name shown under the name, such as `play.magtest.online`. |
 | `PORTAL_STATUS_<ID>_STAFF_ONLY` | `true` shows the server only on the admin panel's Status page (for a test server). Default `false`. |
 | `PORTAL_STATUS_REFRESH_SECONDS` | Seconds between polls, 5 to 300 (default 15). |

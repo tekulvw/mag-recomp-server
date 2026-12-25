@@ -182,10 +182,10 @@ namespace Server.Medius
                             refusal = data.MagMapsSession.PortalTicketRefusal;
                         }
                         if (refusal != null) Logger.Warn($"MAG {pluginService} app={data.ApplicationId} {refusal}");
-                        // Portal tickets are bearer credentials until they expire: never log their bytes.
+                        // Tickets and logins are bearer credentials, from this protocol or another: never log their bytes.
                         if (data.ApplicationId == 20231 && replies.Count == 0)
-                            Logger.Info($"RETAIL MAG no-reply app=20231 plugin={plugin.PluginId} length={plugin.Payload.Length} payload={((Program.PortalTickets != null && MagPortalTicketPolicy.IsTicketMessage(data.ApplicationId, appMessageId)) ||
-                                MagPayloadCapture.IsCredentialMessage(data.ApplicationId, pluginService == MagPluginService.Mas ? data.MagMasSession.WireProtocolVersion : data.MagMapsSession.WireProtocolVersion, appMessageId) ? "redacted" : BitConverter.ToString(plugin.Payload).Replace("-", "").ToLowerInvariant())}");
+                            Logger.Info(MagPayloadLog.RetailNoReplyLine(data.ApplicationId, plugin.PluginId, plugin.Payload,
+                                pluginService == MagPluginService.Mas ? data.MagMasSession.WireProtocolVersion : data.MagMapsSession.WireProtocolVersion));
                         Logger.Info($"MAG {pluginService} app={data.ApplicationId} plugin={plugin.PluginId} appMessage=0x{appMessageId:X4} length={plugin.Payload.Length} state={sessionState} replies={replies.Count}");
                         if (MagPayloadCapture.Current is { } capture && MagPayloadCapture.Applies(data.ApplicationId,
                             pluginService == MagPluginService.Mas ? data.MagMasSession.WireProtocolVersion : data.MagMapsSession.WireProtocolVersion))

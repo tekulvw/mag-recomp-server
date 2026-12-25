@@ -206,6 +206,10 @@ adminApi:
       kubernetes.io/metadata.name: mag-portal
 ```
 
+## Optional metrics
+
+`metrics.enabled: true` serves Prometheus metrics (see [docs/metrics.md](../../docs/metrics.md)) at `GET /metrics` on `metrics.port` (default 9464) of every gameplay Pod and of the main `medius` container; MAPS never serves them. The chart sets `MAG_METRICS_LISTEN` and names the container port `metrics`; images that predate metrics ignore the variable. It adds no Service: scrape the Pods, for example with a `PodMonitor` selecting `app.kubernetes.io/name: mag-recomp-server` and the port `metrics`. The endpoint has no authentication and carries counts only, never a player name; keep it inside the cluster. Turning it on or changing the port restarts Medius and every worker.
+
 ## Optional forwarding DNS
 
 Set `dns.enabled: true`, `dns.answerIPv4` to the reachable server address, and `dns.hostnames` to the exact original game hostnames observed for the client build. Retained retail client evidence identifies `mag.ps3.online.scea.com` as the original MAPS hostname; the prototype uses numeric addresses and cannot be redirected by DNS alone. The default hostname list stays empty so enabling DNS always requires an explicit choice. The observed original retail settings use TCP 10073 and UDP 10072 for that bootstrap endpoint. The example below overrides only the retail MAPS hostname and maps its TCP bootstrap port to the chart MAPS listener. Supply a separately verified compatible retail runtime profile and matching private catalogs; this snippet does not select a protocol version:

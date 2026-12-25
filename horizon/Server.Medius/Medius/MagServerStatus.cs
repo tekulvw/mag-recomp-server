@@ -124,7 +124,7 @@ namespace Server.Medius
             {
                 mode = "local-worlds";
                 var capacity = (ports ?? MagDmePortBudget.Unbounded()).Capacity;
-                worlds = local.AdminGameplayHosts().Select(host => Describe(host.WorkerId, false, host.Host.GetPlacement(), capacity)).ToArray();
+                worlds = local.StatusWorlds(capacity);
                 queued = new int[3];
             }
             else if (single != null)

@@ -60,6 +60,9 @@ pub enum ReportsCommand {
         trigger: Option<String>,
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(reports::PLATFORMS))]
         platform: Option<String>,
+        /// Only reports from this retail game build, or `unknown` for launchers that do not say.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(reports::TARGET_FILTERS))]
+        retail_target: Option<String>,
         /// Only reports received at or after this RFC 3339 time.
         #[arg(long, conflicts_with = "days", value_parser = parse_rfc3339)]
         since: Option<OffsetDateTime>,
@@ -341,6 +344,7 @@ pub async fn run_reports(
             account,
             trigger,
             platform,
+            retail_target,
             since,
             days,
             has_comment,
@@ -352,6 +356,7 @@ pub async fn run_reports(
                 account,
                 trigger,
                 platform,
+                retail_target,
                 since,
                 has_comment,
             };
@@ -362,7 +367,7 @@ pub async fn run_reports(
                 );
                 writeln!(
                     out,
-                    "{}\t{}\t{} ({})\t{}\t{}\t{}\t{} logs, {} bytes\t{}",
+                    "{}\t{}\t{} ({})\t{}\t{}\t{}\t{}\t{} logs, {} bytes\t{}",
                     r.id,
                     rfc3339(r.received_at),
                     r.player_name.as_deref().unwrap_or("-"),
@@ -370,6 +375,9 @@ pub async fn run_reports(
                     r.trigger,
                     r.platform,
                     r.client_version,
+                    r.retail_target
+                        .as_deref()
+                        .unwrap_or(reports::UNKNOWN_TARGET),
                     r.log_names.len(),
                     r.log_bytes,
                     comment
@@ -390,6 +398,13 @@ pub async fn run_reports(
             )?;
             writeln!(out, "trigger {}", r.trigger)?;
             writeln!(out, "platform {} version {}", r.platform, r.client_version)?;
+            writeln!(
+                out,
+                "retail_target {}",
+                r.retail_target
+                    .as_deref()
+                    .unwrap_or(reports::UNKNOWN_TARGET)
+            )?;
             writeln!(
                 out,
                 "logs {} ({} bytes compressed)",

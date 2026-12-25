@@ -219,6 +219,10 @@ struct Source {
     /// Acquisition and Domination name theirs in their gameplay configuration.
     #[serde(default)]
     human_static_resupply: Option<PathBuf>,
+    /// Each team's map border (`map_border::FORMAT`, 1793 only); without it
+    /// nobody dies for crossing one.
+    #[serde(default)]
+    map_border: Option<PathBuf>,
 }
 impl Source {
     /// Every file this row names, to resolve against the manifest's directory.
@@ -256,6 +260,7 @@ impl Source {
             bot_resupply_approach_policy,
             sabotage_structures,
             human_static_resupply,
+            map_border,
         } = self;
         std::iter::once(spawn_catalog).chain(
             [
@@ -285,6 +290,7 @@ impl Source {
                 bot_resupply_approach_policy,
                 sabotage_structures,
                 human_static_resupply,
+                map_border,
             ]
             .into_iter()
             .flatten(),
@@ -420,6 +426,7 @@ struct Loaded {
     /// Sabotage, Escalation or Interdiction static supply points; the gameplay
     /// providers own the others.
     profile_static_resupply: Option<Arc<crate::human_static_resupply::Catalog>>,
+    map_border: Option<Arc<crate::map_border::Borders>>,
 }
 impl Loaded {
     /// The original engine image this profile's supply points must name: its
@@ -1165,6 +1172,15 @@ impl Registry {
                     crate::human_static_resupply::Catalog::load(path).map(Arc::new)
                 })
                 .transpose()?;
+            let map_border = source
+                .map_border
+                .as_ref()
+                .map(|path| {
+                    let borders = crate::map_border::Borders::load(path)?;
+                    borders.bind(&spawns).map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(Arc::new(borders))
+                })
+                .transpose()?;
             let (attacking_faction, defending_faction, factions, owner_faction) =
                 Sides::from_policy(&policy).fields();
             let large = world_capacity::is_large_for(policy.team_capacity, teams);
@@ -1222,6 +1238,7 @@ impl Registry {
                     bots,
                     sabotage_structures,
                     profile_static_resupply,
+                    map_border,
                 },
             );
         }
@@ -1863,6 +1880,13 @@ impl Registry {
             .any(|profile| profile.hospital_rockets.is_some())
     }
 
+    /// Some profile brings its map's team borders.
+    pub fn has_map_borders(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|profile| profile.map_border.is_some())
+    }
+
     pub fn has_human_static_resupply(&self) -> bool {
         self.profiles.values().any(|profile| {
             profile.profile_static_resupply.is_some()
@@ -2412,6 +2436,7 @@ impl<W: Write> Engine<W> {
         self.domination_round = loaded.domination_round;
         self.install_escalation_config(loaded.escalation);
         self.interdiction_config = loaded.interdiction;
+        self.map_border = loaded.map_border;
         self.interdiction = None;
         self.interdiction_ground = loaded
             .interdiction_ground
@@ -3621,6 +3646,7 @@ mod tests {
                 bots: None,
                 sabotage_structures: None,
                 profile_static_resupply: None,
+                map_border: None,
             },
         );
     }
@@ -3687,6 +3713,7 @@ mod tests {
             "bot_resupply_approach_policy",
             "sabotage_structures",
             "human_static_resupply",
+            "map_border",
         ];
         let mut row = json!({"profile_id":"relative"});
         for member in members {
@@ -3730,6 +3757,44 @@ mod tests {
             missing.contains(files.0.join("absent.json").to_str().unwrap()),
             "{missing}"
         );
+    }
+
+    #[test]
+    fn a_map_border_is_checked_at_startup_and_installed_with_its_profile() {
+        use crate::map_border::tests::{document, square};
+        let files = Files::new();
+        let load = |map: &str, high: f64| {
+            let border = files.write(
+                "border.json",
+                document(map, &[square(1., high), square(1., high)]),
+            );
+            Registry::load(files.write(
+                "manifest.json",
+                json!({"format":"mag_match_profiles_v1","profiles":[
+                    {"profile_id":"bordered","spawn_catalog":files.spawns(0, 0, 1),"map_border":border},
+                    {"profile_id":"plain","spawn_catalog":files.spawns(0, 0, 2)}]}),
+            ))
+        };
+        // The synthetic spawn is at (2, 2).
+        for (map, high, error) in [
+            ("synthetic_home_2", 9., "map_border_map_mismatch"),
+            ("synthetic_home_1", 1.5, "map_border_excludes_a_spawn"),
+        ] {
+            assert_eq!(load(map, high).err().unwrap().to_string(), error);
+        }
+        assert!(!files.registry().has_map_borders());
+        for (profile, bordered) in [("bordered", true), ("plain", false)] {
+            let registry = load("synthetic_home_1", 9.).unwrap();
+            assert!(registry.has_map_borders());
+            let mut engine = base_engine(&files, Vec::new(), 100_000)
+                .with_match_profiles(registry)
+                .unwrap();
+            assert!(engine.map_border.is_none());
+            engine
+                .select_match_profile("formation".into(), profile.into(), 1)
+                .unwrap();
+            assert_eq!(engine.map_border.is_some(), bordered);
+        }
     }
 
     #[test]

@@ -1125,6 +1125,35 @@ fn vehicle_wave_deadlines_are_on_unless_switched_off() {
 }
 
 #[test]
+fn the_kill_box_is_on_unless_switched_off() {
+    assert!(LiveConfig::default().kill_box);
+    let kill_box = |value| {
+        LiveConfig::default()
+            .with_kill_box(value)
+            .map(|config| config.kill_box)
+    };
+    assert_eq!(kill_box(None), Ok(true));
+    assert_eq!(kill_box(Some("1")), Ok(true));
+    assert_eq!(kill_box(Some("0")), Ok(false));
+    assert_eq!(kill_box(Some("off")), Err("invalid_v212_kill_box"));
+}
+
+#[test]
+fn the_map_border_judges_humans_unless_told_otherwise() {
+    assert_eq!(LiveConfig::default().map_border, MapBorderRule::Humans);
+    let rule = |value| {
+        LiveConfig::default()
+            .with_map_border(value)
+            .map(|config| config.map_border)
+    };
+    assert_eq!(rule(None), Ok(MapBorderRule::Humans));
+    assert_eq!(rule(Some("1")), Ok(MapBorderRule::Humans));
+    assert_eq!(rule(Some("all")), Ok(MapBorderRule::Everyone));
+    assert_eq!(rule(Some("0")), Ok(MapBorderRule::Off));
+    assert_eq!(rule(Some("bots")), Err("invalid_v212_map_border"));
+}
+
+#[test]
 fn the_defer_delay_is_bounded() {
     let config = LiveConfig::default();
     assert!(config.defer_delay.is_zero());
