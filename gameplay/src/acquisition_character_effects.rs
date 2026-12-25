@@ -786,6 +786,22 @@ impl<W: Write> Engine<W> {
             }
         }
         if let Some(packet) = plan.packet {
+            // A client on its deploy screen gets one that frees a seat too. The
+            // next one's change into that seat waits in its queue, so without
+            // this it would be back to two people in one seat. It is never sent
+            // again, and so counts toward the separate bound for such state
+            // (`Active::queue_state_shared`), not toward the ordinary one.
+            let dies = plan.damage.is_some_and(|d| d.health_quarter_points == 0);
+            if dies && plan.expected.mounted {
+                for away in self
+                    .peers
+                    .values_mut()
+                    .chain(self.active.iter_mut())
+                    .filter(|a| a.initial_objects.is_some() && !a.ready_for_updates)
+                {
+                    away.queue_state_shared(packet.clone());
+                }
+            }
             self.broadcast_bot_packet(packet);
         }
         if let Some(notice) = plan.notice {
@@ -836,6 +852,7 @@ actor_effect_state! {
     projectile_publications: Vec<ProjectilePublication>,
     grenade_damage: std::collections::VecDeque<PendingDamage>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
+    state_frames: std::collections::VecDeque<u64>,
     ordered_health_pending: bool,
     replication_backlogged: bool,
     mounted_seat: Option<u8>,
@@ -1016,6 +1033,7 @@ impl Candidate {
                 .len()
                 .checked_sub(actor.hospital_bootstrap.len())
                 .and_then(|ordinary| ordinary.checked_sub(actor.smoke_bootstrap.len()))
+                .and_then(|ordinary| ordinary.checked_sub(staged.state_frames.len()))
                 .and_then(|ordinary| ordinary.checked_add(count))
                 .is_some_and(|total| total <= actor.shared_queue_limit);
             if staged.replication_backlogged || !fits {
