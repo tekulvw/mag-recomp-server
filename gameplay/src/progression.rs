@@ -10,6 +10,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, time::Duration};
 pub const MAX_PENDING_REWARDS: usize = 256;
+/// Horizon takes a shorter list as every reward still pending, and may then
+/// forget players who left. Change `RewardsPerReply` in its
+/// LocalDmeHost.RewardOwners.cs together with this.
 pub const MAX_REWARD_BATCH: usize = 32;
 // Horizon accepts 128 deliveries per response. Leave one slot for the
 // originating cohort's match-statistics packet.
