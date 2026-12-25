@@ -74,7 +74,7 @@ pub(crate) fn decode(wire: &[u8], profile: wire_profile::WireProfile) -> Option<
 }
 
 /// The Character list of `decode`, one row and its terminator.
-pub(crate) fn character(bits: &mut BitReader<'_>, out: &mut Terminal) -> Option<()> {
+fn character(bits: &mut BitReader<'_>, out: &mut Terminal) -> Option<()> {
     if bits.read(1).ok()? != 1 {
         return None;
     }

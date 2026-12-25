@@ -10,7 +10,7 @@ use crate::{
     bot_seats::tests::{at, life, position, records, shown_state, stand, tick},
     character_seats::tests::add_bot,
     replication::{BitReader, ObjectUpdate},
-    seated_death::tests::{character, inventory_version},
+    seated_death::tests::inventory_version,
     spawn_progression::{
         dispatch,
         tests::{
@@ -240,7 +240,6 @@ impl Client {
             }
         }
         if mask & 1 << 3 != 0 {
-            let start = bits.position;
             let index = {
                 assert_eq!(bits.read(1), Ok(1));
                 bits.read(16).unwrap() as u16
@@ -253,19 +252,8 @@ impl Client {
                 self.seats.remove(&index);
                 self.places.remove(&index);
             } else {
-                bits.position = start;
-                let mut row = Default::default();
-                if character(&mut bits, &mut row).is_some() {
-                    if let Some(state) = row.state {
-                        let seat =
-                            (state.state == 14).then_some((state.user_data[1], state.user_data[2]));
-                        assert!(seat.is_none() || state.user_data[0] == 1);
-                        self.seats.insert(index, seat);
-                    }
-                    if let Some(position) = row.position {
-                        self.places.insert(index, position);
-                    }
-                }
+                assert_eq!(active, 0, "an update of who {index} is");
+                self.read_changes(index, &mut bits);
             }
         }
         // Nobody is ever shown a seat with two people in it.
@@ -284,6 +272,31 @@ impl Client {
                 self.seats.get(owner).is_none_or(Option::is_some),
                 "{owner} owns a wheel or gun on foot: {self:?}"
             );
+        }
+    }
+
+    /// A character's seat and place, which come before all the rest of a row
+    /// but its name. Every update has only one row.
+    fn read_changes(&mut self, index: u16, bits: &mut BitReader<'_>) {
+        for field in 2..22 {
+            if bits.read(1).unwrap() == 0 {
+                continue;
+            }
+            match field {
+                4 => {
+                    let state = bits.read(8).unwrap() & 63;
+                    let data: [u8; 3] = std::array::from_fn(|_| bits.read(8).unwrap() as u8);
+                    assert!(state != 14 || data[0] == 1);
+                    self.seats
+                        .insert(index, (state == 14).then_some((data[1], data[2])));
+                }
+                5 => {
+                    let place = read_place(bits);
+                    self.places.insert(index, place);
+                }
+                6.. => return,
+                _ => panic!("character field {field}"),
+            }
         }
     }
 
@@ -321,11 +334,8 @@ impl Client {
                     inventory_version(bits).unwrap();
                 }
                 25 => {
-                    let x = bits.read(16).unwrap() as f32 / 32.;
-                    let sign = if bits.read(1).unwrap() == 0 { 1. } else { -1. };
-                    let y = sign * bits.read(16).unwrap() as f32 / 32.;
-                    let z = bits.read(16).unwrap() as f32 / 32.;
-                    self.vehicles.insert(index, CharacterPosition { x, y, z });
+                    let place = read_place(bits);
+                    self.vehicles.insert(index, place);
                 }
                 0 | 27 | 29 => bits.position += 1,
                 3 => bits.position += 32,
@@ -344,6 +354,14 @@ impl Client {
     fn seat(&self, character: u16) -> Option<u8> {
         self.seats.get(&character).copied()?.map(|(_, seat)| seat)
     }
+}
+
+fn read_place(bits: &mut BitReader<'_>) -> CharacterPosition {
+    let x = bits.read(16).unwrap() as f32 / 32.;
+    let sign = if bits.read(1).unwrap() == 0 { 1. } else { -1. };
+    let y = sign * bits.read(16).unwrap() as f32 / 32.;
+    let z = bits.read(16).unwrap() as f32 / 32.;
+    CharacterPosition { x, y, z }
 }
 
 fn player(engine: &Engine<Vec<u8>>) -> u16 {
@@ -816,15 +834,17 @@ fn look(engine: &Engine<Vec<u8>>, vehicle: u16) -> impl PartialEq + std::fmt::De
 
 #[test]
 fn a_player_asks_for_the_wheel_and_has_it_in_their_next_update() {
-    for (kind, shown) in [
-        (Escort, None),
-        (Escort, Some(3)),
-        (Apc, None),
-        (Apc, Some(5)),
+    for (kind, shown, maximum_players) in [
+        (Escort, None, 8),
+        (Escort, Some(3), 1),
+        (Apc, None, 1),
+        (Apc, Some(5), 8),
     ] {
         let (mut engine, vehicle, bot) = fixture(kind);
         // A third player watches; the bot has met both.
         ready_on_foot(&mut engine, 7, 30);
+        // The order of the updates must not depend on the size of the server.
+        engine.maximum_players = maximum_players;
         meet(&mut engine, bot);
         let mut seen = Clients::default();
         let who = if kind == Escort { 3 } else { 0 };
@@ -1132,12 +1152,15 @@ fn a_full_vehicle_makes_room_for_a_player_who_spawns_in_it() {
         // Not before the wave.
         actor.pending_spawn_deadline = Some(at(5000));
         update(&mut engine, 4900);
+        // Nothing else holds the new life back: only the bot's way out does.
+        engine.active.as_mut().unwrap().ordered_health_pending = false;
         assert_eq!(engine.bots_aboard(vehicle).count(), held.len());
         let frames = update(&mut engine, 5000);
         assert!(engine.active.as_ref().unwrap().life.is_alive());
         assert_eq!(own_seat(&engine), Some(given));
         seen.read(&mut engine, frames);
         seen.catch_up(&mut engine);
+        assert_eq!(seen[1].seat(1), Some(given));
         assert_eq!(engine.bots_aboard(vehicle).count(), held.len() - 1);
         for (&bot, &seat) in crew.iter().zip(held) {
             let now = (seat != leaves).then_some((seat, seat));
@@ -1566,6 +1589,15 @@ fn everyone_aboard_moves_with_the_vehicle_and_does_not_fall() {
                 assert_eq!(sample.position, position([104., FLOOR, 96.]));
             }
             assert!(actor.life.damage_health().unwrap().1 == 400);
+            // Any fall would be measured from here, not from where it got in.
+            let mut falls = fall_damage::Tracker::default();
+            let own = engine.ground_seat_position(in_seat(vehicle, own)).unwrap();
+            let floor = actor.tracking.accepted_position_sequence;
+            let CharacterLife::Alive { generation, .. } = actor.life else {
+                panic!("{:?}", actor.life);
+            };
+            falls.reset(generation, floor, own.y).unwrap();
+            assert_eq!(format!("{:?}", actor.fall_tracker), format!("{falls:?}"));
         }
         let held = &engine.bot_registry.bots[&bot];
         assert_eq!((held.health, held.seat.unwrap().since), (health, since));
