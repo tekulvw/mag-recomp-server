@@ -1415,9 +1415,9 @@ fn a_dead_or_retired_bot_frees_the_wheel_the_gun_and_the_shown_seat() {
                 seen[who].guns.get(&vehicle).copied(),
                 (seat == GUN).then_some(NOBODY)
             );
-            if !retired {
-                assert_eq!(seen[who].seat(bot), None);
-            }
+            // Dead or gone, it is shown in no seat.
+            let shows = seen[who].seats.get(&bot).copied();
+            assert_eq!(shows, (!retired).then_some(None));
             // The place it had is a player's for the asking.
             walk_to(&mut engine, [104., FLOOR, 96.], 2500);
             for seat in [seat, shown.unwrap_or(seat)] {
@@ -1433,9 +1433,9 @@ fn a_dead_or_retired_bot_frees_the_wheel_the_gun_and_the_shown_seat() {
             for ms in (3000..90_000).step_by(1000) {
                 tick(&mut engine, ms);
             }
-            if let Some(reborn) = engine.bot_registry.bots.get(&bot) {
-                assert_eq!(reborn.seat, None);
-            }
+            let reborn = &engine.bot_registry.bots[&bot];
+            assert!(reborn.health > 0 && life(&engine, bot) > generation);
+            assert_eq!(reborn.seat, None);
         }
     }
 }
