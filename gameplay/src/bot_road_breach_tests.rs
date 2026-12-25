@@ -696,10 +696,12 @@ fn behind_a_gate(with_job: bool) -> Engine<Vec<u8>> {
         (0, 0, 22., 60.),
         (0, 0, 24., 60.),
         (0, 1, 10., 10.),
+        (0, 1, 12., 10.),
         (1, 16, 100., 60.),
         (1, 16, 102., 60.),
         (1, 17, 90., 90.),
         (1, 17, 92., 90.),
+        (1, 17, 94., 90.),
     ];
     let mut e = on_road_with(&slots);
     if !with_job {
@@ -770,13 +772,17 @@ fn supporters(e: &Engine<Vec<u8>>) -> Vec<Option<[f32; 2]>> {
         .map(|b| b.task.goal.map(|g| [g.x, g.z]))
         .collect()
 }
-/// When supporters looked for a way in vain.
-fn failed_searches(e: &Engine<Vec<u8>>) -> Vec<u64> {
+/// Which supporters looked for a way in vain, and when.
+fn failed_searches(e: &Engine<Vec<u8>>) -> Vec<(u64, u64)> {
     records(e, "bot_objective_waiting")
         .iter()
         .filter(|r| r["squad_index"] == 0 && r["destination_role"] != "operator")
-        .map(|r| r["timestamp_ms"].as_u64().unwrap())
+        .map(when)
         .collect()
+}
+fn when(record: &serde_json::Value) -> (u64, u64) {
+    let number = |key: &str| record[key].as_u64().unwrap();
+    (number("object_index"), number("timestamp_ms"))
 }
 
 #[test]
@@ -797,11 +803,21 @@ fn supporters_wait_before_a_standing_gate_and_go_on_once_it_is_open() {
     let tasks = records(&e, "bot_objective_task");
     let mut own = tasks.iter().filter(|r| r["squad_index"] == 0);
     assert!(own.all(|r| r["attempt"] == 0), "{tasks:?}");
-    // From the same place to the same place: one search is enough.
-    assert_eq!(waits.iter().filter(|w| w["searched"] == true).count(), 1);
-    // One tick finds the way shut, the next one where it ends.
-    assert_eq!(failed_searches(&e).len(), 1, "no trying again");
-    assert_eq!(waits[0]["timestamp_ms"], failed_searches(&e)[0] + 50);
+    // One tick finds the way shut, the bot's next turn where it ends.
+    let failed = failed_searches(&e);
+    assert_eq!(failed.len(), 2, "no trying again");
+    for (bot, ms) in waits.iter().map(when) {
+        let mut own = failed.iter().filter(|f| f.0 == bot);
+        let since = ms - own.next().expect("failed first").1;
+        assert!((50..=200).contains(&since), "{failed:?} {waits:?}");
+    }
+    // The squad without the job has its place beyond the gate too, and goes on
+    // to the next one instead of waiting.
+    let mut other = records(&e, "bot_objective_waiting");
+    other.retain(|r| r["squad_index"] == 1 && r["destination_role"] != "operator");
+    assert_eq!(other[0]["reason"], "navmesh_ground_segment_incomplete");
+    assert_eq!(other[1]["attempt"], 1, "{other:?}");
+    assert!(waits.iter().all(|w| w["squad_index"] == 0));
     // The gate falls: they are sent to their places beyond it.
     let mesh = e.navmesh_world.clone().unwrap();
     crate::navmesh_structure_gates::install_now(&mesh, None).unwrap();
@@ -844,7 +860,7 @@ fn a_supporter_already_at_the_gate_stays_there() {
         sent.iter().all(|g| g.is_some_and(|g| g[0] == 46.)),
         "{sent:?}"
     );
-    assert_eq!(failed_searches(&e).len(), 1, "one for both");
+    assert_eq!(failed_searches(&e).len(), 2, "one for each");
 }
 
 #[test]
@@ -856,4 +872,93 @@ fn without_a_job_a_standing_gate_is_tried_again_as_before() {
     assert!(records(&e, "bot_breach_wait").is_empty());
     assert!(failed_searches(&e).len() > 2);
     assert!(supporters(&e).iter().all(Option::is_none));
+}
+
+#[test]
+fn the_guards_of_a_charge_behind_a_gate_try_their_next_places() {
+    let mut e = behind_a_gate(true);
+    plan_tick(&mut e, 100);
+    let world = e.objective_world.as_mut().unwrap();
+    world
+        .development_arm(PLANTED, Duration::from_millis(120))
+        .unwrap();
+    for ms in (150..15_000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    let guards = |op: &str| -> Vec<_> {
+        let mut of = records(&e, op);
+        of.retain(|r| r["destination_role"] == "armed_guard" && r["squad_index"] == 0);
+        of
+    };
+    let failed = guards("bot_objective_waiting");
+    let shut = |r: &&serde_json::Value| r["reason"] == "navmesh_ground_segment_incomplete";
+    assert!(failed.iter().any(|r| shut(&r)), "{failed:?}");
+    assert!(guards("bot_breach_wait").is_empty());
+    // Part of the ring round the charge lies on this side of the gate.
+    let center = 60.;
+    for bot in e.bot_registry.bots.values() {
+        if bot.target.squad.squad_index() == 0 && bot.task.armed.is_some() {
+            let goal = bot.task.role_goal.expect("a place on the ring");
+            let from = (f64::from(goal.x) - center).hypot(f64::from(goal.z) - center);
+            assert!(goal.x < 50. && from <= 14.5, "{goal:?}");
+        }
+    }
+    assert!(!guards("bot_objective_task").is_empty());
+}
+
+/// The floor's navmesh in two parts with a strip between them that no drop
+/// crosses, the way a missing drop leaves it.
+fn on_two_islands() -> Engine<Vec<u8>> {
+    let mut e = behind_a_gate(true);
+    let mut walk = Vec::new();
+    let mut triangles = Vec::new();
+    for (west, east) in [(1., 48.), (52., 119.)] {
+        let n = walk.len() as u32;
+        walk.extend([
+            [west, 0., 1.],
+            [east, 0., 1.],
+            [east, 0., 119.],
+            [west, 0., 119.],
+        ]);
+        triangles.extend([[n, n + 2, n + 1], [n, n + 3, n + 2]]);
+    }
+    let world = e.collision_world.as_ref().unwrap();
+    let artifact = navmesh::bake(navmesh::BakeInput {
+        format: "mag_navmesh_bake_input_v1".into(),
+        map_name: "synthetic_arena".into(),
+        world_sha256: world.source_sha256().into(),
+        geometry_sha256: crate::bot_armed_objectives::tests::geometry_hash(&walk, &triangles),
+        bounds: navmesh::Bounds {
+            min: [-1., -1., -1.],
+            max: [121., 4., 121.],
+        },
+        physics_regions: world.metadata().physics_regions.clone(),
+        vertices: walk.iter().map(|p| p.map(|x| x as f32)).collect(),
+        triangles,
+    })
+    .unwrap();
+    let mesh = navmesh::NavMesh::load(artifact, world.source_sha256(), "synthetic_arena").unwrap();
+    e.navmesh_world = None;
+    e.with_navmesh_world(mesh)
+}
+
+#[test]
+fn a_supporter_with_no_drop_to_its_place_tries_the_next_one_as_before() {
+    let mut e = on_two_islands();
+    for ms in (100..19_000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    let failed = records(&e, "bot_objective_waiting");
+    let without_drop = |r: &&serde_json::Value| {
+        r["squad_index"] == 0
+            && r["destination_role"] != "operator"
+            && r["reason"] == "navmesh_no_survivable_drop_route"
+    };
+    assert!(failed.iter().filter(without_drop).count() > 4, "{failed:?}");
+    assert!(records(&e, "bot_breach_wait").is_empty());
+    assert!(records(&e, "bot_objective_fallback").is_empty());
+    for ms in (19_000..23_000).step_by(50) {
+        plan_tick(&mut e, ms);
+    }
+    assert!(!records(&e, "bot_objective_fallback").is_empty());
 }

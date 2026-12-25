@@ -377,9 +377,9 @@ pub(super) struct Task {
     pub(super) ladder: Option<crate::bot_escalation_objectives::ladders::Hop>,
     /// Off the ground since then.
     airborne_since: Option<Duration>,
-    /// Waits before a gate for a road job, in this turn of the gates
-    /// (bot_road_breach::Reach).
-    gate_turn: Option<u32>,
+    /// The place beyond the gates standing then that a road job's supporter
+    /// could not reach. It waits before them until they change.
+    shut: Option<(replication::CharacterPosition, GateKey)>,
 }
 impl Task {
     /// Whether the bot, if it is off the ground, has only just left it.
@@ -615,13 +615,17 @@ const SHORT_HOP: Duration = Duration::from_secs(1);
 const UNREACHABLE_FALLBACK_AFTER: Duration = Duration::from_secs(20);
 /// The approach must bring the bot at least this much closer to its goal.
 pub(crate) const APPROACH_GAIN_M: f64 = 5.;
+/// The gates standing on the navmesh (`NavMesh::structure_gate_key`).
+type GateKey = Option<(u64, u32)>;
+/// The route failure of a place behind a standing gate. The search looked at
+/// all the ground there is, which makes it the dearest one.
+const SHUT: &str = "navmesh_ground_segment_incomplete";
 /// Route failures that say the destination cannot be reached from here, as
 /// opposed to a busy spot, a planning budget or a blast zone.
 fn unreachable(reason: &str) -> bool {
     matches!(
         reason,
-        "navmesh_ground_segment_incomplete"
-            | "navmesh_no_survivable_drop_route"
+        SHUT | "navmesh_no_survivable_drop_route"
             | "bot_navigation_unreachable"
             | "bot_navigation_query_failed"
     )
@@ -3171,11 +3175,10 @@ impl<W: Write> Engine<W> {
             self.tick_timing_end(crate::tick_timing::Phase::BotsMedics, timing);
             approaching
         };
-        // Which turn of the gates this is, while a road is opened.
-        let breach = &mut self.bot_registry.director.breach;
-        let gate_turn = (!breach.jobs.is_idle()).then(|| {
+        // The gates that stand, while a road is opened.
+        let gates = (!self.bot_registry.director.breach.jobs.is_idle()).then(|| {
             let mesh = self.navmesh_world.as_ref();
-            breach.reach.see(mesh.and_then(|m| m.structure_gate_key()))
+            mesh.and_then(|m| m.structure_gate_key())
         });
         let mut covered = self.bot_cover.controlled_ids();
         let mut preempted: Vec<u16> = approaching.intersection(&covered).copied().collect();
@@ -3255,7 +3258,7 @@ impl<W: Write> Engine<W> {
                 t.unavailable_reported = false;
                 t.unreachable_since = None;
                 t.ladder = None;
-                t.gate_turn = None;
+                t.shut = None;
                 // A new duty taken by a bot already covering the objective
                 // keeps its spot: it stops here instead of walking to a ring place.
                 // A guard inside its objective's blast zone walks out instead.
@@ -3301,8 +3304,8 @@ impl<W: Write> Engine<W> {
                 continue;
             }
             // It waited before a gate; a gate has changed or the job is over.
-            if t.gate_turn.is_some() && t.gate_turn != gate_turn {
-                t.gate_turn = None;
+            if t.shut.is_some_and(|(_, then)| gates != Some(then)) {
+                t.shut = None;
                 t.goal = None;
                 t.role_goal = None;
                 t.continuing = false;
@@ -3910,12 +3913,14 @@ impl<W: Write> Engine<W> {
             let mut fallback = None;
             let mut ladder_hop = None;
             let ladders = self.bot_ladder_links().to_vec();
-            // Whether the bot only supports the one that opens a road.
+            // Whether the bot only supports the one that opens a road. Guards of
+            // an armed charge have a whole ring to choose from.
             let supporter = !operator
                 && !recovering
+                && armed.is_none()
                 && self.bot_registry.director.breach.jobs.work_of(squad) == Some(objective);
             let mut gate_wait = None;
-            let mut look_again = false;
+            let mut look_again = None;
             let result = (|| {
                 let mut goal = static_goal?;
                 if !recovering
@@ -4021,17 +4026,14 @@ impl<W: Write> Engine<W> {
                         )
                     };
                     let here = bot.target.runtime.unwrap().physical_position();
-                    let trip =
-                        supporter.then(|| crate::bot_road_breach::Trip::new(here, point(goal)));
-                    let reach = &mut self.bot_registry.director.breach.reach;
-                    let shut = trip.and_then(|trip| reach.get(trip));
-                    let first = if shut.is_some() {
-                        Err("navmesh_ground_segment_incomplete")
+                    let shut = supporter && bot.task.shut.is_some_and(|(place, _)| place == goal);
+                    let first = if shut {
+                        Err(SHUT)
                     } else {
                         route(&mut bot.target, goal)
                     };
                     let direct = match first {
-                        result if shut.is_some() => result,
+                        result if shut => result,
                         // On another navmesh island: walk to the first ladder
                         // towards it (bot_escalation_objectives::ladders).
                         Err(reason) if unreachable(reason) && !ladders.is_empty() => {
@@ -4054,52 +4056,43 @@ impl<W: Write> Engine<W> {
                         // A gate of the road is in the way: wait before it.
                         // Where the ground ends takes a second search, so that
                         // one waits for the next tick.
-                        Err(reason) if unreachable(reason) && trip.is_some() && shut.is_none() => {
-                            if let Some(trip) = trip {
-                                reach.keep(trip, None);
-                            }
-                            look_again = true;
-                            Err(reason)
+                        Err(SHUT) if supporter && !shut => {
+                            look_again = gates.map(|gates| (goal, gates));
+                            Err(SHUT)
                         }
-                        Err(reason) if unreachable(reason) && trip.is_some() => {
-                            let known = shut.flatten();
-                            let searched = known.is_none();
-                            let way = known.unwrap_or_else(|| {
-                                let spacing = policy.reservation_spacing_m;
-                                crate::bot_road_breach::Way::towards(
-                                    &mesh,
-                                    here,
-                                    point(goal),
-                                    spacing,
-                                )
-                            });
-                            if let Some(trip) = trip.filter(|_| searched) {
-                                reach.keep(trip, Some(way.clone()));
-                            }
+                        Err(SHUT) if supporter => {
                             let team = bot.target.squad.team();
                             let safe = |at: [f64; 3]| {
                                 !zones
                                     .values()
                                     .any(|z| z.attackers == team && z.contains(at))
                             };
-                            let spot = way.spot(here, point(goal), |at| {
+                            let spacing = policy.reservation_spacing_m;
+                            let free = |at: [f64; 3]| {
                                 safe(at)
-                                    && !reservations.iter().any(|p| {
-                                        distance(*p, position(at)) < policy.reservation_spacing_m
-                                    })
+                                    && !reservations
+                                        .iter()
+                                        .any(|p| distance(*p, position(at)) < spacing)
                                     && actors.occupied(id, at, actors.probe()) == Ok(false)
-                            });
+                            };
+                            let spot = crate::bot_road_breach::wait_spot(
+                                &mesh,
+                                here,
+                                point(goal),
+                                spacing,
+                                free,
+                            );
                             let walked = spot.map(|at| (at, route(&mut bot.target, position(at))));
                             match walked {
                                 Some((at, Ok(()))) => {
-                                    gate_wait = Some((goal, searched));
+                                    gate_wait = Some(goal);
                                     goal = position(at);
                                     Ok(())
                                 }
                                 Some((_, Err(other))) if !unreachable(other) => Err(other),
                                 // No better place: it stays where it is.
                                 _ if safe(here) => {
-                                    gate_wait = Some((goal, searched));
+                                    gate_wait = Some(goal);
                                     goal = bot.target.runtime.unwrap().position;
                                     bot.target.pending_move = None;
                                     bot.target.runtime.as_mut().unwrap().phase = BotPhase::Complete;
@@ -4115,7 +4108,7 @@ impl<W: Write> Engine<W> {
                                     query_us = query_started.elapsed().as_micros() as u64;
                                     return Ok(goal);
                                 }
-                                _ => Err(reason),
+                                _ => Err(SHUT),
                             }
                         }
                         // Every candidate of this objective has been out of
@@ -4187,13 +4180,12 @@ impl<W: Write> Engine<W> {
             })();
             {
                 let t = &mut self.bot_registry.bots.get_mut(&id).unwrap().task;
-                if look_again {
+                if look_again.is_some() {
+                    t.shut = look_again;
                     t.attempts = attempt;
                     t.candidate_attempts = candidate_attempt;
-                    t.retry_at = now;
-                }
-                if result.is_ok() {
-                    t.gate_turn = gate_turn.filter(|_| gate_wait.is_some());
+                } else if result.is_ok() && gate_wait.is_none() {
+                    t.shut = None;
                 }
                 match result {
                     Ok(_) => t.unreachable_since = None,
@@ -4209,8 +4201,8 @@ impl<W: Write> Engine<W> {
             if let (Ok(_), Some((goal, approach))) = (result, fallback) {
                 receipts.push(json!({"op":"bot_objective_fallback","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"destination_role":role.name,"unreachable_goal":goal,"approach":approach}));
             }
-            if let (Ok(spot), Some((goal, searched))) = (result, gate_wait) {
-                receipts.push(json!({"op":"bot_breach_wait","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"destination_role":role.name,"unreachable_goal":goal,"spot":spot,"searched":searched}));
+            if let (Ok(spot), Some(goal)) = (result, gate_wait) {
+                receipts.push(json!({"op":"bot_breach_wait","timestamp_ms":now.as_millis()as u64,"object_index":id,"squad_index":squad,"objective":objective,"destination_role":role.name,"unreachable_goal":goal,"spot":spot}));
             }
             if matches!(result, Err("bot_planning_slice_yield")) {
                 let t = &mut self.bot_registry.bots.get_mut(&id).unwrap().task;

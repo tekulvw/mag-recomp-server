@@ -151,11 +151,14 @@ Two rules apply only to the squads on a job:
 - A supporter whose place lies beyond the standing obstacle waits before it at
   once, instead of after 20 s of failed searches. Bots queue 2 m apart
   (`reservation_spacing_m`) along the way that ends nearest to their place, or
-  stay where they are if that is not at least 5 m nearer. The server remembers
-  such a way by start area (8 m) and goal area (4 m) until any gate changes,
-  and then the bots look for their places again. A failed search covers all
-  the ground there is and is the most expensive one. Finding the end of the
-  way is a second one, so it happens a tick later.
+  stay where they are if that is not at least 5 m nearer. When any gate
+  changes, they look for their places again. This holds only for searches that
+  end at a gate (`navmesh_ground_segment_incomplete`): they cover all the
+  ground there is and are the most expensive ones. Finding the end of the way
+  is a second one, so it comes on the bot's next turn. A place that is out of
+  reach for another reason is followed by the next place, as without a job.
+  Guards of an armed charge also try their next place, since part of their
+  ring may lie on this side.
 
 ## Configuration
 
@@ -195,7 +198,7 @@ The population file's `breach` object. Omitted fields use these defaults:
   - `cleared`: the job ended, with `reason` `delivered`, `destroyed`,
     `match_over` or `released`. A new match or map drops jobs without a record.
 - `bot_breach_wait`: a job's supporter waits at `spot` because it cannot reach
-  `unreachable_goal`. `searched` is false when the way was remembered.
+  `unreachable_goal`.
 - `bot_objective_task` and `bot_squad_orders` show the defence as the
   squad's objective.
 

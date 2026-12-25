@@ -21,12 +21,10 @@
 //! Each bot tick is O(jobs x (obstacles + squads)); without jobs it is one
 //! comparison.
 //!
-//! [`Reach`] keeps a job's supporters from searching the same way to a place
-//! behind a standing gate again and again.
+//! [`wait_spot`] is where a job's supporter waits while a gate shuts it out.
 #![cfg_attr(not(test), allow(dead_code))] // Set by the Escort crews, which come next.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// How long a road may stay blocked before a second squad joins.
@@ -628,116 +626,40 @@ impl<W: Write> Engine<W> {
     }
 }
 
-/// The size of the areas that share one search.
-const START_AREA_M: f64 = 8.;
-const GOAL_AREA_M: f64 = 4.;
 /// Bots may stand this deep in a queue before a gate.
 const SPOTS_PER_WAY: usize = 24;
-/// Ways remembered at once; more are forgotten together.
-const WAYS: usize = 512;
 
-/// A start and a goal area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Trip([i32; 6]);
-impl Trip {
-    pub(crate) fn new(here: [f64; 3], goal: [f64; 3]) -> Self {
-        let area = |at: f64, size: f64| (at / size).floor() as i32;
-        Self([
-            area(here[0], START_AREA_M),
-            area(here[1], GOAL_AREA_M),
-            area(here[2], START_AREA_M),
-            area(goal[0], GOAL_AREA_M),
-            area(goal[1], GOAL_AREA_M),
-            area(goal[2], GOAL_AREA_M),
-        ])
-    }
-}
-
-/// Where the ground ends on the way to a place that can't be reached: spots
-/// for a queue, the farthest first.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Way(Arc<[[f64; 3]]>);
-impl Way {
-    /// Along the walking route from `here` that ends nearest to `goal`.
-    pub(crate) fn towards(
-        mesh: &crate::navmesh::NavMesh,
-        here: [f64; 3],
-        goal: [f64; 3],
-        spacing_m: f64,
-    ) -> Self {
-        let Ok(route) = mesh.route(here, goal, 0.75) else {
-            return Self::default();
-        };
-        let mut points = route.waypoints.iter().rev().copied();
-        let Some(mut at) = points.next() else {
-            return Self::default();
-        };
-        let mut spots = vec![at];
-        let mut due = spacing_m;
-        for next in points {
-            let length = flat(at, next);
-            let mut along = due;
-            while along <= length && spots.len() < SPOTS_PER_WAY {
-                let t = along / length;
-                spots.push(std::array::from_fn(|i| at[i] + (next[i] - at[i]) * t));
-                along += spacing_m;
-            }
-            due = along - length;
-            at = next;
+/// Where to wait for the way to `goal` to open: the spot nearest to where the
+/// ground from `here` ends that is `free`. The spots lie `spacing_m` apart back
+/// along the way. None without one that is worth the walk.
+pub(crate) fn wait_spot(
+    mesh: &crate::navmesh::NavMesh,
+    here: [f64; 3],
+    goal: [f64; 3],
+    spacing_m: f64,
+    free: impl Fn([f64; 3]) -> bool,
+) -> Option<[f64; 3]> {
+    let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    let route = mesh.route(here, goal, 0.75).ok()?;
+    let mut points = route.waypoints.iter().rev().copied();
+    let mut at = points.next()?;
+    let mut spots = vec![at];
+    let mut due = spacing_m;
+    for next in points {
+        let length = flat(at, next);
+        while due <= length && spots.len() < SPOTS_PER_WAY {
+            let t = due / length;
+            spots.push(std::array::from_fn(|i| at[i] + (next[i] - at[i]) * t));
+            due += spacing_m;
         }
-        Self(spots.into())
+        due -= length;
+        at = next;
     }
-
-    /// The first free spot that is worth the walk from `here`.
-    pub(crate) fn spot(
-        &self,
-        here: [f64; 3],
-        goal: [f64; 3],
-        free: impl Fn([f64; 3]) -> bool,
-    ) -> Option<[f64; 3]> {
-        self.0
-            .iter()
-            .copied()
-            .filter(|&spot| {
-                flat(spot, goal) + crate::bot_objectives::APPROACH_GAIN_M <= flat(here, goal)
-            })
-            .find(|&spot| free(spot))
-    }
-}
-fn flat(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (a[0] - b[0]).hypot(a[2] - b[2])
-}
-
-/// The trips a job's supporters could not make past the gates that stand now.
-/// A search that fails looks at all the ground there is, so each is made once
-/// and forgotten when the gates change.
-#[derive(Default)]
-pub(crate) struct Reach {
-    gates: Option<(u64, u32)>,
-    /// Goes up whenever the gates change.
-    turn: u32,
-    /// With the way that comes nearest, once it has been looked for.
-    shut: BTreeMap<Trip, Option<Way>>,
-}
-impl Reach {
-    /// The gates that stand now; returns which turn of them this is.
-    pub(crate) fn see(&mut self, gates: Option<(u64, u32)>) -> u32 {
-        if self.gates != gates {
-            self.gates = gates;
-            self.turn = self.turn.wrapping_add(1);
-            self.shut.clear();
-        }
-        self.turn
-    }
-    pub(crate) fn get(&self, trip: Trip) -> Option<Option<Way>> {
-        self.shut.get(&trip).cloned()
-    }
-    pub(crate) fn keep(&mut self, trip: Trip, way: Option<Way>) {
-        if self.shut.len() >= WAYS {
-            self.shut.clear();
-        }
-        self.shut.insert(trip, way);
-    }
+    let gain = crate::bot_objectives::APPROACH_GAIN_M;
+    spots
+        .into_iter()
+        .filter(|&spot| flat(spot, goal) + gain <= flat(here, goal))
+        .find(|&spot| free(spot))
 }
 
 #[cfg(test)]
