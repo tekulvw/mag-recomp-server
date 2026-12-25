@@ -1,8 +1,12 @@
+# The v1 branch's own copy: retail v1.0 images. main has a workflow with the same
+# file name (GitHub offers manual runs only for files that exist on the default
+# branch). Every tag and cache written here carries v1 or this commit's SHA, so a
+# run on v1 never replaces one that main writes.
 name: Main container images
 
 on:
   push:
-    branches: [main]
+    branches: [v1]
   workflow_dispatch:
     inputs:
       rebuild:
@@ -14,19 +18,19 @@ permissions: {}
 
 # One run at a time, and at most one waiting: a new push replaces the waiting
 # run, never the running one. Cancelling the running run threw its checks,
-# builds and caches away whenever main moved faster than a run finished, so
+# builds and caches away whenever the branch moved faster than a run finished, so
 # bursts of merges published nothing. Images are keyed by their source tree, so
 # the waiting run reuses whatever the finished run built, and a commit whose
 # waiting run was replaced is built by the next run that needs it. Reruns get
-# their own group, so retrying an old run cannot displace current main, and
-# promotion checks that its commit is still current main before it moves any alias.
+# their own group, so retrying an old run cannot displace current v1, and
+# promotion checks that its commit is still current v1 before it moves any alias.
 concurrency:
-  group: main-container-images-${{ github.ref }}${{ github.run_attempt != '1' && '-rerun' || '' }}
+  group: v1-container-images-${{ github.ref }}${{ github.run_attempt != '1' && '-rerun' || '' }}
   cancel-in-progress: false
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/v1'
     runs-on: mag-recomp-server
     timeout-minutes: 15
     permissions:
@@ -38,9 +42,8 @@ jobs:
       checks: ${{ steps.plan.outputs.checks }}
       medius_tree: ${{ steps.plan.outputs.medius_tree }}
       game_tree: ${{ steps.plan.outputs.game_tree }}
-      portal_tree: ${{ steps.plan.outputs.portal_tree }}
     steps:
-      - name: Check out the main commit
+      - name: Check out the v1 commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -68,25 +71,23 @@ jobs:
           fi
           # ...and every component that must be built. An image is keyed by the Git tree
           # of its build context: an identical tree was already checked, built and published.
+          # The portal is built and released from main only.
           include=''
           build=false
-          for entry in horizon:medius gameplay:game portal:portal; do
+          for entry in horizon:medius gameplay:game; do
             context="${entry%%:*}"
             suffix="${entry#*:}"
             tree="$(git rev-parse "HEAD:$context")"
             echo "${suffix}_tree=$tree" >> "$GITHUB_OUTPUT"
             image="ghcr.io/$owner/mag-recomp-server-$suffix"
-            if [ "$REBUILD" != true ] && docker buildx imagetools inspect "$image:tree-$tree" > /dev/null 2>&1; then
-              printf '* Reusing `%s:tree-%s`.\n' "$image" "$tree" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$REBUILD" != true ] && docker buildx imagetools inspect "$image:v1-tree-$tree" > /dev/null 2>&1; then
+              printf '* Reusing `%s:v1-tree-%s`.\n' "$image" "$tree" >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
             build=true
             include="$include${include:+,}{\"context\":\"$context\",\"suffix\":\"$suffix\",\"tree\":\"$tree\"}"
-            case "$context" in
-              # The configured-world check runs Medius against real gameplay workers.
-              horizon|gameplay) checks="$checks $context registry" ;;
-              *) checks="$checks $context" ;;
-            esac
+            # The configured-world check runs Medius against real gameplay workers.
+            checks="$checks $context registry"
             printf '* Building `%s` from tree `%s`.\n' "$image" "$tree" >> "$GITHUB_STEP_SUMMARY"
           done
           # shellcheck disable=SC2086 # checks is a word list
@@ -118,7 +119,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - name: Check out the tested main commit
+      - name: Check out the tested v1 commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -146,19 +147,19 @@ jobs:
           push: true
           tags: |
             ${{ steps.source.outputs.image }}:sha-${{ github.sha }}
-            ${{ steps.source.outputs.image }}:tree-${{ matrix.tree }}
+            ${{ steps.source.outputs.image }}:v1-tree-${{ matrix.tree }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           # Every stage's layers go to a registry cache in the image's own (public) package.
-          # Pull requests and releases read it; only main writes it. The horizon check stage
+          # Pull requests to v1 and its releases read it; only v1 writes it. The horizon check stage
           # is part of the Medius build, so this cache also serves check.yml's horizon job.
-          cache-from: type=registry,ref=${{ steps.source.outputs.image }}:buildcache
-          cache-to: type=registry,ref=${{ steps.source.outputs.image }}:buildcache,mode=max,ignore-error=true
+          cache-from: type=registry,ref=${{ steps.source.outputs.image }}:buildcache-v1
+          cache-to: type=registry,ref=${{ steps.source.outputs.image }}:buildcache-v1,mode=max,ignore-error=true
 
   # The configured-world check builds its own stages (a debug gameplay worker and
   # Medius tests), which no image build covers. Refresh their registry cache from
-  # the checked main commit so pull requests start warm; check.yml only reads it.
+  # the checked v1 commit so pull requests start warm; check.yml only reads it.
   check-caches:
     needs: [plan, checks]
     if: >-
@@ -169,7 +170,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Check out the tested main commit
+      - name: Check out the tested v1 commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -178,7 +179,7 @@ jobs:
         id: cache
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          echo "ref=ghcr.io/$owner/mag-recomp-server-game:buildcache-world-registry" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/$owner/mag-recomp-server-game:buildcache-world-registry-v1" >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GitHub Container Registry
@@ -198,7 +199,7 @@ jobs:
           cache-from: type=registry,ref=${{ steps.cache.outputs.ref }}
           cache-to: type=registry,ref=${{ steps.cache.outputs.ref }},mode=max,ignore-error=true
 
-  promote-main:
+  promote-v1:
     needs: [plan, checks, build-images]
     # Also when nothing needed building: every image is then reused by its tree.
     if: >-
@@ -226,26 +227,25 @@ jobs:
       - name: Install the GitHub CLI on a self-hosted runner
         if: runner.environment == 'self-hosted'
         run: command -v gh >/dev/null || sudo sh .github/scripts/apt-install.sh gh
-      - name: Promote current main images
+      - name: Promote current v1 images
         env:
           GH_TOKEN: ${{ github.token }}
           MEDIUS_TREE: ${{ needs.plan.outputs.medius_tree }}
           GAME_TREE: ${{ needs.plan.outputs.game_tree }}
-          PORTAL_TREE: ${{ needs.plan.outputs.portal_tree }}
         run: |
-          current_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          current_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/v1" --jq '.object.sha')"
           if [ "$current_sha" != "$GITHUB_SHA" ]; then
-            printf 'Skipping main aliases: %s is no longer current main.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Skipping v1 aliases: %s is no longer current v1.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          for entry in "medius:$MEDIUS_TREE" "game:$GAME_TREE" "portal:$PORTAL_TREE"; do
+          for entry in "medius:$MEDIUS_TREE" "game:$GAME_TREE"; do
             suffix="${entry%%:*}"
             tree="${entry#*:}"
             test -n "$tree"
             image="ghcr.io/$owner/mag-recomp-server-$suffix"
-            # A reused image also gets this commit's sha- tag, so every main commit has one.
+            # A reused image also gets this commit's sha- tag, so every v1 commit has one.
             docker buildx imagetools create --prefer-index=false \
-              --tag "$image:sha-$GITHUB_SHA" --tag "$image:main" "$image:tree-$tree"
-            printf '* Published `%s:main` from `%s` (source tree `%s`).\n' "$image" "$GITHUB_SHA" "$tree" >> "$GITHUB_STEP_SUMMARY"
+              --tag "$image:sha-$GITHUB_SHA" --tag "$image:v1" "$image:v1-tree-$tree"
+            printf '* Published `%s:v1` from `%s` (source tree `%s`).\n' "$image" "$GITHUB_SHA" "$tree" >> "$GITHUB_STEP_SUMMARY"
           done

@@ -181,7 +181,7 @@ class AptInstallUseTests(unittest.TestCase):
         run = action['runs']['steps'][0]['run']
         self.assertIn('sudo sh "$GITHUB_ACTION_PATH/../../scripts/apt-install.sh" \\\n', run)
         self.assertNotIn('apt-get', run)
-        steps = yaml.safe_load((ROOT / '.github/workflows/main-images.yml').read_text())['jobs']['promote-main']['steps']
+        steps = yaml.safe_load((ROOT / '.github/workflows/main-images.yml').read_text())['jobs']['promote-v1']['steps']
         checkout = next(i for i, s in enumerate(steps) if s.get('uses', '').startswith('actions/checkout@'))
         install = next(i for i, s in enumerate(steps) if s.get('name') == 'Install the GitHub CLI on a self-hosted runner')
         self.assertLess(checkout, install)

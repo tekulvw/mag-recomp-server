@@ -1,5 +1,5 @@
 name: Public source checks
-# Pull requests check PR branches. main is checked by main-images.yml and
+# Pull requests check PR branches. v1 is checked by main-images.yml and
 # release tags by release-please.yml, both through workflow_call, so a push
 # trigger here would only run the same checks twice.
 on:
@@ -120,7 +120,7 @@ jobs:
       - run: cargo +1.99.0 test --locked --manifest-path gameplay/Cargo.toml
       - run: cargo +1.99.0 build --locked --manifest-path gameplay/Cargo.toml --bins --examples
   # The two Docker checks run as separate jobs, in parallel. Each reads the layer
-  # cache that main writes to GHCR (main-images.yml) and never writes one: the
+  # cache that v1 writes to GHCR (main-images.yml) and never writes one: the
   # packages are public, so no login or package permission is needed, and a
   # missing cache only makes the build cold. Nothing is exported; the stages run
   # for their tests.
@@ -137,8 +137,8 @@ jobs:
         id: cache
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          # The check stage is part of every Medius image build, so main's image cache covers it.
-          echo "ref=ghcr.io/$owner/mag-recomp-server-medius:buildcache" >> "$GITHUB_OUTPUT"
+          # The check stage is part of every Medius image build, so v1's image cache covers it.
+          echo "ref=ghcr.io/$owner/mag-recomp-server-medius:buildcache-v1" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Run the synthetic Horizon tests
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -161,7 +161,7 @@ jobs:
         id: cache
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          echo "ref=ghcr.io/$owner/mag-recomp-server-game:buildcache-world-registry" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/$owner/mag-recomp-server-game:buildcache-world-registry-v1" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Check configured worlds against independent Rust workers
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -201,8 +201,8 @@ jobs:
           rust: 'true'
           packages: ${{ steps.postgres.outputs.packages }}
       - run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
-      # Only main saves. Pull requests restore main's dependency build; a PR-scoped copy (~550 MB)
-      # is usable only by that PR's own reruns and pushes main's entries out of the 10 GB cache.
+      # Only main saves, so nothing on v1 does. Runs here restore main's dependency build; a copy of
+      # their own (~550 MB) would only push main's entries out of the 10 GB cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: portal -> target

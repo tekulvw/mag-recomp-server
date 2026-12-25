@@ -45,7 +45,9 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.source.outputs.image }}
-          flavor: latest=auto
+          # latest belongs to main. The minor alias (0.21, 0.16) belongs to v1:
+          # .github/scripts/check-v1-versions.sh keeps v1 on those minors.
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ inputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
@@ -68,4 +70,4 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # Reuse layers main-images.yml cached for this component (base images, toolchain
           # packages, and every layer whose inputs match). Read only: releases add no cache entries.
-          cache-from: type=registry,ref=${{ steps.source.outputs.image }}:buildcache
+          cache-from: type=registry,ref=${{ steps.source.outputs.image }}:buildcache-v1
