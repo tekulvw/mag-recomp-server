@@ -158,8 +158,8 @@ impl<T> Holds<T> {
     }
     /// Takes over the reservations of `old` that `keep` names, with their
     /// stage and what still waits for them. A new match starts new holds, but
-    /// players on the results of the finished one entered the game long ago
-    /// and never send EnterGame again.
+    /// players on the results of the finished one send EnterGame once: most
+    /// did so long ago, one that was still loading does it later.
     pub fn with_kept(mut self, old: Self, keep: impl Fn(&str) -> bool) -> Self {
         let kept = old.recipients.into_iter().filter(|(id, _)| keep(id));
         self.recipients.extend(kept);

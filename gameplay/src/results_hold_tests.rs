@@ -42,11 +42,41 @@ impl Live {
             sent: Vec::new(),
         };
         live.configure("formation-first");
-        for (player, faction) in FACTIONS.into_iter().enumerate() {
-            live.join(player as u16, faction);
+        live.play([0, 1, 2]);
+        live
+    }
+    /// Horizon selects the next match, which archives a finished one.
+    fn select(&mut self, formation: &str) {
+        self.control(Request::SelectMatchProfile {
+            v: BRIDGE_VERSION,
+            request_id: "select".into(),
+            formation_id: formation.into(),
+            profile_id: "escalation-synthetic".into(),
+        });
+    }
+    fn configure(&mut self, formation: &str) {
+        self.select(formation);
+        self.control(Request::ConfigureMatch {
+            v: BRIDGE_VERSION,
+            request_id: "configure".into(),
+            minimum_players: 3,
+            minimum_players_per_team: [1, 1, 1].into(),
+            maximum_players: 32,
+            application_id: 20231,
+            protocol: Some(1793),
+        });
+    }
+    fn control(&mut self, request: Request) {
+        let response = self.engine.handle(request, at(self.now), 1);
+        self.receive(response);
+    }
+    /// Three players join together and the first asks to spawn.
+    fn play(&mut self, players: [u16; 3]) {
+        for (player, faction) in players.into_iter().zip(FACTIONS) {
+            self.join(player, faction);
         }
-        live.now += 1_650;
-        live.run(3_000);
+        self.now += 1_650;
+        self.run(3_000);
         for (message, body) in [
             (
                 crate::protocol_v212::Message::CharacterSpawnSelection,
@@ -54,31 +84,19 @@ impl Live {
             ),
             (crate::protocol_v212::Message::ConfirmRespawn, &[]),
         ] {
-            live.send(0, &renumbered(message, body));
+            self.send(players[0], &renumbered(message, body));
         }
-        live
     }
-    fn configure(&mut self, formation: &str) {
-        for request in [
-            Request::SelectMatchProfile {
-                v: BRIDGE_VERSION,
-                request_id: "select".into(),
-                formation_id: formation.into(),
-                profile_id: "escalation-synthetic".into(),
-            },
-            Request::ConfigureMatch {
-                v: BRIDGE_VERSION,
-                request_id: "configure".into(),
-                minimum_players: 3,
-                minimum_players_per_team: [1, 1, 1].into(),
-                maximum_players: 32,
-                application_id: 20231,
-                protocol: Some(1793),
-            },
-        ] {
-            let response = self.engine.handle(request, at(self.now), 1);
-            self.receive(response);
+    /// The round starts, and `ms` of its clock are left.
+    fn run_to_last(&mut self, ms: u32) {
+        let limit = self.now + 60_000;
+        let started = |live: &Self| live.engine.escalation.as_ref().unwrap().game().started_ms();
+        while started(self).is_none() {
+            assert!(self.now < limit, "the round did not start");
+            self.step();
         }
+        let end = started(self).unwrap() + CLOCK_MS;
+        self.run(u64::from(end - ms) - self.now);
     }
     /// `player` joins (1.6 s of its own events) with a stored character.
     /// The claim's reply.
@@ -268,4 +286,98 @@ fn the_next_match_starts_new_holds_and_a_release_ends_them() {
         live.release(player);
     }
     assert!(live.holds().is_empty(), "{:?}", live.holds());
+}
+
+#[test]
+fn an_expired_players_hold_ends_alone() {
+    let world = World::new();
+    let mut live = Live::new(&world, LiveConfig::default());
+    live.finish_round();
+    live.configure("formation-next");
+    assert_eq!(live.holds().len(), 3);
+    // Player 1 goes silent; the others still ask for the time.
+    live.finished.retain(|player| *player != 1);
+    live.run(121_000);
+    assert_eq!(live.holds(), [reservation(0), reservation(2)]);
+}
+
+/// A player was loading when its match ended: ready for updates, but its
+/// EnterGame comes after Horizon selected (and perhaps configured) the next.
+#[test]
+fn a_player_entering_after_its_match_was_archived_gets_the_results() {
+    for config in hold_modes() {
+        for configured in [false, true] {
+            let case = format!("{:?}, next match configured: {configured}", config.hold);
+            let world = World::new();
+            let hold = config.hold;
+            let mut live = Live::new(
+                &world,
+                LiveConfig {
+                    hold,
+                    ..LiveConfig::default()
+                },
+            );
+            live.run_to_last(1_000);
+            let claimed = claim(&mut live.engine, 3, FACTIONS[0], live.now);
+            live.receive(claimed);
+            live.send(3, &[0x00, 0x06, 0x80]);
+            live.finish_round();
+            live.finished.push(3);
+            let rewards: Vec<_> = live.engine.pending_rewards.values().cloned().collect();
+            if configured {
+                live.configure("formation-next");
+            } else {
+                live.select("formation-next");
+            }
+            for reward in &rewards {
+                live.settle(reward);
+            }
+            live.run(500);
+            if matches!(hold, Hold::GameStateThenEnter(_)) {
+                assert!(!live.numbers(3).contains(&CHARACTER_STATS), "{case}");
+            }
+            live.send(3, &[0x00, 0x07]);
+            live.run(3_000);
+            let numbers = live.numbers(3);
+            let results = [CHARACTER_STATS, STATS_COMPLETE, OBJECT_UPDATE];
+            assert!(numbers.ends_with(&results), "{case}: {numbers:04x?}");
+            live.sent.clear();
+            live.send(3, &[0x02, 0x1a, 0, 0, 0, 9]);
+            assert_eq!(live.numbers(3), [PING_RESPONSE], "{case}");
+            if !configured {
+                continue;
+            }
+            // It is no part of the next match and gets nothing of it.
+            live.sent.clear();
+            live.play([4, 5, 6]);
+            live.run_to_last(5_000);
+            assert!(live.numbers(4).contains(&OBJECT_UPDATE), "{case}");
+            assert!(
+                live.numbers(3).is_empty(),
+                "{case}: {:04x?}",
+                live.numbers(3)
+            );
+            let playing = live.engine.peers.len() + usize::from(live.engine.active.is_some());
+            assert_eq!(playing, 3, "{case}");
+        }
+    }
+}
+
+/// EnterGame alone opens nothing: as in a running match, the player must have
+/// reported ready first.
+#[test]
+fn entering_unready_after_the_match_was_archived_opens_no_hold() {
+    let world = World::new();
+    let mut live = Live::new(&world, LiveConfig::default());
+    live.run_to_last(1_000);
+    let claimed = claim(&mut live.engine, 3, FACTIONS[0], live.now);
+    live.receive(claimed);
+    live.finish_round();
+    live.finished.push(3);
+    live.configure("formation-next");
+    live.sent.clear();
+    live.send(3, &[0x00, 0x07]);
+    live.send(3, &[0x02, 0x1a, 0, 0, 0, 9]);
+    live.run(3_000);
+    assert!(live.numbers(3).is_empty(), "{:04x?}", live.numbers(3));
 }

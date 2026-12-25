@@ -388,6 +388,11 @@ fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
 pub(crate) const GRENADE_GEARS: [u8; 2] = [4, 5];
 
 impl Active {
+    /// Whether its EnterGame counts: it claimed, reported ready and was given
+    /// its initial objects.
+    pub(crate) fn may_enter_game(&self) -> bool {
+        self.claimed.is_some() && self.initial_objects.is_some() && self.ready_for_updates
+    }
     /// Remaining throws for the item in an equipment gear.
     fn grenade_count(&self, gear: u8) -> u8 {
         if gear == GRENADE_GEARS[1] {
@@ -2236,9 +2241,14 @@ impl<W: Write> Engine<W> {
             // The shared engine validates identity, route and entry readiness.
             // Raw EnterGame bytes alone must never open a recipient's holds.
             if let Some(reservation_id) = entering_reservation
-                && self
+                && (self
                     .reservation_actor(&reservation_id)
                     .is_some_and(|actor| actor.entered_game)
+                    // Its match was archived while it loaded: it enters for the results.
+                    || self
+                        .results_owner(&reservation_id)
+                        .and_then(|cohort| cohort.actors.get(&reservation_id))
+                        .is_some_and(Active::may_enter_game))
                 && let Some(holds) = self.v212_holds.as_mut()
             {
                 holds.entered(&reservation_id);
