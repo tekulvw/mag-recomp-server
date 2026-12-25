@@ -172,6 +172,69 @@ fn source_hospital_mount_preserves_side_health_range_and_supported_seat_guards()
     }
 }
 
+/// Ask for a passenger seat of hospital 5, whose mount point (radius 2 m) is
+/// `mount_above_feet` over the player's feet and `beside` metres to the side.
+fn board_from(game_type: u8, beside: f32, mount_above_feet: f32) -> Result<(), String> {
+    let mut engine = fixture_for_mode(game_type);
+    let world = engine.bunker_world.as_mut().unwrap();
+    world.bunkers.get_mut(&5).unwrap().repair_points = vec![[40., 10., -7.]];
+    engine.active.as_mut().unwrap().tracking.server_position(
+        replication::CharacterPosition {
+            x: 40. + beside,
+            y: 10. - mount_above_feet,
+            z: -7.,
+        },
+        player_tracking::PositionOrigin::ServerSpawn,
+        1,
+    );
+    let logged = engine.writer.len();
+    let sent = !mount(&mut engine, 5, 12).is_empty();
+    assert_eq!(
+        engine.active.as_ref().unwrap().mounted_seat,
+        sent.then_some(12)
+    );
+    if sent {
+        return Ok(());
+    }
+    let row = String::from_utf8(engine.writer[logged..].to_vec()).unwrap();
+    let row: Value = serde_json::from_str(row.lines().next().unwrap()).unwrap();
+    Err(row["gameplay_denial"].as_str().unwrap().into())
+}
+const OUT_OF_RANGE: &str = "bunker_mount_position_unavailable_or_out_of_range";
+
+#[test]
+fn a_player_at_the_bunker_door_boards_a_mount_point_at_body_height() {
+    for game_type in [1, 2] {
+        // Seen with a real 2.12 client, which showed the boarding prompt here:
+        // 2.04 m from the feet, 1.77 m of it horizontal.
+        assert_eq!(board_from(game_type, 1.77, 1.01), Ok(()));
+        for mount_above_feet in [0., 0.5, 1.0, 1.8] {
+            let at = |beside| board_from(game_type, beside, mount_above_feet);
+            assert_eq!(at(1.99), Ok(()), "{mount_above_feet}");
+            assert_eq!(at(2.02), Err(OUT_OF_RANGE.into()), "{mount_above_feet}");
+        }
+    }
+}
+
+#[test]
+fn a_mount_point_on_another_level_stays_out_of_reach() {
+    for game_type in [1, 2] {
+        for mount_above_feet in [2.02, 2.3, 3.0] {
+            for beside in [0., 1.0, 1.77] {
+                assert_eq!(
+                    board_from(game_type, beside, mount_above_feet),
+                    Err(OUT_OF_RANGE.into()),
+                    "{mount_above_feet} m above, {beside} m beside"
+                );
+            }
+        }
+        // From above, the feet are the nearest part of the body, as before.
+        assert_eq!(board_from(game_type, 1.7, -1.0), Ok(()));
+        assert_eq!(board_from(game_type, 1.77, -1.0), Err(OUT_OF_RANGE.into()));
+        assert_eq!(board_from(game_type, 0., -2.02), Err(OUT_OF_RANGE.into()));
+    }
+}
+
 pub(crate) fn occupant_fixture() -> (
     Engine<Vec<u8>>,
     BTreeMap<u32, acquisition_character_effects::NativeState>,

@@ -226,7 +226,9 @@ terrain material sampling. Structural explosions and periodic area damage use
 the shared authoritative character armor/death pipeline. Hospital destruction
 updates the indexed body, processes its occupants and installs its collision
 hulk; repair restores that body and removes the hulk. Each hospital has separate
-ownership and passenger state. Boarding uses the qualified model passenger pose;
+ownership and passenger state. Who is near enough to board is described in
+[hospital boarding](retail-v212-integration.md#hospital-bunker-boarding).
+Boarding uses the qualified model passenger pose;
 disembark requires a clear, quantized candidate against static, dynamic and
 sequence/hulk collision. Exit clearance is an explicit conservative server
 policy. Direct hospital hits and critical decay use the qualified vehicle damage
