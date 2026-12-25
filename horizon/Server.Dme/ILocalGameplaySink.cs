@@ -8,5 +8,8 @@ namespace Server.Dme {
   void Event(ClientObject client,string transport,byte rtType,byte? pluginId,byte[] payload);
   // A group-addressed send (VoiceGroupSend); the DME calls it only while MAG_VOICE_RELAY=1.
   void Voice(ClientObject client,string transport,byte rtType,byte[] body);
+  // The client's UDP moved to another port for good (UdpSourceDrops.HasMoved). Ends its match session
+  // like a disconnect and returns true, or returns false when it is not in a running match.
+  bool EndMovedSession(ClientObject client);
  }
 }

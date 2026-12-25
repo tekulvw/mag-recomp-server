@@ -750,6 +750,20 @@ namespace Server.Medius
                 if (!queue.Writer.TryWrite((r, message)) && !archived) { r.Invalidated = true; r.ReleaseReason = "event_queue_full"; }
             }
         }
+        /// <summary>End a client whose UDP moved to another port for good. The next world tick releases it
+        /// exactly as after a disconnect. False outside a running match: before its transport is bound and
+        /// connected, on the results screen, once its TCP connection is gone, or already being released.</summary>
+        public bool EndMovedSession(DmeClient client)
+        {
+            lock (_gate)
+            {
+                if (!CanUse(client) || !client.IsAuthenticated || client.IsDestroyed || client.Disconnected || client.Tcp?.Active != true) return false;
+                var r = Find(client);
+                if (IsResultsCohort(r) || r.TerminalMatchId != null) return false;
+                r.Invalidated = true; r.ReleaseReason = Server.Dme.UdpSourceDrops.EndedReason;
+                return true;
+            }
+        }
         // Called with _gate held; validate the entire batch before queueing anything.
         bool Route(GameplayBridgeResponse reply)
         {

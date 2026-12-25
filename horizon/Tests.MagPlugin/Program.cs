@@ -112,6 +112,11 @@ Test("DME UDP advertised base translates only the client-visible port", DmePortC
 Test("DME UDP advertised base reaches the DME from local worlds and the registry", DmePortCapacityChecks.AdvertisedBaseStartPaths);
 Test("DME UDP source refusals are counted and logged at a limited rate", UdpSourceChecks.Counting);
 Test("DME UDP refuses a changed source, a stranger, a replay and flapping, and keeps the bound one", UdpSourceChecks.ChangedSource);
+Test("DME UDP move for good needs a silent known source and one lasting new port", UdpSourceChecks.Moved);
+Test("DME ends a moved client's session like a disconnect and the account can rejoin at once", LeadershipProgressionChecks.MovedUdpSessionEnds);
+Test("DME keeps a session with forged packets, on the results screen or with the switch off", LeadershipProgressionChecks.MovedUdpSessionKept);
+Test("DME ends a moved client's session through the local worlds and the registry", LeadershipProgressionChecks.MovedUdpSessionOwners);
+Test("DME moved-session switch is on unless 0", LeadershipProgressionChecks.MovedUdpSessionSwitch);
 Test("DME port capacity bounds placement and keeps parties whole", DmePortCapacityChecks.Placement);
 Test("DME port capacity refuses standalone admission and frees ports on release", DmePortCapacityChecks.Admission);
 Test("DME port capacity holds registry players until transports release", DmePortCapacityChecks.Registry);

@@ -195,6 +195,7 @@ namespace Server.Medius
             Owner(client)?.Host.Event(client, transport, rtType, pluginId, payload);
         public void Voice(DmeClient client, string transport, byte rtType, byte[] body) =>
             Owner(client)?.Host.Voice(client, transport, rtType, body);
+        public bool EndMovedSession(DmeClient client) => Owner(client)?.Host.EndMovedSession(client) == true;
         public void ArmoryLoadoutCommitted(string account, uint character)
         { foreach (var slot in _slots) slot.Host.ArmoryLoadoutCommitted(account, character); }
 
