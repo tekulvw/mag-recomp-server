@@ -226,3 +226,52 @@ fn a_bot_in_the_same_ground_seat_leaves_the_occupant_unbound() {
         Some("structural_area_ground_occupant_unbound")
     );
 }
+
+/// As a player's: hidden inside, a bot is out of the blast.
+#[test]
+fn a_bot_in_a_hidden_ground_seat_is_out_of_the_blast() {
+    use crate::character_seats::tests::{add_bot, sit};
+    let mut engine = area_vehicle_fixture(Some(false));
+    // Armed and dressed so that the blast could hurt it.
+    engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
+    let actor = engine.active.as_mut().unwrap();
+    let mut loadout = actor
+        .reservation
+        .character
+        .loadouts
+        .as_ref()
+        .unwrap()
+        .loadout(&engine.item_catalog, 0)
+        .unwrap();
+    loadout.inventories[0].slots[12] = Some(3);
+    let seat = actor.ground_seat.take().unwrap();
+    let bot = add_bot(&mut engine, 0, 1);
+    engine
+        .bot_registry
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .target
+        .loadout = loadout;
+    crate::bot_seats::tests::stand(&mut engine, bot, [100., 3., 100.]);
+    sit(
+        &mut engine,
+        bot,
+        crate::seated_death::SeatIdentity::Ground(seat),
+    );
+    let healthy = engine.bot_registry.bots[&bot].health;
+    let mut state = AreaDamageState::default();
+    let mut native = engine.owned_acquisition_characters();
+    engine
+        .stage_domination_structural_damage(
+            &mut state,
+            &mut native,
+            Duration::from_millis(100),
+            &[area()],
+        )
+        .unwrap();
+    // The scan has been past it.
+    assert_eq!(state.cursors[&120], 16);
+    assert!(bot < 16);
+    assert_eq!(engine.bot_registry.bots[&bot].health, healthy);
+}

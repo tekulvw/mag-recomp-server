@@ -456,18 +456,17 @@ fn aboard_since_before(engine: &mut Engine<Vec<u8>>, seat: u8, shown: Option<u8>
     let used = engine.ground_runtime.take().unwrap();
     burning.install_turret(4, used.get(4).unwrap().turret.clone().unwrap());
     engine.ground_runtime = Some(burning);
-    // Dressed as the fixture's people are.
+    dress(engine, bot);
+    bot
+}
+
+/// Dress `bot` as the fixture's people are, so that it can be hurt.
+fn dress(engine: &mut Engine<Vec<u8>>, bot: u16) {
     let worn = engine.peers["synthetic-reservation-0000"]
         .spawned_loadout
         .clone();
-    engine
-        .bot_registry
-        .bots
-        .get_mut(&bot)
-        .unwrap()
-        .target
-        .loadout = worn.unwrap();
-    bot
+    let bot = engine.bot_registry.bots.get_mut(&bot).unwrap();
+    bot.target.loadout = worn.unwrap();
 }
 
 /// A player drives, one bot is at the gun, and the Escort burns out.
@@ -539,4 +538,41 @@ fn a_destroyed_escort_with_only_a_bot_at_the_wheel_kills_it() {
     let sight = Sight::of(&engine);
     assert_eq!(sight.seat(0, driver), None);
     assert_eq!(sight.wheel_and_gun(0, 4).0, Some(0x105));
+}
+
+/// The burning Escort explodes 3 m from another one with a bot in it: as with
+/// a player there, the vehicle takes the blast and the bot does not.
+#[test]
+fn an_explosion_passes_over_a_bot_seated_in_another_vehicle() {
+    let mut engine = destruction_fixture_with_bot_origin(false, true);
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    let second = runtime.get(5).unwrap();
+    let key = second.key;
+    let respawn = ground::QualifiedRespawn {
+        spawn_point_index: second.source_spawn_point_index,
+        spawn_point_token: second.source_spawn_point_token,
+        active: true,
+        pose: ground::Pose {
+            position: replication::CharacterPosition {
+                x: 997.,
+                y: 3.,
+                z: 1000.,
+            },
+            rotation: second.pose.rotation,
+        },
+    };
+    runtime.respawn_existing(key, respawn, false).unwrap();
+    runtime.update(key, 0., 0).unwrap();
+    let whole = runtime.get(5).unwrap().health_quarter_points;
+    let bot = crate::bot_ground_seats::tests::board(&mut engine, 5, 2, None, 3350);
+    dress(&mut engine, bot);
+    let healthy = engine.bot_registry.bots[&bot].health;
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let second = engine.ground_runtime.as_ref().unwrap().get(5).unwrap();
+    assert!(!second.is_dead() && second.health_quarter_points < whole);
+    let bot = &engine.bot_registry.bots[&bot];
+    assert!(bot.seat.is_some());
+    assert_eq!(bot.health, healthy);
 }
