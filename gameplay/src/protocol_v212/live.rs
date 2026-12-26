@@ -27,17 +27,14 @@
 //!   dropped and noted, never sent with its v1.0 number.
 //! - **Three teams** ([`Dialect::with_team_count`], Escalation only): the
 //!   engine writes the team-bearing members in their 2.12 width and shape,
-//!   which are copied instead of widened, and its GameInfo carries team 2 and
-//!   the role byte in a trailer (`docs/three-team-design.md`).
+//!   which are copied instead of widened, and its GameInfo carries team 2 in
+//!   a trailer (`docs/three-team-design.md`).
 use super::live_objects::{self, BitIn, BitOut};
 use super::{Message, OptIn, Sender, first_match, v1_message, v212_message};
 use crate::weapon_scavenge::WeaponScavenge;
 
 /// Iterated (signed char, u16) entries at the end of a 2.12 Squad.
 pub const SQUAD_ENTRIES_ENV: &str = "MAG_GAMEPLAY_V212_SQUAD_ENTRIES";
-/// The team GameInfo names as holding the attacker/defender role (two-team
-/// worlds; a three-team world's GameInfo names its map's home team).
-pub const ROLE_TEAM_ENV: &str = "MAG_GAMEPLAY_V212_ROLE_TEAM";
 /// Bisecting aid: the object types ObjectUpdates may carry, as names or 2.12
 /// numbers separated by `,` or `+` (for example `character,gamestate`).
 /// Unset sends every supported type.
@@ -287,9 +284,6 @@ pub struct LiveConfig {
     /// Squad. 2.12 always registers exactly one (30 fields), the pair v1.0
     /// sends as fields 24 and 25; this is an override, not a guess.
     pub squad_entries: u8,
-    /// GameInfo's attacker/defender role team. The 2.12 server's fallback is the
-    /// first team holding a role; in attack/defence modes that is team 0.
-    pub role_team: i8,
     /// A mask of the 2.12 object types ObjectUpdates may carry.
     pub snapshot_types: u32,
     /// Record each transcoded outbound ObjectUpdate (`v212_update_hex`).
@@ -638,7 +632,6 @@ impl Default for LiveConfig {
     fn default() -> Self {
         Self {
             squad_entries: 1,
-            role_team: 0,
             snapshot_types: ALL_TYPES,
             hexdump: false,
             indices: live_objects::IndexMap::default(),
@@ -666,62 +659,65 @@ impl Default for LiveConfig {
 impl LiveConfig {
     pub fn from_env() -> Result<Self, &'static str> {
         let var = |name| std::env::var(name).ok();
-        Self::from_values(
-            var(SQUAD_ENTRIES_ENV).as_deref(),
-            var(ROLE_TEAM_ENV).as_deref(),
-        )?
-        .with_diagnostics(
-            var(SNAPSHOT_TYPES_ENV).as_deref(),
-            var(HEXDUMP_ENV).as_deref(),
-        )?
-        .with_index_maps(
-            var(SQUAD_INDEX_MAP_ENV).as_deref(),
-            var(OBJECTIVE_INDEX_MAP_ENV).as_deref(),
-        )?
-        .with_hold(
-            var(SNAPSHOT_HOLD_ENV).as_deref(),
-            var(SNAPSHOT_DELAY_ENV).as_deref(),
-        )?
-        .with_game_state_flags(var(GAMESTATE_FLAGS_ENV).as_deref())?
-        .with_bisect(
-            var(FIELDS_ENV).as_deref(),
-            var(DROP_MESSAGES_ENV).as_deref(),
-        )?
-        .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
-        .with_defer_types(var(DEFER_TYPES_ENV).as_deref())?
-        .with_defer_delay(var(DEFER_DELAY_ENV).as_deref())?
-        .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())?
-        .with_vehicles(
-            var(super::live_vehicles::VEHICLES_ENV).as_deref(),
-            var(super::live_vehicles::TURRET_INVENTORY_SLOTS_ENV).as_deref(),
-            var(super::live_vehicles::EMPLACEMENT_INDEX_MAP_ENV).as_deref(),
-        )?
-        .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
-        .with_turret_create_first(var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref())?
-        .with_ground_only(var(super::live_vehicles::GROUND_ONLY_ENV).as_deref())?
-        .with_ground_throttle(var(super::live_vehicles::GROUND_THROTTLE_ENV).as_deref())?
-        .with_ground_create_fields(var(super::live_vehicles::GROUND_CREATE_FIELDS_ENV).as_deref())?
-        .with_ground_rotation(var(super::live_vehicles::GROUND_ROTATION_ENV).as_deref())?
-        .with_dev_levers(
-            var(DEV_ACQ_CAPTURE_SECONDS_ENV).as_deref(),
-            var(DEV_ACQ_AUTO_DELIVER_ENV).as_deref(),
-            var(DEV_SPAWN_POINT_ENV).as_deref(),
-        )?
-        .with_dev_escalation_prehold(var(DEV_ESC_PREHOLD_ENV).as_deref())?
-        .with_dev_squads(var(DEV_SQUAD_ENV).as_deref())?
-        .with_dev_force_bunker_exit_fallback(var(DEV_FORCE_BUNKER_EXIT_FALLBACK_ENV).as_deref())?
-        .with_esc_held_state(var(ESC_HELD_STATE_ENV).as_deref())?
-        .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
-        .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
-        .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
-        .with_order_hold(var(ORDER_HOLD_ENV).as_deref())?
-        .with_team_damage_scale(var(TEAM_DAMAGE_SCALE_ENV).as_deref())?
-        .with_kill_box(var(KILL_BOX_ENV).as_deref())?
-        .with_map_border(var(MAP_BORDER_ENV).as_deref())?
-        .with_weapon_scavenge(var(WEAPON_SCAVENGE_ENV).as_deref())?
-        .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
-        .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
-        .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+        Self::from_values(var(SQUAD_ENTRIES_ENV).as_deref())?
+            .with_diagnostics(
+                var(SNAPSHOT_TYPES_ENV).as_deref(),
+                var(HEXDUMP_ENV).as_deref(),
+            )?
+            .with_index_maps(
+                var(SQUAD_INDEX_MAP_ENV).as_deref(),
+                var(OBJECTIVE_INDEX_MAP_ENV).as_deref(),
+            )?
+            .with_hold(
+                var(SNAPSHOT_HOLD_ENV).as_deref(),
+                var(SNAPSHOT_DELAY_ENV).as_deref(),
+            )?
+            .with_game_state_flags(var(GAMESTATE_FLAGS_ENV).as_deref())?
+            .with_bisect(
+                var(FIELDS_ENV).as_deref(),
+                var(DROP_MESSAGES_ENV).as_deref(),
+            )?
+            .with_objective_states(var(OBJECTIVE_STATES_ENV).as_deref())?
+            .with_defer_types(var(DEFER_TYPES_ENV).as_deref())?
+            .with_defer_delay(var(DEFER_DELAY_ENV).as_deref())?
+            .with_round_seconds(var(ROUND_SECONDS_ENV).as_deref())?
+            .with_vehicles(
+                var(super::live_vehicles::VEHICLES_ENV).as_deref(),
+                var(super::live_vehicles::TURRET_INVENTORY_SLOTS_ENV).as_deref(),
+                var(super::live_vehicles::EMPLACEMENT_INDEX_MAP_ENV).as_deref(),
+            )?
+            .with_emplacement_only(var(super::live_vehicles::EMPLACEMENT_ONLY_ENV).as_deref())?
+            .with_turret_create_first(
+                var(super::live_vehicles::TURRET_CREATE_FIRST_ENV).as_deref(),
+            )?
+            .with_ground_only(var(super::live_vehicles::GROUND_ONLY_ENV).as_deref())?
+            .with_ground_throttle(var(super::live_vehicles::GROUND_THROTTLE_ENV).as_deref())?
+            .with_ground_create_fields(
+                var(super::live_vehicles::GROUND_CREATE_FIELDS_ENV).as_deref(),
+            )?
+            .with_ground_rotation(var(super::live_vehicles::GROUND_ROTATION_ENV).as_deref())?
+            .with_dev_levers(
+                var(DEV_ACQ_CAPTURE_SECONDS_ENV).as_deref(),
+                var(DEV_ACQ_AUTO_DELIVER_ENV).as_deref(),
+                var(DEV_SPAWN_POINT_ENV).as_deref(),
+            )?
+            .with_dev_escalation_prehold(var(DEV_ESC_PREHOLD_ENV).as_deref())?
+            .with_dev_squads(var(DEV_SQUAD_ENV).as_deref())?
+            .with_dev_force_bunker_exit_fallback(
+                var(DEV_FORCE_BUNKER_EXIT_FALLBACK_ENV).as_deref(),
+            )?
+            .with_esc_held_state(var(ESC_HELD_STATE_ENV).as_deref())?
+            .with_seat_mount_messages(var(SEAT_MOUNT_MESSAGES_ENV).as_deref())?
+            .with_hospital_turret_wreck(var(HOSPITAL_TURRET_WRECK_ENV).as_deref())?
+            .with_vehicle_wave_deadlines(var(VEHICLE_WAVE_DEADLINES_ENV).as_deref())?
+            .with_order_hold(var(ORDER_HOLD_ENV).as_deref())?
+            .with_team_damage_scale(var(TEAM_DAMAGE_SCALE_ENV).as_deref())?
+            .with_kill_box(var(KILL_BOX_ENV).as_deref())?
+            .with_map_border(var(MAP_BORDER_ENV).as_deref())?
+            .with_weapon_scavenge(var(WEAPON_SCAVENGE_ENV).as_deref())?
+            .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
+            .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
+            .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
     }
     pub fn with_objective_field_overrides(
         mut self,
@@ -1072,10 +1068,7 @@ impl LiveConfig {
             .filter(|t| self.snapshot_types & (1 << t) != 0)
             .collect()
     }
-    pub fn from_values(
-        squad_entries: Option<&str>,
-        role_team: Option<&str>,
-    ) -> Result<Self, &'static str> {
+    pub fn from_values(squad_entries: Option<&str>) -> Result<Self, &'static str> {
         let mut config = Self::default();
         if let Some(value) = squad_entries.filter(|v| !v.is_empty()) {
             config.squad_entries = value
@@ -1083,13 +1076,6 @@ impl LiveConfig {
                 .ok()
                 .filter(|n| *n <= 16)
                 .ok_or("invalid_v212_squad_entries")?;
-        }
-        if let Some(value) = role_team.filter(|v| !v.is_empty()) {
-            config.role_team = value
-                .parse::<i8>()
-                .ok()
-                .filter(|n| (-1..=2).contains(n))
-                .ok_or("invalid_v212_role_team")?;
         }
         Ok(config)
     }
@@ -1122,6 +1108,8 @@ fn type_mask(name: &str) -> Result<u32, &'static str> {
 pub struct Dialect {
     opt_in: OptIn,
     config: LiveConfig,
+    /// See [`Dialect::with_vehicle_spawns`].
+    vehicle_spawns: bool,
 }
 
 /// What becomes of a client message.
@@ -1152,7 +1140,11 @@ const CORRECTION_ACK: u16 = 0x0009;
 
 impl Dialect {
     pub fn new(opt_in: OptIn, config: LiveConfig) -> Self {
-        Self { opt_in, config }
+        Self {
+            opt_in,
+            config,
+            vehicle_spawns: false,
+        }
     }
     pub fn config(&self) -> LiveConfig {
         self.config
@@ -1161,6 +1153,12 @@ impl Dialect {
     /// internal three-team format, which is copied instead of widened.
     pub fn with_team_count(mut self, teams: crate::teams::TeamCount) -> Self {
         self.config.indices = self.config.indices.with_team_count(teams);
+        self
+    }
+    /// Whether the level has a vehicle or bunker spawn point, which a 2.12
+    /// GameInfo says and the v1.0 one has no room for.
+    pub fn with_vehicle_spawns(mut self, vehicle_spawns: bool) -> Self {
+        self.vehicle_spawns = vehicle_spawns;
         self
     }
     pub fn team_count(&self) -> crate::teams::TeamCount {
@@ -1538,7 +1536,7 @@ impl Dialect {
     /// v1.0 GameInfo (`0005`) → GameInfo `020C`, then ClientReservationResponse
     /// `0005` with the claimant's client index. A three-team world's GameInfo
     /// is followed by its trailer ([`crate::protocol::GameInfoThirdTeam`]):
-    /// team 2's faction, the role team and team 2's points.
+    /// team 2's faction and points.
     fn game_info(&self, bytes: &[u8]) -> Result<Outbound, &'static str> {
         let mut r = Bytes { bytes, pos: 2 };
         let client_index = r.u16()?;
@@ -1556,8 +1554,7 @@ impl Dialect {
         let game_type = r.take(1)?[0] as i8;
         let third = if self.three_teams() {
             let faction = r.take(1)?[0];
-            let role_team = r.take(1)?[0] as i8;
-            Some((faction, role_team, r.u16()? as i16, r.u16()? as i16))
+            Some((faction, r.u16()? as i16, r.u16()? as i16))
         } else {
             None
         };
@@ -1571,21 +1568,20 @@ impl Dialect {
                 level_name,
                 start,
                 [attacking, defending],
-                self.config.role_team,
                 [points[0], points[1]],
                 [points[2], points[3]],
                 game_type,
             ),
-            Some((faction, role_team, maximum, current)) => first_match::GameInfo::three_teams(
+            Some((faction, maximum, current)) => first_match::GameInfo::three_teams(
                 level_name,
                 start,
                 [attacking, defending, faction],
-                role_team,
                 [points[0], points[1], maximum],
                 [points[2], points[3], current],
                 game_type,
             )?,
-        };
+        }
+        .with_vehicle_spawns(self.vehicle_spawns);
         let mut messages: Vec<Vec<u8>> =
             first_match::claim_reply(self.opt_in, &info, client_index)?.into();
         // The 2.12 HUD counts down to this end time in the modes that end on a

@@ -2417,7 +2417,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             eprintln!(
                 "{}",
                 serde_json::json!({"event":"protocol_1793_enabled",
-                    "squad_entries":config.squad_entries,"role_team":config.role_team,
+                    "squad_entries":config.squad_entries,
                     "snapshot_types":config.snapshot_type_numbers(),"hexdump":config.hexdump,
                     "snapshot_hold":config.hold.describe(),"gamestate_flags":config.game_state_flags,
                     "vehicles":config.indices.vehicles().describe()})

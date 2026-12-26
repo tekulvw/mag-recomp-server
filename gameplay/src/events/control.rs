@@ -85,10 +85,8 @@ fn first_two(values: &teams::PerTeam<i16>) -> Result<[i16; 2], &'static str> {
     }
 }
 
-/// A three-team world's GameInfo trailer: team 2's faction and points, and
-/// the 2.12 role byte, the team slot of the map's owner faction (the client
-/// keeps it as the home side; `docs/escalation-gameplay.md`). `None` for a
-/// two-team world, whose GameInfo is the v1.0 one.
+/// A three-team world's GameInfo trailer: team 2's faction and points.
+/// `None` for a two-team world, whose GameInfo is the v1.0 one.
 fn game_info_third_team<W: Write>(
     engine: &Engine<W>,
 ) -> Result<Option<protocol::GameInfoThirdTeam>, &'static str> {
@@ -107,10 +105,6 @@ fn game_info_third_team<W: Write>(
         faction: profile
             .faction_of(2)
             .ok_or("game_info_team_count_mismatch")?,
-        role_team: profile
-            .teams_of(profile.owner_faction)
-            .next()
-            .map_or(protocol_v212::first_match::NO_ROLE_TEAM, |team| team as i8),
         maximum_points: third(&profile.maximum_points)?,
         current_points: third(&scores)?,
     }))

@@ -5604,6 +5604,182 @@ mod tests {
         assert_eq!(engine.minimum_players_per_team, [1, 1, 1]);
     }
 
+    /// `catalog` with one more spawn point, of kind `kind`, no squad uses.
+    fn with_extra_point(mut catalog: Value, kind: &str) -> Value {
+        let map = &mut catalog["maps"][0];
+        let mut point = json!({"index":1,"token":8,"kind":kind,"active":false,
+            "position":{"x":4.,"y":0.,"z":4.}});
+        if kind == "parachute" {
+            point["parachute"] = json!({"forward":[0.,0.,1.],"spacing_m":1.,"yaw":0});
+        }
+        map["spawn_count"] = json!(2);
+        map["locations"].as_array_mut().unwrap().push(point);
+        catalog
+    }
+    /// A 1793 world of one human per team.
+    fn configure_212(engine: &mut Engine<Vec<u8>>) -> Response {
+        let teams = engine.team_count();
+        engine.handle(
+            Request::ConfigureMatch {
+                v: BRIDGE_VERSION,
+                request_id: "configure".into(),
+                minimum_players: teams.len(),
+                minimum_players_per_team: PerTeam::filled(teams, 1),
+                maximum_players: teams.len(),
+                application_id: 20231,
+                protocol: Some(1793),
+            },
+            Duration::ZERO,
+            1,
+        )
+    }
+    /// What the 2.12 GameInfo a new joiner's claim is answered with says about
+    /// the level: its name, the asset faction byte and the vehicle spawn byte.
+    /// The joiner leaves again.
+    fn joins_212(engine: &mut Engine<Vec<u8>>, reservation: &str) -> (String, i8, u8) {
+        use protocol_v212::first_match;
+        let opt_in = protocol_v212::OptIn::from_value(Some("1")).unwrap();
+        let reserved = reserve_id(engine, reservation);
+        assert!(reserved.ok, "{:?}", reserved.error);
+        let claim = first_match::ClaimReservation {
+            np_identity: &[0x42; 36],
+            clan: b"",
+            public_key: b"pk",
+            private_key: b"vk",
+            symmetric_key: b"sk",
+            voice_port_available: false,
+            console_open_psid: first_match::ConsoleOpenPsid::from_bytes([7; 16]),
+        }
+        .encode(opt_in)
+        .unwrap();
+        let info = protocol::ProtocolInfo {
+            protocol: 1793,
+            build: 0,
+        }
+        .encode();
+        let mut reply = Vec::new();
+        for payload in [info, claim] {
+            let response = engine.handle(
+                Request::Event {
+                    v: BRIDGE_VERSION,
+                    request_id: "event".into(),
+                    reservation_id: reservation.into(),
+                    world_id: 7,
+                    player_id: 0,
+                    transport: Transport::Tcp,
+                    direction: Direction::ClientToServer,
+                    rt_type: 0x3d,
+                    plugin_id: Some(1),
+                    payload_hex: protocol::encode_hex(&payload),
+                },
+                Duration::ZERO,
+                1,
+            );
+            assert!(response.ok, "{:?}", response.error);
+            reply = response.messages;
+        }
+        let bytes = protocol::decode_hex(&reply[0].payload_hex);
+        let level = first_match::GameInfo::decode(opt_in, &bytes)
+            .unwrap()
+            .level_name;
+        let released = engine.handle(
+            Request::Release {
+                v: BRIDGE_VERSION,
+                request_id: "release".into(),
+                reservation_id: reservation.into(),
+            },
+            Duration::ZERO,
+            1,
+        );
+        assert!(released.ok, "{:?}", released.error);
+        // Message ID, name length and name, two u32 and three team factions.
+        let assets = bytes[2 + 2 + level.len() + 8 + 3] as i8;
+        (level, assets, *bytes.last().unwrap())
+    }
+
+    #[test]
+    fn a_212_joiner_is_told_the_selected_levels_asset_faction_and_vehicle_spawns() {
+        let files = Files::new();
+        let two = |attacker, defender| -> Value {
+            serde_json::from_slice(&std::fs::read(files.spawns(0, attacker, defender)).unwrap())
+                .unwrap()
+        };
+        let three = |factions, owner| escalation_catalog(factions, owner, 32, 4);
+        // Each row: level, catalog, kind of its extra point, and the asset
+        // faction and vehicle spawn byte expected. Two teams send team 1's
+        // faction; three send none, so that each keeps its own.
+        let rows = [
+            ("two-foot", two(0, 1), "on_foot", 1, 0),
+            ("two-insertion", two(0, 2), "insertion", 2, 0),
+            ("two-alternate", two(1, 0), "alternate", 0, 0),
+            // Vehicle points and unused on-foot points both have this kind.
+            ("two-unsupported", two(0, 1), "unsupported", 1, 0),
+            ("two-vehicle", two(0, 2), "vehicle_passenger", 2, 1),
+            ("two-bunker", two(1, 0), "bunker_passenger", 0, 1),
+            ("two-drop", two(0, 1), "parachute", 1, 1),
+            ("three-foot", three([1, 0, 2], 0), "alternate", -1, 0),
+            (
+                "three-vehicle",
+                three([0, 2, 1], 2),
+                "vehicle_passenger",
+                -1,
+                1,
+            ),
+            (
+                "three-bunker",
+                three([1, 2, 0], 1),
+                "bunker_passenger",
+                -1,
+                1,
+            ),
+        ];
+        let profiles: Vec<_> = rows
+            .iter()
+            .map(|(level, catalog, kind, ..)| {
+                let mut catalog = with_extra_point(catalog.clone(), kind);
+                catalog["maps"][0]["name"] = json!(level);
+                catalog["active"]["map_name"] = json!(level);
+                let path = files.write(&format!("{level}-spawns.json"), catalog);
+                json!({"profile_id":level,"spawn_catalog":path})
+            })
+            .collect();
+        let registry = Registry::load(files.write(
+            "level-profiles.json",
+            json!({"format":"mag_match_profiles_v1","profiles":profiles}),
+        ))
+        .unwrap();
+        let mut engine = base_engine(&files, Vec::new(), 1_000_000)
+            .with_match_profiles(registry)
+            .unwrap();
+        engine.enable_protocol_1793(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            protocol_v212::live::LiveConfig::default(),
+        );
+        // One worker plays every level in turn, so each value also has to
+        // replace the one before it.
+        for (order, (level, _, _, assets, vehicles)) in
+            rows.iter().chain(rows.iter().rev()).enumerate()
+        {
+            assert!(select(&mut engine, &format!("formation-{order}"), level).ok);
+            let configured = configure_212(&mut engine);
+            assert!(configured.ok, "{level}: {:?}", configured.error);
+            assert_eq!(
+                joins_212(&mut engine, &format!("synthetic-reservation-{order:04}")),
+                (level.to_string(), *assets, *vehicles),
+                "{order}"
+            );
+        }
+        // A joiner between a selection and its configuration is told the name
+        // of the selected map, so the rest is that level's too.
+        assert!(select(&mut engine, "formation-foot", "two-foot").ok);
+        assert!(configure_212(&mut engine).ok);
+        assert!(select(&mut engine, "formation-bunker", "two-bunker").ok);
+        assert_eq!(
+            joins_212(&mut engine, "synthetic-reservation-last"),
+            ("two-bunker".into(), 0, 1)
+        );
+    }
+
     #[test]
     fn two_team_worlds_refuse_three_minima() {
         let files = Files::new();
