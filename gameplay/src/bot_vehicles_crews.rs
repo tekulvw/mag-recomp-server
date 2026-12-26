@@ -883,7 +883,7 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    /// A passenger takes the wheel nobody has.
+    /// A passenger takes the wheel nobody has, or the last bot in a squad's APC.
     fn fill_wheel(
         &mut self,
         crew: &mut VehicleCrew,
@@ -894,8 +894,12 @@ impl<W: Write> Engine<W> {
         let index = crew.vehicle.index;
         let empty = crew
             .wheel_empty_since
-            .is_some_and(|since| now.saturating_sub(since) >= WHEEL_EMPTY_FOR);
-        let Some(bot) = self.bot_in_the_back(index).filter(|_| empty) else {
+            .map(|since| now.saturating_sub(since));
+        let Some(empty) = empty.filter(|empty| *empty >= WHEEL_EMPTY_FOR) else {
+            return Ok(());
+        };
+        let passenger = self.bot_in_the_back(index);
+        let Some(bot) = passenger.or_else(|| self.gunner_left_alone(crew, empty)) else {
             return Ok(());
         };
         let seat = PassengerSeat {

@@ -22,7 +22,7 @@
 //! The crew itself, its walk, its seats and its start are those of `crews`.
 use super::{crews::*, *};
 use crate::{
-    bot_crews::free_for_crew, character_seats::Count, ground_vehicles::Creation,
+    bot_crews::free_for_crew, bot_seats::living, character_seats::Count, ground_vehicles::Creation,
     teams::INTERDICTION_GAME_TYPE, vehicle_routes::VehicleKind,
 };
 
@@ -39,6 +39,8 @@ const HEAD_START: Duration = Duration::from_secs(60);
 /// A place is left for each player of the squad on foot this near.
 const PLAYERS_WITHIN_M: f64 = 30.;
 const GUNNER_WAITS: Duration = Duration::from_secs(60);
+/// The gunner takes a wheel that has been empty for this long if nobody else can.
+const GUNNER_DRIVES_AFTER: Duration = Duration::from_secs(5);
 /// Nobody gets in for less than this much of a road.
 const WORTH_M: f64 = 60.;
 /// With this much of its road left an APC is at the post: three stand there one
@@ -206,7 +208,7 @@ impl<W: Write> Engine<W> {
                 let mut parked = road.parked.iter();
                 parked.any(|&other| self.stands_at_its_start(other))
             };
-            roads.sort_by_key(|road| (self.is_parked_on(vehicle, road), !goes_round(road)));
+            roads.sort_by_cached_key(|road| (self.is_parked_on(vehicle, road), !goes_round(road)));
         }
         roads
     }
@@ -319,11 +321,20 @@ impl<W: Write> Engine<W> {
         }
         self.bot_vehicles.apcs = noted;
         for &(key, _) in apcs {
-            if self.head_start(key.index, now).is_some() {
+            if self.player_has_wheel(key.index) {
+                // When they leave it, it is offered anew, crew or not.
+                self.bot_vehicles.offers.remove(&key.index);
+            } else if self.head_start(key.index, now).is_some() {
                 // The 20 s for who is near it are part of that time.
                 self.offer_to_players(key, now);
             }
         }
+    }
+
+    fn player_has_wheel(&self, vehicle: u16) -> bool {
+        let wheel = self.ground_driver_seat(vehicle).map(|wheel| wheel.seat);
+        let mut players = self.ground_occupants(vehicle, Count::PlayersOnly);
+        players.any(|holder| Some(holder.seat.number()) == wheel)
     }
 
     /// Whether a player of the squad is aboard.
@@ -557,11 +568,16 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<Option<&'static str>, &'static str> {
         crew.take_to(goal, now);
+        // A start still queued would go to the old one.
+        let index = crew.vehicle.index;
+        self.bot_vehicles
+            .starting
+            .retain(|start| start.vehicle != index || start.why != Why::Crew);
         if let Some(squad) = &mut crew.squad {
             squad.before = before;
         }
         self.record(crew.receipt("new_post", now), wall)?;
-        if let Some(trip) = self.bot_vehicles.trips.get_mut(&crew.vehicle.index) {
+        if let Some(trip) = self.bot_vehicles.trips.get_mut(&index) {
             trip.ends.get_or_insert("new_post");
         }
         Ok(None)
@@ -628,6 +644,17 @@ impl<W: Write> Engine<W> {
             Some(holder) => holder.bot.then_some(holder.character),
             None => self.bot_in_the_back(vehicle),
         }
+    }
+
+    /// The bot at the gun of a squad's APC that nobody has driven for a while and
+    /// nobody is on the way to. It would sit there for good.
+    pub(super) fn gunner_left_alone(&self, crew: &VehicleCrew, empty: Duration) -> Option<u16> {
+        let alone =
+            crew.squad.is_some() && empty >= GUNNER_DRIVES_AFTER && crew.walking().is_empty();
+        let gun = self.gun_of(crew.vehicle.index).filter(|_| alone)?;
+        self.bots_aboard(crew.vehicle.index)
+            .find(|(bot, seat)| *seat == gun && living(&self.bot_registry.bots[bot]).is_ok())
+            .map(|(bot, _)| bot)
     }
 
     /// A trip has come to the end of its road.

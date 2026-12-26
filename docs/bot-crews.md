@@ -573,6 +573,8 @@ not crew the APCs yet**, and `match_configured` says `not_in_this_mode`.
   while the APC stands at its start, and again with each new APC. While the first player of the
   squad is still on the deploy screen, bots wait for up to 60 seconds as well. A squad of bots
   drives off at once. A player who joins it later does not stop an APC that is under way.
+  After every drive by a player it is left alone for 20 seconds again while a player of the squad
+  is within 30 m.
 - **It goes to the post the squad works on.** That is the one its player leader has ordered, or
   else the squad's turn. It stays where it is and the squad walks if no prepared road leads there,
   if less than 60 m of one is left, or if a vehicle stands across every road there that nobody
@@ -584,6 +586,8 @@ not crew the APCs yet**, and `match_configured` says `not_in_this_mode`.
 - **At the end of the road everybody but the gunner gets out** and goes on to the post. An APC that
   comes to another one parked within the last 45 m has arrived too. The gunner stays until there
   has been nobody to shoot at for 60 seconds, or the squad works on another post.
+- **A gunner left alone on the way drives.** If the driver is gone and no other bot is aboard or on
+  its way, the gunner takes the wheel after 5 seconds.
 - **The squad's post changes on the way.** Whenever a post changes hands, all squads are given
   their turns anew. If the road to the new post is within 12 m and the APC can turn onto it, it
   does. It does not turn while something blocks it, and if it rolls past the other road it goes

@@ -347,6 +347,143 @@ fn a_squad_with_players_has_60_s_and_again_for_a_new_apc() {
     until(&mut engine, START_MS, 500, boards);
 }
 
+/// The player gets out of our APC `off` its line at `x`, with the squad's bots
+/// round it, and stands 12 m away. When the first of them gets in.
+fn parks(engine: &mut World, bots: &[u16], x: f32, now: u64) -> u64 {
+    let ahead = turned([0., 1., 0.], 90.);
+    put_vehicle(engine, OURS, [x, 3., LINE_Z], ahead);
+    for (&bot, (_, from, z)) in bots.iter().zip(ROUND_IT) {
+        if engine.bot_registry.bots[&bot].seat.is_none() {
+            stand(engine, bot, [x + from - START, FLOOR, z]);
+        }
+    }
+    engine.active.as_mut().unwrap().ground_seat = None;
+    walk_to(engine, [x, FLOOR, LINE_Z + 12.], now);
+    clear(engine);
+    let on_foot = |engine: &World| {
+        let mut places = bots
+            .iter()
+            .filter_map(|bot| engine.bot_registry.bots.get(bot));
+        places.any(|held| held.seat.is_none())
+    };
+    assert!(on_foot(engine));
+    until(engine, now, 30_000, |engine| {
+        engine.bot_driver(OURS).is_some()
+    })
+}
+
+#[test]
+fn a_player_who_has_driven_it_gets_20_s_again_when_they_park_it() {
+    // They drive off in their 60 s, away from the bots: it never has a crew.
+    let (mut engine, bots) = landing(&ROUND_IT);
+    join(&mut engine, SQUAD);
+    walk_to(&mut engine, [START, FLOOR, LINE_Z + 12.], START_MS);
+    let now = START_MS + 30_000;
+    run(&mut engine, START_MS, now, |_, _| {});
+    player_takes_wheel(&mut engine, OURS, now);
+    for (n, &bot) in bots.iter().enumerate() {
+        stand(&mut engine, bot, [30., FLOOR, 90. + 3. * n as f32]);
+    }
+    let left = START_MS + 65_000;
+    run(&mut engine, now + 50, left, |engine, _| {
+        assert!(engine.bot_vehicles.crews.is_empty());
+    });
+    let took = parks(&mut engine, &bots, START + 20., left);
+    assert!((20_000..23_000).contains(&(took - left)), "{}", took - left);
+}
+
+#[test]
+fn a_player_who_has_driven_it_from_the_post_gets_20_s_again() {
+    let (mut engine, bots) = landing(&ROUND_IT);
+    join(&mut engine, SQUAD);
+    walk_to(&mut engine, [START, FLOOR, LINE_Z + 12.], START_MS);
+    run(&mut engine, START_MS, START_MS + 1000, |_, _| {});
+    walk_to(&mut engine, AWAY, START_MS + 1000);
+    clear(&mut engine);
+    let now = until(&mut engine, START_MS + 1000, 80_000, drives(OURS));
+    let now = until(&mut engine, now, 30_000, |engine| !drives(OURS)(engine));
+    // Its crew is only a gunner now.
+    let now = until(&mut engine, now, 1000, has(1));
+    player_takes_wheel(&mut engine, OURS, now);
+    let left = now + 10_000;
+    run(&mut engine, now + 50, left, |_, _| {});
+    work_on(&mut engine, BESIDE_ROAD);
+    let took = parks(&mut engine, &bots, START + 2., left);
+    assert!((20_000..23_000).contains(&(took - left)), "{}", took - left);
+}
+
+/// Two of the squad under way, and the driver is gone as for a player who joins.
+/// The gunner, and the time when it stands.
+fn without_driver(bots: &[(u16, f32, f32)]) -> (World, Vec<u16>, u16, u64) {
+    let (mut engine, bots) = landing(bots);
+    let now = until(&mut engine, START_MS, 20_000, drives(OURS));
+    let now = until(&mut engine, now, 6000, |engine| speed(engine, OURS) > 8.9);
+    let [(WHEEL, driver), (GUN, gunner)] = seats(&engine, OURS)[..] else {
+        panic!("{:?}", seats(&engine, OURS))
+    };
+    engine.bot_registry.bots.remove(&driver);
+    let now = until(&mut engine, now, 4000, |engine| !drives(OURS)(engine));
+    (engine, bots, gunner, now)
+}
+
+#[test]
+fn a_gunner_left_alone_takes_the_wheel() {
+    let (mut engine, _, gunner, now) = without_driver(&ROUND_IT[..2]);
+    let took = until(&mut engine, now, 6000, |engine| {
+        engine.bot_driver(OURS).is_some()
+    });
+    assert_eq!(seats(&engine, OURS), [(WHEEL, gunner)]);
+    let now = until(&mut engine, took, 17_000, drives(OURS));
+    until(&mut engine, now, 20_000, |engine| !drives(OURS)(engine));
+    assert_eq!(states(&engine).last().unwrap(), "ended arrived");
+}
+
+#[test]
+fn a_gunner_stays_at_the_gun_if_somebody_else_can_drive() {
+    // One of the squad comes; until then it was too far away.
+    let mut there = ROUND_IT[..2].to_vec();
+    there.push((SQUAD, 200., 100.));
+    let (mut engine, bots, gunner, now) = without_driver(&there);
+    let there = [x(&engine, OURS), FLOOR, LINE_Z + 2.5];
+    stand(&mut engine, bots[2], there);
+    let now = until(&mut engine, now, 6000, |engine| {
+        engine.bot_driver(OURS).is_some()
+    });
+    let crew = [(WHEEL, bots[2]), (GUN, gunner)];
+    assert_eq!(seats(&engine, OURS), crew);
+    until(&mut engine, now, 17_000, drives(OURS));
+
+    // A player of the squad rides in the back, and has their 20 s for the wheel.
+    let (mut engine, _, _, now) = without_driver(&ROUND_IT[..2]);
+    join(&mut engine, SQUAD);
+    engine.active.as_mut().unwrap().ground_seat = Some(in_seat(OURS, 5));
+    run(&mut engine, now, now + 19_500, |engine, _| {
+        assert!(engine.bot_driver(OURS).is_none());
+    });
+}
+
+#[test]
+fn an_order_given_while_its_start_is_queued_counts() {
+    let (mut engine, _) = landing(&ROUND_IT);
+    let now = until(&mut engine, START_MS, 5000, has(6));
+    // Others are to start first, one in each tick.
+    let road = engine.roads_to(OURS, Goal::Objective(POST))[0].clone();
+    for _ in 0..400 {
+        engine.bot_vehicles.queue(999, 999, road.clone(), Why::Crew);
+    }
+    let queued = |engine: &World| {
+        let mut starts = engine.bot_vehicles.starting.iter();
+        starts.any(|start| start.vehicle == OURS)
+    };
+    let now = until(&mut engine, now, 17_000, queued);
+    let orders = &mut engine.bot_registry.director.squad_orders;
+    orders.ordered.insert(SQUAD);
+    orders.current.insert(SQUAD, Some(BESIDE_ROAD));
+    let under_way = |engine: &World| engine.bot_vehicles.trips.contains_key(&OURS);
+    until(&mut engine, now, 30_000, under_way);
+    assert_eq!(route_of(&engine, OURS), "side");
+}
+
 #[test]
 fn a_player_who_joins_an_all_bot_squad_under_way_does_not_stop_it() {
     let (mut engine, _, now) = on_the_road();
