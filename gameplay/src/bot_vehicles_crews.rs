@@ -883,7 +883,7 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    /// A passenger takes the wheel nobody has, or the last bot in a squad's APC.
+    /// A passenger takes the wheel nobody has, or else the gunner.
     fn fill_wheel(
         &mut self,
         crew: &mut VehicleCrew,

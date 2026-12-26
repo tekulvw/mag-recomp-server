@@ -646,11 +646,10 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    /// The bot at the gun of a squad's APC that nobody has driven for a while and
+    /// The bot at the gun of a vehicle that nobody has driven for a while and
     /// nobody is on the way to. It would sit there for good.
     pub(super) fn gunner_left_alone(&self, crew: &VehicleCrew, empty: Duration) -> Option<u16> {
-        let alone =
-            crew.squad.is_some() && empty >= GUNNER_DRIVES_AFTER && crew.walking().is_empty();
+        let alone = empty >= GUNNER_DRIVES_AFTER && crew.walking().is_empty();
         let gun = self.gun_of(crew.vehicle.index).filter(|_| alone)?;
         self.bots_aboard(crew.vehicle.index)
             .find(|(bot, seat)| *seat == gun && living(&self.bot_registry.bots[bot]).is_ok())

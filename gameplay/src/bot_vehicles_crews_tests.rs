@@ -977,6 +977,70 @@ fn a_walker_whose_place_a_passenger_takes_goes_back_to_its_work() {
     assert!(!engine.bot_vehicles.sent(mate));
 }
 
+/// Two bots under way, and the driver is gone as for a player who joins. The
+/// gunner, and the time when the Escort stands.
+fn without_driver(bots: &[(u16, f32, f32)]) -> (World, Vec<u16>, u16, u64) {
+    let (engine, bots) = camp(bots);
+    let mut engine = walkable(engine);
+    let now = until(&mut engine, START_MS, 25_000, drives(ESCORT));
+    let now = until(&mut engine, now, 6000, |engine| speed(engine, ESCORT) > 8.9);
+    let [(WHEEL, driver), (GUN, gunner)] = seats(&engine, ESCORT)[..] else {
+        panic!("{:?}", seats(&engine, ESCORT))
+    };
+    engine.bot_registry.bots.remove(&driver);
+    let now = until(&mut engine, now, 4000, |engine| !drives(ESCORT)(engine));
+    (engine, bots, gunner, now)
+}
+
+#[test]
+fn an_escorts_gunner_left_alone_takes_the_wheel() {
+    let (mut engine, _, gunner, now) = without_driver(&BESIDE[..2]);
+    let took = until(&mut engine, now, 6000, |engine| {
+        engine.bot_driver(ESCORT).is_some()
+    });
+    assert_eq!(seats(&engine, ESCORT), [(WHEEL, gunner)]);
+    let from = x(&engine, ESCORT);
+    let off = until(&mut engine, took, 17_000, drives(ESCORT));
+    run(&mut engine, off, off + 5000, |_, _| {});
+    assert!(x(&engine, ESCORT) > from + 10.);
+}
+
+#[test]
+fn an_escorts_gunner_leaves_the_wheel_to_players_and_to_bots_on_their_way() {
+    // A player who has their 20 s, too far off for the gunner to sit in the back.
+    let (mut engine, _, gunner, now) = without_driver(&BESIDE[..2]);
+    let there = [x(&engine, ESCORT) - 20., FLOOR, LINE_Z];
+    walk_to(&mut engine, there, now);
+    clear(&mut engine);
+    run(&mut engine, now, now + 19_500, |engine, now| {
+        assert!(engine.left_to_players(ESCORT, at(now)).is_some());
+        assert_eq!(seats(engine, ESCORT), [(GUN, gunner)]);
+    });
+    until(&mut engine, now + 19_500, 1000, |engine| {
+        seats(engine, ESCORT) == [(WHEEL, gunner)]
+    });
+
+    // A bot that needs longer to get there than the gunner waits.
+    let (mut engine, bots, gunner, now) = without_driver(&BESIDE[..2]);
+    let mate = another_bot(&mut engine, bots[1], 2);
+    let there = [x(&engine, ESCORT) - 70., FLOOR, LINE_Z];
+    stand(&mut engine, mate, there);
+    populate(&mut engine);
+    let sent = until(&mut engine, now, 1000, |engine| walkers(engine) == [mate]);
+    let mut came = None;
+    run(&mut engine, sent, sent + 30_000, |engine, now| {
+        if came.is_none() {
+            walk_only(engine, mate, now);
+            clear(engine);
+            came = engine.bot_driver(ESCORT).map(|_| now);
+            assert!(came.is_some() || walkers(engine) == [mate]);
+        }
+    });
+    let walked = came.expect("nobody took the wheel") - now;
+    assert!(walked > 7000, "{walked}");
+    assert_eq!(seats(&engine, ESCORT)[..], [(WHEEL, mate), (GUN, gunner)]);
+}
+
 /// What the client of the player at the wheel reports each tick: that it drives
 /// on by so many metres.
 fn reports(engine: &mut World, vehicle: u16, metres: f32, ms: u64) {

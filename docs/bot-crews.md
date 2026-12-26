@@ -537,6 +537,7 @@ tests and headless runs on real maps.
   something stands where it would go. If it stays, the Escort sets off after 30 seconds all the
   same and waits in front of it.
 - **It loses its driver.** It brakes to a stop, and a second later one of the passengers drives on.
+  If only the gunner is left and no other bot is on its way, the gunner does after 5 seconds.
   A squad leader's new order takes a bot out of the crew once the vehicle stands, and it stops for
   its driver. If a player drives, the bots stay aboard until the player stops.
 
