@@ -112,9 +112,10 @@ impl<W: Write> Engine<W> {
             let waited = jobs.waited(ask.vehicle, now);
             waited.is_some_and(|waited| waited >= TURN)
         };
-        let Some(over) = chosen.iter().find(had_its_time).map(|ask| ask.obstacle) else {
+        let mut over = chosen.iter().filter(had_its_time).peekable();
+        if over.peek().is_none() {
             return Ok(());
-        };
+        }
         let next = self
             .captured_escorts()
             .into_iter()
@@ -128,14 +129,15 @@ impl<W: Write> Engine<W> {
             })
             .map(|(vehicle, _)| vehicle.index)
             .min_by_key(|vehicle| (self.bot_vehicles.turns.get(vehicle), *vehicle));
-        let theirs: Option<Vec<_>> = chosen
-            .iter()
-            .filter(|ask| ask.obstacle == over)
-            .map(|ask| {
+        // The first of them whose vehicles all stand.
+        let theirs = over.find_map(|over| {
+            let its = chosen.iter().filter(|ask| ask.obstacle == over.obstacle);
+            let vehicles = its.map(|ask| {
                 let crew = self.bot_vehicles.crews.get(&ask.vehicle)?;
                 self.stands(crew.vehicle, now).then_some(crew.vehicle)
-            })
-            .collect();
+            });
+            vehicles.collect::<Option<Vec<_>>>()
+        });
         let (Some(next), Some(theirs)) = (next, theirs) else {
             return Ok(());
         };

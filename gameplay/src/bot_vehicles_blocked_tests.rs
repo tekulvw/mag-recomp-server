@@ -287,8 +287,8 @@ fn parked_vehicles_leave_front_first() {
     assert_eq!(count(&engine, "backs_up"), 0);
 }
 
-#[test]
-fn two_that_meet_do_not_wait_for_ever() {
+/// Two that drive towards each other on one road.
+fn meeting() -> World {
     let (mut engine, _) = two_crews(100., 170.);
     put_vehicle(
         &mut engine,
@@ -308,6 +308,34 @@ fn two_that_meet_do_not_wait_for_ever() {
     road["points"] = json!(points);
     let own = to_delivery(&engine, ESCORT, 0);
     roads(&mut engine, vec![own, road]);
+    engine
+}
+
+#[test]
+fn one_that_made_room_stands_for_three_seconds() {
+    let mut engine = meeting();
+    let start = START_MS + 4000;
+    let (mut backed, mut since, mut times) = (false, None, 0);
+    run(&mut engine, start, start + 40_000, |engine, ms| {
+        let Some(trip) = engine.bot_vehicles.trips.get(&OTHER) else {
+            return;
+        };
+        let backs = trip.drive.backs();
+        if backed && !backs {
+            since = Some(ms);
+            times += 1;
+        }
+        backed = backs;
+        if let Some(since) = since.filter(|since| ms - since < 2900) {
+            assert!(!backs && trip.drive.speed() == 0., "{}", ms - since);
+        }
+    });
+    assert!(times > 0);
+}
+
+#[test]
+fn two_that_meet_do_not_wait_for_ever() {
+    let mut engine = meeting();
     let start = START_MS + 4000;
     let mut met = false;
     let end = until(&mut engine, start, 120_000, |engine| {
@@ -735,4 +763,259 @@ fn a_vehicle_alone_on_its_road_keeps_its_turn() {
     run(&mut engine, now, now + 400_000, |_, _| {});
     assert_eq!(jobs(&engine), [(ESCORT, vec![GATE])]);
     assert!(over(&engine).is_empty());
+}
+
+/// An Escort under way that something ahead of it has just stopped: a bridge is
+/// down, and nothing on the road shows where.
+fn before_a_bridge_nobody_finds() -> (World, Vec<u16>, u64) {
+    let (mut engine, bots) = camp(&BESIDE);
+    gate(&mut engine, 1, 190., true);
+    structures(&mut engine, 2, Vec::new());
+    let mut road = needing(to_delivery(&engine, ESCORT, 0), &[GATE]);
+    road["needs"][0]["destroyed"] = json!(false);
+    roads(&mut engine, vec![road]);
+    let now = until(&mut engine, START_MS, 8000, |engine| {
+        drives(ESCORT)(engine) && x(engine, ESCORT) > 120.
+    });
+    gate(&mut engine, 3, 190., false);
+    let stood = until_it_stands(&mut engine, now);
+    (engine, bots, stood)
+}
+
+#[test]
+fn what_is_ahead_does_not_keep_it_from_backing_up() {
+    let (mut engine, bots, stood) = before_a_bridge_nobody_finds();
+    let (there, mut back) = (x(&engine, ESCORT), f32::INFINITY);
+    run(&mut engine, stood, stood + 29_500, |engine, _| {
+        back = back.min(x(engine, ESCORT));
+        assert_eq!(engine.bots_aboard(ESCORT).count(), 4);
+    });
+    assert_eq!(count(&engine, "backs_up"), 1);
+    assert!((9.5..10.5).contains(&(there - back)), "{}", there - back);
+    run(&mut engine, stood + 29_500, stood + 31_000, |_, _| {});
+    on_foot(&engine, &bots);
+    assert_eq!(over(&engine), [(ESCORT, "blocked".into())]);
+}
+
+#[test]
+fn one_that_cannot_back_up_is_left_in_time() {
+    let (mut engine, _, stood) = before_a_bridge_nobody_finds();
+    // Looking for the ground behind it takes more work than a tick has.
+    let map = engine.map_name().to_owned();
+    let top = f64::from(FLOOR);
+    let rear = f64::from(x(&engine, ESCORT)) - HALF[1];
+    let slab = ([rear - 6., top - 0.1, 90.], [rear - 2., top, 110.]);
+    let mut boxes = vec![([40., 1., 70.], [260., top, 130.])];
+    boxes.extend(std::iter::repeat_n(slab, WORK_PER_TICK / 6));
+    engine.collision_world = Some(mesh(&map, &boxes));
+    let mut held = 0;
+    run(&mut engine, stood, stood + 31_000, |engine, _| {
+        let trip = engine.bot_vehicles.trips.get(&ESCORT);
+        held += trip.map_or(0, |trip| {
+            usize::from(trip.drive.backs() && trip.drive.speed() == 0.)
+        });
+    });
+    assert!(held > 100, "{held}");
+    assert!(!drives(ESCORT)(&engine));
+    assert_eq!(engine.bots_aboard(ESCORT).count(), 0);
+    assert_eq!(over(&engine), [(ESCORT, "blocked".into())]);
+}
+
+#[test]
+fn a_player_who_gets_in_and_the_end_of_the_trip_stop_it_backing_up() {
+    let (mut engine, _, stood) = before_a_bridge_nobody_finds();
+    let there = x(&engine, ESCORT);
+    let backs = |engine: &World| x(engine, ESCORT) < there - 3.;
+    let now = until(&mut engine, stood, 20_000, backs);
+    let who = player(&engine);
+    // The 30 seconds are over meanwhile, but not for want of a way.
+    let until_then = at(stood + 32_000);
+    let boarding = &mut engine.bot_vehicles.boarding;
+    boarding.insert(ESCORT, (who, until_then));
+    run(&mut engine, now, now + 1000, |_, _| {});
+    let held = x(&engine, ESCORT);
+    run(&mut engine, now + 1000, stood + 31_950, |engine, _| {
+        assert_eq!(x(engine, ESCORT), held);
+        assert_eq!(engine.bots_aboard(ESCORT).count(), 4);
+    });
+    let now = until(&mut engine, stood + 31_950, 3000, |engine| {
+        x(engine, ESCORT) < held - 1.
+    });
+    let trip = engine.bot_vehicles.trips.get_mut(&ESCORT).unwrap();
+    trip.ends = Some("stopped");
+    let there = x(&engine, ESCORT);
+    until(&mut engine, now, 1500, |engine| !drives(ESCORT)(engine));
+    assert!(there - x(&engine, ESCORT) < 2.);
+}
+
+#[test]
+fn one_left_beside_the_road_before_a_shut_gate_keeps_its_crew_and_its_job() {
+    for place in [150., 170.] {
+        let (mut engine, _) = camp(&BESIDE);
+        gate(&mut engine, 1, 190., true);
+        let road = needing(to_delivery(&engine, ESCORT, 0), &[GATE]);
+        roads(&mut engine, vec![road]);
+        let now = until(&mut engine, START_MS, 5000, full(ESCORT));
+        // A player has driven it here and has gone.
+        put_vehicle(&mut engine, ESCORT, [place, 3., LINE_Z + 8.], ahead());
+        run(&mut engine, now, now + 120_000, |engine, _| {
+            assert_eq!(engine.bots_aboard(ESCORT).count(), 4, "{place}");
+            assert_eq!(jobs(engine), [(ESCORT, vec![GATE])], "{place}");
+            assert_eq!(x(engine, ESCORT), place);
+        });
+        let crew = &engine.bot_vehicles.crews[&ESCORT];
+        assert_eq!(crew.closed_by, Some(Wait::Road(GATE)));
+        gate(&mut engine, 2, 190., false);
+        until(&mut engine, now + 120_000, 30_000, |engine| {
+            x(engine, ESCORT) > 200.
+        });
+    }
+}
+
+#[test]
+fn only_the_roads_own_shut_gates_are_left_out_of_the_way_back() {
+    // A hulk, and the gate of an objective this road doesn't need.
+    for label in ["hulk-9", "objective-7-1-0"] {
+        let (mut engine, _) = camp(&BESIDE);
+        gate(&mut engine, 1, 190., true);
+        let road = needing(to_delivery(&engine, ESCORT, 0), &[GATE]);
+        roads(&mut engine, vec![road]);
+        let now = until(&mut engine, START_MS, 5000, full(ESCORT));
+        let map = engine.map_name().to_owned();
+        let origin = dynamic_collision::Pose::at([0.; 3]);
+        let walls = [
+            ("objective-5-1-0", ([190., 2., 90.], [190.5, 6., 110.])),
+            (label, ([140., 2., 103.], [150., 5., 107.])),
+        ];
+        let placed = walls.map(|(label, wall)| (label.to_owned(), origin, mesh(&map, &[wall])));
+        let placed = StructureObstacles::from_surfaces((1, 2), placed.into());
+        let world = engine.collision_world.as_mut().unwrap();
+        world.set_bot_structures(Some(Arc::new(placed)));
+        put_vehicle(&mut engine, ESCORT, [120., 3., LINE_Z + 12.], ahead());
+        run(&mut engine, now, now + 34_000, |_, _| {});
+        assert_eq!(over(&engine), [(ESCORT, "off_the_road".into())], "{label}");
+        assert_eq!(x(&engine, ESCORT), 120.);
+    }
+}
+
+#[test]
+fn a_shut_gate_is_left_out_of_the_way_back_as_ground_and_only_while_it_is_shut() {
+    let (mut engine, _) = camp(&BESIDE);
+    gate(&mut engine, 1, 190., true);
+    // It lies across the way, so low that the body would have to climb it.
+    let low = ([155., 2., 90.], [165., 3.3, 110.]);
+    let origin = dynamic_collision::Pose::at([0.; 3]);
+    let lies = mesh(engine.map_name(), &[low]);
+    let placed = vec![("objective-5-1-0".to_owned(), origin, lies)];
+    let placed = StructureObstacles::from_surfaces((1, 2), placed);
+    let world = engine.collision_world.as_mut().unwrap();
+    world.set_bot_structures(Some(Arc::new(placed)));
+    let road = needing(to_delivery(&engine, ESCORT, 0), &[GATE]);
+    roads(&mut engine, vec![road]);
+    put_vehicle(&mut engine, ESCORT, [150., 3., LINE_Z + 8.], ahead());
+    let drives_on = |engine: &World| {
+        let known = engine.vehicle_routes.as_ref().unwrap();
+        let road = known.of(ESCORT).next().unwrap().clone();
+        engine.drives_on_from_beside(ESCORT, &road)
+    };
+    assert!(drives_on(&engine));
+    // What still lies there once the objective is done is like any other hulk.
+    let done = replication::ObjectiveState::Completed;
+    objectives(&mut engine, &[(GATE, 190.)], done);
+    assert!(!drives_on(&engine));
+}
+
+/// Two Escorts side by side, each before a wall it could get past on another
+/// road that leads by `off` metres beside its own.
+fn before_two_walls(others: &[f64]) -> (World, u64) {
+    let near = |z: f32| {
+        [
+            (100., z + 2.5),
+            (98., z + 2.5),
+            (100., z - 2.5),
+            (98., z - 2.5),
+        ]
+    };
+    let places = near(LINE_Z).into_iter().chain(near(LINE_Z + 20.));
+    let squads = [1, 1, 2, 3, 4, 4, 5, 5].into_iter();
+    let bots: Vec<_> = squads.zip(places).map(|(s, (x, z))| (s, x, z)).collect();
+    let (mut engine, _) = camp(&bots);
+    capture(&mut engine, &[OTHER]);
+    put_vehicle(&mut engine, OTHER, [START, 3., LINE_Z + 20.], ahead());
+    let mut all = Vec::new();
+    for (vehicle, line) in [(ESCORT, 0.), (OTHER, 20.)] {
+        let roads = [0.].iter().chain(others).enumerate();
+        all.extend(roads.map(|(n, off)| beside(&engine, vehicle, n as u8, line + off)));
+    }
+    roads(&mut engine, all);
+    let start = START_MS + 4000;
+    let now = until(&mut engine, start, 20_000, |engine| {
+        [ESCORT, OTHER]
+            .iter()
+            .all(|vehicle| drives(*vehicle)(engine) && x(engine, *vehicle) > 120.)
+    });
+    let map = engine.map_name().to_owned();
+    let origin = dynamic_collision::Pose::at([0.; 3]);
+    let walls = [("hulk-8", 0.), ("hulk-9", 20.)].map(|(label, line)| {
+        let z = f64::from(LINE_Z) + line;
+        let wall = ([190., 2., z - 8.], [190.5, 6., z - HALF[0] + 0.3]);
+        (label.to_owned(), origin, mesh(&map, &[wall]))
+    });
+    let placed = StructureObstacles::from_surfaces((1, 2), walls.into());
+    let world = engine.collision_world.as_mut().unwrap();
+    world.set_bot_structures(Some(Arc::new(placed)));
+    let now = until(&mut engine, now, 20_000, |engine| {
+        [ESCORT, OTHER]
+            .iter()
+            .all(|vehicle| speed(engine, *vehicle) == 0.)
+    });
+    (engine, now)
+}
+
+#[test]
+fn one_road_is_laid_out_in_a_tick_for_all_that_are_blocked() {
+    let (mut engine, now) = before_two_walls(&[3.5]);
+    for vehicle in [ESCORT, OTHER] {
+        let trip = engine.bot_vehicles.trips.get_mut(&vehicle).unwrap();
+        trip.blocked_since(at(now - 10_000));
+    }
+    run(&mut engine, now, now + 2000, |_, _| {});
+    let mut rows = records(&engine, "bot_drive");
+    rows.retain(|row| row["state"] == "other_road");
+    let times: Vec<_> = rows
+        .iter()
+        .map(|row| row["timestamp_ms"].as_u64().unwrap() - now)
+        .collect();
+    assert_eq!(times, [50, 100]);
+}
+
+#[test]
+fn it_tries_each_other_road_before_it_backs_up() {
+    // The first leads into the wall as well.
+    let (mut engine, now) = before_two_walls(&[-3., 3.5]);
+    let there = |engine: &World| [ESCORT, OTHER].iter().all(|v| x(engine, *v) > 200.);
+    until(&mut engine, now, 30_000, there);
+    assert_eq!(count(&engine, "other_road"), 2);
+    assert_eq!(count(&engine, "backs_up"), 0);
+}
+
+#[test]
+fn a_vehicle_that_moves_does_not_keep_another_from_giving_its_turn() {
+    let (mut engine, bots) = three();
+    let start = START_MS + 4000;
+    let now = until(&mut engine, start, 5000, |engine| jobs(engine).len() == 2);
+    // The first of the two is still being moved when its time is over.
+    run(&mut engine, now, now + 290_000, |_, _| {});
+    settle(&mut engine, &bots[2..]);
+    run(&mut engine, now + 290_000, now + 310_000, |engine, ms| {
+        let runtime = engine.ground_runtime.as_mut().unwrap();
+        let known = runtime.get(ESCORT).unwrap();
+        let (key, mut pose) = (known.key, known.pose);
+        pose.position.x = START + (ms / 50 % 2) as f32;
+        runtime.drive(key, pose, 0., false, ms).unwrap();
+    });
+    let turns = over(&engine);
+    assert!(turns.contains(&(APC, "gives_turn".into())), "{turns:?}");
+    assert!(!turns.iter().any(|(vehicle, _)| *vehicle == ESCORT));
+    assert!(jobs(&engine).contains(&(OTHER, vec![8])));
 }

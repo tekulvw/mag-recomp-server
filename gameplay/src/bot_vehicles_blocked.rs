@@ -47,6 +47,9 @@ const LONGEST_QUEUE: usize = 8;
 /// What a blocked trip does now.
 pub(super) enum Unblock {
     Wait,
+    /// Look again in the next tick: this other road doesn't do, or this tick
+    /// has laid out a road already.
+    LookOn(Option<u8>),
     OtherRoad(Arc<Route>, Box<Drive>),
     /// So many metres.
     BackUp(f64),
@@ -62,8 +65,11 @@ pub(super) struct Blocked {
     left_road_at: Option<[f64; 2]>,
     backed_up: bool,
     looked_at: Option<Duration>,
-    /// The vehicle it has made room for, and until when it stands for that.
-    room_for: Option<(u16, Duration)>,
+    /// The other roads that don't do, by alternative, as far as this look got.
+    tried: Vec<u8>,
+    /// The vehicle it makes room for, and once it stands, until when it does so
+    /// for that.
+    room_for: Option<(u16, Option<Duration>)>,
 }
 
 /// A vehicle bots have given up for now.
@@ -96,6 +102,7 @@ impl Trip {
             left_road_at: None,
             backed_up: true,
             looked_at: None,
+            tried: Vec::new(),
             room_for: None,
         });
     }
@@ -109,10 +116,10 @@ impl Trip {
         self.drive.speed() == 0. && !self.drive.backs()
     }
 
-    /// The vehicle it has just made room for, and stands for.
+    /// The vehicle it makes room for: it goes back for it, or stands for it.
     pub(super) fn makes_room(&self, now: Duration) -> Option<u16> {
         let (vehicle, until) = self.blocked.as_ref()?.room_for?;
-        (now < until).then_some(vehicle)
+        until.is_none_or(|until| now < until).then_some(vehicle)
     }
 }
 
@@ -143,6 +150,15 @@ impl<W: Write> Engine<W> {
                     && blocked.looks(now)
                 {
                     blocked.looked_at = Some(now);
+                    blocked.tried.clear();
+                }
+            }
+            Unblock::LookOn(tried) => {
+                if tried.is_some() {
+                    self.bot_vehicles.laid_out = Some(now);
+                }
+                if let Some(blocked) = &mut trip.blocked {
+                    blocked.tried.extend(tried);
                 }
             }
             Unblock::GiveUp => return Ok(Some("blocked")),
@@ -156,10 +172,11 @@ impl<W: Write> Engine<W> {
                 if let Some(blocked) = &mut trip.blocked {
                     blocked.backed_up = true;
                     blocked.looked_at = None;
+                    blocked.tried.clear();
                     if let Some(other) = other {
                         // That gets both on.
                         blocked.since = now;
-                        blocked.room_for = Some((other, now + MAKES_ROOM_FOR));
+                        blocked.room_for = Some((other, None));
                     }
                 }
             }
@@ -168,6 +185,7 @@ impl<W: Write> Engine<W> {
                 row["next_route"] = json!(route.name);
                 row["waits"] = waits;
                 self.record(row, wall)?;
+                self.bot_vehicles.laid_out = Some(now);
                 let there = trip.middle();
                 trip.route = route;
                 trip.drive = *drive;
@@ -175,6 +193,7 @@ impl<W: Write> Engine<W> {
                 if let Some(blocked) = &mut trip.blocked {
                     blocked.left_road_at.get_or_insert(there);
                     blocked.looked_at = Some(now);
+                    blocked.tried.clear();
                 }
             }
         }
@@ -208,19 +227,36 @@ impl<W: Write> Engine<W> {
                 left_road_at: None,
                 backed_up: false,
                 looked_at: None,
+                tried: Vec::new(),
                 room_for: None,
             });
+        }
+        if trip.stands()
+            && let Some(blocked) = &mut trip.blocked
+            && let Some((_, until @ None)) = &mut blocked.room_for
+        {
+            *until = Some(now + MAKES_ROOM_FOR);
         }
     }
 
     pub(super) fn unblock(&self, trip: &Trip, now: Duration) -> Unblock {
         let (index, waits) = (trip.vehicle.index, trip.waits_for);
-        let Some(blocked) = trip.blocked.as_ref().filter(|_| trip.stands()) else {
+        let blocked = trip.blocked.as_ref();
+        let Some(blocked) = blocked.filter(|_| trip.drive.speed() == 0.) else {
             return Unblock::Wait;
         };
+        let waited = now.saturating_sub(blocked.since);
+        if trip.drive.backs() {
+            // It should be going back, and doesn't get anywhere.
+            let boarding = matches!(waits, Some(Wait::Boarding(_)));
+            return if waited >= GIVES_UP_AFTER && !boarding {
+                Unblock::GiveUp
+            } else {
+                Unblock::Wait
+            };
+        }
         // Without a wait it has just backed up.
         let held = matches!(waits, None | Some(Wait::Road(_) | Wait::Vehicle(_)));
-        let waited = now.saturating_sub(blocked.since);
         if waited >= self.patience(waits) && (held || waits == Some(Wait::Delivery)) {
             return Unblock::GiveUp;
         }
@@ -229,9 +265,16 @@ impl<W: Write> Engine<W> {
         }
         let faces = self.faces(index, waits).is_some();
         if waited >= GOES_ROUND_AFTER
-            && let Some((route, drive)) = self.road_round(trip)
+            && let Some(road) = self.other_road(trip, &blocked.tried)
         {
-            return Unblock::OtherRoad(route, Box::new(drive));
+            // Laying one out takes milliseconds.
+            if self.bot_vehicles.laid_out == Some(now) {
+                return Unblock::LookOn(None);
+            }
+            return match self.way_round(index, road) {
+                Some(drive) => Unblock::OtherRoad(road.clone(), Box::new(drive)),
+                None => Unblock::LookOn(Some(road.alternative)),
+            };
         }
         if faces || waited >= GOES_ROUND_AFTER && !blocked.backed_up {
             let metres = self.free_behind(trip, BACKS_UP_M);
@@ -294,22 +337,29 @@ impl<W: Write> Engine<W> {
         false
     }
 
-    /// Another road to the same goal that a standing trip can take from there:
-    /// nothing on it is closed, and nothing is in the way onto it.
-    fn road_round(&self, trip: &Trip) -> Option<(Arc<Route>, Drive)> {
+    /// The first other road to the same goal that passes a standing trip and on
+    /// which nothing is closed, leaving out those already `tried`.
+    fn other_road(&self, trip: &Trip, tried: &[u8]) -> Option<&Arc<Route>> {
         let index = trip.vehicle.index;
-        let roads = self.vehicle_routes.as_ref()?.to(index, trip.route.goal);
-        roads
-            .filter(|road| road.alternative != trip.route.alternative)
-            .find_map(|road| {
-                let place = self.place_on(index, road)?;
-                if place.off > ON_THE_ROAD_M || self.closed_by(index, road, &place).is_some() {
-                    return None;
-                }
-                let (_, drive) = self.plan_road(index, road).ok()?;
-                let free = self.is_way_clear(&drive, road, &place) && self.is_free(index, &drive);
-                free.then(|| (road.clone(), drive))
-            })
+        let mut roads = self.vehicle_routes.as_ref()?.to(index, trip.route.goal);
+        roads.find(|road| {
+            let other = road.alternative != trip.route.alternative;
+            other && !tried.contains(&road.alternative) && {
+                let place = self.place_on(index, road);
+                place.is_some_and(|place| {
+                    place.off <= ON_THE_ROAD_M && self.closed_by(index, road, &place).is_none()
+                })
+            }
+        })
+    }
+
+    /// The drive down a road from where the vehicle stands, if nothing is in the
+    /// way onto it.
+    fn way_round(&self, vehicle: u16, road: &Arc<Route>) -> Option<Drive> {
+        let place = self.place_on(vehicle, road)?;
+        let (_, drive) = self.plan_road(vehicle, road).ok()?;
+        let clear = self.is_way_clear(&drive, road, &place, |_| true);
+        (clear && self.is_free(vehicle, &drive)).then_some(drive)
     }
 
     /// How far a trip can go back on the road it came on, so that it stays

@@ -331,16 +331,17 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 - After 10 seconds it takes another prepared road that is open, if one passes within 12 m and the
   way onto it is clear. Otherwise it backs up once, up to 10 m, and tries again. It stays 1.5 m
   clear of everything behind it.
-- After 30 seconds in all the crew gets out and the vehicle is left for a minute, or after 45 if a
-  bot is on its way to drive the APC ahead aside. Then bots come back as soon as a road is open or
-  its obstacle can be broken.
+- After 30 seconds in all, also if it could not back up, the crew gets out and the vehicle is left
+  for a minute, or after 45 if a bot is on its way to drive the APC ahead aside. Then bots come back
+  as soon as a road is open or its obstacle can be broken.
 - While bots break the obstacle, the crew stays, however long it takes. So do the crews of the
   vehicles queueing behind.
-- Of two that face each other, the one with the higher `vehicle_index` backs up at once and stands
-  for 3 seconds.
+- Of two that face each other, the one with the higher `vehicle_index` backs up at once, then
+  stands for 3 seconds.
 - A vehicle that leans more than 45 degrees, or has no ground under it, is left at once.
 - One a player left beside its road is driven on if it is within 12 m of it and the way back is
-  clear. Otherwise bots leave it alone. If a player has the wheel of a vehicle that was left, bots
+  clear. A shut gate of that road does not count: the crew waits there until it is broken.
+  Otherwise bots leave it alone. If a player has the wheel of a vehicle that was left, bots
   take it again afterwards.
 
 In the records, `bot_vehicle_crew` has an `event`:

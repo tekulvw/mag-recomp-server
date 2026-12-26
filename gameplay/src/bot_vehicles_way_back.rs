@@ -5,6 +5,7 @@
 //! [`ON_ITS_ROAD_M`], its body is moved along the way it would take, and the
 //! ground, the walls and the structures there are looked at.
 use super::{blocked::FREE_AHEAD_M, crews::*, *};
+use crate::{bot_structure_collision::objective_of, vehicle_routes::Need};
 use std::cell::RefCell;
 
 /// A vehicle this near to its road is on it, as those parked at its start are.
@@ -38,30 +39,42 @@ pub(super) struct Ways(RefCell<BTreeMap<(u16, u8), Way>>);
 struct Way {
     from: Pose,
     structures: (u64, u32),
+    closed: Vec<Need>,
     drive: Option<Drive>,
 }
 
 impl<W: Write> Engine<W> {
     /// Whether bots drive on a vehicle that stands beside its road, where only a
     /// player can have left it: if it is within [`ON_THE_ROAD_M`] of the road and
-    /// the way back is clear. Without this rule only a player can finish such a
-    /// delivery; this function then returns `false`.
+    /// the way back is clear. The road's own closed gates don't count on it: they
+    /// are what closes the road, and the vehicle waits for them where it is.
+    /// Without this rule only a player can finish such a delivery; this function
+    /// then returns `false`.
     pub(super) fn drives_on_from_beside(&self, vehicle: u16, road: &Arc<Route>) -> bool {
         let Some(place) = self.place_on(vehicle, road) else {
             return false;
         };
         let structures = self.level().structures.map_or((0, 0), |all| all.key());
+        let closed = self.closed_needs(road);
         let mut ways = self.bot_vehicles.ways.0.borrow_mut();
         let known = ways.get(&(vehicle, road.alternative));
-        if known.is_none_or(|way| way.from != place.pose || way.structures != structures) {
+        if known.is_none_or(|way| {
+            way.from != place.pose || way.structures != structures || way.closed != closed
+        }) {
             let plan = self.plan_road(vehicle, road).ok();
-            let clear = |drive: &Drive| {
-                place.off <= ON_THE_ROAD_M && self.is_way_clear(drive, road, &place)
+            let counts = |label: &str| {
+                let its = objective_of(label);
+                !closed.iter().any(|need| Some(need.objective) == its)
             };
+            let clear = |drive: &Drive| {
+                place.off <= ON_THE_ROAD_M && self.is_way_clear(drive, road, &place, counts)
+            };
+            let drive = plan.map(|(_, drive)| drive).filter(clear);
             let way = Way {
                 from: place.pose,
                 structures,
-                drive: plan.map(|(_, drive)| drive).filter(clear),
+                closed,
+                drive,
             };
             ways.insert((vehicle, road.alternative), way);
         }
@@ -92,13 +105,20 @@ impl<W: Write> Engine<W> {
     }
 
     /// Whether ground carries the body and nothing solid is in its way until it
-    /// has come over to the road, and nothing placed for [`FREE_AHEAD_M`].
-    pub(super) fn is_way_clear(&self, drive: &Drive, road: &Route, place: &Place) -> bool {
+    /// has come over to the road, and nothing placed for [`FREE_AHEAD_M`]. Only
+    /// structures whose label `counts` are looked at.
+    pub(super) fn is_way_clear(
+        &self,
+        drive: &Drive,
+        road: &Route,
+        place: &Place,
+        counts: impl Fn(&str) -> bool,
+    ) -> bool {
         let (level, mut work) = (self.level(), WAY_WORK);
         let half_length = road.half_extents[1];
         let from = drive.along();
         let ahead = [from, from + FREE_AHEAD_M];
-        let structure = level.structure_ahead(drive, half_length, ahead, |_| true, &mut work);
+        let structure = level.structure_ahead(drive, half_length, ahead, &counts, &mut work);
         if !matches!(structure, Ok(None)) {
             return false;
         }
@@ -116,7 +136,7 @@ impl<W: Write> Engine<W> {
             [left, front, right, rear_right, rear_left, centre]
         };
         let mut stand = |at: [f64; 2], y: f64| {
-            let ground = level.ground([at[0], y, at[1]], |_| true, &mut work);
+            let ground = level.ground([at[0], y, at[1]], &counts, &mut work);
             Some([at[0], ground.ok()??, at[1]])
         };
         let Some(mut near) = all(points(from).map(|at| stand(at, floor))) else {
@@ -142,7 +162,7 @@ impl<W: Write> Engine<W> {
                 (left, rear_right),
                 (right, rear_left),
             ];
-            let hits = |(a, b)| level.hits(a, b);
+            let hits = |(a, b)| level.hits(a, b, &counts);
             if steep || passed.chain(inside).any(hits) {
                 return false;
             }

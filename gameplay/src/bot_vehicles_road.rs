@@ -165,11 +165,11 @@ impl Level<'_> {
     }
 
     /// Whether the map or a structure is between two points on the ground, at the
-    /// heights where the front meets things.
-    pub fn hits(&self, from: [f64; 3], to: [f64; 3]) -> bool {
+    /// heights where the front meets things. Only structures that `counts`.
+    pub fn hits(&self, from: [f64; 3], to: [f64; 3], counts: impl Fn(&str) -> bool) -> bool {
         HEIGHTS_M.iter().any(|height| {
             let [start, end] = [from, to].map(|[x, y, z]| [x, y + height, z]);
-            start != end && !self.crossed(start, end, |_| true).is_empty()
+            start != end && !self.crossed(start, end, &counts).is_empty()
         })
     }
 

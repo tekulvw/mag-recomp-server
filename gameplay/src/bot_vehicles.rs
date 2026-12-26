@@ -190,6 +190,8 @@ pub(crate) struct Vehicles {
     left: BTreeMap<u16, blocked::Left>,
     /// When each vehicle last gave its turn at the breach jobs to another.
     turns: BTreeMap<u16, Duration>,
+    /// When a road was last laid out for a blocked trip.
+    laid_out: Option<Duration>,
     ways: way_back::Ways,
     /// The bots on their way out of a vehicle's way.
     steps: BTreeMap<u16, mates::Step>,
@@ -628,26 +630,33 @@ impl<W: Write> Engine<W> {
             Some((_, who)) if creeps => Some((self.creeps_to(trip), who)),
             mate => mate.map(|(place, who)| (place - STANDS_SHORT_M, who)),
         };
-        let (stop, blind) = match self.stops_ahead(trip, mate, work) {
-            Ok(stop) => (stop, false),
-            Err(_) if all => (None, true),
-            Err(_) => return Ok(Driven::OutOfWork),
-        };
-        let boarding = self.bot_vehicles.boarding.get(&index).copied();
-        let boarding = boarding.filter(|(_, until)| now < *until);
         if trip.drive.backs() && self.free_behind(trip, LOOKS_BEYOND_M) <= 0. {
             trip.drive.back_up(0.);
         }
+        // What is ahead holds nobody up who goes back.
+        let backs = trip.drive.backs();
+        let (stop, blind) = if backs {
+            (None, false)
+        } else {
+            match self.stops_ahead(trip, mate, work) {
+                Ok(stop) => (stop, false),
+                Err(_) if all => (None, true),
+                Err(_) => return Ok(Driven::OutOfWork),
+            }
+        };
+        let nowhere = trip.gates.nowhere().or(blind.then_some(NAMELESS));
+        let boarding = self.bot_vehicles.boarding.get(&index).copied();
+        let boarding = boarding.filter(|(_, until)| now < *until);
         let holds = if trip.ends.is_some() {
             Some(Wait::Road(NAMELESS))
         } else if let Some((player, _)) = boarding {
             Some(Wait::Boarding(player))
-        } else if let Some(objective) = trip.gates.nowhere() {
-            Some(Wait::Road(objective))
-        } else if let Some(other) = trip.makes_room(now).filter(|_| !trip.drive.backs()) {
-            Some(Wait::Vehicle(other))
+        } else if backs {
+            None
         } else {
-            blind.then_some(Wait::Road(NAMELESS))
+            nowhere
+                .map(Wait::Road)
+                .or_else(|| trip.makes_room(now).map(Wait::Vehicle))
         };
         let allowed = Allowed {
             stop_at: stop.map(|(place, _)| place),

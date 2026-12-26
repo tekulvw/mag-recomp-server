@@ -14,7 +14,7 @@
 //!
 //! It sets off with a driver, once everybody is aboard or [`SETS_OFF_AFTER`]
 //! has passed, and only on a road that is open from where it stands. Until then
-//! the first obstacle ahead is a breach job, and after [`OTHER_ROAD_AFTER`] it
+//! the first obstacle ahead is a breach job, and after a while (see `blocked`) it
 //! takes another road that is open. A vehicle that loses its driver brakes to a
 //! stop, and a passenger takes the wheel.
 //!
