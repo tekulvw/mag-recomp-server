@@ -1459,12 +1459,17 @@ struct Active {
     objective_needs_clear: bool,
     emplacement_creation: Option<Vec<u8>>,
     ground_vehicle_batch: usize,
+    /// Ground vehicles whose damage changed while the client was not ready. It
+    /// gets their current damage once when it is ready again.
+    missed_ground_damage: std::collections::BTreeSet<u16>,
     mounted_seat: Option<u8>,
     /// Explicit family13 identity for source-bound hospitals; legacy Alpha uses None.
     mounted_bunker: Option<u16>,
     ground_seat: Option<ground_seats::PassengerSeat>,
     helo_seat: Option<domination_helo::PassengerSeat>,
     helo_creation_sent: bool,
+    /// The same as `missed_ground_damage`, for helicopters.
+    missed_helo_damage: std::collections::BTreeSet<u16>,
     seat_transitions: Vec<Vec<u8>>,
     /// The seat the current dead life left; see seated_death.rs.
     terminal_seat: Option<seated_death::SeatIdentity>,

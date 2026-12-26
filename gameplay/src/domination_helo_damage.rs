@@ -3,6 +3,28 @@ use crate::{item_catalog::TargetDamageParameters, *};
 use std::collections::BTreeMap;
 
 impl<W: Write> Engine<W> {
+    /// Notes the helicopter a damage delta names for the clients of `world` that
+    /// hold the helicopters and are on their deploy screen. Each gets the
+    /// current damage when it is ready again (`events::control::client_ready`).
+    ///
+    /// A client is sent the helicopter list when it joins and again after each
+    /// death. One that still waits for it needs nothing: the list carries the
+    /// current damage.
+    pub(crate) fn note_missed_helo_damage(&mut self, world: u32, packet: &[u8]) {
+        let Some(carriers) = ground_vehicles::damage_only_vehicles(packet, self.wire_profile)
+        else {
+            return;
+        };
+        for actor in self
+            .active
+            .iter_mut()
+            .chain(self.peers.values_mut())
+            .filter(|actor| actor.reservation.world == world && actor.misses_helo_damage())
+        {
+            actor.missed_helo_damage.extend(&carriers);
+        }
+    }
+
     pub(crate) fn retail_vehicle_bullet_parameters(
         &self,
         actor: &Active,

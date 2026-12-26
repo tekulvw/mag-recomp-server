@@ -119,6 +119,46 @@ pub(super) fn client_ready<W: Write>(
     let now = ctx.now;
     if let Some(claimed) = &active.claimed {
         plan.session.new_ready = Some(request.ready);
+        if request.ready
+            && let Some(ground) = &ctx.engine.ground_runtime
+        {
+            let changes = active
+                .missed_ground_damage
+                .iter()
+                .map(|&index| (index, 1 << 18))
+                .collect();
+            plan.session.missed_ground_damage =
+                ctx.engine.encode_ground_changes(ground, &changes, now)?;
+        }
+        // A client that has died since is sent the helicopters again, but older
+        // changes of them may wait in its queue behind that list. So this has
+        // the state as well.
+        if request.ready
+            && let Some(fleet) = ctx
+                .engine
+                .domination_gameplay
+                .as_ref()
+                .and_then(|world| world.state.helo.as_ref())
+        {
+            plan.session.missed_helo_damage = fleet
+                .carriers
+                .iter()
+                .filter(|carrier| {
+                    active
+                        .missed_helo_damage
+                        .contains(&carrier.source.object_index)
+                })
+                .map(|carrier| {
+                    crate::domination_helo_damage::damage_delta(
+                        carrier.source.object_index,
+                        Some(carrier.damage.state),
+                        Some(carrier.damage.wire),
+                        now,
+                        ctx.engine.wire_profile,
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+        }
         if request.ready && active.initial_objects.is_none() {
             let character = &active.reservation.character;
             let team = active.team();

@@ -148,6 +148,59 @@ fn destruction_fixture_with_bot_origin(wall: bool, detached: bool) -> Engine<Vec
 }
 
 #[test]
+fn a_burning_vehicle_reaches_a_client_on_its_deploy_screen() {
+    let mut engine = destruction_fixture(false);
+    let profile = engine.wire_profile;
+    let batches = engine.ground_vehicles.as_ref().unwrap().batch_count();
+    super::super::super::reserve_faction(&mut engine, 2, 0);
+    let away = engine.active.as_mut().unwrap();
+    assert_eq!(away.reservation.player, 2);
+    away.initial_objects.get_or_insert_default();
+    away.ground_vehicle_batch = batches;
+    away.ready_for_updates = false;
+    away.pending_shared.clear();
+    let ground_updates = |engine: &Engine<Vec<u8>>| {
+        let queue = &engine.active.as_ref().unwrap().pending_shared;
+        queue
+            .iter()
+            .filter(|wire| {
+                replication::ObjectUpdate::decode_with_profile(wire, profile)
+                    .is_ok_and(|update| update.header.object_type_mask == 1 << 1)
+            })
+            .count()
+    };
+
+    // It burns: only noted, however many ticks that takes.
+    for ms in [3350, 3400, 3450] {
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(ms), 4)
+            .unwrap();
+    }
+    let vehicle = |engine: &Engine<Vec<u8>>| {
+        engine
+            .ground_runtime
+            .as_ref()
+            .unwrap()
+            .get(4)
+            .unwrap()
+            .state
+    };
+    assert_eq!(vehicle(&engine), 3);
+    assert_eq!(ground_updates(&engine), 0);
+    assert_eq!(
+        engine.active.as_ref().unwrap().missed_ground_damage,
+        [4].into()
+    );
+
+    // It is destroyed: that waits in the queue.
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    assert_eq!(vehicle(&engine), 4);
+    assert!(ground_updates(&engine) > 0);
+}
+
+#[test]
 fn acquisition_ground_effects_critical_death_kills_occupant_and_recapture_restores_same_vehicle() {
     let mut engine = destruction_fixture(false);
     let key = engine.ground_runtime.as_ref().unwrap().get(4).unwrap().key;

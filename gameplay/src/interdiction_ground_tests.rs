@@ -1,6 +1,7 @@
 //! SYNTHETIC checks of Interdiction's opt-in APC insertions: loading, the
 //! wreck and respawn wave, and blasts. Every shape and number is invented.
 use super::*;
+use crate::spawn_progression::tests::ground_vehicle_runtime::ground_deploy_screen::client_ready;
 use crate::{
     acquisition_ground_runtime::Vehicle, dynamic_collision::Catalog,
     dynamic_collision_runtime::RuntimeBindings, match_profiles::Registry, retail_build::V212,
@@ -408,6 +409,214 @@ fn a_destroyed_apc_blasts_wrecks_and_returns_with_its_teams_wave() {
     assert_eq!((after.state, after.health_quarter_points), (2, 800));
     assert_eq!(now.saturating_sub(100) % 20_000, 0, "{now}");
     assert!(!records(&engine, "interdiction_ground_update").is_empty());
+}
+
+/// What a client shows of one vehicle: its state and health, kept up to date
+/// with the ground updates it is sent.
+struct Shown {
+    player: u16,
+    state: u8,
+    health: u16,
+    updates: usize,
+}
+impl Shown {
+    fn drain(&mut self, engine: &mut Engine<Vec<u8>>, vehicle: u16) {
+        let (profile, player) = (engine.wire_profile, self.player);
+        loop {
+            let messages = engine.drain_shared(Vec::new(), 1).unwrap();
+            if messages.is_empty() {
+                break;
+            }
+            for message in messages.iter().filter(|m| m.player_id == player) {
+                let wire = protocol::decode_hex(&message.payload_hex);
+                let Ok(update) =
+                    crate::replication::ObjectUpdate::decode_with_profile(&wire, profile)
+                else {
+                    continue;
+                };
+                if update.header.object_type_mask == 1 << 1 {
+                    self.apply(&wire, profile, vehicle);
+                }
+            }
+        }
+    }
+
+    fn apply(&mut self, wire: &[u8], profile: crate::wire_profile::WireProfile, vehicle: u16) {
+        self.updates += 1;
+        let mut bits = crate::replication::BitReader::with_profile(wire, profile);
+        bits.position = profile.header_bits();
+        while bits.read(1).unwrap() != 0 {
+            let own = bits.read(16).unwrap() == u32::from(vehicle);
+            for field in 0..30 {
+                if bits.read(1).unwrap() == 0 {
+                    continue;
+                }
+                match field {
+                    5 => {
+                        let state = bits.read(8).unwrap() as u8;
+                        if own {
+                            self.state = state;
+                        }
+                    }
+                    18 => {
+                        bits.read(8).unwrap();
+                        let health = bits.read(16).unwrap() as u16 & 0xfff;
+                        for _ in 0..3 {
+                            bits.read(32).unwrap();
+                        }
+                        if own {
+                            self.health = health;
+                        }
+                    }
+                    25 => {
+                        bits.read(32).unwrap();
+                        bits.read(17).unwrap();
+                    }
+                    26 => {
+                        bits.read(22).unwrap();
+                        bits.read(22).unwrap();
+                    }
+                    other => panic!("field {other} in a ground update"),
+                }
+            }
+        }
+    }
+
+    fn assert_current(&self, engine: &Engine<Vec<u8>>, team: usize) {
+        let vehicle = apc(engine, team);
+        assert_eq!(
+            (self.state, self.health),
+            (vehicle.state, vehicle.health_quarter_points)
+        );
+    }
+}
+
+/// Both clients hold the vehicles; the active player's screen shows team 1's.
+fn holding_vehicles(engine: &mut Engine<Vec<u8>>) -> Shown {
+    let batches = engine.ground_vehicles.as_ref().unwrap().batch_count();
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.ground_vehicle_batch = batches;
+        actor.pending_shared.clear();
+        actor.state_frames.clear();
+    }
+    let vehicle = apc(engine, 1);
+    Shown {
+        player: engine.active.as_ref().unwrap().reservation.player,
+        state: vehicle.state,
+        health: vehicle.health_quarter_points,
+        updates: 0,
+    }
+}
+
+/// The client gets its vehicles once. What becomes of them while it is on its
+/// deploy screen must reach it when it returns.
+#[test]
+fn a_client_back_from_its_deploy_screen_sees_what_became_of_an_apc() {
+    let world = World::new();
+    let mut engine = started(&world);
+    run(&mut engine, 100, 1000);
+    let mut shown = holding_vehicles(&mut engine);
+    let vehicle = SIDES[1].0;
+
+    // Destroyed while it is away. Nothing is sent to a deploy screen.
+    client_ready(&mut engine, false, 1000);
+    let key = apc(&engine, 1).key;
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground
+        .apply_explosion_damage(key, 500., 0x0380_0000)
+        .unwrap();
+    let ground = engine.ground_runtime.as_ref().unwrap();
+    let damaged = engine
+        .encode_ground_changes(ground, &[(vehicle, 1 << 18)].into(), at(1050))
+        .unwrap()
+        .unwrap();
+    engine.broadcast_ground_packet(damaged);
+    run(&mut engine, 1100, 3000);
+    shown.drain(&mut engine, vehicle);
+    assert_eq!((shown.state, shown.updates), (2, 0));
+    assert!(!matches!(apc(&engine, 1).state, 2 | 3));
+    client_ready(&mut engine, true, 3000);
+    shown.drain(&mut engine, vehicle);
+    shown.assert_current(&engine, 1);
+
+    // Back in service while it is away again.
+    client_ready(&mut engine, false, 3050);
+    let mut now = 3100;
+    while now < 90_000 && apc(&engine, 1).state != 2 {
+        engine.tick_match_clock(at(now), 1).unwrap();
+        now += 100;
+    }
+    client_ready(&mut engine, true, now);
+    shown.drain(&mut engine, vehicle);
+    shown.assert_current(&engine, 1);
+    assert_eq!((shown.state, shown.health), (2, 800));
+}
+
+/// A burning vehicle's damage changes on every world tick. A client may stay on
+/// its deploy screen for longer than its queue would hold.
+#[test]
+fn damage_during_a_long_deploy_screen_arrives_once_and_does_not_evict() {
+    let world = World::new();
+    let mut engine = started(&world);
+    run(&mut engine, 100, 1000);
+    let mut shown = holding_vehicles(&mut engine);
+    let vehicle = SIDES[1].0;
+    client_ready(&mut engine, false, 1000);
+    let key = apc(&engine, 1).key;
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground.apply_explosion_damage(key, 40., u32::MAX).unwrap();
+    let limit = engine.active.as_ref().unwrap().shared_queue_limit;
+    for _ in 0..=limit {
+        let ground = engine.ground_runtime.as_ref().unwrap();
+        let packet = engine
+            .encode_ground_changes(ground, &[(vehicle, 1 << 18)].into(), at(1100))
+            .unwrap()
+            .unwrap();
+        engine.broadcast_ground_packet(packet);
+        // The other client is ready and keeps up.
+        engine.drain_shared(Vec::new(), 1).unwrap();
+    }
+    let actor = engine.active.as_ref().unwrap();
+    assert!(!actor.replication_backlogged);
+    assert!(actor.pending_shared.is_empty());
+
+    client_ready(&mut engine, true, 1200);
+    shown.drain(&mut engine, vehicle);
+    assert_eq!(shown.updates, 1);
+    shown.assert_current(&engine, 1);
+    assert_ne!(shown.health, 800);
+    // It is not sent again the next time.
+    client_ready(&mut engine, false, 1300);
+    client_ready(&mut engine, true, 1400);
+    shown.drain(&mut engine, vehicle);
+    assert_eq!(shown.updates, 1);
+}
+
+/// A client that holds none of the list yet is treated the same: other changes
+/// may already wait in its queue, which it gets after the list.
+#[test]
+fn ground_updates_wait_for_the_clients_creation_list() {
+    let world = World::new();
+    let mut engine = started(&world);
+    run(&mut engine, 100, 1000);
+    let mut shown = holding_vehicles(&mut engine);
+    let vehicle = SIDES[1].0;
+    client_ready(&mut engine, false, 1000);
+    engine.active.as_mut().unwrap().ground_vehicle_batch = 0;
+    for fields in [1 << 5, 1 << 18] {
+        let ground = engine.ground_runtime.as_ref().unwrap();
+        let packet = engine
+            .encode_ground_changes(ground, &[(vehicle, fields)].into(), at(1100))
+            .unwrap()
+            .unwrap();
+        engine.broadcast_ground_packet(packet);
+    }
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.pending_shared.len(), 1);
+    assert_eq!(actor.missed_ground_damage, [vehicle].into());
+    client_ready(&mut engine, true, 1200);
+    shown.drain(&mut engine, vehicle);
+    assert_eq!(shown.updates, 0);
 }
 
 #[test]

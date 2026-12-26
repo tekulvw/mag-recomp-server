@@ -1291,11 +1291,33 @@ impl<W: std::io::Write> crate::Engine<W> {
         *runtime = candidate.runtime;
         install(self);
         self.install_runtime_spawn_publication(&spawn_writes);
-        for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
-            if actor.initial_objects.is_some() {
-                for packet in &shared {
-                    actor.queue_shared(packet.clone());
+        for packet in shared {
+            let mask =
+                crate::replication::ObjectUpdate::decode_with_profile(&packet, self.wire_profile)
+                    .map_or(0, |update| update.header.object_type_mask);
+            if mask == 1 << 1 {
+                self.broadcast_ground_packet(packet);
+                continue;
+            }
+            // A burning helicopter's damage changes on every tick too.
+            let helos = crate::ground_vehicles::damage_only_vehicles(&packet, self.wire_profile);
+            for actor in self
+                .peers
+                .values_mut()
+                .chain(self.active.iter_mut())
+                .filter(|actor| actor.initial_objects.is_some())
+            {
+                if mask == 1 << 2 && !actor.ready_for_updates {
+                    if !actor.helo_creation_sent {
+                        // The list it gets on its return has all of this.
+                        continue;
+                    }
+                    if let Some(helos) = &helos {
+                        actor.missed_helo_damage.extend(helos);
+                        continue;
+                    }
                 }
+                actor.queue_shared(packet.clone());
             }
         }
         Ok(messages)

@@ -1644,6 +1644,38 @@ pub(crate) fn encode_runtime_delta(
         )
     })
 }
+/// The vehicles a ground or helicopter delta names, when it carries nothing but
+/// their damage (field 18); None for any other update.
+pub(crate) fn damage_only_vehicles(
+    packet: &[u8],
+    profile: crate::wire_profile::WireProfile,
+) -> Option<Vec<u16>> {
+    const GROUND: u32 = 1 << 1;
+    const HELO: u32 = 1 << 2;
+    let update = crate::replication::ObjectUpdate::decode_with_profile(packet, profile).ok()?;
+    let fields = match update.header.object_type_mask {
+        GROUND => 30,
+        HELO => 27,
+        _ => return None,
+    };
+    let mut bits = BitReader::with_profile(packet, profile);
+    bits.position = profile.header_bits();
+    let mut vehicles = Vec::new();
+    while bits.read(1).ok()? != 0 {
+        vehicles.push(bits.read(16).ok()? as u16);
+        // Fields 0 to 17 are absent and 18 is present.
+        if bits.read(19).ok()? != 1 {
+            return None;
+        }
+        for width in VehicleDamage::WIDTHS {
+            bits.read(width).ok()?;
+        }
+        if bits.read(fields - 19).ok()? != 0 {
+            return None;
+        }
+    }
+    (!vehicles.is_empty()).then_some(vehicles)
+}
 fn encode_list(
     sequence: u32,
     timestamp_ms: u32,

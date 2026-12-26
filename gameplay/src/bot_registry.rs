@@ -1785,11 +1785,13 @@ impl<W: Write> Engine<W> {
         Err("bot_not_found")
     }
     pub(super) fn broadcast_bot_packet(&mut self, packet: Vec<u8>) {
-        // Shared character deltas (human lives, vehicles, damage a bot deals) for
-        // ready clients. A loading client (not ready_for_updates) is not drained
-        // and is re-snapshotted when ready, so queuing these for it would only
+        // Shared character deltas (human lives, damage a bot deals) for ready
+        // clients. A loading client (not ready_for_updates) is not drained and
+        // is sent every bot again when ready, so queuing these for it would only
         // fill its bounded reliable queue. A bot's own state uses
         // `broadcast_bot_state_packet`, which also waits for the drain gate.
+        // Ground vehicles are created once and never sent again: their updates
+        // use `broadcast_ground_packet`.
         for recipient in self
             .peers
             .values_mut()
@@ -1797,6 +1799,36 @@ impl<W: Write> Engine<W> {
             .filter(|a| a.initial_objects.is_some() && a.ready_for_updates)
         {
             recipient.queue_shared(packet.clone());
+        }
+    }
+    /// Ground vehicle updates. A client's creation list is sent once, so it
+    /// needs every later change, on its deploy screen (`ready_for_updates`
+    /// false) too. The queue drains only once the client is ready and holds the
+    /// whole list.
+    ///
+    /// A client without any of the list is no exception, although the list
+    /// carries the state at the time it is sent. Rocket hits, driving and seat
+    /// changes are queued for it by other senders and drain after the list. The
+    /// changes from here must follow them, or the client would end on an older
+    /// value.
+    ///
+    /// Damage alone can change on every world tick (a burning vehicle), which
+    /// would fill the queue of a client that stays on its deploy screen. Only
+    /// the last value matters, so it is noted here and sent once when the client
+    /// is ready again (`events::control::client_ready`).
+    pub(crate) fn broadcast_ground_packet(&mut self, packet: Vec<u8>) {
+        let damaged = ground_vehicles::damage_only_vehicles(&packet, self.wire_profile);
+        for recipient in self
+            .peers
+            .values_mut()
+            .chain(self.active.iter_mut())
+            .filter(|a| a.initial_objects.is_some())
+        {
+            match &damaged {
+                _ if recipient.ready_for_updates => recipient.queue_shared(packet.clone()),
+                Some(vehicles) => recipient.missed_ground_damage.extend(vehicles),
+                None => recipient.queue_state_shared(packet.clone()),
+            }
         }
     }
     /// Objective world deltas, unlike bot frames, are never re-sent when a

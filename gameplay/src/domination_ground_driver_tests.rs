@@ -370,17 +370,9 @@ fn domination_apc_driver_dynamics_roll_back_on_record_failure() {
     assert_eq!(engine.ground_driver_owner(8), Some(0));
 }
 
-#[test]
-fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
-    use crate::{
-        acquisition_ground_effects::GroundFrame,
-        acquisition_ground_runtime::{Capabilities, Destruction},
-        acquisition_vehicle_waves::VehicleWaves,
-        domination_structural_world::{BlastCollision, SequenceCollisionState},
-    };
-
+/// Player 0 on foot, in a world whose vehicles can be destroyed.
+fn destructible_driver_engine() -> Engine<Vec<u8>> {
     let mut engine = driver_engine(0);
-    let profile = engine.wire_profile;
     let spawn_hash = engine
         .spawn_catalog
         .as_ref()
@@ -406,7 +398,17 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
     loadout.inventories[0].slots[12] = Some(3);
     actor.current_inventory_handle = Some(loadout.handle);
     actor.spawned_loadout = Some(loadout);
-    assert!(!ground_seat_event(&mut engine, true, 0x0100_0000, 0, 0, 20).is_empty());
+    engine
+}
+
+/// Destroys APC 0 with its occupants, and returns the update it sends.
+fn destroy_apc(engine: &mut Engine<Vec<u8>>, now_ms: u64) -> Vec<u8> {
+    use crate::{
+        acquisition_ground_effects::GroundFrame,
+        acquisition_ground_runtime::{Capabilities, Destruction},
+        acquisition_vehicle_waves::VehicleWaves,
+        domination_structural_world::{BlastCollision, SequenceCollisionState},
+    };
 
     let mut ground = engine.ground_runtime.clone().unwrap();
     let key = ground.get(0).unwrap().key;
@@ -425,7 +427,7 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
         )
         .unwrap();
     ground.apply_lethal(key, u32::MAX, true).unwrap();
-    let now = Duration::from_millis(30);
+    let now = Duration::from_millis(now_ms);
     let mut waves = VehicleWaves::start(0, [100, 100]).unwrap();
     let mut changes = std::collections::BTreeMap::new();
     let mut native = engine.owned_acquisition_characters();
@@ -458,17 +460,96 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
         .encode_ground_changes(&ground, &changes, now)
         .unwrap()
         .unwrap();
+    engine.ground_runtime = Some(ground);
+    wire
+}
+
+#[test]
+fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
+    let mut engine = destructible_driver_engine();
+    let profile = engine.wire_profile;
+    assert!(!ground_seat_event(&mut engine, true, 0x0100_0000, 0, 0, 20).is_empty());
+    let wire = destroy_apc(&mut engine, 30);
     assert_eq!(
         ownership_field(&wire, profile, 0),
         u32::from(ground_vehicles::SERVER_OWNER)
     );
-    assert_eq!(ground.get(0).unwrap().state, 5);
-    engine.ground_runtime = Some(ground);
+    assert_eq!(
+        engine
+            .ground_runtime
+            .as_ref()
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .state,
+        5
+    );
     assert_eq!(engine.ground_driver_owner(0), None);
     assert!(!engine.active.as_ref().unwrap().life.is_alive());
     assert!(engine.active.as_ref().unwrap().ground_seat.is_none());
     dispatch(&mut engine, &ground_driver_relay(profile, 0, 20, 3232), 120).unwrap();
     assert_eq!(engine.current_ground_vehicle(0).unwrap().position.x, 100.);
+}
+
+/// A client that has none of the creation list yet is sent the driver taking the
+/// APC and driving it off by the relays, and its loss and return as broadcasts.
+#[test]
+fn a_joiner_does_not_keep_the_driver_or_the_place_of_an_apc_that_was_lost() {
+    let mut engine = destructible_driver_engine();
+    let profile = engine.wire_profile;
+    let start = engine.current_ground_vehicle(0).unwrap().position.x;
+    reserve_faction(&mut engine, 1, 1);
+    ready(engine.active.as_mut().unwrap());
+    engine.active.as_mut().unwrap().pending_shared.clear();
+    focus(&mut engine, 0);
+
+    let actor = engine.active.as_ref().unwrap();
+    let mut mount = 0x0216u16.to_be_bytes().to_vec();
+    for value in [0x0100_0000u32, 0, 0x0380_0000] {
+        mount.extend(value.to_be_bytes());
+    }
+    let request = Request::Event {
+        v: BRIDGE_VERSION,
+        request_id: "synthetic-driver-mount".into(),
+        reservation_id: actor.reservation.id.clone(),
+        world_id: actor.reservation.world,
+        player_id: 0,
+        transport: Transport::Udp,
+        direction: Direction::ClientToServer,
+        rt_type: 0x3d,
+        plugin_id: Some(1),
+        payload_hex: protocol::encode_hex(&mount),
+    };
+    let response = engine.handle(request, Duration::from_millis(20), 1);
+    assert!(response.ok, "{:?}", response.error);
+    assert_eq!(engine.ground_driver_owner(0), Some(0));
+    focus(&mut engine, 0);
+    dispatch(&mut engine, &ground_driver_relay(profile, 0, 20, 3232), 120).unwrap();
+    assert_ne!(engine.current_ground_vehicle(0).unwrap().position.x, start);
+    let queued = engine.peers["synthetic-reservation-0001"]
+        .pending_shared
+        .len();
+    assert!(queued >= 2, "{queued}");
+
+    let lost = destroy_apc(&mut engine, 130);
+    engine.broadcast_ground_packet(lost);
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let vehicle = ground.get(0).unwrap();
+    let (key, mut pose) = (vehicle.key, vehicle.pose);
+    pose.position.x = start;
+    ground.force_pose(key, pose).unwrap();
+    let back = engine
+        .encode_ground_changes(
+            engine.ground_runtime.as_ref().unwrap(),
+            &[(0, (1 << 25) | (1 << 26))].into(),
+            Duration::from_millis(140),
+        )
+        .unwrap()
+        .unwrap();
+    engine.broadcast_ground_packet(back);
+
+    focus(&mut engine, 1);
+    assert!(super::ground_deploy_screen::assert_ends_on_the_current_state(&mut engine, 0, 200) > 0);
 }
 
 /// SYNTHETIC: APC 0 is the spawn point of squad 1 only; every other squad,
