@@ -189,13 +189,12 @@ pub(crate) fn ready(actor: &mut Active) {
     actor.objective_assigned = true;
     actor.objective_needs_clear = false;
     actor.outbound_sequence = 1;
-    actor.tracking.server_position(
+    actor.tracking.client_stands_at(
         CharacterPosition {
             x: 100.,
             y: 3.,
             z: 100.,
         },
-        player_tracking::PositionOrigin::ServerSpawn,
         0,
     );
 }

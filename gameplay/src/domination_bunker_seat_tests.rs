@@ -78,11 +78,14 @@ pub(crate) fn fixture_for_mode(game_type: u8) -> Engine<Vec<u8>> {
     engine
 }
 fn mount(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32) -> Vec<OutboundMessage> {
+    mount_at(engine, index, seat, 1000)
+}
+fn mount_at(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32, now: u64) -> Vec<OutboundMessage> {
     let mut wire = 0x0216u16.to_be_bytes().to_vec();
     wire.extend((0x0d00_0000 | u32::from(index)).to_be_bytes());
     wire.extend(seat.to_be_bytes());
     wire.extend(0x0380_0000u32.to_be_bytes());
-    dispatch(engine, &wire, 1000).unwrap()
+    dispatch(engine, &wire, now).unwrap()
 }
 fn peer(engine: &mut Engine<Vec<u8>>, index: u16, seat: u8) {
     let mut actor = fixture().active.take().unwrap();
@@ -227,6 +230,27 @@ fn a_player_boards_wherever_a_client_showed_the_prompt() {
                 "{beside} m beside, {mount_above_feet} m below"
             );
         }
+    }
+}
+
+#[test]
+fn a_player_who_stood_still_for_30_seconds_can_board() {
+    // Bunkers set no age limit on the position, unlike ground vehicles.
+    for game_type in [1, 2] {
+        let mut engine = fixture_for_mode(game_type);
+        let world = engine.bunker_world.as_mut().unwrap();
+        world.bunkers.get_mut(&5).unwrap().repair_points = vec![[40., 10., -7.]];
+        let actor = engine.active.as_mut().unwrap();
+        let position = replication::CharacterPosition {
+            x: 41.,
+            y: 9.,
+            z: -7.,
+        };
+        actor.latest_owner_sequence += 1;
+        let sequence = actor.latest_owner_sequence;
+        actor.tracking.accept_client(position, sequence, 1_000);
+        assert!(!mount_at(&mut engine, 5, 12, 31_000).is_empty());
+        assert_eq!(engine.active.as_ref().unwrap().mounted_seat, Some(12));
     }
 }
 

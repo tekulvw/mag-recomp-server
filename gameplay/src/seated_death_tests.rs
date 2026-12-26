@@ -702,8 +702,7 @@ mod deploy_screen {
             y: 0.,
             z: 0.,
         };
-        next.tracking
-            .server_position(beside, player_tracking::PositionOrigin::ServerSpawn, 0);
+        next.tracking.client_stands_at(beside, 0);
         next.life = CharacterLife::Alive {
             generation: 1,
             health_quarter_points: 400,

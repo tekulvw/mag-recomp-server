@@ -459,9 +459,7 @@ fn apc(engine: &Engine<Vec<u8>>) -> &crate::acquisition_ground_runtime::Vehicle 
 fn mount_for_repair(engine: &mut Engine<Vec<u8>>, index: u16, seat: u8, now: u64) {
     let position = engine.current_ground_vehicle(index).unwrap().position;
     let actor = engine.active.as_mut().unwrap();
-    actor
-        .tracking
-        .server_position(position, player_tracking::PositionOrigin::ServerSpawn, now);
+    actor.tracking.client_stands_at(position, now);
     let character = 0x0380_0000 | u32::from(actor.reservation.player);
     let mut wire = 0x0216u16.to_be_bytes().to_vec();
     wire.extend((0x0100_0000 | u32::from(index)).to_be_bytes());

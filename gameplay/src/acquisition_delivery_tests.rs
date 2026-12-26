@@ -256,11 +256,7 @@ fn acquisition_delivery_rejection_and_log_failure_leave_seat_and_escort_installe
 fn mount_driver(engine: &mut Engine<Vec<u8>>, index: u16, now_ms: u64) {
     let vehicle = engine.current_ground_vehicle(index).unwrap();
     let active = engine.active.as_mut().unwrap();
-    active.tracking.server_position(
-        vehicle.position,
-        player_tracking::PositionOrigin::ServerExit,
-        now_ms,
-    );
+    active.tracking.client_stands_at(vehicle.position, now_ms);
     assert!(active.ground_seat.is_none());
     let request: Vec<_> = 0x0216u16
         .to_be_bytes()
@@ -531,11 +527,7 @@ fn escort_delivery_records_gunner_revoke_with_state_and_rolls_back_on_failure() 
             health_quarter_points: 400,
         };
         gunner.ground_vehicle_batch = 1;
-        gunner.tracking.server_position(
-            vehicle.position,
-            player_tracking::PositionOrigin::ServerExit,
-            3250,
-        );
+        gunner.tracking.client_stands_at(vehicle.position, 3250);
         let mount: Vec<_> = 0x0216u16
             .to_be_bytes()
             .into_iter()
