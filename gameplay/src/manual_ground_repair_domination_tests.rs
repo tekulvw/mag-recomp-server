@@ -349,7 +349,7 @@ fn domination_ground_repair_record_failure_preserves_hp_and_publications() {
 }
 
 /// Commits a Domination tick whose effects are these updates.
-fn commit_packets(engine: &mut Engine<Vec<u8>>, now: Duration, packets: &[Vec<u8>]) {
+pub(crate) fn commit_packets(engine: &mut Engine<Vec<u8>>, now: Duration, packets: &[Vec<u8>]) {
     // The objective runtime keeps the spawns it was made with.
     let spawns = std::mem::replace(&mut engine.spawn_catalog, repair_fixture().spawn_catalog);
     let mut world = engine.domination_gameplay.take().unwrap();
@@ -433,12 +433,9 @@ fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
     assert_eq!(away.missed_ground_damage, [0].into());
     assert_eq!(away.missed_helo_damage, [3].into());
     // Without any of the creation list it is the same, for the changes already
-    // in its queue.
+    // in its queue. A client without the helicopters gets them on its return.
     let waiting = &engine.peers[&loading];
-    assert_eq!(
-        waiting.pending_shared,
-        [other, state, helo_state, helo_burning]
-    );
+    assert_eq!(waiting.pending_shared, [other, state]);
     assert_eq!(waiting.missed_ground_damage, [0].into());
     assert!(waiting.missed_helo_damage.is_empty());
 }

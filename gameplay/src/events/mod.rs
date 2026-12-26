@@ -133,7 +133,7 @@ struct SessionChanges {
     new_ready: Option<bool>,
     /// The current damage of the Ground vehicles it missed while not ready.
     missed_ground_damage: Option<Vec<u8>>,
-    /// The same for helicopters, one update each.
+    /// The current state and damage of the helicopters it missed damage of.
     missed_helo_damage: Vec<Vec<u8>>,
     new_spawn_deadline: Option<Duration>,
     new_team_wave: Option<TeamWaveClock>,

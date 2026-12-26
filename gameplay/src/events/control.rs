@@ -136,8 +136,10 @@ pub(super) fn client_ready<W: Write>(
             plan.session.missed_ground_damage =
                 ctx.engine.encode_ground_changes(ground, &changes, now)?;
         }
+        // A client that has died since is sent the helicopters again, but older
+        // changes of them may wait in its queue behind that list. So this has
+        // the state as well.
         if request.ready
-            && active.helo_creation_sent
             && let Some(fleet) = ctx
                 .engine
                 .domination_gameplay
@@ -155,7 +157,7 @@ pub(super) fn client_ready<W: Write>(
                 .map(|carrier| {
                     crate::domination_helo_damage::damage_delta(
                         carrier.source.object_index,
-                        None,
+                        Some(carrier.damage.state),
                         Some(carrier.damage.wire),
                         now,
                         ctx.engine.wire_profile,
