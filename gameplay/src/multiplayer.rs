@@ -730,6 +730,7 @@ impl<W: Write> Engine<W> {
             .active
             .as_ref()
             .is_some_and(|actor| actor.helo_creation_sent);
+        let before_ground_batch = self.active.as_ref().map_or(0, |a| a.ground_vehicle_batch);
         let before_sequence = self.active.as_ref().map_or(0, |a| a.outbound_sequence);
         let had_objectives = self
             .active
@@ -922,6 +923,12 @@ impl<W: Write> Engine<W> {
             // life, vehicles, deadlines and objectives are published to peers.
             let own_helo_creation =
                 mask == 1 << 2 && !had_helo_creation && actor.helo_creation_sent;
+            // The ground vehicle list belongs to the joining recipient. Peers
+            // hold these vehicles already. A second creation makes a 2.12 client
+            // destroy and rebuild its vehicles, and it deletes guns of bunkers
+            // that are not rebuilt.
+            let own_ground_creation =
+                mask == 1 << 1 && actor.ground_vehicle_batch > before_ground_batch;
             // Multi-packet objective bootstrap belongs to the joining recipient.
             // Relaying the last history packet would send only its private suffix.
             let own_objective_bootstrap = mask == 1 << 12
@@ -930,6 +937,7 @@ impl<W: Write> Engine<W> {
                 && actor.outbound_sequence - before_sequence > 1;
             if mask != ((1 << 3) | (1 << 7) | (1 << 8) | (1 << 13))
                 && !own_helo_creation
+                && !own_ground_creation
                 && !own_objective_bootstrap
                 && (mask != 8 || !is_spawn_assignment(&packet, self.wire_profile))
             {
