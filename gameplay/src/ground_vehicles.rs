@@ -1127,6 +1127,27 @@ impl Catalog {
         source.unwrap().spawn_type = kind;
     }
 
+    /// Another vehicle with the seats of `like`, the spawn point `point`.
+    #[cfg(test)]
+    pub(crate) fn add_like(&mut self, like: u16, index: u16, point: u16) {
+        let mut vehicle = self.vehicle(like).unwrap().clone();
+        (vehicle.index, vehicle.spawn_point_index) = (index, point);
+        self.vehicles.push(vehicle);
+        let mut sources = self.vehicle_sources.iter();
+        let mut source = sources
+            .find(|source| source.vehicle_index == like)
+            .unwrap()
+            .clone();
+        (source.vehicle_index, source.spawn_point_index) = (index, point);
+        self.vehicle_sources.push(source);
+        let mut wheel = self.driver_seat(like).unwrap();
+        wheel.vehicle_index = index;
+        self.driver_seats.push(wheel);
+        if let Some(turret) = self.turret_policy(like) {
+            self.turret_policies.insert(index, turret);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn remove_driver_seats(&mut self) {
         self.driver_seats.clear();

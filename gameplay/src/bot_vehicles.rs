@@ -10,7 +10,7 @@
 //! clear of. Enemies on foot are run over.
 //!
 //! `crews` decides who drives which Escort where, `apcs` the same for a squad's
-//! APC, and `mates` sends the bots that stand in the way aside. `blocked` is
+//! APC with `assault` for Domination, and `mates` sends the bots that stand in the way aside. `blocked` is
 //! what becomes of a vehicle that doesn't get on, `way_back` whether one beside
 //! its road can get onto it, and `breaches` which obstacles are broken for them.
 //!
@@ -39,6 +39,8 @@ use std::{
 
 #[path = "bot_vehicles_apcs.rs"]
 mod apcs;
+#[path = "bot_vehicles_assault.rs"]
+mod assault;
 #[path = "bot_vehicles_blocked.rs"]
 mod blocked;
 #[path = "bot_vehicles_breaches.rs"]
@@ -246,11 +248,12 @@ pub(crate) fn body(route: &Route) -> Body {
 /// The roads to a delivery end a little before the trigger box. There the front
 /// goes on `to` the middle of the box, if that is ahead: the Escort is delivered
 /// as soon as it touches the box, so it never gets that far.
-fn track(route: &Route, to: Option<[f64; 2]>) -> Result<Arc<Track>, &'static str> {
+/// Elsewhere it ends `short` of that by so many metres.
+fn track(route: &Route, to: Option<[f64; 2]>, short: f64) -> Result<Arc<Track>, &'static str> {
     let mut points = route.points.to_vec();
     if let [.., before, last] = points[..] {
         let way = [last[0] - before[0], last[2] - before[2]];
-        let part = route.half_extents[1] / way[0].hypot(way[1]);
+        let part = (route.half_extents[1] - short) / way[0].hypot(way[1]);
         let straight = [last[0] + way[0] * part, last[2] + way[1] * part];
         let ahead = |at: &[f64; 2]| {
             let off = [at[0] - last[0], at[1] - last[2]];
@@ -355,9 +358,14 @@ impl<W: Write> Engine<W> {
 
     fn track(&self, route: &Route) -> Result<Arc<Track>, &'static str> {
         let Goal::Delivery(token) = route.goal else {
-            return track(route, None);
+            let short = if self.apcs_assault() {
+                assault::ENDS_SHORT_M
+            } else {
+                0.
+            };
+            return track(route, None, short);
         };
-        track(route, self.arrival_middle(token))
+        track(route, self.arrival_middle(token), 0.)
     }
 
     /// Lay the way of `vehicle` from where it stands onto a road.

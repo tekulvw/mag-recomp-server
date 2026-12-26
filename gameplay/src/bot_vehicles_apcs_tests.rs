@@ -10,6 +10,8 @@ use crate::{
     spawn_progression::tests::ground_vehicle_runtime::spawn_apc,
 };
 
+#[path = "bot_vehicles_assault_tests.rs"]
+mod assault;
 #[path = "bot_vehicles_deploy_screen_tests.rs"]
 mod deploy_screen;
 
@@ -33,21 +35,35 @@ fn spawns(engine: &World, own: u16) -> SpawnCatalog {
         let vehicles = engine.ground_vehicles.as_ref().unwrap();
         vehicles.vehicle(vehicle).unwrap().spawn_point_index
     };
-    let on_foot = 40;
     let squads = [
         (SQUAD, 0, 1, point(OURS)),
-        (1, 0, 1, on_foot),
+        (1, 0, 1, ON_FOOT),
         (ENEMIES, 1, 2, point(THEIRS)),
     ];
-    let squads = squads.map(|(index, team, faction, vehicle)| {
+    spawns_of(engine, own, teams::INTERDICTION_GAME_TYPE, &squads)
+}
+
+/// The point everybody can spawn at.
+const ON_FOOT: u16 = 40;
+
+/// `squads` as (squad, team, faction, spawn point).
+fn spawns_of(
+    engine: &World,
+    own: u16,
+    game_type: i8,
+    squads: &[(u16, u8, u8, u16)],
+) -> SpawnCatalog {
+    let on_foot = ON_FOOT;
+    let squads = squads.iter().map(|&(index, team, faction, vehicle)| {
         json!({"index":index,"team":team,"platoon":0,"squad":index % 16,"faction":faction,
             "available":[vehicle, on_foot],"default_spawn":on_foot})
     });
+    let squads: Vec<_> = squads.collect();
     serde_json::from_value(json!({
         "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC APC crews",
         "active":{"map_name":engine.map_name(),"squad_index":own,
             "default_spawn":on_foot,"available":[on_foot]},
-        "match_profile":{"game_type":teams::INTERDICTION_GAME_TYPE,"auto_assign_teams":true,
+        "match_profile":{"game_type":game_type,"auto_assign_teams":true,
             "team_capacity":16,"squad_capacity":8,"factions":[1,2],
             "spawn_wave_ms":[20000,20000],"initial_spawn_delay_ms":[0,0],
             "maximum_points":[1000,1000],"has_bunkers":false,"has_objectives":false},
@@ -717,19 +733,6 @@ fn apcs_alone_leaves_escorts_to_players() {
 }
 
 #[test]
-fn a_domination_apc_is_not_crewed_yet() {
-    let (mut engine, _) = landing(&ROUND_IT);
-    let mut spawns = spawns(&engine, 1);
-    spawns.set_game_type_for_test(2);
-    engine.spawn_catalog = Some(spawns);
-    let before = engine.ground_runtime.clone();
-    run(&mut engine, START_MS, START_MS + 5000, |engine, _| {
-        assert!(engine.bot_vehicles.idle() && walkers(engine).is_empty());
-    });
-    assert_eq!(engine.ground_runtime, before);
-}
-
-#[test]
 fn a_place_is_left_for_each_player_of_the_squad_near_it() {
     for (squad, metres, aboard) in [(SQUAD, 20., 10), (SQUAD, 40., 11), (1, 20., 11)] {
         let (mut engine, _) = landing(&twelve());
@@ -1086,7 +1089,7 @@ fn match_configured_names_the_posts_an_apc_has_no_road_to() {
     engine.vehicle_routes = None;
     assert_eq!(said(&engine, "apcs"), json!({"v212_bot_apcs":"no_routes"}));
     let mut spawns = spawns(&engine, 1);
-    spawns.set_game_type_for_test(2);
+    spawns.set_game_type_for_test(1);
     engine.spawn_catalog = Some(spawns);
     assert_eq!(
         said(&engine, "apcs"),

@@ -157,8 +157,9 @@ per tick.
 
 ## Not implemented
 
-- Vehicles. Bots do not spawn in APCs and helicopters, and drive APCs only in
-  Interdiction ([bot-crews.md](bot-crews.md#bots-drive-their-squads-apc)). They already
+- Vehicles. Bots do not spawn in APCs and helicopters, and drive their
+  squad's APC only with `apcs` in `MAG_GAMEPLAY_V212_BOT_CREWS`
+  ([bot-crews.md](bot-crews.md#in-domination)). They already
   use the forward points the mode opens for their squad, including parachute
   points once the anti-air falls, ranked by route to the squad's current
   objective ([bot-active-spawns.md](bot-active-spawns.md)), so a reinforcing

@@ -48,7 +48,9 @@ impl<W: Write> Engine<W> {
         if before.is_empty() && self.bot_vehicles.crews.is_empty() {
             return Ok(());
         }
-        let crews = self.bot_vehicles.crews.values().filter(|crew| crew.wanted);
+        // Nobody opens a road for a squad's APC.
+        let crews = self.bot_vehicles.crews.values();
+        let crews = crews.filter(|crew| crew.wanted && crew.squad.is_none());
         let all = crews.filter_map(|crew| {
             let index = crew.vehicle.index;
             let first = crew.places.first();

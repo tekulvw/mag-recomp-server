@@ -118,8 +118,8 @@ pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// The vehicle and turret crews bots form, `,`-separated: `turrets` (bots man
 /// bunker turrets), `escorts` (bots crew the Escorts their side captures, drive
 /// them to their delivery and move parked APCs out of their way) and `apcs`
-/// (in Interdiction, bots drive the APC of their squad to its post). A crew
-/// fires its own vehicle's gun, and the last two need
+/// (in Interdiction and Domination, bots drive the APC of their squad to where
+/// it fights). A crew fires its own vehicle's gun, and the last two need
 /// `--vehicle-collision-rules`. Unset or empty: none. `rockets` is planned but
 /// not built, so it refuses startup, as unknown names do (see [`BotCrews`]).
 pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
@@ -365,7 +365,8 @@ pub struct BotCrews {
     /// Bots crew captured Escorts and drive them along prepared roads
     /// (`bot_vehicles`).
     pub escorts: bool,
-    /// Bots drive the APC of their squad to its post in Interdiction.
+    /// Bots drive the APC of their squad to where it fights, in Interdiction and
+    /// Domination.
     pub apcs: bool,
 }
 impl BotCrews {

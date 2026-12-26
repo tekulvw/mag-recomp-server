@@ -156,7 +156,7 @@ request for a 2.12 APC gunport like this:
   refused with `ground_gunport_not_served` and the player keeps the seat.
 
 The server itself grants the driver's seat to other squads too while enough
-places are free. Only in Interdiction with bot crews for APCs
+places are free. Only in Interdiction and Domination with bot crews for APCs
 ([bot-crews.md](bot-crews.md#bots-drive-their-squads-apc)) does it keep to what
 the client offers and refuse them with `ground_wheel_of_another_squad`.
 

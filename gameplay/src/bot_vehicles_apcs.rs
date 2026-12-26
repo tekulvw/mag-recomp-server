@@ -19,6 +19,9 @@
 //! it stops. One that players of the squad ride in always goes on to where it was
 //! going.
 //!
+//! In Domination the attackers' APCs do the same. What is said of posts here
+//! goes for where `assault` sends them.
+//!
 //! The crew itself, its walk, its seats and its start are those of `crews`.
 use super::{crews::*, *};
 use crate::{
@@ -49,6 +52,11 @@ const NEAR_THE_END_M: f64 = 45.;
 const PARKED_FOR: Duration = Duration::from_secs(2);
 /// A vehicle this near its place in the catalog stands at its start.
 const AT_ITS_START_M: f64 = 5.;
+
+/// Whether only the APC of a squad goes there.
+pub(super) fn is_a_squads(goal: Goal) -> bool {
+    matches!(goal, Goal::Objective(_) | Goal::BunkerLine)
+}
 
 /// The time players have with the APC of their squad.
 struct HeadStart {
@@ -92,7 +100,8 @@ pub(super) struct Squad {
 impl<W: Write> Engine<W> {
     /// Whether bots drive APCs in this mode.
     pub(crate) fn bots_drive_apcs(&self) -> bool {
-        self.v212_bot_crews().apcs && self.match_profile().game_type == INTERDICTION_GAME_TYPE
+        let interdiction = self.match_profile().game_type == INTERDICTION_GAME_TYPE;
+        self.v212_bot_crews().apcs && interdiction || self.apcs_assault()
     }
 
     /// Whether the wheel of a vehicle is kept from `actor` because it is the
@@ -105,12 +114,15 @@ impl<W: Write> Engine<W> {
     }
 
     /// `match_configured` says whether bots drive APCs, and which posts each has
-    /// no road to.
+    /// no road to. In Domination it names those without any road, and those
+    /// without one to the bunker line.
     pub(crate) fn describe_bot_apcs(&self, crews: BotCrews, configured: &mut Value) {
         if !crews.apcs {
             return;
         }
-        if self.match_profile().game_type != INTERDICTION_GAME_TYPE {
+        let game_type = self.match_profile().game_type;
+        let assault = game_type == assault::DOMINATION_GAME_TYPE;
+        if game_type != INTERDICTION_GAME_TYPE && !assault {
             configured["v212_bot_apcs"] = json!("not_in_this_mode");
             return;
         }
@@ -135,16 +147,27 @@ impl<W: Write> Engine<W> {
         let posts: Vec<_> = posts
             .flat_map(|config| config.captures().map(|post| post.object_index))
             .collect();
-        let without: Vec<_> = apcs
-            .iter()
-            .filter_map(|&index| {
-                let mut posts = posts.clone();
-                posts.retain(|&post| routes.to(index, Goal::Objective(post)).next().is_none());
-                (!posts.is_empty()).then(|| json!({"vehicle_index":index,"objectives":posts}))
-            })
-            .collect();
         configured["v212_bot_apcs"] = json!("on");
-        configured["apcs_without_route"] = json!(without);
+        if assault {
+            let without = |has: &dyn Fn(u16) -> bool| {
+                let apcs = apcs.iter().copied();
+                json!(apcs.filter(|index| !has(*index)).collect::<Vec<_>>())
+            };
+            let some = |index| routes.of(index).next().is_some();
+            let line = |index| routes.to(index, Goal::BunkerLine).next().is_some();
+            configured["apcs_without_route"] = without(&some);
+            configured["apcs_without_bunker_route"] = without(&line);
+        } else {
+            let without: Vec<_> = apcs
+                .iter()
+                .filter_map(|&index| {
+                    let mut posts = posts.clone();
+                    posts.retain(|&post| routes.to(index, Goal::Objective(post)).next().is_none());
+                    (!posts.is_empty()).then(|| json!({"vehicle_index":index,"objectives":posts}))
+                })
+                .collect();
+            configured["apcs_without_route"] = json!(without);
+        }
         let unusable: Vec<_> = apcs
             .iter()
             .filter_map(|&index| Some((index, self.unusable_vehicle_gun(index)?)))
@@ -166,9 +189,8 @@ impl<W: Write> Engine<W> {
         let mut apcs = Vec::new();
         for vehicle in vehicles.creations() {
             let mut roads = routes.of(vehicle.index);
-            if roads.any(|road| {
-                road.kind == VehicleKind::Apc && matches!(road.goal, Goal::Objective(_))
-            }) && let Some(squad) = self.apc_squad(vehicle.index)
+            if roads.any(|road| road.kind == VehicleKind::Apc && is_a_squads(road.goal))
+                && let Some(squad) = self.apc_squad(vehicle.index)
                 && let Some(current) = self
                     .ground_runtime
                     .as_ref()
@@ -187,9 +209,12 @@ impl<W: Write> Engine<W> {
     }
 
     /// The post the squad of an APC works on, if one of the APC's roads goes
-    /// there.
+    /// there. In Domination where `assault` sends it.
     pub(super) fn apc_goal(&self, vehicle: u16) -> Option<Goal> {
         let squad = self.apc_squad(vehicle)?;
+        if self.apcs_assault() {
+            return self.assault_goal(vehicle, squad);
+        }
         let goal = Goal::Objective(self.bot_squad_current_objective(squad)?);
         self.vehicle_routes.as_ref()?.to(vehicle, goal).next()?;
         Some(goal)
@@ -197,13 +222,17 @@ impl<W: Write> Engine<W> {
 
     /// The roads of a vehicle in the order it tries them: the main one first. An
     /// APC goes round those parked on its main road while they still are, and
-    /// takes one with a vehicle across it last.
+    /// takes one with a vehicle across it last. In Domination it has only those
+    /// with nothing closed ahead.
     pub(super) fn roads_to(&self, vehicle: u16, goal: Goal) -> Vec<&Arc<Route>> {
         let Some(routes) = &self.vehicle_routes else {
             return Vec::new();
         };
         let mut roads: Vec<_> = routes.to(vehicle, goal).collect();
-        if matches!(goal, Goal::Objective(_)) {
+        if self.apcs_assault() {
+            roads.retain(|road| self.leads_on(vehicle, road));
+        }
+        if is_a_squads(goal) {
             let goes_round = |road: &Route| {
                 let mut parked = road.parked.iter();
                 parked.any(|&other| self.stands_at_its_start(other))
@@ -362,7 +391,7 @@ impl<W: Write> Engine<W> {
             let reached = self.bot_vehicles.apcs.reached.get(&index);
             if reached == Some(&(vehicle, goal))
                 || self.is_left(vehicle, goal, now)
-                || self.apc_bots(vehicle, squad) == 0
+                || self.apc_bots(vehicle, squad, goal) == 0
                 || !self.gets_on(index, goal, WORTH_M)
             {
                 continue;
@@ -382,14 +411,18 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    /// The free bots of a squad within reach of its APC.
-    fn apc_bots(&self, vehicle: Key, squad: u16) -> usize {
+    /// How many free bots of a squad within reach of its APC would go with it.
+    fn apc_bots(&self, vehicle: Key, squad: u16, goal: Goal) -> usize {
         let Some(place) = self.current(vehicle).map(|current| current.pose.position) else {
             return 0;
         };
+        let fight = self.fight(vehicle.index, squad, goal);
         let bots = self.bot_registry.bots.iter();
         bots.filter(|(bot, held)| {
-            let near = |at: CharacterPosition| apart(at, place) <= REACH_M;
+            let near = |at: CharacterPosition| {
+                let there = fight.as_ref().is_some_and(|fight| fight.is_nearer(at));
+                apart(at, place) <= REACH_M && !there
+            };
             held.target.squad.squad_index() == squad
                 && held
                     .target
@@ -414,7 +447,7 @@ impl<W: Write> Engine<W> {
             return 0;
         };
         let aboard = self.bots_aboard(index).count();
-        let bots = aboard + crew.walking().len() + self.apc_bots(crew.vehicle, squad);
+        let bots = aboard + crew.walking().len() + self.apc_bots(crew.vehicle, squad, crew.goal);
         let players = self.active.iter().chain(self.peers.values());
         let near = players.filter(|actor| {
             actor.squad_catalog.squad_index() == squad
@@ -479,7 +512,7 @@ impl<W: Write> Engine<W> {
     fn near_the_end(&self, vehicle: u16) -> bool {
         let trip = self.bot_vehicles.trips.get(&vehicle);
         trip.is_some_and(|trip| {
-            matches!(trip.route.goal, Goal::Objective(_))
+            is_a_squads(trip.route.goal)
                 && trip.drive.track().length() - trip.drive.along() <= NEAR_THE_END_M
         })
     }
@@ -522,9 +555,15 @@ impl<W: Write> Engine<W> {
         }
         let ordered = self.follows_order(squad.index);
         let side = self.current_ground_vehicle(index).map(|apc| apc.team);
+        // In Domination something on the way may close, and nobody opens it.
+        let closed = self.road_has_closed(index);
         let open = |goal: Goal| {
-            matches!((goal, side), (Goal::Objective(post), Some(side))
-                if self.objective_open_for(post, side))
+            let theirs = match (goal, side) {
+                (Goal::Objective(post), Some(side)) => self.objective_open_for(post, side),
+                (goal, _) => goal == Goal::BunkerLine,
+            };
+            let leads = drives || !self.roads_to(index, goal).is_empty();
+            theirs && leads && !closed
         };
         // It has rolled past the road it wanted to turn onto.
         if let Some(before) = squad
@@ -535,20 +574,20 @@ impl<W: Write> Engine<W> {
         {
             return self.turn_to(crew, before, None, now, wall);
         }
-        let post = self.bot_squad_current_objective(squad.index);
+        let goal = self.apc_goal(index);
         let stays = squad.off && self.squad_rides(index, squad.index);
         // While something blocks it, turning would only begin the wait again.
         let trip = self.bot_vehicles.trips.get(&index);
         let held = trip.is_some_and(|trip| trip.blocked.is_some());
         let there = !ordered && (held || self.near_the_end(index));
-        if post.map(Goal::Objective) == Some(crew.goal) || stays || there {
+        if !closed && (goal == Some(crew.goal) || stays || there) {
             return Ok(None);
         }
         // One squad's turn changes whenever any post does. What they ride to is
         // still worth it while their side has something to do there.
         let rides_on = squad.off && open(crew.goal) && !ordered;
         let otherwise = (!rides_on).then_some(NO_ROAD);
-        let Some(goal) = self.apc_goal(index) else {
+        let Some(goal) = goal else {
             return Ok(otherwise);
         };
         if !self.gets_on(index, goal, 0.) {
@@ -619,11 +658,7 @@ impl<W: Write> Engine<W> {
             Some((_, quiet)) if !self.bot_gunners.has_target(index) => quiet,
             _ => now,
         };
-        let post = looks.then(|| crew.squad.as_ref().map(|squad| squad.index));
-        let post = post
-            .flatten()
-            .map(|squad| self.bot_squad_current_objective(squad));
-        let moved_on = post.is_some_and(|post| post.map(Goal::Objective) != Some(crew.goal));
+        let moved_on = looks && self.apc_goal(index) != Some(crew.goal);
         let done = gunner.is_none() || moved_on || now.saturating_sub(quiet) >= GUNNER_WAITS;
         if let Some(squad) = &mut crew.squad {
             squad.gunner = gunner.map(|bot| (bot, quiet));
@@ -658,7 +693,7 @@ impl<W: Write> Engine<W> {
 
     /// A trip has come to the end of its road.
     pub(super) fn note_post_reached(&mut self, vehicle: Key, route: &Route) {
-        if matches!(route.goal, Goal::Objective(_)) {
+        if is_a_squads(route.goal) {
             let reached = &mut self.bot_vehicles.apcs.reached;
             reached.insert(vehicle.index, (vehicle, route.goal));
         }

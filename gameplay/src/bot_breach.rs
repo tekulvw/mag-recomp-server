@@ -353,6 +353,30 @@ impl Book {
                 .map(|&(_, target)| target)
         })
     }
+    #[cfg(test)]
+    pub(crate) fn set_lanes_for_test(&mut self, lanes: Vec<Lane>, assigned: &[(u16, u16, u16)]) {
+        self.plan = Some(std::sync::Arc::new(Plan { lanes }));
+        let assigned = assigned.iter();
+        self.assigned = assigned
+            .map(|&(squad, lane, defence)| (squad, (lane, defence)))
+            .collect();
+    }
+    /// The outermost bunker of the lane this objective is a capture of, unless it
+    /// counts as broken.
+    pub(crate) fn first_bunker(&self, capture: u16) -> Option<u16> {
+        let mut lanes = self.plan.as_ref()?.lanes.iter();
+        let lane = lanes.find(|lane| lane.captures.contains(&capture))?;
+        let mut defences = lane.defences.iter();
+        let bunker = defences.find(|defence| defence.kind == Kind::Bunker)?;
+        (!self.broken.contains_key(&bunker.objective)).then_some(bunker.objective)
+    }
+    /// Whether this objective is a defence of some lane.
+    pub(crate) fn is_defence(&self, objective: u16) -> bool {
+        let lanes = self.plan.iter().flat_map(|plan| &plan.lanes);
+        lanes
+            .flat_map(|lane| &lane.defences)
+            .any(|defence| defence.objective == objective)
+    }
     /// The defences attacking squads work now.
     pub(crate) fn attacked(&self) -> BTreeSet<u16> {
         let mut attacked = self.jobs.worked();

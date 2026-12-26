@@ -22,7 +22,8 @@
 //! bot drives it down its prepared way aside, once, unless players have it or
 //! may still want it.
 //!
-//! In Interdiction the crews are squads with their own APC (see `apcs`).
+//! In Interdiction and Domination the crews are squads with their own APC (see
+//! `apcs`).
 use super::{
     apcs::Squad,
     blocked::FREE_AHEAD_M,
@@ -213,6 +214,7 @@ impl VehicleCrew {
         let to = match self.goal {
             Goal::Aside => "aside",
             Goal::Objective(_) => "post",
+            Goal::BunkerLine => "bunker_line",
             _ => "delivery",
         };
         let mut row = json!({"op":"bot_vehicle_crew","event":event,
@@ -715,7 +717,7 @@ impl<W: Write> Engine<W> {
     fn ordered_away(&self, bot: u16, goal: Goal) -> Option<u16> {
         let squad = self.bot_registry.bots.get(&bot)?.target.squad.squad_index();
         // Its squad's order is what an APC goes by.
-        if !self.follows_order(squad) || matches!(goal, Goal::Objective(_)) {
+        if !self.follows_order(squad) || apcs::is_a_squads(goal) {
             return None;
         }
         let orders = &self.bot_registry.director.squad_orders;
@@ -973,6 +975,8 @@ impl<W: Write> Engine<W> {
     ) -> Option<(Crew, CharacterPosition)> {
         self.bot_vehicles.unfit.retain(|_, until| now < *until);
         let vehicle = self.current_ground_vehicle(crew.vehicle.index)?;
+        let ours = crew.squad.as_ref();
+        let fight = ours.and_then(|ours| self.fight(crew.vehicle.index, ours.index, crew.goal));
         let bots = self.bot_registry.bots.iter();
         let mut choices: Vec<_> = bots
             .filter_map(|(&bot, held)| {
@@ -980,9 +984,13 @@ impl<W: Write> Engine<W> {
                 if squad.team() != vehicle.team || held.target.faction != vehicle.faction {
                     return None;
                 }
-                let away = apart(held.target.runtime?.position, vehicle.position);
+                let at = held.target.runtime?.position;
+                if fight.as_ref().is_some_and(|fight| fight.is_nearer(at)) {
+                    return None;
+                }
+                let away = apart(at, vehicle.position);
                 let other = |ours: &Squad| ours.index != squad.squad_index();
-                if away > crew.reach()[0] || crew.squad.as_ref().is_some_and(other) {
+                if away > crew.reach()[0] || ours.is_some_and(other) {
                     return None;
                 }
                 let generation = free_for_crew(held)?;

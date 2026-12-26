@@ -6,8 +6,8 @@ its bunker; later ones walk there. Players always come first: a bot gives its se
 any player who could have it.
 
 In Acquisition, bots can also crew the Escorts their side has captured and drive them to
-their delivery, and in Interdiction the bots of a squad drive the APC they spawn at to the
-post they work on ([Bots in vehicles](#bots-in-vehicles)). The three are switched on
+their delivery. In Interdiction and Domination the bots of a squad drive the squad's APC to
+where the squad fights ([Bots in vehicles](#bots-in-vehicles)). The three are switched on
 separately and share the bots: one at a gun, or on its way there, is never called to a
 vehicle, and one of a vehicle's crew never to a gun.
 
@@ -471,9 +471,9 @@ but a gun no bot can fire.
 
 Bots get into the Escorts their side has captured
 ([Bots crew the Escorts they capture](#bots-crew-the-escorts-they-capture)) and in Interdiction
-into their squad's APC ([Bots drive their squad's APC](#bots-drive-their-squads-apc)). In
-Acquisition they get into an APC only to clear it off an Escort's road. In Domination they
-drive none yet. The test-only placement file can put them in either.
+and Domination into their squad's APC
+([Bots drive their squad's APC](#bots-drive-their-squads-apc)). In Acquisition they get into an
+APC only to clear it off an Escort's road. The test-only placement file can put them in either.
 This is what the server does with a bot in a vehicle. It has synthetic tests and headless
 runs on real maps **(not confirmed)** in a real game.
 
@@ -562,10 +562,11 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 
 ### Bots drive their squad's APC
 
-In Interdiction, with `MAG_GAMEPLAY_V212_BOT_CREWS=apcs` (or `turrets,apcs`). It needs the
-vehicle collision rules, as `escorts` does. **(not confirmed)** in a real game: it has synthetic
-tests and headless runs on real maps. `apcs` is accepted in every mode. **In Domination bots do
-not crew the APCs yet**, and `match_configured` says `not_in_this_mode`.
+In Interdiction and Domination, with `MAG_GAMEPLAY_V212_BOT_CREWS=apcs` (or `turrets,apcs`). It
+needs the vehicle collision rules, as `escorts` does. **(not confirmed)** in a real game: it has
+synthetic tests and headless runs on real maps. `apcs` is accepted in every mode; in the others
+`match_configured` says `not_in_this_mode`. This is what bots do in Interdiction.
+[In Domination](#in-domination) they go elsewhere and do the rest in the same way.
 
 - **Only the squad that spawns at an APC crews it**, with all its free bots within 60 m whose way
   to it is no longer than 90 m. One drives, one takes the gun, the others ride along. A place
@@ -599,18 +600,41 @@ not crew the APCs yet**, and `match_configured` says `not_in_this_mode`.
 - **You begin your life in the moving APC** if it is your spawn point, and get a bot's place if it
   is full.
 - **Only the squad that spawns at it gets its wheel.** The 2.12 client offers it to nobody else, and
-  with `apcs` the server refuses it to others in Interdiction
+  with `apcs` the server refuses it to others in Interdiction and Domination
   (`ground_wheel_of_another_squad`). Other squads can still ride along.
+
+#### In Domination
+
+**(not confirmed)** in a real game. Only the attackers have APCs. The defenders' trucks have no
+seats, and bots leave them alone.
+
+- **To the bunker line first.** The crew stops there while the outermost bunker of the squad's
+  lane stands, or while the squad has one of the lane's defences to break
+  ([bot-breach-order.md](bot-breach-order.md)).
+- **Then to an objective** their side has something to do at: the squad's own if an open road leads
+  there, else the one with the shortest open road. Without any, to the bunker line as well.
+- **A player leader's order comes first.** The APC goes to what is ordered. If the road there is
+  closed, or a defence of a lane is ordered, it goes to the bunker line. If no road leads there at
+  all it stays, and the squad walks.
+- **No APC waits for a gate or a bridge**, and no bot opens one for it. A road counts only if every
+  gate ahead is gone and every bridge ahead stands. Some bunker lines have two roads: an open one
+  that ends short of the line, and one through a gate. The second is taken once the gate is gone.
+  When the road closes on the way, the APC turns onto another one if it can. Otherwise the crew
+  gets out and walks.
+- **Bots that stand nearer to the fight than the road ends** do not come back for the APC. The
+  others of their squad take it without them.
+- **It stops 1 m before the end of its prepared road**, because the front would touch a wall or a
+  bunker at the end of some.
 
 In the records, `bot_vehicle_crew` has an `event`:
 
 | `event` | |
 |---|---|
-| `called` | the vehicle has a crew from now on; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), or `aside` for an APC on an Escort's road |
+| `called` | the vehicle has a crew from now on; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), `bunker_line` for one in Domination, or `aside` for an APC on an Escort's road |
 | `assigned` | a bot walks to it, with `route_m` |
 | `boarded`, `complete` | a bot got in; all places are filled, `after_ms` it was called |
 | `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended`, a reason of `gives_up` and others |
-| `new_post` | the APC goes to another post from now on, `objective` |
+| `new_post` | the APC goes to another post (`objective`) or to the bunker line from now on, or takes another road there because its own has closed |
 | `road` | `closed_by` is what closes its main road, or `null` |
 | `refused` | a bot could not change its seat; `code` says why |
 | `steps_aside` | a bot on foot is sent out of the vehicle's way |
@@ -856,3 +880,21 @@ within 60 m of an APC, so crews had 1 to 4 bots on average and most bots walked.
 stood for more than 36 s. Nobody was run over or shot by their own side. Both sides held posts in
 every match. `bots.vehicles` cost 0.02 to 0.13 ms on average, 0.11 to 0.65 ms in the 99th percentile
 and 2.9 ms at most.
+
+Nine headless Domination matches of 900 s on three maps with `turrets,apcs`, bots only, against nine
+with `turrets`:
+
+| Map | Rides | Arrived |
+|---|---|---|
+| Baku | 6 | 6 |
+| Canal | 13 | 13 |
+| Unalaska | 0 | 0 |
+
+**Bots ride rarely.** They start their lives on foot, most of them farther than 60 m from their
+APC, and seldom come back to it later: all but one of the 19 rides began in the first minute. On
+Unalaska none came near an APC with an open road. In the median the attackers' first capture and
+the bots' first objective came at about the same time as on foot, no more than the spread between
+matches apart. **The APCs did not make the attack faster.** Nobody was run over or shot by their own
+side, no APC with a crew stood for more than 15 s, and the defenders took captures back in every
+match. `bots.vehicles` cost 0.03 ms on average on the maps with rides, 0.18 to 0.24 ms in the 99th
+percentile and 2.3 ms at most.
