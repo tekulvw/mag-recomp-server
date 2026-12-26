@@ -664,15 +664,7 @@ fn a_joiners_ground_vehicle_creation_is_not_sent_to_a_bunker_gunner_or_a_driver(
     gunner.mounted_bunker = Some(0);
     gunner.mounted_seat = Some(0);
     ready_on_foot(&mut engine, 1, 20);
-    engine.active.as_mut().unwrap().tracking.server_position(
-        CharacterPosition {
-            x: 100.,
-            y: 3.,
-            z: 100.,
-        },
-        player_tracking::PositionOrigin::ServerSpawn,
-        760,
-    );
+    on_foot_at_apcs(&mut engine, 760);
     assert!(!ground_seat_event(&mut engine, true, 0x0100_0000, 0, 1, 770).is_empty());
     assert_eq!(engine.ground_driver_owner(0), Some(1));
 
