@@ -1,6 +1,7 @@
 //! SYNTHETIC checks of Interdiction's opt-in APC insertions: loading, the
 //! wreck and respawn wave, and blasts. Every shape and number is invented.
 use super::*;
+use crate::spawn_progression::tests::ground_vehicle_runtime::ground_deploy_screen::client_ready;
 use crate::{
     acquisition_ground_runtime::Vehicle, dynamic_collision::Catalog,
     dynamic_collision_runtime::RuntimeBindings, match_profiles::Registry, retail_build::V212,
@@ -410,19 +411,6 @@ fn a_destroyed_apc_blasts_wrecks_and_returns_with_its_teams_wave() {
     assert!(!records(&engine, "interdiction_ground_update").is_empty());
 }
 
-/// The client's own message as it goes to its deploy screen, or returns.
-fn client_ready(engine: &mut Engine<Vec<u8>>, ready: bool, now: u64) {
-    let mut bytes = engine
-        .wire_profile
-        .wire_message_type(0x0005)
-        .to_be_bytes()
-        .to_vec();
-    bytes.push(u8::from(ready) << 7);
-    crate::spawn_progression::dispatch(engine, &bytes, now).unwrap();
-    let actor = engine.active.as_ref().unwrap();
-    assert_eq!(actor.ready_for_updates, ready);
-}
-
 /// What a client shows of one vehicle: its state and health, kept up to date
 /// with the ground updates it is sent.
 struct Shown {
@@ -510,23 +498,6 @@ fn holding_vehicles(engine: &mut Engine<Vec<u8>>) -> Shown {
         actor.ground_vehicle_batch = batches;
         actor.pending_shared.clear();
         actor.state_frames.clear();
-    }
-    let actor = engine.active.as_mut().unwrap();
-    if actor.claimed.is_none() {
-        actor.claimed = Some(crate::Claimed {
-            wire: vec![],
-            np_identity: [0; 36],
-            game_info: protocol::GameInfo {
-                client_index: 0,
-                level_name: MAP.into(),
-                start_time_ms: 0,
-                attacking_faction: 1,
-                defending_faction: 0,
-                maximum_points: [1000, 1000],
-                current_points: [1000, 1000],
-                game_type: 4,
-            },
-        });
     }
     let vehicle = apc(engine, 1);
     Shown {
@@ -621,26 +592,31 @@ fn damage_during_a_long_deploy_screen_arrives_once_and_does_not_evict() {
     assert_eq!(shown.updates, 1);
 }
 
-/// A client that holds none of the list yet gets the current state in it.
+/// A client that holds none of the list yet is treated the same: other changes
+/// may already wait in its queue, which it gets after the list.
 #[test]
 fn ground_updates_wait_for_the_clients_creation_list() {
     let world = World::new();
     let mut engine = started(&world);
     run(&mut engine, 100, 1000);
-    holding_vehicles(&mut engine);
+    let mut shown = holding_vehicles(&mut engine);
+    let vehicle = SIDES[1].0;
     client_ready(&mut engine, false, 1000);
     engine.active.as_mut().unwrap().ground_vehicle_batch = 0;
     for fields in [1 << 5, 1 << 18] {
         let ground = engine.ground_runtime.as_ref().unwrap();
         let packet = engine
-            .encode_ground_changes(ground, &[(SIDES[1].0, fields)].into(), at(1100))
+            .encode_ground_changes(ground, &[(vehicle, fields)].into(), at(1100))
             .unwrap()
             .unwrap();
         engine.broadcast_ground_packet(packet);
     }
     let actor = engine.active.as_ref().unwrap();
-    assert!(actor.pending_shared.is_empty());
-    assert!(actor.missed_ground_damage.is_empty());
+    assert_eq!(actor.pending_shared.len(), 1);
+    assert_eq!(actor.missed_ground_damage, [vehicle].into());
+    client_ready(&mut engine, true, 1200);
+    shown.drain(&mut engine, vehicle);
+    assert_eq!(shown.updates, 0);
 }
 
 #[test]

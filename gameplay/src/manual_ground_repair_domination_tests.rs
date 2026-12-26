@@ -348,6 +348,34 @@ fn domination_ground_repair_record_failure_preserves_hp_and_publications() {
     );
 }
 
+/// Commits a Domination tick whose effects are these updates.
+fn commit_packets(engine: &mut Engine<Vec<u8>>, now: Duration, packets: &[Vec<u8>]) {
+    // The objective runtime keeps the spawns it was made with.
+    let spawns = std::mem::replace(&mut engine.spawn_catalog, repair_fixture().spawn_catalog);
+    let mut world = engine.domination_gameplay.take().unwrap();
+    engine
+        .commit_domination_gameplay(
+            &mut world.runtime,
+            now,
+            1,
+            Default::default(),
+            |_, _, runtime, frame| {
+                Ok((
+                    runtime.stage_mission_start(frame, ())?,
+                    crate::domination_gameplay_engine::EffectsCommit {
+                        audit: Vec::new(),
+                        messages: Vec::new(),
+                        packets: packets.to_vec(),
+                        install: |_: &mut Engine<Vec<u8>>| {},
+                    },
+                ))
+            },
+        )
+        .unwrap();
+    engine.domination_gameplay = Some(world);
+    engine.spawn_catalog = spawns;
+}
+
 #[test]
 fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
     let mut engine = fixture(1, 0);
@@ -394,40 +422,23 @@ fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
         helo_burning.clone(),
     ];
 
-    // The objective runtime keeps the spawns it was made with.
-    engine.spawn_catalog = repair_fixture().spawn_catalog;
-    let mut world = engine.domination_gameplay.take().unwrap();
-    engine
-        .commit_domination_gameplay(
-            &mut world.runtime,
-            now,
-            1,
-            Default::default(),
-            |_, _, runtime, frame| {
-                Ok((
-                    runtime.stage_mission_start(frame, ())?,
-                    crate::domination_gameplay_engine::EffectsCommit {
-                        audit: Vec::new(),
-                        messages: Vec::new(),
-                        packets: packets.clone(),
-                        install: |_: &mut Engine<Vec<u8>>| {},
-                    },
-                ))
-            },
-        )
-        .unwrap();
+    commit_packets(&mut engine, now, &packets);
     // The ready client gets each packet, in order.
     assert_eq!(engine.active.as_ref().unwrap().pending_shared, packets);
     let away = &engine.peers[&away];
     assert_eq!(
         away.pending_shared,
-        [other.clone(), state, helo_state.clone()]
+        [other.clone(), state.clone(), helo_state.clone()]
     );
     assert_eq!(away.missed_ground_damage, [0].into());
     assert_eq!(away.missed_helo_damage, [3].into());
-    // Without any of the creation list, the client gets the state in it.
-    let loading = &engine.peers[&loading];
-    assert_eq!(loading.pending_shared, [other, helo_state, helo_burning]);
-    assert!(loading.missed_ground_damage.is_empty());
-    assert!(loading.missed_helo_damage.is_empty());
+    // Without any of the creation list it is the same, for the changes already
+    // in its queue.
+    let waiting = &engine.peers[&loading];
+    assert_eq!(
+        waiting.pending_shared,
+        [other, state, helo_state, helo_burning]
+    );
+    assert_eq!(waiting.missed_ground_damage, [0].into());
+    assert!(waiting.missed_helo_damage.is_empty());
 }

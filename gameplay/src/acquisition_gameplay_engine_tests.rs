@@ -1035,8 +1035,6 @@ fn engine_acquisition_apc_bullet_preserves_native_vehicle_damage_transaction() {
     assert_eq!(e.ground_runtime, before);
     assert_eq!(e.active.as_ref().unwrap().pending_shared.len(), queue);
     let mut e = ground_firearm_fixture_with_reinforcement(20., false, true);
-    e.active.as_mut().unwrap().ground_vehicle_batch =
-        e.ground_vehicles.as_ref().unwrap().batch_count();
     dispatch(&mut e, &apc, 3300).unwrap();
     let damage = e
         .ground_runtime

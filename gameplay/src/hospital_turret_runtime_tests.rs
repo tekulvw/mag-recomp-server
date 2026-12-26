@@ -322,7 +322,6 @@ fn indexed_hospital_aim_reserves_space_for_same_update_grenade_damage() {
 
     let mut peer = fixture().active.take().unwrap();
     peer.reservation.id = "synthetic-hospital-grenade-subscriber".into();
-    peer.ground_vehicle_batch = engine.ground_vehicles.as_ref().unwrap().batch_count();
     peer.reservation.player = 1;
     peer.pending_shared
         .resize(crate::multiplayer::MAX_SHARED_QUEUE - 1, vec![0]);

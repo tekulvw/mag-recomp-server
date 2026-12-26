@@ -1801,14 +1801,16 @@ impl<W: Write> Engine<W> {
             recipient.queue_shared(packet.clone());
         }
     }
-    /// Ground vehicle updates. A client's creation list is sent once, so one
-    /// that has begun to receive it needs every later change, on its deploy
-    /// screen (`ready_for_updates` false) too. The queue drains only once the
-    /// client is ready and holds the whole list.
+    /// Ground vehicle updates. A client's creation list is sent once, so it
+    /// needs every later change, on its deploy screen (`ready_for_updates`
+    /// false) too. The queue drains only once the client is ready and holds the
+    /// whole list.
     ///
-    /// A client without any of the list gets none of them, ready or not: the
-    /// list carries the state at the time it is sent. An update queued before
-    /// it would drain after it and put back an older value.
+    /// A client without any of the list is no exception, although the list
+    /// carries the state at the time it is sent. Rocket hits, driving and seat
+    /// changes are queued for it by other senders and drain after the list. The
+    /// changes from here must follow them, or the client would end on an older
+    /// value.
     ///
     /// Damage alone can change on every world tick (a burning vehicle), which
     /// would fill the queue of a client that stays on its deploy screen. Only
@@ -1820,7 +1822,7 @@ impl<W: Write> Engine<W> {
             .peers
             .values_mut()
             .chain(self.active.iter_mut())
-            .filter(|a| a.initial_objects.is_some() && a.ground_vehicle_batch > 0)
+            .filter(|a| a.initial_objects.is_some())
         {
             match &damaged {
                 _ if recipient.ready_for_updates => recipient.queue_shared(packet.clone()),

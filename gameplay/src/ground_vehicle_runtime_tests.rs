@@ -1784,6 +1784,6 @@ fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
     );
 }
 #[path = "ground_deploy_screen_tests.rs"]
-mod ground_deploy_screen;
+pub(crate) mod ground_deploy_screen;
 #[path = "owner_movement_engine_tests.rs"]
 mod owner_movement_engine;
