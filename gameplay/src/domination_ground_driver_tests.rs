@@ -572,5 +572,111 @@ fn an_apc_that_no_squad_spawns_at_seats_anyone_on_its_side() {
     );
 }
 
+/// One client packet through the whole request path, where shared packets are
+/// relayed to the other players.
+fn client_packet(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    wire: &[u8],
+    now_ms: u64,
+) -> Vec<OutboundMessage> {
+    let response = engine.handle(
+        Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: format!("synthetic-packet-{player}-{now_ms}"),
+            reservation_id: format!("synthetic-reservation-{player:04}"),
+            world_id: 1,
+            player_id: player,
+            transport: Transport::Udp,
+            direction: Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: protocol::encode_hex(wire),
+        },
+        Duration::from_millis(now_ms),
+        1,
+    );
+    assert!(response.ok, "{:?}", response.error);
+    response.messages
+}
+
+/// A joiner's ground vehicle list is a creation (`active` with a type token).
+/// A 2.12 client that already holds those vehicles and Turrets destroys them on
+/// a second creation. Its Turret slots also name the client's own turret
+/// entities, so a bunker gunner loses the gun, and a driver's vehicle is put
+/// back where the server last had it. Later vehicle updates stay shared.
+#[test]
+fn a_joiners_ground_vehicle_creation_is_not_sent_to_a_bunker_gunner_or_a_driver() {
+    const GUNNER: &str = "synthetic-reservation-0000";
+    const DRIVER: &str = "synthetic-reservation-0001";
+    const JOINER: &str = "synthetic-reservation-0002";
+    let mut engine = driver_engine(0);
+    let profile = engine.wire_profile;
+    ready_on_foot(&mut engine, 0, 10);
+    let gunner = engine.active.as_mut().unwrap();
+    gunner.mounted_bunker = Some(0);
+    gunner.mounted_seat = Some(0);
+    ready_on_foot(&mut engine, 1, 20);
+    engine.active.as_mut().unwrap().tracking.server_position(
+        CharacterPosition {
+            x: 100.,
+            y: 3.,
+            z: 100.,
+        },
+        player_tracking::PositionOrigin::ServerSpawn,
+        760,
+    );
+    assert!(!ground_seat_event(&mut engine, true, 0x0100_0000, 0, 1, 770).is_empty());
+    assert_eq!(engine.ground_driver_owner(0), Some(1));
+
+    // Every object update in a response, by recipient.
+    let updates = |messages: &[OutboundMessage], id: &str| -> Vec<u32> {
+        messages
+            .iter()
+            .filter(|message| message.reservation_id == id)
+            .filter_map(|message| {
+                let wire = protocol::decode_hex(&message.payload_hex);
+                let update = ObjectUpdate::decode_with_profile(&wire, profile).ok()?;
+                Some(update.header.object_type_mask)
+            })
+            .collect()
+    };
+    // Settle what the two are still owed before the join.
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.pending_shared.clear();
+    }
+
+    reserve_faction(&mut engine, 2, 1);
+    let joiner = engine.active.as_mut().unwrap();
+    ready(joiner);
+    joiner.life = CharacterLife::Alive {
+        generation: 1,
+        health_quarter_points: 400,
+    };
+    let empty = ObjectUpdate {
+        header: UpdateHeader {
+            sequence: 1,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 0,
+            timestamp_ms: 800,
+        },
+        wire: &[],
+    }
+    .encode_empty_with_profile(profile)
+    .unwrap();
+    let messages = client_packet(&mut engine, 2, &empty, 800);
+    assert_eq!(updates(&messages, JOINER), [1 << 1]);
+    for held in [GUNNER, DRIVER] {
+        assert_eq!(updates(&messages, held), [0u32; 0], "{held}");
+        assert!(engine.peers[held].pending_shared.is_empty(), "{held}");
+    }
+
+    // The driver's vehicle still moves for the gunner.
+    let report = ground_driver_relay(profile, 0, 40, 3232);
+    let messages = client_packet(&mut engine, 1, &report, 870);
+    assert_eq!(updates(&messages, GUNNER), [1 << 1]);
+}
+
 #[path = "vehicle_collision_tests.rs"]
 mod vehicle_collision;
