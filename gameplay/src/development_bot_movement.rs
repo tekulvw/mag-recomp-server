@@ -883,6 +883,40 @@ impl Target {
             1.,
         )
     }
+    /// As `begin_registry_move`, but a way longer than `longest_m` is refused,
+    /// and planning ends as soon as that is certain.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn begin_registry_move_within(
+        &mut self,
+        mesh: Arc<navmesh::NavMesh>,
+        map: &str,
+        movement: BotMove,
+        now: Duration,
+        health: u16,
+        rules: Option<&fall_damage::Rules>,
+        longest_m: f64,
+    ) -> Result<(), &'static str> {
+        let runtime = self.runtime.ok_or("bot_not_spawned")?;
+        movement.validate()?;
+        let (from, to) = (point(runtime.position), point(movement.destination));
+        let route = match rules {
+            Some(rules) => mesh.route_with_drops_within(from, to, 5.0, rules, health, longest_m),
+            None if mesh.artifact().drop_links.is_empty() => {
+                mesh.route_within(from, to, 5.0, false, Some(longest_m))
+            }
+            None => return Err("bot_navmesh_fall_rules_required"),
+        };
+        let navigation =
+            NavigationMove::from_navmesh_route(mesh, map, &movement, route, Some(192.), None)?;
+        self.prepare_registry_move(
+            movement,
+            navigation,
+            now,
+            format!("population-{}-{}", self.object_index, runtime.generation),
+        )?
+        .install(self);
+        Ok(())
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin_registry_move_with_drop_costs(
         &mut self,
@@ -2539,8 +2573,24 @@ impl NavigationMove {
             mesh.route(point(start), point(movement.destination), 5.0)
         } else {
             return Err("bot_navmesh_fall_rules_required");
+        };
+        let tolerance = goal_tolerance;
+        Self::from_navmesh_route(mesh, map_name, movement, route, segment_limit, tolerance)
+    }
+
+    /// The move along `route`, or why there is none.
+    fn from_navmesh_route(
+        mesh: Arc<navmesh::NavMesh>,
+        map_name: &str,
+        movement: &BotMove,
+        route: Result<navmesh::Route, navmesh::Error>,
+        segment_limit: Option<f64>,
+        goal_tolerance: Option<f64>,
+    ) -> Result<Self, &'static str> {
+        if mesh.artifact().map_name != map_name {
+            return Err("bot_navmesh_map_mismatch");
         }
-        .map_err(|e| e.0)?;
+        let route = route.map_err(|e| e.0)?;
         if route.status != navmesh::Status::Complete {
             return Err(match route.status {
                 navmesh::Status::Partial => "bot_navmesh_partial",

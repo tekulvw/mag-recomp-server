@@ -65,6 +65,10 @@ pub const WIDE_BAKE_CONFIG: &str = "tiled-v4-tile512-border9-tiles512-polys8192-
 /// Polygons, and straight-path points, one route may carry. A direct search
 /// still stops at 1,024; staged routes over long distances use the rest.
 pub const MAX_ROUTE_CORRIDOR: usize = 4096;
+/// No route is as short as the caller asked for.
+pub(crate) const TOO_LONG: &str = "navmesh_route_too_long";
+/// Lengths this close are equal: they were added up in another order.
+pub(crate) const ROUNDING_M: f64 = 1e-6;
 pub const MAX_ARTIFACT_BYTES: u64 = 32 * 1024 * 1024;
 /// Binary cap for the 512-tile wide runtime formats (v4 and v5).
 pub const MAX_WIDE_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
@@ -355,6 +359,29 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 fn err<T>(reason: &'static str) -> Result<T, Error> {
     Err(Error(reason))
+}
+/// How long the way over `points` is, heights left out.
+pub(crate) fn horizontal_m(points: &[Point]) -> f64 {
+    points
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
+        .sum()
+}
+/// What this thread's route searches looked at: polygons, and cells beside
+/// structures.
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+    thread_local! {
+        static NODES: Cell<u32> = const { Cell::new(0) };
+    }
+    pub(crate) fn add(nodes: u32) {
+        NODES.with(|sum| sum.set(sum.get() + nodes));
+    }
+    /// The nodes since the last call.
+    pub(crate) fn take() -> u32 {
+        NODES.with(|sum| sum.take())
+    }
 }
 pub fn sha256(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -1414,6 +1441,19 @@ impl NavMesh {
         goal_radius: f64,
         beside: bool,
     ) -> Result<Route, Error> {
+        self.route_within(start, goal, goal_radius, beside, None)
+    }
+    /// As `route_to`. A route longer than `longest_m` is an
+    /// error (`TOO_LONG`), and the work ends as soon as that is certain; a
+    /// route within it is the one found without a limit.
+    pub(crate) fn route_within(
+        &self,
+        start: Point,
+        goal: Point,
+        goal_radius: f64,
+        beside: bool,
+        longest_m: Option<f64>,
+    ) -> Result<Route, Error> {
         if !valid_point(start)
             || !valid_point(goal)
             || !goal_radius.is_finite()
@@ -1444,6 +1484,10 @@ impl NavMesh {
         let mut nr = 0;
         let mut nodes = 0;
         let mut stages = 0;
+        let mut looked = 0;
+        if longest_m.is_some_and(|longest| longest <= 0.) {
+            return err(TOO_LONG);
+        }
         // Placed structures gate the route, unless it starts in a structure's
         // enclosed room: a life started there walks out through the walls.
         let gates = self.gate_state()?;
@@ -1469,8 +1513,13 @@ impl NavMesh {
                 &mut nodes,
                 &mut stages,
                 c_int::from(native.is_some()) | (c_int::from(beside) << 1),
+                longest_m.map_or(0., |longest| longest as f32),
+                &mut looked,
             )
         };
+        let nodes = nodes.max(0) as u32 + looked.max(0) as u32;
+        #[cfg(test)]
+        work::add(nodes);
         let status = match status {
             0 => Status::Complete,
             1 => Status::Partial,
@@ -1478,6 +1527,7 @@ impl NavMesh {
             3 => Status::OutOfNodes,
             4 => Status::InvalidStart,
             5 => Status::InvalidGoal,
+            7 => return err(TOO_LONG),
             _ => return err("navmesh_query_failed"),
         };
         let limit = MAX_ROUTE_CORRIDOR as c_int;
@@ -1495,6 +1545,11 @@ impl NavMesh {
         }
         drop(h);
         refs.truncate(nr as usize);
+        // Going round structures only makes it longer.
+        let spare_m = longest_m.map(|longest| longest - horizontal_m(&waypoints));
+        if status == Status::Complete && spare_m.is_some_and(|spare| spare < -ROUNDING_M) {
+            return err(TOO_LONG);
+        }
         // Placed structures inside a corridor polygon: steer around them.
         // One that starts in an enclosed room only keeps off their holes.
         let waypoints = match &gates.snapshot {
@@ -1505,6 +1560,7 @@ impl NavMesh {
                 waypoints,
                 &refs,
                 snapshot.is_some(),
+                spare_m.filter(|_| status == Status::Complete),
             )?,
             None => waypoints,
         };
@@ -1513,10 +1569,7 @@ impl NavMesh {
             .filter(|poly| self.placed_floor_polys.contains(poly))
             .map(|&poly| (poly, gates.floor_state(poly)))
             .collect();
-        let length_m = waypoints
-            .windows(2)
-            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
-            .sum();
+        let length_m = horizontal_m(&waypoints);
         let waypoint_count = waypoints.len();
         Ok(Route {
             format: "mag_navmesh_route_v1".into(),
@@ -1534,7 +1587,7 @@ impl NavMesh {
             waypoint_drop_ids: vec![None; waypoint_count],
             predicted_remaining_health: None,
             query_us: began.elapsed().as_micros().min(u64::MAX as u128) as u64,
-            search_nodes: nodes.max(0) as u32,
+            search_nodes: nodes,
             stages: stages.max(0) as u32,
             placed_floors,
         })

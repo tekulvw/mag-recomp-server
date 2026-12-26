@@ -2,7 +2,10 @@
 //! on the straight road of the trips' tests, with an invented trigger box at
 //! its end.
 use super::*;
-use crate::{bot_vehicles::crews::Duty, vehicle_driving::CREEP_MPS};
+use crate::{
+    bot_vehicles::crews::{CREW_REACH_M, Duty},
+    vehicle_driving::CREEP_MPS,
+};
 
 #[path = "bot_vehicles_blocked_tests.rs"]
 mod blocked;
@@ -238,6 +241,36 @@ fn walkable_on(engine: World, xs: &[f64], zs: &[f64], without: &[(usize, usize)]
     .unwrap();
     let mesh = navmesh::NavMesh::load(artifact, world.source_sha256(), engine.map_name()).unwrap();
     engine.with_navmesh_world(mesh)
+}
+
+#[test]
+fn a_walk_is_planned_up_to_the_limit_and_refused_beyond_it() {
+    // A cut across the floor makes the bot walk round its end.
+    let plan = |end: f64, longest: f64| {
+        let (engine, bots) = camp(&[(1, 85., 85.)]);
+        let engine = walkable_on(
+            engine,
+            &[41., end, 259.],
+            &[71., 100., 104., 129.],
+            &[(0, 1)],
+        );
+        let to = CharacterPosition {
+            x: 85.,
+            y: FLOOR,
+            z: 120.,
+        };
+        let walk = engine.plan_bot_walk(bots[0], to, longest, at(START_MS));
+        walk.map(|(target, long)| (target.registry_route().unwrap().waypoints.clone(), long))
+    };
+    let (way, long) = plan(155., 1000.).unwrap();
+    assert!((140. ..150.).contains(&long), "{long}");
+    for limit in [CREW_REACH_M, long] {
+        assert_eq!(plan(155., limit), Ok((way.clone(), long)));
+    }
+    assert!(plan(155., long - 0.01).is_err());
+    let (_, long) = plan(165., 1000.).unwrap();
+    assert!((150. ..170.).contains(&long), "{long}");
+    assert_eq!(plan(165., CREW_REACH_M), Err(navmesh::TOO_LONG));
 }
 
 #[test]

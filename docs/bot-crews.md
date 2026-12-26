@@ -419,8 +419,11 @@ percentile and 3 ms at most.
 Vehicles were given up only in runs on the same maps in which bots were kept from breaking
 obstacles or from moving parked APCs. There each stood for 30 s, and its bots came back about
 every two to four minutes. With all Escorts captured in the first seconds, single ticks cost up
-to 20 ms while crews were being called (22 to 76 ticks over 1 ms in each run); why was not
-examined.
+to 20 ms while crews were being called (22 to 76 ticks over 1 ms in each run). That was the
+planning of walks to a vehicle, mostly of ones refused for being longer than 150 m. Planning now
+ends as soon as a walk is sure to be too long: over 66 such walks on three maps it took a fifth
+of the time, and all 160 walks planned came out the same. A walk that is short enough costs what
+it did, up to 8 ms if it leads round placed structures.
 
 How many guns bots reach on the real maps, and how long they take: not measured
 yet.

@@ -40,7 +40,7 @@ const PASSENGERS: usize = 2;
 /// How often it looks for bots, roads and what stands on them.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// Bots farther away than this, or with a longer way, are not sent.
-const CREW_REACH_M: f64 = 150.;
+pub(super) const CREW_REACH_M: f64 = 150.;
 /// A bot this near its squad's objective is at it.
 const AT_OBJECTIVE_M: f64 = 30.;
 /// It boards this near the body, or this near the place it was sent to.
@@ -1006,7 +1006,7 @@ impl<W: Write> Engine<W> {
         let slot = config.and_then(|config| config.slots.get(held.slot));
         let mut target = held.target.clone();
         target.stop_registry_move();
-        target.begin_registry_move(
+        target.begin_registry_move_within(
             mesh,
             self.map_name(),
             BotMove {
@@ -1020,6 +1020,7 @@ impl<W: Write> Engine<W> {
             now,
             held.health,
             self.fall_damage_rules.as_ref(),
+            longest_m,
         )?;
         let route = target.registry_route().ok_or("no_route")?;
         let route_m = route.length_m;

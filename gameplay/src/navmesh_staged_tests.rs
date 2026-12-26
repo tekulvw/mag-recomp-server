@@ -303,6 +303,11 @@ fn stand_slabs(mesh: &NavMesh, slabs: &[([f64; 2], [f64; 2])]) {
         ]);
         triangles.extend([[n, n + 2, n + 1], [n, n + 3, n + 2]]);
     }
+    stand(mesh, &vertices, &triangles);
+}
+
+/// Stand one structure of this shape on `mesh`.
+fn stand(mesh: &NavMesh, vertices: &[Point], triangles: &[[usize; 3]]) {
     let world = crate::collision::CollisionWorld::from_bytes(
         serde_json::json!({
             "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
@@ -372,4 +377,107 @@ fn staged_pieces_use_whichever_end_of_a_bridge_still_stands() {
         assert!(route.stages > 1, "{}", route.stages);
         assert!(route.length_m < 280., "{standing:?}: {}", route.length_m);
     }
+}
+
+/// A route from `start` with no limit and one of at most `longest_m`, each
+/// with the nodes its search looked at.
+fn both(
+    mesh: &NavMesh,
+    [start, goal]: [Point; 2],
+    longest_m: f64,
+) -> [(Result<Route, Error>, u32); 2] {
+    [None, Some(longest_m)].map(|longest| {
+        work::take();
+        let route = mesh.route_within(start, goal, 0.5, false, longest);
+        (route, work::take())
+    })
+}
+
+fn same(a: &Route, b: &Route) {
+    assert_eq!((a.status, a.length_m), (b.status, b.length_m));
+    assert_eq!(a.waypoints, b.waypoints);
+    assert_eq!(a.corridor_refs, b.corridor_refs);
+}
+
+#[test]
+fn a_route_within_the_limit_is_the_one_found_without_it() {
+    let mesh = field(QUERY_NODE_LIMIT);
+    let (mut within, mut beyond) = (0, 0);
+    for n in 0..60 {
+        let at = |a: i32, b: i32| {
+            [
+                f64::from(a % 145) * 2. + 1.,
+                0.,
+                f64::from(b % 29) * 2. + 1.,
+            ]
+        };
+        let way = [at(37 * n, 11 * n), at(37 * n + 13 * (n % 7), 17 * n + 5)];
+        let [(free, _), (limited, _)] = both(&mesh, way, 150.);
+        let Some(free) = free.ok().filter(|route| route.status == Status::Complete) else {
+            continue;
+        };
+        if free.length_m <= 150. {
+            within += 1;
+            same(&free, &limited.unwrap());
+        } else {
+            beyond += 1;
+            assert_eq!(limited.unwrap_err(), Error(TOO_LONG));
+        }
+        // To the hair on either side of its own length.
+        let length = free.length_m;
+        same(&free, &both(&mesh, way, length)[1].0.clone().unwrap());
+        let shorter = both(&mesh, way, length - 0.001)[1].0.clone();
+        assert_eq!(shorter.unwrap_err(), Error(TOO_LONG), "{length}");
+    }
+    assert!(within > 10 && beyond > 10, "{within} {beyond}");
+}
+
+#[test]
+fn a_search_ends_once_no_way_is_short_enough() {
+    let mesh = field(QUERY_NODE_LIMIT);
+    let across = [ACROSS.0, ACROSS.1];
+    let [(free, all), (limited, few)] = both(&mesh, across, 150.);
+    assert!(free.unwrap().length_m > 490.);
+    assert_eq!(limited.unwrap_err(), Error(TOO_LONG));
+    assert!(3 * few < all, "{few} of {all} nodes");
+    // Looking first costs a route that is found little.
+    let near = [START, [100., 0., 21.]];
+    let [(free, all), (limited, more)] = both(&mesh, near, 150.);
+    same(&free.unwrap(), &limited.unwrap());
+    assert!(2 * more < 3 * all, "{more} against {all} nodes");
+}
+
+#[test]
+fn a_way_round_a_structure_counts_and_ends_the_work_too() {
+    // A wall inside the floor, from its edge to beyond its middle.
+    let mesh = strip(QUERY_NODE_LIMIT);
+    let (x, z) = ([40.5, 40.9], [0., 15.]);
+    let corners: Vec<Point> = [0., 3.]
+        .into_iter()
+        .flat_map(|y| {
+            [
+                [x[0], y, z[0]],
+                [x[1], y, z[0]],
+                [x[1], y, z[1]],
+                [x[0], y, z[1]],
+            ]
+        })
+        .collect();
+    let sides = (0..4).flat_map(|n| {
+        let m = (n + 1) % 4;
+        [[n, m, m + 4], [n, m + 4, n + 4]]
+    });
+    stand(&mesh, &corners, &sides.collect::<Vec<_>>());
+    let way = [[30., 0., 3.], [52., 0., 3.]];
+    let free = mesh.route(way[0], way[1], 0.5).unwrap();
+    assert!(free.waypoints.iter().any(|at| at[2] > 15.), "{free:?}");
+    let [(_, all), (within, _)] = both(&mesh, way, free.length_m);
+    same(&free, &within.unwrap());
+    // The corners of the corridor alone would do; the way round the wall does not.
+    let [_, (just, _)] = both(&mesh, way, free.length_m - 0.001);
+    assert_eq!(just.unwrap_err(), Error(TOO_LONG));
+    // Too long without the way round: none is looked for.
+    let [_, (limited, few)] = both(&mesh, way, 36.);
+    assert_eq!(limited.unwrap_err(), Error(TOO_LONG));
+    assert!(2 * few < all, "{few} of {all} nodes");
 }
