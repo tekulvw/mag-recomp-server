@@ -722,9 +722,9 @@ fn it_touches_no_teammate_who_stands_in_a_bend() {
 /// swings out where a vehicle starts into a bend.
 #[test]
 fn it_touches_no_teammate_at_its_rear_on_a_slope() {
-    let steep = 18f64.to_radians().tan();
+    let steep = [18f64, 24.].map(|slope| slope.to_radians().tan());
     let places = || (0..16).map(|n| 21. + 0.25 * f64::from(n));
-    for (grade, place) in [0., steep, -steep]
+    for (grade, place) in [0., steep[0], -steep[0], steep[1], -steep[1]]
         .into_iter()
         .flat_map(|grade| places().map(move |place| (grade, place)))
     {
@@ -744,12 +744,47 @@ fn it_touches_no_teammate_at_its_rear_on_a_slope() {
             .start_trip(vehicle, bot, &road, Why::Requested, at(T0), 1)
             .unwrap();
         let mut least = f64::INFINITY;
-        drive(&mut engine, T0, T0 + 4000, |engine, _| {
+        // Long enough to creep on.
+        drive(&mut engine, T0, T0 + 25_000, |engine, _| {
             let body = road::outline_of(pose(engine, vehicle), HALF);
             least = least.min(gap(&body, [there[0], there[2]]));
         });
         // At most 10 cm into it.
         assert!(least > 0.3, "{grade}, {place} m: {least}");
+    }
+}
+
+/// Its front is metres below its middle on a steep road.
+#[test]
+fn it_hits_an_enemy_down_a_slope_when_it_touches_them() {
+    for slope in [24f64, 32.] {
+        let grade = -slope.to_radians().tan();
+        let (mut engine, vehicle, bot) = world();
+        let road = bent(&mut engine, vehicle, grade);
+        engine.vehicle_collision_rules = vehicle_collision::scene(2, 400).vehicle_collision_rules;
+        let up = (height(100., grade) + CLEARANCE_M) as f32;
+        put_vehicle(
+            &mut engine,
+            vehicle,
+            [100., up, LINE_Z],
+            turned([0., 1., 0.], 90.),
+        );
+        let enemy = another_bot(&mut engine, bot, 17);
+        let there = [116., height(116., grade) as f32, LINE_Z];
+        stand(&mut engine, enemy, there);
+        take_wheel(&mut engine, bot, vehicle);
+        engine
+            .start_trip(vehicle, bot, &road, Why::Requested, at(T0), 1)
+            .unwrap();
+        let mut touched = false;
+        drive(&mut engine, T0, T0 + 6000, |engine, _| {
+            let body = road::outline_of(pose(engine, vehicle), HALF);
+            touched |= gap(&body, [116., f64::from(LINE_Z)]) < 0.35;
+            let hits = !records(engine, "bot_run_over").is_empty()
+                || !records(engine, "bot_run_over_refused").is_empty();
+            assert!(hits || !touched, "{slope}");
+        });
+        assert!(touched, "{slope}");
     }
 }
 

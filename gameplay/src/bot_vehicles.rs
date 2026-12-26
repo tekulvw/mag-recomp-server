@@ -674,7 +674,7 @@ impl<W: Write> Engine<W> {
             trip.shown = Some(shown);
         }
         if let Some(moved) = moved.filter(|moved| moved.speed > 0.) {
-            self.run_enemies_over(trip, swept_from, moved.speed, now, wall)?;
+            self.run_enemies_over(trip, (from, swept_from), moved.speed, now, wall)?;
         }
         if let Some(reason) = trip.ends {
             return Ok(if stands {
@@ -692,7 +692,7 @@ impl<W: Write> Engine<W> {
     fn run_enemies_over(
         &mut self,
         trip: &Trip,
-        from: road::Outline,
+        (from, outline): (f64, road::Outline),
         speed: f64,
         now: Duration,
         wall: u64,
@@ -702,9 +702,9 @@ impl<W: Write> Engine<W> {
         }
         let along = trip.drive.along();
         let to = trip.drive.outline(along);
-        let floor = trip.drive.track().at(along)[1];
+        let (floor, height) = road::span(trip, [from, along]);
         let index = trip.vehicle.index;
-        for person in self.people_in_the_way(index, from, to, floor, road::BODY_HEIGHT_M) {
+        for person in self.people_in_the_way(index, outline, to, floor, height) {
             if !person.teammate {
                 let hit = RunOver {
                     vehicle: index,

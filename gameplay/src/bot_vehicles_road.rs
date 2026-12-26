@@ -246,6 +246,20 @@ fn reach(drive: &Drive) -> [f64; 2] {
     [here, here + drive.stopping_distance() + LOOKS_BEYOND_M]
 }
 
+/// The lowest place under a body at any of these places on its road, and the
+/// height from there to its upper edge: on a slope the front and the rear are
+/// not at one height.
+pub(super) fn span(trip: &Trip, places: [f64; 2]) -> (f64, f64) {
+    let half_length = trip.route.half_extents[1];
+    let ends = places.map(|s| [s - half_length, s + half_length]);
+    let heights = ends.as_flattened().iter();
+    let heights = heights.map(|s| trip.drive.track().at(*s)[1]);
+    let (low, high) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+        (low.min(at), high.max(at))
+    });
+    (low, high - low + BODY_HEIGHT_M)
+}
+
 /// The outline with room for [`KEEPS_OFF_M`] on every side.
 fn widened(outline: Outline) -> Outline {
     let middle = [0, 1].map(|axis| (outline[0][axis] + outline[2][axis]) / 2.);
@@ -369,17 +383,15 @@ impl<W: Write> Engine<W> {
     /// How far it can creep with its body [`KEEPS_OFF_M`] from every teammate,
     /// and no nearer to one who already stands closer than that.
     pub(super) fn creeps_to(&self, trip: &Trip) -> f64 {
-        let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
+        let drive = &trip.drive;
         let here = drive.along();
         let mut looks = vec![(here, drive.outline(here))];
         while looks.len() <= CREEPS_LOOKS {
             let s = here + looks.len() as f64 * CREEPS_BY_M;
             looks.push((s, drive.outline(s)));
         }
-        let floor = drive.track().at(here + half_length)[1];
+        let (floor, height) = span(trip, [here, looks[CREEPS_LOOKS].0]);
         let [near, far] = [looks[0].1, looks[CREEPS_LOOKS].1].map(widened);
-        let height = 2. * BODY_HEIGHT_M;
-        let floor = floor - BODY_HEIGHT_M;
         let mut met = self.people_in_the_way(trip.vehicle.index, near, far, floor, height);
         met.retain(|person| person.teammate);
         let clear = |outline: &Outline| {
@@ -398,27 +410,18 @@ impl<W: Write> Engine<W> {
     /// The first teammate any part of the body would touch: in a bend its side
     /// comes where the front has not been.
     fn teammate_ahead(&self, trip: &Trip, [from, to]: [f64; 2]) -> Option<(f64, u16)> {
-        let (drive, half_length) = (&trip.drive, trip.route.half_extents[1]);
-        // On a slope the front and the rear are not at one height.
-        let levels = |places: [f64; 2]| {
-            let ends = places.map(|s| [s - half_length, s + half_length]);
-            let heights = ends.as_flattened().iter().map(|s| drive.track().at(*s)[1]);
-            heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
-                (low.min(at), high.max(at))
-            })
-        };
-        let teammates = |near: Outline, far: Outline, (low, high): (f64, f64)| {
-            let height = high - low + BODY_HEIGHT_M;
-            let met = self.people_in_the_way(trip.vehicle.index, near, far, low, height);
+        let drive = &trip.drive;
+        let teammates = |near: Outline, far: Outline, (floor, height): (f64, f64)| {
+            let met = self.people_in_the_way(trip.vehicle.index, near, far, floor, height);
             met.into_iter().filter(|person| person.teammate)
         };
         let body = drive.outline(from);
-        let touched: Vec<_> = teammates(body, body, levels([from, from]))
+        let touched: Vec<_> = teammates(body, body, span(trip, [from, from]))
             .map(|person| person.character)
             .collect();
         looks(from, to, PEOPLE_EVERY_M).find_map(|(here, next)| {
             let next = next.min(to);
-            let levels = levels([here, next]);
+            let levels = span(trip, [here, next]);
             let [near, far] = [here, next].map(|s| drive.outline(s));
             let known = |person: &InTheWay| touched.contains(&person.character);
             let new = teammates(near, far, levels).find(|person| !known(person));
