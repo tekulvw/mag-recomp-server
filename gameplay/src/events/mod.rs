@@ -133,6 +133,8 @@ struct SessionChanges {
     new_ready: Option<bool>,
     /// The current damage of the Ground vehicles it missed while not ready.
     missed_ground_damage: Option<Vec<u8>>,
+    /// The same for helicopters, one update each.
+    missed_helo_damage: Vec<Vec<u8>>,
     new_spawn_deadline: Option<Duration>,
     new_team_wave: Option<TeamWaveClock>,
     published_wave_deadline: Option<Duration>,
@@ -1495,6 +1497,12 @@ impl<W: Write> Engine<W> {
         }
         if let Some(ready) = plan.session.new_ready {
             active.ready_for_updates = ready;
+            if ready {
+                active.missed_helo_damage.clear();
+            }
+        }
+        for packet in plan.session.missed_helo_damage {
+            active.queue_state_shared(packet);
         }
         if let Some(packet) = plan.session.missed_ground_damage {
             active.missed_ground_damage.clear();
@@ -1740,6 +1748,7 @@ impl<W: Write> Engine<W> {
             world.state.helo = Some(runtime);
         }
         for packet in plan.helo_damage_relay {
+            self.note_missed_helo_damage(event.world_id, &packet);
             if plan.helo_damage_requires_creation {
                 for actor in self
                     .peers

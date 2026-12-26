@@ -1468,6 +1468,8 @@ struct Active {
     ground_seat: Option<ground_seats::PassengerSeat>,
     helo_seat: Option<domination_helo::PassengerSeat>,
     helo_creation_sent: bool,
+    /// The same as `missed_ground_damage`, for helicopters.
+    missed_helo_damage: std::collections::BTreeSet<u16>,
     seat_transitions: Vec<Vec<u8>>,
     /// The seat the current dead life left; see seated_death.rs.
     terminal_seat: Option<seated_death::SeatIdentity>,

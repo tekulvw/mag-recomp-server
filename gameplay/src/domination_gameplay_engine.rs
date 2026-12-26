@@ -1299,9 +1299,15 @@ impl<W: std::io::Write> crate::Engine<W> {
                 self.broadcast_ground_packet(packet);
                 continue;
             }
+            // A burning helicopter's damage changes on every tick too.
+            let helos = crate::ground_vehicles::damage_only_vehicles(&packet, self.wire_profile);
             for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
-                if actor.initial_objects.is_some() {
-                    actor.queue_shared(packet.clone());
+                match &helos {
+                    Some(helos) if actor.misses_helo_damage() => {
+                        actor.missed_helo_damage.extend(helos);
+                    }
+                    _ if actor.initial_objects.is_some() => actor.queue_shared(packet.clone()),
+                    _ => {}
                 }
             }
         }

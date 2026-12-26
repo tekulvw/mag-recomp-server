@@ -239,3 +239,64 @@ fn operational_helo_repair_denies_ineligible_actor_target_and_transport() {
         );
     }
 }
+
+/// The client's own message as it goes to its deploy screen, or returns.
+fn client_ready(engine: &mut Engine<Vec<u8>>, ready: bool, now: u64) {
+    let mut bytes = engine
+        .wire_profile
+        .wire_message_type(0x0005)
+        .to_be_bytes()
+        .to_vec();
+    bytes.push(u8::from(ready) << 7);
+    crate::spawn_progression::dispatch(engine, &bytes, now).unwrap();
+    assert_eq!(engine.active.as_ref().unwrap().ready_for_updates, ready);
+}
+
+#[test]
+fn helo_repairs_during_a_deploy_screen_arrive_once_with_the_current_health() {
+    let mut engine = helo_repair_fixture(0);
+    let away = add_peer(&mut engine, 1, 0, 0);
+    let peer = engine.peers.get_mut(&away).unwrap();
+    peer.helo_creation_sent = true;
+    peer.ready_for_updates = false;
+    peer.pending_shared.clear();
+    peer.claimed = Some(crate::Claimed {
+        wire: vec![],
+        np_identity: [0; 36],
+        game_info: protocol::GameInfo {
+            client_index: 1,
+            level_name: "synthetic".into(),
+            start_time_ms: 0,
+            attacking_faction: 0,
+            defending_faction: 1,
+            maximum_points: [1000, 1000],
+            current_points: [1000, 1000],
+            game_type: 2,
+        },
+    });
+    damage_helo(&mut engine, 60., u32::MAX);
+    repair(&mut engine, HELO, 2000, Transport::Tcp).unwrap();
+    repair(&mut engine, HELO, 2000, Transport::Tcp).unwrap();
+    assert!(engine.peers[&away].pending_shared.is_empty());
+
+    let returning = engine.peers.remove(&away).unwrap();
+    let repairer = engine.active.replace(returning).unwrap();
+    engine
+        .peers
+        .insert(repairer.reservation.id.clone(), repairer);
+    client_ready(&mut engine, true, 2500);
+    let current = crate::domination_helo_damage::damage_delta(
+        0,
+        None,
+        Some(repair_hull(&engine).wire),
+        Duration::from_millis(2500),
+        engine.wire_profile,
+    )
+    .unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.pending_shared, [current.clone()]);
+    client_ready(&mut engine, false, 2600);
+    client_ready(&mut engine, true, 2700);
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.pending_shared, [current]);
+}

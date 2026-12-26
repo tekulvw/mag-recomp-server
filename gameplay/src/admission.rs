@@ -325,6 +325,7 @@ impl<W: Write> Engine<W> {
             ground_seat: None,
             helo_seat: None,
             helo_creation_sent: false,
+            missed_helo_damage: Default::default(),
             seat_transitions: Vec::new(),
             terminal_seat: None,
             last_exit: None,

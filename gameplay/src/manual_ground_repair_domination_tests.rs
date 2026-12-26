@@ -352,6 +352,7 @@ fn domination_ground_repair_record_failure_preserves_hp_and_publications() {
 fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
     let mut engine = fixture(1, 0);
     let away = add_peer(&mut engine, 2, 1, 1);
+    engine.peers.get_mut(&away).unwrap().helo_creation_sent = true;
     let loading = add_peer(&mut engine, 3, 1, 1);
     for id in [&away, &loading] {
         let peer = engine.peers.get_mut(id).unwrap();
@@ -377,11 +378,20 @@ fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
     }
     .encode_with_profile(engine.wire_profile)
     .unwrap();
+    let hull = Some(vehicle(&engine, APC).damage_wire());
+    let helo = |state| {
+        crate::domination_helo_damage::damage_delta(3, state, hull, now, engine.wire_profile)
+            .unwrap()
+    };
+    let helo_burning = helo(None);
+    let helo_state = helo(Some(crate::replication::VehicleState::Critical));
     let packets = vec![
         burning.clone(),
         other.clone(),
         burning.clone(),
         state.clone(),
+        helo_state.clone(),
+        helo_burning.clone(),
     ];
 
     // The objective runtime keeps the spawns it was made with.
@@ -409,10 +419,15 @@ fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
     // The ready client gets each packet, in order.
     assert_eq!(engine.active.as_ref().unwrap().pending_shared, packets);
     let away = &engine.peers[&away];
-    assert_eq!(away.pending_shared, [other.clone(), state]);
+    assert_eq!(
+        away.pending_shared,
+        [other.clone(), state, helo_state.clone()]
+    );
     assert_eq!(away.missed_ground_damage, [0].into());
+    assert_eq!(away.missed_helo_damage, [3].into());
     // Without any of the creation list, the client gets the state in it.
     let loading = &engine.peers[&loading];
-    assert_eq!(loading.pending_shared, [other]);
+    assert_eq!(loading.pending_shared, [other, helo_state, helo_burning]);
     assert!(loading.missed_ground_damage.is_empty());
+    assert!(loading.missed_helo_damage.is_empty());
 }

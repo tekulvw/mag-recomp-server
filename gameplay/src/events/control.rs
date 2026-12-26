@@ -136,6 +136,33 @@ pub(super) fn client_ready<W: Write>(
             plan.session.missed_ground_damage =
                 ctx.engine.encode_ground_changes(ground, &changes, now)?;
         }
+        if request.ready
+            && active.helo_creation_sent
+            && let Some(fleet) = ctx
+                .engine
+                .domination_gameplay
+                .as_ref()
+                .and_then(|world| world.state.helo.as_ref())
+        {
+            plan.session.missed_helo_damage = fleet
+                .carriers
+                .iter()
+                .filter(|carrier| {
+                    active
+                        .missed_helo_damage
+                        .contains(&carrier.source.object_index)
+                })
+                .map(|carrier| {
+                    crate::domination_helo_damage::damage_delta(
+                        carrier.source.object_index,
+                        None,
+                        Some(carrier.damage.wire),
+                        now,
+                        ctx.engine.wire_profile,
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+        }
         if request.ready && active.initial_objects.is_none() {
             let character = &active.reservation.character;
             let team = active.team();

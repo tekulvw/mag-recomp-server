@@ -62,6 +62,12 @@ impl Active {
         self.initial_objects.is_some() && (self.ready_for_updates || self.objective_delta.is_some())
     }
 
+    /// Holds the helicopters but is on its deploy screen. Their damage is then
+    /// noted instead of queued, as for ground vehicles.
+    pub(crate) fn misses_helo_damage(&self) -> bool {
+        self.initial_objects.is_some() && self.helo_creation_sent && !self.ready_for_updates
+    }
+
     /// Queues objective or spawn state that is never re-sent, such as a delta
     /// for a client on its deploy screen. It does not count toward the ordinary
     /// bound, so a full world's bot traffic cannot evict the client by way of
