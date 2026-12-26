@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.1...gameplay-v1.0.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **gameplay:** leave a bunker on the side the player looks at ([#736](https://github.com/tekulvw/mag-recomp-server/issues/736)) ([cd7b4ae](https://github.com/tekulvw/mag-recomp-server/commit/cd7b4ae9b8c203b8d37cc02e800e251090410b04))
+
 ## [1.0.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.0...gameplay-v1.0.1) (2026-12-26)
 
 * The minigun on bunkers is visible in MAG 2.12. It worked before, but nobody could see it. The machine guns on trucks show up too.
