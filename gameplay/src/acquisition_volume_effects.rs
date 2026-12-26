@@ -197,7 +197,7 @@ impl<W: Write> Engine<W> {
         let messages = self.install_character_effects_after_record(prepared.characters, native);
         self.ground_runtime = Some(prepared.after);
         if let Some(packet) = prepared.packet {
-            self.broadcast_bot_packet(packet);
+            self.broadcast_ground_packet(packet);
         }
         Ok(messages)
     }

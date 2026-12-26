@@ -1644,6 +1644,30 @@ pub(crate) fn encode_runtime_delta(
         )
     })
 }
+/// The vehicles a runtime delta names, when it carries nothing but their damage
+/// (field 18); None for any other update.
+pub(crate) fn damage_only_vehicles(
+    packet: &[u8],
+    profile: crate::wire_profile::WireProfile,
+) -> Option<Vec<u16>> {
+    let mut bits = BitReader::with_profile(packet, profile);
+    bits.position = profile.header_bits();
+    let mut vehicles = Vec::new();
+    while bits.read(1).ok()? != 0 {
+        vehicles.push(bits.read(16).ok()? as u16);
+        // Fields 0 to 17 are absent and 18 is present.
+        if bits.read(19).ok()? != 1 {
+            return None;
+        }
+        for width in VehicleDamage::WIDTHS {
+            bits.read(width).ok()?;
+        }
+        if bits.read(11).ok()? != 0 {
+            return None;
+        }
+    }
+    (!vehicles.is_empty()).then_some(vehicles)
+}
 fn encode_list(
     sequence: u32,
     timestamp_ms: u32,

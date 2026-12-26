@@ -1271,7 +1271,7 @@ impl<W: Write> Engine<W> {
             self.broadcast_objective_packet(packet);
         }
         if let Some(packet) = ground_packet {
-            self.broadcast_bot_packet(packet);
+            self.broadcast_ground_packet(packet);
         }
         if let Some(hospitals) = hospitals {
             self.bunker_world = Some(hospitals);

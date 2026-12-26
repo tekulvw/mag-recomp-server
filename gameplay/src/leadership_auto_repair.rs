@@ -226,7 +226,7 @@ impl<W: Write> Engine<W> {
         self.automatic_repair = after;
         self.commit_leadership(leadership);
         if let Some(packet) = packet {
-            self.broadcast_bot_packet(packet);
+            self.broadcast_ground_packet(packet);
         }
         Ok(())
     }

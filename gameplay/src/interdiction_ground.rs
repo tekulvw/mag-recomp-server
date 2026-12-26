@@ -426,7 +426,7 @@ impl<W: Write> Engine<W> {
         self.ground_runtime = Some(ground);
         self.interdiction_ground = Some(runtime);
         if let Some(packet) = packet {
-            self.broadcast_bot_packet(packet);
+            self.broadcast_ground_packet(packet);
         }
         Ok(messages)
     }

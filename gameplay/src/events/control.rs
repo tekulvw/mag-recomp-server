@@ -125,6 +125,17 @@ pub(super) fn client_ready<W: Write>(
     let now = ctx.now;
     if let Some(claimed) = &active.claimed {
         plan.session.new_ready = Some(request.ready);
+        if request.ready
+            && let Some(ground) = &ctx.engine.ground_runtime
+        {
+            let changes = active
+                .missed_ground_damage
+                .iter()
+                .map(|&index| (index, 1 << 18))
+                .collect();
+            plan.session.missed_ground_damage =
+                ctx.engine.encode_ground_changes(ground, &changes, now)?;
+        }
         if request.ready && active.initial_objects.is_none() {
             let character = &active.reservation.character;
             let team = active.team();

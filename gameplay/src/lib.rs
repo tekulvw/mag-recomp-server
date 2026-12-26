@@ -1459,6 +1459,9 @@ struct Active {
     objective_needs_clear: bool,
     emplacement_creation: Option<Vec<u8>>,
     ground_vehicle_batch: usize,
+    /// Ground vehicles whose damage changed while the client was not ready. It
+    /// gets their current damage once when it is ready again.
+    missed_ground_damage: std::collections::BTreeSet<u16>,
     mounted_seat: Option<u8>,
     /// Explicit family13 identity for source-bound hospitals; legacy Alpha uses None.
     mounted_bunker: Option<u16>,

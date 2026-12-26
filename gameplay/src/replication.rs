@@ -1859,6 +1859,9 @@ pub struct VehicleDamage {
     pub last_user_data: u32,
 }
 impl VehicleDamage {
+    /// The bits of each value [`Self::encode`] writes, in order.
+    pub(crate) const WIDTHS: [usize; 5] = [8, 16, 32, 32, 32];
+
     pub(crate) fn encode(&self, bits: &mut BitWriter) -> Result<(), &'static str> {
         if self.health_quarter_points >= 4096 || self.conditions >= 16 {
             return Err("vehicle_damage_out_of_range");

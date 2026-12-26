@@ -319,6 +319,7 @@ impl<W: Write> Engine<W> {
             objective_needs_clear: false,
             emplacement_creation: None,
             ground_vehicle_batch: 0,
+            missed_ground_damage: Default::default(),
             mounted_seat: None,
             mounted_bunker: None,
             ground_seat: None,

@@ -131,6 +131,8 @@ impl EventPlan {
 struct SessionChanges {
     new_claim: Option<Claimed>,
     new_ready: Option<bool>,
+    /// The current damage of the Ground vehicles it missed while not ready.
+    missed_ground_damage: Option<Vec<u8>>,
     new_spawn_deadline: Option<Duration>,
     new_team_wave: Option<TeamWaveClock>,
     published_wave_deadline: Option<Duration>,
@@ -1494,6 +1496,10 @@ impl<W: Write> Engine<W> {
         if let Some(ready) = plan.session.new_ready {
             active.ready_for_updates = ready;
         }
+        if let Some(packet) = plan.session.missed_ground_damage {
+            active.missed_ground_damage.clear();
+            active.queue_state_shared(packet);
+        }
         if plan.replication.initial_objects.is_some() {
             active.initial_objects = plan.replication.initial_objects;
         }
@@ -1696,7 +1702,7 @@ impl<W: Write> Engine<W> {
             if accepts || plan.ground_damage_relay.is_some() {
                 self.ground_runtime = Some(runtime);
                 if let Some(packet) = plan.ground_damage_relay {
-                    self.broadcast_bot_packet(packet);
+                    self.broadcast_ground_packet(packet);
                 }
                 if let Some((_, relay)) = plan.ground_dynamics_relay.filter(|_| accepts) {
                     for peer in self
