@@ -22,6 +22,21 @@ pub enum SpawnKind {
     Parachute,
     Unsupported,
 }
+impl SpawnKind {
+    /// Whether a map with this kind of point names a vehicle or bunker type in
+    /// its spawn points. Drop zones (`Parachute`) count: one of each platoon's
+    /// names the aircraft. `Unsupported` is not evidence either way: vehicle
+    /// points and unused on-foot points both have it.
+    fn is_vehicle(self) -> bool {
+        match self {
+            Self::BunkerPassenger
+            | Self::VehiclePassenger
+            | Self::HeloPassenger
+            | Self::Parachute => true,
+            Self::Insertion | Self::Alternate | Self::OnFoot | Self::Unsupported => false,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpawnLocation {
@@ -622,6 +637,14 @@ impl SpawnCatalog {
             .iter()
             .find(|m| m.name == self.active.map_name)
             .unwrap()
+    }
+    /// Whether the selected map has a vehicle or bunker spawn point, open or
+    /// not, as the original server announces it to 2.12 clients.
+    pub fn has_vehicle_spawns(&self) -> bool {
+        self.map_pool()
+            .locations
+            .iter()
+            .any(|point| point.kind.is_vehicle())
     }
     pub fn point(&self, index: u16) -> Option<&SpawnLocation> {
         self.map_pool().locations.iter().find(|p| p.index == index)

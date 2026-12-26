@@ -66,21 +66,19 @@ pub struct GameInfo {
     pub current_points: [i16; 2],
     pub game_type: i8,
 }
-/// A three-team world's third team and role, sent after the v1.0 GameInfo
-/// layout as an internal trailer: faction u8, role team i8, maximum and
-/// current points (i16 each). Only the 2.12 transcoder reads it; it builds
-/// the 2.12 GameInfo's three teams from it (`docs/three-team-design.md`).
+/// A three-team world's third team, sent after the v1.0 GameInfo layout as an
+/// internal trailer: faction u8, maximum and current points (i16 each). Only
+/// the 2.12 transcoder reads it; it builds the 2.12 GameInfo's three teams
+/// from it (`docs/three-team-design.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameInfoThirdTeam {
     /// Team 2's faction.
     pub faction: u8,
-    /// The 2.12 role byte: the team slot of the map's owner faction.
-    pub role_team: i8,
     pub maximum_points: i16,
     pub current_points: i16,
 }
 impl GameInfoThirdTeam {
-    pub const WIRE_BYTES: usize = 6;
+    pub const WIRE_BYTES: usize = 5;
 }
 impl GameInfo {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
@@ -123,7 +121,7 @@ impl GameInfo {
         }
         bytes.push(self.game_type as u8);
         if let Some(third) = third {
-            bytes.extend_from_slice(&[third.faction, third.role_team as u8]);
+            bytes.push(third.faction);
             bytes.extend_from_slice(&third.maximum_points.to_be_bytes());
             bytes.extend_from_slice(&third.current_points.to_be_bytes());
         }

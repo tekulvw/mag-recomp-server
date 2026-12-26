@@ -262,8 +262,8 @@ frames alike). A 1740 world on the same worker, and every worker without the
 switch, never reach the transcoder, so v1.0 bytes are unchanged. The world's
 ProtocolInfo check then expects 1793, and a 1740 client is refused.
 
-`match_configured` records `protocol`, `v212_squad_entries` and
-`v212_role_team` for a 1793 world only. The worker logs
+`match_configured` records `protocol` and `v212_squad_entries` for a 1793
+world only. The worker logs
 `protocol_1793_enabled` at startup when the switch is set.
 
 - **Client to engine.** Message IDs come from the 2.12 table. Packed handles in
@@ -319,13 +319,11 @@ ProtocolInfo check then expects 1793, and a 1740 client is refused.
   resent update keeps its numbers. Until a client's first split the mapping
   is the identity, so nothing else changes.
 
-Two assumptions are explicit configuration, for the first native join to
-confirm:
+One assumption is explicit configuration:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `MAG_GAMEPLAY_V212_SQUAD_ENTRIES` | `1` | The (signed char, u16) "spawnMembers" pairs at the end of a 2.12 Squad. 2.12 always has exactly one (30 fields, v1.0 fields 24 and 25), confirmed by a native join where 0 hung the client; this only overrides it (0-16). |
-| `MAG_GAMEPLAY_V212_ROLE_TEAM` | `0` | GameInfo's attacker/defender role team (-1 to 2). The 2.12 server's fallback is the first team holding a role, team 0 in attack/defence modes. |
 
 **CharacterStats (`0215`).** 2.12 renumbered the stat IDs: only None,
 TotalExperience and BattleExperience keep their v1.0 numbers. It inserted
@@ -1231,13 +1229,30 @@ only numbers, widths and orders are recorded in source.
 - GameInfo `020C`, in wire order:
   1. level name;
   2. u32 match start time, in ms on the server clock;
-  3. u32 unknown global (send 0);
+  3. u32 match end time. The original server fills it; this one sends 0 and a
+     ClockEndGameTime right after;
   4. three faction bytes for teams 0, 1 and 2 (`0xFF` for none);
-  5. i8 attacker/defender role team (−1 for none);
+  5. i8 asset faction. A faction 0 to 2 here replaces the faction of every team
+     but team 0 when the client loads vehicle equipment and abilities; −1
+     replaces nothing. The original server sends the faction that owns the
+     level. Two-team matches send team 1's faction, three-team ones −1, so that
+     every team gets its own;
   6. 3×i16 maximum (starting) points;
   7. 3×i16 current points;
   8. i8 game type (4 when there are no match settings, otherwise the mode);
-  9. u8 unknown flag (send 0).
+  9. u8 vehicle spawns: 1 when the level has a spawn point for a vehicle or a
+     bunker, otherwise 0. The mode, sides and factions play no part. Only with
+     1 does the client load the vehicle equipment of every team's faction,
+     which holds the models of the bunker miniguns and the other mounted guns
+     that have their own model; with 0 those guns work but are not drawn. The
+     worker reads it from the selected profile's spawn catalog
+     (`SpawnCatalog::has_vehicle_spawns`): a bunker, vehicle or drop zone
+     point counts, a drop zone because one of each platoon's names its aircraft.
+     Escalation's catalogs list their bunker and helicopter points as on-foot
+     insertion points, so its worlds send 0 until those rows say what they are.
+     An Interdiction catalog without its ground vehicle step
+     (`project-retail-interdiction-ground.py`) lists its APC points as
+     unsupported and would send 0 too.
 
   A two-team match sends team 2 with faction `0xFF` and zero points
   (`GameInfo::two_teams`). The message no longer carries the client index.
@@ -1282,12 +1297,8 @@ only numbers, widths and orders are recorded in source.
   announces 1740; when 1793 gameplay is enabled it should echo the client's
   value or send 1793. The gameplay worker refuses a 1793 ProtocolInfo either
   way.
-- **GameInfo.** Two members are provisional:
-  - Item 2 is read as the match start time because it takes v1.0's
-    start-time slot (medium confidence).
-  - Item 9, the trailing flag, is unknown; send 0.
-
-  Item 3 is also unknown; send 0. The GameInfo-then-ClientReservationResponse
+- **GameInfo.** Item 2 is read as the match start time because it takes v1.0's
+  start-time slot (medium confidence). The GameInfo-then-ClientReservationResponse
   send order comes from a single code path.
 - **Other unnamed members.** The CharacterStats trailing bit and the two Repair
   vectors are unnamed. So are team values 2 and 3 in ScoreChange and
@@ -1323,8 +1334,8 @@ only numbers, widths and orders are recorded in source.
 - **Not compared.** The PluginId `0011` body and v1.0 `01FC` / 2.12 `01FD`.
 
 The live transcoder covers the infantry path. Native acceptance still needs a
-first 2.12 connect that confirms the Squad entry count, the role team, the
-Character bool's index and the 2.12 item numbering of the world's data.
+first 2.12 connect that confirms the Squad entry count, the Character bool's
+index and the 2.12 item numbering of the world's data.
 Vehicles need their open layouts resolved, and platoons and companies their
 layouts and entry counts, before they can be sent.
 

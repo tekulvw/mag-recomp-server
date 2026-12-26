@@ -234,8 +234,8 @@ pub(crate) fn has_claim_shape(bytes: &[u8]) -> bool {
 
 /// A faction byte for a team the match does not have.
 pub const NO_FACTION: u8 = 0xff;
-/// The role-team value when no team is attacker or defender.
-pub const NO_ROLE_TEAM: i8 = -1;
+/// The asset-faction value with which every team loads its own faction's.
+pub const NO_ASSET_FACTION: i8 = -1;
 /// The game type a server without match settings announces.
 pub const GAME_TYPE_WITHOUT_MATCH_SETTINGS: i8 = 4;
 
@@ -249,30 +249,36 @@ pub struct GameInfo {
     /// Match start time on the server clock, in milliseconds. Provisional: it
     /// takes v1.0's start-time slot, but its meaning is not fully proven.
     pub match_start_time_ms: u32,
-    /// A global word of unknown meaning. Provisional: send 0.
-    pub unknown_global: u32,
+    /// The original server sends the match's end time here. This one sends 0
+    /// and a ClockEndGameTime right after the GameInfo.
+    pub match_end_time_ms: u32,
     /// Faction of teams 0, 1 and 2, or [`NO_FACTION`].
     pub team_factions: [u8; 3],
-    /// The team that holds the attacker/defender role, or [`NO_ROLE_TEAM`].
-    pub role_team: i8,
+    /// A faction 0..=2 here replaces the faction of every team but team 0 when
+    /// the client loads vehicle equipment and abilities. The original server
+    /// sends the faction that owns the level. [`NO_ASSET_FACTION`] replaces
+    /// nothing.
+    pub asset_faction: i8,
     /// Maximum (starting) points of teams 0, 1 and 2.
     pub maximum_points: [i16; 3],
     /// Current points of teams 0, 1 and 2.
     pub current_points: [i16; 3],
     /// The mode, or [`GAME_TYPE_WITHOUT_MATCH_SETTINGS`].
     pub game_type: i8,
-    /// A flag of unknown meaning. Provisional: send 0.
-    pub unknown_flag: u8,
+    /// The level has a spawn point for a vehicle or a bunker. Only with it does
+    /// the client load each team's vehicle equipment, which holds the models
+    /// of the bunker miniguns and the other mounted guns with their own model.
+    pub has_vehicle_spawns: bool,
 }
 impl GameInfo {
     const FIXED_BYTES: usize = 2 + 2 + 8 + 4 + 12 + 1 + 1;
-    /// A two-team match: team 2 has no faction and zero points, and both
-    /// unknown members are 0.
+    /// A two-team match: team 2 has no faction and zero points, the asset
+    /// faction is team 1's own and the end time is 0. The level has no vehicle
+    /// spawns until [`Self::with_vehicle_spawns`] says so.
     pub fn two_teams(
         level_name: String,
         match_start_time_ms: u32,
         team_factions: [u8; 2],
-        role_team: i8,
         maximum_points: [i16; 2],
         current_points: [i16; 2],
         game_type: i8,
@@ -280,45 +286,49 @@ impl GameInfo {
         Self {
             level_name,
             match_start_time_ms,
-            unknown_global: 0,
+            match_end_time_ms: 0,
             team_factions: [team_factions[0], team_factions[1], NO_FACTION],
-            role_team,
+            asset_faction: team_factions[1] as i8,
             maximum_points: [maximum_points[0], maximum_points[1], 0],
             current_points: [current_points[0], current_points[1], 0],
             game_type,
-            unknown_flag: 0,
+            has_vehicle_spawns: false,
         }
     }
     /// A three-team match (Escalation): every team has a faction, which is
     /// what makes the 2.12 client build three teams, three score bars and
     /// three faction asset sets. `team_factions` maps team slots to factions
-    /// in any order; each must be a distinct faction 0..=2. `role_team` is
-    /// the team slot of the map's owner (home) faction, or [`NO_ROLE_TEAM`].
+    /// in any order; each must be a distinct faction 0..=2. There is
+    /// no asset faction: any would give teams 1 and 2 the same one.
     pub fn three_teams(
         level_name: String,
         match_start_time_ms: u32,
         team_factions: [u8; 3],
-        role_team: i8,
         maximum_points: [i16; 3],
         current_points: [i16; 3],
         game_type: i8,
     ) -> Result<Self, &'static str> {
         let mut sorted = team_factions;
         sorted.sort_unstable();
-        if sorted != [0, 1, 2] || !(NO_ROLE_TEAM..=2).contains(&role_team) {
+        if sorted != [0, 1, 2] {
             return Err("invalid_three_team_game_info");
         }
         Ok(Self {
             level_name,
             match_start_time_ms,
-            unknown_global: 0,
+            match_end_time_ms: 0,
             team_factions,
-            role_team,
+            asset_faction: NO_ASSET_FACTION,
             maximum_points,
             current_points,
             game_type,
-            unknown_flag: 0,
+            has_vehicle_spawns: false,
         })
+    }
+    /// Whether the level has a vehicle or bunker spawn point.
+    pub fn with_vehicle_spawns(mut self, has_vehicle_spawns: bool) -> Self {
+        self.has_vehicle_spawns = has_vehicle_spawns;
+        self
     }
     pub fn encode(&self, opt_in: OptIn) -> Result<Vec<u8>, &'static str> {
         if self.level_name.len() > MAX_MESSAGE_BYTES - Self::FIXED_BYTES {
@@ -328,14 +338,14 @@ impl GameInfo {
         b.write(id(Message::GameInfo, opt_in).into(), 16)?;
         b.string(self.level_name.as_bytes())?;
         b.write(self.match_start_time_ms.into(), 32)?;
-        b.write(self.unknown_global.into(), 32)?;
+        b.write(self.match_end_time_ms.into(), 32)?;
         b.bytes(&self.team_factions)?;
-        b.write(u64::from(self.role_team as u8), 8)?;
+        b.write(u64::from(self.asset_faction as u8), 8)?;
         for value in self.maximum_points.iter().chain(&self.current_points) {
             b.write(u64::from(*value as u16), 16)?;
         }
         b.write(u64::from(self.game_type as u8), 8)?;
-        b.write(self.unknown_flag.into(), 8)?;
+        b.write(self.has_vehicle_spawns.into(), 8)?;
         Ok(b.finish())
     }
     pub fn decode(opt_in: OptIn, bytes: &[u8]) -> Result<Self, &'static str> {
@@ -345,29 +355,33 @@ impl GameInfo {
             .map_err(|_| "invalid_game_info_level_name")?
             .to_owned();
         let match_start_time_ms = r.read(32)? as u32;
-        let unknown_global = r.read(32)? as u32;
+        let match_end_time_ms = r.read(32)? as u32;
         let mut team_factions = [0; 3];
         for value in &mut team_factions {
             *value = r.read(8)? as u8;
         }
-        let role_team = r.read(8)? as u8 as i8;
+        let asset_faction = r.read(8)? as u8 as i8;
         let mut points = [0i16; 6];
         for value in &mut points {
             *value = r.read(16)? as u16 as i16;
         }
         let game_type = r.read(8)? as u8 as i8;
-        let unknown_flag = r.read(8)? as u8;
+        let has_vehicle_spawns = match r.read(8)? {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid_game_info_vehicle_spawns"),
+        };
         r.finish()?;
         Ok(Self {
             level_name,
             match_start_time_ms,
-            unknown_global,
+            match_end_time_ms,
             team_factions,
-            role_team,
+            asset_faction,
             maximum_points: [points[0], points[1], points[2]],
             current_points: [points[3], points[4], points[5]],
             game_type,
-            unknown_flag,
+            has_vehicle_spawns,
         })
     }
 }
@@ -794,20 +808,20 @@ mod tests {
         let info = GameInfo {
             level_name: "synthetic".into(),
             match_start_time_ms: 0x0102_0304,
-            unknown_global: 0xa0b0_c0d0,
+            match_end_time_ms: 0xa0b0_c0d0,
             team_factions: [1, 2, 3],
-            role_team: 4,
+            asset_faction: 4,
             maximum_points: [-1, 2, -3],
             current_points: [4, -5, 6],
             game_type: -2,
-            unknown_flag: 0x7f,
+            has_vehicle_spawns: true,
         };
         let [first, second] = claim_reply(opt_in, &info, 0x0102).unwrap();
         assert_eq!(&first[..2], &[0x02, 0x0c]);
         assert_eq!(first.len(), GameInfo::FIXED_BYTES + "synthetic".len());
         assert_eq!(
             hex(&first[2 + 2 + 9..]),
-            "01020304a0b0c0d001020304ffff0002fffd0004fffb0006fe7f"
+            "01020304a0b0c0d001020304ffff0002fffd0004fffb0006fe01"
         );
         assert_eq!(GameInfo::decode(opt_in, &first).unwrap(), info);
         assert_eq!(hex(&second), "00050102");
@@ -818,17 +832,29 @@ mod tests {
             }
         );
         // A two-team match leaves team 2 without a faction or points.
-        let two = GameInfo::two_teams("synthetic".into(), 9, [0, 1], 1, [300, 300], [250, 300], 2);
+        let two = GameInfo::two_teams("synthetic".into(), 9, [0, 1], [300, 300], [250, 300], 2);
         assert_eq!(two.team_factions, [0, 1, NO_FACTION]);
         assert_eq!((two.maximum_points[2], two.current_points[2]), (0, 0));
-        assert_eq!((two.unknown_global, two.unknown_flag), (0, 0));
+        assert_eq!((two.match_end_time_ms, two.has_vehicle_spawns), (0, false));
         let wire = two.encode(opt_in).unwrap();
         assert_eq!(
             hex(&wire[2 + 2 + 9..]),
             "000000090000000000 01ff01 012c012c0000 00fa012c0000 0200".replace(' ', "")
         );
+        // The last byte is the level's vehicle spawns: 1 or 0, nothing else.
+        let vehicles = two.clone().with_vehicle_spawns(true);
+        let mut wire_vehicles = vehicles.encode(opt_in).unwrap();
+        let last = wire.len() - 1;
+        assert_eq!(wire_vehicles[..last], wire[..last]);
+        assert_eq!((wire[last], wire_vehicles[last]), (0, 1));
+        assert_eq!(GameInfo::decode(opt_in, &wire_vehicles).unwrap(), vehicles);
+        wire_vehicles[last] = 2;
+        assert_eq!(
+            GameInfo::decode(opt_in, &wire_vehicles),
+            Err("invalid_game_info_vehicle_spawns")
+        );
         let none = GameInfo {
-            role_team: NO_ROLE_TEAM,
+            asset_faction: NO_ASSET_FACTION,
             game_type: GAME_TYPE_WITHOUT_MATCH_SETTINGS,
             ..two
         };

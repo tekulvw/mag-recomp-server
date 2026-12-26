@@ -23,32 +23,19 @@ const PSID: [u8; 16] = [
 
 #[test]
 fn config_defaults_and_bounds() {
+    assert_eq!(LiveConfig::from_values(None), Ok(LiveConfig::default()));
     assert_eq!(
-        LiveConfig::from_values(None, None),
-        Ok(LiveConfig::default())
-    );
-    assert_eq!(
-        LiveConfig::from_values(Some("0"), Some("-1")),
+        LiveConfig::from_values(Some("0")),
         Ok(LiveConfig {
             squad_entries: 0,
-            role_team: -1,
             ..LiveConfig::default()
         })
     );
-    assert_eq!(
-        LiveConfig::from_values(Some(""), Some("")),
-        Ok(LiveConfig::default())
-    );
+    assert_eq!(LiveConfig::from_values(Some("")), Ok(LiveConfig::default()));
     for bad in ["17", "x", "-1"] {
         assert_eq!(
-            LiveConfig::from_values(Some(bad), None),
+            LiveConfig::from_values(Some(bad)),
             Err("invalid_v212_squad_entries")
-        );
-    }
-    for bad in ["3", "-2", "a"] {
-        assert_eq!(
-            LiveConfig::from_values(None, Some(bad)),
-            Err("invalid_v212_role_team")
         );
     }
 }
@@ -134,7 +121,7 @@ fn game_info_becomes_020c_then_the_reservation_response() {
     .encode_with_profile(WireProfileCatalog::embedded().profile(20231).unwrap())
     .unwrap();
     assert_eq!(&v1[..2], &[0x00, 0x05]);
-    let out = d.outbound(&v1);
+    let out = d.with_vehicle_spawns(true).outbound(&v1);
     assert!(out.notes.is_empty());
     assert_eq!(out.messages.len(), 3);
     // ClockEndGameTime: the start plus the default 1200 s.
@@ -157,14 +144,15 @@ fn game_info_becomes_020c_then_the_reservation_response() {
         first_match::GameInfo {
             level_name: "synthetic_level".into(),
             match_start_time_ms: 1234,
-            unknown_global: 0,
+            match_end_time_ms: 0,
             team_factions: [1, 2, first_match::NO_FACTION],
-            role_team: 0,
+            // Team 1's faction.
+            asset_faction: 2,
             maximum_points: [100, 200, 0],
             current_points: [90, 180, 0],
             // v1.0 Acquisition (1) is 2.12 GameType128 (2).
             game_type: 2,
-            unknown_flag: 0,
+            has_vehicle_spawns: true,
         }
     );
     assert_eq!(out.messages[1], [0x00, 0x05, 0x00, 0x03]);
@@ -224,7 +212,6 @@ fn game_info_renumbers_the_mode() {
         "synthetic_level".into(),
         0,
         [0, 2],
-        0,
         [100, 200],
         [100, 200],
         0,
