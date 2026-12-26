@@ -294,7 +294,8 @@ fn helo_repairs_during_a_deploy_screen_arrive_once_with_the_current_health() {
     )
     .unwrap();
     let actor = engine.active.as_ref().unwrap();
-    assert_eq!(actor.pending_shared, [current.clone()]);
+    assert_eq!(actor.pending_shared.len(), 1);
+    assert_eq!(actor.pending_shared[0], current);
     client_ready(&mut engine, false, 2600);
     client_ready(&mut engine, true, 2700);
     let actor = engine.active.as_ref().unwrap();
