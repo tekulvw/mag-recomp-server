@@ -10,7 +10,7 @@ leaving. Many sit a few centimetres inside the bunker's own floor or apron, so a
 body placed exactly there overlaps solid geometry. In the v1.0 data every point
 is like that at 13 of the 16 bunkers of the Unalaska Domination map and at 6 of
 the 8 bunkers of the Alaska Acquisition map, and nobody could walk out of those.
-For each point, in the camera's order, the server therefore:
+For each point the server therefore:
 
 1. looks down from 1 m above to 2 m below the point, under the centre, corners
    and edge midpoints of a 0.7 m square footprint, against the collision world
@@ -20,10 +20,21 @@ For each point, in the camera's order, the server therefore:
    feet) to meet no surface, and room for it 0.75 m away, up at most a 0.35 m
    step, in at least one of eight directions.
 
+The player leaves on the side the camera looks to. The points are tried in the
+order of the angle between the camera's direction and the direction from the
+bunker to the point, smallest first; of two equal angles the earlier authored
+point comes first. When the best point is blocked, the next nearest by angle
+follows, not the next authored one. The camera's angle counts 0 degrees along +z
+and 90 along +x, so a larger angle is further to the player's left. With an
+angle above 360 degrees (no view, as for a death in the seat) the authored order
+stays. The player goes on looking where the camera looked, also when another
+point had to be used.
+
 The player leaves at the first of these that exists:
 
 1. a point that passes and has no character or vehicle body on it; points that
-   need at most a 0.3 m step come before higher landings (`fallback` is `null`);
+   need at most a 0.3 m step come first in that order, then higher landings
+   (`fallback` is `null`);
 2. the nearest free place that passes the same test 0.75 m to 3 m from a point,
    with nothing solid between it and a point that passes (`nearby_search`).
    Without that line it could be inside the bunker, which is hollow, or behind a
@@ -40,8 +51,9 @@ The `dismount_seat` record carries `exit`: `candidate_index`, `position`,
 
 ## APCs and Escorts
 
-An occupant leaves at the vehicle's first authored exit point that is clear
-where the vehicle now stands. With none clear:
+The camera does not choose the place here: an occupant leaves at the vehicle's
+first authored exit point that is clear where the vehicle now stands. With none
+clear:
 
 1. the server searches at those points and 0.75 m to 3 m around them for a place
    that passes the bunker standing test above, has no body on it, is no nearer

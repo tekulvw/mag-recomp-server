@@ -95,29 +95,36 @@ impl BunkerExitPolicy {
             .iter()
             .map(|candidate| self.position(candidate.position_offset))
     }
-    /// Rank supplied candidates using camera facing, then transform its supplied
-    /// settled offset. An invalid camera selects the first explicit candidate.
+    /// How far the view is turned away from a candidate, in degrees. The camera
+    /// looks along +z at 0 degrees and along +x at 90.
+    fn degrees_from_view(&self, candidate: &ExitCandidate, camera_degrees: u32) -> f32 {
+        let d = self.transform.rotate(candidate.ranking_offset);
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let mut angle = (d[2] / length).clamp(-1.0, 1.0).acos();
+        if d[0] < 0.0 {
+            angle = -angle;
+        }
+        let degrees = (angle * 57.295_78_f32).rem_euclid(360.0);
+        let delta = (camera_degrees as f32 - degrees).abs();
+        delta.min(360.0 - delta)
+    }
+    /// The candidates in the order they are tried: nearest to the view first,
+    /// the earlier of two equally near ones first. A camera angle above 360
+    /// degrees is no view and keeps the authored order.
+    pub(crate) fn exit_order(&self, camera_degrees: u32) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.candidates.len()).collect();
+        if camera_degrees <= 360 {
+            let away =
+                |index: usize| self.degrees_from_view(&self.candidates[index], camera_degrees);
+            order.sort_by(|&a, &b| away(a).total_cmp(&away(b)));
+        }
+        order
+    }
+    /// The first candidate in [`Self::exit_order`], at its supplied settled
+    /// offset. The player goes on looking where the camera looks.
     pub fn exit(&self, camera_degrees: u32) -> Result<BunkerExit, &'static str> {
         self.validate()?;
-        let mut selected = 0;
-        let mut best = f32::INFINITY;
-        if camera_degrees <= 360 {
-            for (index, candidate) in self.candidates.iter().enumerate() {
-                let d = self.transform.rotate(candidate.ranking_offset);
-                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                let mut angle = (-d[2] / length).clamp(-1.0, 1.0).acos();
-                if d[0] > 0.0 {
-                    angle = -angle;
-                }
-                let degrees = (angle * 57.295_78_f32).rem_euclid(360.0);
-                let delta = (camera_degrees as f32 - degrees).abs();
-                let distance = delta.min(360.0 - delta);
-                if distance < best {
-                    best = distance;
-                    selected = index;
-                }
-            }
-        }
+        let selected = self.exit_order(camera_degrees)[0];
         let [x, y, z, w] = self.transform.rotation_xyzw;
         let radians = if camera_degrees <= 360 {
             camera_degrees as f32 * 0.017_453_292_f32
