@@ -1076,7 +1076,7 @@ impl<W: Write> Engine<W> {
                 let receives_helo = !plan.helo_damage_requires_creation
                     || publication_world
                         .is_some_and(|world| source_helo_damage_recipient(actor, world));
-                usize::from(plan.ground_damage_relay.is_some())
+                usize::from(plan.ground_damage_relay.is_some() && actor.ground_vehicle_batch > 0)
                     + if receives_helo {
                         plan.helo_damage_relay.len()
                     } else {

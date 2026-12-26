@@ -1291,9 +1291,16 @@ impl<W: std::io::Write> crate::Engine<W> {
         *runtime = candidate.runtime;
         install(self);
         self.install_runtime_spawn_publication(&spawn_writes);
-        for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
-            if actor.initial_objects.is_some() {
-                for packet in &shared {
+        for packet in shared {
+            let ground =
+                crate::replication::ObjectUpdate::decode_with_profile(&packet, self.wire_profile)
+                    .is_ok_and(|update| update.header.object_type_mask == 1 << 1);
+            if ground {
+                self.broadcast_ground_packet(packet);
+                continue;
+            }
+            for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
+                if actor.initial_objects.is_some() {
                     actor.queue_shared(packet.clone());
                 }
             }

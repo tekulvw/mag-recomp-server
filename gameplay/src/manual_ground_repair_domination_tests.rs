@@ -347,3 +347,72 @@ fn domination_ground_repair_record_failure_preserves_hp_and_publications() {
         Some(&2)
     );
 }
+
+#[test]
+fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
+    let mut engine = fixture(1, 0);
+    let away = add_peer(&mut engine, 2, 1, 1);
+    let loading = add_peer(&mut engine, 3, 1, 1);
+    for id in [&away, &loading] {
+        let peer = engine.peers.get_mut(id).unwrap();
+        peer.ready_for_updates = false;
+        peer.pending_shared.clear();
+    }
+    engine.peers.get_mut(&loading).unwrap().ground_vehicle_batch = 0;
+    damage(&mut engine, APC, u32::MAX);
+    let ground = engine.ground_runtime.as_ref().unwrap();
+    let now = Duration::from_millis(2000);
+    let update = |field: u32| {
+        engine
+            .encode_ground_changes(ground, &[(0, 1 << field)].into(), now)
+            .unwrap()
+            .unwrap()
+    };
+    let (burning, state) = (update(18), update(5));
+    let other = crate::replication::SquadObjectiveAssignment {
+        sequence: 2,
+        timestamp_ms: 2000,
+        squad_index: 0,
+        objective_index: 1,
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap();
+    let packets = vec![
+        burning.clone(),
+        other.clone(),
+        burning.clone(),
+        state.clone(),
+    ];
+
+    // The objective runtime keeps the spawns it was made with.
+    engine.spawn_catalog = repair_fixture().spawn_catalog;
+    let mut world = engine.domination_gameplay.take().unwrap();
+    engine
+        .commit_domination_gameplay(
+            &mut world.runtime,
+            now,
+            1,
+            Default::default(),
+            |_, _, runtime, frame| {
+                Ok((
+                    runtime.stage_mission_start(frame, ())?,
+                    crate::domination_gameplay_engine::EffectsCommit {
+                        audit: Vec::new(),
+                        messages: Vec::new(),
+                        packets: packets.clone(),
+                        install: |_: &mut Engine<Vec<u8>>| {},
+                    },
+                ))
+            },
+        )
+        .unwrap();
+    // The ready client gets each packet, in order.
+    assert_eq!(engine.active.as_ref().unwrap().pending_shared, packets);
+    let away = &engine.peers[&away];
+    assert_eq!(away.pending_shared, [other.clone(), state]);
+    assert_eq!(away.missed_ground_damage, [0].into());
+    // Without any of the creation list, the client gets the state in it.
+    let loading = &engine.peers[&loading];
+    assert_eq!(loading.pending_shared, [other]);
+    assert!(loading.missed_ground_damage.is_empty());
+}

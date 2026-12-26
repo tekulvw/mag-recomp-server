@@ -46,27 +46,94 @@ fn first_vehicle(wire: &[u8], profile: wire_profile::WireProfile) -> (u16, bool)
     (index, bits.read(1) == Ok(1))
 }
 
+/// The client's own empty update, which the server answers with the next packet
+/// of the creation list.
+fn owner_update(engine: &mut Engine<Vec<u8>>, sequence: u32) {
+    let update = ObjectUpdate {
+        header: UpdateHeader {
+            sequence,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 0,
+            timestamp_ms: sequence * 100,
+        },
+        wire: &[],
+    }
+    .encode_empty_with_profile(engine.wire_profile)
+    .unwrap();
+    dispatch(engine, &update, u64::from(sequence) * 100).unwrap();
+}
+
+/// Damages a vehicle and sends its `fields`.
+fn damage_vehicle(engine: &mut Engine<Vec<u8>>, index: u16, fields: u32) {
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let key = ground.get(index).unwrap().key;
+    ground.apply_damage(key, 40, 0x0380_0007).unwrap();
+    let packet = engine
+        .encode_ground_changes(
+            engine.ground_runtime.as_ref().unwrap(),
+            &[(index, fields)].into(),
+            Duration::from_millis(150),
+        )
+        .unwrap()
+        .unwrap();
+    engine.broadcast_ground_packet(packet);
+}
+
+#[test]
+fn nothing_older_than_the_creation_list_follows_it() {
+    // Damage alone, and damage with the vehicle's state.
+    for fields in [1 << 18, (1 << 5) | (1 << 18)] {
+        let mut engine = seventeen_vehicles();
+        let profile = engine.wire_profile;
+        reserve(&mut engine, 0);
+        ready(engine.active.as_mut().unwrap());
+        engine.active.as_mut().unwrap().pending_shared.clear();
+
+        // The first change finds the client ready but without any of the list,
+        // the second finds it away. The list then carries both.
+        damage_vehicle(&mut engine, 0, fields);
+        engine.active.as_mut().unwrap().ready_for_updates = false;
+        damage_vehicle(&mut engine, 0, fields);
+        engine.active.as_mut().unwrap().ready_for_updates = true;
+        owner_update(&mut engine, 1);
+        owner_update(&mut engine, 2);
+        let actor = engine.active.as_ref().unwrap();
+        assert_eq!(actor.ground_vehicle_batch, 2);
+        let created: Vec<_> = actor
+            .replication_history
+            .iter()
+            .filter(|wire| {
+                ObjectUpdate::decode_with_profile(wire, profile)
+                    .is_ok_and(|update| update.header.object_type_mask == 1 << 1)
+            })
+            .map(|wire| first_vehicle(wire, profile))
+            .collect();
+        assert_eq!(created, [(0, true), (16, true)]);
+
+        let stale = engine
+            .drain_shared(Vec::new(), 1)
+            .unwrap()
+            .iter()
+            .filter(|message| {
+                ObjectUpdate::decode_with_profile(
+                    &protocol::decode_hex(&message.payload_hex),
+                    profile,
+                )
+                .is_ok_and(|update| update.header.object_type_mask == 1 << 1)
+            })
+            .count();
+        assert_eq!(stale, 0, "fields {fields:#x}");
+    }
+}
+
 #[test]
 fn updates_wait_for_the_second_creation_packet() {
     let mut engine = seventeen_vehicles();
     let profile = engine.wire_profile;
     reserve(&mut engine, 0);
     ready(engine.active.as_mut().unwrap());
-    let empty = |sequence: u32| {
-        ObjectUpdate {
-            header: UpdateHeader {
-                sequence,
-                nak_sequence: 0,
-                client_index: 0,
-                object_type_mask: 0,
-                timestamp_ms: sequence * 100,
-            },
-            wire: &[],
-        }
-        .encode_empty_with_profile(profile)
-        .unwrap()
-    };
-    dispatch(&mut engine, &empty(1), 100).unwrap();
+    owner_update(&mut engine, 1);
     assert_eq!(engine.active.as_ref().unwrap().ground_vehicle_batch, 1);
     engine.active.as_mut().unwrap().pending_shared.clear();
 
@@ -89,7 +156,7 @@ fn updates_wait_for_the_second_creation_packet() {
     // It is back, but holds only the first packet: still nothing.
     engine.active.as_mut().unwrap().ready_for_updates = true;
     assert!(engine.drain_shared(Vec::new(), 1).unwrap().is_empty());
-    dispatch(&mut engine, &empty(2), 200).unwrap();
+    owner_update(&mut engine, 2);
     let actor = engine.active.as_ref().unwrap();
     assert_eq!(actor.ground_vehicle_batch, 2);
     let creation = actor.replication_history.last().unwrap();
