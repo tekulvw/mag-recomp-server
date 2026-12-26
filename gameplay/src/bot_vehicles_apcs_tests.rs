@@ -244,7 +244,7 @@ fn a_squad_of_bots_drives_its_apc_to_its_post_and_walks_in() {
         (0, 85., 110.),
         (0, 80., 110.),
         (0, 75., 100.),
-        // Farther than 60 m, and one of another squad right beside it.
+        // It would walk as far to the post, and one of another squad right beside.
         (0, 170., 100.),
         (1, 100., 102.5),
     ];
@@ -289,6 +289,55 @@ fn a_squad_of_bots_drives_its_apc_to_its_post_and_walks_in() {
         assert!(engine.bot_vehicles.idle() && has(0)(engine));
     });
     assert_eq!(events(&engine, "called").len(), 1);
+}
+
+/// A short wall close to the left of the straight road, from `x` on.
+fn wall_beside(engine: &mut World, x: f64) {
+    let floor = ([40., 1., 70.], [260., f64::from(FLOOR), 130.]);
+    let wall = ([x, 2., 102.5], [x + 2., 5., 107.]);
+    engine.collision_world = Some(mesh(engine.map_name(), &[floor, wall]));
+}
+
+/// Every bot that was sent to our APC in the first 10 s, with these on foot and
+/// the first post to go to, once `change` has happened.
+fn called_from(
+    there: &[(u16, f32, f32)],
+    change: impl Fn(&mut World, &[u16]),
+) -> (Vec<u16>, Vec<u16>) {
+    let (engine, bots) = landing(there);
+    let mut engine = walkable(engine);
+    change(&mut engine, &bots);
+    let mut called = Vec::new();
+    run(&mut engine, START_MS, START_MS + 10_000, |engine, _| {
+        called.extend(walkers(engine));
+    });
+    called.sort();
+    called.dedup();
+    (called, bots)
+}
+
+#[test]
+fn a_squad_fetches_its_apc_from_a_start_far_from_it() {
+    // 66 m from the APC, and 200 m from the post.
+    let (called, bots) = called_from(&[(0, 42., 128.), (0, 42., 125.)], |_, _| {});
+    assert_eq!(called, bots);
+}
+
+#[test]
+fn bots_at_their_post_do_not_go_back_for_the_apc() {
+    // 55 m from the APC, and 10 m from the post they work on.
+    let there = [(0, 150., 124.), (0, 153., 124.)];
+    let (called, _) = called_from(&there, |engine, _| work_on(engine, BESIDE_ROAD));
+    assert!(called.is_empty(), "{called:?}");
+}
+
+#[test]
+fn a_bot_that_fights_is_not_called_to_the_apc() {
+    let there = [(0, 85., 85.), (0, 85., 110.)];
+    let (called, bots) = called_from(&there, |engine, bots| {
+        engine.bot_perception.hold_for_test(bots[0], at(START_MS));
+    });
+    assert_eq!(called, bots[1..]);
 }
 
 /// The APC is lost, and another appears where it stood by `now`, a second later,
@@ -393,7 +442,8 @@ fn parks(engine: &mut World, bots: &[u16], x: f32, now: u64) -> u64 {
 
 #[test]
 fn a_player_who_has_driven_it_gets_20_s_again_when_they_park_it() {
-    // They drive off in their 60 s, away from the bots: it never has a crew.
+    // They drive off in their 60 s while the bots are at the post: it never has a
+    // crew.
     let (mut engine, bots) = landing(&ROUND_IT);
     join(&mut engine, SQUAD);
     walk_to(&mut engine, [START, FLOOR, LINE_Z + 12.], START_MS);
@@ -401,7 +451,7 @@ fn a_player_who_has_driven_it_gets_20_s_again_when_they_park_it() {
     run(&mut engine, START_MS, now, |_, _| {});
     player_takes_wheel(&mut engine, OURS, now);
     for (n, &bot) in bots.iter().enumerate() {
-        stand(&mut engine, bot, [30., FLOOR, 90. + 3. * n as f32]);
+        stand(&mut engine, bot, [240., FLOOR, 90. + 3. * n as f32]);
     }
     let left = START_MS + 65_000;
     run(&mut engine, now + 50, left, |engine, _| {
@@ -831,7 +881,8 @@ fn it_does_not_turn_for_a_near_road_it_cannot_get_onto() {
 
 #[test]
 fn it_goes_on_to_the_old_post_if_it_has_rolled_past_the_other_road() {
-    // Near enough to turn when the post changes, and too far once it stands.
+    // It could turn when the post changes, and there is a wall between once it
+    // stands.
     let (mut engine, _, now) = on_the_road();
     let mut away = to_the_side();
     let points = (0..=30).map(|n| {
@@ -840,6 +891,7 @@ fn it_goes_on_to_the_old_post_if_it_has_rolled_past_the_other_road() {
     });
     away["points"] = json!(points.collect::<Vec<_>>());
     roads(&mut engine, vec![to_post(OURS, 0), away]);
+    wall_beside(&mut engine, 170.);
     let now = until(&mut engine, now, 10_000, |engine| x(engine, OURS) > 153.);
     work_on(&mut engine, BESIDE_ROAD);
     let now = until(&mut engine, now, 5000, |engine| !drives(OURS)(engine));
@@ -1022,6 +1074,32 @@ fn it_waits_for_no_vehicle_that_nobody_drives() {
     assert_eq!(route_of(&engine, OURS), "road-4-1");
     until(&mut engine, now, 30_000, |engine| !drives(OURS)(engine));
     assert_eq!(states(&engine).last().unwrap(), "ended arrived");
+}
+
+#[test]
+fn an_apc_that_has_arrived_is_parked_though_its_gunner_stays() {
+    let (mut engine, _) = landing(&ROUND_IT);
+    let ahead = turned([0., 1., 0.], 90.);
+    bring(&mut engine, THEIRS, [160., 3., LINE_Z], ahead);
+    let theirs = engine.ground_runtime.as_ref().unwrap();
+    let theirs = theirs.get(THEIRS).unwrap().key;
+    let goal = Goal::Objective(POST);
+    let crew = VehicleCrew::new(theirs, goal, at(START_MS));
+    engine.bot_vehicles.crews.insert(THEIRS, crew);
+    let road = |engine: &World| {
+        let known = engine.vehicle_routes.as_ref().unwrap();
+        known.to(OURS, goal).next().unwrap().clone()
+    };
+    let gets_past = |engine: &World| engine.gets_onto(OURS, &road(engine));
+    // Its crew is about to drive it away, until it is there.
+    assert!(gets_past(&engine));
+    let here = road(&engine);
+    engine.note_post_reached(theirs, &here);
+    assert!(!gets_past(&engine));
+    // It moves on to another post.
+    let crew = engine.bot_vehicles.crews.get_mut(&THEIRS).unwrap();
+    crew.goal = Goal::Objective(BESIDE_ROAD);
+    assert!(gets_past(&engine));
 }
 
 #[test]

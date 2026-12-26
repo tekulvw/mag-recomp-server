@@ -1,10 +1,11 @@
 //! In Interdiction the bots of a squad drive the APC they spawn at to the post
 //! their squad works on.
 //!
-//! All of the squad's free bots within [`REACH_M`] get in, as many as leave a
-//! place for each of its players on foot nearby. Where they go is the squad's
-//! own business: the post its lane or its player leader's order names. Without
-//! a road there the APC stays where it is and the squad walks.
+//! All of the squad's free bots for whom that is worth the walk get in (see
+//! `rides`), as many as leave a place for each of its players on foot nearby.
+//! Where they go is the squad's own business: the post its lane or its player
+//! leader's order names. Without a road there the APC stays where it is and the
+//! squad walks.
 //!
 //! A squad with players has [`HEAD_START`] for itself, from when the first of
 //! them appears while its APC stands at its start, and again with each new APC.
@@ -25,13 +26,10 @@
 //! The crew itself, its walk, its seats and its start are those of `crews`.
 use super::{crews::*, *};
 use crate::{
-    bot_crews::free_for_crew, bot_seats::living, character_seats::Count, ground_vehicles::Creation,
+    bot_seats::living, character_seats::Count, ground_vehicles::Creation,
     teams::INTERDICTION_GAME_TYPE, vehicle_routes::VehicleKind,
 };
 
-/// Bots nearer than this get in, if their way isn't longer than the second.
-pub(super) const REACH_M: f64 = 60.;
-pub(super) const LONGEST_WAY_M: f64 = 90.;
 /// A whole side starts in one crowd, and its squads walk to eight APCs. A bot
 /// held up in it for longer than this walks on to the post.
 pub(super) const HELD_UP_FOR: Duration = Duration::from_secs(20);
@@ -258,7 +256,7 @@ impl<W: Write> Engine<W> {
     /// stands, is `worth` so many metres and leads there.
     fn gets_on(&self, vehicle: u16, goal: Goal, worth: f64) -> bool {
         self.roads_to(vehicle, goal).into_iter().any(|road| {
-            let far = self.place_on(vehicle, road);
+            let far = self.joins_at(vehicle, road);
             far.is_some_and(|place| place.track.length() - place.from >= worth)
                 && self.gets_onto(vehicle, road)
         })
@@ -272,8 +270,8 @@ impl<W: Write> Engine<W> {
 
     /// Whether a vehicle that nobody drives or is about to drive stands across
     /// the road between here and the post. Bots have no way to move it.
-    fn is_parked_on(&self, vehicle: u16, road: &Route) -> bool {
-        let (Some(place), Some(runtime)) = (self.place_on(vehicle, road), &self.ground_runtime)
+    fn is_parked_on(&self, vehicle: u16, road: &Arc<Route>) -> bool {
+        let (Some(place), Some(runtime)) = (self.joins_at(vehicle, road), &self.ground_runtime)
         else {
             return false;
         };
@@ -301,11 +299,15 @@ impl<W: Write> Engine<W> {
         })
     }
 
-    /// Whether somebody drives a vehicle or is about to.
+    /// Whether somebody drives a vehicle or is about to. Those left in an APC that
+    /// is where it was to go aren't.
     pub(super) fn is_driven(&self, vehicle: u16) -> bool {
-        let crews = &self.bot_vehicles.crews;
+        let Vehicles { crews, apcs, .. } = &self.bot_vehicles;
+        let leaves = |crew: &VehicleCrew| {
+            crew.wanted && apcs.reached.get(&vehicle) != Some(&(crew.vehicle, crew.goal))
+        };
         self.bot_vehicles.drives(vehicle)
-            || crews.get(&vehicle).is_some_and(|crew| crew.wanted)
+            || crews.get(&vehicle).is_some_and(leaves)
             || self
                 .ground_occupants(vehicle, Count::PlayersOnly)
                 .next()
@@ -385,6 +387,11 @@ impl<W: Write> Engine<W> {
         let apcs = self.squads_apcs();
         self.note_head_starts(&apcs, now);
         for (vehicle, squad) in apcs {
+            // Looking at the ways of one onto its roads is enough for a tick. The
+            // next time those are known, and it is another one's turn.
+            if self.bot_vehicles.ways.has_looked() {
+                break;
+            }
             let index = vehicle.index;
             if self.bot_vehicles.crews.contains_key(&index) || self.head_start(index, now).is_some()
             {
@@ -414,34 +421,6 @@ impl<W: Write> Engine<W> {
             self.bot_vehicles.crews.insert(index, crew);
         }
         Ok(())
-    }
-
-    /// How many free bots of a squad within reach of its APC would go with it.
-    fn apc_bots(&self, vehicle: Key, squad: u16, goal: Goal) -> usize {
-        let Some(place) = self.current(vehicle).map(|current| current.pose.position) else {
-            return 0;
-        };
-        let fight = self.fight(vehicle.index, squad, goal);
-        let bots = self.bot_registry.bots.iter();
-        bots.filter(|(bot, held)| {
-            let near = |at: CharacterPosition| {
-                let there = fight.as_ref().is_some_and(|fight| fight.is_nearer(at));
-                apart(at, place) <= REACH_M && !there
-            };
-            held.target.squad.squad_index() == squad
-                && held
-                    .target
-                    .runtime
-                    .is_some_and(|runtime| near(runtime.position))
-                && free_for_crew(held).is_some_and(|generation| {
-                    let bot = Crew {
-                        bot: **bot,
-                        generation,
-                    };
-                    !self.bot_vehicles.unfit.contains_key(&bot)
-                })
-        })
-        .count()
     }
 
     /// How many bots an APC is to have: those it has, those on their way and the
@@ -518,6 +497,7 @@ impl<W: Write> Engine<W> {
         let trip = self.bot_vehicles.trips.get(&vehicle);
         trip.is_some_and(|trip| {
             is_a_squads(trip.route.goal)
+                && !trip.backs_out
                 && trip.drive.track().length() - trip.drive.along() <= NEAR_THE_END_M
         })
     }

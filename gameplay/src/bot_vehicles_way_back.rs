@@ -6,7 +6,7 @@
 //! ground, the walls and the structures there are looked at.
 use super::{blocked::FREE_AHEAD_M, crews::*, *};
 use crate::{bot_structure_collision::objective_of, vehicle_routes::Need};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// A vehicle this near to its road is on it, as those parked at its start are.
 pub(super) const ON_ITS_ROAD_M: f64 = 3.;
@@ -19,7 +19,7 @@ const LEDGE_M: f64 = 0.3;
 /// The work one way may take, as the collision world counts it.
 const WAY_WORK: usize = 4_000_000;
 /// A way onto a line this near to it is no other than the line.
-const ON_THE_LINE_M: f64 = 0.5;
+pub(super) const ON_THE_LINE_M: f64 = 0.5;
 
 /// Where a vehicle stands on a road.
 pub(super) struct Place {
@@ -32,12 +32,34 @@ pub(super) struct Place {
 
 /// The ways looked at, by vehicle, goal and alternative: from where, with which
 /// structures standing, and the drive if the way is clear. It takes milliseconds
-/// to look at one, and vehicles stand for minutes.
+/// to look at one, and vehicles stand for minutes. When a structure falls, all of
+/// them are looked at again, one in each tick.
 #[derive(Default)]
-pub(super) struct Ways(RefCell<BTreeMap<(u16, Goal, u8), Way>>);
+pub(super) struct Ways {
+    known: RefCell<BTreeMap<(u16, Goal, u8), Way>>,
+    looked: Cell<bool>,
+    pub(super) parts: RefCell<Parts>,
+}
+
+/// Where two roads of a vehicle part, for `way_out`: how far along each, by
+/// vehicle, alternative to the bunker line, and goal and alternative of the other.
+type Parts = BTreeMap<(u16, u8, Goal, u8), Option<[f64; 2]>>;
+
+impl Ways {
+    pub(super) fn next_tick(&self) {
+        self.looked.set(false);
+    }
+
+    /// Whether a way has been looked at in this tick.
+    pub(super) fn has_looked(&self) -> bool {
+        self.looked.get()
+    }
+}
 
 struct Way {
     from: Pose,
+    /// How far off the road it could have been.
+    reach: f64,
     structures: (u64, u32),
     closed: Vec<Need>,
     drive: Option<Drive>,
@@ -45,34 +67,45 @@ struct Way {
 
 impl<W: Write> Engine<W> {
     /// Whether bots drive on a vehicle that stands beside its road, where only a
-    /// player can have left it: if it is within [`ON_THE_ROAD_M`] of the road and
-    /// the way back is clear. The road's own closed gates don't count on it: they
-    /// are what closes the road, and the vehicle waits for them where it is.
+    /// player can have left it: if it is within [`NEAR_THE_ROAD_M`] of the road and
+    /// the way back is clear. One under way turns onto another road from
+    /// [`ON_THE_ROAD_M`] at most: its way is looked at anew wherever it gets to.
+    /// The road's own closed gates don't count on it: they are what closes the
+    /// road, and the vehicle waits for them where it is.
     /// Without this rule only a player can finish such a delivery; this function
     /// then returns `false`.
     pub(super) fn drives_on_from_beside(&self, vehicle: u16, road: &Arc<Route>) -> bool {
         let Some(place) = self.place_on(vehicle, road) else {
             return false;
         };
+        let reach = if self.bot_vehicles.trips.contains_key(&vehicle) {
+            ON_THE_ROAD_M
+        } else {
+            NEAR_THE_ROAD_M
+        };
         let structures = self.level().structures.map_or((0, 0), |all| all.key());
         let closed = self.closed_needs(road);
-        let mut ways = self.bot_vehicles.ways.0.borrow_mut();
+        let Ways { known, looked, .. } = &self.bot_vehicles.ways;
+        let mut ways = known.borrow_mut();
         let which = (vehicle, road.goal, road.alternative);
         let known = ways.get(&which);
         if known.is_none_or(|way| {
-            way.from != place.pose || way.structures != structures || way.closed != closed
+            let changed = way.structures != structures || way.closed != closed;
+            (way.from, way.reach) != (place.pose, reach) || changed && !looked.get()
         }) {
-            let plan = self.plan_road(vehicle, road).ok();
+            looked.set(true);
             let counts = |label: &str| {
                 let its = objective_of(label);
                 !closed.iter().any(|need| Some(need.objective) == its)
             };
-            let clear = |drive: &Drive| {
-                place.off <= ON_THE_ROAD_M && self.is_way_clear(drive, road, &place, counts)
-            };
-            let drive = plan.map(|(_, drive)| drive).filter(clear);
+            // Laying the way out takes as long as looking at it.
+            let plan = (place.off <= reach).then(|| self.plan_road(vehicle, road));
+            let drive = plan.and_then(Result::ok).map(|(_, drive)| drive);
+            let clear = |drive: &Drive| self.is_way_clear(drive, road, &place, counts);
+            let drive = drive.filter(clear);
             let way = Way {
                 from: place.pose,
+                reach,
                 structures,
                 closed,
                 drive,

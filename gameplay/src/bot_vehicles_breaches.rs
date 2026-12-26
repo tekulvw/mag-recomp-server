@@ -177,6 +177,6 @@ impl<W: Write> Engine<W> {
         let track = self.track(route).ok()?;
         let (from, off) = track.nearest(ground_under(self.current(vehicle)?.pose));
         let first = self.first_need(route, &track, from, |need| need.destroyed);
-        first.filter(|_| off <= ON_THE_ROAD_M)
+        first.filter(|_| off <= NEAR_THE_ROAD_M)
     }
 }

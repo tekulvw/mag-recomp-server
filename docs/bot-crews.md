@@ -555,8 +555,10 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 - Of two that face each other, the one with the higher `vehicle_index` backs up at once, then
   stands for 3 seconds.
 - A vehicle that leans more than 45 degrees, or has no ground under it, is left at once.
-- One a player left beside its road is driven on if it is within 12 m of it and the way back is
-  clear. A shut gate of that road does not count: the crew waits there until it is broken.
+- One a player left beside its road is driven on if it is within 30 m of it, its nose is less than
+  100 degrees off the road and the way back is clear: the ground, the walls and the structures are
+  looked at for every metre. From farther than 12 m it comes over more steeply, by 1 m in 2 instead
+  of 1 m in 5. A shut gate of that road does not count: the crew waits there until it is broken.
   Otherwise bots leave it alone. If a player has the wheel of a vehicle that was left, bots
   take it again afterwards.
 
@@ -568,9 +570,14 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
 `match_configured` says `not_in_this_mode`. This is what bots do in Interdiction.
 [In Domination](#in-domination) they go elsewhere and do the rest in the same way.
 
-- **Only the squad that spawns at an APC crews it**, with all its free bots within 60 m whose way
-  to it is no longer than 90 m. One drives, one takes the gun, the others ride along. A place
-  stays free for each player of the squad who is aboard or on foot within 30 m.
+- **Only the squad that spawns at an APC crews it**, with all its free bots for whom the ride is
+  worth the walk. One drives, one takes the gun, the others ride along. A place stays free for
+  each player of the squad who is aboard or on foot within 30 m.
+- **A ride is worth the walk** if the bot walks less that way, to the APC and on from the end of
+  the road, than straight to where the squad fights, and if it is there in at most 2.5 times the
+  time. Riding is seldom faster, but the APC brings armour, a gun and a place to spawn at. So a
+  squad fetches it from its start points. A bot that stands at its objective or is threatened does
+  not go back for it, and none walks more than 200 m. This is the same in Domination.
 - **A squad with players has it to itself for 60 seconds**, from when the first of them appears
   while the APC stands at its start, and again with each new APC. While the first player of the
   squad is still on the deploy screen, bots wait for up to 60 seconds as well. A squad of bots
@@ -580,7 +587,8 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
 - **It goes to the post the squad works on.** That is the one its player leader has ordered, or
   else the squad's turn. It stays where it is and the squad walks if no prepared road leads there,
   if less than 60 m of one is left, or if a vehicle stands across every road there that nobody
-  drives or is about to drive. It takes a road that leads round such a vehicle if there is one.
+  drives or is about to drive. An APC that is where it was to go is such a one, though its gunner
+  stays in it. It takes a road that leads round such a vehicle if there is one.
 - **Getting in, setting off, giving way and being blocked** are as for an Escort. A bot held up in
   the crowd at the start has 20 seconds instead of 6 before it walks to the post instead, and the
   APC does not wait for it. A side's APCs leave one after the other: behind one that has a crew,
@@ -633,6 +641,11 @@ seats, and bots leave them alone.
   sends them past, closes the road in the same way; an APC already past it finishes its ride.
 - **Bots that stand nearer to the fight than the road ends** do not come back for the APC. The
   others of their squad take it without them.
+- **Back from the bunker.** The roads to the bunker line end tens of metres from every other road.
+  An APC at the end of one goes back along it at walking pace, up to 120 m, to where the road it
+  wants parts from it, and sets off again from there. It stops for whoever is behind it. If the
+  way back stays blocked for 30 seconds, the crew gets out, as for any blockage. The road counts as
+  open only if everything on it is from that place on.
 - **It stops 1 m before the end of its prepared road**, because the front would touch a wall or a
   bunker at the end of some.
 
@@ -684,12 +697,12 @@ In the records, `bot_drive` has a `state`:
 
 | `state` | |
 |---|---|
-| `started` | with `length_m`, `closed_by` (the first objective on the road whose gate or bridge is not as it must be, or `null`) and `off_the_line_deg`, how far the vehicle is turned from the road |
+| `started` | with `length_m`, `closed_by` (the first objective on the road whose gate or bridge is not as it must be, or `null`) and `off_the_line_deg`, how far the vehicle is turned from the road; `backs_out_to` is the road it goes back for, if it only goes back on this one |
 | `waiting` | `waits.for` is `road` (`waits.index` is the objective, `null` for a structure without one), `vehicle`, `teammate`, `player` (slowing for one), `boarding`, or `delivery` (at the end of its road and not delivered yet) |
 | `moving` | nothing holds it any more |
 | `backs_up` | it goes back `metres`, because of what `waits` names |
 | `other_road` | it goes on along `next_route` |
-| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `new_post`, `no_road_to_post`, `vehicle_gone`, `blocked`, `no_ground`, `stopped` or `match_ended` |
+| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `new_post`, `backed_out` (it is back where another road parts), `no_road_to_post`, `vehicle_gone`, `blocked`, `no_ground`, `stopped` or `match_ended` |
 | `refused` | it could not start; `reason` says why |
 
 All have `vehicle_index`, `generation`, `driver`, `driver_generation`, `route`, `why`
@@ -874,42 +887,38 @@ ends as soon as a walk is sure to be too long: over 66 such walks on three maps 
 of the time, and all 160 walks planned came out the same. A walk that is short enough costs what
 it did, up to 8 ms if it leads round placed structures.
 
-Nine headless Interdiction matches of 900 s on three maps with `turrets,apcs`, bots only, against
-nine with `turrets`. A ride counts as good if the APC arrived or ended face to face with an enemy
-vehicle:
+Fifteen headless Interdiction matches of 900 s, five on each of three maps, with `turrets,apcs` and
+bots only. A ride counts as good if the APC arrived or ended face to face with an enemy vehicle. The
+time to the first post is the median over the bots, then over the matches; with `turrets` alone it is
+from an earlier series of three matches per map:
 
-| Map | Good rides | Their own side had won the post | Blocked otherwise | Median time to the first post, with `turrets` |
+| Map | Good rides | Their own side had won the post | Blocked otherwise | Time to the first post, with `turrets` |
 |---|---|---|---|---|
-| Raven | 9 of 9 | 0 | 0 | 142 s, 161 s |
-| SVER | 35 of 52 | 6 (and 1 post changed) | 10 | 65 s, 135 s |
-| Valor | 22 of 24 | 2 | 0 | 356 s, 419 s |
+| Raven | 61 of 79 | 9 | 9 | 173 s, 161 s |
+| SVER | 79 of 102 | 2 | 21 | 65 s, 135 s |
+| Valor | 63 of 86 | 5 | 18 | 332 s, 419 s |
 
-**SVER misses the aim of 80%.** The APCs of both sides meet on the same roads in the middle of the
-map, neither can pass, and those behind them are blocked too. On Raven and Valor few bots start
-within 60 m of an APC, so crews had 1 to 4 bots on average and most bots walked. No APC with a crew
-stood for more than 36 s. Nobody was run over or shot by their own side. Both sides held posts in
-every match. `bots.vehicles` cost 0.02 to 0.13 ms on average, 0.11 to 0.65 ms in the 99th percentile
-and 2.9 ms at most.
+In the first two minutes 12 of 16 APCs drove off on Raven, where the other four have no road to the
+first post of their squad, and 14 to 16 on the other two maps. When bots came only from within 60 m
+it was 2, 14 and 8. **More APCs on the way also block each other more.** Those of the two sides meet
+on the same roads, neither can pass, and the ones behind them are given up as well. On Raven bots
+come to their first post about 12 s later than on foot. No APC with a crew stood for more than 40 s.
+Nobody was run over by their own side.
 
-Nine headless Domination matches of 900 s on three maps with `turrets,apcs`, bots only, against nine
-with `turrets`:
+Twelve headless Domination matches of 900 s, four on each of three maps, with `turrets,apcs`, against
+three with `turrets` on each:
 
-| Map | Rides | Arrived |
-|---|---|---|
-| Baku | 6 | 6 |
-| Canal | 13 | 13 |
-| Unalaska | 0 | 0 |
+| Map | Rides | Arrived | First capture, with `turrets` |
+|---|---|---|---|
+| Baku | 12 | 12 | 26 s, 25 s |
+| Canal | 23 | 22 | 46 s, 45 s |
+| Unalaska | 18 | 15 | 44 s, 45 s |
 
-**Bots ride rarely.** They start their lives on foot, most of them farther than 60 m from their
-APC, and seldom come back to it later: all but one of the 19 rides began in the first minute. On
-Unalaska none came near an APC with an open road. In the median the attackers' first capture and
-the bots' first objective came at about the same time as on foot, no more than the spread between
-matches apart. **The APCs did not make the attack faster.** Nobody was run over or shot by their own
-side, no APC with a crew stood for more than 15 s, and the defenders took captures back in every
-match. `bots.vehicles` cost 0.03 ms on average on the maps with rides, 0.18 to 0.24 ms in the 99th
-percentile and 2.3 ms at most.
+**The APCs do not make the attack faster**, nor slower. Most squads there start farther from their
+APC than from their objective, so for them it isn't worth the walk, and many rides are to the bunker
+line later on. Six times an APC went back from the end of such a road for another one.
+Nobody was run over by their own side, and no APC with a crew stood for more than 22 s.
 
-After these matches the rules for bunkers and for roads out of reach became stricter. In seven of
-the nine an APC without a crew had a goal past a bunker that stood, though none was driven there. In
-one more match per map with the new rules that never happened. Those had 2, 4 and 0 rides, which
-all arrived.
+In all these matches `bots.vehicles` cost at most 0.64 ms in the 99th percentile on the Interdiction
+maps and 0.24 ms on the Domination maps. Single ticks cost up to 5 ms, one 6.4 ms: one long walk is
+planned in one piece.

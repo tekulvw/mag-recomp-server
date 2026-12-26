@@ -563,7 +563,11 @@ fn it_joins_from_the_side_and_part_way_and_refuses_from_too_far() {
         (188.5, 0., 31.),
         (195., 60., 29.1),
         (202., -95., 26.869),
+        (225., 0., 31.),
+        (171., 0., 31.),
     ] {
+        // One metre sideways for so many along.
+        let per = if f64::abs(x - 200.) > 12. { 2. } else { 5. };
         let from = standing(x, 20.4, 131., facing);
         let mut drive = Drive::start(track(&points), BODY, from).unwrap();
         let said = drive.along();
@@ -573,20 +577,21 @@ fn it_joins_from_the_side_and_part_way_and_refuses_from_too_far() {
         );
         let steps = until_arrival(&mut drive, |_| FREE, flat(20.));
         Largest::of(from, &steps).assert_smooth();
-        // One metre sideways for five along, then on the line for good.
+        // Sideways no faster than that, then on the line for good.
         let mut before = place(from);
         for step in &steps {
             let now = place(step.pose);
             let (side, on) = (now[0] - before[0], now[2] - before[2]);
-            assert!(side.abs() <= on / 5. + 1e-4, "{side} for {on}");
-            assert!(side.hypot(on) <= 0.45 + 1e-4, "faster than cruise");
+            assert!(side.abs() <= on / per + 1e-4, "{side} for {on}");
+            // The one step onto the line may be a hair longer.
+            assert!(side.hypot(on) <= 0.452, "faster than cruise");
             // It started 0.4 m up, and comes down as gently.
             let down = before[1] - now[1];
-            assert!((-1e-4..=on / 5. + 1e-4).contains(&down), "{down} for {on}");
+            assert!((-1e-4..=on / per + 1e-4).contains(&down), "{down} for {on}");
             assert!((now[0] - 200.).abs() <= (before[0] - 200.).abs() + 1e-4);
             before = now;
         }
-        let run_in = 5. * (x - 200.).abs();
+        let run_in = per * (x - 200.).abs();
         for step in &steps {
             if place(step.pose)[2] > 131. + run_in + 0.1 {
                 assert!((place(step.pose)[0] - 200.).abs() < 1e-3);
@@ -601,8 +606,8 @@ fn it_joins_from_the_side_and_part_way_and_refuses_from_too_far() {
     let refused = |x, y, z, facing| {
         Drive::start(track(&points), BODY, standing(x, y, z, facing)).unwrap_err()
     };
-    assert_eq!(refused(212.5, 20., 131., 0.), "vehicle_too_far_from_route");
-    assert_eq!(refused(200., 20., 80., 0.), "vehicle_too_far_from_route");
+    assert_eq!(refused(230.5, 20., 131., 0.), "vehicle_too_far_from_route");
+    assert_eq!(refused(200., 20., 69., 0.), "vehicle_too_far_from_route");
     // Right below the road, not on it.
     assert_eq!(refused(200., 14., 131., 0.), "vehicle_too_far_from_route");
     for facing in [101., -101., 180.] {
@@ -1023,10 +1028,10 @@ fn its_real_front_keeps_to_a_stop_while_it_joins_round_a_bend() {
 #[test]
 fn a_start_that_cannot_join_before_the_end_is_refused() {
     let line = track(&straight(150.));
-    for left in [-11., 11., 4.] {
-        // One metre in five, and the front stops at the end.
-        let needs = 5. * f64::abs(left) + BODY.half_length;
-        for room in [10., 40., needs - 3.] {
+    for (left, per) in [(-11., 5.), (11., 5.), (4., 5.), (28., 2.)] {
+        // One metre in so many, and the front stops at the end.
+        let needs = per * f64::abs(left) + BODY.half_length;
+        for room in [10., 0.7 * needs, needs - 3.] {
             let from = beside(&line, 150. - room, left);
             let got = Drive::start(line.clone(), BODY, from);
             if room < needs - 2.6 {
@@ -1165,10 +1170,11 @@ fn join(
 fn joining_made_up_roads_keeps_every_rule() {
     let mut dice = Dice(7);
     let (mut worst, mut drives) = (Joined::default(), 0);
-    for _ in 0..500 {
+    for i in 0..1000 {
         let line = track(&made_up_road(&mut dice));
         let along = dice.roll(0., line.length() - 70.);
-        let left = dice.roll(3., 11.9) * dice.roll(-1., 1.).signum();
+        let [near, far] = [[3., 11.9], [12.1, 29.9]][i % 2];
+        let left = dice.roll(near, far) * dice.roll(-1., 1.).signum();
         // Every other one with the nose off the road, up to square to it.
         let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
         let from = turned_away(&line, along, left, turn);
@@ -1191,7 +1197,7 @@ fn joining_made_up_roads_keeps_every_rule() {
         worst.past = worst.past.max(joined.past);
         drives += 1;
     }
-    assert!(drives > 450, "{drives}");
+    assert!(drives > 900, "{drives}");
 }
 
 /// Drives with closed gates on the road and a caller that knows them all and in
@@ -1254,7 +1260,8 @@ fn it_never_reads_as_past_a_gate_that_holds_it() {
     for _ in 0..1500 {
         let line = track(&made_up_road(&mut dice));
         let along = dice.roll(0., line.length() - 70.);
-        let left = dice.roll(1., 11.9) * dice.roll(-1., 1.).signum();
+        let far = [11.9, 29.9][drives % 2];
+        let left = dice.roll(1., far) * dice.roll(-1., 1.).signum();
         let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
         let from = turned_away(&line, along, left, turn);
         let gates: Vec<_> = (0..4)
@@ -1573,7 +1580,7 @@ fn it_drives_every_real_line() {
     assert!(lines > 0 && failed == 0);
 }
 
-/// Starts beside every real line, up to 12 m off, on both sides, every 25 m.
+/// Starts beside every real line, up to 30 m off, on both sides, every 25 m.
 #[test]
 #[ignore = "needs MAG_VEHICLE_ROUTES_DIR: a directory of vehicle route documents"]
 fn it_joins_every_real_line_from_the_side() {
@@ -1586,7 +1593,7 @@ fn it_joins_every_real_line_from_the_side() {
         for i in 0..(line.length() / 25.) as usize {
             for side in [-1., 1.] {
                 let along = 25. * i as f64;
-                let left = side * dice.roll(1., 12.);
+                let left = side * dice.roll(1., 30.);
                 let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
                 let from = turned_away(&line, along, left, turn);
                 let gates: Vec<_> = (0..3).map(|_| along + dice.roll(-5., 60.)).collect();
@@ -1616,7 +1623,9 @@ fn it_joins_every_real_line_from_the_side() {
                 drives += 1;
                 let l = &joined.largest;
                 let good = joined.past < 1e-3
-                    && joined.ahead.iter().all(|ahead| *ahead <= 2.5)
+                    // From far off in a bend the front is nearest to a part of the
+                    // road it only comes across.
+                    && (joined.ahead.iter().all(|ahead| *ahead <= 2.5) || left.abs() > 12.)
                     // With its nose still off the road at the end it is short.
                     && (joined.short.abs() < 0.6 || turn != 0.)
                     && joined.beside < 0.6

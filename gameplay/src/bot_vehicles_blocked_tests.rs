@@ -569,11 +569,14 @@ fn a_wreck_on_the_road_counts_as_a_vehicle() {
 }
 
 #[test]
-fn one_left_12_m_off_the_road_is_driven_on_and_one_at_13_m_is_not() {
+fn one_left_30_m_off_the_road_is_driven_on_and_one_at_31_m_is_not() {
     // How far off, what stands between it and the road, and whether bots go on.
     let cases = [
         (12., "", true),
-        (13., "", false),
+        (14., "", true),
+        (30., "", true),
+        (31., "", false),
+        (30., "wall", false),
         (12., "wall", false),
         (12., "structure", false),
         (12., "hole", false),
@@ -587,19 +590,24 @@ fn one_left_12_m_off_the_road_is_driven_on_and_one_at_13_m_is_not() {
         let now = until(&mut engine, START_MS, 5000, full(ESCORT));
         let map = engine.map_name().to_owned();
         let floor = |from: f64, to: f64| ([40., 1., from], [260., f64::from(FLOOR), to]);
-        let wall = ([140., 2., 103.], [150., 5., 107.]);
+        // From farther off it comes over more steeply.
+        let wall = if off > 12. {
+            ([145., 2., 113.], [155., 5., 117.])
+        } else {
+            ([140., 2., 103.], [150., 5., 107.])
+        };
         let world = match between {
-            "wall" => mesh(&map, &[floor(70., 130.), wall]),
+            "wall" => mesh(&map, &[floor(70., 140.), wall]),
             "hole" => mesh(
                 &map,
                 &[
                     floor(70., 103.),
-                    floor(108., 130.),
+                    floor(108., 140.),
                     ([40., 1., 103.], [140., f64::from(FLOOR), 108.]),
                     ([160., 1., 103.], [260., f64::from(FLOOR), 108.]),
                 ],
             ),
-            _ => mesh(&map, &[floor(70., 130.)]),
+            _ => mesh(&map, &[floor(70., 140.)]),
         };
         engine.collision_world = Some(world);
         gate(&mut engine, 2, 215., false);
@@ -916,6 +924,7 @@ fn a_shut_gate_is_left_out_of_the_way_back_as_ground_and_only_while_it_is_shut()
     let drives_on = |engine: &World| {
         let known = engine.vehicle_routes.as_ref().unwrap();
         let road = known.of(ESCORT).next().unwrap().clone();
+        engine.bot_vehicles.ways.next_tick();
         engine.drives_on_from_beside(ESCORT, &road)
     };
     assert!(drives_on(&engine));
@@ -923,6 +932,25 @@ fn a_shut_gate_is_left_out_of_the_way_back_as_ground_and_only_while_it_is_shut()
     let done = replication::ObjectiveState::Completed;
     objectives(&mut engine, &[(GATE, 190.)], done);
     assert!(!drives_on(&engine));
+}
+
+#[test]
+fn one_that_stops_farther_off_than_it_could_turn_gets_back_from_there() {
+    let (mut engine, _) = camp(&BESIDE);
+    let road = to_delivery(&engine, ESCORT, 0);
+    roads(&mut engine, vec![road]);
+    let now = until(&mut engine, START_MS, 40_000, drives(ESCORT));
+    let stands = |engine: &World| {
+        let known = engine.vehicle_routes.as_ref().unwrap();
+        let road = known.of(ESCORT).next().unwrap();
+        engine.drives_on_from_beside(ESCORT, road)
+    };
+    // 14 m beside another road is too far while it is under way.
+    put_vehicle(&mut engine, ESCORT, [120., 3., LINE_Z + 14.], ahead());
+    assert!(!stands(&engine));
+    engine.end_trip(ESCORT, "stopped", at(now), 1).unwrap();
+    put_vehicle(&mut engine, ESCORT, [120., 3., LINE_Z + 14.], ahead());
+    assert!(stands(&engine));
 }
 
 /// Two Escorts side by side, each before a wall it could get past on another

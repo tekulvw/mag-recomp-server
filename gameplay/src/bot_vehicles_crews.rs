@@ -71,8 +71,10 @@ const STANDS_BELOW_MPS: f64 = 0.7;
 const LEFT_TO_ITS_SQUAD: Duration = Duration::from_secs(60);
 /// The least time between two starts of one vehicle.
 const STARTS_EVERY: Duration = Duration::from_secs(10);
-/// A vehicle farther than this from a road doesn't get back onto it.
+/// A vehicle farther than this from another road doesn't turn onto it.
 pub(super) const ON_THE_ROAD_M: f64 = 12.;
+/// One farther than this from its road doesn't get back onto it.
+pub(super) const NEAR_THE_ROAD_M: f64 = vehicle_driving::REACH;
 /// Room beside the body in which a parked vehicle is in the way.
 const SIDE_ROOM_M: f64 = 0.3;
 /// A walk that stops is planned again after this long, one that gets no nearer
@@ -194,11 +196,11 @@ impl VehicleCrew {
         self.starts_at = now;
     }
 
-    /// How far from the vehicle its bots come from, and how long their way may be.
-    fn reach(&self) -> [f64; 2] {
+    /// How long the way of its bots may be at most.
+    fn reach(&self) -> f64 {
         match self.squad {
-            Some(_) => [apcs::REACH_M, apcs::LONGEST_WAY_M],
-            None => [CREW_REACH_M; 2],
+            Some(_) => rides::LONGEST_WAY_M,
+            None => CREW_REACH_M,
         }
     }
 
@@ -297,6 +299,7 @@ impl<W: Write> Engine<W> {
         if !(escorts || apcs) || !self.match_started {
             return Ok(());
         }
+        self.bot_vehicles.ways.next_tick();
         let looks = now >= self.bot_vehicles.look_at;
         if looks {
             self.bot_vehicles.look_at = now + LOOK_EVERY;
@@ -929,14 +932,14 @@ impl<W: Write> Engine<W> {
         let Some(slot) = open.clone().position(|place| place.duty == Duty::Open) else {
             return Ok(false);
         };
-        let Some((walker, goal)) = self.choose_walker(crew, body, now) else {
+        let Some((walker, goal, longest_m)) = self.choose_walker(crew, body, now) else {
             return Ok(false);
         };
         let beside = self.is_beside(crew.vehicle, body, walker.bot, goal);
         let walk = if beside {
             None
         } else {
-            match self.plan_bot_walk(walker.bot, goal, crew.reach()[1], now) {
+            match self.plan_bot_walk(walker.bot, goal, longest_m, now) {
                 Ok(walk) => Some(walk),
                 Err(_) => {
                     self.bot_vehicles.unfit.insert(walker, now + NO_WAY_FOR);
@@ -966,17 +969,18 @@ impl<W: Write> Engine<W> {
         Ok(!beside)
     }
 
-    /// The best free bot for this crew, and where it is to board.
+    /// The best free bot for this crew, where it is to board, and how long its
+    /// way there may be.
     fn choose_walker(
         &mut self,
         crew: &VehicleCrew,
         body: &road::Outline,
         now: Duration,
-    ) -> Option<(Crew, CharacterPosition)> {
+    ) -> Option<(Crew, CharacterPosition, f64)> {
         self.bot_vehicles.unfit.retain(|_, until| now < *until);
         let vehicle = self.current_ground_vehicle(crew.vehicle.index)?;
         let ours = crew.squad.as_ref();
-        let fight = ours.and_then(|ours| self.fight(crew.vehicle.index, ours.index, crew.goal));
+        let ride = ours.and_then(|ours| self.ride(crew.vehicle, ours.index, crew.goal));
         let bots = self.bot_registry.bots.iter();
         let mut choices: Vec<_> = bots
             .filter_map(|(&bot, held)| {
@@ -985,19 +989,20 @@ impl<W: Write> Engine<W> {
                     return None;
                 }
                 let at = held.target.runtime?.position;
-                if fight.as_ref().is_some_and(|fight| fight.is_nearer(at)) {
-                    return None;
-                }
                 let away = apart(at, vehicle.position);
                 let other = |ours: &Squad| ours.index != squad.squad_index();
-                if away > crew.reach()[0] || ours.is_some_and(other) {
+                if ours.is_some_and(other) {
                     return None;
                 }
+                let longest_m = match &ride {
+                    Some(ride) => self.walks_to_ride(ride, bot, at)?,
+                    None => Some(crew.reach()).filter(|reach| away <= *reach)?,
+                };
                 let generation = free_for_crew(held)?;
                 let bot = Crew { bot, generation };
                 let ordered = self.follows_order(squad.squad_index());
                 let fit = !self.bot_vehicles.unfit.contains_key(&bot);
-                fit.then_some((ordered, away, bot))
+                fit.then_some((ordered, away, bot, longest_m))
             })
             .collect();
         choices.sort_by(|a, b| {
@@ -1010,20 +1015,26 @@ impl<W: Write> Engine<W> {
             let at = [at.x, at.y, at.z].map(f64::from);
             mesh?.component_id(at).ok()
         };
-        choices.into_iter().find_map(|(_, _, walker)| {
+        // Looked up once for all: a squad may start on another floor than these.
+        let floors: Vec<_> = if choices.is_empty() {
+            Vec::new()
+        } else {
+            exits.iter().map(|exit| (*exit, floor(*exit))).collect()
+        };
+        choices.into_iter().find_map(|(_, _, walker, longest_m)| {
             if self.holds_objective_alone(walker.bot) {
                 return None;
             }
             let here = self.bot_registry.bots[&walker.bot].target.runtime?.position;
-            let mut exits = exits.clone();
-            exits.sort_by(|a, b| apart(here, *a).total_cmp(&apart(here, *b)));
-            let nearest = *exits.first()?;
+            let mut exits = floors.clone();
+            exits.sort_by(|(a, _), (b, _)| apart(here, *a).total_cmp(&apart(here, *b)));
+            let (nearest, _) = *exits.first()?;
             if self.is_beside(crew.vehicle, body, walker.bot, nearest) {
-                return Some((walker, nearest));
+                return Some((walker, nearest, longest_m));
             }
             let own = floor(here)?;
-            let goal = exits.into_iter().find(|exit| floor(*exit) == Some(own))?;
-            Some((walker, goal))
+            let (goal, _) = exits.into_iter().find(|(_, its)| *its == Some(own))?;
+            Some((walker, goal, longest_m))
         })
     }
 
@@ -1197,7 +1208,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        let [_, longest_m] = crew.reach();
+        let longest_m = crew.reach();
         let patience = crew.patience();
         for (walker, goal, since) in crew.walking() {
             let called = || "squad_order";
@@ -1348,6 +1359,12 @@ impl<W: Write> Engine<W> {
         let Some(place) = self.place_on(vehicle, route) else {
             return Some(OFF_THE_ROAD);
         };
+        // What is on the road after that is seen from there.
+        if self.way_out(vehicle, route).is_some() {
+            let place = self.joins_at(vehicle, route)?;
+            let need = self.first_need(route, &place.track, place.from, |_| true);
+            return need.map(Wait::Road);
+        }
         let turned = Drive::faces_away(&place.track, body(route), place.pose, place.from);
         let beside = place.off > ON_ITS_ROAD_M;
         if turned || beside && !self.drives_on_from_beside(vehicle, route) {
@@ -1450,7 +1467,7 @@ impl<W: Write> Engine<W> {
         let track = self.track(route).ok()?;
         let pose = self.ground_runtime.as_ref()?.get(vehicle)?.pose;
         let (from, off) = track.nearest(ground_under(pose));
-        let near = off <= ON_THE_ROAD_M;
+        let near = off <= NEAR_THE_ROAD_M;
         near.then(|| self.apc_on(vehicle, route, &track, from))?
     }
 

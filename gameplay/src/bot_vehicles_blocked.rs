@@ -113,7 +113,7 @@ impl Trip {
     }
 
     fn stands(&self) -> bool {
-        self.drive.speed() == 0. && !self.drive.backs()
+        self.drive.speed() == 0. && (self.backs_out || !self.drive.backs())
     }
 
     /// The vehicle it makes room for: it goes back for it, or stands for it.
@@ -208,6 +208,7 @@ impl<W: Write> Engine<W> {
             let [x, z] = trip.middle();
             match blocked.left_road_at {
                 Some([then_x, then_z]) => (x - then_x).hypot(z - then_z) > ON_THE_ROAD_M,
+                None if trip.backs_out => along < blocked.along - PASSED_M,
                 None => along > blocked.along + PASSED_M,
             }
         });

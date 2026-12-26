@@ -38,14 +38,17 @@ const LEANS: f64 = 40.0 * std::f64::consts::PI / 180.0;
 /// only a ledge meets this.
 const LIFTS: f64 = 4.0;
 /// A start beside the line, or higher than its ground, is made up for by one
-/// metre in this many driven.
+/// metre in this many driven. From farther off than the second it comes over in
+/// so many of the third, or it would need hundreds of metres of clear ground.
 const RUN_IN: f64 = 5.0;
+const FAR_OFF: f64 = 12.0;
+const RUN_IN_FROM_FAR: f64 = 2.0;
 /// Where the wheels stand and which part of the line gives the facing, as
 /// parts of the half extents.
 const WHEELS: f64 = 0.8;
 const FACING: f64 = 0.6;
 /// The farthest from the line it begins, metres.
-const REACH: f64 = 12.0;
+pub(crate) const REACH: f64 = 30.0;
 /// The most its nose may be off the line there, degrees, unless it stands this
 /// near the first point.
 const FACES_ALONG: f64 = 100.0;
@@ -492,17 +495,19 @@ pub(crate) struct Drive {
     /// Where on the line it began, and what it stood off the line there.
     from: f64,
     off: [f64; 3],
+    /// It comes over by a metre in this many.
+    run_in: f64,
     joining: Arc<Joining>,
     now: State,
 }
 
 impl Drive {
     /// Begin where the vehicle stands. Errors: "vehicle_too_far_from_route"
-    /// (over 12 m, or on another level), "vehicle_faces_away_from_route" (over
+    /// (over 30 m, or on another level), "vehicle_faces_away_from_route" (over
     /// 100 degrees, unless within 3 m of the start),
-    /// "vehicle_joins_route_too_late" (it comes over by 1 m in 5 and would
-    /// still be over 0.5 m beside the line at its end), "invalid_vehicle_body",
-    /// "invalid_vehicle_pose".
+    /// "vehicle_joins_route_too_late" (it comes over by 1 m in 5, or in 2 from
+    /// over 12 m, and would still be over 0.5 m beside the line at its end),
+    /// "invalid_vehicle_body", "invalid_vehicle_pose".
     ///
     /// Keep the `Drive` until the trip ends. A new one from where the vehicle is
     /// on its way over to the line can be refused, for its nose or for the road
@@ -536,8 +541,13 @@ impl Drive {
         if faces_away(&track, reach, facing, s, ground) {
             return Err("vehicle_faces_away_from_route");
         }
+        let run_in = if far > FAR_OFF {
+            RUN_IN_FROM_FAR
+        } else {
+            RUN_IN
+        };
         let room = (track.length() - body.half_length - s).max(0.);
-        if off[0].hypot(off[2]) - room / RUN_IN > AT_END {
+        if off[0].hypot(off[2]) - room / run_in > AT_END {
             return Err("vehicle_joins_route_too_late");
         }
         let mut drive = Self {
@@ -546,6 +556,7 @@ impl Drive {
             body,
             from: s,
             off,
+            run_in,
             joining: Arc::default(),
             now: State {
                 s,
@@ -570,7 +581,7 @@ impl Drive {
     fn joining(&self) -> Joining {
         let half = self.body.half_length;
         let off = self.off[0].hypot(self.off[2]);
-        let joined = self.from + off * RUN_IN;
+        let joined = self.from + off * self.run_in;
         let late = wrap(self.now.facing - self.facing(self.from));
         if off == 0. && late == 0. {
             return Joining::default();
@@ -579,7 +590,7 @@ impl Drive {
         // place the front has with a nose off by one of `lates`. Beside a steep
         // road the front's height may be another level's, so both count.
         let along = |s: f64, lates: [f64; 2]| {
-            let around = 1. + half + 4. * (off - (s - self.from).abs() / RUN_IN).max(0.);
+            let around = 1. + half + 4. * (off - (s - self.from).abs() / self.run_in).max(0.);
             let about = [s + half - around, s + half + around];
             let nearest = |front: [f64; 3]| {
                 [LEVEL, f64::INFINITY]
@@ -730,7 +741,7 @@ impl Drive {
 
     /// How far it still has to drive until it has come over to the line.
     pub(crate) fn runs_in_for(&self) -> f64 {
-        let joined = self.from + self.off[0].hypot(self.off[2]) * RUN_IN;
+        let joined = self.from + self.off[0].hypot(self.off[2]) * self.run_in;
         (joined.min(self.end()) - self.now.s).max(0.)
     }
 
@@ -817,16 +828,22 @@ impl Drive {
     /// the world, so a bend in the line doesn't swing the vehicle round.
     fn path(&self, s: f64) -> [f64; 3] {
         let line = self.track.at(s);
-        let driven = (s - self.from).abs() / RUN_IN;
+        let driven = (s - self.from).abs() / self.run_in;
         let far = self.off[0].hypot(self.off[2]);
         let left = if far > 0. {
             (1. - driven / far).max(0.)
         } else {
             0.
         };
+        // From far off the ground between is at neither height for long.
+        let up = if far > FAR_OFF {
+            self.off[1] * left
+        } else {
+            faded(self.off[1], driven)
+        };
         [
             line[0] + self.off[0] * left,
-            line[1] + faded(self.off[1], driven),
+            line[1] + up,
             line[2] + self.off[2] * left,
         ]
     }
@@ -940,7 +957,7 @@ impl Drive {
         let roll = ((fl + rl - fr - rr) / (4. * wide) * pitch.cos()).atan();
         let height = (fl + fr + rr + rl) / 4. + self.body.clearance;
         let lift = *now.lift.get_or_insert(now.height - height);
-        let height = height + faded(lift, (now.s - self.from).abs() / RUN_IN);
+        let height = height + faded(lift, (now.s - self.from).abs() / self.run_in);
 
         let lean = LEANS * seconds;
         now.pitch = towards(now.pitch, pitch, lean);

@@ -54,12 +54,16 @@ pub(crate) mod crews;
 mod mates;
 #[path = "bot_vehicles_players.rs"]
 mod players;
+#[path = "bot_vehicles_rides.rs"]
+mod rides;
 #[path = "bot_vehicles_road.rs"]
 mod road;
 #[path = "bot_vehicles_survey.rs"]
 mod survey;
 #[path = "bot_vehicles_way_back.rs"]
 mod way_back;
+#[path = "bot_vehicles_way_out.rs"]
+mod way_out;
 
 pub(crate) use blocked::{is_on_its_side, upright};
 
@@ -154,6 +158,8 @@ pub(crate) struct Trip {
     held_since: Option<Duration>,
     /// It brakes, and is over for this reason once it stands.
     ends: Option<&'static str>,
+    /// It only goes back to where another road parts from this one.
+    backs_out: bool,
     /// What has stopped it and isn't being cleared away.
     blocked: Option<blocked::Blocked>,
     /// When the delivery was last asked for, and the answer.
@@ -338,12 +344,15 @@ impl<W: Write> Engine<W> {
         record["length_m"] = json!(rounded(trip.drive.track().length()));
         record["clearance_m"] = json!(CLEARANCE_M);
         record["closed_by"] = json!(self.road_open(route).err());
+        if trip.backs_out {
+            record["backs_out_to"] = json!(route.name);
+        }
         // A vehicle that is turned round here has a wrong rotation or road.
         let [_, front, rear, _] = trip.drive.outline(start);
         let (track, start) = (trip.drive.track(), start.max(0.));
         let (from, to) = (
             track.at(start),
-            track.at(start + 2. * route.half_extents[1]),
+            track.at(start + 2. * trip.route.half_extents[1]),
         );
         let (nose, line) = (
             [front[0] - rear[0], front[1] - rear[1]],
@@ -408,7 +417,12 @@ impl<W: Write> Engine<W> {
             .bot_driver(vehicle)
             .filter(|crew| crew.bot == driver)
             .ok_or("bot_not_at_the_wheel")?;
-        let (key, drive) = self.plan_road(vehicle, route)?;
+        let way_out = self.way_out(vehicle, route);
+        let route = way_out.as_ref().map_or(route, |out| &out.by);
+        let (key, mut drive) = self.plan_road(vehicle, route)?;
+        if let Some(out) = &way_out {
+            drive.back_up(out.metres);
+        }
         Ok(Trip {
             vehicle: key,
             driver,
@@ -424,6 +438,7 @@ impl<W: Write> Engine<W> {
             company: Default::default(),
             held_since: None,
             ends: None,
+            backs_out: way_out.is_some(),
             blocked: None,
             asked: None,
         })
@@ -656,7 +671,8 @@ impl<W: Write> Engine<W> {
             Some((_, who)) if creeps => Some((self.creeps_to(trip), who)),
             mate => mate.map(|(place, who)| (place - STANDS_SHORT_M, who)),
         };
-        if trip.drive.backs() && self.free_behind(trip, LOOKS_BEYOND_M) <= 0. {
+        let shut_in = trip.drive.backs() && self.free_behind(trip, LOOKS_BEYOND_M) <= 0.;
+        if shut_in && !trip.backs_out {
             trip.drive.back_up(0.);
         }
         // What is ahead holds nobody up who goes back.
@@ -678,7 +694,7 @@ impl<W: Write> Engine<W> {
         } else if let Some((player, _)) = boarding {
             Some(Wait::Boarding(player))
         } else if backs {
-            None
+            (shut_in && trip.backs_out).then_some(Wait::Road(NAMELESS))
         } else {
             nowhere
                 .map(Wait::Road)
@@ -768,6 +784,9 @@ impl<W: Write> Engine<W> {
         self.note_wait(trip, waits_for, now, wall)?;
         if let Some(reason) = self.get_on(trip, no_ground, now, wall)? {
             return Ok(Driven::GivenUp(reason));
+        }
+        if trip.backs_out && stands && !trip.drive.backs() {
+            return Ok(Driven::There("backed_out"));
         }
         let arrived = moved.is_some_and(|moved| moved.arrived);
         self.ask_for_delivery(trip, pose, arrived, now, wall)

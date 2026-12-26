@@ -341,7 +341,8 @@ fn an_apc_that_has_passed_the_repaired_bunker_finishes_its_ride() {
 
 #[test]
 fn an_apc_that_rolls_past_the_line_does_not_go_on_to_a_repaired_bunker() {
-    // Near enough to turn when the bunker is repaired, too far once it stands.
+    // It could turn when the bunker is repaired, and there is a wall between once
+    // it stands.
     let mut away = to_line(0, LINE_END);
     let points = (0..=18).map(|n| {
         let x = START + 4. * n as f32;
@@ -351,6 +352,7 @@ fn an_apc_that_rolls_past_the_line_does_not_go_on_to_a_repaired_bunker() {
     // The same as if the gate had closed instead: after 30 s they get out.
     for gate in [false, true] {
         let (mut engine, now) = repaired_on_the_way(120., away.clone(), false);
+        wall_beside(&mut engine, 140.);
         if gate {
             now_are(&mut engine, &[(BUNKER, Completed)]);
         }
@@ -536,10 +538,105 @@ fn bots_already_in_the_fight_do_not_walk_back_for_an_apc() {
     assert_eq!(called, bots[3..], "{:#?}", rows(&engine));
 }
 
-/// Eight APCs in two columns, one bot of its own squad beside each. The first to
-/// leave has the highest number.
+/// Our APC at the end of a road to the bunker line that leaves the one to the
+/// post at `fork` and ends 22 m beside it. The bunker is gone, the gate is in
+/// this state, and the squad is round the APC.
+fn at_the_end_of_the_line(fork: f32, gate: ObjectiveState) -> (World, Vec<u16>) {
+    const ASIDE: f32 = 22.4;
+    let end = [fork + ASIDE, LINE_Z + ASIDE];
+    let there: Vec<_> = [(-4., 0.), (-6., 0.), (0., -4.), (0., -6.)]
+        .iter()
+        .map(|(x, z)| (SQUAD, end[0] + x, end[1] + z))
+        .collect();
+    let (engine, bots) = assault(&there);
+    let mut engine = walkable(engine);
+    now_are(&mut engine, &[(GATE, gate), (BUNKER, Completed)]);
+    let mut line = to_line(0, fork);
+    let mut points = line["points"].as_array().unwrap().clone();
+    points.extend((1..=8).map(|n| {
+        let far = ASIDE / 8. * n as f32;
+        json!([fork + far, FLOOR, LINE_Z + far])
+    }));
+    line["points"] = json!(points);
+    let on = past_the_gate(straight(OURS, 0, json!({"objective":POST}), 250.));
+    roads(&mut engine, vec![on, line]);
+    let [x, z] = end.map(|at| at - 0.7);
+    put_vehicle(&mut engine, OURS, [x, 3., z], turned([0., 1., 0.], 45.));
+    (engine, bots)
+}
+
 #[test]
-fn eight_apcs_leave_their_park_in_order() {
+fn an_apc_at_the_end_of_the_line_goes_back_to_where_the_road_to_the_post_parts() {
+    let (mut engine, bots) = at_the_end_of_the_line(130., Completed);
+    let now = until(&mut engine, START_MS, 20_000, drives(OURS));
+    assert_eq!(goes_to(&engine), ["post"]);
+    assert_eq!(route_of(&engine, OURS), "line-4-0");
+    let now = until(&mut engine, now, 60_000, |engine| !drives(OURS)(engine));
+    assert_eq!(states(&engine).last().unwrap(), "ended backed_out");
+    let back = x(&engine, OURS);
+    assert!((125. ..=132.).contains(&back), "{back}");
+    let now = until(&mut engine, now, 11_000, drives(OURS));
+    assert_eq!(route_of(&engine, OURS), "post0-4-0");
+    ends_at(&mut engine, now, 250.);
+    assert_eq!(goes_to(&engine), ["post"]);
+    let alive = |bot| engine.bot_registry.bots[bot].health > 0;
+    assert!(bots.iter().all(alive));
+}
+
+#[test]
+fn an_apc_does_not_go_back_for_a_road_that_is_closed_from_there_on() {
+    // The gate is past where the roads part, and before where it stands.
+    for (gate, closed_by) in [(Deactivated, Some(Wait::Road(GATE))), (Completed, None)] {
+        let (engine, _) = at_the_end_of_the_line(180., gate);
+        let known = engine.vehicle_routes.as_ref().unwrap();
+        let road = known.to(OURS, Goal::Objective(POST)).next().unwrap();
+        assert_eq!(engine.hindrance(OURS, road), closed_by);
+        assert_eq!(engine.leads_on(OURS, road), closed_by.is_none());
+    }
+}
+
+#[test]
+fn nobody_takes_a_ride_that_is_slower_by_far_than_walking() {
+    // 30 m back at walking pace and 70 m on, for a way of 44 m.
+    let (mut engine, _) = at_the_end_of_the_line(180., Completed);
+    run(&mut engine, START_MS, START_MS + 30_000, |engine, _| {
+        assert!(engine.bot_vehicles.idle(), "{:#?}", rows(engine));
+    });
+}
+
+#[test]
+fn nobody_sits_for_long_in_an_apc_that_cannot_go_back() {
+    let (mut engine, bots) = at_the_end_of_the_line(130., Completed);
+    // Right across the way back.
+    bring(
+        &mut engine,
+        THEIRS,
+        [138., 3., 108.],
+        turned([0., 1., 0.], 135.),
+    );
+    let now = until(&mut engine, START_MS, 20_000, drives(OURS));
+    let now = until(&mut engine, now, 45_000, has(0));
+    assert_eq!(over(&engine, OURS), ["blocked"]);
+    // It kept off what is behind it, and is taken back once that is gone.
+    let hit = road::overlap(
+        &road::outline_of(pose(&engine, OURS), HALF),
+        &road::outline_of(pose(&engine, THEIRS), HALF),
+    );
+    assert!(!hit && x(&engine, OURS) > 138.);
+    let away = turned([0., 1., 0.], 90.);
+    put_vehicle(&mut engine, THEIRS, [230., 3., 75.], away);
+    let stood = pose(&engine, OURS).position;
+    for (n, &bot) in bots.iter().enumerate() {
+        stand(&mut engine, bot, [stood.x - 4. - n as f32, FLOOR, stood.z]);
+    }
+    until(&mut engine, now, 90_000, |engine| {
+        states(engine).last().unwrap() == "ended backed_out"
+    });
+}
+
+/// Eight APCs in two columns, one bot of its own squad beside each, and the road
+/// of each so far beside it.
+fn park(aside: f32) -> (World, Vec<u16>, Vec<u16>) {
     const GAP: f32 = 11.;
     let lanes = [94_f32, 108.];
     let place = |n: u16| {
@@ -571,13 +668,33 @@ fn eight_apcs_leave_their_park_in_order() {
         bring(&mut engine, vehicle, [from, 3., z], ahead);
         let mut road = to_line(0, LINE_END);
         road["name"] = json!(format!("line-{vehicle}"));
-        road["points"] = points(from, 230., z);
+        road["points"] = points(from, 230., z + aside);
         road["vehicle"] = json!(vehicle);
         there.push(road);
     }
     roads(&mut engine, there);
     let squads: Vec<_> = (0..8).map(|n| (n, 0, 1, 50 + n)).collect();
     engine.spawn_catalog = Some(spawns_of(&engine, 1, 2, &squads));
+    (engine, bots, vehicles)
+}
+
+#[test]
+fn apcs_beside_their_roads_are_looked_at_one_after_the_other() {
+    // It takes milliseconds to look at the way of one onto its road.
+    let (mut engine, ..) = park(5.);
+    run(&mut engine, START_MS, START_MS + 15_000, |_, _| {});
+    // Those behind others are not called yet.
+    let called = events(&engine, "called");
+    let mut when: Vec<_> = called.iter().map(|row| &row["timestamp_ms"]).collect();
+    when.dedup();
+    assert!(called.len() >= 4, "{when:?}");
+    assert_eq!(when.len(), called.len(), "{when:?}");
+}
+
+/// The first to leave has the highest number.
+#[test]
+fn eight_apcs_leave_their_park_in_order() {
+    let (mut engine, bots, vehicles) = park(0.);
     let mut left = Vec::new();
     run(&mut engine, START_MS, START_MS + 90_000, |engine, _| {
         for &vehicle in &vehicles {
