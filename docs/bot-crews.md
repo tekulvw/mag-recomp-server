@@ -314,11 +314,12 @@ tests and headless runs on real maps.
   at a time. After 90 seconds it takes another prepared road that is open, if there is one.
 - **An empty APC of its own side across the road** is driven to its prepared place beside the road,
   once, by the nearest free bot. Not while a player is in it, not in the 20 seconds it is left to
-  players near it, and not if something stands where it would go. If it stays, the Escort sets off
-  after 90 seconds all the same and waits in front of it.
+  players near it, not in its first minute if a living player's squad can spawn at it, and not if
+  something stands where it would go. If it stays, the Escort sets off after 90 seconds all the
+  same and waits in front of it.
 - **It loses its driver.** It brakes to a stop, and a second later one of the passengers drives on.
   A squad leader's new order takes a bot out of the crew once the vehicle stands, and it stops for
-  its driver.
+  its driver. If a player drives, the bots stay aboard until the player stops.
 
 In the records, `bot_vehicle_crew` has an `event`:
 

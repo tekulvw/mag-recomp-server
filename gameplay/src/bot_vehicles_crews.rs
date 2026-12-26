@@ -50,8 +50,14 @@ const LEFT_TO_PLAYERS: Duration = Duration::from_secs(20);
 const PLAYERS_WITHIN_M: f32 = 30.;
 /// A passenger takes a wheel that has been empty for this long.
 const WHEEL_EMPTY_FOR: Duration = Duration::from_secs(1);
+/// A player's client may say nothing of a vehicle that stands. One it has sent
+/// no place of for this long counts as standing.
+const SILENT_FOR: Duration = Duration::from_secs(2);
 /// How long it waits for its main road before it takes another.
 const OTHER_ROAD_AFTER: Duration = Duration::from_secs(90);
+/// An APC is left to the living players of its squad for this long after it has
+/// appeared.
+const LEFT_TO_ITS_SQUAD: Duration = Duration::from_secs(60);
 /// The least time between two starts of one vehicle.
 const STARTS_EVERY: Duration = Duration::from_secs(10);
 /// A vehicle farther than this from a road doesn't get back onto it.
@@ -302,8 +308,13 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
+    /// The vehicles with a crew, the one whose turn it is first.
     fn crewed_vehicles(&self) -> Vec<u16> {
-        self.bot_vehicles.crews.keys().copied().collect()
+        let Vehicles {
+            crews, first_crew, ..
+        } = &self.bot_vehicles;
+        let later = crews.range(first_crew..).chain(crews.range(..first_crew));
+        later.map(|(&vehicle, _)| vehicle).collect()
     }
 
     /// The Escorts to be delivered, each with its delivery.
@@ -393,12 +404,10 @@ impl<W: Write> Engine<W> {
             crew.closed_since = None;
             crew.wheel_empty_since = None;
             self.release_walkers(crew, "player_drives", now, wall)?;
-            self.settle(crew, now);
+            self.settle_and_release(crew, now, wall)?;
             return Ok(true);
         }
-        for walker in self.settle(crew, now) {
-            self.release_walker_of(crew, walker, "place_taken", now, wall)?;
-        }
+        self.settle_and_release(crew, now, wall)?;
         let driver = self.bot_driver(index);
         if driver.is_some() || self.bots_aboard(index).next().is_none() {
             crew.wheel_empty_since = None;
@@ -465,6 +474,9 @@ impl<W: Write> Engine<W> {
         self.release_walkers(crew, reason, now, wall)?;
         if reason == "not_needed" {
             self.stop_vehicle(index, now, wall)?;
+            if !self.stands(crew.vehicle, now) {
+                return Ok(true);
+            }
             let aboard: Vec<_> = self.bots_aboard(index).map(|(bot, _)| bot).collect();
             for bot in aboard {
                 self.let_out(crew, bot, reason, now, wall)?;
@@ -677,13 +689,36 @@ impl<W: Write> Engine<W> {
             if !self.called_away(crew, bot) {
                 continue;
             }
-            match self.bot_vehicles.trips.get_mut(&index) {
-                Some(trip) if trip.driver.bot == bot => trip.ends = Some("driver_called"),
-                Some(trip) if trip.drive.speed() > 0. => {}
-                _ => self.let_out(crew, bot, "squad_order", now, wall)?,
+            let trip = self.bot_vehicles.trips.get_mut(&index);
+            if let Some(trip) = trip.filter(|trip| trip.driver.bot == bot) {
+                trip.ends = Some("driver_called");
+            } else if self.stands(crew.vehicle, now) {
+                self.let_out(crew, bot, "squad_order", now, wall)?;
             }
         }
         Ok(())
+    }
+
+    /// Whether a vehicle stands, whoever drives it. The client of a player who
+    /// has just taken the wheel has said nothing of its motion yet: until it
+    /// does, or stays silent for [`SILENT_FOR`], the vehicle counts as moving.
+    fn stands(&self, vehicle: Key, now: Duration) -> bool {
+        if let Some(trip) = self.bot_vehicles.trips.get(&vehicle.index) {
+            return trip.drive.speed() == 0.;
+        }
+        let Some(current) = self.current(vehicle) else {
+            return true;
+        };
+        let (before, Some(last)) = current.driver_motion() else {
+            return true;
+        };
+        let silent = (now.as_millis() as u64).saturating_sub(last.at_ms);
+        // The end of the bot's trip is no report of the player's client.
+        let owner = self.ground_shown_owner(vehicle.index);
+        let player = owner != ground_vehicles::SERVER_OWNER;
+        before.is_some_and(|before| {
+            before.position == last.position && (!player || before.at_ms < last.at_ms)
+        }) || silent >= SILENT_FOR.as_millis() as u64
     }
 
     /// Set the places by who sits where now. Walkers keep the first ones still
@@ -764,6 +799,19 @@ impl<W: Write> Engine<W> {
         left_over
     }
 
+    /// Set the places anew, and let the walkers go that are left without one.
+    fn settle_and_release(
+        &mut self,
+        crew: &mut VehicleCrew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        for walker in self.settle(crew, now) {
+            self.release_walker_of(crew, walker, "place_taken", now, wall)?;
+        }
+        Ok(())
+    }
+
     /// A passenger takes the wheel nobody has.
     fn fill_wheel(
         &mut self,
@@ -784,8 +832,7 @@ impl<W: Write> Engine<W> {
             seat: wheel,
         };
         self.change_seat(crew, bot, seat, "takes_wheel", now, wall)?;
-        self.settle(crew, now);
-        Ok(())
+        self.settle_and_release(crew, now, wall)
     }
 
     /// Send the best free bot to the first open place. Returns whether a route
@@ -816,6 +863,8 @@ impl<W: Write> Engine<W> {
                 Ok(walk) => Some(walk),
                 Err(_) => {
                     self.bot_vehicles.unfit.insert(walker, now + NO_WAY_FOR);
+                    // The others plan before this one looks for another bot.
+                    self.bot_vehicles.first_crew = crew.vehicle.index + 1;
                     return Ok(true);
                 }
             }
@@ -1426,7 +1475,8 @@ impl<W: Write> Engine<W> {
     }
 
     /// Whether bots may drive an APC aside now: nobody of the players is in it,
-    /// it stands at its way there, and the end of that is free.
+    /// it isn't new to those of its squad, it stands at its way there, and the
+    /// end of that is free.
     fn may_move_aside(&self, apc: Key) -> bool {
         let (Some(routes), Some(runtime)) = (&self.vehicle_routes, &self.ground_runtime) else {
             return false;
@@ -1448,7 +1498,28 @@ impl<W: Write> Engine<W> {
             let its = road::outline_of(other.pose, extents);
             other.key != apc && other.body != ground::Body::Inactive && road::overlap(&end, &its)
         };
-        players.next().is_none() && off <= ON_THE_ROAD_M && !runtime.vehicles().any(stands_there)
+        players.next().is_none()
+            && !self.left_to_its_squad(current)
+            && off <= ON_THE_ROAD_M
+            && !runtime.vehicles().any(stands_there)
+    }
+
+    /// Whether a vehicle appeared only just now as the spawn point of a squad
+    /// that has a living player.
+    fn left_to_its_squad(&self, vehicle: &ground::Vehicle) -> bool {
+        if vehicle.state_age_seconds >= LEFT_TO_ITS_SQUAD.as_secs_f32() {
+            return false;
+        }
+        let Some(known) = self.current_ground_vehicle(vehicle.key.index) else {
+            return false;
+        };
+        let squads = self.ground_vehicle_squads(&known);
+        let mut players = self.active.iter().chain(self.peers.values());
+        players.any(|actor| {
+            actor.entered_game
+                && actor.life.is_alive()
+                && squads.contains(&actor.squad_catalog.squad_index())
+        })
     }
 
     /// An APC at the end of its way aside, or one that cannot be driven there,

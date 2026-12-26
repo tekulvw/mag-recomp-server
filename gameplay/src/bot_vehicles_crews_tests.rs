@@ -200,9 +200,24 @@ fn at_speed() -> (World, Vec<u16>, u64) {
 
 /// The world's own walking floor, for bots to walk on.
 fn walkable(engine: World) -> World {
-    let corners = [[41., 71.], [259., 71.], [259., 129.], [41., 129.]];
-    let floor = corners.map(|[x, z]| [x, f64::from(FLOOR), z]);
-    let triangles = vec![[0, 2, 1], [0, 3, 2]];
+    walkable_on(engine, &[41., 259.], &[71., 129.], &[])
+}
+
+/// The same made of rectangles between these lines, without some of them.
+fn walkable_on(engine: World, xs: &[f64], zs: &[f64], without: &[(usize, usize)]) -> World {
+    let floor: Vec<_> = zs
+        .iter()
+        .flat_map(|z| xs.iter().map(|x| [*x, f64::from(FLOOR), *z]))
+        .collect();
+    let row = xs.len();
+    let triangles: Vec<_> = (0..zs.len() - 1)
+        .flat_map(|z| (0..row - 1).map(move |x| (x, z)))
+        .filter(|at| !without.contains(at))
+        .flat_map(|(x, z)| {
+            let [a, b] = [z * row + x, (z + 1) * row + x];
+            [[a, b + 1, a + 1], [a, b, b + 1]].map(|corners| corners.map(|n| n as u32))
+        })
+        .collect();
     let world = engine.collision_world.as_ref().unwrap();
     let artifact = navmesh::bake(navmesh::BakeInput {
         format: "mag_navmesh_bake_input_v1".into(),
@@ -407,6 +422,27 @@ fn two_escorts_never_share_a_bot_and_two_crews_never_share_an_escort() {
     };
     assert_eq!([held(ESCORT), held(OTHER)], [4, 2]);
     assert_eq!(events(&engine, "called").len(), 2);
+}
+
+#[test]
+fn an_escort_nobody_finds_a_way_to_does_not_keep_the_other_from_its_crew() {
+    // As the crow flies those of squad 3 are the nearest to the first Escort,
+    // but they would have to walk round the far end of a gap. There are more of
+    // them than it asks in the time after which it asks one again.
+    let far = (0..24).map(|n| (3, 88. + n as f32, 85.));
+    // This vehicle has no gun.
+    let near = [(1, 85., 125.), (2, 87., 125.), (2, 89., 125.)];
+    let (engine, bots) = camp(&near.into_iter().chain(far).collect::<Vec<_>>());
+    let lines = [[41., 240., 259.].as_slice(), &[71., 90., 92., 129.]];
+    let mut engine = walkable_on(engine, lines[0], lines[1], &[(0, 1)]);
+    capture_other(&mut engine);
+    let start = START_MS + 4000;
+    run(&mut engine, start, start + 5000, |_, _| {});
+    let crew = &engine.bot_vehicles.crews[&OTHER];
+    let mut sent: Vec<_> = crew.places.iter().filter_map(|place| place.crew).collect();
+    sent.sort();
+    let sent: Vec<_> = sent.iter().map(|crew| crew.bot).collect();
+    assert_eq!(sent, bots[..3]);
 }
 
 #[test]
@@ -863,6 +899,121 @@ fn a_player_takes_over_and_leaves_and_bots_drive_on_from_there() {
 }
 
 #[test]
+fn a_walker_whose_place_a_passenger_takes_goes_back_to_its_work() {
+    let (mut engine, bots) = camp(&BESIDE);
+    gate(&mut engine, 1, 190., true);
+    let road = needing(to_delivery(&engine, ESCORT, 0), &[GATE]);
+    roads(&mut engine, vec![road]);
+    // This player has had their 20 s.
+    walk_to(&mut engine, [START - 25., FLOOR, LINE_Z], START_MS);
+    let now = until(&mut engine, START_MS, 25_000, full(ESCORT));
+    // Now that they are beside it, the gunner sits in the back and the gun is no place.
+    walk_to(&mut engine, [START, FLOOR, LINE_Z + 6.], now);
+    run(&mut engine, now, now + 1000, |_, _| {});
+    let mut engine = walkable(engine);
+    let mate = another_bot(&mut engine, bots[0], 2);
+    stand(&mut engine, mate, [START - 40., FLOOR, LINE_Z]);
+    populate(&mut engine);
+    let driver = engine.bot_driver(ESCORT).unwrap().bot;
+    engine.bot_registry.bots.get_mut(&driver).unwrap().health = 0;
+    engine.vacate_bot_seat(driver);
+    let now = now + 1000;
+    let sent = until(&mut engine, now, 900, |engine| walkers(engine) == [mate]);
+    let took = until(&mut engine, sent, 2000, |engine| {
+        engine.bot_driver(ESCORT).is_some()
+    });
+    run(&mut engine, took, took + 100, |engine, _| {
+        assert!(walkers(engine).is_empty(), "{:#?}", rows(engine));
+    });
+    let released = &events(&engine, "released")[0];
+    assert_eq!(released["reason"], "place_taken");
+    assert_eq!(released["object_index"], mate);
+    assert!(!engine.bot_vehicles.sent(mate));
+}
+
+/// What the client of the player at the wheel reports each tick: that it drives
+/// on by so many metres.
+fn reports(engine: &mut World, vehicle: u16, metres: f32, ms: u64) {
+    let sequence = engine.active.as_ref().unwrap().latest_owner_sequence + 1;
+    let next = ((x(engine, vehicle) + metres) * 32.).round() as u32;
+    let report = ground_driver_relay(engine.wire_profile, vehicle, sequence, next);
+    dispatch(engine, &report, ms).unwrap();
+}
+
+/// A player takes the wheel of a vehicle bots drive, and their client reports
+/// 9 m/s from the next tick on.
+fn player_takes_wheel(engine: &mut World, vehicle: u16, now: u64) {
+    let at = pose(engine, vehicle).position;
+    walk_to(engine, [at.x + 1., FLOOR, at.z + 4.], now);
+    let mut seen = Clients::default();
+    run(engine, now, now + 50, |_, _| {});
+    assert_eq!(ask(engine, &mut seen, vehicle, WHEEL, now + 60), None);
+    assert_eq!(own_seat(engine), Some(WHEEL));
+}
+
+#[test]
+fn nobody_is_let_out_of_a_vehicle_a_player_drives_until_it_stands() {
+    // The leaders of all their squads want them elsewhere.
+    for stops in ["reported", "silent"] {
+        let (mut engine, _, now) = at_speed();
+        player_takes_wheel(&mut engine, ESCORT, now);
+        for squad in 1..=3 {
+            let orders = &mut engine.bot_registry.director.squad_orders;
+            orders.ordered.insert(squad);
+            orders.current.insert(squad, Some(GATE));
+        }
+        let mut now = now + 50;
+        // From the first tick, before the client has reported anything.
+        run(&mut engine, now, now + 50, |engine, _| {
+            assert_eq!(engine.bots_aboard(ESCORT).count(), 4);
+        });
+        now += 50;
+        for _ in 0..40 {
+            reports(&mut engine, ESCORT, 0.45, now + 40);
+            run(&mut engine, now, now + 50, |_, _| {});
+            now += 50;
+            assert_eq!(engine.bots_aboard(ESCORT).count(), 4, "{stops}");
+        }
+        // It stops: the client says so, or sends no more places.
+        let within = if stops == "reported" {
+            reports(&mut engine, ESCORT, 0., now + 40);
+            100
+        } else {
+            2100
+        };
+        until(&mut engine, now, within, |engine| {
+            engine.bots_aboard(ESCORT).count() == 0
+        });
+        assert_eq!(own_seat(&engine), Some(WHEEL));
+    }
+}
+
+#[test]
+fn the_mover_of_an_apc_a_player_takes_stays_aboard_until_it_stands() {
+    let mut there = BESIDE.to_vec();
+    there.push((2, 180., 96.));
+    let (mut engine, bots) = camp(&there);
+    park(&mut engine, 180.);
+    let now = until(&mut engine, START_MS, 10_000, |engine| {
+        drives(APC)(engine) && speed(engine, APC) > 3.
+    });
+    player_takes_wheel(&mut engine, APC, now);
+    let mut now = now + 50;
+    for _ in 0..40 {
+        run(&mut engine, now, now + 50, |_, _| {});
+        now += 50;
+        assert_eq!(seats(&engine, APC).len(), 1);
+        reports(&mut engine, APC, 0.2, now + 10);
+    }
+    reports(&mut engine, APC, 0., now + 20);
+    until(&mut engine, now, 200, |engine| {
+        engine.bots_aboard(APC).next().is_none()
+    });
+    let mover = &engine.bot_registry.bots[&bots[4]];
+    assert!(mover.health > 0 && !mover.crew_walk);
+}
+
+#[test]
 fn a_crewed_vehicle_that_stands_offers_its_wheel_and_its_gun() {
     let (mut engine, _) = camp(&BESIDE);
     gate(&mut engine, 1, 190., true);
@@ -1035,6 +1186,67 @@ fn an_apc_that_players_have_or_may_want_stays_where_it_is() {
             assert!((174. ..176.5).contains(&front), "{case}: {front}");
         }
     }
+}
+
+#[test]
+fn an_apc_is_left_to_a_living_player_of_its_squad_for_its_first_minute() {
+    // Each squad has the spawn point of its number. A bot of another squad gets
+    // no seat in its APC.
+    for (case, squad) in [("own", 0), ("dead", 0), ("other", 1)] {
+        let mut there = BESIDE.to_vec();
+        there.push((squad, 180., 96.));
+        let (mut engine, bots) = camp(&there);
+        park(&mut engine, 180.);
+        let mut vehicles = engine.ground_vehicles.as_mut().unwrap().creations_mut();
+        let apc = vehicles.find(|vehicle| vehicle.index == APC).unwrap();
+        apc.spawn_point_index = squad;
+        drop(vehicles);
+        let player = engine.active.as_mut().unwrap();
+        assert_eq!(player.squad_catalog.squad_index(), 0);
+        if case == "dead" {
+            player.life = CharacterLife::AwaitingRespawn { generation: 1 };
+        }
+        let mut now = START_MS;
+        if case == "own" {
+            now += 5000;
+            run(&mut engine, START_MS, now, |engine, _| {
+                assert!(!engine.bot_vehicles.sent(bots[4]));
+                assert_eq!(engine.bots_aboard(APC).count(), 0);
+            });
+            let runtime = engine.ground_runtime.as_mut().unwrap();
+            let key = runtime.get(APC).unwrap().key;
+            drop(runtime.update(key, 60., 0).unwrap());
+        }
+        until(&mut engine, now, 5000, |engine| z(engine, APC) > LINE_Z);
+        assert!(events(&engine, "refused").is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn an_apc_whose_driver_is_shot_before_the_start_is_moved_by_the_next() {
+    let mut there = BESIDE.to_vec();
+    there.extend([(2, 180., 96.), (3, 182., 96.)]);
+    let (mut engine, bots) = camp(&there);
+    park(&mut engine, 180.);
+    let now = until(&mut engine, START_MS, 5000, |engine| {
+        engine.bot_driver(APC).is_some()
+    });
+    // Its start is queued and refused in the same tick.
+    let driver = engine.bot_driver(APC).unwrap().bot;
+    engine.bot_registry.bots.get_mut(&driver).unwrap().health = 0;
+    engine.vacate_bot_seat(driver);
+    let routes = engine.vehicle_routes.clone().unwrap();
+    let aside = routes.to(APC, Goal::Aside).next().unwrap().clone();
+    engine.bot_vehicles.queue(APC, driver, aside, Why::Crew);
+    run(&mut engine, now, now + 50, |_, _| {});
+    assert_eq!(
+        states(&engine).last().unwrap(),
+        "refused bot_not_at_the_wheel"
+    );
+    until(&mut engine, now + 50, 20_000, |engine| {
+        z(engine, APC) > LINE_Z + 15.
+    });
+    assert!(bots[4..].contains(&driver));
 }
 
 #[test]

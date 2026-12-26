@@ -163,6 +163,8 @@ pub(crate) struct Vehicles {
     /// Vehicles that moved while a client could not be told, by player.
     missed: BTreeMap<u16, BTreeSet<u16>>,
     crews: BTreeMap<u16, crews::VehicleCrew>,
+    /// The crew that is served first, by vehicle.
+    first_crew: u16,
     /// When the crews next look for bots and roads.
     look_at: Duration,
     /// Until when each vehicle is left to the players near it, and which one it
@@ -505,7 +507,13 @@ impl<W: Write> Engine<W> {
                         "route":route.name,"why":why.name(),"reason":reason}),
                     wall,
                 )?;
-                self.leave_parked(vehicle, &route);
+                // Without its driver it was not the vehicle that couldn't.
+                if self
+                    .bot_driver(vehicle)
+                    .is_some_and(|crew| crew.bot == driver)
+                {
+                    self.leave_parked(vehicle, &route);
+                }
             }
         }
         let mut work = WORK_PER_TICK;
