@@ -907,8 +907,9 @@ impl<W: Write> Engine<W> {
             let own_helo_creation =
                 mask == 1 << 2 && !had_helo_creation && actor.helo_creation_sent;
             // The ground vehicle list belongs to the joining recipient. Peers
-            // hold these vehicles already, and a 2.12 client answers a second
-            // creation by destroying them and unrelated turrets (bunker guns).
+            // hold these vehicles already. A second creation makes a 2.12 client
+            // destroy and rebuild its vehicles, and it deletes guns of bunkers
+            // that are not rebuilt.
             let own_ground_creation =
                 mask == 1 << 1 && actor.ground_vehicle_batch > before_ground_batch;
             // Multi-packet objective bootstrap belongs to the joining recipient.

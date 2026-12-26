@@ -649,9 +649,8 @@ fn empty_update(profile: wire_profile::WireProfile, sequence: u32, timestamp_ms:
 }
 
 /// A joiner's ground vehicle list is a creation (`active` with a type token).
-/// A 2.12 client that already holds those vehicles and Turrets destroys them on
-/// a second creation. Its Turret slots also name the client's own turret
-/// entities, so a bunker gunner loses the gun, and a driver's vehicle is put
+/// A second creation makes a 2.12 client destroy and rebuild its vehicles, and
+/// it deletes guns of bunkers that are not rebuilt. A driver's vehicle is put
 /// back where the server last had it. Later vehicle updates stay shared.
 #[test]
 fn a_joiners_ground_vehicle_creation_is_not_sent_to_a_bunker_gunner_or_a_driver() {
