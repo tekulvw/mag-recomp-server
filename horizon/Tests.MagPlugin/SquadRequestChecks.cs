@@ -5,7 +5,8 @@ using RT.Models;
 using Server.Dme;
 using Server.Medius;
 
-// Synthetic squad request checks: invented squads and characters; no capture or game data.
+// Squad request checks: invented squads and characters. The only measured input is Measured, four messages
+// of eleven bytes that say nothing but a squad, a client index and a request.
 internal static class SquadRequestChecks
 {
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
@@ -14,9 +15,46 @@ internal static class SquadRequestChecks
     public static byte[] Send(int group, params byte[] app) =>
         new byte[] { 0x81, (byte)group, (byte)(group >> 8), 0x01 }.Concat(app).ToArray();
 
-    /// <summary>A squad request: number, character and request, big-endian.</summary>
-    public static byte[] Request(int group, int character, int request) =>
-        Send(group, 0x05, 0xDE, (byte)(character >> 8), (byte)character, (byte)request);
+    /// <summary>A game message in its wrapper, big-endian: class and type, inner length, target group.</summary>
+    public static byte[] Wrap(int group, params byte[] inner) =>
+        new byte[] { 0x02, 0x00, (byte)(inner.Length >> 8), (byte)inner.Length, (byte)(group >> 8), (byte)group }.Concat(inner).ToArray();
+
+    /// <summary>The message inside a squad request: number, character and request, big-endian.</summary>
+    static byte[] Inner(int character, int request) => new byte[] { 0x05, 0xDE, (byte)(character >> 8), (byte)character, (byte)request };
+
+    /// <summary>A squad request as the client sends it.</summary>
+    public static byte[] Request(int group, int character, int request) => Send(group, Wrap(group, Inner(character, request)));
+
+    /// <summary>Whole group send bodies as a 2.12 client sent them on 2026-12-25: client index 0 in squad 16
+    /// asked for backup, a medic, a pickup and a repair.</summary>
+    static readonly byte[][] MeasuredSends = new[]
+    {
+        "812E000102000005002E05DE000000", "812E000102000005002E05DE000001", "812E000102000005002E05DE000002", "812E000102000005002E05DE000003",
+    }.Select(Convert.FromHexString).ToArray();
+
+    /// <summary>The measured messages from parsing to the bytes a receiver gets.</summary>
+    public static void Measured()
+    {
+        const int first = 30, last = 61, group = 46;
+        // Client 0 with 1 and 2 in squad 16; 3 in squad 17 of the same side; 4 on the other side in squad 0,
+        // and 5, whose entry there names squad 16's group.
+        var table = new VoiceRelayTable(new VoiceGroupsFrame(1, new[]
+        {
+            Entry(0, 1, group), Entry(1, 1, group), Entry(2, 1, group), Entry(3, 1, group + 1), Entry(4, 0, first), Entry(5, 0, group),
+        }));
+        for (int request = 0; request < MeasuredSends.Length; request++)
+        {
+            var body = MeasuredSends[request];
+            Check(body.SequenceEqual(Request(group, 0, request)), $"request {request}: the checks build what the client sends");
+            Check(GroupSend.TryParse(body, out var send) && send == new GroupSend(group, 4, 0x0200, 11, 0x05DE), $"request {request}: {send}");
+            var decision = SquadRequestDecision.Decide(table, first, last, 0, send, body.AsSpan(send.AppOffset), true, _ => true, new RateAllowance(1, 1000), 0);
+            Check(decision.Relayed && decision.Squad == 16 && decision.Request == request && decision.Recipients.SequenceEqual(new[] { 1, 2 }),
+                $"request {request}: {SquadRequestDecision.Name(decision.Drop)} [{string.Join(",", decision.Recipients)}]");
+            // The sender's index, little-endian, then the eleven bytes as they came.
+            string wire = Convert.ToHexString(VoiceForwardingChecks.Body(SquadRequestMessage.Build(0, body, send)));
+            Check(wire == "0000" + "02000005002E05DE00000" + request, $"request {request}: a receiver gets {wire}");
+        }
+    }
 
     public static void Options()
     {
@@ -32,7 +70,7 @@ internal static class SquadRequestChecks
         var (voice, squad) = (VoiceRelayOptions.Current, SquadRequestOptions.Current);
         try
         {
-            byte[] speech = VoiceForwardingChecks.Uplink(30, 1, 37), request = Request(30, 1, 0), other = Send(30, 0x01, 0x02), unreadable = { 0x81, 30 };
+            byte[] speech = VoiceForwardingChecks.Uplink(30, 1, 37), request = Request(30, 1, 0), other = Send(30, 0x01, 0x02), bare = Send(30, Inner(1, 0)), unreadable = { 0x81, 30 };
             void Handled(bool voiceOn, bool squadOn, bool speechHandled, bool restHandled)
             {
                 VoiceRelayOptions.Current = new VoiceRelayOptions(voiceOn, VoiceRelayTier.All);
@@ -40,7 +78,7 @@ internal static class SquadRequestChecks
                 foreach (byte transport in new[] { VoiceGroupSend.Transport, VoiceGroupSend.TransportAlternate })
                 {
                     Check(GroupSend.IsHandled(transport, speech) == speechHandled, $"voice={voiceOn} squad={squadOn}: voice packet");
-                    foreach (var body in new[] { request, other, unreadable, null })
+                    foreach (var body in new[] { request, other, bare, unreadable, null })
                         Check(GroupSend.IsHandled(transport, body) == restHandled, $"voice={voiceOn} squad={squadOn}: other send");
                 }
                 Check(!GroupSend.IsHandled(3, request), "another transport message was handled");
@@ -55,19 +93,28 @@ internal static class SquadRequestChecks
 
     public static void Parsing()
     {
-        Check(GroupSend.TryParse(Request(33, 0x0102, 3), out var send) && send == new GroupSend(33, 4, 0x05DE, 5), $"request send: {send}");
-        Check(SquadRequestMessage.TryParse(Request(33, 0x0102, 3).AsSpan(4), out var message) && message.Character == 0x0102 && message.Request == 3 && message.Known,
+        Check(GroupSend.TryParse(Request(33, 0x0102, 3), out var send) && send == new GroupSend(33, 4, 0x0200, 11, 0x05DE), $"request send: {send}");
+        Check(SquadRequestMessage.TryParse(Request(33, 0x0102, 3).AsSpan(4), out var message) && message == new SquadRequestMessage(33, 0x0102, 3) && message.Known,
             $"request: {message}");
-        Check(SquadRequestMessage.TryParse(Request(33, 1, 4).AsSpan(4), out message) && !message.Known, "request 4 is not offered by the game");
-        foreach (var bad in new[] { Array.Empty<byte>(), new byte[] { 0x05, 0xDE }, new byte[] { 0x05, 0xDE, 0, 1 }, new byte[] { 0x05, 0xDE, 0, 1, 0, 0 },
-                     new byte[] { 0xDE, 0x05, 0, 1, 0 } })
+        Check(SquadRequestMessage.TryParse(Wrap(0x0102, Inner(1, 0)), out message) && message.Group == 0x0102, "the wrapper's group is big-endian");
+        for (int request = 0; request <= 6; request++)
+            Check(SquadRequestMessage.TryParse(Request(33, 1, request).AsSpan(4), out message) && message.Known == (request <= 5), $"request {request} known");
+        var whole = Request(33, 1, 0)[4..];
+        byte[] With(int at, byte value) { var changed = (byte[])whole.Clone(); changed[at] = value; return changed; }
+        foreach (var bad in new[] { Array.Empty<byte>(), Inner(1, 0), whole[..^1], whole.Append((byte)0).ToArray(), With(0, 1), With(1, 1),
+                     With(2, 1), With(3, 4), With(3, 6), With(6, 0xDE), Wrap(33, 0x05, 0xDE, 0, 1), Wrap(33, 0x05, 0xDE, 0, 1, 0, 0) })
             Check(!SquadRequestMessage.TryParse(bad, out _), "accepted " + Convert.ToHexString(bad));
+        // The inner number needs the wrapper and its own two bytes; a wrong length does not hide it.
+        Check(GroupSend.TryParse(Send(33, Inner(1, 0)), out send) && send == new GroupSend(33, 4, 0x05DE, 5), $"without the wrapper: {send}");
+        Check(GroupSend.TryParse(Send(33, whole[..7]), out send) && send == new GroupSend(33, 4, 0x0200, 7), $"cut inside the inner number: {send}");
+        Check(GroupSend.TryParse(Send(33, With(3, 9)), out send) && send.Inner == 0x05DE, $"a wrong length: {send}");
+        Check(GroupSend.TryParse(VoiceForwardingChecks.Uplink(33, 1, 37), out send) && send.Message == VoiceGroupSend.VoiceType && send.Inner == -1, $"voice: {send}");
         // The address block: several groups are no single group, and short data has no message number.
         Check(GroupSend.TryParse(new byte[] { 0x81, 30, 0, 0x03, 0x05, 0xDE, 0, 1, 0 }, out send) && send.Group == -1 && send.Message == 0x05DE, "two groups");
         Check(GroupSend.TryParse(Send(30, 0x05), out send) && send.Group == 30 && send.Message == -1 && send.AppLength == 1, "one data byte");
         foreach (var bad in new byte[][] { null, Array.Empty<byte>(), new byte[] { 0x80, 30, 0 }, new byte[] { 0x81, 30 }, new byte[] { 0x82, 30, 0, 1 } })
             Check(!GroupSend.TryParse(bad, out _), "read an incomplete address block");
-        // The receiver's form: a client app single from the sender with the message unchanged.
+        // The receiver's form: a client app single from the sender with the message unchanged, wrapper included.
         var body = Request(33, 7, 2);
         GroupSend.TryParse(body, out send);
         var (source, app) = VoiceForwardingChecks.Listen(SquadRequestMessage.Build(7, body, send));
@@ -108,7 +155,7 @@ internal static class SquadRequestChecks
             void Refused(string what, SquadRequestDecision decision, SquadRequestDrop drop) =>
                 Check(decision.Drop == drop && decision.Recipients.Count == 0, $"{what}: {SquadRequestDecision.Name(decision.Drop)}");
 
-            for (int request = 0; request <= 3; request++) Reaches($"request {request}", Decide(1, Request(own, 1, request)), 2, 3);
+            for (int request = 0; request <= 5; request++) Reaches($"request {request}", Decide(1, Request(own, 1, request)), 2, 3);
             Reaches("from the leader", Decide(2, Request(own, 2, 0)), 1, 3);
             Reaches("a squad of one", Decide(4, Request(own + 1, 4, 0)));
             Reaches("a member who left", Decide(1, Request(own, 1, 0), members: member => member.PlayerId != 3), 2);
@@ -124,8 +171,12 @@ internal static class SquadRequestChecks
             Refused("unplaced", Decide(5, Request(own, 5, 0)), SquadRequestDrop.NotOwnSquad);
             Refused("two groups", Decide(1, new byte[] { 0x81, (byte)own, 0, 0x03 }.Concat(Request(own, 1, 0)[4..]).ToArray()), SquadRequestDrop.NotOwnSquad);
             Refused("another player's character", Decide(1, Request(own, 2, 0)), SquadRequestDrop.NotSender);
+            Refused("another squad's group in the wrapper", Decide(1, Send(own, Wrap(own + 1, Inner(1, 0)))), SquadRequestDrop.GroupMismatch);
+            Refused("a byte-swapped group in the wrapper", Decide(1, Send(own, Wrap(own << 8, Inner(1, 0)))), SquadRequestDrop.GroupMismatch);
             Refused("a byte-swapped character", Decide(1, Request(own, 0x0100, 0)), SquadRequestDrop.NotSender);
-            Refused("an unknown request", Decide(1, Request(own, 1, 4)), SquadRequestDrop.UnknownRequest);
+            foreach (int request in new[] { 6, 255 }) Refused("an unknown request", Decide(1, Request(own, 1, request)), SquadRequestDrop.UnknownRequest);
+            Refused("no wrapper", Decide(1, Send(own, Inner(1, 0))), SquadRequestDrop.BadSize);
+            Refused("a wrong length field", Decide(1, Send(own, Wrap(own, Inner(1, 0)).Select((value, at) => at == 3 ? (byte)4 : value).ToArray())), SquadRequestDrop.BadSize);
             Refused("a short message", Decide(1, Request(own, 1, 0)[..^1]), SquadRequestDrop.BadSize);
             Refused("a long message", Decide(1, Request(own, 1, 0).Append((byte)0).ToArray()), SquadRequestDrop.BadSize);
 
@@ -136,34 +187,46 @@ internal static class SquadRequestChecks
             Refused("over the rate", Decide(1, Request(own, 1, 0), allowance: rate, now: 999), SquadRequestDrop.RateLimited);
             Reaches("another sender", Decide(2, Request(own, 2, 0), allowance: rate, now: 999), 1, 3);
             Reaches("after a refill", Decide(1, Request(own, 1, 0), allowance: rate, now: 1000), 2, 3);
-            rate.Forget(1);
-            Reaches("a new occupant", Decide(1, Request(own, 1, 0), allowance: rate, now: 1000), 2, 3);
+            // Waypoints have the same allowance of their own: neither kind uses up the other's.
+            for (int i = 0; i < 2; i++) Reaches("a waypoint", Decide(1, Request(own, 1, 5), allowance: rate, now: 1000), 2, 3);
+            Refused("over the waypoint rate", Decide(1, Request(own, 1, 5), allowance: rate, now: 1000), SquadRequestDrop.RateLimited);
+            Reaches("a request after waypoints", Decide(1, Request(own, 1, 0), allowance: rate, now: 2000), 2, 3);
+            SquadRequestDecision.Forget(rate, 1);
+            foreach (int request in new[] { 0, 5 })
+                for (int i = 0; i < 2; i++) Reaches("a new occupant", Decide(1, Request(own, 1, request), allowance: rate, now: 2000), 2, 3);
         }
     }
 
     public static void OtherSends()
     {
         var counts = new OtherGroupSends();
-        Check(counts.Note(0x0102, 9, 1000) && !counts.Note(0x0102, 9, 1001) && counts.Note(0x0102, 10, 1002) && counts.Note(-1, 2, 1003),
+        Check(counts.Note(0x0102, -1, 9, 1000) && !counts.Note(0x0102, -1, 9, 1001) && counts.Note(0x0102, -1, 10, 1002) && counts.Note(-1, -1, 2, 1003),
             "a new kind is logged at once, a known one is not");
-        Check(!counts.Note(0x0102, 9, 1003 + OtherGroupSends.LogIntervalMs - 1) && counts.Note(0x0102, 9, 1003 + OtherGroupSends.LogIntervalMs), "one line a minute");
+        Check(!counts.Note(0x0102, -1, 9, 1003 + OtherGroupSends.LogIntervalMs - 1) && counts.Note(0x0102, -1, 9, 1003 + OtherGroupSends.LogIntervalMs), "one line a minute");
         Check(counts.ToString() == "unreadable/2B=1 0x0102/9B=4 0x0102/10B=1", "counts: " + counts);
-        for (int i = 0; i < 100; i++) counts.Note(0x2000 + i, 5, 70_000);
+        // Wrapped messages of one size are told apart by the number inside.
+        var wrapped = new OtherGroupSends();
+        Check(wrapped.Note(0x0200, 0x0123, 9, 1000) && wrapped.Note(0x0200, 0x0124, 9, 1001) && !wrapped.Note(0x0200, 0x0123, 9, 1002) && wrapped.Note(0x0200, -1, 7, 1003) &&
+            wrapped.ToString() == "0x0200/7B=1 0x0200:0x0123/9B=2 0x0200:0x0124/9B=1", "wrapped counts: " + wrapped);
+        for (int i = 0; i < 100; i++) counts.Note(0x0200, 0x2000 + i, 5, 70_000);
         Check(counts.ToString().Split(' ').Length == OtherGroupSends.MaxKinds + 1 && counts.ToString().EndsWith(" rest=71"), "the table is bounded: " + counts);
     }
 }
 
 internal static partial class LeadershipProgressionChecks
 {
-    /// <summary>The host path, once per numbering: bound clients, a voice_groups table and requests through
-    /// LocalDmeHost.Voice, with the voice relay off.</summary>
+    /// <summary>The host path, for each numbering with the voice relay off and on: bound clients, a voice_groups
+    /// table and requests through LocalDmeHost.Voice.</summary>
     public static void SquadRequestHost()
     {
-        SquadRequestHost(null, VoiceGroupNumbering.V1.FirstSquad, "");
-        SquadRequestHost(1793, VoiceGroupNumbering.V212.FirstSquad, "\"numbering\":\"v212\",");
+        foreach (bool voiceOn in new[] { false, true })
+        {
+            SquadRequestHost(null, VoiceGroupNumbering.V1.FirstSquad, "", voiceOn);
+            SquadRequestHost(1793, VoiceGroupNumbering.V212.FirstSquad, "\"numbering\":\"v212\",", voiceOn);
+        }
     }
 
-    static void SquadRequestHost(uint? protocol, int firstSquad, string numbering) => WithDirectory(directory =>
+    static void SquadRequestHost(uint? protocol, int firstSquad, string numbering, bool voiceOn) => WithDirectory(directory =>
     {
         var store = new LocalCharacterStore(Path.Combine(directory, "characters.json"), new PlainCommitter()) { ProgressionCatalog = Load(directory, LegacyCatalog()) };
         foreach (var (account, name) in new[] { ("alpha", "Alpha"), ("bravo", "Bravo"), ("charlie", "Charlie"), ("delta", "Delta") })
@@ -176,7 +239,7 @@ internal static partial class LeadershipProgressionChecks
             int previousApp = settings.MagApplicationId;
             settings.MagApplicationId = 20231;
             var (previousVoice, previousSquad, previousPlugins) = (VoiceRelayOptions.Current, SquadRequestOptions.Current, Server.Dme.Program.Plugins);
-            VoiceRelayOptions.Current = VoiceRelayOptions.Off;
+            VoiceRelayOptions.Current = new VoiceRelayOptions(voiceOn, VoiceRelayTier.All);
             SquadRequestOptions.Current = new SquadRequestOptions(true);
             Server.Dme.Program.Plugins = new Server.Plugins.PluginsManager(directory);
             var log = new UdpSourceChecks.CapturedLog();
@@ -210,7 +273,7 @@ internal static partial class LeadershipProgressionChecks
                     Check(GameplayBridgeResponseCodec.TryParse(Encoding.UTF8.GetBytes(frame), "synthetic", true, out var reply) && reply.VoiceGroups != null, "synthetic voice_groups frame");
                     var gate = typeof(LocalDmeHost).GetField("_gate", HostInternals)!.GetValue(host)!;
                     lock (gate) typeof(LocalDmeHost).GetMethod("ApplyVoiceGroups", HostInternals)!.Invoke(host, new object[] { reply });
-                    Check(host.VoiceTable?.Revision == revision, "the host keeps the table with the voice relay off");
+                    Check(host.VoiceTable?.Revision == revision, $"the host keeps the table with voice={voiceOn}");
                 }
                 List<BaseScertMessage> Drain(Server.Dme.Models.ClientObject client)
                 {
@@ -227,7 +290,8 @@ internal static partial class LeadershipProgressionChecks
                     {
                         var got = Drain(client).OfType<RT_MSG_CLIENT_APP_SINGLE>().ToList();
                         Check(got.Count == (receivers.Contains(client) ? 1 : 0), $"{what}: client {client.DmeId} got {got.Count}");
-                        if (got.Count == 1) Check(got[0].TargetOrSource == sender.DmeId && got[0].Payload.SequenceEqual(body[4..]), $"{what}: receiver form");
+                        if (got.Count == 1) Check(got[0].TargetOrSource == sender.DmeId && got[0].Payload.SequenceEqual(body[4..]) &&
+                            VoiceForwardingChecks.Body(got[0]).SequenceEqual(new[] { (byte)sender.DmeId, (byte)(sender.DmeId >> 8) }.Concat(body[4..])), $"{what}: receiver form");
                     }
                 }
                 byte[] Ask(Server.Dme.Models.ClientObject sender, int squad, int request) => SquadRequestChecks.Request(firstSquad + squad, sender.DmeId, request);
@@ -239,12 +303,13 @@ internal static partial class LeadershipProgressionChecks
                 Table((alpha, 0, 1), (bravo, 0, 1), (charlie, 0, 2), (delta, 1, 17));
                 Reaches(alpha.client, Ask(alpha.client, 1, 1), "a squad of two", bravo.client);
                 Check(Last("Squad request:").Contains(" world=") && Last("Squad request:").EndsWith(" squad=1 request=1(medic) receivers=1 others=2 via=udp skipped=0"), Last("Squad request:"));
+                if (voiceOn) Reaches(alpha.client, VoiceForwardingChecks.Uplink(firstSquad + 1, 1, 37), "voice in the same group", bravo.client);
                 Reaches(charlie.client, Ask(charlie.client, 2, 3), "a squad of one");
                 Check(Last("Squad request:").EndsWith(" squad=2 request=3(repair) receivers=0 others=3 via=udp skipped=0"), Last("Squad request:"));
                 Reaches(charlie.client, Ask(charlie.client, 1, 0), "another squad's group");
                 Reaches(delta.client, Ask(delta.client, 1, 0), "the other side");
                 Reaches(alpha.client, Ask(bravo.client, 1, 0), "as another player");
-                Check(Last("Squad request refused:").Contains($" reason=not_sender group={firstSquad + 1} size=5 sender={alpha.client.DmeId} character={bravo.client.DmeId} "), Last("Squad request refused:"));
+                Check(Last("Squad request refused:").Contains($" reason=not_sender group={firstSquad + 1} size=11 sender={alpha.client.DmeId} character={bravo.client.DmeId} "), Last("Squad request refused:"));
 
                 // A voice mute or ban stops speech only.
                 var previousCache = VoiceSanctionCache.Current;
@@ -279,8 +344,11 @@ internal static partial class LeadershipProgressionChecks
 
                 // Another message in the squad's group is counted by number and size, not relayed and not called voice.
                 Reaches(alpha.client, SquadRequestChecks.Send(firstSquad + 1, 0x01, 0x23, 7, 7), "another message");
-                Check(host.OtherGroupSendCounts == "0x0123/4B=1" && host.VoiceCounters.Contains("malformed=0") &&
-                    Last("Group sends not relayed:").EndsWith(" 0x0123/4B=1"), $"{host.OtherGroupSendCounts}; {host.VoiceCounters}");
+                Reaches(alpha.client, SquadRequestChecks.Send(firstSquad + 1, SquadRequestChecks.Wrap(firstSquad + 1, 0x01, 0x23, 7)), "another wrapped message");
+                Reaches(alpha.client, SquadRequestChecks.Send(firstSquad + 1, 0x05, 0xDE, 0, (byte)alpha.client.DmeId, 0), "a request without its wrapper");
+                const string others = "0x0123/4B=1 0x0200:0x0123/9B=1 0x05DE/5B=1";
+                Check(host.OtherGroupSendCounts == others && host.VoiceCounters.Contains("malformed=0") &&
+                    Last("Group sends not relayed:").EndsWith(" " + others), $"{host.OtherGroupSendCounts}; {host.VoiceCounters}");
                 foreach (var prefix in new[] { "Squad request", "Group sends" })
                     Check(log.Lines(prefix).All(line => !new[] { "alpha", "bravo", "charlie", "delta" }.Any(name => line.Contains(name, StringComparison.OrdinalIgnoreCase))),
                         "a log line names a player");
@@ -290,7 +358,7 @@ internal static partial class LeadershipProgressionChecks
                 SquadRequestOptions.Current = SquadRequestOptions.Off;
                 await using var off = new LocalDmeHost(bridge.Client, store);
                 off.Voice(alpha.client, "udp", 53, Ask(alpha.client, 1, 0));
-                Check(off.OtherGroupSendCounts == "0x05DE/5B=1", "switched off: " + off.OtherGroupSendCounts);
+                Check(off.OtherGroupSendCounts == "0x0200:0x05DE/11B=1", "switched off: " + off.OtherGroupSendCounts);
             }
             finally
             {

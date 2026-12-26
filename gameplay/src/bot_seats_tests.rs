@@ -11,7 +11,7 @@ use crate::{
         tests::{Terminal, decode, inventory_version},
     },
     spawn_progression::dispatch,
-    structures::domination_bunker_seat_tests::{empty_health, place_hospital},
+    structures::domination_bunker_seat_tests::{empty_health, place_exits, place_hospital},
 };
 
 /// Above the floor, so a bot that moved there would fall.
@@ -87,15 +87,21 @@ pub(crate) fn world(map: &str, slabs: &[[f64; 4]]) -> collision::CollisionWorld 
 /// The floor, and above it surfaces of (min x, min z, max x, max z), each at
 /// its height.
 pub(crate) fn floors(map: &str, above: &[([f64; 4], f64)]) -> collision::CollisionWorld {
-    let mut vertices = vec![[0., 0., 0.], [0., 0., 60.], [60., 0., 60.], [60., 0., 0.]];
-    for &([min_x, min_z, max_x, max_z], y) in above {
-        vertices.extend([
+    let flat = |&([min_x, min_z, max_x, max_z], y): &([f64; 4], f64)| {
+        [
             [min_x, y, min_z],
             [min_x, y, max_z],
             [max_x, y, max_z],
             [max_x, y, min_z],
-        ]);
-    }
+        ]
+    };
+    surfaces(map, &above.iter().map(flat).collect::<Vec<_>>())
+}
+
+/// The floor and `others`, each surface by its four corners.
+fn surfaces(map: &str, others: &[[[f64; 3]; 4]]) -> collision::CollisionWorld {
+    let mut vertices = vec![[0., 0., 0.], [0., 0., 60.], [60., 0., 60.], [60., 0., 0.]];
+    vertices.extend(others.iter().flatten());
     let triangles: Vec<_> = (0..vertices.len())
         .step_by(4)
         .flat_map(|i| [[i, i + 1, i + 2], [i, i + 2, i + 3]])
@@ -439,6 +445,56 @@ fn a_blocked_exit_point_sends_the_bot_to_a_clear_place_near_it() {
     assert_ne!(feet(&engine, bot), EXIT);
     let row = records(&engine, "bot_seat").pop().unwrap();
     assert_eq!(row["exit"]["fallback"], "nearby_search");
+}
+
+/// Hospital 5 with two exits and right behind them a wall across the whole
+/// floor. Bots stand around both exits, so that nobody has room within a metre.
+/// The next places are free on both sides of the wall, and one behind it is the
+/// first to be looked at.
+pub(crate) fn take_the_exits(engine: &mut Engine<Vec<u8>>) {
+    place_exits(engine, 5, &[[2., -1.5, 0.], [2., -1.5, 4.]]);
+    let [low, high] = [0., 4.].map(|y| [[WALL_X, y, 0.], [WALL_X, y, 60.]]);
+    let wall = [low[0], low[1], high[1], high[0]];
+    engine.collision_world = Some(surfaces(engine.map_name(), &[wall]));
+    for z in [20., 24.] {
+        for (dx, dz) in [(0., 0.5), (0., -0.5), (-0.5, 0.)] {
+            let last = *engine.bot_registry.bots.keys().last().unwrap();
+            let body = crewmate(engine, last);
+            stand(engine, body, [22. + dx, 0., z + dz]);
+        }
+    }
+}
+const WALL_X: f64 = 22.6;
+
+/// Where a bot went that left past [`take_the_exits`]: free ground near one of
+/// the exits, on the bunker's side of the wall.
+pub(crate) fn left_beside_the_wall(engine: &Engine<Vec<u8>>, bot: u16) {
+    let left = &engine.bot_registry.bots[&bot];
+    assert_eq!(left.seat, None);
+    let at = left.target.runtime.unwrap().position;
+    let from = |z: f32| (at.x - 22.).hypot(at.z - z);
+    assert!(f64::from(at.x) < WALL_X - 0.3, "{at:?}");
+    assert!(from(20.).min(from(24.)) <= 3.05, "{at:?}");
+    assert!(from(20.).min(from(24.)) > 0.6, "{at:?}");
+    let row = records(engine, "bot_seat").pop().unwrap();
+    if row["object_index"] == json!(bot) && row["to_seat"].is_null() {
+        assert_eq!(row["exit"]["outcome"], "on_foot");
+        assert_eq!(row["exit"]["fallback"], "nearby_search");
+    }
+}
+
+#[test]
+fn bots_of_a_destroyed_bunker_do_not_lie_behind_a_wall() {
+    let (mut engine, bot, mate) = crewed();
+    take_the_exits(&mut engine);
+    let mut native = engine.owned_acquisition_characters();
+    engine
+        .stage_bunker_occupants(5, character(other_side(bot)), None, &mut native, at(1000))
+        .unwrap();
+    for dead in [bot, mate] {
+        assert_eq!(engine.bot_registry.bots[&dead].health, 0);
+        left_beside_the_wall(&engine, dead);
+    }
 }
 
 fn deaths_credited(engine: &Engine<Vec<u8>>) -> Vec<String> {

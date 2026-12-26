@@ -514,7 +514,7 @@ fn can_board_from(
     position: replication::CharacterPosition,
     goal: replication::CharacterPosition,
 ) -> bool {
-    hospital.within_mount_range(position)
+    hospital.body_at_mount_point(position)
         || distance(point(position), point(goal)) <= BOARD_AT_GOAL_M
 }
 

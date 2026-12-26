@@ -91,9 +91,11 @@ other vehicles and people in other bunkers do not make the bot move
 **(not confirmed)**. If you stop qualifying while aboard, you no longer keep the
 bot off the gun **(not confirmed)**.
 
-A bot leaves only to a place where it can stand. If there is none around the
-bunker, it is taken out of the match and comes back with its side's next wave;
-nobody gets a kill for it **(not confirmed)**.
+A bot leaves by the same [exits](retail-v212-integration.md#hospital-bunker-exits)
+as a player, but only to a free place where it can stand: never inside the bunker
+or behind a wall. If there is none around the bunker, it is taken out of the match
+and comes back with its side's next wave; nobody gets a kill for it **(not
+confirmed)**.
 
 While it is seated, a bot does no other work, cannot be shot, and cannot leave
 the map **(not confirmed)**. It dies with the turret, or with the bunker, like a
@@ -175,9 +177,10 @@ All of this goes by where the bot is now, not by where its life began. A squad g
 second gunner only when no other squad can give one.
 
 **The way there.** The bot walks to the nearest of those places it can reach on foot,
-at most **120 m**, never through a zipline, ladder or drop. It boards as soon as it is
-within reach of a place to board, or within 1.5 m of where it was going: some guns are
-too high to reach from the ground. On the way it takes no other work and no cover.
+at most **120 m**, never through a zipline, ladder or drop. It boards as soon as its
+body is within the radius of a place to board, or within 1.5 m of where it was going:
+some guns are too high to reach from the ground. Players may board from up to 1 m
+farther away, with a bot at the gun too. On the way it takes no other work and no cover.
 It still stops to fight. When something in its way stops it, or its route ends early, it
 waits for the way to clear and then plans another from where it stands: after
 **1 second**, then after 2, and from then on after 4 each time. When it got at least

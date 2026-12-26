@@ -4,8 +4,8 @@
 use super::*;
 use crate::{
     bot_seats::tests::{
-        at, clear_queue, crewmate, fixture, life as bot_life, position, records, stand, turret,
-        world,
+        at, clear_queue, crewmate, fixture, left_beside_the_wall, life as bot_life, position,
+        records, stand, take_the_exits, turret, world,
     },
     seated_death::tests::{Terminal, decode},
     spawn_progression::dispatch,
@@ -312,7 +312,7 @@ fn the_split_admission_rule_keeps_every_code_and_its_order() {
         }),
         (
             "bunker_mount_position_unavailable_or_out_of_range",
-            |engine, _| walk(engine, 2.1),
+            |engine, _| walk(engine, 3.1),
         ),
         ("bunker_seats_full", |engine, _| {
             for seat in 0..12 {
@@ -1003,6 +1003,107 @@ fn a_full_bunker_gives_a_bots_place_to_a_player() {
     }
 }
 
+/// The active player, on foot `beside` metres from the mount point of hospital
+/// 5, which is `above` metres over its feet, asks for `seat`.
+fn ask_from(engine: &mut World, [beside, above]: [f32; 2], seat: u32) -> Option<(u16, u8)> {
+    let [x, y, z] = MOUNT;
+    engine.active.as_mut().unwrap().tracking.server_position(
+        position([x, y - above, z + beside]),
+        player_tracking::PositionOrigin::ServerSpawn,
+        1,
+    );
+    ask(engine, 5, seat, 1000);
+    player_seat(engine)
+}
+
+#[test]
+fn a_bot_at_the_gun_does_not_shorten_the_reach_of_players() {
+    let places = [
+        // Farther than a bot boards from: past the radius of 2 m, or higher.
+        ([2.3, 0.], true),
+        ([2.3, 1.5], true),
+        ([2.95, 1.5], true),
+        ([1., 2.65], true),
+        ([1.9, -0.5], true),
+        ([3.05, 1.5], false),
+        ([1., 2.75], false),
+        ([2.3, -0.5], false),
+    ];
+    for (place, boards) in places {
+        let seated = |seat| boards.then_some((5, seat));
+        // The gun is free.
+        let (mut engine, bot) = manned(2);
+        engine.unseat_bot(bot, "test", at(950), 1).unwrap();
+        assert_eq!(ask_from(&mut engine, place, 0), seated(0), "{place:?}");
+        // A bot is at it.
+        let (mut engine, bot) = manned(2);
+        assert_eq!(ask_from(&mut engine, place, 0), seated(0), "{place:?}");
+        let stays = if boards { 1 } else { 0 };
+        assert_eq!(bot_seat(&engine, bot), Some(stays), "{place:?}");
+        // The bunker is full, and only bots can go: a passenger, or the gunner.
+        for (players, passenger, seat) in [(10, true, 11), (11, false, 12), (11, false, 0)] {
+            let (mut engine, ..) = full(players, passenger);
+            let got = ask_from(&mut engine, place, seat);
+            assert_eq!(got, seated(seat as u8), "{place:?} seat {seat}");
+        }
+    }
+}
+
+#[test]
+fn a_bot_boards_only_with_its_body_at_the_mount_point() {
+    let (engine, _) = manned(2);
+    let hospital = engine.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+    let [x, y, z] = MOUNT;
+    let far = position([0., 0., 0.]);
+    let from = |[beside, above]: [f32; 2]| {
+        can_board_from(&hospital, position([x, y - above, z + beside]), far)
+    };
+    assert!(from([1.95, 0.]) && from([1.95, 1.8]) && from([0.5, 1.95]) && from([1.7, -1.]));
+    // From all of these a player may.
+    assert!(!from([2.05, 0.]) && !from([2.3, 1.5]) && !from([1., 2.05]) && !from([1., 2.65]));
+}
+
+/// The exits are all taken, and some of the free ground around them is behind a
+/// wall: a gunner leaves on the bunker's side of it, whatever sends it away.
+#[test]
+fn a_bot_that_gives_up_the_gun_does_not_end_up_behind_a_wall() {
+    type Leave = fn(&mut World, u16);
+    let ways: [(&str, Leave); 4] = [
+        ("player_took_gun", |engine, _| {
+            board(engine, 5, 0, 1000);
+            tick(engine, 1050);
+        }),
+        ("player_took_seat", |engine, _| {
+            // Eleven players: no seat is left for the bot.
+            for seat in 1..=11 {
+                let id = join(engine, OTHERS + seat);
+                let actor = engine.peers.get_mut(&id).unwrap();
+                (actor.mounted_bunker, actor.mounted_seat) = (Some(5), Some(seat as u8));
+            }
+            board(engine, 5, 12, 1000);
+        }),
+        ("squad_order", |engine, bot| {
+            let ordered = squad(engine, bot);
+            order(engine, ordered);
+            tick(engine, 1000);
+        }),
+        ("dev_placement", |engine, bot| {
+            engine
+                .unseat_bot(bot, "dev_placement", at(1000), 1)
+                .unwrap();
+        }),
+    ];
+    for (reason, leave) in ways {
+        let (mut engine, bot) = manned(2);
+        take_the_exits(&mut engine);
+        leave(&mut engine, bot);
+        assert!(engine.bot_registry.bots[&bot].health > 0, "{reason}");
+        let row = records(&engine, "bot_seat").pop().unwrap();
+        assert_eq!(row["reason"], reason);
+        left_beside_the_wall(&engine, bot);
+    }
+}
+
 /// A player who only changes seat needs no place, so the gunner may stay.
 #[test]
 fn in_a_full_bunker_a_passenger_who_takes_the_gun_changes_places_with_the_bot() {
@@ -1132,7 +1233,7 @@ fn a_request_that_would_fail_anyway_does_not_move_the_bot() {
             "out of range",
             5,
             0,
-            |engine| walk(engine, 2.1),
+            |engine| walk(engine, 3.1),
             "bunker_seat_occupied",
         ),
         (
@@ -1205,7 +1306,7 @@ fn a_request_that_would_fail_anyway_does_not_move_the_bot() {
     }
     // Eleven players and a gunner, and a twelfth who is too far away.
     let (mut engine, _, _) = full(11, false);
-    walk(&mut engine, 2.1);
+    walk(&mut engine, 3.1);
     let before = look(&engine);
     assert!(ask(&mut engine, 5, 12, 1000).is_empty());
     assert_eq!(denial(&engine).as_deref(), Some("bunker_seats_full"));

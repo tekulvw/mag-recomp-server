@@ -87,7 +87,14 @@ fn world<'a>(scene: &'a CollisionWorld, structures: &'a SequenceCollisionState) 
     }
 }
 
-fn free(_: replication::CharacterPosition) -> Result<bool, &'static str> {
+/// Where the squad starts on foot, clear of the bunker.
+const INSERTION: replication::CharacterPosition = replication::CharacterPosition {
+    x: 2.,
+    y: 0.,
+    z: 3.,
+};
+
+fn free(_: replication::CharacterPosition, _: bool) -> Result<bool, &'static str> {
     Ok(false)
 }
 
@@ -144,22 +151,61 @@ fn a_small_step_is_preferred_over_a_high_landing() {
     assert!(choice.position.y > 0.7, "{:?}", choice.position);
 }
 
+/// With every exit walled in, nothing shows which places nearby are outside.
 #[test]
-fn a_walled_in_exit_is_moved_to_a_nearby_clear_place() {
+fn places_near_exits_that_are_all_walled_in_are_not_used() {
     let scene = floor();
     // A 3 m pillar slightly narrower than a body stands on each exit.
-    let structures = bunker(&[
-        ([6.2, 0., -0.3], [6.8, 3., 0.3]),
-        ([-6.8, 0., -0.3], [-6.2, 3., 0.3]),
-    ]);
+    let pillar = |x: f64| ([x - 0.3, 0., -0.3], [x + 0.3, 3., 0.3]);
+    let structures = bunker(&[pillar(6.5), pillar(-6.5)]);
     let exits = world(&scene, &structures);
     assert_eq!(exits.stand_at(26.5, 10., 0.).unwrap(), None);
-    let choice = exits.choose(&[0, 1], &AUTHORED, None, free).unwrap();
-    assert_eq!(choice.fallback, Some("nearby_search"));
-    let p = choice.position;
-    let [x, z] = [f64::from(p.x), f64::from(p.z)];
-    assert!(exits.body_clear(x, f64::from(p.y), z, 0.).unwrap());
-    assert!((x - 26.5).hypot(z - 10.) <= 3.01, "{p:?}");
+    assert!(exits.stand_at(28., 10., 0.).unwrap().is_some());
+    let choice = exits
+        .choose(&[0, 1], &AUTHORED, Some(INSERTION), free)
+        .unwrap();
+    assert_eq!(choice.fallback, Some("alternate_insertion"));
+    // Beside one that is clear, places nearby are used.
+    let structures = bunker(&[pillar(6.5)]);
+    let choice = world(&scene, &structures)
+        .choose(&[0, 1], &AUTHORED, Some(INSERTION), |p, _| {
+            Ok(near(p, AUTHORED[1]) < 0.7)
+        })
+        .unwrap();
+    assert_eq!(
+        (choice.candidate, choice.fallback),
+        (1, Some("nearby_search"))
+    );
+}
+
+#[test]
+fn a_nearby_place_is_never_inside_the_bunker_or_behind_a_wall() {
+    let scene = floor();
+    let structures = bunker(&[]);
+    let exits = world(&scene, &structures);
+    // 2.2 m from the core, which is hollow and has room to stand.
+    let exit = [[25.2, 0., 10.]];
+    assert!(exits.stand_at(22.19, 10., 0.).unwrap().is_some());
+    let choice = exits
+        .choose(&[0], &exit, Some(INSERTION), |p, characters| {
+            Ok(characters && p.x > 23.)
+        })
+        .unwrap();
+    assert_eq!(choice.fallback, Some("occupied_point"));
+    assert_eq!((choice.position.x, choice.position.z), (25.1875, 10.));
+    // A free place on the far side of a thin wall, 1 m from the exit.
+    let structures = bunker(&[([6., 0., -8.], [6.1, 3., 8.])]);
+    let choice = world(&scene, &structures)
+        .choose(&[0], &exit, Some(INSERTION), |p, characters| {
+            Ok(characters && (23. ..26.).contains(&p.x))
+        })
+        .unwrap();
+    assert_eq!(choice.fallback, Some("occupied_point"));
+}
+
+/// Horizontal distance.
+fn near(p: replication::CharacterPosition, [x, _, z]: [f64; 3]) -> f64 {
+    (f64::from(p.x) - x).hypot(f64::from(p.z) - z)
 }
 
 #[test]
@@ -168,18 +214,43 @@ fn other_bodies_move_the_exit_and_never_keep_the_occupant_inside() {
     let structures = bunker(&[]);
     let exits = world(&scene, &structures);
     // A body on the preferred exit: the other authored exit is used.
-    let near_first = |p: replication::CharacterPosition| Ok((f64::from(p.x) - 26.5).abs() < 0.7);
+    let near_first = |p: replication::CharacterPosition, _| Ok((f64::from(p.x) - 26.5).abs() < 0.7);
     let choice = exits.choose(&[0, 1], &AUTHORED, None, near_first).unwrap();
     assert_eq!((choice.candidate, choice.fallback), (1, None));
-    // Bodies everywhere: the best clear standing point anyway.
-    let choice = exits
-        .choose(&[0, 1], &AUTHORED, None, |_| Ok(true))
-        .unwrap();
+    // Players everywhere: the best clear standing point anyway.
+    let players = |_, characters| Ok(characters);
+    let choice = exits.choose(&[0, 1], &AUTHORED, None, players).unwrap();
     assert_eq!(
         (choice.candidate, choice.fallback),
         (0, Some("occupied_point"))
     );
     assert!(choice.position.y > 0.15);
+    // Never into a vehicle: the other exit, or else the insertion.
+    let across_first = |p: replication::CharacterPosition, characters| {
+        Ok(characters || near(p, AUTHORED[0]) < 0.7)
+    };
+    let choice = exits
+        .choose(&[0, 1], &AUTHORED, None, across_first)
+        .unwrap();
+    assert_eq!(
+        (choice.candidate, choice.fallback),
+        (1, Some("occupied_point"))
+    );
+    let across_both =
+        |p, characters| {
+            Ok(near(p, [2., 0., 3.]) > 4.
+                && (characters || AUTHORED.iter().any(|e| near(p, *e) < 0.7)))
+        };
+    let choice = exits
+        .choose(&[0, 1], &AUTHORED, Some(INSERTION), across_both)
+        .unwrap();
+    assert_eq!(choice.fallback, Some("alternate_insertion"));
+    // A squad without one still gets out, at a point clear of anything solid.
+    let choice = exits.choose(&[0, 1], &AUTHORED, None, across_both).unwrap();
+    assert_eq!(
+        (choice.candidate, choice.fallback),
+        (0, Some("occupied_point"))
+    );
 }
 
 #[test]
@@ -228,4 +299,44 @@ fn the_exit_record_names_the_point_lift_and_fallback() {
         json!({"candidate_index":4,"position":[1.,2.,3.],"lift_m":0.25,
             "fallback":"nearby_search"})
     );
+}
+
+/// A vehicle whose origin is 1 m above the floor at (35, 10), with one exit
+/// point 2 m along +x.
+const VEHICLE: [f64; 3] = [35., 1., 10.];
+const VEHICLE_EXITS: [[f64; 3]; 1] = [[2., -1., 0.]];
+
+#[test]
+fn a_place_beside_a_vehicle_has_nobody_on_it() {
+    let scene = floor();
+    let structures = bunker(&[]);
+    let exits = world(&scene, &structures);
+    let beside = |occupied: &dyn Fn(f64) -> bool| {
+        crate::ground_exits::beside(&exits, VEHICLE, &VEHICLE_EXITS, &|p, characters| {
+            Ok(characters && occupied(near(p, [37., 0., 10.])))
+        })
+        .unwrap()
+        .map(|(_, p)| near(p, [37., 0., 10.]))
+    };
+    assert_eq!(beside(&|_| false), Some(0.));
+    let moved = beside(&|from_exit| from_exit < 1.).unwrap();
+    assert!((1. ..=3.01).contains(&moved), "{moved}");
+    assert_eq!(beside(&|_| true), None);
+}
+
+#[test]
+fn a_rise_in_the_ground_does_not_hide_a_place_beside_a_vehicle() {
+    let scene = floor();
+    // 0.5 m from the vehicle's origin, across its whole side.
+    let across = |low, high| bunker(&[([15.5, low, -9.], [15.6, high, 9.])]);
+    let find = |structures: &SequenceCollisionState| {
+        let exits = world(&scene, structures);
+        let place = crate::ground_exits::beside(&exits, VEHICLE, &VEHICLE_EXITS, &free).unwrap();
+        place.map(|(_, p)| (p.x, p.z))
+    };
+    // Over the line to the origin, but not to 1 m above it.
+    assert_eq!(find(&across(0., 1.2)), Some((37., 10.)));
+    // The other way round, as under a branch.
+    assert_eq!(find(&across(1.3, 3.)), Some((37., 10.)));
+    assert_ne!(find(&across(0., 3.)), Some((37., 10.)));
 }

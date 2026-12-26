@@ -600,22 +600,33 @@ A player on foot may board a hospital (bunker) near one of its authored mount
 points. Each has an authored radius. The server knows the player's feet
 position and accepts the request when, for at least one mount point:
 
-- some part of the standing body (the vertical line from the feet to 1.8 m above
-  them) is within the radius of the mount point, and
-- the mount point is no higher above the feet than its radius.
+- the mount point is level with the feet or at most 2.7 m above them, and the
+  feet are, measured horizontally, no farther from it than its radius plus
+  1.0 m, or
+- the feet are above the mount point (in a jump, on a crate) and no farther from
+  it than its radius, measured in a straight line.
 
-So a mount point between the feet and 1.8 m above them is measured horizontally.
-With a radius of 2 m, a mount point 2.3 m above the player, on the next level, is
-always refused. For a player standing higher than the mount point the feet are
-the nearest part of the body. Everyone else gets
-`bunker_mount_position_unavailable_or_out_of_range`. Changing seats inside a
-hospital has no distance check.
+So with a radius of 2 m a player may board from up to 3 m away, but not from a
+floor below. Everyone else gets
+`bunker_mount_position_unavailable_or_out_of_range`. A wall in between is not
+checked. Changing seats inside a hospital has no distance check.
 
-This is server policy. The original client's reference point is not established:
-a 2.12 client showed the prompt with the feet 2.04 m from a 2 m mount point,
-1.77 m of it horizontal, which a distance from the feet alone refuses. The rule
-is the same in Domination and Acquisition, and for v1.0 clients. APCs and Escorts
-use their own [8 m limit](ground-vehicles.md).
+This is server policy. The client decides where it offers boarding, and its rule
+is not known. The server's check only keeps players from boarding from far away
+or through a floor, so it is wider than what the client does. Measured with a
+real 2.12 client at mount points with a radius of 2 m, from its last reported
+feet position:
+
+| Horizontal distance | Mount point above the feet | Prompt |
+|---|---|---|
+| 0.58 m to 2.38 m | 1.97 m to 2.00 m | yes |
+| up to 2.0 m | 1.89 m | yes |
+| 1.77 m | 1.01 m | yes |
+| 2.2 m to 2.7 m | 1.89 m | no |
+
+The height limit leaves room for the uneven ground around the bunkers of the
+Domination and Acquisition maps. The rule is the same in both modes, and for v1.0
+clients. APCs and Escorts use their own [8 m limit](ground-vehicles.md).
 
 #### Hospital (bunker) exits
 
@@ -636,13 +647,23 @@ camera's order:
 
 Points that need at most a 0.3 m step come first, then higher landings. The
 first such point with no character or vehicle body on it is used. Without
-one, the same test runs on a bounded search around each point (0.75 m to
-3 m, eight directions); then the best standing point is used even with a body
-on it; with no standing point at all, the occupant goes to the squad's on-foot
-alternate insertion (an exit, not a death: no death notice, no ticket). Only a
-squad without an alternate insertion gets the preferred point on its highest
-surface. An exit is refused only when the map's collision or body resources
-are missing. Each exit's `dismount_seat` record carries `exit`: the
+one:
+
+1. a free place 0.75 m to 3 m from a point (eight directions) that passes the
+   same test and has nothing solid between it and a point that passes
+   (`nearby_search`). Without that line it could be inside the hospital, which
+   is hollow, or behind a wall;
+2. the best point that passes, even with another character on it, but not with
+   a vehicle on it (`occupied_point`);
+3. the squad's on-foot alternate insertion (`alternate_insertion`; an exit, not
+   a death: no death notice, no ticket). When no point passes, nothing shows
+   which places nearby are outside, and the occupant goes straight here. No
+   hospital in the 2.12 data is like that.
+
+Only a squad without an alternate insertion then gets the best point with a
+vehicle on it (`occupied_point`), or the preferred point on its highest surface
+when none passes. An exit is refused only when the map's collision or body
+resources are missing. Each exit's `dismount_seat` record carries `exit`: the
 `candidate_index`, `position`, `lift_m` (feet above the authored point),
 `fallback` (`null`, `nearby_search`, `occupied_point`, `alternate_insertion`,
 `alternate_insertion_forced` or `unqualified_authored_point`), `map` and
@@ -656,7 +677,7 @@ point that is clear where the vehicle now stands. With none clear:
 1. the server searches 0.75 m to 3 m around those points for a place that
    passes the hospital standing test above, has no body on it, is no nearer to
    the vehicle than its closest exit point, and has nothing solid between it
-   and the vehicle (`nearby_search`);
+   and the vehicle's origin or 1 m above that (`nearby_search`);
 2. otherwise the occupant goes to the squad's on-foot alternate insertion, as
    for hospitals (`alternate_insertion`). Acquisition squads that insert on
    foot have no alternate; they use their ordinary on-foot insertion

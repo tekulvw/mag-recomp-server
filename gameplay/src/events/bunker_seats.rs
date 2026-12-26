@@ -74,7 +74,7 @@ impl<W: Write> Engine<W> {
         } else if !aboard
             && !actor.tracking.sample.is_some_and(|sample| {
                 sample.received_at_ms <= now.as_millis() as u64
-                    && bunker.within_mount_range(sample.position)
+                    && bunker.in_boarding_range(sample.position)
                     && (!matches!(
                         sample.origin,
                         player_tracking::PositionOrigin::ClientReported
