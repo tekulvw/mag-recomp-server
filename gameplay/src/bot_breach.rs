@@ -334,6 +334,12 @@ pub(crate) fn assign(
 pub(crate) struct Book {
     plan_key: Option<Vec<u64>>,
     plan: Option<std::sync::Arc<Plan>>,
+    /// The first bunker a plan has named for each capture. Later plans don't
+    /// change it: a Domination point leaves the plan once it is secured, and
+    /// the bunkers of one that has left go to its neighbours.
+    first_bunkers: BTreeMap<u16, u16>,
+    /// Every defence that has been in a plan.
+    defences: BTreeSet<u16>,
     /// Defences counted as broken this match, and why.
     broken: BTreeMap<u16, &'static str>,
     /// Since when attacking squads work each defence.
@@ -355,27 +361,37 @@ impl Book {
     }
     #[cfg(test)]
     pub(crate) fn set_lanes_for_test(&mut self, lanes: Vec<Lane>, assigned: &[(u16, u16, u16)]) {
-        self.plan = Some(std::sync::Arc::new(Plan { lanes }));
+        self.set_plan(Some(std::sync::Arc::new(Plan { lanes })));
         let assigned = assigned.iter();
         self.assigned = assigned
             .map(|&(squad, lane, defence)| (squad, (lane, defence)))
             .collect();
     }
-    /// The outermost bunker of the lane this objective is a capture of, unless it
-    /// counts as broken.
-    pub(crate) fn first_bunker(&self, capture: u16) -> Option<u16> {
-        let mut lanes = self.plan.as_ref()?.lanes.iter();
-        let lane = lanes.find(|lane| lane.captures.contains(&capture))?;
-        let mut defences = lane.defences.iter();
-        let bunker = defences.find(|defence| defence.kind == Kind::Bunker)?;
-        (!self.broken.contains_key(&bunker.objective)).then_some(bunker.objective)
+    #[cfg(test)]
+    pub(crate) fn count_as_broken_for_test(&mut self, defence: u16, why: &'static str) {
+        self.broken.insert(defence, why);
     }
-    /// Whether this objective is a defence of some lane.
+    fn set_plan(&mut self, plan: Option<std::sync::Arc<Plan>>) {
+        for lane in plan.iter().flat_map(|plan| &plan.lanes) {
+            let mut bunkers = lane.defences.iter().filter(|d| d.kind == Kind::Bunker);
+            if let Some(first) = bunkers.next() {
+                for &capture in &lane.captures {
+                    self.first_bunkers.entry(capture).or_insert(first.objective);
+                }
+            }
+            self.defences
+                .extend(lane.defences.iter().map(|d| d.objective));
+        }
+        self.plan = plan;
+    }
+    /// The outermost bunker before this capture. Whether it stands is for the
+    /// caller to see: one that counts as broken may.
+    pub(crate) fn first_bunker(&self, capture: u16) -> Option<u16> {
+        self.first_bunkers.get(&capture).copied()
+    }
+    /// Whether this objective is or was a defence of some lane.
     pub(crate) fn is_defence(&self, objective: u16) -> bool {
-        let lanes = self.plan.iter().flat_map(|plan| &plan.lanes);
-        lanes
-            .flat_map(|lane| &lane.defences)
-            .any(|defence| defence.objective == objective)
+        self.defences.contains(&objective)
     }
     /// The defences attacking squads work now.
     pub(crate) fn attacked(&self) -> BTreeSet<u16> {
@@ -385,9 +401,11 @@ impl Book {
     }
     /// Forget the lanes' progress; the jobs end by themselves
     /// (`refresh_road_jobs`).
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.plan_key = None;
         self.plan = None;
+        self.first_bunkers.clear();
+        self.defences.clear();
         self.broken.clear();
         self.worked_since.clear();
         self.assigned.clear();
@@ -653,7 +671,7 @@ impl<W: Write> Engine<W> {
             }
             let book = &mut self.bot_registry.director.breach;
             book.plan_key = Some(key);
-            book.plan = plan;
+            book.set_plan(plan);
         }
         let Some(plan) = self.bot_registry.director.breach.plan.clone() else {
             return Ok(());

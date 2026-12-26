@@ -17,6 +17,8 @@ use std::{
 
 /// The most teams any match has.
 pub const MAX_TEAMS: usize = 3;
+/// Internal Domination mode.
+pub const DOMINATION_GAME_TYPE: i8 = 2;
 /// Internal game type of 2.12 Escalation, the only mode with three teams.
 /// v1.0 has no such mode; 4 is the next unused v1.0 game type, mapped to the
 /// 2.12 value at the 2.12 boundaries.

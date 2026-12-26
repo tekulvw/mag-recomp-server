@@ -608,19 +608,27 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
 **(not confirmed)** in a real game. Only the attackers have APCs. The defenders' trucks have no
 seats, and bots leave them alone.
 
-- **To the bunker line first.** The crew stops there while the outermost bunker of the squad's
-  lane stands, or while the squad has one of the lane's defences to break
-  ([bot-breach-order.md](bot-breach-order.md)).
-- **Then to an objective** their side has something to do at: the squad's own if an open road leads
-  there, else the one with the shortest open road. Without any, to the bunker line as well.
+- **To the bunker line first.** The crew stops there while the outermost bunker before the point
+  the squad works on stands, or while the squad has one of its lane's defences to break
+  ([bot-breach-order.md](bot-breach-order.md)). Only whether the bunker stands now counts: one the
+  squads have given up, one that has been repaired and one before a point their side has secured
+  still hold the APC. The bunker is the first one the breach plan names for that point, and stays
+  so if a later plan gives it to another point. A bunker no plan names holds nobody, and with the
+  breach order switched off none does.
+- **Then to an objective** their side has something to do at, and whose own outermost bunker is gone:
+  the squad's own if an open road leads there, else the one with the shortest open road. Without any, to the bunker line as well. For an
+  APC that stands, only roads count that it can get onto from there.
 - **A player leader's order comes first.** The APC goes to what is ordered. If the road there is
-  closed, or a defence of a lane is ordered, it goes to the bunker line. If no road leads there at
-  all it stays, and the squad walks.
+  closed or out of its reach, or a defence of a lane is ordered, it goes to the bunker line. If no
+  road leads there at all it stays, and the squad walks.
 - **No APC waits for a gate or a bridge**, and no bot opens one for it. A road counts only if every
   gate ahead is gone and every bridge ahead stands. Some bunker lines have two roads: an open one
-  that ends short of the line, and one through a gate. The second is taken once the gate is gone.
-  When the road closes on the way, the APC turns onto another one if it can. Otherwise the crew
-  gets out and walks.
+  that ends short of the line, and one through a gate. An APC that sets off once the gate is gone
+  takes the second. One already at the end of the open road does not drive on.
+- **When its road closes on the way**, the APC turns onto another one if it can. Otherwise the crew
+  gets out and walks. That is also so with a player of the squad aboard, who is otherwise taken to
+  where the APC was going. The player keeps the seat, and is offered the wheel for 20 seconds
+  before the APC turns.
 - **Bots that stand nearer to the fight than the road ends** do not come back for the APC. The
   others of their squad take it without them.
 - **It stops 1 m before the end of its prepared road**, because the front would touch a wall or a
@@ -898,3 +906,8 @@ matches apart. **The APCs did not make the attack faster.** Nobody was run over 
 side, no APC with a crew stood for more than 15 s, and the defenders took captures back in every
 match. `bots.vehicles` cost 0.03 ms on average on the maps with rides, 0.18 to 0.24 ms in the 99th
 percentile and 2.3 ms at most.
+
+After these matches the rules for bunkers and for roads out of reach became stricter. In seven of
+the nine an APC without a crew had a goal past a bunker that stood, though none was driven there. In
+one more match per map with the new rules that never happened. Those had 2, 4 and 0 rides, which
+all arrived.

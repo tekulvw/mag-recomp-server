@@ -1,11 +1,12 @@
 //! In Domination the bots of the attackers drive their squad's APC to the fight.
 //!
-//! They stop at the bunker line while the first bunker of the squad's lane
-//! stands, or while the squad breaks one of the lane's defences. Then they go to
-//! an objective their side has something to do at: the squad's own if an open
-//! road leads there, else the one with the shortest. Without any they go to the
-//! bunker line as well. A player leader's order comes before all that, and an
-//! APC with no road for it stays where it is.
+//! They stop at the bunker line while the first bunker before the squad's point
+//! stands, or while the squad breaks one of its lane's defences. Then they go to
+//! an objective their side has something to do at and whose own first bunker is
+//! gone: the squad's if an open road leads there, else the one with the shortest.
+//! Without any they go to the bunker line as well. A player leader's order comes
+//! before all that, and an APC with no road for it stays where it is. For one
+//! that stands only roads count that it can get onto.
 //!
 //! Nobody opens a gate or mends a bridge for an APC, and none waits for it. A
 //! road with one closed ahead counts as no road, also when that happens on the
@@ -14,8 +15,8 @@
 //! Bots that stand nearer to what their squad fights for than the end of the road
 //! is don't come back for the APC. Everything else is as in `apcs`.
 use super::{crews::*, *};
+use crate::teams::DOMINATION_GAME_TYPE;
 
-pub(super) const DOMINATION_GAME_TYPE: i8 = 2;
 /// The body stops this much before the end of its prepared road: there the front
 /// of some touches a bunker or a wall.
 pub(super) const ENDS_SHORT_M: f64 = 1.0;
@@ -60,29 +61,35 @@ impl<W: Write> Engine<W> {
     /// Where the bots of `squad` take its APC now.
     pub(super) fn assault_goal(&self, vehicle: u16, squad: u16) -> Option<Goal> {
         let routes = self.vehicle_routes.as_ref()?;
-        let leads_to = |goal: Goal| {
-            let mut roads = routes.to(vehicle, goal);
-            roads.any(|road| self.leads_on(vehicle, road))
+        let leads = |road: &&Arc<Route>| self.leads_on(vehicle, road);
+        // Under way a road out of reach still counts: `follow_post` rides on then.
+        let drives = self.bot_vehicles.trips.contains_key(&vehicle);
+        let reaches = |road: &&Arc<Route>| drives || self.gets_onto(vehicle, road);
+        let line = || {
+            let mut roads = routes.to(vehicle, Goal::BunkerLine);
+            roads.find(leads).map(|road| road.goal)
         };
-        let line = || Some(Goal::BunkerLine).filter(|line| leads_to(*line));
         let breach = &self.bot_registry.director.breach;
         let own = self.bot_squad_current_objective(squad);
         if self.follows_order(squad) {
             let ordered = Goal::Objective(own?);
-            if leads_to(ordered) {
+            let mut roads = routes.to(vehicle, ordered).filter(leads);
+            if roads.any(|road| reaches(&road)) {
                 return Some(ordered);
             }
             let on_the_way =
                 routes.to(vehicle, ordered).next().is_some() || breach.is_defence(own?);
             return line().filter(|_| on_the_way);
         }
-        let holds = self.bot_mode_lane(squad).is_some_and(|lane| {
-            let state = |objective| self.objective_world.as_ref()?.state(objective);
-            let bunker = breach.first_bunker(lane);
-            breach.instead_of(squad, lane).is_some()
-                || bunker.is_some_and(|bunker| bot_breach::standing(state(bunker)))
-        });
-        if holds {
+        let behind_a_bunker = |point: u16| {
+            let state = |bunker| self.objective_world.as_ref()?.state(bunker);
+            let bunker = breach.first_bunker(point);
+            bunker.is_some_and(|bunker| bot_breach::standing(state(bunker)))
+        };
+        // A squad may be sent on to another point than the mode has it at.
+        let lane = self.bot_mode_lane(squad);
+        let breaks = lane.is_some_and(|lane| breach.instead_of(squad, lane).is_some());
+        if breaks || lane.into_iter().chain(own).any(behind_a_bunker) {
             return line();
         }
         let team = self.ground_vehicles.as_ref()?.vehicle(vehicle)?.team;
@@ -90,16 +97,18 @@ impl<W: Write> Engine<W> {
             let Goal::Objective(objective) = road.goal else {
                 return None;
             };
-            if !self.objective_open_for(objective, team) || !self.leads_on(vehicle, road) {
+            let open = self.objective_open_for(objective, team);
+            if !open || behind_a_bunker(objective) || !leads(&road) {
                 return None;
             }
             let place = self.place_on(vehicle, road)?;
             let left = place.track.length() - place.from;
-            Some((own != Some(objective), left, road.goal))
+            Some((own != Some(objective), left, road))
         });
-        open.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-            .map(|(.., goal)| goal)
-            .or_else(line)
+        let mut open: Vec<_> = open.collect();
+        open.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut best = open.into_iter().map(|(.., road)| road);
+        best.find(reaches).map(|road| road.goal).or_else(line)
     }
 
     /// Where the squad fights whose APC goes to `goal`. Nobody knows outside

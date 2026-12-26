@@ -121,7 +121,7 @@ impl<W: Write> Engine<W> {
             return;
         }
         let game_type = self.match_profile().game_type;
-        let assault = game_type == assault::DOMINATION_GAME_TYPE;
+        let assault = game_type == teams::DOMINATION_GAME_TYPE;
         if game_type != INTERDICTION_GAME_TYPE && !assault {
             configured["v212_bot_apcs"] = json!("not_in_this_mode");
             return;
@@ -260,9 +260,14 @@ impl<W: Write> Engine<W> {
         self.roads_to(vehicle, goal).into_iter().any(|road| {
             let far = self.place_on(vehicle, road);
             far.is_some_and(|place| place.track.length() - place.from >= worth)
-                && !self.is_parked_on(vehicle, road)
-                && self.hindrance(vehicle, road) != Some(OFF_THE_ROAD)
+                && self.gets_onto(vehicle, road)
         })
+    }
+
+    /// Whether a vehicle that stands can get onto this road and nobody has
+    /// parked on it.
+    pub(super) fn gets_onto(&self, vehicle: u16, road: &Arc<Route>) -> bool {
+        !self.is_parked_on(vehicle, road) && self.hindrance(vehicle, road) != Some(OFF_THE_ROAD)
     }
 
     /// Whether a vehicle that nobody drives or is about to drive stands across
