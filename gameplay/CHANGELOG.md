@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.0...gameplay-v1.0.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **gameplay:** send vehicle changes to players on the deploy screen ([#732](https://github.com/tekulvw/mag-recomp-server/issues/732)) ([4e35f69](https://github.com/tekulvw/mag-recomp-server/commit/4e35f69daaa04dca943b2b8a25733e15dffb5680))
+* **gameplay:** tell 2.12 clients that a level has vehicles ([#731](https://github.com/tekulvw/mag-recomp-server/issues/731)) ([6208ae6](https://github.com/tekulvw/mag-recomp-server/commit/6208ae665cfc8c3451f8d64af03cf5ed018d2e7e))
+
 ## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.0...gameplay-v1.0.0) (2026-12-26)
 
 MAG 2.12 is now the main version. Retail v1.0 keeps getting fixes from the `v1` branch.
