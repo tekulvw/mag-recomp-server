@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.13.0...portal-v1.0.0) (2026-12-26)
+
+The version follows the 2.12 servers. New: an optional small service that answers MAG 2.12's request for in-game news with an empty list, off unless you start it.
+
+
+### ⚠ BREAKING CHANGES
+
+* main is the retail 2.12 line; patches for retail v1.0 are released from the v1 branch.
+
+### Features
+
+* make retail 2.12 the main line ([7ba866a](https://github.com/tekulvw/mag-recomp-server/commit/7ba866a85f9c47417c2f9b07fca52f49955f1702))
+
 ## [0.13.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.12.0...portal-v0.13.0) (2026-12-16)
 
 
