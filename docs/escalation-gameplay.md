@@ -111,10 +111,15 @@ We describe every capture point with these states. The 2.12 wire state numbers
 are in [the wire mapping](#212-wire-mapping).
 
 - **Neutral**: no owner. Any team may start a capture.
-- **Being captured by T**: a member of team T is holding the point. If the
-  hold completes, T becomes the owner.
-- **Owned by O**: O holds the point. Any other team may start a capture. O may
-  stop an enemy capture in progress, which returns the point to *Owned by O*.
+- **Being captured by T**, in two parts. First a member of T holds the point
+  (3 s in the data); letting go puts the point back as it was, and nobody can
+  stop the capture yet. Then the capture runs on its own (20 s for A–C, 30 s
+  for D) and T becomes the owner when its time is up. Until then the owner, if
+  there is one, stays the team from before the capture.
+- **Being stopped by S**: while the capture runs on its own, a member of
+  **either other team** may hold the point (3 s) to stop it, on a neutral point
+  too. See [Stopping a capture](#stopping-a-capture).
+- **Owned by O**: O holds the point. Any other team may start a capture.
 - **Locked**: nobody can interact. The owner, if any, is kept.
 
 A sub-objective **counts as held by O** when it is *Owned by O*, including the
@@ -127,6 +132,37 @@ secure-and-hold points (trigger contact, on foot, the actor's current life,
 release on lost contact or death; see
 [sabotage-defender-control.md](sabotage-defender-control.md)). The hold
 timings come from each objective's level data.
+
+#### Stopping a capture
+
+- **Who.** Any team but the capturing one, whether or not it ever owned the
+  point. The original server checks no team at all here; the original client
+  offers "deactivate" to both other teams. Refusing the capturing team on the
+  server as well is **our addition**.
+- **When.** Only while the capture runs on its own. During the capturer's hold,
+  while another stop runs, and once the capture's time is up it is refused.
+- **Let go early** (left the trigger, died, released): the capture runs on for
+  its capturer. Its clock never paused.
+- **Held to the end by the owner**: the capture is over and the point is *Owned
+  by O* again.
+- **Held to the end by any other team**: that team **takes the capture over**.
+  The stopper is now the capturer, the old clock runs on (it does not start
+  again), and the point becomes the stopper's team's when it runs out. The team
+  that lost the capture, and the owner, may stop it in turn. On a neutral point
+  every completed stop is a takeover.
+- **Example.** Team 0 starts on a neutral point at 0:00. Its hold ends at 0:03,
+  so the point is due at 0:23. Team 1 stops it from 0:04 to 0:07: from then on
+  it is team 1's capture, and the point is team 1's at 0:23.
+- **No endless exchange.** Because the clock never starts again, stops can delay
+  the end by at most the one stop running when the time is up.
+- **Rewards.** The finished activation hold counts for the first capturer, as
+  before. An owner's completed defence counts for the stopper. A takeover earns
+  nothing by itself; the completed capture counts for the character whose
+  capture it was at the end.
+
+This is the game's general rule for secure-and-hold points. The Escalation
+levels do not change it: on all three maps A–D run a mode script only when a
+capture completes.
 
 **(inferred)** A team may capture a point another team owns directly; it does
 not first have to neutralise it (see Q3).
@@ -150,7 +186,9 @@ After **every** committed state change of A, B or C, the server re-evaluates:
 
 - The team that escalated (the **holder**, H) owns D. H bleeds **30 points
   every 15 s**; the other two teams do not bleed.
-- The other two teams may capture D. H may stop a capture in progress.
+- The other two teams may capture D. H may stop a capture in progress, and so
+  may the third team, which then takes it over
+  ([Stopping a capture](#stopping-a-capture)).
 - **When another team T completes the capture of D:**
   1. T's points drop by **30 at once** (a one-time bonus of progress for the
      team that broke the hold). **(inferred: the recipient is the capturing
@@ -349,12 +387,13 @@ messages the server already writes, with a third team in them.
   u8, controller team u8.
   - **Owner**: the owning team 0–2, or `0xFF` for no owner (Neutral points,
     and D before it first opens). While a capture runs, the team that held
-    the point before it began (`0xFF` from Neutral), even where the rules
-    already name the capturer the owner (A-C own on activation).
-  - **Controller**: the team acting on the point. For a capture in progress,
-    the capturing team (also while the holder stops it); otherwise the
-    owner. `0xFF` when there is no owner and no capture.
-  - **Actor**: during a capture, the capturing character. The client names
+    the point before it began (`0xFF` from Neutral).
+  - **Controller**: the owner, or `0xFF` when there is no owner **and while a
+    capture runs**. The client looks at the controller before the actor: with
+    one set, it offers "deactivate" on an owned point to the owner alone.
+    Without one, it offers it to every team but the actor's.
+  - **Actor**: during a capture, the capturing character; while it is being
+    stopped, the character stopping it. The client names
     the attacker of its banners from the actor's team when the actor is set
     and differs from the owner; otherwise it assumes two teams
     ((owner + 1) & 1), which named the wrong team (and showed "Securing" to
@@ -370,15 +409,27 @@ messages the server already writes, with a third team in them.
   "Secured X" only on Deactivated (1) (or Completed, with the roles
   swapped). The client applies the state, then the owner, then the
   controller, so a banner raised on a state change sees the previous owner
-  and controller.
+  and controller. It also walks through the states between two updates (3 to 1
+  goes by way of 4). Entering 3 from 4 raises no "Securing", and going from 2
+  back to 1 no "Secured".
+- **The progress bar.** The client starts it on entering Activating (2) or
+  Deactivating (4), only for the player who is the actor. It runs to the
+  expiration time in 2 and the deactivation time in 4, so both states must be
+  sent with their times. Activated (3) starts no bar.
 - **States.** The rules keep their own states (holds, rewards and the
   escalation key on them); A-D go out as:
 
   | Rules | 2.12 state, owner, controller |
   |---|---|
   | Neutral, or held by no team | Neutral (13), none, none |
-  | Being captured (from Neutral or from another owner; Activating, Activated, or the owner stopping it) | Activated (3), the owner before the capture, the capturing team; actor = the capturer |
-  | The capture ends held (completed, defended, or given up on a held point) | first Activated (3) already owned and controlled by the holder, then the held state in the next update |
+  | The capturer's hold | Activating (2), the owner or none, none; actor = the capturer, expiration = the hold's end |
+  | The capture running | Activated (3), the owner or none, none; actor = the capturer, expiration = the capture's end |
+  | Another team stopping it | Deactivating (4), the owner or none, none; actor = the stopper, deactivation = the stop's end, expiration unchanged |
+  | The stop let go | Activated (3) as before the stop |
+  | The stop completed by a team that does not own the point | Activated (3), the owner or none, none; actor = the stopper, expiration unchanged |
+  | The stop completed by the owner | Deactivated (1), the owner, the owner |
+  | The capturer's hold given up | the state before it: Neutral (13), or held for the owner |
+  | The capture completes | first Activated (3) already owned and controlled by the new holder, then the held state in the next update |
   | Owned (captured, defended, preheld, or D opened for its holder) | Deactivated (1), the holder, the holder |
   | Locked (A-C in the primary phase, D while closed) | Locked (9), owner and controller kept; field 6 = 0 |
 
@@ -388,6 +439,26 @@ messages the server already writes, with a third team in them.
   before the same step's Locked or reset rows. The primary-phase marker and
   the helicopter forward spawns go out in the rules' states.
 
+  So "Securing X" shows when the capturer's hold ends, 3 s after the press
+  (it used to show at the press), and a takeover shows no banner until the new
+  capturer's team has secured the point. The original sends a completed A–C
+  capture as Completed (7) for a second and then 1; we keep 3 then 1, because
+  the minimap inverts 7.
+
+- **What each player sees and may do** (O = the owner's team, C = the capturing
+  team, T = a team that is neither; on a neutral point both others are T):
+
+  | State sent | O | C | T |
+  |---|---|---|---|
+  | Neutral (13) | – | – | offered "activate"; accepted |
+  | Held (1) | no prompt; refused | – | offered "activate"; accepted |
+  | Activating (2) | no prompt; refused | bar for the capturer; may let go | no prompt; refused |
+  | Activated (3) | offered "deactivate"; accepted | no prompt; refused | offered "deactivate"; accepted |
+  | Deactivating (4) | bar if stopping, may let go; others refused | no prompt; refused | bar if stopping, may let go; others refused |
+  | Locked (9) | no prompt; refused | – | no prompt; refused |
+
+  Read in the client; not yet seen in a match.
+
 - **Statistics** `0x84`–`0x89` go out in the existing 2.12 statistics message.
 
 ## Inferred points
@@ -395,7 +466,7 @@ messages the server already writes, with a third team in them.
 | # | Point | Basis |
 |---|---|---|
 | I1 | The faction of each away team (teams 0 and 2) | the level names only its home side, team 1; the away order is the served profile's choice, and the client keeps factions per slot |
-| I2 | A team captures an enemy-owned point directly | the data counts a point for its owner in both owned states |
+| I2 | A team captures an enemy-owned point directly | the data counts a point for its owner in both owned states; the 2.12 server rules allow it from Deactivated |
 | I3 | The one-time −30 goes to the team that captured D | the reset runs on D's capture and names D's owner at that moment, which a capture sets to the capturer |
 | I4 | D keeps its last owner while locked | the reset clears the sub-objectives' owners, not D's |
 | I5 | An unchanged bleed rate keeps its interval | the data re-states every rate on every evaluation; restarting would starve slow teams |
@@ -406,20 +477,21 @@ messages the server already writes, with a third team in them.
 | I10 | Statistic crediting (table above) and `MinKillsBothTeams` is never sent | statistic names and thresholds |
 | I11 | Console variants and structure animations need no message | per-team model slots in the client |
 | I12 | GameInfo asset faction = none (−1) | client lookup: a faction there would serve teams 1 and 2 alike |
-| I13 | Wire state numbers per phase (table above) | the 2.12 client's minimap and banner handling of each state (see above) |
-| I14 | A–C are secure-and-hold points starting Neutral; D starts Locked | the rule set and the client's new state names |
+| I13 | Controller `0xFF` while a capture runs shows nothing wrong on the HUD | bar and prompt were read in the client, other uses of the byte were not; the original sends `0xFF` too on A–C |
+| I14 | A–C are secure-and-hold points starting Neutral; D starts Locked | the rule set and the client's new state names; the general stop rule applies because no level script runs on a stop |
 | I15 | The primary-phase marker may be a real level objective | the rules drive one; level data not read |
 
 ## Open client questions
 
 Each needs the level data, a static read of the 2.12 client, or a live test.
 
-- **Q1.** Which 2.12 state numbers does the client expect for each phase of a
-  three-team capture (from Neutral, from another owner, defended)? Does a
-  retake of an enemy-owned point use the Retaking (10) / Retaken (11) path?
-- **Q2.** Controller byte with no owner and no capture: `0xFF`, or must it be
-  0–2? Does the HUD use the controller or the owner for colours?
-- **Q3.** Must a team neutralise an enemy-owned point before capturing it?
+- **Q1.** Answered (static read): 2, 3 and 4 for a capture and its stop,
+  whoever owns the point. Retaking (10) and Retaken (11) start only from
+  Completed or Neutral, and Escalation's points do not use them.
+- **Q2.** Partly answered: `0xFF` with no owner and while a capture runs; the
+  owner gives the colours. Open: whether any other HUD part reads the
+  controller (I13).
+- **Q3.** Answered (static read): no.
 - **Q4.** Who receives the one-time −30 (I3)? A live test reads it off the
   score bars.
 - **Q5.** Does the client show a bleed countdown that would reveal whether

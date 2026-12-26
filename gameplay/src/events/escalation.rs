@@ -86,41 +86,43 @@ fn held_state(rule: PointState, held: EscHeldState) -> ObjectiveState {
 ///   contested look for everyone, and Completed (7) inverts it (the Sabotage
 ///   "taken from its owner" meaning), as Locked (9) does with its team taken
 ///   from field 6 bit 7.
-/// - The "Securing X" banners exist only on Activated (3) and "Secured X" on
-///   Deactivated (1). The client applies the state, then the owner, then the
-///   controller, so a banner sees the previous owner and controller. Its
-///   attacker is the StateActor actor's team when the actor is set and is
-///   not the owner's.
+/// - The "Securing X" banners exist only on Activated (3), entered from any
+///   state but Deactivating (4), and "Secured X" on Deactivated (1). The
+///   client applies the state, then the owner, then the controller, so a
+///   banner sees the previous owner and controller. Its attacker is the
+///   StateActor actor's team when the actor is set and is not the owner's.
+/// - The progress bar starts only on entering Activating (2) or Deactivating
+///   (4), for the player who is the actor, and runs to the update's
+///   expiration or deactivation time.
+/// - "Deactivate" is offered on Activated (3) to every team that is not
+///   attacking. Without a controller that is every team but the actor's; with
+///   one it is the owner alone on an owned point. So a running capture is sent
+///   without a controller, and both other teams can stop it.
 ///
 /// So:
 ///
 /// | Rules | Sent: state, actor, owner, controller |
 /// |---|---|
 /// | Neutral, or held by no team | 13, -, none, none |
-/// | A capture running (Activating, Activated, or its owner stopping it) | 3, the capturer, the owner before the capture (none from Neutral), the capturing team |
+/// | The capturer's hold (Activating) | 2, the capturer, the owner (none from Neutral), none |
+/// | The capture running (Activated) | 3, the capturer, the owner, none |
+/// | Another team stopping it (Deactivating) | 4, the stopper, the owner, none |
 /// | Held (Completed after a capture, Deactivated after a defence or D's opening) | 1 (see [`held_state`]), -, the holder, the holder |
 /// | Locked | 9, -, owner and controller kept; field 6 = 0 |
 /// | Inactive | 0, as the rules have it |
 ///
-/// A capture's end is sent in two updates (see `completion_rows`).
+/// A completed capture is sent in two updates (see `completion_rows`).
 fn capture_wire(point: &Point, held: EscHeldState) -> (ObjectiveStateActor, ObjectiveTeams) {
     use ObjectiveState as S;
     let published = point.published();
     let (state, actor_index, owner, controller) = match published.state {
         PointState::Neutral => (S::Neutral, published.actor, NO_TEAM, NO_TEAM),
-        PointState::Activating | PointState::Activated | PointState::Deactivating => {
-            match (point.running_capture(), point.capturer()) {
-                (Some((before, team)), Some(by)) => {
-                    (S::Activated, by.character, before.unwrap_or(NO_TEAM), team)
-                }
-                _ => (
-                    S::Activated,
-                    published.actor,
-                    published.owner,
-                    published.controller,
-                ),
-            }
-        }
+        PointState::Activating | PointState::Activated | PointState::Deactivating => (
+            wire_state(published.state),
+            published.actor,
+            published.owner,
+            NO_TEAM,
+        ),
         PointState::Completed | PointState::Deactivated => match point.owner() {
             Some(team) => (
                 held_state(published.state, held),
@@ -210,17 +212,20 @@ fn objective_rows(
 }
 
 /// The capture points whose capture ended in this step with a hold (a
-/// completed capture, a defence, or a capture given up on a held point),
-/// each sent first as two rows ahead of its current one:
+/// completed capture or a defence), each sent first as up to two rows ahead
+/// of its current one:
 ///
-/// 1. still Activated (3), but already owned and controlled by the holder;
+/// 1. after a completed capture, still Activated (3), but already owned and
+///    controlled by the new holder;
 /// 2. held (1), unless the point's current row (sent next) is that already.
 ///
 /// A banner the client raises on the change to Deactivated sees the owner
 /// and controller the update before set, so "Secured X" names the new holder
-/// rather than the team the point was taken from. The second row keeps the
+/// rather than the team the point was taken from. After a defence the owner
+/// is the holder already, so 4 goes straight to 1. The second row keeps the
 /// hold visible when the rules moved the point on in the same step (the
-/// capture that escalates locks A to C; a capture of D resets it).
+/// capture that escalates locks A to C; a capture of D resets it). A capture
+/// given up during its hold goes back in one row: nobody secured anything.
 fn completion_rows(
     config: &Config,
     held: EscHeldState,
@@ -229,16 +234,12 @@ fn completion_rows(
 ) -> [Vec<WireRow>; 2] {
     let mut ends = BTreeMap::new();
     for (token, entry) in &step.objective_entries {
-        let capturing = matches!(
-            entry.previous,
-            PointState::Activating | PointState::Activated | PointState::Deactivating
+        let ended = matches!(
+            (entry.previous, entry.published.state),
+            (PointState::Activated, PointState::Completed)
+                | (PointState::Deactivating, PointState::Deactivated)
         );
-        let holding = matches!(
-            entry.published.state,
-            PointState::Completed | PointState::Deactivated
-        );
-        if capturing
-            && holding
+        if ended
             && entry.published.owner != NO_TEAM
             && config.captures().any(|p| p.token == *token)
             && let Some(index) = config.object_index(*token)
@@ -268,7 +269,9 @@ fn completion_rows(
             teams,
             rule_state: entry.published.state,
         };
-        settle.push(row(ObjectiveState::Activated));
+        if entry.published.state == PointState::Completed {
+            settle.push(row(ObjectiveState::Activated));
+        }
         let held_row = row(held_state(entry.published.state, held));
         let shown = current.iter().any(|now| {
             now.row.object_index == index
@@ -448,9 +451,9 @@ impl<W: Write> Engine<W> {
 
     /// Bots act on the capture points the way humans do: a living, grounded
     /// bot standing in a point's trigger captures it when its team may (the
-    /// board's `interaction`), or stops another team's capture of its team's
-    /// point. A request the rules refuse (a capture already running, a locked
-    /// point) changes nothing.
+    /// board's `interaction`), or stops another team's capture, whoever owns
+    /// the point. A request the rules refuse (a capturer's hold still running,
+    /// a locked point) changes nothing.
     fn escalation_bot_requests(&self, game: &mut EscalationMatch, now_ms: u32) -> Step {
         let mut step = Step::default();
         let (Some(config), Some(board)) = (&self.escalation_config, self.bot_escalation_board())
@@ -570,8 +573,8 @@ impl<W: Write> Engine<W> {
         self.set_bot_escalation_board(board)
     }
 
-    /// A client's Activate (capture), Deactivate (stop an enemy capture of
-    /// its team's point) or Release on A, B, C or D.
+    /// A client's Activate (capture), Deactivate (stop another team's
+    /// capture) or Release on A, B, C or D.
     pub(super) fn event_escalation_interaction(
         &mut self,
         event: &EventInput,
@@ -695,7 +698,10 @@ impl<W: Write> Engine<W> {
         self.credit_escalation_stats(&step.stats);
     }
 
-    /// Use the shared reward outbox for attributed secure-and-hold callbacks.
+    /// Use the shared reward outbox for attributed secure-and-hold callbacks:
+    /// a capturer's finished hold and an owner's defence, and the completed
+    /// capture for the character whose capture it was at the end. A stop that
+    /// takes a capture over earns nothing until that capture completes.
     /// Like native objective callbacks, completion resolves the currently allocated
     /// character slot; it need not still be alive or standing at the point.
     fn escalation_objective_rewards(
