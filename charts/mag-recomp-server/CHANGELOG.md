@@ -2,6 +2,8 @@
 
 ## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/chart-v0.14.0...chart-v1.0.0) (2026-12-26)
 
+The version follows the 2.12 servers. New: a switch for metrics, and a configurable base for the game ports.
+
 
 ### ⚠ BREAKING CHANGES
 

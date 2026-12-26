@@ -2,6 +2,13 @@
 
 ## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.1...medius-v1.0.0) (2026-12-26)
 
+MAG 2.12 is now the main version. Retail v1.0 keeps getting fixes from the `v1` branch.
+
+* Sign-in, characters, skills, respecs, Supply Depot, Training and match queues for MAG 2.12.
+* A world for each mode, and you don't get the same map twice in a row.
+* Request Backup, Request Medic and the other squad requests reach your squad.
+* Optional metrics for ping, lag and match quality, off by default.
+
 
 ### ⚠ BREAKING CHANGES
 

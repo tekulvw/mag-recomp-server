@@ -2,6 +2,22 @@
 
 ## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.0...gameplay-v1.0.0) (2026-12-26)
 
+MAG 2.12 is now the main version. Retail v1.0 keeps getting fixes from the `v1` branch.
+
+* Five modes: Sabotage, Acquisition, Domination, Interdiction, and Escalation with three factions.
+* Bots fill the teams in every mode and play the objectives.
+* Ground vehicles in Acquisition, Domination and Interdiction, APCs that carry squads into Acquisition and Interdiction, and bunkers with turrets.
+* Supply points, rockets, grenades, skills and end-of-match stats as 2.12 has them.
+* Maps, spawns, vehicles and weapon data can be built from the 2.12 game files alone.
+* You can always get out of a vehicle or bunker, even when its usual exits are blocked, and board a bunker wherever the game offers it.
+* Bunker guns stay, and vehicles don't jump, when another player joins the match.
+* You can take a dead enemy's weapon and swap back again. Off by default: set `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE=swap`.
+* The match clock on screen agrees with the server in Escalation and Interdiction, and the results come up when it ends.
+* Falling off the map is deadly. So is leaving your team's area on foot, on servers whose map data includes the borders.
+* Optional server metrics, off by default.
+
+Not in this version: helicopters in Domination, mines, claymores and C4, and bots that drive or use turrets.
+
 
 ### ⚠ BREAKING CHANGES
 

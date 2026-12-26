@@ -2,6 +2,8 @@
 
 ## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/portal-v0.13.0...portal-v1.0.0) (2026-12-26)
 
+The version follows the 2.12 servers. New: an optional small service that answers MAG 2.12's request for in-game news with an empty list, off unless you start it.
+
 
 ### ⚠ BREAKING CHANGES
 
