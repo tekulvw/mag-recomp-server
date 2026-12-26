@@ -630,8 +630,7 @@ A hospital's authored exit points say only roughly where an occupant stands
 after leaving. Many sit a few centimetres inside the hospital's own structure
 (its floor or apron), so a body placed exactly there would overlap solid
 geometry; on some maps (Unalaska in Domination, Alaska in Acquisition) every
-point of most hospitals does. The worker therefore, for each point in the
-camera's order:
+point of most hospitals does. The worker therefore, for each point:
 
 1. looks down from 1 m above to 2 m below the point, under the centre,
    corners and edge midpoints of a 0.7 m square footprint, against the
@@ -641,9 +640,19 @@ camera's order:
    feet) to meet no surface, and room for it 0.75 m away, up at most a 0.35 m
    step, in at least one of eight directions.
 
-Points that need at most a 0.3 m step come first, then higher landings. The
-first such point with no character or vehicle body on it is used. Without
-one:
+A player leaves on the side the camera looks to. The points are tried in the
+order of the angle between the camera's direction and the direction from the
+hospital to the point, smallest first; of two equal angles the earlier authored
+point comes first. When the best point is blocked, the next nearest by angle
+follows, not the next authored one. The camera's angle counts 0 degrees along +z
+and 90 along +x, so a larger angle is further to the player's left. With an
+angle above 360 degrees (no view, as for a death in the seat) the authored order
+stays. The player goes on looking where the camera looked, also when another
+point had to be used.
+
+Points that need at most a 0.3 m step come first in that order, then higher
+landings. The first such point with no character or vehicle body on it is used.
+Without one:
 
 1. a free place 0.75 m to 3 m from a point (eight directions) that passes the
    same test and has nothing solid between it and a point that passes
