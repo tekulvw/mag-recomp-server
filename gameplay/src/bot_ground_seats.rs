@@ -404,9 +404,14 @@ impl<W: Write> Engine<W> {
         seat: PassengerSeat,
         reserved: &[CharacterPosition],
     ) -> Result<ground_exits::QualifiedGroundExit, &'static str> {
-        let vehicle = self
+        let mut vehicle = self
             .current_ground_vehicle(seat.vehicle_index)
             .ok_or("unknown_ground_vehicle")?;
+        // The places beside a vehicle on its side turn with it, into the ground
+        // and the air. Its crew gets out where they are when it stands.
+        if bot_vehicles::is_on_its_side(vehicle.rotation) {
+            vehicle.rotation = bot_vehicles::upright(vehicle.rotation);
+        }
         let catalog = self
             .spawn_catalog
             .as_ref()

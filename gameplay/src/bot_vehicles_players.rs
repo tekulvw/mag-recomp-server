@@ -76,6 +76,8 @@ impl<W: Write> Engine<W> {
         let player = self.active.as_ref().map(|actor| actor.reservation.player);
         if wheel == Some(seat.seat) {
             self.bot_vehicles.starting.retain(|s| s.vehicle != vehicle);
+            // Bots take it again from where the player leaves it.
+            self.bot_vehicles.left.remove(&vehicle);
             if self.bot_vehicles.trips.contains_key(&vehicle) {
                 self.end_trip(vehicle, "player_took_wheel", now, wall)?;
             }

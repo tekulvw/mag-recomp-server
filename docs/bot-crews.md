@@ -309,17 +309,39 @@ tests and headless runs on real maps.
 - **While it stands and such a player is within 10 m or aboard**, the driver and the gunner sit in
   the back, so that your game offers you both seats.
 - **It sets off** when all four are aboard or the driver has waited 15 seconds, and only when the
-  road ahead is open: every gate and bridge as it must be, and no parked APC across it. Until
-  then bots of its side are sent to break the first obstacle ahead, for two obstacles on the map
-  at a time. After 90 seconds it takes another prepared road that is open, if there is one.
+  road ahead is open: every gate and bridge as it must be, no parked APC across it and no
+  vehicle within 20 m ahead. Until then bots of its side are sent to break the first obstacle
+  ahead, for two obstacles on the map at a time. While it is being broken the vehicle takes
+  another prepared road that is open after 90 seconds, otherwise after 10.
+- **Two obstacles at a time, in turns.** If a vehicle's first obstacle still stands after 5
+  minutes of work, and an Escort on another road waits for its own, the vehicle gives its turn
+  and its crew to that one. It comes back later.
 - **An empty APC of its own side across the road** is driven to its prepared place beside the road,
   once, by the nearest free bot. Not while a player is in it, not in the 20 seconds it is left to
   players near it, not in its first minute if a living player's squad can spawn at it, and not if
-  something stands where it would go. If it stays, the Escort sets off after 90 seconds all the
+  something stands where it would go. If it stays, the Escort sets off after 30 seconds all the
   same and waits in front of it.
 - **It loses its driver.** It brakes to a stop, and a second later one of the passengers drives on.
   A squad leader's new order takes a bot out of the crew once the vehicle stands, and it stops for
   its driver. If a player drives, the bots stay aboard until the player stops.
+
+**When a vehicle does not get on.** A closed gate nobody is breaking, another vehicle, a wreck or
+anything else solid ahead counts as a blockage, also before the vehicle has set off:
+
+- After 10 seconds it takes another prepared road that is open, if one passes within 12 m and the
+  way onto it is clear. Otherwise it backs up once, up to 10 m, and tries again. It stays 1.5 m
+  clear of everything behind it.
+- After 30 seconds in all the crew gets out and the vehicle is left for a minute, or after 45 if a
+  bot is on its way to drive the APC ahead aside. Then bots come back as soon as a road is open or
+  its obstacle can be broken.
+- While bots break the obstacle, the crew stays, however long it takes. So do the crews of the
+  vehicles queueing behind.
+- Of two that face each other, the one with the higher `vehicle_index` backs up at once and stands
+  for 3 seconds.
+- A vehicle that leans more than 45 degrees, or has no ground under it, is left at once.
+- One a player left beside its road is driven on if it is within 12 m of it and the way back is
+  clear. Otherwise bots leave it alone. If a player has the wheel of a vehicle that was left, bots
+  take it again afterwards.
 
 In the records, `bot_vehicle_crew` has an `event`:
 
@@ -328,11 +350,12 @@ In the records, `bot_vehicle_crew` has an `event`:
 | `called` | the vehicle has a crew from now on; `for` is `delivery`, or `aside` for an APC |
 | `assigned` | a bot walks to it, with `route_m` |
 | `boarded`, `complete` | a bot got in; all places are filled, `after_ms` it was called |
-| `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended` and others |
+| `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended`, a reason of `gives_up` and others |
 | `road` | `closed_by` is what closes its main road, or `null` |
 | `refused` | a bot could not change its seat; `code` says why |
 | `steps_aside` | a bot on foot is sent out of the vehicle's way |
-| `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone` or `not_needed` |
+| `gives_up` | bots leave the vehicle for at least `for_ms`; `reason` is `blocked`, `off_the_road`, `on_its_side`, `no_ground`, `cannot_start` or `gives_turn` |
+| `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone`, `not_needed` or that of `gives_up` |
 
 ### How a bot drives
 
@@ -340,12 +363,13 @@ The test-only placement file can also have a bot drive
 ([Having a bot drive a vehicle](retail-v212-integration.md#having-a-bot-drive-a-vehicle)).
 
 - **It follows the road prepared for the vehicle** and is delivered when its front touches
-  the trigger box, as when a player drives. The road does not change on the way.
+  the trigger box, as when a player drives. The road changes on the way only when it is
+  blocked (above).
 - **It stops** 2 m short of a gate that still stands, of any other structure and of the gap
   where a bridge is down; 2 m short of a teammate whom any part of the vehicle would touch,
   also its side in a bend; and 3 m short of another vehicle. It drives on when the way is
-  free. A teammate who already stands against its side does not hold it. It does not go round
-  anything.
+  free. A teammate who already stands against its side does not hold it. It does not steer
+  round anything.
 - **Teammates in the way.** Free bots on foot step aside, and go back to their work when it has
   passed. It never moves a player, or a bot that is busy at an objective. After 5 seconds it
   creeps on at 1 m/s, as long as its body stays half a metre from the middle of everyone, or as
@@ -369,7 +393,9 @@ In the records, `bot_drive` has a `state`:
 | `started` | with `length_m`, `closed_by` (the first objective on the road whose gate or bridge is not as it must be, or `null`) and `off_the_line_deg`, how far the vehicle is turned from the road |
 | `waiting` | `waits.for` is `road` (`waits.index` is the objective, `null` for a structure without one), `vehicle`, `teammate`, `player` (slowing for one), `boarding`, or `delivery` (at the end of its road and not delivered yet) |
 | `moving` | nothing holds it any more |
-| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `vehicle_gone`, `stopped` or `match_ended` |
+| `backs_up` | it goes back `metres`, because of what `waits` names |
+| `other_road` | it goes on along `next_route` |
+| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `vehicle_gone`, `blocked`, `no_ground`, `stopped` or `match_ended` |
 | `refused` | it could not start; `reason` says why |
 
 All have `vehicle_index`, `generation`, `driver`, `driver_generation`, `route`, `why`
@@ -381,11 +407,19 @@ second.
 Four Escorts driving at once cost 0.09 ms of a world tick on average and 0.12 ms in the
 99th percentile (`bots.vehicles`; three headless runs of 300 s on one map, on a Mac).
 
-Eight headless Acquisition matches on three maps with `turrets,escorts`, bots only: 20 Escorts
-captured, 19 set off, 16 delivered, and three under way when the match ended. Trips waited 0 to
-46 s for teammates. The attackers won all eight; with `turrets` alone the defenders won three of
-three. From the first call of a crew to the last trip, `bots.vehicles` cost 0.04 ms on average,
-0.10 ms in the 99th percentile and 8 ms at most.
+Nine headless Acquisition matches on three maps with `turrets,escorts`, bots only: 21 Escorts
+captured, 20 set off, 18 delivered, and two under way when the match ended. Trips waited 0 to
+70 s for teammates. The attackers won all nine; with `turrets` alone the defenders had won three
+of three. Bots broke an obstacle in 0.4 to 3.3 minutes. No vehicle with a driver stood for more
+than 30 s for anything but an obstacle being broken, and none had to be given up. From the first
+call of a crew to the last trip, `bots.vehicles` cost 0.04 ms on average, 0.09 ms in the 99th
+percentile and 3 ms at most.
+
+Vehicles were given up only in runs on the same maps in which bots were kept from breaking
+obstacles or from moving parked APCs. There each stood for 30 s, and its bots came back about
+every two to four minutes. With all Escorts captured in the first seconds, single ticks cost up
+to 20 ms while crews were being called (22 to 76 ticks over 1 ms in each run); why was not
+examined.
 
 How many guns bots reach on the real maps, and how long they take: not measured
 yet.

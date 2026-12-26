@@ -4,6 +4,9 @@
 use super::*;
 use crate::{bot_vehicles::crews::Duty, vehicle_driving::CREEP_MPS};
 
+#[path = "bot_vehicles_blocked_tests.rs"]
+mod blocked;
+
 /// The Escort of the first capture, and the one of the second platoon's.
 const ESCORT: u16 = 4;
 const OTHER: u16 = 6;
@@ -513,9 +516,14 @@ fn a_driver_replaced_by_a_joining_player_or_called_by_its_leader_hands_over() {
 
 /// Objectives in this state beside the road at `x`, which must be destroyed.
 fn objectives(engine: &mut World, places: &[(u16, f64)], state: replication::ObjectiveState) {
+    let places = places.iter().map(|&(index, x)| (index, x, state));
+    objectives_in(engine, places.collect());
+}
+
+fn objectives_in(engine: &mut World, places: Vec<(u16, f64, replication::ObjectiveState)>) {
     let objects: Vec<_> = places
-        .iter()
-        .map(|&(index, x)| {
+        .into_iter()
+        .map(|(index, x, state)| {
             json!({"token":format!("0x{index:08x}"),"object_index":index,"initial_state":state as u8,
                 "interaction":{"owner_team":1,"activate_ms":100,"complete_ms":20_000,
                     "deactivate_ms":100,"can_deactivate":true,"position":[x,2.,LINE_Z],
@@ -626,12 +634,13 @@ fn jobs_ask_for_the_first_obstacle_only_and_for_two_at_a_time() {
     run(&mut engine, now + 500, now + 1000, |_, _| {});
     assert!(jobs(&engine).is_empty());
 
-    use crate::bot_vehicles::crews::{Ask, asks};
+    use crate::bot_vehicles::breaches::{Ask, asks};
     let ask = |vehicle, obstacle, stage, asked| Ask {
         vehicle,
         obstacle,
         stage,
         asked,
+        gave: None,
     };
     // Those with a driver come first, and two may wait for the same.
     let all = [
@@ -986,6 +995,55 @@ fn nobody_is_let_out_of_a_vehicle_a_player_drives_until_it_stands() {
         });
         assert_eq!(own_seat(&engine), Some(WHEEL));
     }
+}
+
+/// A player drives a vehicle whose bots are wanted elsewhere; the time.
+fn driven_by_a_player() -> (World, u64) {
+    let (mut engine, _, now) = at_speed();
+    player_takes_wheel(&mut engine, ESCORT, now);
+    for squad in 1..=3 {
+        let orders = &mut engine.bot_registry.director.squad_orders;
+        orders.ordered.insert(squad);
+        orders.current.insert(squad, Some(GATE));
+    }
+    let mut now = now + 100;
+    for _ in 0..10 {
+        reports(&mut engine, ESCORT, 0.45, now + 40);
+        run(&mut engine, now, now + 50, |_, _| {});
+        now += 50;
+    }
+    assert_eq!(engine.bots_aboard(ESCORT).count(), 4);
+    (engine, now)
+}
+
+#[test]
+fn a_player_whose_connection_fails_is_not_taken_to_stand() {
+    let (mut engine, now) = driven_by_a_player();
+    // Nothing at all comes from the client: the vehicle may go on.
+    engine.active.as_mut().unwrap().last_event = at(now);
+    for ms in (now + 50..=now + 6000).step_by(50) {
+        step(&mut engine, ms);
+        clear(&mut engine);
+        assert_eq!(engine.bots_aboard(ESCORT).count(), 4, "{}", ms - now);
+    }
+    // It is heard from again, and says nothing of the vehicle: that stands.
+    until(&mut engine, now + 6000, 200, |engine| {
+        engine.bots_aboard(ESCORT).count() == 0
+    });
+}
+
+#[test]
+fn a_vehicle_that_hardly_moves_stands() {
+    let (mut engine, mut now) = driven_by_a_player();
+    // Its place is told in 1/32 m. Standing, it changes by one of them.
+    for part in [1., -1., 1.] {
+        reports(&mut engine, ESCORT, part / 32., now + 40);
+        run(&mut engine, now, now + 50, |_, _| {});
+        now += 50;
+    }
+    until(&mut engine, now, 100, |engine| {
+        engine.bots_aboard(ESCORT).count() == 0
+    });
 }
 
 #[test]

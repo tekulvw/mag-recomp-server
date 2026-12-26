@@ -263,6 +263,14 @@ impl Jobs {
         Some(now.saturating_sub(road.job.since))
     }
 
+    /// Whether this vehicle's job is about `obstacle`, and that isn't broken yet.
+    pub(crate) fn breaks(&self, vehicle: u16, obstacle: u16) -> bool {
+        let road = self.roads.get(&vehicle);
+        road.is_some_and(|road| {
+            road.job.obstacles.contains(&obstacle) && road.stood.get(&obstacle) != Some(&false)
+        })
+    }
+
     /// What the jobs' squads work now.
     pub(crate) fn worked(&self) -> BTreeSet<u16> {
         self.held.keys().filter_map(|s| self.work_of(*s)).collect()

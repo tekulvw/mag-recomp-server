@@ -234,6 +234,14 @@ fn faded(value: f64, by: f64) -> f64 {
     value.signum() * (value.abs() - by).max(0.)
 }
 
+/// Whether a nose with this facing is turned too far from the line to begin `s`
+/// along it, from `ground`.
+fn faces_away(track: &Track, reach: f64, facing: f64, s: f64, ground: [f64; 3]) -> bool {
+    let first = track.at(0.);
+    wrap(track.facing(s, reach) - facing).abs() > FACES_ALONG.to_radians()
+        && (ground[0] - first[0]).hypot(ground[2] - first[2]) > AT_START
+}
+
 fn facing_between(at: impl Fn(f64) -> [f64; 3], s: f64, reach: f64) -> f64 {
     let (back, ahead) = (at(s - reach), at(s + reach));
     let (x, z) = (ahead[0] - back[0], ahead[2] - back[2]);
@@ -525,10 +533,7 @@ impl Drive {
             return Err("vehicle_too_far_from_route");
         }
         let reach = FACING * body.half_length;
-        let first = track.at(0.);
-        if wrap(track.facing(s, reach) - facing).abs() > FACES_ALONG.to_radians()
-            && (ground[0] - first[0]).hypot(ground[2] - first[2]) > AT_START
-        {
+        if faces_away(&track, reach, facing, s, ground) {
             return Err("vehicle_faces_away_from_route");
         }
         let room = (track.length() - body.half_length - s).max(0.);
@@ -700,16 +705,33 @@ impl Drive {
     /// Go back this many metres along the line, then stand. It brakes first if
     /// it moves, goes at walking pace and no farther than the start of the
     /// line; the step after it stands goes forwards again as far as allowed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for a vehicle whose road is blocked")
-    )]
     pub(crate) fn back_up(&mut self, metres: f64) {
         self.now.back = if metres > 0. {
             Some(metres)
         } else {
             self.now.backwards.then_some(0.)
         };
+    }
+
+    /// Whether it goes back, or is about to.
+    pub(crate) fn backs(&self) -> bool {
+        self.now.back.is_some()
+    }
+
+    /// How far it can go back over ground it has come over, or that the line
+    /// leads over.
+    pub(crate) fn room_behind(&self) -> f64 {
+        if self.off[0].hypot(self.off[2]) <= AT_END {
+            self.now.s
+        } else {
+            (self.now.s - self.from).max(0.)
+        }
+    }
+
+    /// How far it still has to drive until it has come over to the line.
+    pub(crate) fn runs_in_for(&self) -> f64 {
+        let joined = self.from + self.off[0].hypot(self.off[2]) * RUN_IN;
+        (joined.min(self.end()) - self.now.s).max(0.)
     }
 
     /// How far along the line it is: its front less half its length. The front
@@ -775,6 +797,14 @@ impl Drive {
 
     pub(crate) fn track(&self) -> &Arc<Track> {
         &self.track
+    }
+
+    /// Whether a body in this pose is turned too far from the line to begin `s`
+    /// along it.
+    pub(crate) fn faces_away(track: &Track, body: Body, pose: Pose, s: f64) -> bool {
+        let (facing, ..) = angles(pose.rotation.map(f64::from));
+        let at = [pose.position.x, pose.position.y, pose.position.z].map(f64::from);
+        faces_away(track, FACING * body.half_length, facing, s, at)
     }
 
     /// How far on its way it is when its front is at the line's end.

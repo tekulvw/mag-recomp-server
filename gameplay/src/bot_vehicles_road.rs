@@ -39,6 +39,9 @@ const CREEPS_LOOKS: usize = 20;
 /// Small, because each tick measures anew.
 const ROUNDING_M: f64 = 0.0005;
 
+/// A vehicle at full speed stands within this.
+const BRAKES_WITHIN_M: f64 = 11.;
+
 /// A look that couldn't be finished. What is there is unknown.
 pub(super) const NOT_LOOKED: &str = "vehicle_look_out_of_work";
 
@@ -120,7 +123,7 @@ impl Level<'_> {
 
     /// The first place from `from` to `to` where the front meets a structure
     /// that `counts`, and the structure's label.
-    fn structure_ahead(
+    pub fn structure_ahead(
         &self,
         drive: &Drive,
         half_length: f64,
@@ -159,6 +162,33 @@ impl Level<'_> {
             near = far;
         }
         Ok(None)
+    }
+
+    /// Whether the map or a structure is between two points on the ground, at the
+    /// heights where the front meets things.
+    pub fn hits(&self, from: [f64; 3], to: [f64; 3]) -> bool {
+        HEIGHTS_M.iter().any(|height| {
+            let [start, end] = [from, to].map(|[x, y, z]| [x, y + height, z]);
+            start != end && !self.crossed(start, end, |_| true).is_empty()
+        })
+    }
+
+    /// Whether the rear meets a structure on its way back from one outline to the
+    /// next, over ground of this height.
+    pub fn structure_behind(&self, from: &Outline, to: &Outline, floor: f64) -> bool {
+        let Some(structures) = self.structures else {
+            return false;
+        };
+        let rear = |[.., right, left]: &Outline| {
+            [*left, middle(left, right), *right].map(|[x, z]| [x, floor, z])
+        };
+        rear(from).into_iter().zip(rear(to)).any(|(from, to)| {
+            HEIGHTS_M.iter().any(|height| {
+                let [start, end] = [from, to].map(|[x, y, z]| [x, y + height, z]);
+                let hit = structures.raycast_among(start, end, &mut { GATE_WORK }, |_| true);
+                start != end && !matches!(hit, Ok(None))
+            })
+        })
     }
 
     /// The last place from `from` to `to` before nothing carries the front.
@@ -285,6 +315,10 @@ fn front_strip([left, right, rear_right, rear_left]: Outline) -> Outline {
         [front[0] + x * part, front[1] + z * part]
     };
     [left, right, back(right, rear_right), back(left, rear_left)]
+}
+
+fn middle(a: &[f64; 2], b: &[f64; 2]) -> [f64; 2] {
+    [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.]
 }
 
 /// Whether two outlines have a point in common.
@@ -435,41 +469,97 @@ impl<W: Write> Engine<W> {
     }
 
     /// The first other vehicle on the road, wrecks included, as far as the body
-    /// can go. One it touches already is let be: standing helps neither.
-    fn vehicle_ahead(&self, trip: &Trip, [from, to]: [f64; 2]) -> Option<(f64, u16)> {
+    /// can go.
+    fn vehicle_ahead(&self, trip: &Trip, range: [f64; 2]) -> Option<(f64, u16)> {
         let drive = &trip.drive;
-        let runtime = self.ground_runtime.as_ref()?;
-        let own = runtime.get(trip.vehicle.index)?.pose;
-        let far = to - from + 2. * trip.route.half_extents[1] + UNKNOWN_BODY[1];
-        let start = drive.outline(from);
-        let others: Vec<_> = runtime
-            .vehicles()
-            .filter(|other| {
-                let (a, b) = (own.position, other.pose.position);
-                other.key.index != trip.vehicle.index
-                    && other.body != ground::Body::Inactive
-                    && f64::from((a.x - b.x).hypot(a.z - b.z)) <= far
-                    && f64::from((a.y - b.y).abs()) <= LEVEL_M + far / 4.
-            })
-            .map(|other| {
-                let index = other.key.index;
-                let known = self.vehicle_routes.as_ref();
-                let extents = known.and_then(|routes| Some(routes.of(index).next()?.half_extents));
-                let outline = outline_of(other.pose, extents.unwrap_or(UNKNOWN_BODY));
-                (index, f64::from(other.pose.position.y), outline)
-            })
-            .filter(|(_, _, outline)| !overlap(&start, outline))
-            .collect();
+        let outline = |s: f64| (drive.outline(s), drive.track().at(s)[1]);
+        self.vehicle_across(trip.vehicle.index, outline, range)
+    }
+
+    /// The first vehicle other than `own` that its body would touch between two
+    /// places, given by its outline and the height of the ground at each, and the
+    /// last place before that. One it touches already is let be: standing helps
+    /// neither. One a bot drives counts all the way to where it can stop.
+    pub(super) fn vehicle_across(
+        &self,
+        own: u16,
+        body: impl Fn(f64) -> (Outline, f64),
+        [from, to]: [f64; 2],
+    ) -> Option<(f64, u16)> {
+        let (start, height) = body(from);
+        let reach = to - from + BRAKES_WITHIN_M;
+        let mut others = self.vehicles_around(own, &start, height, reach);
+        others.retain(|other| !overlap(&start, &other.outline));
         if others.is_empty() {
             return None;
         }
         looks(from, to, LOOK_EVERY_M).find_map(|(here, next)| {
-            let outline = drive.outline(next);
-            let height = drive.track().at(next)[1] + CLEARANCE_M;
-            others
-                .iter()
-                .find(|(_, y, other)| (y - height).abs() <= LEVEL_M && overlap(&outline, other))
-                .map(|(index, ..)| (here, *index))
+            let (outline, height) = body(next);
+            let mut met = others.iter();
+            met.find(|other| other.meets(&outline, height))
+                .map(|other| (here, other.vehicle))
         })
+    }
+
+    /// A vehicle other than `own` that a body in this place touches.
+    pub(super) fn vehicle_at(&self, own: u16, body: &Outline, height: f64) -> Option<u16> {
+        let others = self.vehicles_around(own, body, height, 0.);
+        let mut met = others.iter();
+        met.find(|other| other.meets(body, height))
+            .map(|other| other.vehicle)
+    }
+
+    /// Where the vehicles are that a body could touch within `reach` metres.
+    fn vehicles_around(&self, own: u16, body: &Outline, height: f64, reach: f64) -> Vec<Other> {
+        let [x, z] = middle(&body[0], &body[2]);
+        let long = (body[0][0] - x).hypot(body[0][1] - z);
+        let far = reach + long + UNKNOWN_BODY[0].hypot(UNKNOWN_BODY[1]);
+        let vehicles = self.ground_runtime.iter().flat_map(|all| all.vehicles());
+        let near = vehicles.filter(|other| {
+            let at = other.pose.position;
+            let up = f64::from(at.y) - CLEARANCE_M - height;
+            other.key.index != own
+                && other.body != ground::Body::Inactive
+                && (f64::from(at.x) - x).hypot(f64::from(at.z) - z) <= far
+                && up.abs() <= LEVEL_M + far / 4.
+        });
+        near.flat_map(|other| {
+            let vehicle = other.key.index;
+            let known = self.vehicle_routes.as_ref();
+            let extents = known.and_then(|routes| Some(routes.of(vehicle).next()?.half_extents));
+            let here = Other {
+                vehicle,
+                height: f64::from(other.pose.position.y) - CLEARANCE_M,
+                outline: outline_of(other.pose, extents.unwrap_or(UNKNOWN_BODY)),
+            };
+            let trip = self.bot_vehicles.trips.get(&vehicle);
+            let trip = trip.filter(|trip| trip.drive.speed() > 0. && !trip.drive.backs());
+            let ahead = trip.into_iter().flat_map(move |trip| {
+                [0.5, 1.].map(|part| {
+                    let s = trip.drive.along() + part * trip.drive.stopping_distance();
+                    Other {
+                        vehicle,
+                        height: trip.drive.track().at(s)[1],
+                        outline: trip.drive.outline(s),
+                    }
+                })
+            });
+            std::iter::once(here).chain(ahead)
+        })
+        .collect()
+    }
+}
+
+/// A vehicle, or where one is about to be.
+struct Other {
+    vehicle: u16,
+    /// Of the ground under it.
+    height: f64,
+    outline: Outline,
+}
+
+impl Other {
+    fn meets(&self, body: &Outline, height: f64) -> bool {
+        (self.height - height).abs() <= LEVEL_M && overlap(body, &self.outline)
     }
 }

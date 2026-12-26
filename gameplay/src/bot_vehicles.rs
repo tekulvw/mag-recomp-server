@@ -10,7 +10,9 @@
 //! clear of. Enemies on foot are run over.
 //!
 //! `crews` decides who drives which Escort where, and `mates` sends the bots
-//! that stand in the way aside.
+//! that stand in the way aside. `blocked` is what becomes of a vehicle that
+//! doesn't get on, `way_back` whether one beside its road can get onto it, and
+//! `breaches` which obstacles are broken for them.
 //!
 //! `players` is what it does for the players round the vehicle, `clients` what the
 //! clients are told of it.
@@ -35,6 +37,10 @@ use std::{
     sync::Arc,
 };
 
+#[path = "bot_vehicles_blocked.rs"]
+mod blocked;
+#[path = "bot_vehicles_breaches.rs"]
+mod breaches;
 #[path = "bot_vehicles_clients.rs"]
 mod clients;
 #[path = "bot_vehicles_crews.rs"]
@@ -47,6 +53,10 @@ mod players;
 mod road;
 #[path = "bot_vehicles_survey.rs"]
 mod survey;
+#[path = "bot_vehicles_way_back.rs"]
+mod way_back;
+
+pub(crate) use blocked::{is_on_its_side, upright};
 
 /// Where the origin of an Escort or an APC is above the road it stands on.
 pub(crate) const CLEARANCE_M: f64 = 1.0;
@@ -139,6 +149,8 @@ pub(crate) struct Trip {
     held_since: Option<Duration>,
     /// It brakes, and is over for this reason once it stands.
     ends: Option<&'static str>,
+    /// What has stopped it and isn't being cleared away.
+    blocked: Option<blocked::Blocked>,
     /// When the delivery was last asked for, and the answer.
     asked: Option<(Duration, Result<(), &'static str>)>,
 }
@@ -174,6 +186,11 @@ pub(crate) struct Vehicles {
     moved: Vec<Key>,
     /// The bots no way was found for, and until when they are not asked again.
     unfit: BTreeMap<Crew, Duration>,
+    /// The vehicles bots have given up for a while.
+    left: BTreeMap<u16, blocked::Left>,
+    /// When each vehicle last gave its turn at the breach jobs to another.
+    turns: BTreeMap<u16, Duration>,
+    ways: way_back::Ways,
     /// The bots on their way out of a vehicle's way.
     steps: BTreeMap<u16, mates::Step>,
 }
@@ -380,6 +397,7 @@ impl<W: Write> Engine<W> {
             company: Default::default(),
             held_since: None,
             ends: None,
+            blocked: None,
             asked: None,
         })
     }
@@ -513,6 +531,16 @@ impl<W: Write> Engine<W> {
                     .is_some_and(|crew| crew.bot == driver)
                 {
                     self.leave_parked(vehicle, &route);
+                    let key = self
+                        .ground_runtime
+                        .as_ref()
+                        .and_then(|all| all.get(vehicle));
+                    if let Some(key) = key.map(|vehicle| vehicle.key)
+                        && why == Why::Crew
+                        && route.goal != Goal::Aside
+                    {
+                        self.give_up(key, "cannot_start", now, wall)?;
+                    }
                 }
             }
         }
@@ -521,6 +549,7 @@ impl<W: Write> Engine<W> {
             let Some(mut trip) = self.bot_vehicles.trips.remove(&vehicle) else {
                 continue;
             };
+            let key = trip.vehicle;
             let driven = self.drive_on(&mut trip, &mut work, now, wall);
             self.bot_vehicles.trips.insert(vehicle, trip);
             match driven? {
@@ -530,6 +559,10 @@ impl<W: Write> Engine<W> {
                     break;
                 }
                 Driven::There(reason) => self.end_trip(vehicle, reason, now, wall)?,
+                Driven::GivenUp(reason) => {
+                    self.end_trip(vehicle, reason, now, wall)?;
+                    self.give_up(key, reason, now, wall)?;
+                }
             }
         }
         self.tell_returned(now)
@@ -602,12 +635,17 @@ impl<W: Write> Engine<W> {
         };
         let boarding = self.bot_vehicles.boarding.get(&index).copied();
         let boarding = boarding.filter(|(_, until)| now < *until);
+        if trip.drive.backs() && self.free_behind(trip, LOOKS_BEYOND_M) <= 0. {
+            trip.drive.back_up(0.);
+        }
         let holds = if trip.ends.is_some() {
             Some(Wait::Road(NAMELESS))
         } else if let Some((player, _)) = boarding {
             Some(Wait::Boarding(player))
         } else if let Some(objective) = trip.gates.nowhere() {
             Some(Wait::Road(objective))
+        } else if let Some(other) = trip.makes_room(now).filter(|_| !trip.drive.backs()) {
+            Some(Wait::Vehicle(other))
         } else {
             blind.then_some(Wait::Road(NAMELESS))
         };
@@ -637,6 +675,7 @@ impl<W: Write> Engine<W> {
             return Ok(Driven::OutOfWork);
         }
         trip.stepped_at = now;
+        let no_ground = stepped.is_err() && !short;
         let moved = stepped.ok();
         let stands = trip.drive.speed() == 0.;
         let waits_for = match moved {
@@ -692,6 +731,9 @@ impl<W: Write> Engine<W> {
             });
         }
         self.note_wait(trip, waits_for, now, wall)?;
+        if let Some(reason) = self.get_on(trip, no_ground, now, wall)? {
+            return Ok(Driven::GivenUp(reason));
+        }
         let arrived = moved.is_some_and(|moved| moved.arrived);
         self.ask_for_delivery(trip, pose, arrived, now, wall)
     }
@@ -805,6 +847,8 @@ enum Driven {
     OutOfWork,
     /// It is over, for this reason.
     There(&'static str),
+    /// The same, and the crew leaves the vehicle.
+    GivenUp(&'static str),
 }
 
 impl Trip {

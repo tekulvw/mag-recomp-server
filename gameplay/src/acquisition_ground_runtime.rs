@@ -297,6 +297,12 @@ impl Runtime {
         runtime
     }
 
+    /// The vehicle of an Escort's fixture as one that leaves a hulk behind.
+    #[cfg(test)]
+    pub(crate) fn as_motor_pool(&mut self, index: u16) {
+        self.vehicles.get_mut(&index).unwrap().source_spawn_type = Some(7);
+    }
+
     /// Explicit bindings are useful for a source adapter or synthetic fixtures;
     /// this constructor does not qualify arbitrary caller data as native proof.
     pub fn from_creation(
