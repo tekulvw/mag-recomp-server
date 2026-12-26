@@ -78,6 +78,54 @@ impl Active {
         }
     }
 
+    /// Queues the player's own seat change behind the updates already waiting
+    /// for it. Like other state that is never re-sent, it does not count toward
+    /// the ordinary bound, so taking a seat cannot evict a player whose queue
+    /// is full. The player's later health and life updates wait for it.
+    pub(crate) fn queue_seat_transition(&mut self, packet: Vec<u8>) {
+        let queued = self.pending_shared.len();
+        self.queue_state_shared(packet);
+        if self.pending_shared.len() > queued {
+            self.seat_frames
+                .push_back(self.shared_frames_drained.saturating_add(queued as u64));
+            self.ordered_health_pending = true;
+        }
+    }
+
+    /// The same for a respawn, `seated` or on foot. The orders for the new life
+    /// wait for it too.
+    pub(crate) fn queue_respawn(&mut self, packet: Vec<u8>, seated: bool) {
+        let queued = self.pending_shared.len();
+        self.queue_state_shared(packet);
+        if self.pending_shared.len() > queued {
+            let frame = self.shared_frames_drained.saturating_add(queued as u64);
+            self.queued_respawn = Some((frame, seated));
+            self.ordered_health_pending = true;
+        }
+    }
+
+    /// Whether the player's last respawn still waits in its own queue.
+    pub(crate) fn respawn_waiting(&self) -> bool {
+        self.queued_respawn
+            .is_some_and(|(frame, _)| frame >= self.shared_frames_drained)
+    }
+
+    /// Whether an update that seats or unseats this player still waits in its
+    /// own queue: a seat change, or a respawn into a seat.
+    pub(crate) fn seat_update_waiting(&self) -> bool {
+        !self.seat_frames.is_empty()
+            || self.respawn_waiting() && self.queued_respawn.is_some_and(|(_, seated)| seated)
+    }
+
+    /// The player's last seat change, to send again when its request is
+    /// repeated; None while a newer update of its seat waits in the queue.
+    pub(crate) fn last_seat_transition(&self) -> Option<Vec<u8>> {
+        self.seat_transitions
+            .last()
+            .filter(|_| !self.seat_update_waiting())
+            .cloned()
+    }
+
     /// How many bot snapshots may join this recipient's queue now: enough to
     /// fill it to a quarter of its bound. A legacy world's whole roster fits in
     /// one pass from an empty queue, as before. In a full 256-character world a
@@ -218,7 +266,9 @@ impl Active {
         }
         Ok(())
     }
-    pub(super) fn snapshot(&self, now: Duration) -> Result<Vec<u8>, &'static str> {
+    /// The Character as the other clients create it; `mark` is
+    /// [`Engine::marks_final_deaths`].
+    pub(super) fn snapshot(&self, now: Duration, mark: bool) -> Result<Vec<u8>, &'static str> {
         let claimed = self.claimed.as_ref().ok_or("unclaimed_actor")?;
         let c = &self.reservation.character;
         let character = replication::CharacterCreation {
@@ -257,11 +307,10 @@ impl Active {
                 timestamp_ms: now.as_millis() as u32,
                 object_index: self.reservation.player,
                 state: if !self.life.is_alive() {
-                    replication::CharacterState {
-                        state: 7,
-                        stance: 0,
-                        user_data: [0; 3],
-                    }
+                    weapon_scavenge::death_state(
+                        mark,
+                        weapon_scavenge::finally_dead(&self.last_damage),
+                    )
                 } else if let Some(seat) = self.ground_seat {
                     seat.character_state()
                 } else if let Some(seat) = self.helo_seat {
@@ -600,6 +649,7 @@ impl<W: Write> Engine<W> {
         if let Some(actor) = self.active.take() {
             self.peers.insert(actor.reservation.id.clone(), actor);
         }
+        self.split_update = None;
         self.expire_world_peers(now, wall)?;
         if let Request::Reserve {
             reservation_id,
@@ -765,13 +815,14 @@ impl<W: Write> Engine<W> {
             // recipients need those originals, while this new recipient gets
             // only the current snapshot below, once.
             self.queue_projectile_publications_except(now, Some(new_id))?;
-            let snapshot = self.active.as_ref().unwrap().snapshot(now)?;
+            let mark = self.marks_final_deaths();
+            let snapshot = self.active.as_ref().unwrap().snapshot(now, mark)?;
             let existing: Vec<Vec<u8>> = self
                 .peers
                 .values()
                 .filter(|a| a.initial_objects.is_some())
                 .map(|a| {
-                    let mut packets = vec![a.snapshot(now)?];
+                    let mut packets = vec![a.snapshot(now, mark)?];
                     packets.extend(
                         a.projectile_replicas
                             .snapshot_packets(now.as_millis() as u32)?,
@@ -865,12 +916,16 @@ impl<W: Write> Engine<W> {
                 && !own_objective_bootstrap
                 && (mask != 8 || !is_spawn_assignment(&packet, self.wire_profile))
             {
+                let split = self.split_update.take();
                 for peer in self
                     .peers
                     .values_mut()
                     .filter(|a| a.initial_objects.is_some())
                 {
-                    peer.queue_shared(packet.clone());
+                    peer.queue_shared(split.as_ref().map_or_else(
+                        || packet.clone(),
+                        |split| split.view(&packet, peer.reservation.player),
+                    ));
                 }
             }
         }
@@ -1523,6 +1578,11 @@ impl<W: Write> Engine<W> {
                     )
                 })
                 .flatten();
+            // A joined update never carries a seat change either.
+            if frames == 1 && actor.seat_frames.front() == Some(&actor.shared_frames_drained) {
+                actor.seat_frames.pop_front();
+                actor.seat_transitions.push(packet.clone());
+            }
             actor.remember(packet)?;
             if let Some((sequence, position)) = correction {
                 actor.tracking.bind_correction(sequence, position);
@@ -1939,7 +1999,7 @@ mod spawned_kit_tests {
         assert!(actor.life.is_alive());
         assert!(actor.current_inventory_handle.is_some());
         let now = Duration::from_millis(101);
-        let before = actor.snapshot(now).unwrap();
+        let before = actor.snapshot(now, false).unwrap();
         // A future validated armory refresh replaces saved rows, while this
         // life must retain the kit already published at its physical spawn.
         actor
@@ -1953,7 +2013,7 @@ mod spawned_kit_tests {
             .item_catalog
             .validate_saved_item_bindings(actor.reservation.character.loadouts.as_ref().unwrap())
             .unwrap();
-        let after = actor.snapshot(now).unwrap();
+        let after = actor.snapshot(now, false).unwrap();
         assert_eq!(
             before, after,
             "saved rows leaked into the live kit snapshot"

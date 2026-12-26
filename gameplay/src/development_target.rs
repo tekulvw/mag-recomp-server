@@ -305,6 +305,7 @@ impl Target {
         sequence: u32,
         now: Duration,
         profile: wire_profile::WireProfile,
+        mark_final_deaths: bool,
         collision_world: Option<&collision::CollisionWorld>,
         map_name: &str,
         body: bot_physics::Body,
@@ -320,6 +321,7 @@ impl Target {
                 sequence,
                 now,
                 profile,
+                mark_final_deaths,
                 collision_world,
                 map_name,
                 body,
@@ -361,11 +363,7 @@ impl Target {
                             last_source_object: u32::MAX,
                             last_user_data: 0,
                         },
-                        forced_state: Some(replication::CharacterState {
-                            state: 7,
-                            stance: 0,
-                            user_data: [0; 3],
-                        }),
+                        forced_state: Some(weapon_scavenge::death_state(mark_final_deaths, true)),
                     }
                     .encode_with_profile(profile)?;
                     (packet, Some(0), "death", runtime.position)

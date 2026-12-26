@@ -198,7 +198,9 @@ terrain material sampling. Structural explosions and periodic area damage use
 the shared authoritative character armor/death pipeline. Hospital destruction
 updates the indexed body, processes its occupants and installs its collision
 hulk; repair restores that body and removes the hulk. Each hospital has separate
-ownership and passenger state. Boarding uses the qualified model passenger pose;
+ownership and passenger state. Who is near enough to board is described under
+[hospital boarding](#hospital-bunker-boarding).
+Boarding uses the qualified model passenger pose;
 disembark requires a clear, quantized candidate against static, dynamic and
 sequence/hulk collision. Exit clearance is an explicit conservative server
 policy. Direct hospital hits and critical decay use the qualified vehicle damage
@@ -241,6 +243,40 @@ positions. FSP disable and critical retreat follow their distinct source state
 and timer gates. Damage, occupant death, destruction and later reinforcement
 consume the shared vehicle and character pipelines. The bounded squad policy
 permits eight humans per aircraft even where the original model has more seats.
+
+### Hospital (bunker) boarding
+
+A player on foot may board a hospital (bunker) near one of its authored mount
+points. Each has an authored radius. The server knows the player's feet
+position and accepts the request when, for at least one mount point:
+
+- the mount point is level with the feet or at most 2.7 m above them, and the
+  feet are, measured horizontally, no farther from it than its radius plus
+  1.0 m, or
+- the feet are above the mount point (in a jump, on a crate) and no farther from
+  it than its radius, measured in a straight line.
+
+So with a radius of 2 m a player may board from up to 3 m away, but not from a
+floor below. Everyone else gets
+`bunker_mount_position_unavailable_or_out_of_range`. A wall in between is not
+checked.
+
+This is server policy. The client decides where it offers boarding, and its rule
+is not known. The server's check only keeps players from boarding from far away
+or through a floor, so it is wider than what the client does. Measured with a
+real 2.12 client at mount points with a radius of 2 m, from its last reported
+feet position:
+
+| Horizontal distance | Mount point above the feet | Prompt |
+|---|---|---|
+| 0.58 m to 2.38 m | 1.97 m to 2.00 m | yes |
+| up to 2.0 m | 1.89 m | yes |
+| 1.77 m | 1.01 m | yes |
+| 2.2 m to 2.7 m | 1.89 m | no |
+
+The height limit leaves room for the uneven ground around the bunkers of the
+Domination and Acquisition maps. The rule is the same in both modes. No v1.0
+client has been measured.
 
 ## Bot objective operators
 

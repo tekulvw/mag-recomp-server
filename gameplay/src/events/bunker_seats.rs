@@ -37,7 +37,7 @@ pub(super) fn mount<W: Write>(
     } else if seat > bunker.as_ref().unwrap().passenger_seats {
         Some("invalid_bunker_seat")
     } else if duplicate {
-        plan.outgoing = active.seat_transitions.last().cloned();
+        plan.outgoing = active.last_seat_transition();
         None
     } else if active.is_mounted() {
         Some("must_exit_current_seat")
@@ -61,7 +61,7 @@ pub(super) fn mount<W: Write>(
         Some("bunker_seats_full")
     } else if !active.tracking.sample.is_some_and(|sample| {
         sample.received_at_ms <= ctx.now.as_millis() as u64
-            && bunker.as_ref().unwrap().within_mount_range(sample.position)
+            && bunker.as_ref().unwrap().in_boarding_range(sample.position)
             && (!matches!(
                 sample.origin,
                 player_tracking::PositionOrigin::ClientReported
@@ -148,17 +148,16 @@ pub(super) fn dismount<W: Write>(
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
     let index = request.vehicle_id as u16;
+    let mut exit_audit = None;
     if !ctx.accepted_client_route
         || request.vehicle_id != 0x0d00_0000 | u32::from(index)
         || request.character_id != 0x0380_0000 | u32::from(active.reservation.player)
-        || request.seat_id > 16
     {
         plan.gameplay_denial = Some("invalid_bunker_exit_target");
     } else if !active.is_mounted() && active.last_exit == Some(request) {
-        plan.outgoing = active.seat_transitions.last().cloned();
-    } else if active.mounted_bunker != Some(index)
-        || active.mounted_seat != Some(request.seat_id as u8)
-    {
+        plan.outgoing = active.last_seat_transition();
+    } else if active.mounted_bunker != Some(index) || active.mounted_seat.is_none() {
+        // The seat number is not compared; see `seats::dismount_seat`.
         plan.gameplay_denial = Some("bunker_seat_not_owned");
     } else if !active.entered_game || !active.ready_for_updates || !active.life.is_alive() {
         plan.gameplay_denial = Some("bunker_exit_requires_ready_living_actor");
@@ -170,8 +169,10 @@ pub(super) fn dismount<W: Write>(
             .current_bunker_exit(index, active.reservation.player, request.camera_yaw)
         {
             Err(reason) => plan.gameplay_denial = Some(reason),
-            Ok(exit) => {
-                if request.seat_id == 0
+            Ok(qualified) => {
+                exit_audit = Some(qualified.audit());
+                let exit = qualified.exit;
+                if active.mounted_seat == Some(0)
                     && let Some(mut turret) = ctx
                         .engine
                         .bunker_world
@@ -209,9 +210,13 @@ pub(super) fn dismount<W: Write>(
             }
         }
     }
-    Ok(
-        json!({"type":"dismount_seat","vehicle_id":request.vehicle_id,
+    let mut decoded = json!({"type":"dismount_seat","vehicle_id":request.vehicle_id,
         "seat_id":request.seat_id,"indexed_hospital":true,
-        "transition_sent":plan.replication.seat_transition.is_some()}),
-    )
+        "transition_sent":plan.replication.seat_transition.is_some()});
+    if let Some(mut exit) = exit_audit.filter(|_| plan.replication.seat_transition.is_some()) {
+        exit["map"] = json!(ctx.engine.map_name());
+        exit["bunker_index"] = json!(index);
+        decoded["exit"] = exit;
+    }
+    Ok(decoded)
 }

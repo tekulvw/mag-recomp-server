@@ -1,5 +1,40 @@
 # Releases, container images and Helm chart
 
+## The `v1` branch
+
+`v1` releases patches for retail v1.0. The rest of this document describes
+`main`; on `v1` these points differ:
+
+| | `main` | `v1` |
+| --- | --- | --- |
+| Components released | Medius, gameplay, portal, chart | Medius, gameplay |
+| Versions | 1.0.0 and later (portal and chart have their own) | gameplay 0.21.x, Medius 0.16.x, patches only |
+| Release PR | `chore: release main`, from `release-please--branches--main` | `chore(v1): release patches`, from `release-please--branches--v1` |
+| GitHub release | can be the repository's **Latest** | marked **Pre-release**, so it never is |
+| Release image tags | `X.Y.Z`, `X.Y`, `latest` | `0.21.Z` and `0.21` (Medius `0.16.Z` and `0.16`), never `latest` |
+| Images of each push | `main`, `tree-<tree>`, `sha-<commit>` | `v1`, `v1-tree-<tree>`, `sha-<commit>` |
+| Layer caches | `buildcache`, `buildcache-world-registry` | `buildcache-v1`, `buildcache-world-registry-v1` |
+
+- `versioning: always-bump-patch` makes every commit type a patch. A
+  `Release-As` footer still overrides it, so `.github/scripts/check-v1-versions.sh`
+  checks the manifest before Release Please can create a tag.
+- Release Please finds the previous release through the version in v1's own
+  manifest and that version's tag, so newer releases from `main` do not matter.
+  It looks up release PRs by their base branch, so both lines can use the same
+  labels.
+- `group-pull-request-title-pattern` is required. Release Please would read its
+  default title, `chore: release v1`, back as version 1 and fail.
+- The pre-release mark (`prerelease: true`) keeps **Latest** with `main`; Release
+  Please has no setting for GitHub's `make_latest`. It says nothing about the
+  quality of a v1 patch.
+- The manifest still lists the portal and the chart, but the configuration does
+  not, so they are never released here. The chart is one package for both game
+  versions and pins neither: a second line of chart versions could collide with
+  the one on `main`.
+- [main-images-values.yaml](main-images-values.yaml) selects the `v1` images here.
+
+## Components
+
 Release Please versions Medius, gameplay, the portal and the Helm chart independently. It
 collects all pending component releases into **one release PR** and updates
 `.release-please-manifest.json` once. A PR may contain one or more version

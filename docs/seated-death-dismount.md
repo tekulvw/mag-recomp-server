@@ -44,13 +44,40 @@ on foot with no reserve ammunition.
    also returns driving authority to the server in the same packet.
 3. Releasing a seat on death always goes through `Active::release_seat_on_death`.
    It clears every seat mirror and remembers which seat was left. A dead
-   character asking to dismount from that seat gets a freshly sequenced copy of
+   character asking to dismount from that vehicle gets a freshly sequenced copy of
    the terminal exit instead of a refusal. The record is cleared by the next
    life.
-4. Other effects keep their existing paths: turret-grant revocation, the
+4. A client on its deploy screen is told as well. The next occupant's change
+   into the seat waits in its queue, and without the death before it the client
+   would come back to two people in one seat. A death from the player's own
+   request is queued for it like any other. So is one that the world deals in a
+   seat: volume, blast and destruction of the vehicle or bunker
+   (`Engine::broadcast_character_packets`). Bot fire passes over seated
+   players. A death that the world or a bot deals on foot is not queued.
+5. A seat grant normally goes straight back to the player who asked. If other
+   players' updates still wait in that player's queue (such as the death or the
+   exit that freed the seat), the grant waits behind them and is recorded as
+   `ordered_seat`. An exit waits in the same way behind the player's own queued
+   grant or seated respawn, and so do its later health and life updates; none
+   of these can disconnect a player whose queue is full of ordinary updates
+   (rule 7). While a seat change waits, an exit that names the seat the client
+   still shows is refused
+   ([seat-exits.md](seat-exits.md#which-seat-an-exit-leaves)).
+6. Other effects keep their existing paths: turret-grant revocation, the
    Hospital and Ground ownership corrections already sent to every recipient,
    and Helo fleet release on KillSelf. These follow the terminal update in the
    same event.
+7. A respawn into a vehicle or hospital seat waits as in rule 5 when anything is
+   queued for the player, and is recorded as `ordered_health`. A respawn on foot
+   waits only behind one of the player's own queued health, life or seat updates
+   or a queued [weapon exchange](incapacitation.md#taking-a-dead-characters-weapon),
+   and a seated one doesn't wait when nothing is queued. The server counts the
+   player as alive and seated at once, so the deploy screen's repeated requests
+   start no second life while the update waits, and the orders for the new life
+   follow it. A player's own queued seat, respawn, health and death
+   updates don't count toward the ordinary queue bound, so a queue full of
+   ordinary updates doesn't disconnect it for them. They do count toward the
+   separate, equally large bound for state that is never sent again.
 
 Bots are not seated in this server and keep their existing death updates.
 

@@ -206,6 +206,9 @@ pub(super) struct WorldBot {
     pub(super) role_slot: u8,
     /// The varied kit and appearance chosen when the bot joined, if any.
     pub(super) kit: Option<BotKit>,
+    /// What the bot carries by itself, kept while its body holds another
+    /// weapon (`weapon_swap`).
+    own_loadout: Option<replication::CharacterLoadout>,
     pub(super) traffic_yield: Option<crate::bot_traffic_flow::Yield>,
     pub(super) traffic_yield_cursor: usize,
     pub(super) traffic_progress: Option<crate::bot_traffic_flow::Progress>,
@@ -701,6 +704,24 @@ impl BotRegistry {
     }
 }
 impl WorldBot {
+    /// Leave another weapon with this body; the bot's own kit is kept.
+    pub(crate) fn carry_single_inventory(&mut self, kit: replication::CharacterLoadout) {
+        let own = std::mem::replace(&mut self.target.loadout, kit);
+        self.own_loadout.get_or_insert(own);
+        self.firearm = Default::default();
+    }
+    /// A new life has the bot's own kit, under a version its clients have not
+    /// seen yet.
+    fn take_back_own_loadout(&mut self) {
+        let Some(own) = self.own_loadout.take() else {
+            return;
+        };
+        let left = std::mem::replace(&mut self.target.loadout, own);
+        let update_id = replication::next_inventory_update_id(left.handle.update_id);
+        let kit = &mut self.target.loadout;
+        kit.handle.update_id = update_id;
+        kit.primary.inventory_update_id = update_id;
+    }
     pub(super) fn has_supply_action(&self) -> bool {
         self.resupply.is_some() || self.resupply_seek.is_some() || self.resupply_planning.is_some()
     }
@@ -865,6 +886,7 @@ impl WorldBot {
         &self,
         now: Duration,
         profile: wire_profile::WireProfile,
+        mark_final_deaths: bool,
     ) -> Result<Vec<u8>, &'static str> {
         let runtime = self.target.runtime.ok_or("bot_runtime_missing")?;
         let descent = self.descent.filter(|_| self.health > 0);
@@ -873,11 +895,7 @@ impl WorldBot {
             timestamp_ms: now.as_millis() as u32,
             object_index: self.target.object_index,
             state: if self.health == 0 {
-                replication::CharacterState {
-                    state: 7,
-                    stance: 0,
-                    user_data: [0; 3],
-                }
+                weapon_scavenge::death_state(mark_final_deaths, self.downed.is_none())
             } else if descent.is_some() {
                 crate::bot_parachute::parachute_state()
             } else {
@@ -1574,13 +1592,12 @@ impl<W: Write> Engine<W> {
             timestamp_ms: now.as_millis() as u32,
             object_index: id,
             damage,
-            forced_state: (damage.health_quarter_points == 0).then_some(
-                replication::CharacterState {
-                    state: 7,
-                    stance: 0,
-                    user_data: [0; 3],
-                },
-            ),
+            forced_state: (damage.health_quarter_points == 0).then(|| {
+                weapon_scavenge::death_state(
+                    self.marks_final_deaths(),
+                    weapon_scavenge::finally_dead(&damage),
+                )
+            }),
         }
         .encode_with_profile(self.wire_profile)?;
         self.commit_bot_damage(id, generation, damage, now)?;
@@ -1836,7 +1853,21 @@ impl<W: Write> Engine<W> {
                 player: index,
             }
             .encode_with_profile(self.wire_profile)?;
-            self.broadcast_bot_state_packet(index, packet);
+            let gate = self.shared_drain_gate();
+            self.broadcast_bot_state_packet(index, packet.clone());
+            // One that takes no bot updates now, such as one on its deploy
+            // screen, still has the bot. Nothing tells it of this later.
+            for recipient in self.peers.values_mut().chain(self.active.iter_mut()) {
+                let current = gate.admits(recipient)
+                    && self
+                        .bot_registry
+                        .known
+                        .get(&recipient.reservation.id)
+                        .is_some_and(|known| known.contains(&index));
+                if recipient.created_bots.remove(&index) && !current {
+                    recipient.queue_state_shared(packet.clone());
+                }
+            }
             for known in self.bot_registry.known.values_mut() {
                 known.remove(&index);
             }
@@ -1891,6 +1922,7 @@ impl<W: Write> Engine<W> {
             }
             return Ok(Vec::new());
         }
+        let mark_final_deaths = self.marks_final_deaths();
         self.tick_legacy_bot(now, wall)?;
         if !self.bot_registry.enabled() || self.wire_profile.application_id() != 20231 {
             return Ok(Vec::new());
@@ -1991,7 +2023,7 @@ impl<W: Write> Engine<W> {
                     packets.push((
                         index,
                         bot.allocation_generation,
-                        bot.snapshot(now, self.wire_profile)?,
+                        bot.snapshot(now, self.wire_profile, mark_final_deaths)?,
                     ));
                 }
             }
@@ -2004,6 +2036,7 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(packet);
                 if recipient.pending_shared.len() > queued {
                     known.insert(index);
+                    recipient.created_bots.insert(index);
                     self.bot_registry
                         .stats_publication
                         .register(&id, index, allocation, through);
@@ -2138,6 +2171,7 @@ impl<W: Write> Engine<W> {
                 bot.yaw = bot.descent.and(drop_zone).map_or(0, |(_, yaw)| yaw);
                 bot.damage_revision = 0;
                 bot.firearm = Default::default();
+                bot.take_back_own_loadout();
                 bot.resupply = None;
                 bot.resupply_seek = None;
                 bot.resupply_planning = None;
@@ -2243,6 +2277,7 @@ impl<W: Write> Engine<W> {
                     1,
                     now,
                     self.wire_profile,
+                    mark_final_deaths,
                     motion_world,
                     &map,
                     body,
@@ -2368,6 +2403,7 @@ impl<W: Write> Engine<W> {
                     let result = bot.target.idle_registry_step(
                         now,
                         self.wire_profile,
+                        mark_final_deaths,
                         motion_world,
                         &map,
                         body,
@@ -3430,6 +3466,7 @@ impl<W: Write> Engine<W> {
         // Compatibility admin target: identity/life gates remain unchanged, only the clock moves.
         let body = self.bot_movement_body();
         let map = self.map_name().to_owned();
+        let mark_final_deaths = self.marks_final_deaths();
         let mut actors = self.actor_grid(now)?;
         let mut packets = Vec::new();
         let mut receipts = Vec::new();
@@ -3449,6 +3486,7 @@ impl<W: Write> Engine<W> {
                 2,
                 now,
                 self.wire_profile,
+                mark_final_deaths,
                 self.collision_world.as_ref(),
                 &map,
                 body,
@@ -4075,6 +4113,7 @@ impl<W: Write> Engine<W> {
                     slot: slot_index,
                     role_slot,
                     kit,
+                    own_loadout: None,
                     traffic_yield: None,
                     traffic_yield_cursor: 0,
                     traffic_progress: None,
@@ -4166,6 +4205,13 @@ pub(crate) mod identity_tests {
     use crate::resources::tests::{retail_items, wire_profiles};
     /// Synthetic retail items with bootstrap loadouts for all three factions.
     pub(crate) fn bootstrap_items() -> item_catalog::ItemCatalog {
+        with_bootstrap_loadouts(retail_items(), &[0, 1, 2])
+    }
+    /// `items` with a starting loadout of item 2 for `factions`.
+    pub(crate) fn with_bootstrap_loadouts(
+        items: std::sync::Arc<item_catalog::ItemCatalog>,
+        factions: &[u8],
+    ) -> item_catalog::ItemCatalog {
         let mut proof = json!({"verified_binding":{"validated":true,"positions_compared":667,"blank_positions_compared":25,"blank_zero_empirically_verified":true}});
         for name in [
             "original_retail_elf_sha256",
@@ -4182,8 +4228,8 @@ pub(crate) mod identity_tests {
         kit[..3].fill(Some(2));
         let rows:Vec<_>=(0..5).map(|i|json!({"update_id":1,"items":if i<3 {kit.clone()} else {vec![None;22]},"primary_ammo":if i<3 {7}else{0}})).collect();
         let bootstrap=crate::bootstrap_loadouts::BootstrapLoadouts::from_json(&json!({"schema_version":1,"application_id":20231,"provenance":proof,
-            "factions":(0..3).map(|f|json!({"faction":f,"class_ref":"CharacterClassInfo0","loadouts":rows})).collect::<Vec<_>>()}).to_string()).unwrap();
-        std::sync::Arc::try_unwrap(retail_items())
+            "factions":factions.iter().map(|f|json!({"faction":f,"class_ref":"CharacterClassInfo0","loadouts":rows})).collect::<Vec<_>>()}).to_string()).unwrap();
+        std::sync::Arc::try_unwrap(items)
             .ok()
             .unwrap()
             .with_bootstrap_loadouts(bootstrap)
@@ -4443,7 +4489,9 @@ pub(crate) mod identity_tests {
                 ])
             );
             for bot in engine.bot_registry.bots.values() {
-                let snapshot = bot.snapshot(Duration::ZERO, engine.wire_profile).unwrap();
+                let snapshot = bot
+                    .snapshot(Duration::ZERO, engine.wire_profile, false)
+                    .unwrap();
                 let expected = format!(
                     "{prefix} {}",
                     if bot.name_index == 0 {

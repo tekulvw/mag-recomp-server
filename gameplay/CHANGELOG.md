@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.20.2...gameplay-v0.21.0) (2026-12-24)
+
+
+### Features
+
+* **gameplay:** route bots across placed bridges while they stand ([#691](https://github.com/tekulvw/mag-recomp-server/issues/691)) ([8be3d48](https://github.com/tekulvw/mag-recomp-server/commit/8be3d482a9ebac8741c97e4585de02d76f22e532))
+
 ## [0.20.2](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.20.1...gameplay-v0.20.2) (2026-12-16)
 
 

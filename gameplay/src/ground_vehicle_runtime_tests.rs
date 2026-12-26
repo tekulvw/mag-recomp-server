@@ -395,7 +395,7 @@ fn apc_spawn_json(faction: u8) -> Value {
     }
     value
 }
-fn apc_engine(faction: u8, manual_mount: bool) -> Engine<Vec<u8>> {
+pub(crate) fn apc_engine(faction: u8, manual_mount: bool) -> Engine<Vec<u8>> {
     let mut engine = acquisition_entry::acquisition()
         .with_match_limits(1, 64)
         .unwrap();
@@ -444,7 +444,7 @@ fn apc_engine_with_alternate() -> Engine<Vec<u8>> {
         Catalog::from_json(&value.to_string(), engine.spawn_catalog.as_ref().unwrap()).unwrap();
     engine.with_ground_vehicles(world).unwrap()
 }
-fn spawn_apc(
+pub(crate) fn spawn_apc(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     faction: u8,
@@ -540,7 +540,7 @@ fn apc_insertion_all_factions_emits_ground_state_and_replays_exactly() {
             .active
             .as_ref()
             .unwrap()
-            .snapshot(Duration::from_millis(103))
+            .snapshot(Duration::from_millis(103), false)
             .unwrap();
         let mut bits = BitReader::with_profile(&snapshot, engine.wire_profile);
         bits.position = engine.wire_profile.header_bits();
@@ -646,7 +646,7 @@ fn a_full_apc_starts_the_next_life_at_the_alternate_insertion_in_the_same_wave()
     );
 }
 
-fn ground_seat_event(
+pub(crate) fn ground_seat_event(
     engine: &mut Engine<Vec<u8>>,
     mount: bool,
     vehicle: u32,
@@ -753,7 +753,7 @@ fn apc_late_join_mount_snapshot_waits_for_creation_and_lifecycle_frees_seats() {
         .active
         .as_ref()
         .unwrap()
-        .snapshot(Duration::from_millis(102))
+        .snapshot(Duration::from_millis(102), false)
         .unwrap();
     reserve(&mut engine, 1);
     ready(engine.active.as_mut().unwrap());
@@ -1324,18 +1324,25 @@ fn runtime_ground_delta_contains_only_requested_existing_object_fields() {
 }
 
 pub(crate) fn escort_driver_engine() -> Engine<Vec<u8>> {
+    escort_driver_engine_from(acquisition_entry::acquisition_spawns())
+}
+
+fn escort_driver_engine_from(mut spawn_input: Value) -> Engine<Vec<u8>> {
     let mut engine = acquisition_entry::acquisition()
         .with_match_limits(1, 64)
         .unwrap();
-    let mut spawn_input = acquisition_entry::acquisition_spawns();
-    spawn_input["maps"][0]["spawn_count"] = json!(17);
+    let count = spawn_input["maps"][0]["spawn_count"].as_u64().unwrap();
+    spawn_input["maps"][0]["spawn_count"] = json!(count + 1);
     spawn_input["maps"][0]["locations"]
         .as_array_mut()
         .unwrap()
-        .push(json!({
-            "index":16,"token":1016,"kind":"unsupported","active":false,
-            "position":{"x":100.,"y":3.,"z":100.}
-        }));
+        .insert(
+            16,
+            json!({
+                "index":16,"token":1016,"kind":"unsupported","active":false,
+                "position":{"x":100.,"y":3.,"z":100.}
+            }),
+        );
     engine.spawn_catalog = Some(spawns(spawn_input).unwrap());
     let mut input = catalog(&engine);
     input["source"]["creation_scope"] = json!("native_vehicle_source_points");
@@ -1603,6 +1610,15 @@ fn escort_dismount_without_supported_current_floor_keeps_driver_and_vehicle_owne
 
 #[path = "domination_ground_driver_tests.rs"]
 pub(crate) mod domination_ground_driver;
+
+#[path = "seat_respawn_order_tests.rs"]
+mod seat_respawn_order;
+
+#[path = "seat_order_tests.rs"]
+mod seat_order;
+
+#[path = "ground_vehicle_exit_tests.rs"]
+mod ground_vehicle_exit;
 
 #[path = "ground_redeploy_tests.rs"]
 mod ground_redeploy;

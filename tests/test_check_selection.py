@@ -91,8 +91,7 @@ class WorkflowGatingTests(unittest.TestCase):
     def test_release_publication_keeps_full_ordered_checks(self):
         spec = self.spec('release-please.yml')
         self.assertEqual(spec['concurrency']['cancel-in-progress'], 'false')
-        for name in ('application-release-checks', 'chart-release-checks'):
-            self.assertNotIn('checks', spec['jobs'][name]['with'], name)
+        self.assertNotIn('checks', spec['jobs']['application-release-checks']['with'])
 
 
 if __name__ == '__main__':

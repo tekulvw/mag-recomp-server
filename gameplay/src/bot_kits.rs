@@ -486,6 +486,7 @@ fn loadout(items: &ItemCatalog, row: [Option<u16>; 22]) -> Result<CharacterLoado
             reloading: false,
         },
         primary_equipped: true,
+        single: None,
     })
 }
 

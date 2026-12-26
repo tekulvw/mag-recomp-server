@@ -77,8 +77,7 @@ impl<W: Write> Engine<W> {
         if !self.item_catalog.is_retail_repair_tool(tool.item_id)
             || observed.inventory_update_id != handle.update_id
             || equipped
-                .inventories
-                .get(usize::from(handle.inventory_index))
+                .current_inventory()
                 .and_then(|inventory| inventory.slots.get(usize::from(observed.gear_slot)))
                 .copied()
                 .flatten()

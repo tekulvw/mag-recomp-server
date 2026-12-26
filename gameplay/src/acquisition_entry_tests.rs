@@ -40,7 +40,7 @@ pub(super) fn acquisition_spawns() -> Value {
     value
 }
 
-fn claimed(actor: &mut Active) {
+pub(super) fn claimed(actor: &mut Active) {
     actor.claimed = Some(Claimed {
         wire: Vec::new(),
         np_identity: [actor.reservation.player as u8; 36],

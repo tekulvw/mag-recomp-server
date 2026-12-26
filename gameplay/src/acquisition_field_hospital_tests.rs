@@ -204,6 +204,22 @@ mod bound_emplacements {
             )
             .unwrap()
             .dynamic_body_resources;
+        // On the floor, which is at y 1 over x and z 80 to 120.
+        engine
+            .bunker_world
+            .as_mut()
+            .unwrap()
+            .set_synthetic_hospital_transform(
+                5,
+                crate::vehicle_exit::BunkerTransform {
+                    position: replication::CharacterPosition {
+                        x: 90.,
+                        y: 1.,
+                        z: 90.,
+                    },
+                    rotation_xyzw: [0., 0., 0., 1.],
+                },
+            );
         let actor = engine.active.as_mut().unwrap();
         actor.mounted_bunker = Some(5);
         actor.mounted_seat = Some(12);
@@ -221,7 +237,8 @@ mod bound_emplacements {
             crate::player_tracking::PositionOrigin::ServerExit
         ));
         // The fixture's one authored exit stands 2 m along +x of the body.
-        assert!((exit.position.x - 2.).abs() < 0.01 && exit.position.z.abs() < 0.01);
+        assert_eq!((exit.position.x, exit.position.z), (92., 90.));
+        assert!((1. ..1.1).contains(&exit.position.y));
     }
 
     #[test]

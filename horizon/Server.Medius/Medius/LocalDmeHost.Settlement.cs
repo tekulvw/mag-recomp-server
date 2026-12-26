@@ -81,6 +81,7 @@ namespace Server.Medius
                 if (_independentMatchCohorts && _releaseWorker.IsCompleted &&
                     _pendingReleases.Values.Any(p => !p.InFlight && p.NextAttempt <= now))
                     _releaseWorker = Task.Run(RetryDueReleasesAsync);
+                ScheduleRewardOwnerCheck(now);
             }
             await poll;
             if (!_independentMatchCohorts) await RetryDueReleasesAsync();

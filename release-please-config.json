@@ -6,6 +6,9 @@
   "include-v-in-tag": true,
   "include-component-in-tag": true,
   "separate-pull-requests": false,
+  "versioning": "always-bump-patch",
+  "prerelease": true,
+  "group-pull-request-title-pattern": "chore(${branch}): release patches",
   "bootstrap-sha": "14f61ffd09f3fe6b94a0a37f52b64aebac349544",
   "packages": {
     "horizon": {
@@ -16,14 +19,6 @@
     "gameplay": {
       "release-type": "rust",
       "component": "gameplay"
-    },
-    "charts/mag-recomp-server": {
-      "release-type": "helm",
-      "component": "chart"
-    },
-    "portal": {
-      "release-type": "rust",
-      "component": "portal"
     }
   }
 }

@@ -259,6 +259,13 @@ pub struct IndexedHospital<'a> {
     mount_radii: &'a [f32],
 }
 
+/// How far past the authored radius of a mount point a player may board. A 2.12
+/// client offered it up to 0.4 m past.
+const BOARDING_MARGIN_M: f32 = 1.0;
+/// How high above a player's feet a mount point on the same level may be. The
+/// ground around a bunker is uneven; a floor below is farther down than this.
+const MOUNT_ABOVE_FEET_M: f32 = 2.7;
+
 impl IndexedHospital<'_> {
     /// Original hospital passenger seats use the vehicle transform directly
     /// because the shared empty node name never resolves in these models.
@@ -283,13 +290,26 @@ impl IndexedHospital<'_> {
         })
     }
 
-    pub fn within_mount_range(&self, position: replication::CharacterPosition) -> bool {
+    /// Whether a player with its feet at `position` may board from there: beside
+    /// a mount point, no farther than its authored radius and
+    /// [`BOARDING_MARGIN_M`], and at most [`MOUNT_ABOVE_FEET_M`] below it. With
+    /// the feet above the point (a jump, a crate), they must be within its radius.
+    ///
+    /// The client decides where it offers boarding, by a rule that is not
+    /// known, so this is server policy (docs/domination-runtime.md). It
+    /// only keeps players from boarding from far away or through a floor.
+    pub fn in_boarding_range(&self, position: replication::CharacterPosition) -> bool {
         self.mount_points
             .iter()
             .zip(self.mount_radii)
-            .any(|(at, radius)| {
-                let delta = [position.x - at[0], position.y - at[1], position.z - at[2]];
-                delta.iter().map(|d| d * d).sum::<f32>() <= radius * radius
+            .any(|(&[x, y, z], &radius)| {
+                let beside = (position.x - x).hypot(position.z - z);
+                let above_feet = y - position.y;
+                if above_feet < 0. {
+                    beside.hypot(above_feet) <= radius
+                } else {
+                    beside <= radius + BOARDING_MARGIN_M && above_feet <= MOUNT_ABOVE_FEET_M
+                }
             })
     }
 }
@@ -1549,9 +1569,9 @@ impl<W: Write> Engine<W> {
                 let repair_item = w.catalog.repair().item_id;
                 if (retail_hospital_repair && !self.item_catalog.is_retail_repair_tool(repair_item))
                     || observed.inventory_update_id != handle.update_id
-                    || kit.inventories[usize::from(handle.inventory_index)]
-                        .slots
-                        .get(usize::from(observed.gear_slot))
+                    || kit
+                        .current_inventory()
+                        .and_then(|inventory| inventory.slots.get(usize::from(observed.gear_slot)))
                         .copied()
                         .flatten()
                         != Some(repair_item)
@@ -1764,7 +1784,7 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bunker_team_tests.rs"]
-mod bunker_team_tests;
+pub(crate) mod bunker_team_tests;
 
 #[cfg(test)]
 #[path = "hospital_repair_credit_tests.rs"]

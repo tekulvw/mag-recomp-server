@@ -33,7 +33,7 @@ fn catalog() -> StructureCatalog {
     StructureCatalog::from_value(synthetic_structure_catalog()).unwrap()
 }
 
-pub(super) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> Engine<Vec<u8>> {
+pub(crate) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> Engine<Vec<u8>> {
     let mut engine = engine();
     reserve(&mut engine, 0);
     engine.wire_profile = engine.wire_profiles.profile(20230).unwrap();
@@ -74,6 +74,7 @@ pub(super) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
         handle,
         primary: equipped,
         primary_equipped: true,
+        single: None,
     });
     actor.current_inventory_handle = Some(handle);
     actor.observed_primary = Some(equipped);

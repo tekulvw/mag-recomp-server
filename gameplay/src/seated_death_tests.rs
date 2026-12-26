@@ -234,9 +234,54 @@ mod hospital {
         let record = String::from_utf8_lossy(&engine.writer);
         assert!(!record.contains("bunker_seat_not_owned"));
         assert!(record.contains("\"terminal_exit_replayed\":true"));
-        // Another seat was never this life's seat.
-        request(&mut engine, 0x0217, 11, 1400);
+        // A client that shows another seat of that hospital is still seated
+        // and asks the same way; it gets the same exit.
+        let frames = request(&mut engine, 0x0217, 11, 1400);
+        let wires = frame_wires(&frames);
+        let terminal = terminal_for(wires.iter().map(Vec::as_slice), 0, engine.wire_profile);
+        assert_seated_exit(&terminal);
+        // Another hospital was never this life's vehicle.
+        let mut wire = 0x0217u16.to_be_bytes().to_vec();
+        for word in [0x0d00_0006u32, 12, 0x0380_0000, 90] {
+            wire.extend(word.to_be_bytes());
+        }
+        assert!(dispatch(&mut engine, &wire, 1500).unwrap().is_empty());
         assert!(String::from_utf8_lossy(&engine.writer).contains("bunker_seat_not_owned"));
+    }
+
+    /// See `death_wire_tests`: a world without weapon scavenging keeps this.
+    #[test]
+    fn what_clients_are_sent_at_a_seated_death_stays_as_it_is() {
+        let mut engine = seated(1);
+        let mut log = crate::death_wire_tests::Transcript::default();
+        for (kind, now) in [(0x0215, 1100), (0x0217, 1200)] {
+            for message in request(&mut engine, kind, 12, now) {
+                log.add(
+                    message.player_id,
+                    &protocol::decode_hex(&message.payload_hex),
+                );
+            }
+        }
+        assert_eq!(log.finish(), "3:818b7b1e8617e6d0");
+    }
+
+    #[test]
+    fn peers_see_a_seated_death_as_final_when_it_happens_and_when_it_is_replayed() {
+        let mut engine = seated(1);
+        engine.weapon_scavenge = weapon_scavenge::WeaponScavenge::Prompt;
+        for (kind, now) in [(0x0215, 1100), (0x0217, 1200)] {
+            let frames = frame_wires(&request(&mut engine, kind, 12, now));
+            let profile = engine.wire_profile;
+            let own = terminal_for(frames.iter().map(Vec::as_slice), 0, profile);
+            assert_eq!(own.state.unwrap().user_data, [0; 3]);
+            let split = engine.split_update.as_ref().unwrap();
+            let peer = decode(split.for_player(1), profile).unwrap();
+            assert_eq!(peer.state.unwrap().user_data, [3, 0, 0]);
+            for terminal in [own, peer] {
+                assert_eq!(terminal.position, Some(EXIT));
+                assert_eq!(terminal.bunker, Some((5, 0x105, u16::MAX)));
+            }
+        }
     }
 
     fn owner_tick(engine: &mut Engine<Vec<u8>>, timestamp_ms: u32) -> Vec<OutboundMessage> {
@@ -295,6 +340,39 @@ mod hospital {
             format!("{:?}", actor.spawned_loadout),
             format!("{:?}", Some(full))
         );
+    }
+
+    #[test]
+    fn a_respawn_into_a_hospital_follows_what_is_queued() {
+        let mut engine = seated(1);
+        engine.maximum_players = 2;
+        let profile = engine.wire_profile;
+        // The emplacement's new ownership waits behind this player's death.
+        request(&mut engine, 0x0215, 0, 1100);
+        let actor = engine.active.as_mut().unwrap();
+        let mut queued = actor.pending_shared.clone();
+        assert!(!queued.is_empty());
+        actor.squad_spawn = 1;
+        actor.selected_spawn = Some(protocol::CharacterSpawnSelection {
+            spawn_point_index: 1,
+        });
+        actor.pending_spawn_deadline = Some(Duration::from_millis(1150));
+        for tick in 1200..1210 {
+            let sent = owner_tick(&mut engine, tick);
+            if engine.active.as_ref().unwrap().life.is_alive() {
+                assert!(sent.is_empty(), "{sent:?}");
+                break;
+            }
+        }
+        let actor = engine.active.as_ref().unwrap();
+        assert_eq!(actor.mounted_seat, Some(12));
+        let respawn = actor.spawn_delta.as_ref().unwrap();
+        queued.push_back(respawn.clone());
+        assert_eq!(actor.pending_shared, queued);
+        // Character and bunker, and the kit.
+        let update = ObjectUpdate::decode_with_profile(respawn, profile).unwrap();
+        assert_eq!(update.header.object_type_mask & (1 << 13), 1 << 13);
+        assert!(actor.seat_update_waiting());
     }
 
     #[test]
@@ -363,4 +441,408 @@ fn only_a_downed_seated_human_update_carries_an_exit() {
             .seated_exit
             .is_none()
     );
+}
+
+/// A client on its deploy screen while a player dies in a seat and another
+/// takes it. It is judged by the packets it reads when it is back, in order.
+mod deploy_screen {
+    use super::*;
+    use crate::{
+        acquisition_character_effects::{NativeState, Request, Target},
+        human_kill_reward_tests::combat_items_for_ground_test,
+        spawn_progression::tests::ground_vehicle_runtime::{
+            domination_ground_driver::ready_on_foot, escort_driver_engine,
+        },
+        structures::domination_bunker_seat_tests::occupant_fixture,
+    };
+    use std::collections::BTreeMap;
+
+    /// The state's user data of someone in a seat: family, vehicle, seat.
+    type Seat = [u8; 3];
+
+    fn actor(engine: &Engine<Vec<u8>>, player: u16) -> &Active {
+        engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|a| a.reservation.player == player)
+            .unwrap()
+    }
+
+    fn actor_mut(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut Active {
+        engine
+            .active
+            .iter_mut()
+            .chain(engine.peers.values_mut())
+            .find(|a| a.reservation.player == player)
+            .unwrap()
+    }
+
+    /// Players 0 to 2, alive on foot with nothing waiting for them.
+    fn humans() -> Engine<Vec<u8>> {
+        let mut engine = crate::human_kill_reward_tests::fixture();
+        spawn_progression::reserve(&mut engine, 2);
+        let onlooker = engine.active.as_mut().unwrap();
+        spawn_progression::ready(onlooker);
+        onlooker.life = CharacterLife::Alive {
+            generation: 1,
+            health_quarter_points: 400,
+        };
+        for player in 0..3 {
+            actor_mut(&mut engine, player).pending_shared.clear();
+        }
+        engine
+    }
+
+    /// Read what `player` was `sent` and what waits for it. Its client showed
+    /// `seats` before.
+    fn read(
+        engine: &Engine<Vec<u8>>,
+        sent: &[OutboundMessage],
+        player: u16,
+        mut seats: BTreeMap<u16, Seat>,
+    ) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let client = actor(engine, player);
+        assert!(!client.replication_backlogged);
+        let sent = sent.iter().filter(|frame| frame.player_id == player);
+        for update in sent
+            .map(|frame| protocol::decode_hex(&frame.payload_hex))
+            .chain(client.pending_shared.iter().cloned())
+            .filter_map(|wire| decode(&wire, engine.wire_profile))
+        {
+            let Some(state) = update.state else { continue };
+            if state.state != 14 {
+                seats.remove(&update.character);
+                continue;
+            }
+            let there = seats.values().any(|seat| *seat == state.user_data);
+            seats.insert(update.character, state.user_data);
+            if there {
+                wrong.push(format!("two in one seat: {seats:?}"));
+            }
+        }
+        wrong.push(format!("{seats:?}"));
+        wrong
+    }
+
+    /// The world deals `player` a lethal volume.
+    fn dies(engine: &mut Engine<Vec<u8>>, player: u16) {
+        let character_id = 0x0380_0000 | u32::from(player);
+        let CharacterLife::Alive { generation, .. } = actor_mut(engine, player).life else {
+            panic!("not alive");
+        };
+        let state = NativeState {
+            invulnerability: Some(0),
+            associated_vehicle: Some(protocol::VictimWasMounted::AssociatedVehicle),
+        };
+        let mut native = BTreeMap::from([(character_id, state)]);
+        let target = Target {
+            character_id,
+            generation,
+            world: 1,
+        };
+        let lethal = Request::VolumeLethal {
+            victim_vector: [0., 1., 0.],
+        };
+        let candidate = engine
+            .prepare_acquisition_character_effects(
+                &[(target, lethal)],
+                &native,
+                Duration::from_millis(400),
+            )
+            .unwrap();
+        engine
+            .install_acquisition_character_effects(candidate, &mut native)
+            .unwrap();
+        assert!(!actor_mut(engine, player).life.is_alive());
+    }
+
+    /// `player` asks for the seat, relayed to everyone as the engine does.
+    /// Returns what everyone was sent.
+    fn board(
+        engine: &mut Engine<Vec<u8>>,
+        player: u16,
+        vehicle: u32,
+        seat: u32,
+    ) -> Vec<OutboundMessage> {
+        let mut wire = 0x0216u16.to_be_bytes().to_vec();
+        for word in [vehicle, seat, 0x0380_0000 | u32::from(player)] {
+            wire.extend(word.to_be_bytes());
+        }
+        let event = crate::Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-seat-event".into(),
+            reservation_id: actor(engine, player).reservation.id.clone(),
+            world_id: 1,
+            player_id: player,
+            transport: Transport::Udp,
+            direction: Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: protocol::encode_hex(&wire),
+        };
+        let response = engine.handle(event, Duration::from_millis(500), 1);
+        assert!(response.ok, "{:?}", response.error);
+        assert!(actor_mut(engine, player).is_mounted());
+        response.messages
+    }
+
+    const VICTIM: u16 = 3;
+    const SECOND: u16 = 4;
+    const NEXT: u16 = 9;
+    const AWAY: u16 = 10;
+    const READY: u16 = 11;
+
+    /// Vehicle 4 with `crew` (player, seat), NEXT and READY on foot, and AWAY
+    /// on its deploy screen.
+    fn crewed_vehicle(crew: &[(u16, u8)]) -> Engine<Vec<u8>> {
+        let mut engine = escort_driver_engine();
+        for player in [SECOND, NEXT, AWAY, READY] {
+            ready_on_foot(&mut engine, player, u64::from(player) + 2);
+        }
+        engine.item_catalog = combat_items_for_ground_test(0.);
+        let items = engine.item_catalog.clone();
+        for &(player, seat) in crew {
+            // Dressed so that it can be hurt.
+            let member = actor_mut(&mut engine, player);
+            let character = &member.reservation.character;
+            let mut kit = character
+                .replication_loadout(&items, 0, member.wire_profile)
+                .unwrap();
+            kit.inventories[0].slots[12] = Some(3);
+            member.spawned_loadout = Some(kit);
+            member.current_inventory_handle = Some(replication::InventoryHandle {
+                update_id: 1,
+                inventory_index: 0,
+            });
+            member.ground_seat = Some(ground_seats::PassengerSeat {
+                vehicle_index: 4,
+                seat,
+            });
+        }
+        for player in [AWAY, READY] {
+            actor_mut(&mut engine, player).pending_shared.clear();
+        }
+        actor_mut(&mut engine, AWAY).ready_for_updates = false;
+        engine
+    }
+
+    #[test]
+    fn a_vehicle_seat_is_never_shown_with_the_dead_and_the_next_in_it() {
+        let mut engine = crewed_vehicle(&[(VICTIM, 2)]);
+        dies(&mut engine, VICTIM);
+        let sent = board(&mut engine, NEXT, 0x0100_0004, 2);
+        let before = BTreeMap::from([(VICTIM, [1, 4, 2])]);
+        for player in [READY, AWAY] {
+            assert_eq!(
+                read(&engine, &sent, player, before.clone()),
+                ["{9: [1, 4, 2]}"],
+                "{player}"
+            );
+        }
+    }
+
+    /// The client gets it all, in order, when it is back. Two deaths of one tick
+    /// may be joined into one update.
+    #[test]
+    fn a_returning_client_is_sent_the_deaths_and_then_the_next_in_the_seat() {
+        for coalesce in [false, true] {
+            let mut engine = crewed_vehicle(&[(VICTIM, 2), (SECOND, 3)]);
+            engine.coalesce_character_replication = coalesce;
+            dies(&mut engine, VICTIM);
+            dies(&mut engine, SECOND);
+            board(&mut engine, NEXT, 0x0100_0004, 2);
+            assert_eq!(actor(&engine, AWAY).state_frames.len(), 2);
+            actor_mut(&mut engine, AWAY).ready_for_updates = true;
+            let sent = engine.drain_shared(Vec::new(), 1).unwrap();
+            let sent = frame_wires(
+                &sent
+                    .into_iter()
+                    .filter(|frame| frame.player_id == AWAY)
+                    .collect::<Vec<_>>(),
+            );
+            let characters: Vec<_> = sent
+                .iter()
+                .map(|wire| character_coalescing::objects(wire, engine.wire_profile).unwrap())
+                .collect();
+            let expected = if coalesce {
+                vec![vec![VICTIM, SECOND], vec![NEXT]]
+            } else {
+                vec![vec![VICTIM], vec![SECOND], vec![NEXT]]
+            };
+            assert_eq!(characters, expected);
+            let last = decode(sent.last().unwrap(), engine.wire_profile).unwrap();
+            assert_eq!(last.state.unwrap().user_data, [1, 4, 2]);
+            let client = actor(&engine, AWAY);
+            assert!(client.pending_shared.is_empty() && client.state_frames.is_empty());
+            assert!(!client.replication_backlogged);
+        }
+    }
+
+    /// Someone in seat 12 of bunker 5, player 2 of its side right beside it,
+    /// and players 3 and 4. Returns the occupant.
+    fn crewed_bunker() -> (Engine<Vec<u8>>, u16) {
+        const BESIDE: u16 = 2;
+        let (mut engine, _) = occupant_fixture();
+        let victim = engine.active.as_ref().unwrap().reservation.player;
+        for player in [BESIDE, 3, 4] {
+            spawn_progression::reserve(&mut engine, player);
+            let actor = actor_mut(&mut engine, player);
+            spawn_progression::ready(actor);
+            actor.pending_shared.clear();
+        }
+        let bunker = engine.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+        let (team, faction) = (bunker.team, bunker.faction);
+        let spawns = engine.spawn_catalog.as_ref().unwrap();
+        let side = std::sync::Arc::new(spawns.for_squad(16 * u16::from(team)).unwrap());
+        let next = actor_mut(&mut engine, BESIDE);
+        let beside = replication::CharacterPosition {
+            x: 1.,
+            y: 0.,
+            z: 0.,
+        };
+        next.tracking
+            .server_position(beside, player_tracking::PositionOrigin::ServerSpawn, 0);
+        next.life = CharacterLife::Alive {
+            generation: 1,
+            health_quarter_points: 400,
+        };
+        next.outbound_sequence = 4;
+        next.squad_catalog = side;
+        next.reservation.character.faction = faction;
+        assert_eq!(next.team(), team);
+        (engine, victim)
+    }
+
+    #[test]
+    fn a_bunker_seat_is_never_shown_with_the_dead_and_the_next_in_it() {
+        const NEXT: u16 = 2;
+        const AWAY: u16 = 3;
+        const READY: u16 = 4;
+        let (mut engine, victim) = crewed_bunker();
+        actor_mut(&mut engine, AWAY).ready_for_updates = false;
+        dies(&mut engine, victim);
+        let sent = board(&mut engine, NEXT, 0x0d00_0005, 12);
+        let before = BTreeMap::from([(victim, [13, 5, 12])]);
+        for player in [READY, AWAY] {
+            assert_eq!(
+                read(&engine, &sent, player, before.clone()),
+                ["{2: [13, 5, 12]}"],
+                "{player}"
+            );
+        }
+    }
+
+    /// The bunker's owner as `player`'s client has it after all that it was
+    /// `sent` and that waits for it.
+    fn last_owner(engine: &Engine<Vec<u8>>, sent: &[OutboundMessage], player: u16) -> u16 {
+        sent.iter()
+            .filter(|frame| frame.player_id == player)
+            .map(|frame| protocol::decode_hex(&frame.payload_hex))
+            .chain(actor(engine, player).pending_shared.iter().cloned())
+            .filter_map(|wire| decode(&wire, engine.wire_profile)?.bunker)
+            .next_back()
+            .unwrap()
+            .1
+    }
+
+    /// A client that is back takes the seat while the death of the one before it
+    /// still waits in its queue.
+    #[test]
+    fn a_returning_client_that_boards_is_first_told_that_the_seat_is_free() {
+        const NEXT: u16 = 2;
+        const READY: u16 = 4;
+        let (mut engine, victim) = crewed_bunker();
+        actor_mut(&mut engine, NEXT).ready_for_updates = false;
+        dies(&mut engine, victim);
+        actor_mut(&mut engine, NEXT).ready_for_updates = true;
+        assert_eq!(actor(&engine, NEXT).pending_shared.len(), 1);
+        let sent = board(&mut engine, NEXT, 0x0d00_0005, 12);
+        let before = BTreeMap::from([(victim, [13, 5, 12])]);
+        for player in [READY, NEXT] {
+            assert_eq!(
+                read(&engine, &sent, player, before.clone()),
+                ["{2: [13, 5, 12]}"],
+                "{player}"
+            );
+            assert_eq!(last_owner(&engine, &sent, player), NEXT, "{player}");
+        }
+        // The answer to its request is in the reply to it.
+        assert!(actor(&engine, NEXT).pending_shared.is_empty());
+    }
+
+    /// What it does not need to know is still not queued for it.
+    #[test]
+    fn a_death_on_foot_is_not_queued_for_a_client_that_is_away() {
+        const AWAY: u16 = 2;
+        let mut engine = humans();
+        actor_mut(&mut engine, AWAY).ready_for_updates = false;
+        dies(&mut engine, 0);
+        assert!(actor_mut(&mut engine, AWAY).pending_shared.is_empty());
+        assert_eq!(actor_mut(&mut engine, 1).pending_shared.len(), 1);
+    }
+
+    /// Player 0 in a bunker seat, and player 2 on its deploy screen.
+    fn one_away() -> Engine<Vec<u8>> {
+        let mut engine = humans();
+        engine.bunker_world = occupant_fixture().0.bunker_world.take();
+        let victim = actor_mut(&mut engine, 0);
+        (victim.mounted_bunker, victim.mounted_seat) = (Some(5), Some(12));
+        actor_mut(&mut engine, 2).ready_for_updates = false;
+        engine
+    }
+
+    /// With weapon scavenging on, it also learns that the death is final, and
+    /// the dead player's own client is still not told.
+    #[test]
+    fn a_client_that_is_away_learns_that_a_seated_death_is_final() {
+        let mut engine = one_away();
+        engine.weapon_scavenge = weapon_scavenge::WeaponScavenge::Prompt;
+        dies(&mut engine, 0);
+        for (player, stage) in [(0, 0), (1, 3), (2, 3)] {
+            let queue = &actor(&engine, player).pending_shared;
+            assert_eq!(queue.len(), 1, "{player}");
+            let state = decode(&queue[0], engine.wire_profile).unwrap().state;
+            assert_eq!(state.unwrap().user_data, [stage, 0, 0], "{player}");
+        }
+    }
+
+    /// Nor does it disconnect one whose bounded queue is full, or keep a rocket
+    /// from being told to everyone.
+    #[test]
+    fn a_seated_death_does_not_fill_the_queue_of_a_client_that_is_away() {
+        let mut engine = one_away();
+        let away = actor_mut(&mut engine, 2);
+        while away.ordinary_shared_len() < away.shared_queue_limit - 1 {
+            away.queue_shared(vec![0]);
+        }
+        dies(&mut engine, 0);
+        let away = actor_mut(&mut engine, 2);
+        assert!(!away.replication_backlogged);
+        assert_eq!(away.pending_shared.len(), away.shared_queue_limit);
+        assert_eq!(away.ordinary_shared_len(), away.shared_queue_limit - 1);
+        let nothing = engine
+            .prepare_acquisition_character_effects(
+                &[],
+                &BTreeMap::new(),
+                Duration::from_millis(500),
+            )
+            .unwrap();
+        assert_eq!(nothing.check_extra_shared(&engine, 1, 1), Ok(()));
+        assert!(nothing.check_extra_shared(&engine, 1, 2).is_err());
+    }
+
+    /// A death in work that is then dropped leaves nothing in its queue.
+    #[test]
+    fn a_seated_death_that_is_rolled_back_is_not_queued() {
+        let mut engine = one_away();
+        let before = engine.character_effect_savepoint();
+        dies(&mut engine, 0);
+        assert_eq!(actor_mut(&mut engine, 2).pending_shared.len(), 1);
+        engine.restore_character_effect_savepoint(before).unwrap();
+        assert!(actor_mut(&mut engine, 0).is_mounted());
+        let away = actor_mut(&mut engine, 2);
+        assert!(away.pending_shared.is_empty() && away.state_frames.is_empty());
+    }
 }

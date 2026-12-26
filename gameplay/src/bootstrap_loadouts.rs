@@ -132,6 +132,7 @@ impl BootstrapLoadouts {
                 reloading: false,
             },
             primary_equipped: true,
+            single: None,
         })
     }
 }

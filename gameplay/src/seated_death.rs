@@ -19,21 +19,27 @@ pub(crate) enum SeatIdentity {
 }
 
 impl SeatIdentity {
-    /// Whether a dismount request names this seat.
-    pub(crate) fn matches(self, request: &protocol::DismountSeat) -> bool {
+    /// Whether a dismount request names the vehicle this seat is in. The seat
+    /// number is not compared: a client may show another seat than the server
+    /// holds, and must still get out.
+    pub(crate) fn in_vehicle_of(self, request: &protocol::DismountSeat) -> bool {
         match self {
-            Self::Bunker { index, seat } => {
+            Self::Bunker { index, .. } => {
                 request.vehicle_id == 0x0d00_0000 | u32::from(index.unwrap_or(0))
-                    && request.seat_id == u32::from(seat)
             }
-            Self::Ground(seat) => {
-                request.vehicle_id == 0x0100_0000 | u32::from(seat.vehicle_index)
-                    && request.seat_id == u32::from(seat.seat)
-            }
+            Self::Ground(seat) => request.vehicle_id == 0x0100_0000 | u32::from(seat.vehicle_index),
             Self::Helo(seat) => {
                 request.vehicle_id & 0xff7f_ffff == 0x0200_0000 | u32::from(seat.object_index)
-                    && request.seat_id == u32::from(seat.seat)
             }
+        }
+    }
+
+    /// The seat number within the vehicle.
+    pub(crate) fn number(self) -> u8 {
+        match self {
+            Self::Bunker { seat, .. } => seat,
+            Self::Ground(seat) => seat.seat,
+            Self::Helo(seat) => seat.seat,
         }
     }
 }
@@ -68,7 +74,7 @@ impl Active {
 }
 
 impl<W: Write> Engine<W> {
-    fn actor_for_character(&self, character_id: u32) -> Option<&Active> {
+    pub(crate) fn actor_for_character(&self, character_id: u32) -> Option<&Active> {
         if character_id >> 16 != 0x0380 {
             return None;
         }
@@ -112,6 +118,11 @@ impl<W: Write> Engine<W> {
                 bunker_ownership = Some((index, self.bunker_ownership_after(index, player, None)));
                 self.current_bunker_exit(index, player, u32::MAX)
                     .ok()
+                    // A body stays at its bunker.
+                    .filter(|qualified| {
+                        qualified.fallback != Some(bunker_seats::ALTERNATE_INSERTION)
+                    })
+                    .map(|qualified| qualified.exit)
                     .or_else(|| {
                         self.bunker_world
                             .as_ref()?
@@ -190,19 +201,20 @@ impl<W: Write> Engine<W> {
         damage: replication::CharacterDamage,
         downed: bool,
     ) -> replication::CharacterDamageUpdate {
-        let seated_exit = downed
+        let human = downed
             .then(|| self.actor_for_character(0x0380_0000 | u32::from(object_index)))
-            .flatten()
-            .and_then(|actor| self.seated_death_exit(actor));
+            .flatten();
+        let seated_exit = human.and_then(|actor| self.seated_death_exit(actor));
+        // A human's update is in its own client's form here;
+        // `character_packets` adds the one for the other clients.
+        let mark = self.marks_final_deaths() && human.is_none();
         replication::CharacterDamageUpdate {
             sequence,
             timestamp_ms,
             object_index,
             damage,
-            forced_state: downed.then_some(replication::CharacterState {
-                state: 7,
-                stance: 0,
-                user_data: [0; 3],
+            forced_state: downed.then(|| {
+                weapon_scavenge::death_state(mark, weapon_scavenge::finally_dead(&damage))
             }),
             seated_exit,
         }

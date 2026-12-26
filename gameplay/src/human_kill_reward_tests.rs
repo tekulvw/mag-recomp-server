@@ -821,7 +821,7 @@ fn saved_armor_edit_does_not_remove_current_life_damage_authority() {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum PrimaryAttachment {
+pub(crate) enum PrimaryAttachment {
     Compatible,
     Incompatible,
     Replacement,
@@ -861,7 +861,7 @@ fn primary_attachment_hit_fixture(
     )
 }
 
-fn attachment_hit_fixture(
+pub(crate) fn attachment_hit_fixture(
     attachments: &[(usize, &str)],
     attachment: PrimaryAttachment,
     category: &str,

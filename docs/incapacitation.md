@@ -301,3 +301,109 @@ A lab check should confirm the client side: be downed by a bot while holding a
 capture, and check that the client stays on the downed screen and sends no
 further hits. A living actor that is not in the game or not on foot still gets
 a `Nak` for a release.
+
+## Taking a dead character's weapon
+
+In retail a player can take the primary weapon of a dead enemy: the player's
+own primary stays with the body. The worker's environment variable
+`MAG_GAMEPLAY_WEAPON_SCAVENGE` turns this on in two steps, for application
+20231 only:
+
+| Value | Effect |
+| --- | --- |
+| Unset, empty or `0` | Off: the worker sends the same bytes as before the feature |
+| `prompt` | The other clients learn which characters are finally dead, so that they offer the weapon, and the worker records who asks for one. Nobody gets one |
+| `swap` | As `prompt`, and a request exchanges the two weapons |
+
+Any other value refuses startup (`invalid_weapon_scavenge`). Where it is on, the
+`match_configured` record has `weapon_scavenge` with the value. The Helm chart
+has no value for it, so a deployment adds the variable to the gameplay container
+itself.
+
+A real v1.0 client has shown the prompt with the right weapon name, taken a
+weapon and taken its own back, with the right ammunition, firing and reloading,
+and had its loadout's own rifle again after death. The prompt worked with the
+keyboard and with a controller. Not seen with a real client: how a swap looks to
+another player, and the body of someone killed by an explosion.
+
+Known limits and open questions:
+
+- It is not known whether a body at stage 3 disappears sooner than one at
+  stage 0.
+- It is not known how the client shows a weapon model of another faction in a
+  character's hands.
+
+**The death stage.** The first of the three user-data bytes of the death state
+(7) is the stage of the death. The client offers the weapon only of another
+character at stage 3. Without the setting the worker always sends stage 0. With
+it, a character that nobody can revive any more goes out at stage 3, with 0 in
+the other two bytes:
+
+| Character | Other clients | Its own client |
+| --- | --- | --- |
+| Downed, human or bot | Stage 0, as without the setting. While a human is downed, its own client's reports are passed on as before | Unchanged |
+| Killed outright, finished while downed, or giving up | Stage 3 | Unchanged (stage 0) |
+| Downed time over | State 7 at stage 3 in the same update as the health field; without the setting the health field goes out alone | Unchanged (the health field alone) |
+| Finally dead when another client joins | Stage 3 in its snapshot | - |
+
+A player's own client never gets stage 3 from the worker: a late one could reach
+it after its respawn, and what it does then is not known. Revival, respawn, the
+exit from a seat at death, fall damage and position corrections do not change.
+
+**The request.** The client asks with message `0x021E`: one big-endian u16, the
+Character index of the corpse. It never gets a reply. With `prompt` the worker
+changes nothing and writes a `weapon_scavenge_requested` record with the looter
+(alive, downed or dead; seated; team; primary item), the corpse (human or bot;
+alive, downed or dead; same team; primary item; `dead_for_ms`, known for bots
+only), the distance and height difference in metres (corpse minus looter), and
+null for `corpse` when no character has that index. Each player gets at most one
+record per 500 ms; the next one says how many were left out
+(`dropped_since_last_record`). A request of any other size is an ordinary event
+decoded as `malformed` (`invalid_weapon_scavenge_length`). With the setting off,
+`0x021E` stays an event of `unknown` type.
+
+**The swap.** With `swap` the worker checks, in this order, and refuses with the
+first reason that applies:
+
+| `refused` | Meaning |
+| --- | --- |
+| `no_such_character` | Nobody has that index (any more) |
+| `body_not_finally_dead` | Alive again, or only downed |
+| `same_team` | Not an enemy |
+| `body_without_primary` | The body has no primary weapon |
+| `match_not_running` | Before the start or after the end of the match |
+| `looter_not_alive`, `looter_mounted`, `looter_without_primary` | The player is downed or dead, sits in a vehicle or turret, or has no primary to leave |
+| `position_unknown`, `too_far` | More than 5 m sideways or 3 m in height. The client measures to the falling body, not to the reported position |
+| `too_soon` | Less than 0.8 s since this player's last swap (the client waits 1 s) |
+| `no_weapon_rules` | The worker has no damage rules for that weapon or one of its attachments; `weapon_rules` says which rule refused. The player would get a gun that does no damage |
+
+A refusal changes nothing and sends nothing. It is the
+`weapon_scavenge_requested` record above with `refused`, under the same limit.
+
+Otherwise both characters get a single inventory: a copy of what they carry,
+with the primary weapon and its attachments (slots 0 and 14 to 17) exchanged.
+Their inventory handle selects it (index 5) with the next update ID; 0 is
+skipped. Both characters' single inventory and handle (Character fields 16 and
+17) go to every client, the two players' own included, in one update per
+character. The weapon in hand (field 11) is not sent, because that would empty
+the player's reserve ammunition. A client that joins later gets the single
+inventories in its snapshots. The body can be used again, by the same player or
+by another one.
+
+A new life must not overtake a swap that still waits to be sent, or the client
+would go back to the exchanged weapon. The respawn update of a player with a
+waiting swap therefore joins the same queue behind it.
+
+Every swap gives a full weapon: the worker sets its own magazine count to full
+and starts underbarrel launcher rounds afresh. Hits, kill notices, armor,
+healing, repairs and resupply read the inventory the handle selects. The
+player's reports may still name the old update ID for a moment. Their movement
+counts, their weapon fields are dropped, and there is no correction.
+
+A new life starts with the chosen loadout, or for a bot with its own kit, under
+a new update ID. Nothing is saved. Bots take no weapons.
+
+Each swap writes a `weapon_scavenged` record: `player_id`, `corpse_index`,
+`corpse_kind` (`human` or `bot`), `taken_item`, `left_item`, both new update IDs
+(`looter_update_id`, `corpse_update_id`), `distance_m` and
+`height_difference_m`.
