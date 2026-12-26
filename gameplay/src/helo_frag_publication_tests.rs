@@ -94,9 +94,24 @@ fn helo_frag_publication_requires_same_world_ready_creation() {
             .pending_shared
             .contains(&packet)
     );
-    for id in [precreation, loading, uninitialized, other_world] {
-        assert!(!engine.peers[&id].pending_shared.contains(&packet), "{id}");
+    for id in [&precreation, &loading, &uninitialized, &other_world] {
+        assert!(!engine.peers[id].pending_shared.contains(&packet), "{id}");
     }
+    // Only the one that holds the helicopters and is away gets it later.
+    assert_eq!(engine.peers[&loading].missed_helo_damage, [0].into());
+    for id in [&ready, &precreation, &uninitialized, &other_world] {
+        assert!(engine.peers[id].missed_helo_damage.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn helo_frag_publication_legacy_reaches_a_client_on_its_deploy_screen_later() {
+    let mut engine = frag_fixture(false);
+    let away = add_peer(&mut engine, "legacy-away", 1, true, false);
+    let packet = publish(&mut engine, false);
+    let away = &engine.peers[&away];
+    assert!(!away.pending_shared.contains(&packet));
+    assert_eq!(away.missed_helo_damage, [0].into());
 }
 
 #[test]

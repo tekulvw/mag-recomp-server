@@ -370,17 +370,9 @@ fn domination_apc_driver_dynamics_roll_back_on_record_failure() {
     assert_eq!(engine.ground_driver_owner(8), Some(0));
 }
 
-#[test]
-fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
-    use crate::{
-        acquisition_ground_effects::GroundFrame,
-        acquisition_ground_runtime::{Capabilities, Destruction},
-        acquisition_vehicle_waves::VehicleWaves,
-        domination_structural_world::{BlastCollision, SequenceCollisionState},
-    };
-
+/// Player 0 on foot, in a world whose vehicles can be destroyed.
+fn destructible_driver_engine() -> Engine<Vec<u8>> {
     let mut engine = driver_engine(0);
-    let profile = engine.wire_profile;
     let spawn_hash = engine
         .spawn_catalog
         .as_ref()
@@ -406,7 +398,17 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
     loadout.inventories[0].slots[12] = Some(3);
     actor.current_inventory_handle = Some(loadout.handle);
     actor.spawned_loadout = Some(loadout);
-    assert!(!ground_seat_event(&mut engine, true, 0x0100_0000, 0, 0, 20).is_empty());
+    engine
+}
+
+/// Destroys APC 0 with its occupants, and returns the update it sends.
+fn destroy_apc(engine: &mut Engine<Vec<u8>>, now_ms: u64) -> Vec<u8> {
+    use crate::{
+        acquisition_ground_effects::GroundFrame,
+        acquisition_ground_runtime::{Capabilities, Destruction},
+        acquisition_vehicle_waves::VehicleWaves,
+        domination_structural_world::{BlastCollision, SequenceCollisionState},
+    };
 
     let mut ground = engine.ground_runtime.clone().unwrap();
     let key = ground.get(0).unwrap().key;
@@ -425,7 +427,7 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
         )
         .unwrap();
     ground.apply_lethal(key, u32::MAX, true).unwrap();
-    let now = Duration::from_millis(30);
+    let now = Duration::from_millis(now_ms);
     let mut waves = VehicleWaves::start(0, [100, 100]).unwrap();
     let mut changes = std::collections::BTreeMap::new();
     let mut native = engine.owned_acquisition_characters();
@@ -458,12 +460,30 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
         .encode_ground_changes(&ground, &changes, now)
         .unwrap()
         .unwrap();
+    engine.ground_runtime = Some(ground);
+    wire
+}
+
+#[test]
+fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
+    let mut engine = destructible_driver_engine();
+    let profile = engine.wire_profile;
+    assert!(!ground_seat_event(&mut engine, true, 0x0100_0000, 0, 0, 20).is_empty());
+    let wire = destroy_apc(&mut engine, 30);
     assert_eq!(
         ownership_field(&wire, profile, 0),
         u32::from(ground_vehicles::SERVER_OWNER)
     );
-    assert_eq!(ground.get(0).unwrap().state, 5);
-    engine.ground_runtime = Some(ground);
+    assert_eq!(
+        engine
+            .ground_runtime
+            .as_ref()
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .state,
+        5
+    );
     assert_eq!(engine.ground_driver_owner(0), None);
     assert!(!engine.active.as_ref().unwrap().life.is_alive());
     assert!(engine.active.as_ref().unwrap().ground_seat.is_none());
@@ -587,6 +607,67 @@ fn a_destroyed_apc_kills_the_bots_at_its_wheel_and_gun_and_its_passenger() {
     assert_eq!(sight.wheel_and_gun(0, 0), (Some(0x105), Some(u16::MAX)));
 }
 
+/// A client that has none of the creation list yet is sent the driver taking the
+/// APC and driving it off by the relays, and its loss and return as broadcasts.
+#[test]
+fn a_joiner_does_not_keep_the_driver_or_the_place_of_an_apc_that_was_lost() {
+    let mut engine = destructible_driver_engine();
+    let profile = engine.wire_profile;
+    let start = engine.current_ground_vehicle(0).unwrap().position.x;
+    reserve_faction(&mut engine, 1, 1);
+    ready(engine.active.as_mut().unwrap());
+    engine.active.as_mut().unwrap().pending_shared.clear();
+    focus(&mut engine, 0);
+
+    let actor = engine.active.as_ref().unwrap();
+    let mut mount = 0x0216u16.to_be_bytes().to_vec();
+    for value in [0x0100_0000u32, 0, 0x0380_0000] {
+        mount.extend(value.to_be_bytes());
+    }
+    let request = Request::Event {
+        v: BRIDGE_VERSION,
+        request_id: "synthetic-driver-mount".into(),
+        reservation_id: actor.reservation.id.clone(),
+        world_id: actor.reservation.world,
+        player_id: 0,
+        transport: Transport::Udp,
+        direction: Direction::ClientToServer,
+        rt_type: 0x3d,
+        plugin_id: Some(1),
+        payload_hex: protocol::encode_hex(&mount),
+    };
+    let response = engine.handle(request, Duration::from_millis(20), 1);
+    assert!(response.ok, "{:?}", response.error);
+    assert_eq!(engine.ground_driver_owner(0), Some(0));
+    focus(&mut engine, 0);
+    dispatch(&mut engine, &ground_driver_relay(profile, 0, 20, 3232), 120).unwrap();
+    assert_ne!(engine.current_ground_vehicle(0).unwrap().position.x, start);
+    let queued = engine.peers["synthetic-reservation-0001"]
+        .pending_shared
+        .len();
+    assert!(queued >= 2, "{queued}");
+
+    let lost = destroy_apc(&mut engine, 130);
+    engine.broadcast_ground_packet(lost);
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let vehicle = ground.get(0).unwrap();
+    let (key, mut pose) = (vehicle.key, vehicle.pose);
+    pose.position.x = start;
+    ground.force_pose(key, pose).unwrap();
+    let back = engine
+        .encode_ground_changes(
+            engine.ground_runtime.as_ref().unwrap(),
+            &[(0, (1 << 25) | (1 << 26))].into(),
+            Duration::from_millis(140),
+        )
+        .unwrap()
+        .unwrap();
+    engine.broadcast_ground_packet(back);
+
+    focus(&mut engine, 1);
+    assert!(super::ground_deploy_screen::assert_ends_on_the_current_state(&mut engine, 0, 200) > 0);
+}
+
 /// SYNTHETIC: APC 0 is the spawn point of squad 1 only; every other squad,
 /// including squad 0 where the first human lands, uses APC 1.
 pub(crate) fn squad_owned_apc_engine() -> Engine<Vec<u8>> {
@@ -687,6 +768,244 @@ fn an_apc_that_no_squad_spawns_at_seats_anyone_on_its_side() {
             .unwrap()
             .vehicle_index,
         2
+    );
+}
+
+/// One client packet through the whole request path, where shared packets are
+/// relayed to the other players.
+fn client_packet(
+    engine: &mut Engine<Vec<u8>>,
+    player: u16,
+    wire: &[u8],
+    now_ms: u64,
+) -> Vec<OutboundMessage> {
+    let response = engine.handle(
+        Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: format!("synthetic-packet-{player}-{now_ms}"),
+            reservation_id: format!("synthetic-reservation-{player:04}"),
+            world_id: 1,
+            player_id: player,
+            transport: Transport::Udp,
+            direction: Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: protocol::encode_hex(wire),
+        },
+        Duration::from_millis(now_ms),
+        1,
+    );
+    assert!(response.ok, "{:?}", response.error);
+    response.messages
+}
+
+/// The object updates in a response for one recipient, in order.
+fn updates(messages: &[OutboundMessage], id: &str) -> Vec<Vec<u8>> {
+    messages
+        .iter()
+        .filter(|message| message.reservation_id == id)
+        .map(|message| protocol::decode_hex(&message.payload_hex))
+        .filter(|wire| wire.starts_with(&[0, 8]))
+        .collect()
+}
+
+fn masks(updates: &[Vec<u8>], profile: wire_profile::WireProfile) -> Vec<u32> {
+    updates
+        .iter()
+        .map(|wire| {
+            ObjectUpdate::decode_with_profile(wire, profile)
+                .unwrap()
+                .header
+                .object_type_mask
+        })
+        .collect()
+}
+
+/// The 2.12 updates a client gets for these, with every vehicle family sent:
+/// their object type masks, and whether they create Turrets.
+fn sent_212(updates: &[Vec<u8>]) -> (Vec<u32>, bool) {
+    use crate::protocol_v212::{
+        OptIn,
+        live::{Dialect, LiveConfig},
+    };
+    let dialect = Dialect::new(
+        OptIn::from_value(Some("1")).unwrap(),
+        LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .unwrap(),
+    );
+    let mut masks = Vec::new();
+    let mut turrets_created = false;
+    for update in updates {
+        let sent = dialect.outbound(update);
+        turrets_created |= sent.notes.contains(&"v212_turret_created_first");
+        // The 23-bit object type mask follows the 96-bit header start.
+        masks.extend(
+            sent.messages
+                .iter()
+                .map(|wire| u32::from_be_bytes([0, wire[12], wire[13], wire[14]]) >> 1),
+        );
+    }
+    (masks, turrets_created)
+}
+
+/// A joiner on its first update, before any of its creation lists.
+fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
+    reserve_faction(engine, player, 1);
+    let joiner = engine.active.as_mut().unwrap();
+    ready(joiner);
+    joiner.life = CharacterLife::Alive {
+        generation: 1,
+        health_quarter_points: 400,
+    };
+}
+
+fn empty_update(profile: wire_profile::WireProfile, sequence: u32, timestamp_ms: u32) -> Vec<u8> {
+    ObjectUpdate {
+        header: UpdateHeader {
+            sequence,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 0,
+            timestamp_ms,
+        },
+        wire: &[],
+    }
+    .encode_empty_with_profile(profile)
+    .unwrap()
+}
+
+/// A joiner's ground vehicle list is a creation (`active` with a type token).
+/// A second creation makes a 2.12 client destroy and rebuild its vehicles, and
+/// it deletes guns of bunkers that are not rebuilt. A driver's vehicle is put
+/// back where the server last had it. Later vehicle updates stay shared.
+#[test]
+fn a_joiners_ground_vehicle_creation_is_not_sent_to_a_bunker_gunner_or_a_driver() {
+    const GUNNER: &str = "synthetic-reservation-0000";
+    const DRIVER: &str = "synthetic-reservation-0001";
+    const JOINER: &str = "synthetic-reservation-0002";
+    let mut engine = driver_engine(0);
+    let profile = engine.wire_profile;
+    ready_on_foot(&mut engine, 0, 10);
+    let gunner = engine.active.as_mut().unwrap();
+    gunner.mounted_bunker = Some(0);
+    gunner.mounted_seat = Some(0);
+    ready_on_foot(&mut engine, 1, 20);
+    engine.active.as_mut().unwrap().tracking.server_position(
+        CharacterPosition {
+            x: 100.,
+            y: 3.,
+            z: 100.,
+        },
+        player_tracking::PositionOrigin::ServerSpawn,
+        760,
+    );
+    assert!(!ground_seat_event(&mut engine, true, 0x0100_0000, 0, 1, 770).is_empty());
+    assert_eq!(engine.ground_driver_owner(0), Some(1));
+
+    // Settle what the two are still owed before the join.
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.pending_shared.clear();
+    }
+
+    joining(&mut engine, 2);
+    let messages = client_packet(&mut engine, 2, &empty_update(profile, 1, 800), 800);
+    let joined = updates(&messages, JOINER);
+    assert_eq!(masks(&joined, profile), [1 << 1]);
+    assert_eq!(sent_212(&joined), (vec![1 << 21, 1 << 1], true));
+    for held in [GUNNER, DRIVER] {
+        assert_eq!(
+            masks(&updates(&messages, held), profile),
+            [0u32; 0],
+            "{held}"
+        );
+        assert!(engine.peers[held].pending_shared.is_empty(), "{held}");
+    }
+
+    // The driver's vehicle still moves for the gunner: an update of vehicle 0
+    // that carries movement only (the decoder refuses any creation field) and
+    // in 2.12 form touches no Turret.
+    let report = ground_driver_relay(profile, 0, 40, 3232);
+    let messages = client_packet(&mut engine, 1, &report, 870);
+    let shared = updates(&messages, GUNNER);
+    assert_eq!(shared.len(), 1);
+    let update = ObjectUpdate::decode_with_profile(&shared[0], profile).unwrap();
+    let moved = ground_vehicles::OwnerDynamics::decode(&update, profile).unwrap();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].index, 0);
+    assert_eq!(moved[0].position.unwrap().x, 101.);
+    assert_eq!(sent_212(&shared), (vec![1 << 1], false));
+    // The same decoder refuses the joiner's creation.
+    let creation = ObjectUpdate::decode_with_profile(&joined[0], profile).unwrap();
+    assert!(ground_vehicles::OwnerDynamics::decode(&creation, profile).is_err());
+}
+
+/// More than 16 vehicles take a second creation packet, on the joiner's next
+/// update. Neither packet reaches the players already there.
+#[test]
+fn every_packet_of_a_joiners_ground_vehicle_creation_stays_with_the_joiner() {
+    const VEHICLES: u16 = 17;
+    const HELD: &str = "synthetic-reservation-0000";
+    const JOINER: &str = "synthetic-reservation-0001";
+    let mut engine = acquisition_entry::acquisition()
+        .with_match_limits(1, 64)
+        .unwrap();
+    let mut spawn = acquisition_entry::acquisition_spawns();
+    spawn["maps"][0]["spawn_count"] = json!(VEHICLES);
+    spawn["maps"][0]["locations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"index":16,"token":1016,"kind":"insertion",
+            "position":{"x":132.,"y":3.,"z":100.}}));
+    engine.spawn_catalog = Some(spawns(spawn).unwrap());
+    let mut value = catalog(&engine);
+    let template = value["vehicles"][0].clone();
+    value["vehicles"] = json!(
+        (0..VEHICLES)
+            .map(|index| {
+                let mut vehicle = template.clone();
+                vehicle["index"] = json!(index);
+                vehicle["spawn_point_index"] = json!(index);
+                vehicle["spawn_point_token"] = json!(1000 + index);
+                vehicle
+            })
+            .collect::<Vec<_>>()
+    );
+    let vehicles =
+        Catalog::from_json(&value.to_string(), engine.spawn_catalog.as_ref().unwrap()).unwrap();
+    assert_eq!(vehicles.batch_count(), 2);
+    let mut engine = engine.with_ground_vehicles(vehicles).unwrap();
+    let profile = engine.wire_profile;
+    ready_on_foot(&mut engine, 0, 10);
+    owner_update(&mut engine, 20, 0);
+    assert_eq!(engine.active.as_ref().unwrap().ground_vehicle_batch, 2);
+    engine.active.as_mut().unwrap().pending_shared.clear();
+
+    joining(&mut engine, 1);
+    let mut created = Vec::new();
+    for sequence in 1..=2 {
+        let now = 800 + sequence * 50;
+        let wire = empty_update(profile, sequence, now);
+        let messages = client_packet(&mut engine, 1, &wire, now.into());
+        let joined = updates(&messages, JOINER);
+        assert_eq!(masks(&joined, profile), [1 << 1], "packet {sequence}");
+        assert_eq!(
+            sent_212(&joined),
+            (vec![1 << 21, 1 << 1], true),
+            "{sequence}"
+        );
+        let mut bits = BitReader::with_profile(&joined[0], profile);
+        bits.position = profile.header_bits();
+        assert_eq!(bits.read(1), Ok(1));
+        created.push(bits.read(16).unwrap());
+        assert_eq!(updates(&messages, HELD), [[0u8; 0]; 0], "packet {sequence}");
+        assert!(engine.peers[HELD].pending_shared.is_empty());
+    }
+    assert_eq!(created, [0, 16]);
+    assert_eq!(
+        engine.active.as_ref().unwrap().ground_vehicle_batch,
+        2,
+        "the joiner holds the whole list"
     );
 }
 

@@ -191,18 +191,7 @@ impl<W: Write> Engine<W> {
             .last_event = now;
         let messages = credit.map_or_else(Vec::new, |plan| self.install_repair_credit(plan));
         if let Some(packet) = candidate.packet {
-            for recipient in self
-                .active
-                .iter_mut()
-                .chain(self.peers.values_mut())
-                .filter(|a| {
-                    a.reservation.world == event.world_id
-                        && a.ready_for_updates
-                        && a.initial_objects.is_some()
-                })
-            {
-                recipient.queue_shared(packet.clone());
-            }
+            self.broadcast_ground_packet(packet);
         }
         Ok(messages)
     }

@@ -1289,7 +1289,7 @@ impl<W: Write> Engine<W> {
             self.broadcast_objective_packet(packet);
         }
         if let Some(packet) = ground_packet {
-            self.broadcast_bot_packet(packet);
+            self.broadcast_ground_packet(packet);
         }
         if let Some(hospitals) = hospitals {
             // Copied while a bot that has since died may have held its gun.

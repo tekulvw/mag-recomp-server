@@ -131,7 +131,7 @@ The transcoder also learns:
 - squad indices 32–47 and platoon 8–11 for team 2 in its index maps;
 - `stat_to_v212`: identity rows for `0x84`–`0x89` (v1.0 has no such IDs, so
   only Escalation worlds can emit them);
-- the GameInfo role byte from the profile's owner faction.
+- the GameInfo asset faction: none, so each team keeps its own.
 
 ## Game type
 

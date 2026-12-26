@@ -428,7 +428,7 @@ impl<W: Write> Engine<W> {
         self.revoke_stale_bot_ground_turrets();
         self.interdiction_ground = Some(runtime);
         if let Some(packet) = packet {
-            self.broadcast_bot_packet(packet);
+            self.broadcast_ground_packet(packet);
         }
         Ok(messages)
     }

@@ -85,10 +85,8 @@ fn first_two(values: &teams::PerTeam<i16>) -> Result<[i16; 2], &'static str> {
     }
 }
 
-/// A three-team world's GameInfo trailer: team 2's faction and points, and
-/// the 2.12 role byte, the team slot of the map's owner faction (the client
-/// keeps it as the home side; `docs/escalation-gameplay.md`). `None` for a
-/// two-team world, whose GameInfo is the v1.0 one.
+/// A three-team world's GameInfo trailer: team 2's faction and points.
+/// `None` for a two-team world, whose GameInfo is the v1.0 one.
 fn game_info_third_team<W: Write>(
     engine: &Engine<W>,
 ) -> Result<Option<protocol::GameInfoThirdTeam>, &'static str> {
@@ -107,10 +105,6 @@ fn game_info_third_team<W: Write>(
         faction: profile
             .faction_of(2)
             .ok_or("game_info_team_count_mismatch")?,
-        role_team: profile
-            .teams_of(profile.owner_faction)
-            .next()
-            .map_or(protocol_v212::first_match::NO_ROLE_TEAM, |team| team as i8),
         maximum_points: third(&profile.maximum_points)?,
         current_points: third(&scores)?,
     }))
@@ -125,6 +119,46 @@ pub(super) fn client_ready<W: Write>(
     let now = ctx.now;
     if let Some(claimed) = &active.claimed {
         plan.session.new_ready = Some(request.ready);
+        if request.ready
+            && let Some(ground) = &ctx.engine.ground_runtime
+        {
+            let changes = active
+                .missed_ground_damage
+                .iter()
+                .map(|&index| (index, 1 << 18))
+                .collect();
+            plan.session.missed_ground_damage =
+                ctx.engine.encode_ground_changes(ground, &changes, now)?;
+        }
+        // A client that has died since is sent the helicopters again, but older
+        // changes of them may wait in its queue behind that list. So this has
+        // the state as well.
+        if request.ready
+            && let Some(fleet) = ctx
+                .engine
+                .domination_gameplay
+                .as_ref()
+                .and_then(|world| world.state.helo.as_ref())
+        {
+            plan.session.missed_helo_damage = fleet
+                .carriers
+                .iter()
+                .filter(|carrier| {
+                    active
+                        .missed_helo_damage
+                        .contains(&carrier.source.object_index)
+                })
+                .map(|carrier| {
+                    crate::domination_helo_damage::damage_delta(
+                        carrier.source.object_index,
+                        Some(carrier.damage.state),
+                        Some(carrier.damage.wire),
+                        now,
+                        ctx.engine.wire_profile,
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+        }
         if request.ready && active.initial_objects.is_none() {
             let character = &active.reservation.character;
             let team = active.team();

@@ -169,6 +169,7 @@ impl<W: Write> Engine<W> {
             .credit
             .map_or_else(Vec::new, |plan| self.install_repair_credit(plan));
         if let Some(packet) = candidate.packet {
+            self.note_missed_helo_damage(event.world_id, &packet);
             for recipient in self
                 .active
                 .iter_mut()

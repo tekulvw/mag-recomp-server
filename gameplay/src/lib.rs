@@ -1476,12 +1476,17 @@ struct Active {
     objective_needs_clear: bool,
     emplacement_creation: Option<Vec<u8>>,
     ground_vehicle_batch: usize,
+    /// Ground vehicles whose damage changed while the client was not ready. It
+    /// gets their current damage once when it is ready again.
+    missed_ground_damage: std::collections::BTreeSet<u16>,
     mounted_seat: Option<u8>,
     /// Explicit family13 identity for source-bound hospitals; legacy Alpha uses None.
     mounted_bunker: Option<u16>,
     ground_seat: Option<ground_seats::PassengerSeat>,
     helo_seat: Option<domination_helo::PassengerSeat>,
     helo_creation_sent: bool,
+    /// The same as `missed_ground_damage`, for helicopters.
+    missed_helo_damage: std::collections::BTreeSet<u16>,
     seat_transitions: Vec<Vec<u8>>,
     /// The seat the current dead life left; see seated_death.rs.
     terminal_seat: Option<seated_death::SeatIdentity>,
@@ -2449,7 +2454,17 @@ impl<W: Write> Engine<W> {
             let wire = bytes
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            let mut out = dialect.outbound(&bytes);
+            let mut out = if wire == 0x0005 {
+                // Read now, like the map name in this GameInfo, so both are
+                // about one level.
+                let vehicles = self
+                    .spawn_catalog
+                    .as_ref()
+                    .is_some_and(spawn_catalog::SpawnCatalog::has_vehicle_spawns);
+                dialect.with_vehicle_spawns(vehicles).outbound(&bytes)
+            } else {
+                dialect.outbound(&bytes)
+            };
             if wire == 0x0005 {
                 self.correct_clock_end(&mut out.messages, now);
             }
@@ -3230,7 +3245,6 @@ impl<W: Write> Engine<W> {
                     let config = dialect.config();
                     configured["protocol"] = json!(wire_profile::RETAIL_V212_PROTOCOL);
                     configured["v212_squad_entries"] = json!(config.squad_entries);
-                    configured["v212_role_team"] = json!(config.role_team);
                     configured["v212_snapshot_types"] = json!(config.snapshot_type_numbers());
                     configured["v212_hexdump"] = json!(config.hexdump);
                     configured["v212_snapshot_hold"] = json!(config.hold.describe());

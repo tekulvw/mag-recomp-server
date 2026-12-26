@@ -731,8 +731,7 @@ fn the_state_actor_copies_the_escalation_owner_and_controller() {
 #[test]
 fn a_three_team_game_info_names_every_slot_its_faction() {
     let opt_in = OptIn::from_value(Some("1")).unwrap();
-    // Slots play factions 2, 0 and 1 (slot is not faction); the map's owner
-    // faction 1 plays slot 2, the role team.
+    // Slots play factions 2, 0 and 1 (slot is not faction).
     let info = GameInfo {
         client_index: 7,
         level_name: "synthetic_escalation".into(),
@@ -745,7 +744,6 @@ fn a_three_team_game_info_names_every_slot_its_faction() {
     };
     let third = GameInfoThirdTeam {
         faction: 1,
-        role_team: 2,
         maximum_points: 800,
         current_points: 770,
     };
@@ -754,21 +752,21 @@ fn a_three_team_game_info_names_every_slot_its_faction() {
         v1.len(),
         info.encode_with_profile(retail()).unwrap().len() + GameInfoThirdTeam::WIRE_BYTES
     );
-    let messages = only(three_dialect().outbound(&v1));
+    let messages = only(three_dialect().with_vehicle_spawns(true).outbound(&v1));
     assert_eq!(messages.len(), 3);
     assert_eq!(
         first_match::GameInfo::decode(opt_in, &messages[0]).unwrap(),
         first_match::GameInfo {
             level_name: "synthetic_escalation".into(),
             match_start_time_ms: 5000,
-            unknown_global: 0,
+            match_end_time_ms: 0,
             team_factions: [2, 0, 1],
-            role_team: 2,
+            asset_faction: first_match::NO_ASSET_FACTION,
             maximum_points: [800, 800, 800],
             current_points: [785, 800, 770],
             // Internal Escalation (4) is 2.12 GameType_96_Sabotage (1).
             game_type: 1,
-            unknown_flag: 0,
+            has_vehicle_spawns: true,
         }
     );
     assert_eq!(messages[1], [0x00, 0x05, 0x00, 0x07]);
@@ -1004,7 +1002,7 @@ impl Drop for EscalationWorld {
 }
 
 #[test]
-fn a_three_team_world_claims_with_every_slot_and_the_home_role() {
+fn a_three_team_world_claims_with_every_slots_faction() {
     use crate::{BRIDGE_VERSION, Request};
     use std::time::Duration;
     let world = EscalationWorld::new();
@@ -1105,12 +1103,12 @@ fn a_three_team_world_claims_with_every_slot_and_the_home_role() {
         (
             info.level_name.as_str(),
             info.team_factions,
-            info.role_team,
+            info.asset_faction,
             info.maximum_points,
             info.current_points,
             info.game_type
         ),
-        ("synthetic_escalation", [2, 0, 1], 2, [800; 3], [800; 3], 1)
+        ("synthetic_escalation", [2, 0, 1], -1, [800; 3], [800; 3], 1)
     );
     // Faction 1 plays slot 2: its character is created on team 2's squads.
     event(&[0x00, 0x06, 0x80]);
@@ -1321,25 +1319,25 @@ const TWO_TEAM_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "v212/plain/game_info/0/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000000",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000000",
     ),
     ("v212/plain/game_info/0/1", "00050003"),
     ("v212/plain/game_info/0/2", "020e00125452"),
     (
         "v212/plain/game_info/1/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000200",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000200",
     ),
     ("v212/plain/game_info/1/1", "00050003"),
     ("v212/plain/game_info/1/2", "020e00125452"),
     (
         "v212/plain/game_info/2/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000400",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000400",
     ),
     ("v212/plain/game_info/2/1", "00050003"),
     ("v212/plain/game_info/2/2", "020e00125452"),
     (
         "v212/plain/game_info/3/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000500",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000500",
     ),
     ("v212/plain/game_info/3/1", "00050003"),
     ("v212/plain/game_info/3/2", "020e00125452"),
@@ -1427,25 +1425,25 @@ const TWO_TEAM_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "v212/sabotage/game_info/0/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000000",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000000",
     ),
     ("v212/sabotage/game_info/0/1", "00050003"),
     ("v212/sabotage/game_info/0/2", "020e00125452"),
     (
         "v212/sabotage/game_info/1/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000200",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000200",
     ),
     ("v212/sabotage/game_info/1/1", "00050003"),
     ("v212/sabotage/game_info/1/2", "020e00125452"),
     (
         "v212/sabotage/game_info/2/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000400",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000400",
     ),
     ("v212/sabotage/game_info/2/1", "00050003"),
     ("v212/sabotage/game_info/2/2", "020e00125452"),
     (
         "v212/sabotage/game_info/3/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000500",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000500",
     ),
     ("v212/sabotage/game_info/3/1", "00050003"),
     ("v212/sabotage/game_info/3/2", "020e00125452"),
@@ -1533,25 +1531,25 @@ const TWO_TEAM_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "v212/acquisition/game_info/0/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000000",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000000",
     ),
     ("v212/acquisition/game_info/0/1", "00050003"),
     ("v212/acquisition/game_info/0/2", "020e00125452"),
     (
         "v212/acquisition/game_info/1/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000200",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000200",
     ),
     ("v212/acquisition/game_info/1/1", "00050003"),
     ("v212/acquisition/game_info/1/2", "020e00125452"),
     (
         "v212/acquisition/game_info/2/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000400",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000400",
     ),
     ("v212/acquisition/game_info/2/1", "00050003"),
     ("v212/acquisition/game_info/2/2", "020e00125452"),
     (
         "v212/acquisition/game_info/3/0",
-        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff00032003e8000002ee03de00000500",
+        "020c000f73796e7468657469635f6c6576656c000004d2000000000102ff02032003e8000002ee03de00000500",
     ),
     ("v212/acquisition/game_info/3/1", "00050003"),
     ("v212/acquisition/game_info/3/2", "020e00125452"),

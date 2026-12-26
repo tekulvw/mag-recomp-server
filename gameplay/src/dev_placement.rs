@@ -824,7 +824,7 @@ impl<W: Write> Engine<W> {
                         }
                     }
                 }
-                self.broadcast_bot_packet(packet);
+                self.broadcast_ground_packet(packet);
             }
             // Committed by `commit_dev_bot` and `commit_dev_drive`.
             Plan::Bot(_) | Plan::Drive(_) => (),

@@ -102,6 +102,22 @@ fn manual_escort_applies_each_delivered_native_repair_and_credits_work() {
 }
 
 #[test]
+fn a_repair_is_noted_for_a_client_on_its_deploy_screen() {
+    let mut e = repair_fixture(true);
+    let batches = e.ground_vehicles.as_ref().unwrap().batch_count();
+    let away = e.peers.values_mut().next().unwrap();
+    away.initial_objects.get_or_insert_default();
+    away.ground_vehicle_batch = batches;
+    away.ready_for_updates = false;
+    away.pending_shared.clear();
+    repair(&mut e, TARGET, 4000, Transport::Tcp).unwrap();
+    assert_eq!(e.active.as_ref().unwrap().pending_shared.len(), 1);
+    let away = e.peers.values().next().unwrap();
+    assert_eq!(away.missed_ground_damage, [4].into());
+    assert!(away.pending_shared.is_empty());
+}
+
+#[test]
 fn unsupported_routes_and_actor_vehicle_guards_never_mutate_ground_or_work() {
     for guard in [
         "udp",

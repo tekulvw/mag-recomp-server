@@ -379,6 +379,62 @@ fn infantry_rocket_capsule_contact_applies_atomic_damage_after_arming() {
     );
 }
 
+/// A rocket's hit and other damage reach a client that has none of the ground
+/// vehicle creation list yet by different senders.
+#[test]
+fn a_rocket_hit_before_the_creation_list_does_not_undo_later_damage() {
+    use crate::spawn_progression::tests::ground_vehicle_runtime::ground_deploy_screen::assert_ends_on_the_current_state;
+
+    let mut engine = fixture();
+    let joiner = "synthetic-rocket-target";
+    let peer = engine.peers.get_mut(joiner).unwrap();
+    peer.ground_vehicle_batch = 0;
+    peer.pending_shared.clear();
+    // The vehicle survives this rocket.
+    let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+    state.ground_damage = Arc::new(
+        serde_json::from_value(json!({
+            "friendly_fire_multiplier":0.5,"profiles":[{
+                "vehicle_type_token":110,"faction":0,"max_health":150.,
+                "critical_loss_percent_per_second":0.,
+                "armor":{"rating":10.,"prevention":0.5,"coverage":[0.5,0.5,0.5,0.5]}
+            }],
+            "areas":vec![json!({"armor_area":0,"multiplier":0.1});16]
+        }))
+        .unwrap(),
+    );
+    launch(&mut engine, 3, 64, 1000);
+    let health = |engine: &Engine<Vec<u8>>| {
+        let ground = engine.ground_runtime.as_ref().unwrap();
+        ground.get(0).unwrap().health_quarter_points
+    };
+    let before = health(&engine);
+    engine
+        .tick_infantry_rockets(Duration::from_millis(1500), 1)
+        .unwrap();
+    let rocket = health(&engine);
+    assert!(rocket < before);
+
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let key = ground.get(0).unwrap().key;
+    ground.apply_damage(key, 40, 0x0380_0007).unwrap();
+    assert!(health(&engine) < rocket);
+    let packet = engine
+        .encode_ground_changes(
+            engine.ground_runtime.as_ref().unwrap(),
+            &[(0, 1 << 18)].into(),
+            Duration::from_millis(1550),
+        )
+        .unwrap()
+        .unwrap();
+    engine.broadcast_ground_packet(packet);
+
+    let peer = engine.peers.remove(joiner).unwrap();
+    let shooter = engine.active.replace(peer).unwrap();
+    engine.peers.insert(shooter.reservation.id.clone(), shooter);
+    assert!(assert_ends_on_the_current_state(&mut engine, 0, 1600) > 0);
+}
+
 #[test]
 fn infantry_rocket_prearm_contact_and_stale_allocation_retire_without_blast() {
     for stale in [false, true] {

@@ -347,3 +347,95 @@ fn domination_ground_repair_record_failure_preserves_hp_and_publications() {
         Some(&2)
     );
 }
+
+/// Commits a Domination tick whose effects are these updates.
+pub(crate) fn commit_packets(engine: &mut Engine<Vec<u8>>, now: Duration, packets: &[Vec<u8>]) {
+    // The objective runtime keeps the spawns it was made with.
+    let spawns = std::mem::replace(&mut engine.spawn_catalog, repair_fixture().spawn_catalog);
+    let mut world = engine.domination_gameplay.take().unwrap();
+    engine
+        .commit_domination_gameplay(
+            &mut world.runtime,
+            now,
+            1,
+            Default::default(),
+            |_, _, runtime, frame| {
+                Ok((
+                    runtime.stage_mission_start(frame, ())?,
+                    crate::domination_gameplay_engine::EffectsCommit {
+                        audit: Vec::new(),
+                        messages: Vec::new(),
+                        packets: packets.to_vec(),
+                        install: |_: &mut Engine<Vec<u8>>| {},
+                    },
+                ))
+            },
+        )
+        .unwrap();
+    engine.domination_gameplay = Some(world);
+    engine.spawn_catalog = spawns;
+}
+
+#[test]
+fn domination_tick_notes_vehicle_damage_for_a_client_on_its_deploy_screen() {
+    let mut engine = fixture(1, 0);
+    let away = add_peer(&mut engine, 2, 1, 1);
+    engine.peers.get_mut(&away).unwrap().helo_creation_sent = true;
+    let loading = add_peer(&mut engine, 3, 1, 1);
+    for id in [&away, &loading] {
+        let peer = engine.peers.get_mut(id).unwrap();
+        peer.ready_for_updates = false;
+        peer.pending_shared.clear();
+    }
+    engine.peers.get_mut(&loading).unwrap().ground_vehicle_batch = 0;
+    damage(&mut engine, APC, u32::MAX);
+    let ground = engine.ground_runtime.as_ref().unwrap();
+    let now = Duration::from_millis(2000);
+    let update = |field: u32| {
+        engine
+            .encode_ground_changes(ground, &[(0, 1 << field)].into(), now)
+            .unwrap()
+            .unwrap()
+    };
+    let (burning, state) = (update(18), update(5));
+    let other = crate::replication::SquadObjectiveAssignment {
+        sequence: 2,
+        timestamp_ms: 2000,
+        squad_index: 0,
+        objective_index: 1,
+    }
+    .encode_with_profile(engine.wire_profile)
+    .unwrap();
+    let hull = Some(vehicle(&engine, APC).damage_wire());
+    let helo = |state| {
+        crate::domination_helo_damage::damage_delta(3, state, hull, now, engine.wire_profile)
+            .unwrap()
+    };
+    let helo_burning = helo(None);
+    let helo_state = helo(Some(crate::replication::VehicleState::Critical));
+    let packets = vec![
+        burning.clone(),
+        other.clone(),
+        burning.clone(),
+        state.clone(),
+        helo_state.clone(),
+        helo_burning.clone(),
+    ];
+
+    commit_packets(&mut engine, now, &packets);
+    // The ready client gets each packet, in order.
+    assert_eq!(engine.active.as_ref().unwrap().pending_shared, packets);
+    let away = &engine.peers[&away];
+    assert_eq!(
+        away.pending_shared,
+        [other.clone(), state.clone(), helo_state.clone()]
+    );
+    assert_eq!(away.missed_ground_damage, [0].into());
+    assert_eq!(away.missed_helo_damage, [3].into());
+    // Without any of the creation list it is the same, for the changes already
+    // in its queue. A client without the helicopters gets them on its return.
+    let waiting = &engine.peers[&loading];
+    assert_eq!(waiting.pending_shared, [other, state]);
+    assert_eq!(waiting.missed_ground_damage, [0].into());
+    assert!(waiting.missed_helo_damage.is_empty());
+}

@@ -329,7 +329,7 @@ impl<W: Write> Engine<W> {
         self.ground_runtime = Some(prepared.after);
         self.revoke_stale_bot_ground_turrets();
         if let Some(packet) = prepared.packet {
-            self.broadcast_bot_packet(packet);
+            self.broadcast_ground_packet(packet);
         }
         Ok(messages)
     }

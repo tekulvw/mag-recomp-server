@@ -53,7 +53,7 @@ therefore describes objectives by role (A, B, C, D), not by authored ID.
   faction. Convert with `MatchProfile::faction_of` and `teams_of` (worker) or
   `TeamFactions` and `TeamOf` (Medius), never by comparing the two numbers.
 - There are no attackers or defenders. Every team plays the same goal.
-- Each map has an **owner faction**, which the client shows as the home side:
+- Each map has an **owner faction**, its home side:
 
   | Map (level name) | Display name | Owner faction | Served `factions` (teams 0, 1, 2) |
   |---|---|---|---|
@@ -61,8 +61,7 @@ therefore describes objectives by role (A, B, C, D), not by authored ID.
   | `mag_3fsabotage_raven_final` | Isla de Magma | Raven (1) | `[0, 1, 2]` |
   | `mag_3f_sabotage_sver_final` | Radiant Barrens | S.V.E.R. (2) | `[0, 2, 1]` |
 
-  The owner faction does not change the rules. It only selects the map's
-  home faction for presentation (the GameInfo role byte, below).
+  The owner faction does not change the rules, and clients are not sent it.
 - The data selects a map at random among the three. A server may offer any
   subset of maps it has data for.
 
@@ -328,8 +327,9 @@ messages the server already writes, with a third team in them.
   - level name: the map's level name;
   - faction bytes: `0, 1, 2` (all three valid; this is what makes the client
     build three teams, three score bars and three faction asset sets);
-  - role byte: the map's owner faction (0, 1 or 2) **(inferred, medium
-    confidence)**;
+  - asset faction: `-1`, so the client loads every team its own faction's
+    vehicle equipment and abilities. Any faction there would serve both teams
+    1 and 2 **(read in the client, not yet seen in a match)**;
   - maximum points: `800, 800, 800`;
   - current points: each team's points now;
   - game type: `1`.
@@ -405,7 +405,7 @@ messages the server already writes, with a third team in them.
 | I9 | Helicopter forward spawns: the level's Deactivated start completes the bound pair | the script's trigger and the authored initial state; client RE (FSP type 1 opens on Completed) |
 | I10 | Statistic crediting (table above) and `MinKillsBothTeams` is never sent | statistic names and thresholds |
 | I11 | Console variants and structure animations need no message | per-team model slots in the client |
-| I12 | Role byte = owner faction | client fallback logic and the data's per-map owner |
+| I12 | GameInfo asset faction = none (−1) | client lookup: a faction there would serve teams 1 and 2 alike |
 | I13 | Wire state numbers per phase (table above) | the 2.12 client's minimap and banner handling of each state (see above) |
 | I14 | A–C are secure-and-hold points starting Neutral; D starts Locked | the rule set and the client's new state names |
 | I15 | The primary-phase marker may be a real level objective | the rules drive one; level data not read |

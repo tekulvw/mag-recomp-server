@@ -1,9 +1,10 @@
 //! Authenticated operational Helo repair and ordered publication.
 use super::*;
 use crate::{
-    manual_ground_repair_domination_tests::{add_peer, fixture},
+    manual_ground_repair_domination_tests::{add_peer, commit_packets, fixture},
     manual_ground_repair_tests::{repair, set_modifier},
     replication::CharacterPosition,
+    spawn_progression::tests::ground_vehicle_runtime::ground_deploy_screen::client_ready,
 };
 
 const GRENADE: u32 = 0x1080_0002;
@@ -237,5 +238,95 @@ fn operational_helo_repair_denies_ineligible_actor_target_and_transport() {
             engine.active.as_ref().unwrap().pending_shared.is_empty(),
             "{case}"
         );
+    }
+}
+
+/// What a returning client is sent of a helicopter it missed damage of.
+fn current_helo(engine: &Engine<Vec<u8>>, now_ms: u64) -> Vec<u8> {
+    crate::domination_helo_damage::damage_delta(
+        0,
+        Some(repair_hull(engine).state),
+        Some(repair_hull(engine).wire),
+        Duration::from_millis(now_ms),
+        engine.wire_profile,
+    )
+    .unwrap()
+}
+
+#[test]
+fn helo_repairs_during_a_deploy_screen_arrive_once_with_the_current_health() {
+    let mut engine = helo_repair_fixture(0);
+    let away = add_peer(&mut engine, 1, 0, 0);
+    let peer = engine.peers.get_mut(&away).unwrap();
+    peer.helo_creation_sent = true;
+    peer.ready_for_updates = false;
+    peer.pending_shared.clear();
+    damage_helo(&mut engine, 60., u32::MAX);
+    repair(&mut engine, HELO, 2000, Transport::Tcp).unwrap();
+    repair(&mut engine, HELO, 2000, Transport::Tcp).unwrap();
+    assert!(engine.peers[&away].pending_shared.is_empty());
+
+    let returning = engine.peers.remove(&away).unwrap();
+    let repairer = engine.active.replace(returning).unwrap();
+    engine
+        .peers
+        .insert(repairer.reservation.id.clone(), repairer);
+    client_ready(&mut engine, true, 2500);
+    let current = current_helo(&engine, 2500);
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.pending_shared.len(), 1);
+    assert_eq!(actor.pending_shared[0], current);
+    client_ready(&mut engine, false, 2600);
+    client_ready(&mut engine, true, 2700);
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.pending_shared, [current]);
+}
+
+/// A death takes the helicopters from the client, which is sent the whole list
+/// again. Until then a burning one must not fill its queue.
+#[test]
+fn a_dead_client_on_its_deploy_screen_is_not_sent_a_burning_helicopter() {
+    use crate::replication::VehicleState::{Critical, Destroyed};
+
+    // It may have been away before, while it still held the helicopters.
+    for away_before in [false, true] {
+        let mut engine = helo_repair_fixture(0);
+        let hull = Some(repair_hull(&engine).wire);
+        let now = Duration::from_millis(1800);
+        let helo = |state| {
+            crate::domination_helo_damage::damage_delta(0, state, hull, now, engine.wire_profile)
+                .unwrap()
+        };
+        let (critical, burning, destroyed) =
+            (helo(Some(Critical)), helo(None), helo(Some(Destroyed)));
+        engine.active.as_mut().unwrap().pending_shared.clear();
+        if away_before {
+            client_ready(&mut engine, false, 1700);
+            commit_packets(&mut engine, now, &[critical.clone(), burning.clone()]);
+            engine.active.as_mut().unwrap().ready_for_updates = true;
+        }
+
+        let player = engine.active.as_ref().unwrap().reservation.player;
+        let kill = crate::weapon_scavenge::tests::kill_self(player);
+        crate::spawn_progression::dispatch(&mut engine, &kill, 1900).unwrap();
+        let dead = engine.active.as_ref().unwrap();
+        assert!(!dead.life.is_alive());
+        assert!(!dead.helo_creation_sent);
+        client_ready(&mut engine, false, 1950);
+        let queued = engine.active.as_ref().unwrap().pending_shared.clone();
+        assert_eq!(queued.contains(&critical), away_before);
+
+        let packets = [critical.clone(), burning.clone(), burning, destroyed];
+        commit_packets(&mut engine, now, &packets);
+        let dead = engine.active.as_ref().unwrap();
+        assert_eq!(dead.pending_shared, queued);
+
+        // What it was sent before its death must not outlast the new list.
+        client_ready(&mut engine, true, 2000);
+        let mut expected = queued;
+        if away_before {
+            expected.push_back(current_helo(&engine, 2000));
+        }
+        assert_eq!(engine.active.as_ref().unwrap().pending_shared, expected);
     }
 }
