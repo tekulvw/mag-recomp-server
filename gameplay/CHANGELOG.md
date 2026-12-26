@@ -1,5 +1,49 @@
 # Changelog
 
+## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.0...gameplay-v1.0.0) (2026-12-26)
+
+MAG 2.12 is now the main version. Retail v1.0 keeps getting fixes from the `v1` branch.
+
+* Five modes: Sabotage, Acquisition, Domination, Interdiction, and Escalation with three factions.
+* Bots fill the teams in every mode and play the objectives.
+* Ground vehicles in Acquisition, Domination and Interdiction, APCs that carry squads into Acquisition and Interdiction, and bunkers with turrets.
+* Supply points, rockets, grenades, skills and end-of-match stats as 2.12 has them.
+* Maps, spawns, vehicles and weapon data can be built from the 2.12 game files alone.
+* You can always get out of a vehicle or bunker, even when its usual exits are blocked, and board a bunker wherever the game offers it.
+* Bunker guns stay, and vehicles don't jump, when another player joins the match.
+* You can take a dead enemy's weapon and swap back again. Off by default: set `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE=swap`.
+* The match clock on screen agrees with the server in Escalation and Interdiction, and the results come up when it ends.
+* Falling off the map is deadly. So is leaving your team's area on foot, on servers whose map data includes the borders.
+* Optional server metrics, off by default.
+
+Not in this version: helicopters in Domination, mines, claymores and C4, and bots that drive or use turrets.
+
+
+### ⚠ BREAKING CHANGES
+
+* main is the retail 2.12 line; patches for retail v1.0 are released from the v1 branch.
+
+### Features
+
+* **gameplay:** take a dead enemy's weapon on 2.12 (opt-in) ([#709](https://github.com/tekulvw/mag-recomp-server/issues/709)) ([d9d110d](https://github.com/tekulvw/mag-recomp-server/commit/d9d110d5038cb0c57f8e30b9658d95b8f889fd84))
+* make retail 2.12 the main line ([7ba866a](https://github.com/tekulvw/mag-recomp-server/commit/7ba866a85f9c47417c2f9b07fca52f49955f1702))
+* optional metrics for lag, ping and match quality ([#703](https://github.com/tekulvw/mag-recomp-server/issues/703)) ([f6587bf](https://github.com/tekulvw/mag-recomp-server/commit/f6587bfa70584446b3eeefeae5c1ba3ea07db6b5))
+
+
+### Bug Fixes
+
+* **gameplay:** count 2.12 match clocks down to the round's real end ([#710](https://github.com/tekulvw/mag-recomp-server/issues/710)) ([0e3424a](https://github.com/tekulvw/mag-recomp-server/commit/0e3424acf2dd8436ca7e6c6d1871bc5025821135))
+* **gameplay:** keep 2.12 results flowing after the next match is set up ([#711](https://github.com/tekulvw/mag-recomp-server/issues/711)) ([dfb3a03](https://github.com/tekulvw/mag-recomp-server/commit/dfb3a03f10ba2c0aa7349e1553749a6251581f9e))
+* **gameplay:** keep a joiner's ground vehicle list from other clients ([#729](https://github.com/tekulvw/mag-recomp-server/issues/729)) ([18a4d40](https://github.com/tekulvw/mag-recomp-server/commit/18a4d40f51a81abc6445a78dd46d9b96a073f47b))
+* **gameplay:** keep a late heal from holding up a world's rewards ([#716](https://github.com/tekulvw/mag-recomp-server/issues/716)) ([d8633fd](https://github.com/tekulvw/mag-recomp-server/commit/d8633fdf085fab432a5b84a113b5d4ecba945510))
+* **gameplay:** let players board a bunker from the edge of its door prompt ([#706](https://github.com/tekulvw/mag-recomp-server/issues/706)) ([03fe17e](https://github.com/tekulvw/mag-recomp-server/commit/03fe17e5fc58c6f3f26800588c569307f035a9d5))
+* **gameplay:** let players board a bunker wherever the client offers it ([#725](https://github.com/tekulvw/mag-recomp-server/issues/725)) ([77667d7](https://github.com/tekulvw/mag-recomp-server/commit/77667d793f860e08a3d14c065997b50c14e05283))
+* **gameplay:** never put a player leaving a bunker behind a wall ([#723](https://github.com/tekulvw/mag-recomp-server/issues/723)) ([c8c6937](https://github.com/tekulvw/mag-recomp-server/commit/c8c6937d712e97e90770781a6248763e57b05497))
+* **gameplay:** send a respawn into a seat in order with the player's queued updates ([#721](https://github.com/tekulvw/mag-recomp-server/issues/721)) ([ed5bd94](https://github.com/tekulvw/mag-recomp-server/commit/ed5bd941e050122a43856c376ef9e9a092e598ae))
+* **gameplay:** tell clients on their deploy screen that a bot has gone ([#715](https://github.com/tekulvw/mag-recomp-server/issues/715)) ([043f28f](https://github.com/tekulvw/mag-recomp-server/commit/043f28f11ed2b4966a70b9d7b610f885a068956b))
+* **gameplay:** tell clients on their deploy screen that a player died in a seat ([#718](https://github.com/tekulvw/mag-recomp-server/issues/718)) ([861522b](https://github.com/tekulvw/mag-recomp-server/commit/861522b8fe88a467b92a363fa3ac9ae4dcdf71f8))
+* **medius:** stop a world from refusing players after 4096 admissions ([#713](https://github.com/tekulvw/mag-recomp-server/issues/713)) ([66f9f0f](https://github.com/tekulvw/mag-recomp-server/commit/66f9f0fc480b7bc0e2647a8d3a2ac5cd34cdc447))
+
 ## [0.21.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.20.2...gameplay-v0.21.0) (2026-12-24)
 
 

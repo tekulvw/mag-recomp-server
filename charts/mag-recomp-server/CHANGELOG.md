@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/chart-v0.14.0...chart-v1.0.0) (2026-12-26)
+
+The version follows the 2.12 servers. New: a switch for metrics, and a configurable base for the game ports.
+
+
+### ⚠ BREAKING CHANGES
+
+* main is the retail 2.12 line; patches for retail v1.0 are released from the v1 branch.
+
+### Features
+
+* **horizon:** advertise a configurable DME UDP base for worlds behind port translation ([#562](https://github.com/tekulvw/mag-recomp-server/issues/562)) ([5f54796](https://github.com/tekulvw/mag-recomp-server/commit/5f547961ff088a88ac977d3b38312750ea83ec90))
+* make retail 2.12 the main line ([7ba866a](https://github.com/tekulvw/mag-recomp-server/commit/7ba866a85f9c47417c2f9b07fca52f49955f1702))
+* optional metrics for lag, ping and match quality ([#703](https://github.com/tekulvw/mag-recomp-server/issues/703)) ([f6587bf](https://github.com/tekulvw/mag-recomp-server/commit/f6587bfa70584446b3eeefeae5c1ba3ea07db6b5))
+
 ## [0.14.0](https://github.com/tekulvw/mag-recomp-server/compare/chart-v0.13.1...chart-v0.14.0) (2026-11-28)
 
 
