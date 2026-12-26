@@ -10,11 +10,11 @@ namespace Server.Medius
     // Squad requests for this world (docs/superpowers/specs/2026-11-25-voice-relay-design.md, "Squad
     // requests"). On unless MAG_SQUAD_REQUESTS=0, with or without the voice relay. The squads come from
     // the same voice_groups table, so the worker must run with voice_routing. Voice mutes and bans do not
-    // apply: a request carries no speech, only one of four fixed messages.
+    // apply: a request carries no speech, only one of a few fixed messages.
     public sealed partial class LocalDmeHost
     {
         /// <summary>A sender may make this many requests at once, then one more every
-        /// <see cref="SquadRequestRefillMs"/>.</summary>
+        /// <see cref="SquadRequestRefillMs"/>; its waypoints have the same allowance of their own.</summary>
         const int SquadRequestBurst = 4, SquadRequestRefillMs = 2_500;
         /// <summary>This many lines are logged at once, then one more every <see cref="SquadRequestLogRefillMs"/>,
         /// for relayed requests and for each reason to refuse one apart, so a flood of one kind hides no
@@ -73,10 +73,10 @@ namespace Server.Medius
         }
 
         /// <summary>Count a group send that is neither voice nor a squad request. It goes no further.</summary>
-        void NoteOtherGroupSend(int message, int size)
+        void NoteOtherGroupSend(int message, int inner, int size)
         {
             lock (_gate)
-                if (_otherGroupSends.Note(message, size, Environment.TickCount64))
+                if (_otherGroupSends.Note(message, inner, size, Environment.TickCount64))
                     Logger.Info($"Group sends not relayed: {StreamScope} {_otherGroupSends}");
         }
     }

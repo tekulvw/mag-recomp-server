@@ -141,22 +141,41 @@ check the transmit set, which only refuses what the menu never offers.
 
 ## Squad requests
 
-"Request Backup", "Request Medic", "Request Pickup" and "Request Repair" travel the same way as voice: a
+"Request Backup", "Request Medic" and the other squad requests travel the same way as voice: a
 group-addressed send to the sender's squad group, on transport message 53 or 54. The DME tells them
 from voice by the message number after the address block, never by the group, which both share.
 
-- **Message.** Five bytes, big-endian like every game message: number `0x05DE`, the sender's character
-  index (two bytes; it equals the DME client index) and the request (one byte: 0 backup, 1 medic,
-  2 pickup, 3 repair). It is the same in v1.0 and 2.12; only the squad group numbers differ. The number,
-  layout and values come from a separate reading of the clients and still need a two-client test.
+- **Message.** Eleven bytes after the address block, big-endian like every game message: a wrapper of
+  six bytes and the request itself of five.
+
+  | Bytes | Value | Meaning |
+  | --- | --- | --- |
+  | 0-1 | `0200` | message class 2 (game message), type 0 |
+  | 2-3 | `0005` | length of the message inside |
+  | 4-5 | `002E` | target group, the same as in the address block |
+  | 6-7 | `05DE` | message number: squad request |
+  | 8-9 | `0000` | the sender's character index, which equals its DME client index |
+  | 10 | `00` | the request |
+
+  The requests are 0 backup, 1 medic, 2 pickup, 3 repair, 4 revive and 5 waypoint. The client sends 5
+  by itself when a squad leader sets a waypoint.
+- **Measured.** On 2026-12-25 a 2.12 client (client index 0, squad 16, so group 46) sent requests 0 to 3
+  over TCP in transport message 53, for example `812E0001 02000005002E 05DE000000` for backup. The
+  wrapper is measured on 2.12 only. v1.0 worlds use the same code with their own squad group numbers; that
+  a v1.0 client sends the same wrapper is assumed. No client is known to send the request without the
+  wrapper, so that form is dropped and counted like any unknown message.
 - **Checks, in order.** Each failure is a `reason=` in the log: the sender is in a running match
-  (`not_in_match`); the world's relay table lists it (`no_squad_table`); the size is exact (`bad_size`);
-  the send names the group of the sender's own squad and no other (`not_own_squad`); the character is
-  the sender's own, so nobody speaks as somebody else (`not_sender`); the request is one of the four
-  (`unknown_request`: other values never reach another player's client, which may not expect them); and
-  the sender's rate, four at once and then one every 2.5 seconds (`rate_limited`).
+  (`not_in_match`); the world's relay table lists it (`no_squad_table`); the size is exact and the
+  wrapper's length agrees (`bad_size`); the send names the group of the sender's own squad and no other
+  (`not_own_squad`); the wrapper names the same group (`group_mismatch`); the character is the sender's
+  own, so nobody speaks as somebody else (`not_sender`); the request is 0 to 5 (`unknown_request`: other
+  values never reach another player's client, which may not expect them); and the sender's rate, four at
+  once and then one every 2.5 seconds (`rate_limited`). Waypoints have the same allowance of their own, so
+  a leader who moves a waypoint a few times can still call a medic.
 - **Delivery.** To every other connected human of that squad in the same match, whatever their role, as a client
-  app single from the sender's DME client index with the message unchanged (the "Listener form" below).
+  app single from the sender's DME client index with all eleven bytes unchanged (the "Listener form"
+  below); a client drops the message without its wrapper. From reading the client, not yet seen in a
+  match: the receiver hears a voice line and sees an icon on the sender's nametag, and no text.
   It goes over TCP, unlike voice, because a request is sent once and must not be lost. The sender gets
   nothing back: its own client already showed the request.
 - **Voice settings.** Requests do not need `MAG_VOICE_RELAY`. They do need the worker's `voice_routing`,
@@ -165,11 +184,12 @@ from voice by the message number after the address block, never by the group, wh
   request carries none.
 - **Log.** `Squad request: worker=... world=1 squad=5 request=1(medic) receivers=2 others=9 via=udp
   skipped=0`: the sender's squad index, who got it and how many other humans in the match did not.
-  `Squad request refused: ... reason=not_own_squad group=36 size=5 ...` for the rest. The first 20
+  `Squad request refused: ... reason=not_own_squad group=36 size=11 ...` for the rest. The first 20
   lines of each kind are always written, then one every ten seconds; `skipped` counts those left out.
 - **Anything else.** A group send that is neither voice nor a squad request is dropped and counted by
-  message number and size: `Group sends not relayed: ... 0x0123/9B=4 unreadable/2B=1`. A new kind is
-  logged at once, then the counts at most once a minute. No line has content, names or addresses.
+  message number and size: `Group sends not relayed: ... 0x0123/9B=4 unreadable/2B=1`. A wrapped message
+  also shows the number inside, such as `0x0200:0x0123/9B=1`. A new kind is logged at once,
+  then the counts at most once a minute. No line has content, names or addresses.
 
 ## Lab findings (2026-11-26)
 
