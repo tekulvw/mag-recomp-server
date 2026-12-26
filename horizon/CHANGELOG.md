@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.2](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.1...medius-v0.16.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **medius:** stop a world from refusing players after 4096 admissions ([#714](https://github.com/tekulvw/mag-recomp-server/issues/714)) ([1cf7acc](https://github.com/tekulvw/mag-recomp-server/commit/1cf7accef416629fb1d920577f10522f4f098b92))
+
 ## [0.16.1](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.0...medius-v0.16.1) (2026-12-16)
 
 

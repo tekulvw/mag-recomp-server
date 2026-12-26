@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.21.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.0...gameplay-v0.21.1) (2026-12-26)
+
+
+### Features
+
+* **gameplay:** take a dead enemy's weapon on v1.0 (opt-in) ([#724](https://github.com/tekulvw/mag-recomp-server/issues/724)) ([700e28f](https://github.com/tekulvw/mag-recomp-server/commit/700e28f6fc5c3c106cd632f2eb6a0637f911f599))
+
+
+### Bug Fixes
+
+* **gameplay:** always let v1.0 players out of bunkers and vehicles ([#726](https://github.com/tekulvw/mag-recomp-server/issues/726)) ([24188b1](https://github.com/tekulvw/mag-recomp-server/commit/24188b16060b38d1e28046913806cfcb6298a97f))
+* **gameplay:** keep a joiner's ground vehicle list from other clients ([#730](https://github.com/tekulvw/mag-recomp-server/issues/730)) ([e54b215](https://github.com/tekulvw/mag-recomp-server/commit/e54b2150b3b5260a182eb8b276d208ff86e823a5))
+* **gameplay:** let a standing v1.0 player board a vehicle ([#734](https://github.com/tekulvw/mag-recomp-server/issues/734)) ([6af51ab](https://github.com/tekulvw/mag-recomp-server/commit/6af51ab2d452c55f3d3dcb26b7602ce54d2b57bb))
+* **gameplay:** let players board a bunker from the edge of its door prompt ([#707](https://github.com/tekulvw/mag-recomp-server/issues/707)) ([3e2ffa0](https://github.com/tekulvw/mag-recomp-server/commit/3e2ffa06e20ab2d69c5cd4adf1a2b60096408bd5))
+* **gameplay:** let players board a bunker wherever the client offers it ([#727](https://github.com/tekulvw/mag-recomp-server/issues/727)) ([52dd218](https://github.com/tekulvw/mag-recomp-server/commit/52dd218d2ecb0bef0c0cf76f470d53e333f4e324))
+* **gameplay:** send a player's own seat change in order with its queued updates ([#720](https://github.com/tekulvw/mag-recomp-server/issues/720)) ([c465067](https://github.com/tekulvw/mag-recomp-server/commit/c4650673c91ca8d87fd1784cebc5d31dc5b0a1f7))
+* **gameplay:** send a respawn into a seat in order with the player's queued updates ([#722](https://github.com/tekulvw/mag-recomp-server/issues/722)) ([b439206](https://github.com/tekulvw/mag-recomp-server/commit/b4392068cf3f69a7a35f7b8615f15ba2a98085b2))
+* **gameplay:** tell clients on their deploy screen that a bot has gone ([#717](https://github.com/tekulvw/mag-recomp-server/issues/717)) ([8870d29](https://github.com/tekulvw/mag-recomp-server/commit/8870d29ed413d4324d9a655d9104c056e7f4c1a0))
+* **gameplay:** tell clients on their deploy screen that a player died in a seat ([#719](https://github.com/tekulvw/mag-recomp-server/issues/719)) ([cc9322c](https://github.com/tekulvw/mag-recomp-server/commit/cc9322c83b74cea7ab24f62194bcbf74794d0efc))
+* **medius:** stop a world from refusing players after 4096 admissions ([#714](https://github.com/tekulvw/mag-recomp-server/issues/714)) ([1cf7acc](https://github.com/tekulvw/mag-recomp-server/commit/1cf7accef416629fb1d920577f10522f4f098b92))
+
 ## [0.21.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.20.2...gameplay-v0.21.0) (2026-12-24)
 
 
