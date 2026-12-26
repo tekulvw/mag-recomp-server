@@ -2,6 +2,10 @@
 
 ## [1.0.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.0...gameplay-v1.0.1) (2026-12-26)
 
+* The minigun on bunkers is visible in MAG 2.12. It worked before, but nobody could see it. The machine guns on trucks show up too.
+* Strikes called in by the defenders should use their own faction's effects instead of Valor's.
+* A vehicle that moves or blows up while you choose where to spawn is now in the right place, or gone, once you're on the ground. Before, it could still look intact.
+
 
 ### Bug Fixes
 
