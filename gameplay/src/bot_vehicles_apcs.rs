@@ -560,7 +560,8 @@ impl<W: Write> Engine<W> {
         }
         let ordered = self.follows_order(squad.index);
         let side = self.current_ground_vehicle(index).map(|apc| apc.team);
-        // In Domination something on the way may close, and nobody opens it.
+        // In Domination something on the way may close, or a bunker stand again,
+        // and nobody opens it.
         let closed = self.road_has_closed(index);
         let open = |goal: Goal| {
             let theirs = match (goal, side) {
@@ -584,7 +585,8 @@ impl<W: Write> Engine<W> {
         // While something blocks it, turning would only begin the wait again.
         let trip = self.bot_vehicles.trips.get(&index);
         let held = trip.is_some_and(|trip| trip.blocked.is_some());
-        let there = !ordered && (held || self.near_the_end(index));
+        let past = || squad.off && self.is_past_the_bunker(index, crew.goal);
+        let there = !ordered && (held || self.near_the_end(index) || past());
         if !closed && (goal == Some(crew.goal) || stays || there) {
             return Ok(None);
         }

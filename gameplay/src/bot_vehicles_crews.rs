@@ -1384,6 +1384,12 @@ impl<W: Write> Engine<W> {
         ahead.map(|(_, which)| which)
     }
 
+    /// Where on a road an objective is.
+    pub(super) fn along(&self, objective: u16, track: &Track) -> Option<f64> {
+        let (center, _) = self.bot_objective_center(objective)?;
+        Some(track.nearest(center.map(f64::from)).0)
+    }
+
     /// The first objective from this place on that is not as the road needs it.
     /// One nobody can place counts as the next.
     pub(super) fn first_need(
@@ -1396,8 +1402,7 @@ impl<W: Write> Engine<W> {
         let closed = self.closed_needs(route).into_iter().filter(counts);
         closed
             .map(|need| {
-                let center = self.bot_objective_center(need.objective);
-                let place = center.map(|(at, _)| track.nearest(at.map(f64::from)).0);
+                let place = self.along(need.objective, track);
                 (place.unwrap_or(from), need.objective)
             })
             .filter(|(place, _)| *place >= from)

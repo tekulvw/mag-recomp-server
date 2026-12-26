@@ -615,9 +615,10 @@ seats, and bots leave them alone.
   still hold the APC. The bunker is the first one the breach plan names for that point, and stays
   so if a later plan gives it to another point. A bunker no plan names holds nobody, and with the
   breach order switched off none does.
-- **Then to an objective** their side has something to do at, and whose own outermost bunker is gone:
-  the squad's own if an open road leads there, else the one with the shortest open road. Without any, to the bunker line as well. For an
-  APC that stands, only roads count that it can get onto from there.
+- **Then to an objective** their side has something to do at, and whose own outermost bunker is
+  gone: the squad's own if an open road leads there, else the one with the shortest open road.
+  Without any, to the bunker line as well. For an APC that stands, only roads count that it can get
+  onto from there.
 - **A player leader's order comes first.** The APC goes to what is ordered. If the road there is
   closed or out of its reach, or a defence of a lane is ordered, it goes to the bunker line. If no
   road leads there at all it stays, and the squad walks.
@@ -628,7 +629,8 @@ seats, and bots leave them alone.
 - **When its road closes on the way**, the APC turns onto another one if it can. Otherwise the crew
   gets out and walks. That is also so with a player of the squad aboard, who is otherwise taken to
   where the APC was going. The player keeps the seat, and is offered the wheel for 20 seconds
-  before the APC turns.
+  before the APC turns. A bunker ahead that stands again, or one a player leader's order no longer
+  sends them past, closes the road in the same way; an APC already past it finishes its ride.
 - **Bots that stand nearer to the fight than the road ends** do not come back for the APC. The
   others of their squad take it without them.
 - **It stops 1 m before the end of its prepared road**, because the front would touch a wall or a

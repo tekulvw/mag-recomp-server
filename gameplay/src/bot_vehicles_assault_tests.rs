@@ -267,6 +267,121 @@ fn a_nearer_point_behind_a_bunker_is_not_driven_to() {
     assert_eq!(events(&engine, "called")[0]["objective"], POST);
 }
 
+/// A ride to the post, with all roads there open, until it is at `from`. Then the
+/// bunker before the post is repaired. The bunker is at 150 m, the line at 172 m.
+fn repaired_on_the_way(from: f32, line: Value, player_aboard: bool) -> (World, u64) {
+    let (mut engine, _) = assault(&ROUND_IT);
+    now_are(&mut engine, &[(GATE, Completed), (BUNKER, Completed)]);
+    roads(&mut engine, vec![to_capture(), line]);
+    let now = until(&mut engine, START_MS, 5000, drives(OURS));
+    assert_eq!(goes_to(&engine), ["post"]);
+    if player_aboard {
+        join(&mut engine, SQUAD);
+        engine.active.as_mut().unwrap().ground_seat = Some(in_seat(OURS, 12));
+    }
+    let now = until(&mut engine, now, 10_000, |engine| x(engine, OURS) > from);
+    now_are(&mut engine, &[(GATE, Completed), (BUNKER, Repaired)]);
+    (engine, now)
+}
+
+fn line_beside() -> Value {
+    let mut road = to_line(0, LINE_END);
+    road["points"] = points(START, LINE_END, LINE_Z + 40.);
+    road
+}
+
+/// Everybody gets out before the bunker.
+fn ends_before_the_bunker(engine: &mut World, now: u64) {
+    until(engine, now, 6000, has(0));
+    assert_eq!(over(engine, OURS), ["no_road_to_post"]);
+    assert!(x(engine, OURS) < 150.);
+}
+
+fn ends_at(engine: &mut World, now: u64, end: f32) {
+    // A player aboard is offered the wheel for 20 s before it turns.
+    until(engine, now, 45_000, |engine| {
+        states(engine).last().unwrap() == "ended arrived"
+    });
+    let short = end - x(engine, OURS);
+    assert!((0.8..=1.2).contains(&short), "{short}");
+}
+
+#[test]
+fn a_bunker_repaired_ahead_turns_the_apc_to_the_line() {
+    let (mut engine, now) = repaired_on_the_way(120., to_line(0, LINE_END), false);
+    ends_at(&mut engine, now, LINE_END);
+    assert_eq!(goes_to(&engine), ["post", "bunker_line"]);
+}
+
+#[test]
+fn a_bunker_repaired_ahead_ends_the_ride_if_the_line_is_out_of_reach() {
+    let (mut engine, now) = repaired_on_the_way(120., line_beside(), false);
+    ends_before_the_bunker(&mut engine, now);
+}
+
+#[test]
+fn a_bunker_repaired_ahead_counts_with_a_player_aboard_too() {
+    let (mut engine, now) = repaired_on_the_way(120., to_line(0, LINE_END), true);
+    ends_at(&mut engine, now, LINE_END);
+    let (mut engine, now) = repaired_on_the_way(120., line_beside(), true);
+    ends_before_the_bunker(&mut engine, now);
+    let own = engine.active.as_ref().unwrap();
+    assert_eq!(own.ground_seat.map(|seat| seat.vehicle_index), Some(OURS));
+}
+
+#[test]
+fn an_apc_that_has_passed_the_repaired_bunker_finishes_its_ride() {
+    for player_aboard in [false, true] {
+        let line = to_line(0, LINE_END);
+        let (mut engine, now) = repaired_on_the_way(155., line, player_aboard);
+        ends_at(&mut engine, now, 220.);
+        assert_eq!(goes_to(&engine), ["post"]);
+    }
+}
+
+#[test]
+fn an_apc_that_rolls_past_the_line_does_not_go_on_to_a_repaired_bunker() {
+    // Near enough to turn when the bunker is repaired, too far once it stands.
+    let mut away = to_line(0, LINE_END);
+    let points = (0..=18).map(|n| {
+        let x = START + 4. * n as f32;
+        [x, FLOOR, LINE_Z + 0.3 * (x - 87.)]
+    });
+    away["points"] = json!(points.collect::<Vec<_>>());
+    // The same as if the gate had closed instead: after 30 s they get out.
+    for gate in [false, true] {
+        let (mut engine, now) = repaired_on_the_way(120., away.clone(), false);
+        if gate {
+            now_are(&mut engine, &[(BUNKER, Completed)]);
+        }
+        until(&mut engine, now, 35_000, has(0));
+        assert_eq!(over(&engine, OURS), ["off_the_road"]);
+        assert!(x(&engine, OURS) < 150.);
+        assert_eq!(goes_to(&engine), ["post", "bunker_line"]);
+    }
+}
+
+#[test]
+fn an_order_past_a_bunker_that_is_withdrawn_ends_like_a_closed_road() {
+    for (line, reached) in [(to_line(0, LINE_END), true), (line_beside(), false)] {
+        let (mut engine, _) = assault(&ROUND_IT);
+        now_are(&mut engine, &[(GATE, Completed)]);
+        roads(&mut engine, vec![to_capture(), line]);
+        let orders = &mut engine.bot_registry.director.squad_orders;
+        orders.ordered.insert(SQUAD);
+        let now = until(&mut engine, START_MS, 5000, drives(OURS));
+        let now = until(&mut engine, now, 6000, |engine| x(engine, OURS) > 120.);
+        assert_eq!(goes_to(&engine), ["post"]);
+        let orders = &mut engine.bot_registry.director.squad_orders;
+        orders.ordered.remove(&SQUAD);
+        if reached {
+            ends_at(&mut engine, now, LINE_END);
+        } else {
+            ends_before_the_bunker(&mut engine, now);
+        }
+    }
+}
+
 /// Our APC's road to this objective, 40 m beside where it stands. It has come
 /// along all but the last 4 m of it.
 fn out_of_reach(objective: u16) -> Value {
