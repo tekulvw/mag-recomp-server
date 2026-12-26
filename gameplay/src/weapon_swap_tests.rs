@@ -1326,7 +1326,7 @@ fn coalesced_updates_leave_each_swap_update_whole() {
 #[test]
 fn a_taken_weapon_stays_through_a_seat() {
     use crate::spawn_progression::tests::ground_vehicle_runtime::{
-        apc_engine, ground_seat_event, spawn_apc,
+        apc_engine, ground_seat_event, reports_its_place, spawn_apc,
     };
     const VEHICLE: u32 = 0x0100_0000;
     let source = world(SWAP);
@@ -1346,6 +1346,7 @@ fn a_taken_weapon_stays_through_a_seat() {
 
     ask(&mut engine, 0, BOT, 110);
     assert_eq!(swapped(&engine).len(), 1, "{:?}", refusals(&engine));
+    reports_its_place(&mut engine, 115);
     let mut sent = ground_seat_event(&mut engine, true, VEHICLE, 8, 0, 120);
     assert!(actor(&engine, 0).is_mounted());
     assert_eq!(carried(&kit_of(&engine, 0)), taken);

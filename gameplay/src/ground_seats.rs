@@ -405,7 +405,19 @@ pub(crate) fn transition_with_turret(
     Ok(bits.finish())
 }
 
-/// Manual remounting has no implicit model radius or freshness timeout.
+/// How long after a client's last update its position still counts as current
+/// for a mount. A client that stands still sends one update about every
+/// 1,000 ms, so this allows for one lost update. It is this server's policy,
+/// not a retail constant.
+pub(crate) const MAXIMUM_MOUNT_UPDATE_AGE_MS: u64 = 2_500;
+
+/// Manual remounting has no implicit model radius.
+///
+/// The age counts from the client's last update instead of its last position,
+/// because a client that stands still leaves the position out. The vehicle's
+/// own limit applies only where it is longer than
+/// `MAXIMUM_MOUNT_UPDATE_AGE_MS`. A position the server set does not count
+/// until the client reports one.
 pub(crate) fn authorize_mount_position(
     active: &Active,
     vehicle: &ground_vehicles::Creation,
@@ -416,13 +428,16 @@ pub(crate) fn authorize_mount_position(
         .ok_or("ground_mount_distance_policy_required")?;
     let maximum_age = vehicle
         .maximum_mount_position_age_ms
-        .ok_or("ground_mount_freshness_policy_required")?;
+        .ok_or("ground_mount_freshness_policy_required")?
+        .max(MAXIMUM_MOUNT_UPDATE_AGE_MS);
     let sample = active
         .tracking
         .sample
         .ok_or("ground_mount_position_unavailable")?;
-    let age = (now.as_millis() as u64)
-        .checked_sub(sample.received_at_ms)
+    let age = active
+        .tracking
+        .client_confirmed_at_ms()
+        .and_then(|confirmed| (now.as_millis() as u64).checked_sub(confirmed))
         .ok_or("ground_mount_position_stale")?;
     if age > maximum_age
         || (matches!(

@@ -646,6 +646,13 @@ fn a_full_apc_starts_the_next_life_at_the_alternate_insertion_in_the_same_wave()
     );
 }
 
+/// The active player's client reports standing where the server has it.
+pub(crate) fn reports_its_place(engine: &mut Engine<Vec<u8>>, now: u64) {
+    let tracking = &mut engine.active.as_mut().unwrap().tracking;
+    let place = tracking.sample.unwrap().position;
+    tracking.client_stands_at(place, now);
+}
+
 pub(crate) fn ground_seat_event(
     engine: &mut Engine<Vec<u8>>,
     mount: bool,
@@ -671,6 +678,9 @@ fn apc_mount_rejects_repeated_occupied_wrong_side_and_invalid_seats() {
     spawn_apc(&mut engine, 0, 1, 0, 100);
     assert!(ground_seat_event(&mut engine, true, 0x01000000, 9, 0, 103).is_empty());
     ground_seat_event(&mut engine, false, 0x01000000, 9, 0, 104);
+    // Not before the client has reported the place the exit put it at.
+    assert!(ground_seat_event(&mut engine, true, 0x01000000, 8, 0, 105).is_empty());
+    reports_its_place(&mut engine, 105);
     assert!(!ground_seat_event(&mut engine, true, 0x01000000, 8, 0, 105).is_empty());
     assert!(ground_seat_event(&mut engine, true, 0x01000000, 8, 0, 106).is_empty());
     spawn_apc(&mut engine, 1, 1, 1, 110);
@@ -856,7 +866,7 @@ fn apc_manual_mount_requires_explicit_near_current_position() {
         for position_case in [
             "near",
             "far",
-            "stale",
+            "unconfirmed",
             "future",
             "missing",
             "stale_sequence",
@@ -864,16 +874,22 @@ fn apc_manual_mount_requires_explicit_near_current_position() {
             let mut engine = apc_engine(1, policy);
             spawn_apc(&mut engine, 0, 1, 0, 100);
             ground_seat_event(&mut engine, false, 0x01000000, 9, 0, 103);
+            reports_its_place(&mut engine, 103);
             let active = engine.active.as_mut().unwrap();
             match position_case {
                 "far" => active.tracking.sample.as_mut().unwrap().position.x = 1000.,
-                "stale" => active.tracking.sample.as_mut().unwrap().received_at_ms = 0,
+                "unconfirmed" => {
+                    let place = active.tracking.sample.unwrap().position;
+                    active.tracking.server_position(
+                        place,
+                        player_tracking::PositionOrigin::ServerExit,
+                        103,
+                    );
+                }
                 "future" => active.tracking.sample.as_mut().unwrap().received_at_ms = 1000,
                 "missing" => active.tracking.sample = None,
                 "stale_sequence" => {
-                    let sample = active.tracking.sample.as_mut().unwrap();
-                    sample.origin = player_tracking::PositionOrigin::ClientReported;
-                    sample.client_sequence = Some(999);
+                    active.tracking.sample.as_mut().unwrap().client_sequence = Some(999);
                 }
                 _ => (),
             }
@@ -1072,6 +1088,7 @@ fn current_ground_mount_distance_and_exit_follow_mutable_pose() {
     let mut engine = apc_engine(1, true);
     spawn_apc(&mut engine, 0, 1, 0, 100);
     ground_seat_event(&mut engine, false, 0x01000000, 9, 0, 103);
+    reports_its_place(&mut engine, 103);
     let key = engine.ground_runtime.as_ref().unwrap().get(0).unwrap().key;
     engine
         .ground_runtime
@@ -1142,6 +1159,7 @@ fn current_ground_mount_waits_for_respawn_world_registration() {
     let mut engine = apc_engine(1, true);
     spawn_apc(&mut engine, 0, 1, 0, 100);
     ground_seat_event(&mut engine, false, 0x01000000, 9, 0, 103);
+    reports_its_place(&mut engine, 103);
     let creation = engine.current_ground_vehicle(0).unwrap();
     let mut runtime = Runtime::from_creation(&creation, Some(7)).unwrap();
     let key = runtime.get(0).unwrap().key;
@@ -1619,6 +1637,9 @@ mod seat_order;
 
 #[path = "ground_vehicle_exit_tests.rs"]
 mod ground_vehicle_exit;
+
+#[path = "ground_mount_position_tests.rs"]
+mod ground_mount_position;
 
 #[path = "ground_redeploy_tests.rs"]
 mod ground_redeploy;

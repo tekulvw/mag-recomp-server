@@ -19,13 +19,12 @@ pub(super) fn seated(engine: &mut Engine<Vec<u8>>, player: u16, seat: u32, now: 
 pub(super) fn seated_again(engine: &mut Engine<Vec<u8>>, seat: u32, now: u64) {
     let actor = engine.active.as_mut().unwrap();
     let player = actor.reservation.player;
-    actor.tracking.server_position(
+    actor.tracking.client_stands_at(
         CharacterPosition {
             x: 100.,
             y: 3.,
             z: 100.,
         },
-        player_tracking::PositionOrigin::ServerSpawn,
         now,
     );
     assert!(!ground_seat_event(engine, true, APC, seat, player, now + 5).is_empty());

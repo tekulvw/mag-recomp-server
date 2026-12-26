@@ -173,7 +173,6 @@ fn domination_apc_driver_moves_with_passengers_and_uses_current_exit_geometry() 
     let profile = engine.wire_profile;
     let vehicle = 0x0100_0000;
     ready_on_foot(&mut engine, 0, 10);
-    assert!(ground_seat_event(&mut engine, true, vehicle, 0, 0, 751).is_empty());
     let actor = engine.active.as_mut().unwrap();
     actor.tracking.server_position(
         CharacterPosition {
@@ -182,8 +181,10 @@ fn domination_apc_driver_moves_with_passengers_and_uses_current_exit_geometry() 
             z: 100.,
         },
         player_tracking::PositionOrigin::ServerSpawn,
-        760,
+        750,
     );
+    assert!(ground_seat_event(&mut engine, true, vehicle, 0, 0, 751).is_empty());
+    reports_its_place(&mut engine, 760);
     assert!(ground_seat_event(&mut engine, true, vehicle, 1, 0, 761).is_empty());
     assert!(ground_seat_event(&mut engine, true, vehicle | 8, 0, 0, 762).is_empty());
     assert!(ground_seat_event(&mut engine, true, vehicle, 0, 1, 763).is_empty());
@@ -486,13 +487,12 @@ fn squad_owned_apc_engine() -> Engine<Vec<u8>> {
 }
 
 fn on_foot_at_apcs(engine: &mut Engine<Vec<u8>>, now: u64) {
-    engine.active.as_mut().unwrap().tracking.server_position(
+    engine.active.as_mut().unwrap().tracking.client_stands_at(
         CharacterPosition {
             x: 100.,
             y: 3.,
             z: 100.,
         },
-        player_tracking::PositionOrigin::ServerSpawn,
         now,
     );
 }

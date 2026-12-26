@@ -67,13 +67,12 @@ fn scene(victim_faction: u8, victim_hp: u16) -> Engine<Vec<u8>> {
     let profile = engine.wire_profile;
     ready_on_foot(&mut engine, 0, 10);
     let driver = engine.active.as_mut().unwrap();
-    driver.tracking.server_position(
+    driver.tracking.client_stands_at(
         CharacterPosition {
             x: 100.,
             y: 3.,
             z: 100.,
         },
-        player_tracking::PositionOrigin::ServerSpawn,
         760,
     );
     ground_seat_event(&mut engine, true, APC, 0, 0, 770);

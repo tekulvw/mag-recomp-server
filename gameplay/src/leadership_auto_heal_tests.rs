@@ -262,9 +262,7 @@ fn mount_for_healing(engine: &mut Engine<Vec<u8>>, vehicle: u16, seat: u8, now: 
     }
     let position = engine.current_ground_vehicle(vehicle).unwrap().position;
     let actor = engine.active.as_mut().unwrap();
-    actor
-        .tracking
-        .server_position(position, player_tracking::PositionOrigin::ServerSpawn, now);
+    actor.tracking.client_stands_at(position, now);
     let character = 0x0380_0000 | u32::from(actor.reservation.player);
     let mut wire = 0x0216u16.to_be_bytes().to_vec();
     wire.extend((0x0100_0000 | u32::from(vehicle)).to_be_bytes());

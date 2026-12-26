@@ -3,7 +3,10 @@ use crate::{
     protocol,
     spawn_progression::{
         dispatch,
-        tests::ground_vehicle_runtime::domination_ground_driver::{driver_engine, ready_on_foot},
+        tests::ground_vehicle_runtime::{
+            domination_ground_driver::{driver_engine, ready_on_foot},
+            reports_its_place,
+        },
     },
 };
 
@@ -484,6 +487,9 @@ fn ground_turret_current_pose_exit_and_remount_require_fresh_equipment() {
         Some(u16::MAX)
     );
 
+    // Back at the gun once the client has reported where the exit put it.
+    assert!(mount(&mut engine, 8, 1, 45).unwrap().is_empty());
+    reports_its_place(&mut engine, 50);
     assert!(!mount(&mut engine, 8, 1, 50).unwrap().is_empty());
     assert_eq!(
         engine
@@ -531,11 +537,12 @@ fn ground_primary_only_accepts_current_native_empty_secondary_without_arming_it(
         opt_in(&mut engine, index);
         ready_on_foot(&mut engine, 1, now - 5);
         let position = engine.current_ground_vehicle(index).unwrap().position;
-        engine.active.as_mut().unwrap().tracking.server_position(
-            position,
-            crate::player_tracking::PositionOrigin::ServerExit,
-            now - 5,
-        );
+        engine
+            .active
+            .as_mut()
+            .unwrap()
+            .tracking
+            .client_stands_at(position, now - 5);
         mount(&mut engine, index, 1, now).unwrap();
         let actor = engine.active.as_ref().unwrap();
         assert_eq!(engine.ground_gunner_kind(actor), Some(kind));

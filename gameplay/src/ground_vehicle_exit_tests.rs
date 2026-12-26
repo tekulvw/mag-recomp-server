@@ -246,13 +246,12 @@ fn assert_blocked_exits(
     for (n, seat) in seats.iter().enumerate() {
         let now = now + 20 * n as u64;
         // Back at the vehicle, as after a walk.
-        engine.active.as_mut().unwrap().tracking.server_position(
+        engine.active.as_mut().unwrap().tracking.client_stands_at(
             CharacterPosition {
                 x: 100.,
                 y: 3.,
                 z: 100.,
             },
-            player_tracking::PositionOrigin::ServerSpawn,
             now,
         );
         assert!(!ground_seat_event(engine, true, vehicle, *seat, player, now + 1).is_empty());
