@@ -14,7 +14,13 @@ impl<W: Write> Engine<W> {
         }
         response
     }
-    fn tick_world_v1(&mut self, now: Duration, wall: u64, request_id: String) -> Response {
+    /// The same before it is put into 2.12's own encoding.
+    pub(crate) fn tick_world_v1(
+        &mut self,
+        now: Duration,
+        wall: u64,
+        request_id: String,
+    ) -> Response {
         if !self.world_tick_enabled
             || self.last_world_tick.is_some_and(|last| {
                 now <= last
@@ -126,6 +132,11 @@ impl<W: Write> Engine<W> {
                 self,
                 Phase::Resupply,
                 self.tick_human_static_resupply(now, wall)
+            )?;
+            timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsGunners, self.show_regained_guns(now))
             )?;
             let messages = timed!(self, Phase::Drain, self.drain_shared(messages, wall))?;
             timed!(

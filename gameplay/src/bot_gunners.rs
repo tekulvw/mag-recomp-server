@@ -291,7 +291,7 @@ impl GunnerState {
 
     /// The body under the gun may have turned since the last tick. A gunner with
     /// a target keeps the barrel pointing the way it did; without one the gun
-    /// goes round with the body.
+    /// goes round with the body. Up and down it stops where the gun does.
     fn follow_body(&mut self, gun: &MountedGun) -> Result<(), &'static str> {
         let before = std::mem::replace(&mut self.body, gun.body.rotation_xyzw);
         if before == self.body || self.target.is_none() {
@@ -309,7 +309,8 @@ impl GunnerState {
             gun.body.position.z,
         ];
         let far = ahead(body.map(f64::from), barrel, [0., 0., 1.], 1e5);
-        (self.yaw, self.pitch) = turret_aim(gun.body, gun.muzzle, far)?;
+        let (yaw, pitch) = turret_aim(gun.body, gun.muzzle, far)?;
+        (self.yaw, self.pitch) = (yaw, gun.arc.steepest(pitch));
         Ok(())
     }
 
@@ -373,9 +374,30 @@ pub(crate) struct Gunners {
     /// The reservations that missed an update of the guns. Each gets the whole
     /// state of all of them once its queue has room.
     behind: BTreeSet<String>,
+    /// The vehicles that were lost with a bot's gun, which clients keep as they
+    /// saw it last until they are shown it full.
+    lost: BTreeSet<u16>,
     /// How many sight rays the last tick took.
     #[cfg(test)]
     rays_spent: usize,
+}
+
+impl Gunners {
+    /// `state` is over, and clients could not be shown its gun full.
+    fn lose(&mut self, mount: GunMount, state: &GunnerState) {
+        if let GunMount::Ground(vehicle) = mount
+            && state.last_aim_sent.is_some()
+        {
+            self.lost.insert(vehicle);
+        }
+    }
+
+    /// The vehicles of a world that is over are no longer of interest.
+    pub(crate) fn forget_vehicles(&mut self) {
+        self.lost.clear();
+        self.guns
+            .retain(|mount, _| matches!(mount, GunMount::Hospital(_)));
+    }
 }
 
 /// A gun with its bot, in one tick.
@@ -595,7 +617,8 @@ impl<W: Write> Engine<W> {
     }
 
     /// Forget the state of whoever is no longer among the bots at `guns`, or
-    /// has been away since.
+    /// has been away since. One whose vehicle was lost has left without
+    /// [`Self::rest_bot_gun`].
     fn forget_left_guns(&mut self, guns: &[(GunMount, u16, u32)]) {
         let mut before = std::mem::take(&mut self.bot_gunners.guns);
         for &(mount, bot, generation) in guns {
@@ -605,6 +628,9 @@ impl<W: Write> Engine<W> {
             {
                 self.bot_gunners.guns.insert(mount, state);
             }
+        }
+        for (mount, state) in before {
+            self.bot_gunners.lose(mount, &state);
         }
     }
 
@@ -870,9 +896,7 @@ impl<W: Write> Engine<W> {
             planned = self.plan_gunner_shot(post, tick, &state, shot, &mut receipts)?;
         }
 
-        let shown = self
-            .turret_at(post.mount)
-            .ok_or("hospital_turret_unqualified")?;
+        let shown = self.turret_at(post.mount).ok_or(post.mount.unqualified())?;
         let fields = state.fields()?;
         let before = shown.shown();
         let turned = (fields.yaw, fields.pitch) != (before.yaw, before.pitch);
@@ -1068,28 +1092,66 @@ impl<W: Write> Engine<W> {
             return Ok(());
         }
         let packets = self.gun_at_rest(mount, now)?;
-        let gate = self.shared_drain_gate();
-        for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
-            // What waits for a client without the vehicles is read after them.
-            let bunker = matches!(mount, GunMount::Hospital(_));
-            if actor.initial_objects.is_none() || bunker && actor.emplacement_creation.is_none() {
+        if packets.is_empty() {
+            self.bot_gunners.lose(mount, &state);
+        }
+        self.show_at_rest(mount, &packets);
+        Ok(())
+    }
+
+    /// Show the guns full that were lost with their vehicle, once the next one
+    /// stands there. It is the same object to clients: they keep the count they
+    /// saw last. Called when the tick has done all else, so before anybody can
+    /// ask for the gun.
+    pub(crate) fn show_regained_guns(&mut self, now: Duration) -> Result<(), &'static str> {
+        if self.bot_gunners.lost.is_empty() || self.match_terminal.is_some() {
+            return Ok(());
+        }
+        for vehicle in self.bot_gunners.lost.clone() {
+            let mount = GunMount::Ground(vehicle);
+            if !self.gun_stands(mount) {
                 continue;
             }
-            if gate.admits(actor) {
-                for packet in &packets {
-                    actor.queue_state_shared(packet.clone());
-                }
-            } else {
-                // Any number of these may wait for one on its deploy screen.
-                actor.queue_absent(mount, &packets);
+            self.bot_gunners.lost.remove(&vehicle);
+            // Whoever is at it already shows it themselves.
+            let taken = |turret: &hospital_turrets::Runtime| turret.has_grant();
+            if !self.turret_at(mount).is_some_and(taken) {
+                let packets = self.gun_at_rest(mount, now)?;
+                self.show_at_rest(mount, &packets);
             }
         }
         Ok(())
     }
 
+    /// Queue `packets`, which show the gun at `mount` at rest, for every client.
+    fn show_at_rest(&mut self, mount: GunMount, packets: &[Vec<u8>]) {
+        let gate = self.shared_drain_gate();
+        let bunker = matches!(mount, GunMount::Hospital(_));
+        for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
+            if actor.initial_objects.is_none() || bunker && actor.emplacement_creation.is_none() {
+                continue;
+            }
+            if gate.admits(actor) {
+                for packet in packets {
+                    actor.queue_state_shared(packet.clone());
+                }
+            } else {
+                // Any number of these may wait for one on its deploy screen.
+                actor.queue_absent(mount, packets);
+                // One still without the vehicles is sent them as they are then,
+                // and reads this after them. What the next gunner has done by
+                // then must follow.
+                if !bunker {
+                    self.bot_gunners.behind.insert(actor.reservation.id.clone());
+                }
+            }
+        }
+    }
+
     /// The update that shows the gun at `mount` full and where it points, or
-    /// nothing if it does not stand: a wrecked turret comes back with a new state
-    /// of its own.
+    /// nothing if it does not stand. A wrecked turret of a bunker comes back with
+    /// a new state of its own, a vehicle's does not
+    /// ([`Self::show_regained_guns`]).
     pub(crate) fn gun_at_rest(
         &self,
         mount: GunMount,

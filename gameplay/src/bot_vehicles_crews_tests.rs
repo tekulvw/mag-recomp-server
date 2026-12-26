@@ -1389,3 +1389,38 @@ fn every_open_place_is_named_and_walkers_have_a_goal() {
     let open = crew.places[1..].iter();
     assert!(open.clone().all(|place| place.duty == Duty::Open));
 }
+
+#[test]
+fn match_configured_names_the_guns_of_apcs_too() {
+    let (mut engine, _) = camp(&[]);
+    let catalog = engine.ground_vehicles.as_mut().unwrap();
+    for apc in [APC, 7] {
+        catalog.set_spawn_type(apc, 3);
+    }
+    let named = |engine: &World| {
+        let mut configured = json!({});
+        let crews = engine.v212_bot_crews();
+        engine.describe_bot_escorts(crews, &mut configured);
+        let named = configured["vehicle_guns_unusable"].take();
+        let rows = named.as_array().cloned().unwrap_or_default();
+        rows.iter()
+            .map(|row| (row["vehicle_index"].clone(), row["reason"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let missing = json!("ground_turret_unqualified");
+    let unknown = engine.unusable_vehicle_gun(ESCORT).unwrap();
+    assert_ne!(json!(unknown), missing);
+    // An APC whose gun no rules describe has no gunner's seat.
+    let escorts = [
+        (json!(ESCORT), json!(unknown)),
+        (json!(OTHER), missing.clone()),
+    ];
+    assert_eq!(named(&engine), escorts);
+    crate::ground_turrets::tests::opt_in(&mut engine, APC);
+    let all = [
+        (json!(ESCORT), missing.clone()),
+        (json!(APC), json!(unknown)),
+        (json!(OTHER), missing),
+    ];
+    assert_eq!(named(&engine), all);
+}

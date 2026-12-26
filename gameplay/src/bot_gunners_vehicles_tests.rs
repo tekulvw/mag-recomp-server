@@ -544,15 +544,8 @@ fn a_kill_is_credited_to_the_bot_with_the_vehicles_gun_as_weapon() {
     }
 }
 
-#[test]
-fn what_the_gunner_was_doing_goes_with_the_vehicle() {
-    let mut scene = scene(Escort);
-    sturdy(&mut scene.engine, scene.enemy);
-    policy(&mut scene.engine).accuracy_per_mille = 0;
-    run(&mut scene.engine, 1000, 2200);
-    assert_eq!(scene.engine.bot_gunners.guns.len(), 1);
-    let fired = shots(&scene.engine).len();
-    // Its vehicle is lost, and the bot has not been let out yet.
+/// The vehicle is destroyed. Nobody aboard has been dealt with yet.
+fn wreck(scene: &mut Scene) {
     let ground = scene.engine.ground_runtime.as_mut().unwrap();
     let key = ground.get(scene.vehicle).unwrap().key;
     let none = ground::Capabilities {
@@ -565,11 +558,246 @@ fn what_the_gunner_was_doing_goes_with_the_vehicle() {
     };
     ground.configure(key, none).unwrap();
     ground.apply_lethal(key, 0, true).unwrap();
-    clear_queue(&mut scene.engine);
+}
+
+/// The next one stands in its place.
+fn respawn(scene: &mut Scene) {
+    let ground = scene.engine.ground_runtime.as_mut().unwrap();
+    let known = ground.get(scene.vehicle).unwrap();
+    let key = known.key;
+    let place = ground::QualifiedRespawn {
+        spawn_point_index: known.source_spawn_point_index,
+        spawn_point_token: known.source_spawn_point_token,
+        pose: known.pose,
+        active: true,
+    };
+    ground.enable_cycle(key, 0x0c80_0000).unwrap();
+    ground.update(key, 0., 0).unwrap();
+    ground.respawn_existing(key, place, false).unwrap();
+    ground.update(key, 0., 0).unwrap();
+    assert!(scene.engine.ground_vehicle_is_operational(scene.vehicle));
+}
+
+/// One whole world tick; what the player is sent of guns in it.
+fn world_tick(engine: &mut World, ms: u64) -> Vec<(u16, Fields)> {
+    engine.enable_world_ticks();
+    let me = player(engine);
+    engine.active.as_mut().unwrap().last_event = at(ms);
+    let response = engine.tick_world_v1(at(ms), 1, format!("tick-{ms}"));
+    assert!(response.error.is_none(), "{:?}", response.error);
+    let own = response.messages.iter().filter(|sent| sent.player_id == me);
+    own.map(|sent| protocol::decode_hex(&sent.payload_hex))
+        .flat_map(|packet| vehicle_rows(&packet, engine.wire_profile))
+        .filter(|(_, fields)| fields.has_changes())
+        .collect()
+}
+
+#[test]
+fn what_the_gunner_was_doing_goes_with_the_vehicle() {
+    let mut scene = scene(Escort);
+    sturdy(&mut scene.engine, scene.enemy);
+    policy(&mut scene.engine).accuracy_per_mille = 0;
+    run(&mut scene.engine, 1000, 2200);
+    assert_eq!(scene.engine.bot_gunners.guns.len(), 1);
+    let fired = shots(&scene.engine).len();
+    // Its vehicle is lost, and the bot has not been let out yet.
+    wreck(&mut scene);
     run(&mut scene.engine, 2200, 3500);
     assert_eq!(shots(&scene.engine).len(), fired);
     assert!(scene.engine.bot_gunners.guns.is_empty());
-    assert!(told(&scene.engine).is_empty());
+}
+
+/// Clients keep the last count they were shown for the next vehicle too: it is
+/// the same object.
+#[test]
+fn the_gun_of_a_vehicle_that_comes_back_is_full_for_the_next_player() {
+    type Lost = fn(&mut World, u16);
+    let dies: Lost = |engine, bot| {
+        engine.bot_registry.bots.get_mut(&bot).unwrap().health = 0;
+        engine.vacate_bot_seat(bot).unwrap();
+    };
+    let gets_out: Lost = |engine, bot| engine.release_bot_seat(bot, at(2200)).unwrap();
+    for (kind, lost, away) in [
+        (Escort, dies, false),
+        (Apc, dies, false),
+        (Escort, dies, true),
+        (Escort, gets_out, false),
+    ] {
+        let mut scene = scene(kind);
+        sturdy(&mut scene.engine, scene.enemy);
+        policy(&mut scene.engine).accuracy_per_mille = 0;
+        run(&mut scene.engine, 1000, 2200);
+        let last = told(&scene.engine).pop().unwrap().1;
+        assert!(last.primary.unwrap().ammo_count < MAGAZINE);
+        clear_queue(&mut scene.engine);
+        wreck(&mut scene);
+        lost(&mut scene.engine, scene.gunner);
+        stand(&mut scene.engine, scene.enemy, FAR);
+        let mut rows = told(&scene.engine);
+        for ms in (2200..2500).step_by(50) {
+            rows.extend(world_tick(&mut scene.engine, ms));
+        }
+        // Nobody can take the gun of a wreck.
+        assert!(rows.is_empty(), "{rows:?}");
+        scene.engine.active.as_mut().unwrap().ready_for_updates = !away;
+        respawn(&mut scene);
+        // As fast as the server's limit per tick lets them go.
+        for ms in (2500..3000).step_by(50) {
+            rows.extend(world_tick(&mut scene.engine, ms));
+        }
+        if away {
+            assert!(rows.is_empty());
+            rows.extend(told(&scene.engine));
+            scene.engine.active.as_mut().unwrap().ready_for_updates = true;
+        }
+        assert_eq!(rows.len(), 1, "{kind:?} away {away}");
+        let turret = scene.engine.ground_turret(scene.vehicle).unwrap();
+        let full = Some(primary(turret.version(), MAGAZINE, false));
+        assert_eq!((rows[0].0, rows[0].1.primary), (scene.vehicle, full));
+        assert_eq!((rows[0].1.yaw, rows[0].1.pitch), (last.yaw, last.pitch));
+
+        // Nothing less follows when a player takes it.
+        clear_queue(&mut scene.engine);
+        let beside = scene.engine.current_ground_vehicle(scene.vehicle);
+        let beside = beside.unwrap().position;
+        walk_to(&mut scene.engine, [beside.x + 4., 0., beside.z - 3.], 3010);
+        let mut seen = Clients::default();
+        let refused = ask(&mut scene.engine, &mut seen, scene.vehicle, SEAT, 3020);
+        assert_eq!((refused, own_seat(&scene.engine)), (None, Some(SEAT)));
+        let mut rows = told(&scene.engine);
+        for ms in (3050..3500).step_by(50) {
+            rows.extend(world_tick(&mut scene.engine, ms));
+        }
+        assert!(rows.iter().all(|row| row.1.primary.is_none()), "{rows:?}");
+    }
+}
+
+/// What a player at the gun has left is that player's to tell.
+#[test]
+fn a_player_at_the_gun_of_the_next_vehicle_keeps_the_count() {
+    let mut scene = scene(Escort);
+    sturdy(&mut scene.engine, scene.enemy);
+    policy(&mut scene.engine).accuracy_per_mille = 0;
+    run(&mut scene.engine, 1000, 2200);
+    wreck(&mut scene);
+    scene.engine.vacate_bot_seat(scene.gunner).unwrap();
+    stand(&mut scene.engine, scene.enemy, FAR);
+    run(&mut scene.engine, 2200, 2300);
+    respawn(&mut scene);
+    let beside = scene.engine.current_ground_vehicle(scene.vehicle);
+    let beside = beside.unwrap().position;
+    walk_to(&mut scene.engine, [beside.x + 4., 0., beside.z - 3.], 2310);
+    let mut seen = Clients::default();
+    let refused = ask(&mut scene.engine, &mut seen, scene.vehicle, SEAT, 2320);
+    assert_eq!((refused, own_seat(&scene.engine)), (None, Some(SEAT)));
+    clear_queue(&mut scene.engine);
+    for ms in (2350..2600).step_by(50) {
+        assert!(world_tick(&mut scene.engine, ms).is_empty());
+    }
+}
+
+/// It is sent the vehicles as they are, and then what waited for it.
+#[test]
+fn what_waits_for_a_client_without_the_vehicles_does_not_undo_what_they_show() {
+    let mut scene = scene(Escort);
+    let (vehicle, gunner, enemy) = (scene.vehicle, scene.gunner, scene.enemy);
+    let engine = &mut scene.engine;
+    sturdy(engine, enemy);
+    policy(engine).accuracy_per_mille = 0;
+    let actor = engine.active.as_mut().unwrap();
+    actor.emplacement_creation = None;
+    let batches = std::mem::take(&mut actor.ground_vehicle_batch);
+    run(engine, 1000, 2200);
+    engine
+        .bot_leaves_vehicle(gunner, "test", at(2200), 1)
+        .unwrap();
+    let full = told(engine).pop().unwrap().1;
+    // The next gunner turns it, and rests before the client has the vehicles.
+    let mate = another_bot(engine, gunner, 1);
+    let seat = in_seat(vehicle, SEAT);
+    engine
+        .seat_bot_in_vehicle(mate, seat, None, "test", at(2250), 1)
+        .unwrap();
+    stand(engine, enemy, from_middle([31., 0., 3.]));
+    run(engine, 2250, 4000);
+    stand(engine, enemy, FAR);
+    run(engine, 4000, 6000);
+    let now = engine.ground_turret(vehicle).unwrap().shown();
+    assert_ne!((now.yaw, now.primary), (full.yaw, full.primary));
+    engine.active.as_mut().unwrap().ground_vehicle_batch = batches;
+    run(engine, 6000, 6050);
+    assert_eq!(told(engine).last(), Some(&(vehicle, now)));
+}
+
+#[test]
+fn a_gun_that_is_gone_is_named_as_what_it_stood_on() {
+    let mut scene = scene(Escort);
+    let mount = GunMount::Ground(scene.vehicle);
+    run(&mut scene.engine, 1000, 1050);
+    let mut gun = scene.engine.gun_at(mount).unwrap();
+    let catalog = scene.engine.ground_vehicles.as_mut().unwrap();
+    catalog.set_turret_policies(Default::default());
+    let ground = scene.engine.ground_runtime.as_mut().unwrap();
+    ground.configure_turrets(catalog);
+    gun.gun.max_range = 0.;
+    let post = Post {
+        mount,
+        bot: scene.gunner,
+        generation: life(&scene.engine, scene.gunner),
+        gun,
+    };
+    let (policy, world) = scene.engine.gunners_may_fire(at(1050)).unwrap();
+    let mut tick = Tick {
+        now: at(1050),
+        wall: 1,
+        world,
+        map: scene.engine.map_name().to_owned(),
+        policy,
+        rays: 0,
+        work: 0,
+        actors: None,
+        changed: Vec::new(),
+        damage: Vec::new(),
+        messages: Vec::new(),
+    };
+    let failed = scene.engine.advance_gunner(&post, &mut tick);
+    assert_eq!(failed, Err("ground_turret_unqualified"));
+}
+
+/// Never beyond what the game lets the gun of either kind do.
+#[test]
+fn it_points_no_farther_up_or_down_than_the_guns_of_its_kind_do() {
+    for (kind, down, tilt) in [(Escort, 10., -25.), (Apc, 8., -25.), (Apc, 8., 45.)] {
+        let mut scene = scene(kind);
+        let gun = scene
+            .engine
+            .gun_at(GunMount::Ground(scene.vehicle))
+            .unwrap();
+        let reaches = |degrees: f64| {
+            let way = points(&scene.engine, scene.vehicle, (0.4, degrees.to_radians()));
+            let target = [0, 1, 2].map(|axis| way.0[axis] + way.1[axis] * 40.);
+            gun.aim(target).is_some()
+        };
+        assert!(reaches(down - 0.1) && !reaches(down + 0.1), "{kind:?}");
+        assert!(reaches(-29.9) && !reaches(-30.1), "{kind:?}");
+
+        // Nor when its vehicle tilts under it, front up and front down.
+        sturdy(&mut scene.engine, scene.enemy);
+        policy(&mut scene.engine).accuracy_per_mille = 0;
+        run(&mut scene.engine, 1000, 2000);
+        assert!(beside(&scene, aim(&scene)) < 0.5);
+        clear_queue(&mut scene.engine);
+        let turn = turned([1., 0., 0.], tilt);
+        put_vehicle(&mut scene.engine, scene.vehicle, PLACE, turn);
+        run(&mut scene.engine, 2000, 2300);
+        let shown = told(&scene.engine);
+        assert!(!shown.is_empty());
+        for (_, fields) in shown {
+            let pitch = f64::from(fields.pitch.unwrap().radians()).to_degrees();
+            // As near as the wire has it.
+            assert!((-30.2..=down + 0.2).contains(&pitch), "{kind:?}: {pitch}");
+        }
+    }
 }
 
 #[test]

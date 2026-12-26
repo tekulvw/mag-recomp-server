@@ -291,9 +291,10 @@ changes nothing in vehicles. **(not confirmed)** in a real game.
 - **It fires at people on foot only**, never at vehicles or whoever is in one, also not when
   those shoot at it.
 - **The gun turns all the way round**, because the 2.12 data sets it no limit to the sides, and
-  takes the shorter way. Up and down it has the 30° and 10° of a bunker's gun, so whoever stands
-  close to the vehicle is below its fire. The 10° are from the vehicle's own floor: on a slope
-  the arc leans with it.
+  takes the shorter way. It points **30°** up like a bunker's gun, and **10°** down on an Escort
+  or **8°** on an APC, so whoever stands close to the vehicle is below its fire. Every Escort
+  and APC gun of the 2.12 data can do that much. The angles are from the vehicle's own floor: on
+  a slope the arc leans with it.
 - **It keeps pointing at its target while the vehicle turns.** Without a target it turns with
   the vehicle.
 - **Shots start at the authored position of the gun's seat**, the middle the gun turns about. The
@@ -303,11 +304,13 @@ changes nothing in vehicles. **(not confirmed)** in a real game.
 - **Damage, rate of fire and magazine are those of that vehicle's gun.** A kill names the bot
   and that gun.
 - **You take the gun**, and the bot stops in the same update. You get it full, pointing where the
-  bot left it. The same goes for whoever gets in after the bot has left it.
+  bot left it. The same goes for whoever gets in after the bot has left it, and for the gun of
+  the next vehicle after one was destroyed with a bot at its gun.
 - The guns of bunkers and vehicles share the 8 sight rays per tick.
 
 An Escort whose gun the loaded data cannot fire has a bot at it that does not shoot.
-`match_configured` names it in `vehicle_guns_unusable`.
+`match_configured` names it in `vehicle_guns_unusable`, and also an APC that has a gunner's seat
+but a gun no bot can fire.
 
 ### What a server operator sees
 

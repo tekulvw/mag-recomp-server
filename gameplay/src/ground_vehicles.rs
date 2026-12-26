@@ -1121,6 +1121,13 @@ impl Catalog {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_spawn_type(&mut self, index: u16, kind: u8) {
+        let mut sources = self.vehicle_sources.iter_mut();
+        let source = sources.find(|source| source.vehicle_index == index);
+        source.unwrap().spawn_type = kind;
+    }
+
+    #[cfg(test)]
     pub(crate) fn remove_driver_seats(&mut self) {
         self.driver_seats.clear();
     }

@@ -4461,6 +4461,7 @@ impl<W: Write> Engine<W> {
         self.bot_registry.bots.clear();
         self.forget_crews();
         self.forget_vehicles();
+        self.bot_gunners.forget_vehicles();
         self.revoke_stale_bot_turrets();
         self.bot_registry.known = Default::default();
         self.bot_registry.stats_publication = Default::default();

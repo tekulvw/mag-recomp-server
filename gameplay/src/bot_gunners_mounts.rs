@@ -5,7 +5,8 @@
 //! it turns, and the update that shows it to clients.
 use super::*;
 use crate::{
-    ground_vehicles::TurretUpdate, hospital_turrets::Runtime as Turret, seated_death::SeatIdentity,
+    ground_turrets::PolicyKind, ground_vehicles::TurretUpdate, hospital_turrets::Runtime as Turret,
+    seated_death::SeatIdentity,
 };
 
 /// The gun of a bunker, or of a ground vehicle.
@@ -22,6 +23,14 @@ impl GunMount {
             SeatIdentity::Bunker { index, .. } => index.map(Self::Hospital),
             SeatIdentity::Ground(seat) => Some(Self::Ground(seat.vehicle_index)),
             SeatIdentity::Helo(_) => None,
+        }
+    }
+
+    /// What it means that there is no turret here.
+    pub(super) fn unqualified(self) -> &'static str {
+        match self {
+            Self::Hospital(_) => "hospital_turret_unqualified",
+            Self::Ground(_) => "ground_turret_unqualified",
         }
     }
 
@@ -56,11 +65,16 @@ const BUNKER_ARC: Traverse = Traverse {
     down: 10.,
     up: 30.,
 };
-/// The loaded rules hold no arc. The game's data for 2.12 lets the guns of
-/// Escorts and APCs turn all the way round, and farther up than this.
-const VEHICLE_ARC: Traverse = Traverse {
+/// The loaded rules hold no arc. The game's data for 2.12 lets the guns of all
+/// Escorts and APCs turn all the way round, and farther up than this. Not all
+/// APCs' point as far down as a bunker's.
+const ESCORT_ARC: Traverse = Traverse {
     side: None,
     ..BUNKER_ARC
+};
+const APC_ARC: Traverse = Traverse {
+    down: 8.,
+    ..ESCORT_ARC
 };
 
 impl Traverse {
@@ -68,6 +82,11 @@ impl Traverse {
     pub(super) fn holds(self, yaw: f64, pitch: f64) -> bool {
         self.side.is_none_or(|side| yaw.abs() <= side.to_radians())
             && (-self.up.to_radians()..=self.down.to_radians()).contains(&pitch)
+    }
+
+    /// The nearest to `pitch` that the gun can point.
+    pub(super) fn steepest(self, pitch: f64) -> f64 {
+        pitch.clamp(-self.up.to_radians(), self.down.to_radians())
     }
 
     /// `angle` as this gun takes it: one that turns all the way round never has
@@ -176,7 +195,10 @@ impl<W: Write> Engine<W> {
                 rotation_xyzw: vehicle.pose.rotation,
             },
             muzzle: policy.muzzle(),
-            arc: VEHICLE_ARC,
+            arc: match kind {
+                PolicyKind::Apc => APC_ARC,
+                PolicyKind::Escort => ESCORT_ARC,
+            },
         })
     }
 
