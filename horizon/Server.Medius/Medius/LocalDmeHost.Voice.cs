@@ -71,13 +71,13 @@ namespace Server.Medius
 
         /// <summary>Relay one group-addressed send from <paramref name="talker"/>, told apart by its
         /// message number, never by its group. A voice packet is decided and its listener form queued for
-        /// each recipient; a squad request goes to RelaySquadRequest; anything else is dropped and
-        /// counted by number and size. Neither reaches the gameplay bridge.</summary>
+        /// each recipient; a squad request, always a wrapped game message, goes to RelaySquadRequest;
+        /// anything else is dropped and counted by number and size. Neither reaches the gameplay bridge.</summary>
         public void Voice(DmeClient talker, string transport, byte rtType, byte[] body)
         {
-            if (!GroupSend.TryParse(body, out var send)) { NoteOtherGroupSend(-1, body?.Length ?? 0); return; }
-            if (send.Message == SquadRequestMessage.Type && _squadRequestOptions.Enabled) { RelaySquadRequest(talker, transport, body, send); return; }
-            if (send.Message != VoiceGroupSend.VoiceType) { NoteOtherGroupSend(send.Message, send.AppLength); return; }
+            if (!GroupSend.TryParse(body, out var send)) { NoteOtherGroupSend(-1, -1, body?.Length ?? 0); return; }
+            if (send.Inner == SquadRequestMessage.Type && _squadRequestOptions.Enabled) { RelaySquadRequest(talker, transport, body, send); return; }
+            if (send.Message != VoiceGroupSend.VoiceType) { NoteOtherGroupSend(send.Message, send.Inner, send.AppLength); return; }
             foreach (var (client, message) in PlanVoiceRelay(talker, body))
             {
                 if (client.Udp != null && client.RemoteUdpEndpoint != null) client.EnqueueUdp(message);
