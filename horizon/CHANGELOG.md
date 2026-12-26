@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.1...medius-v1.0.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* main is the retail 2.12 line; patches for retail v1.0 are released from the v1 branch.
+
+### Features
+
+* **dme:** log when a client's UDP source changes ([#680](https://github.com/tekulvw/mag-recomp-server/issues/680)) ([b973109](https://github.com/tekulvw/mag-recomp-server/commit/b973109192792fcb618c6ffd313be686295fc20b))
+* **dme:** relay 2.12 squad requests to the sender's squad ([#697](https://github.com/tekulvw/mag-recomp-server/issues/697)) ([4f34910](https://github.com/tekulvw/mag-recomp-server/commit/4f34910ca63150e7cc9089011dc6ccb0f8632e4d))
+* **horizon:** close the 2.12 Deploy queues this server does not run ([#666](https://github.com/tekulvw/mag-recomp-server/issues/666)) ([e2a4a52](https://github.com/tekulvw/mag-recomp-server/commit/e2a4a5251a30c6453eb5675a2979fd59c5c3f844))
+* **horizon:** make 2.12 Multiqueue choose one of the requested modes ([#665](https://github.com/tekulvw/mag-recomp-server/issues/665)) ([ef64ab8](https://github.com/tekulvw/mag-recomp-server/commit/ef64ab847b9c075f5b794cc511bb50b67148b981))
+* make retail 2.12 the main line ([7ba866a](https://github.com/tekulvw/mag-recomp-server/commit/7ba866a85f9c47417c2f9b07fca52f49955f1702))
+* **medius:** avoid the same map twice in a row on 2.12 ([#694](https://github.com/tekulvw/mag-recomp-server/issues/694)) ([06440ac](https://github.com/tekulvw/mag-recomp-server/commit/06440ac0efb6df3002f424e7ae128edf4c383340))
+* metrics for each 2.12 world ([#705](https://github.com/tekulvw/mag-recomp-server/issues/705)) ([b549d06](https://github.com/tekulvw/mag-recomp-server/commit/b549d06bb5e00e97906f807d6910145d4b6d5e50))
+* optional metrics for lag, ping and match quality ([#703](https://github.com/tekulvw/mag-recomp-server/issues/703)) ([f6587bf](https://github.com/tekulvw/mag-recomp-server/commit/f6587bfa70584446b3eeefeae5c1ba3ea07db6b5))
+
+
+### Bug Fixes
+
+* **dme:** end the match session of a client whose UDP port moved for good ([#695](https://github.com/tekulvw/mag-recomp-server/issues/695)) ([79270c8](https://github.com/tekulvw/mag-recomp-server/commit/79270c8e327c11dffe06800faaeb1aa2fc3df9d1))
+* **gameplay:** keep a late heal from holding up a world's rewards ([#716](https://github.com/tekulvw/mag-recomp-server/issues/716)) ([d8633fd](https://github.com/tekulvw/mag-recomp-server/commit/d8633fdf085fab432a5b84a113b5d4ecba945510))
+* **horizon:** read the 2.12 unlocks flag as one bit so the DLC join guard works ([#658](https://github.com/tekulvw/mag-recomp-server/issues/658)) ([f77a5ae](https://github.com/tekulvw/mag-recomp-server/commit/f77a5ae372784efac11f70851435ff0a3eb98538))
+* **horizon:** refuse 2.12 joins with the client's own result codes ([#663](https://github.com/tekulvw/mag-recomp-server/issues/663)) ([ee15142](https://github.com/tekulvw/mag-recomp-server/commit/ee1514256bd27f578117a7fa037b76891bc2b0a9))
+* **medius:** keep queued players when a gameplay worker drains or is replaced ([#712](https://github.com/tekulvw/mag-recomp-server/issues/712)) ([8d0387f](https://github.com/tekulvw/mag-recomp-server/commit/8d0387fc9275a571b4484496d1537ac3f4e32df9))
+* **medius:** relay squad requests in the wrapper the client sends ([#728](https://github.com/tekulvw/mag-recomp-server/issues/728)) ([0f81788](https://github.com/tekulvw/mag-recomp-server/commit/0f81788621ec9fabc9649d7fb377bc65f24b55c0))
+* **medius:** stop a world from refusing players after 4096 admissions ([#713](https://github.com/tekulvw/mag-recomp-server/issues/713)) ([66f9f0f](https://github.com/tekulvw/mag-recomp-server/commit/66f9f0fc480b7bc0e2647a8d3a2ac5cd34cdc447))
+
 ## [0.16.1](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.0...medius-v0.16.1) (2026-12-16)
 
 
