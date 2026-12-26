@@ -119,7 +119,7 @@ pub(crate) struct Impact {
     pub bot_kd: Option<bot_firearm_kd::Plan>,
     pub notice: Option<death_notifications::CharacterEffectNotice>,
     /// The victim's damage update.
-    pub packet: Vec<u8>,
+    pub packets: crate::weapon_scavenge::CharacterPackets,
 }
 
 struct Adjusted {
@@ -286,8 +286,11 @@ fn apply<W: Write>(
         }
     }
     plan.combat.vehicle_impact_notice = impact.notice;
-    plan.replication.damage_delta = Some(impact.packet.clone());
-    plan.outgoing = Some(impact.packet);
+    let packet = plan
+        .replication
+        .character_packet(impact.packets, active.reservation.player);
+    plan.replication.damage_delta = Some(packet.clone());
+    plan.outgoing = Some(packet);
     Ok(())
 }
 
@@ -389,15 +392,13 @@ pub(crate) fn plan_impact<W: Write>(
             )
         })
         .transpose()?;
-    let packet = engine
-        .character_damage_update(
-            source.sequence,
-            now_ms as u32,
-            defender,
-            damage,
-            damage.health_quarter_points == 0,
-        )
-        .encode_with_profile(engine.wire_profile)?;
+    let packets = engine.character_packets(engine.character_damage_update(
+        source.sequence,
+        now_ms as u32,
+        defender,
+        damage,
+        damage.health_quarter_points == 0,
+    ))?;
     audit["damage_calculation"] = adjusted.calculation;
     audit["applied_damage"] = json!({"amount_hp":adjusted.amount,
         "health_after_quarter_points":damage.health_quarter_points,
@@ -411,7 +412,7 @@ pub(crate) fn plan_impact<W: Write>(
         killed,
         bot_kd,
         notice,
-        packet,
+        packets,
     }))
 }
 

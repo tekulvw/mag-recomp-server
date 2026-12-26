@@ -14,7 +14,7 @@ const APC: u32 = 0x0100_0000;
 const MOTOR_POOL: u32 = 0x0100_0008;
 const GRENADE: u32 = 0x1080_0002;
 
-fn source_catalogs(
+pub(crate) fn source_catalogs(
     attacking_faction: u8,
     use_drivers: bool,
 ) -> (spawn_catalog::SpawnCatalog, ground_vehicles::Catalog) {

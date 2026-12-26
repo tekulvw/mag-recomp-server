@@ -34,8 +34,7 @@ impl RetailMeleeProfile {
             return Err("invalid_melee_reach_modifier");
         }
         let inventory = kit
-            .inventories
-            .get(usize::from(kit.handle.inventory_index))
+            .current_inventory()
             .ok_or("unsupported_inventory_index")?;
         let item_id = inventory
             .slots

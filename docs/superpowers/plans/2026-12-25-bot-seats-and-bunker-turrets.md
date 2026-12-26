@@ -411,7 +411,7 @@ Rules the tests below fix:
 - [ ] **Step 2: Run it.** Expected: FAIL, unknown field `gun`.
 - [ ] **Step 3: Implement**; skip range and walking, nothing else.
 - [ ] **Step 4: Run** `dev_placement` and the full suite. Expected: PASS. Commit `feat(gameplay): seat a bot at a bunker gun from the placement file`.
-- [ ] **Step 5: Lab gate.** Run checks L1 to L6 of Task 12 on test212. Do not start Task 8 until L2 and L3 pass. If the client does not free the gun after the bot's seat change, change only how the bot gives up the gun: `unseat_bot` instead of moving to a passenger seat, which is the spec's own "no free seat" path. Record which form the lab proved in `docs/bot-crews.md`.
+- [ ] **Step 5: Lab gate.** Run checks L1 to L6 of Task 12 on the lab server. Do not start Task 8 until L2 and L3 pass. If the client does not free the gun after the bot's seat change, change only how the bot gives up the gun: `unseat_bot` instead of moving to a passenger seat, which is the spec's own "no free seat" path. Record which form the lab proved in `docs/bot-crews.md`.
 
 ---
 
@@ -434,9 +434,9 @@ Picking and walking:
 - No progress for 6 s ends the walk. That bot is not tried again for this post in this life. After three different bots fail, the post rests for 60 s, recorded once as `bot_crew_unreachable`.
 - A bot that is off the navmesh, or on a component without an exit of the hospital, is not a candidate now: it is passed over without barring it, counting a failure or using a route try, and may go later in the same life.
 - Where a bot is means its body's current position (`runtime.position`), never `target.position`, which walking does not update.
-- A route that is too long, or that planning refuses for another reason, is no failure either: that bot is not planned for that gun again for 5 s, or after a route that is too long for the longer of 5 s and (route length - 120 m) / 4.5 m/s, and then after the bots not yet tried (a squad's second gunner among them), the one planned longest ago first. Only a walk that got stuck and a lasting refusal at the gun bar a bot and count.
+- A route that is too long, or that planning refuses for another reason, is no failure either: that bot is not planned for that gun again for 5 s, or after a route that is too long for the longer of 5 s and (route length - 120 m) / 4.5 m/s, and then after the bots not yet tried (a squad's second gunner among them), the one planned longest ago first. A bot whose walk ended without boarding, for any reason but a player's coming or its death, counts as one of those too, planned when its walk ended. Only a walk that got stuck and a lasting refusal at the gun bar a bot and count.
 - When a walker's route has stopped (it ended, or the walker no longer moves along it, as after a blocked step; a pause for a fight is no stop) and it cannot board, it is planned again from where it stands, 1 s after the stop, then 2 s, and 4 s from then on, within the two routes per tick (longer waits would run into the 6 s without progress); a walk that got at least 5 m nearer on its last route, and one to another exit, starts again at 1 s; the new route starts the best distance and the 6 s anew, and the whole walk ends as `no_progress` 90 s after setting out.
-- Two stops of a walk to an exit within 1 m of each other, the second at least 2 s after the first, before the bot could board and with no other bot or player within 1.5 m, close that exit as a goal of the post until the bunker is rebuilt or the map changes (`bot_crew_exit_closed`). The bot goes on to the nearest other exit it can walk to, as a new walk with its own 6 s, and when none is left the post rests for 60 s, recorded once as `bot_crew_unreachable` with `exits_closed`, after which all its exits are open again; that bot is not barred. The 1.5 m for boarding stays.
+- Two stops of a walk to an exit within 1 m of each other, the second at least 2 s after the first, before the bot could board and with no other bot or player within 1.5 m, close that exit as a goal of the post until the bunker is rebuilt, the map changes or the post has wanted a bot for 10 s with none to send, for whatever reason (`bot_crew_exit_closed`). The bot goes on to the nearest other exit it can walk to, as a new walk with its own 6 s, and when none is left its walk ends: the next bot goes to an exit still open on another floor, and only when no exit is open the post rests for 60 s, recorded once as `bot_crew_unreachable` with `exits_closed`, after which all its exits are open again; that bot is not barred. If the second stop is where the navmesh has no floor, the next exit is looked for from where the last route began; the bot cannot walk on from there, so its walk ends as `off_navmesh` and the post stays open for the next bot. The 1.5 m for boarding stays.
 - A post that has been open, allowed and without a choice for 10 s writes one `bot_crew_unreachable` with the main reason and counts per cause (bots still waiting for their first turn are one of them; a bot too far away counts as that whatever else it does), again only after the gun was manned or the main reason changed and at most once per 10 s, and never for a gun kept free for a player, a resting post or a wrecked turret.
 - A bot refused at the gun is released with the refusal's code and counts as a failed try, so a lasting refusal ends in the 60 s rest.
 - An emptied post is filled again after 10 s.
@@ -468,6 +468,36 @@ Picking and walking:
 - [ ] **Step 4: Run** `bot_crews`, then the full suite. Expected: PASS.
 - [ ] **Step 5: Check on real maps** with Task 1's recipe on each Domination and Acquisition map whose bunkers have turrets: every post is manned, or has one `bot_crew_unreachable` that says why. List manned posts and time to first gunner per map in `docs/bot-crews.md` (counts only).
 - [ ] **Step 6: Commit** `feat(gameplay): send bots to man bunker turrets`.
+
+---
+
+### Task 8b: Defending bots start the match at their bunker guns
+
+Added on 2026-12-25 after the user approved it for Acquisition and Domination. Walking has reached its limit: the first Acquisition bunker falls after about 57 s, and the shortest walk to a gun takes longer.
+
+**Files:**
+- Create: `gameplay/src/bot_crew_starts.rs`, `gameplay/src/bot_crew_starts_tests.rs`
+- Modify: `gameplay/src/bot_crews.rs`, `gameplay/src/bot_registry.rs` (`reconcile_bot_population`), `gameplay/src/bunker_seats.rs`, `gameplay/src/protocol_v212/live.rs`, `gameplay/src/lib.rs`
+
+**Interfaces:**
+- Consumes: Task 8's posts, `Duty::Walking`, `can_board_from`; `ExitWorld::stand_at`.
+- Produces: `LiveConfig::bot_crew_starts` (`MAG_GAMEPLAY_V212_BOT_CREW_STARTS`), `Engine::start_gunners`.
+
+Behaviour:
+- When a match first places the bots of a side, one per operational turret of that side is put on foot at an exit of its bunker from which it can board, and has the post as if it had walked there. It boards by the rules of Task 8. It is never put into the seat directly.
+- Only the first placement of a match, and again after a map change or in a new match. Later lives, replacements and rebuilt bunkers follow Task 8. The first placement of a side begins when its first bots are due, even if players hold all its places, and ends when the side is full, at most 5 s later. Until then a gun without a starter gets one of the bots that came in in the same tick.
+- The first bots of both sides wait until the match has started and its bunkers stand. A bot whose life begins beside a gun anyway is its starter without being moved.
+- Bots Task 8 would allow. A squad's leader goes last, then a second bot of a squad, then a bot of a squad with a player. The choice depends only on the match input.
+- No usable exit, or a player aboard: nobody is put there, one record says why, and Task 8 sends a bot on foot.
+- All other bots start exactly where they would have; the start point of a chosen bot stays empty. Clients meet the bot at the bunker.
+- Records: `bot_crew_start`, `bot_crew_no_start`, `bot_crew_starts`.
+
+- [ ] **Step 1: Write the failing tests:** one per point above, in both modes; a match change; every gun blocked; fewer bots than guns; a match that has not started yet; an order before boarding.
+- [ ] **Step 2: Run** `bot_crew_starts`. Expected: FAIL, nobody starts at a gun.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `bot_crews`, then the full suite. Expected: PASS.
+- [ ] **Step 5: Check on real maps**, with and without starts: at 30 s at least 90% of the guns still standing are manned in both modes. Report when bunkers and objectives fell, deaths per side and how long gunners lived, on against off.
+- [ ] **Step 6: Commit** `feat(gameplay): let defending gunners start the match at their bunker`.
 
 ---
 
@@ -577,7 +607,7 @@ Values (constants in `bot_gunners.rs`; the first lab session may tune them):
 
 ### Task 12: Real-client lab checks
 
-On test212, unmodified 2.12 clients, `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, one Domination map and one Acquisition map with turret bunkers. Player A defends; player B attacks. Do bunker checks in the first minutes of a match, before the bunkers fall; hold attackers back with the placement file if needed. L1 to L6 use Task 7's request and run at the lab gate; L7 to L12 need Tasks 8 to 10. Write pass or fail with the map into `docs/bot-crews.md`; keep captures private.
+On the lab server, unmodified 2.12 clients, `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, one Domination map and one Acquisition map with turret bunkers. Player A defends; player B attacks. Do bunker checks in the first minutes of a match, before the bunkers fall; hold attackers back with the placement file if needed. L1 to L6 use Task 7's request and run at the lab gate; L7 to L12 need Tasks 8 to 10. Write pass or fail with the map into `docs/bot-crews.md`; keep captures private.
 
 | | Steps | Expected |
 |---|---|---|

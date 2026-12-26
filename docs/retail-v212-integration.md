@@ -387,7 +387,7 @@ finer switches go with them:
 |---|---|---|
 | `MAG_GAMEPLAY_V212_FIELDS` | all | `type:field,...;type:...` with type names or 2.12 numbers and 2.12 field indices. A changed field not listed for its type goes out unchanged (noted `v212_field_filtered`); unlisted types keep every field. |
 | `MAG_GAMEPLAY_V212_OBJECTIVE_STATES` | identity | `v1=v212` pairs (u8) renumbering the objective StateActor state, in case 2.12 renumbered its states. |
-| `MAG_GAMEPLAY_V212_ROUND_SECONDS` | `1200` | After GameInfo, 1793 clients get ClockEndGameTime (`020E`: one u32, the round's end in server-clock ms) at the match start plus this many seconds, for the HUD's countdown (0-86400; 0 sends none). It is a gameplay message, so the snapshot hold holds it. EndOfGame (`020D`) stays the real round end only. |
+| `MAG_GAMEPLAY_V212_ROUND_SECONDS` | `1200` | After GameInfo, 1793 clients get ClockEndGameTime (`020E`: one u32, the round's end in server-clock ms) at the match start plus this many seconds, for the HUD's countdown (0-86400; 0 sends none in any mode). Escalation and Interdiction, whose rounds end on a clock, ignore the number: their clients get the end their rules' `clock_ms` gives, with GameInfo and once more when the round starts (see [the match clock](escalation-gameplay.md#the-match-clock)). It is a gameplay message, so the snapshot hold holds it. EndOfGame (`020D`) stays the real round end only. |
 | `MAG_GAMEPLAY_V212_STATEACTOR_EXTRA` | unset | Overrides, as `<owner>,<controller>`, the two team indices 2.12 appends to every objective's StateActor (numbers, or `attacker` = team 0 / `defender` = team 1). By default the owner is the objective catalog's owning team and the controller is the owner, or the attacking team while the objective is Activated, Deactivating, Completed or Retaking. Domination uses the same rule: a capture-specific order (the acting team first) flipped the sides on live 2.12 clients. |
 | `MAG_GAMEPLAY_V212_ESC_HELD_STATE` | `1` | Escalation: the StateActor state of a capture point its team holds after capturing it. `1` sends Deactivated, which the 2.12 minimap colours by owner (Ally for the holder's team, Enemy for the others); `7` sends Completed, the earlier behaviour, which the minimap inverts (the Sabotage "taken from its owner" meaning). A hold after a defence and D opened for its holder are Deactivated either way. Escalation never sends Activating (2), Repairing (5) or, by default, Completed (7) for A-D: a capture in progress is Activated (3) with the capturer as actor and controller and the pre-capture holder (or none) as owner, and its end goes out as two updates, 3 already owned by the new holder and then the held state, so the client's "Secured X" banner sees the new owner. Locked A-D send field 6 = 0. See [the Escalation wire mapping](escalation-gameplay.md#212-wire-mapping). `match_configured` carries `v212_esc_held_state`. |
 | `MAG_GAMEPLAY_V212_DEFER_TYPES` | none | Object types (names or 2.12 numbers) whose updates wait until the client sends EnterGame, whatever the snapshot hold does. A mixed update is split: the rest goes as usual, the deferred part (same sequence) after EnterGame. Recorded as `v212_snapshot_stage` `deferred_released`. |
@@ -436,9 +436,11 @@ to one of them:
 | `MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES` | `1` | The next vehicle wave of a team goes out as the GameState vehicle spawn deadline (v1.0 and 2.12 field 6 + 2 × team), once per recipient and change (`team_vehicle_wave_deadlines_published`). The 2.12 client keeps one deadline per team in every mode and looks it up by the team of the vehicle: a destroyed vehicle waiting for its wave starts its respawn effect shortly before that time. Nothing found in the client makes a first spawn wait for it. Each player gets both teams' deadlines in Acquisition and Domination; Domination sends them only while the `ground` family is on. v1.0 never sent it. `0` turns it off. |
 | `MAG_GAMEPLAY_V212_ORDER_HOLD_MS` | `0` (off) | `<ms>` (0–60000): a squad's next automatic (bot-led) order waits this long after the objective its current order names closes (completed or destroyed). The 2.12 client drops that objective's completion banner, XP toast and marker change when the squad's order changes in the same update; 4000 lets them show. Human leaders' own orders are unaffected. Recorded as `v212_order_hold_ms`. |
 | `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
-| `MAG_GAMEPLAY_V212_BOT_CREWS` | unset (none) | `,`-separated crews bots form. `turrets`: in Domination and Acquisition, one bot of the bunker's own side walks to each working bunker turret and mans it, and gives it up to players ([bot-crews.md](bot-crews.md)). It does not fire yet. `escorts`: in Acquisition, a bot can drive a vehicle down a prepared road, for now only when the placement file asks ([below](#having-a-bot-drive-a-vehicle)). Unset or empty, bots form no crews. Four refusals stop startup: `apcs` or `rockets` (`v212_bot_crews_not_built`); any other name, including an empty one between commas (`unknown_v212_bot_crews`); and `turrets` without both `emplacement` and `turret` in `MAG_GAMEPLAY_V212_VEHICLES`, because a client that is sent no turret could never show or take the gun (`v212_bot_crews_require_emplacement_and_turret`); and `escorts` without `ground` there (`v212_bot_crews_require_ground`). Recorded as `v212_bot_crews`, for example `[]` or `["turrets","escorts"]`. With `escorts`, `match_configured` of an Acquisition match also has `v212_bot_escorts`: `on`, with the Escorts no prepared road takes to a delivery in `vehicles_without_route`, or `no_routes` when the profile has no `vehicle_routes`. |
+| `MAG_GAMEPLAY_V212_BOT_CREWS` | unset (none) | `,`-separated crews bots form. `turrets`: in Domination and Acquisition, one bot of the bunker's own side walks to each working bunker turret and mans it, and gives it up to players ([bot-crews.md](bot-crews.md)). At the start of a match one for each turret starts there (`MAG_GAMEPLAY_V212_BOT_CREW_STARTS`). The bot fires it at enemies on foot. `escorts`: in Acquisition, bots crew the Escorts their side has captured and drive them along prepared roads to their delivery ([bot-crews.md](bot-crews.md#bots-crew-the-escorts-they-capture)). Unset or empty, bots form no crews. Four refusals stop startup: `apcs` or `rockets` (`v212_bot_crews_not_built`); any other name, including an empty one between commas (`unknown_v212_bot_crews`); `turrets` without both `emplacement` and `turret` in `MAG_GAMEPLAY_V212_VEHICLES`, because a client that is sent no turret could never show or take the gun (`v212_bot_crews_require_emplacement_and_turret`); and `escorts` without `ground` there (`v212_bot_crews_require_ground`). Recorded as `v212_bot_crews`, for example `["turrets","escorts"]`, only when set. With `escorts`, `match_configured` of an Acquisition match also has `v212_bot_escorts`: `on`, with the Escorts no prepared road takes to a delivery in `vehicles_without_route`, or `no_routes` when the profile has no `vehicle_routes`. |
+| `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` | `1` | With `turrets` in `MAG_GAMEPLAY_V212_BOT_CREWS`, one bot for each bunker turret starts the match on foot beside it ([bot-crews.md](bot-crews.md#bots-that-start-the-match-at-their-gun)), and the first bots of both sides come in only once the match has started and its bunkers stand. `0` turns only that off, for measurements: bots then walk there. Any other value refuses startup (`invalid_v212_bot_crew_starts`), also without turret crews. Recorded with turret crews only, as `v212_bot_crew_starts`. |
 | `MAG_GAMEPLAY_V212_KILL_BOX` | `1` | A living character on foot below -300 m, or outside the 0-2048 m world square, dies by its own hand (see [Leaving the world](#leaving-the-world)). `0` turns it off; any other value refuses startup (`invalid_v212_kill_box`). Recorded as `v212_kill_box`. |
 | `MAG_GAMEPLAY_V212_MAP_BORDER` | `1` | On maps whose profile has a `map_border`, a living player on foot outside its own team's border dies by its own hand (see [Crossing the map border](#crossing-the-map-border)). `all` judges bots too, `0` turns it off; any other value refuses startup (`invalid_v212_map_border`). Recorded as `v212_map_border`: `humans`, `humans_and_bots`, `off`, or `no_data` when the selected map has no border file. |
+| `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` | `0` (off) | Players take the primary weapon of a dead enemy (see [Taking a dead character's weapon](#taking-a-dead-characters-weapon)). `prompt` only tells the other clients when a character is finally dead, so that they offer its weapon, and records their requests; `swap` also exchanges the weapons. Unset, empty or `0` is off; any other value refuses startup (`invalid_v212_weapon_scavenge`). Recorded as `v212_weapon_scavenge` (`off`, `prompt` or `swap`). |
 | `MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS` | unset | The 2.12 client's NetTurretInventory slot count (0-8). The count is not on the wire: the client takes it from its own turret data. Unset, the inventory field is never sent (`v212_turret_inventory_dropped`). |
 
 **Vehicle index ranges.** The 2.12 client accepts any free index the server
@@ -598,22 +600,33 @@ A player on foot may board a hospital (bunker) near one of its authored mount
 points. Each has an authored radius. The server knows the player's feet
 position and accepts the request when, for at least one mount point:
 
-- some part of the standing body (the vertical line from the feet to 1.8 m above
-  them) is within the radius of the mount point, and
-- the mount point is no higher above the feet than its radius.
+- the mount point is level with the feet or at most 2.7 m above them, and the
+  feet are, measured horizontally, no farther from it than its radius plus
+  1.0 m, or
+- the feet are above the mount point (in a jump, on a crate) and no farther from
+  it than its radius, measured in a straight line.
 
-So a mount point between the feet and 1.8 m above them is measured horizontally.
-With a radius of 2 m, a mount point 2.3 m above the player, on the next level, is
-always refused. For a player standing higher than the mount point the feet are
-the nearest part of the body. Everyone else gets
-`bunker_mount_position_unavailable_or_out_of_range`. Changing seats inside a
-hospital has no distance check.
+So with a radius of 2 m a player may board from up to 3 m away, but not from a
+floor below. Everyone else gets
+`bunker_mount_position_unavailable_or_out_of_range`. A wall in between is not
+checked. Changing seats inside a hospital has no distance check.
 
-This is server policy. The original client's reference point is not established:
-a 2.12 client showed the prompt with the feet 2.04 m from a 2 m mount point,
-1.77 m of it horizontal, which a distance from the feet alone refuses. The rule
-is the same in Domination and Acquisition, and for v1.0 clients. APCs and Escorts
-use their own [8 m limit](ground-vehicles.md).
+This is server policy. The client decides where it offers boarding, and its rule
+is not known. The server's check only keeps players from boarding from far away
+or through a floor, so it is wider than what the client does. Measured with a
+real 2.12 client at mount points with a radius of 2 m, from its last reported
+feet position:
+
+| Horizontal distance | Mount point above the feet | Prompt |
+|---|---|---|
+| 0.58 m to 2.38 m | 1.97 m to 2.00 m | yes |
+| up to 2.0 m | 1.89 m | yes |
+| 1.77 m | 1.01 m | yes |
+| 2.2 m to 2.7 m | 1.89 m | no |
+
+The height limit leaves room for the uneven ground around the bunkers of the
+Domination and Acquisition maps. The rule is the same in both modes, and for v1.0
+clients. APCs and Escorts use their own [8 m limit](ground-vehicles.md).
 
 #### Hospital (bunker) exits
 
@@ -634,13 +647,23 @@ camera's order:
 
 Points that need at most a 0.3 m step come first, then higher landings. The
 first such point with no character or vehicle body on it is used. Without
-one, the same test runs on a bounded search around each point (0.75 m to
-3 m, eight directions); then the best standing point is used even with a body
-on it; with no standing point at all, the occupant goes to the squad's on-foot
-alternate insertion (an exit, not a death: no death notice, no ticket). Only a
-squad without an alternate insertion gets the preferred point on its highest
-surface. An exit is refused only when the map's collision or body resources
-are missing. Each exit's `dismount_seat` record carries `exit`: the
+one:
+
+1. a free place 0.75 m to 3 m from a point (eight directions) that passes the
+   same test and has nothing solid between it and a point that passes
+   (`nearby_search`). Without that line it could be inside the hospital, which
+   is hollow, or behind a wall;
+2. the best point that passes, even with another character on it, but not with
+   a vehicle on it (`occupied_point`);
+3. the squad's on-foot alternate insertion (`alternate_insertion`; an exit, not
+   a death: no death notice, no ticket). When no point passes, nothing shows
+   which places nearby are outside, and the occupant goes straight here. No
+   hospital in the 2.12 data is like that.
+
+Only a squad without an alternate insertion then gets the best point with a
+vehicle on it (`occupied_point`), or the preferred point on its highest surface
+when none passes. An exit is refused only when the map's collision or body
+resources are missing. Each exit's `dismount_seat` record carries `exit`: the
 `candidate_index`, `position`, `lift_m` (feet above the authored point),
 `fallback` (`null`, `nearby_search`, `occupied_point`, `alternate_insertion`,
 `alternate_insertion_forced` or `unqualified_authored_point`), `map` and
@@ -654,7 +677,7 @@ point that is clear where the vehicle now stands. With none clear:
 1. the server searches 0.75 m to 3 m around those points for a place that
    passes the hospital standing test above, has no body on it, is no nearer to
    the vehicle than its closest exit point, and has nothing solid between it
-   and the vehicle (`nearby_search`);
+   and the vehicle's origin or 1 m above that (`nearby_search`);
 2. otherwise the occupant goes to the squad's on-foot alternate insertion, as
    for hospitals (`alternate_insertion`). Acquisition squads that insert on
    foot have no alternate; they use their ordinary on-foot insertion
@@ -690,6 +713,16 @@ players' updates still wait in that player's queue (such as the exit that freed
 the seat), the grant waits behind them and is recorded as `ordered_seat`. An
 exit waits in the same way behind the player's own queued grant or seated
 respawn.
+
+A respawn into a vehicle or hospital seat waits in the same way and is recorded
+as `ordered_health`. A respawn on foot does not, and neither does a seated one
+when nothing is queued. The server counts the player as alive and seated at
+once, so the deploy screen's repeated requests start no second life while the
+update waits, and the orders for the new life follow it. A player's own queued
+seat, respawn, health and death updates don't count toward the ordinary queue
+bound, so a queue full of ordinary updates doesn't disconnect it for them. They
+do count toward the separate, equally large bound for state that is never sent
+again.
 
 #### Leaving the world
 
@@ -764,6 +797,94 @@ The cost is one box comparison per living player on foot and 50 ms tick, and
 for those inside the box one pass over the outline (at most 256 corners, fewer
 than 40 on the retail maps). It grows with the number of players and the
 number of corners, and nothing else.
+
+#### Taking a dead character's weapon
+
+In retail a player can take the primary weapon of a dead enemy: the player's
+own primary stays with the body. `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` turns this
+on in two steps, and only 1793 worlds have it:
+
+- `prompt`: the client offers the weapon, and the worker records who asks for
+  it. Nobody gets one. **Proven with a real 2.12 client**: it shows the prompt.
+- `swap`: a request also exchanges the two weapons. **Proven with two real 2.12
+  clients**: weapons taken from bots and from a player's body, what one player
+  left taken by the other, and a player whose weapon was taken about a second
+  before the respawn wave returning with their own. Not seen with a real client,
+  only in synthetic tests: a body killed by an explosion, and a respawn while
+  the exchange is still waiting to be sent.
+
+**The death stage.** The first of the three user-data bytes of the death state
+(7) is the stage of the death. The client offers the weapon only of another
+character at stage 3. Without the setting the worker always sends stage 0. With
+it, a character that nobody can revive any more goes out at stage 3, with 0 in
+the other two bytes:
+
+| Character | Other clients | Its own client |
+|---|---|---|
+| Downed, human or bot | Stage 0, as without the setting. While a human is downed, its own client's reports are passed on as before. | Unchanged |
+| Killed outright, finished while downed, or giving up | Stage 3 | Unchanged (stage 0) |
+| Downed time over | State 7 at stage 3 in the same update as the health field; without the setting the health field goes out alone | Unchanged (the health field alone) |
+| Finally dead when another client joins | Stage 3 in its snapshot | - |
+
+A player's own client never gets stage 3 from the worker, because what it does
+with it is not known. It reports its own stages as before. Revival, respawn,
+the exit from a seat at death, fall damage and position corrections do not
+change.
+
+**The request.** The client asks with message `0x0230`: one big-endian u16, the
+Character index of the corpse. It never gets a reply. With `prompt` the worker
+changes nothing and writes a `weapon_scavenge_requested` record with the looter
+(alive, downed or dead; seated; team; primary item), the corpse (human or bot;
+alive, downed or dead; same team; primary item; `dead_for_ms`, known for bots
+only), the distance and height difference in metres (corpse minus looter), and
+null for `corpse` when no character has that index. Item IDs are the worker's
+own. Each player gets at most one record per 500 ms; the next one says how many
+were left out (`dropped_since_last_record`). A request of any other size is refused
+(`invalid_v212_weapon_scavenge_length`) and noted once per player, like other
+malformed messages. With the setting off, `0x0230` is noted once per player as
+an unmapped message.
+
+**The swap.** With `swap` the worker checks, in this order, and refuses with the
+first reason that applies:
+
+| `refused` | Meaning |
+|---|---|
+| `no_such_character` | Nobody has that index (any more) |
+| `body_not_finally_dead` | Alive again, or only downed |
+| `same_team` | Not an enemy |
+| `body_without_primary` | The body has no primary weapon |
+| `match_not_running` | Before the start or after the end of the match |
+| `looter_not_alive`, `looter_mounted`, `looter_without_primary` | The player is downed or dead, sits in a vehicle or turret, or has no primary to leave |
+| `position_unknown`, `too_far` | More than 5 m sideways or 3 m in height. The client measures to the falling body, not to the reported position |
+| `too_soon` | Less than 2.5 s since this player's last swap (the client waits 3 s) |
+| `no_weapon_rules` | The worker has no damage rules for that weapon or one of its attachments; `weapon_rules` says which rule refused. The player would get a gun that does no damage |
+
+A refusal changes nothing and sends nothing. It is the
+`weapon_scavenge_requested` record above with `refused`, under the same limit.
+
+Otherwise both characters get a single inventory: a copy of what they carry,
+with the primary weapon and its attachments (slots 0 and 14 to 17) exchanged.
+Their inventory handle selects it (index 5) with the next update ID; 0 is
+skipped. Both characters' single inventory and handle (2.12 fields 17 and 18)
+go to every client, the two players' own included, in one update per character.
+The weapon in hand (field 11) is not sent, because that would empty the
+player's reserve ammunition. A client that joins later gets the single
+inventories in its snapshots. The body can be used again, by the same player or
+by another one.
+
+Every swap gives a full weapon: the worker sets its own magazine count to full
+and starts underbarrel launcher rounds afresh. Hits, kill notices, armor,
+healing, repairs and resupply read the inventory the handle selects. The
+player's reports may still name the old update ID for a moment. Their movement
+counts, their weapon fields are dropped, and there is no correction.
+
+A new life starts with the chosen loadout, or for a bot with its own kit, under
+a new update ID. Nothing is saved. Bots take no weapons.
+
+Each swap writes a `weapon_scavenged` record: `player_id`, `corpse_index`,
+`corpse_kind` (`human` or `bot`), `taken_item`, `left_item`, both new update IDs
+(`looter_update_id`, `corpse_update_id`), `distance_m` and
+`height_difference_m`.
 
 #### Acquisition test levers (2.12 only)
 

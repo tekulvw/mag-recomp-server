@@ -1270,6 +1270,7 @@ impl Target {
         &self,
         now: Duration,
         profile: wire_profile::WireProfile,
+        mark_final_deaths: bool,
         world: Option<&collision::CollisionWorld>,
         map: &str,
         body: bot_physics::Body,
@@ -1333,11 +1334,8 @@ impl Target {
         let packet = if moved || hp.is_some() {
             let fields = player_tracking::ClientCharacterFields {
                 position: Some(runtime.position),
-                state: (hp == Some(0)).then_some(replication::CharacterState {
-                    state: 7,
-                    stance: 0,
-                    user_data: [0; 3],
-                }),
+                state: (hp == Some(0))
+                    .then(|| weapon_scavenge::death_state(mark_final_deaths, true)),
                 ..Default::default()
             };
             replication::multiplayer::CharacterOwnerDelta {
@@ -1374,6 +1372,7 @@ impl Target {
         sequence: u32,
         now: Duration,
         profile: wire_profile::WireProfile,
+        mark_final_deaths: bool,
         collision_world: Option<&collision::CollisionWorld>,
         map_name: &str,
         body: bot_physics::Body,
@@ -1385,6 +1384,7 @@ impl Target {
             sequence,
             now,
             profile,
+            mark_final_deaths,
             collision_world,
             map_name,
             body,
@@ -1442,6 +1442,7 @@ impl Target {
         sequence: u32,
         now: Duration,
         profile: wire_profile::WireProfile,
+        mark_final_deaths: bool,
         collision_world: Option<&collision::CollisionWorld>,
         map_name: &str,
         body: bot_physics::Body,
@@ -1752,11 +1753,8 @@ impl Target {
             finished = true;
         }
         let fields = player_tracking::ClientCharacterFields {
-            state: (landing_health == Some(0)).then_some(replication::CharacterState {
-                state: 7,
-                stance: 0,
-                user_data: [0; 3],
-            }),
+            state: (landing_health == Some(0))
+                .then(|| weapon_scavenge::death_state(mark_final_deaths, true)),
             position: Some(position),
             yaw: if pending.movement.mode == BotMoveMode::Navmesh {
                 context.facing

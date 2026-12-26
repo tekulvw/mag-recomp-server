@@ -570,7 +570,7 @@ fn a_late_joiner_meets_a_descending_bot_under_its_parachute() {
         )
         .unwrap()
     };
-    let snapshot = bot.snapshot(t, profile).unwrap();
+    let snapshot = bot.snapshot(t, profile, false).unwrap();
     assert_eq!(
         snapshot,
         expected(crate::bot_parachute::parachute_state(), height)

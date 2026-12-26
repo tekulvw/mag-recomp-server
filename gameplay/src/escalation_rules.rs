@@ -282,6 +282,11 @@ impl Escalation {
     pub fn started_ms(&self) -> Option<u32> {
         self.started_ms
     }
+    /// When the running round's clock ends it (`None` before the start).
+    pub fn clock_end_ms(&self) -> Option<u32> {
+        self.started_ms
+            .map(|started| started.saturating_add(self.rules.clock_ms))
+    }
     pub fn point(&self, token: Token) -> Option<&Point> {
         self.points.get(&token)
     }
@@ -398,10 +403,9 @@ impl Escalation {
         is_current: impl Fn(Token, Actor) -> bool,
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        let Some(started) = self.started_ms else {
+        let Some(clock_end) = self.clock_end_ms() else {
             return events;
         };
-        let clock_end = started.saturating_add(self.rules.clock_ms);
         let horizon = now_ms.min(clock_end);
         // Ticks due before this moment happened before anything it brings.
         self.bleed_until(horizon, &mut events);

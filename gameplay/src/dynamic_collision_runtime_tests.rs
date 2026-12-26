@@ -725,3 +725,45 @@ fn catalog_bound_hulks_check_the_configured_ground_hulks() {
         );
     }
 }
+
+/// The boxes that save a sight line the exact test never hide a body from it.
+#[test]
+fn a_line_that_meets_a_body_is_near_its_box() {
+    let catalog = Catalog::from_json(&support::fixture().to_string()).unwrap();
+    let (sin, cos) = 0.7_f64.sin_cos();
+    let pose = Pose {
+        translation: [10., 3., -4.],
+        rotation: [[cos, 0., sin], [0., 1., 0.], [-sin, 0., cos]],
+    };
+    let target = acquisition_volume_damage::Target {
+        key: acquisition_volume_damage::TargetKey {
+            id: 1,
+            generation: 1,
+        },
+        kind: acquisition_volume_damage::TargetKind::GroundVehicle,
+        team: 0,
+    };
+    let whole = catalog.instantiate("invented-vehicle", target, pose, false);
+    let (mut met, mut missed) = (0, 0);
+    for step in 0..400 {
+        // Lines of all directions that pass the vehicle at up to 3 m.
+        let turn = f64::from(step) * 0.37;
+        let offset = f64::from(step % 20) * 0.3 - 3.;
+        let along = [turn.cos(), (turn * 0.3).sin() * 0.4, turn.sin()];
+        let middle = [10. - turn.sin() * offset, 2.5, -4. + turn.cos() * offset];
+        let [start, end] =
+            [-8., 8.].map(|far| [0, 1, 2].map(|axis| middle[axis] + along[axis] * far));
+        for body in &whole.as_ref().ok().unwrap().bodies {
+            let hit = body
+                .ray_fraction(start, end, Default::default(), &mut 1_000_000)
+                .unwrap();
+            if hit.is_some() {
+                met += 1;
+                assert!(body.ray_is_near(start, end), "{step}");
+            } else {
+                missed += u32::from(!body.ray_is_near(start, end));
+            }
+        }
+    }
+    assert!(met > 100 && missed > 100, "{met} {missed}");
+}

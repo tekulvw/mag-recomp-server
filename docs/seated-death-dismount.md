@@ -47,19 +47,29 @@ on foot with no reserve ammunition.
    character asking to dismount from that vehicle gets a freshly sequenced copy of
    the terminal exit instead of a refusal. The record is cleared by the next
    life.
-4. Other effects keep their existing paths: turret-grant revocation, the
+4. A client on its deploy screen is told as well. The next occupant's change
+   into the seat waits in its queue, and without the death before it the client
+   would come back to two people in one seat. A death from the player's own
+   request is queued for it like any other. So is one that the world deals in a
+   seat: volume, blast, destruction of the vehicle or bunker, bot fire and
+   bounds (`Engine::broadcast_character_packets`). One that the world deals on
+   foot is not.
+5. Other effects keep their existing paths: turret-grant revocation, the
    Hospital and Ground ownership corrections already sent to every recipient,
    and Helo fleet release on KillSelf. These follow the terminal update in the
    same event.
 
-A bot can hold a hospital seat (`bot_seats.rs`), but nothing seats one in a
-running server yet. Its death there follows the same rules: the update comes
-from `Engine::character_damage_update` with the terminal exit above, and
-`Engine::release_bot_seat` then frees the seat and the turret grant and queues
-the hospital's ownership for every client. A destroyed hospital kills the bots
-in it with the players, in seat order, and queues the ownership once; a wrecked
-turret kills only its gunner. A bot replaced by a joining player frees its seat
-before it is removed. A match reset leaves no bot in a seat.
+A bot can hold a hospital seat (`bot_seats.rs`); only bot crews put one there
+([bot-crews.md](bot-crews.md)). Its death there follows the same rules: the update
+comes from `Engine::character_damage_update` with the terminal exit above, and
+`Engine::release_bot_seat` frees the seat and the turret grant and queues the
+hospital's ownership for every client. Unlike a player's, that ownership usually
+reaches clients before the death, which names the same ownership again. How a client
+shows this is not confirmed. On the server the body lies at the exit in the update, so
+people take its weapon where they see it. A destroyed hospital kills the bots in it
+with the players, in seat order, and queues the ownership once; a wrecked turret kills
+only its gunner. A bot replaced by a joining player frees its seat before it is
+removed. A match reset leaves no bot in a seat.
 
 ## Checks
 

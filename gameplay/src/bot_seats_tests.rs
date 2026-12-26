@@ -11,7 +11,7 @@ use crate::{
         tests::{Terminal, decode, inventory_version},
     },
     spawn_progression::dispatch,
-    structures::domination_bunker_seat_tests::{empty_health, place_hospital},
+    structures::domination_bunker_seat_tests::{empty_health, place_exits, place_hospital},
 };
 
 /// Above the floor, so a bot that moved there would fall.
@@ -32,6 +32,7 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
     place_hospital(&mut engine, 5, HOSPITAL);
     place_hospital(&mut engine, 6, [40., 0., 40.]);
     engine.collision_world = Some(world(engine.map_name(), &[]));
+    load_gun(&mut engine);
     engine.dynamic_body_resources = hospital_rocket_runtime::tests::tick_fixture()
         .dynamic_body_resources
         .take();
@@ -53,24 +54,54 @@ pub(crate) fn fixture(game_type: u8) -> (Engine<Vec<u8>>, u16) {
     );
     let id = actor.reservation.id.clone();
     engine.bot_registry.known_for_test(&id).insert(bot);
-    engine.active.as_mut().unwrap().created_bots.insert(bot);
+    std::sync::Arc::make_mut(&mut engine.active.as_mut().unwrap().created_bots).insert(bot);
     (engine, bot)
+}
+
+/// The rules of the hospitals' gun, without which no bot is sent to it.
+fn load_gun(engine: &mut Engine<Vec<u8>>) {
+    let rules = json!({
+        "schema_version":2,"application_id":20231,"status":"synthetic",
+        "authority":{"bullet_damage":true,"armor_reduction":true,"body_damage":true,
+            "grenade_damage":false,"grenade_physics":false,"healing_schedule":false,"ammo_tokens":false},
+        "provenance":{},"armor":{},"grenades":{},"healing":{},"unsupported":{},"limitations":[],
+        "bullets":{"4":retail_combat::hospital_primary_tests::mounted_gun()},
+        "body":(0..16).map(|location| json!({"location":location,"armor_area":0,"multiplier":1.0,
+            "source":{}})).collect::<Vec<_>>()
+    });
+    let rules = retail_combat::RetailCombatCatalog::from_json(&rules.to_string()).unwrap();
+    let items = item_catalog::bunker_test_items::catalog();
+    let items = std::sync::Arc::into_inner(items).unwrap();
+    engine.item_catalog = std::sync::Arc::new(items.with_retail_combat(rules));
+    let muzzles = hospital_rockets::tests::catalog_with_secondary(5);
+    engine.hospital_rockets = Some(std::sync::Arc::new(muzzles));
 }
 
 /// A floor with `slabs`: horizontal surfaces of (min x, min z, max x, max z)
 /// at 1.3 m and 2.7 m, between which nobody can stand.
 pub(crate) fn world(map: &str, slabs: &[[f64; 4]]) -> collision::CollisionWorld {
+    let both = |&slab: &[f64; 4]| [(slab, 1.3), (slab, 2.7)];
+    floors(map, &slabs.iter().flat_map(both).collect::<Vec<_>>())
+}
+
+/// The floor, and above it surfaces of (min x, min z, max x, max z), each at
+/// its height.
+pub(crate) fn floors(map: &str, above: &[([f64; 4], f64)]) -> collision::CollisionWorld {
+    let flat = |&([min_x, min_z, max_x, max_z], y): &([f64; 4], f64)| {
+        [
+            [min_x, y, min_z],
+            [min_x, y, max_z],
+            [max_x, y, max_z],
+            [max_x, y, min_z],
+        ]
+    };
+    surfaces(map, &above.iter().map(flat).collect::<Vec<_>>())
+}
+
+/// The floor and `others`, each surface by its four corners.
+fn surfaces(map: &str, others: &[[[f64; 3]; 4]]) -> collision::CollisionWorld {
     let mut vertices = vec![[0., 0., 0.], [0., 0., 60.], [60., 0., 60.], [60., 0., 0.]];
-    for [min_x, min_z, max_x, max_z] in slabs {
-        for y in [1.3, 2.7] {
-            vertices.extend([
-                [*min_x, y, *min_z],
-                [*min_x, y, *max_z],
-                [*max_x, y, *max_z],
-                [*max_x, y, *min_z],
-            ]);
-        }
-    }
+    vertices.extend(others.iter().flatten());
     let triangles: Vec<_> = (0..vertices.len())
         .step_by(4)
         .flat_map(|i| [[i, i + 1, i + 2], [i, i + 2, i + 3]])
@@ -144,7 +175,7 @@ fn feet(engine: &Engine<Vec<u8>>, bot: u16) -> CharacterPosition {
 pub(crate) fn shown_state(engine: &Engine<Vec<u8>>, bot: u16) -> (u8, [u8; 3]) {
     let profile = engine.wire_profile;
     let wire = engine.bot_registry.bots[&bot]
-        .snapshot(at(2000), profile)
+        .snapshot(at(2000), profile, false)
         .unwrap();
     let mut bits = BitReader::with_profile(&wire, profile);
     bits.position = profile.header_bits();
@@ -257,7 +288,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_who_owns_the_gun() {
     let (mut engine, bot) = fixture(2);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).clear();
-    engine.active.as_mut().unwrap().created_bots.clear();
+    engine.active.as_mut().unwrap().created_bots = Default::default();
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
     engine.seat_bot(bot, 5, 2, "test", at(1010), 1).unwrap();
     engine.unseat_bot(bot, "test", at(1020), 1).unwrap();
@@ -281,7 +312,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_who_owns_the_gun() {
     // waits for that, and may hold a player's change of the seat before it.
     let (mut engine, bot) = fixture(2);
     engine.bot_registry.known_for_test(&id).clear();
-    engine.active.as_mut().unwrap().created_bots.clear();
+    engine.active.as_mut().unwrap().created_bots = Default::default();
     engine.active.as_mut().unwrap().emplacement_creation = None;
     engine.seat_bot(bot, 5, 0, "test", at(1000), 1).unwrap();
     let [update] = &queued(&engine)[..] else {
@@ -416,6 +447,56 @@ fn a_blocked_exit_point_sends_the_bot_to_a_clear_place_near_it() {
     assert_eq!(row["exit"]["fallback"], "nearby_search");
 }
 
+/// Hospital 5 with two exits and right behind them a wall across the whole
+/// floor. Bots stand around both exits, so that nobody has room within a metre.
+/// The next places are free on both sides of the wall, and one behind it is the
+/// first to be looked at.
+pub(crate) fn take_the_exits(engine: &mut Engine<Vec<u8>>) {
+    place_exits(engine, 5, &[[2., -1.5, 0.], [2., -1.5, 4.]]);
+    let [low, high] = [0., 4.].map(|y| [[WALL_X, y, 0.], [WALL_X, y, 60.]]);
+    let wall = [low[0], low[1], high[1], high[0]];
+    engine.collision_world = Some(surfaces(engine.map_name(), &[wall]));
+    for z in [20., 24.] {
+        for (dx, dz) in [(0., 0.5), (0., -0.5), (-0.5, 0.)] {
+            let last = *engine.bot_registry.bots.keys().last().unwrap();
+            let body = crewmate(engine, last);
+            stand(engine, body, [22. + dx, 0., z + dz]);
+        }
+    }
+}
+const WALL_X: f64 = 22.6;
+
+/// Where a bot went that left past [`take_the_exits`]: free ground near one of
+/// the exits, on the bunker's side of the wall.
+pub(crate) fn left_beside_the_wall(engine: &Engine<Vec<u8>>, bot: u16) {
+    let left = &engine.bot_registry.bots[&bot];
+    assert_eq!(left.seat, None);
+    let at = left.target.runtime.unwrap().position;
+    let from = |z: f32| (at.x - 22.).hypot(at.z - z);
+    assert!(f64::from(at.x) < WALL_X - 0.3, "{at:?}");
+    assert!(from(20.).min(from(24.)) <= 3.05, "{at:?}");
+    assert!(from(20.).min(from(24.)) > 0.6, "{at:?}");
+    let row = records(engine, "bot_seat").pop().unwrap();
+    if row["object_index"] == json!(bot) && row["to_seat"].is_null() {
+        assert_eq!(row["exit"]["outcome"], "on_foot");
+        assert_eq!(row["exit"]["fallback"], "nearby_search");
+    }
+}
+
+#[test]
+fn bots_of_a_destroyed_bunker_do_not_lie_behind_a_wall() {
+    let (mut engine, bot, mate) = crewed();
+    take_the_exits(&mut engine);
+    let mut native = engine.owned_acquisition_characters();
+    engine
+        .stage_bunker_occupants(5, character(other_side(bot)), None, &mut native, at(1000))
+        .unwrap();
+    for dead in [bot, mate] {
+        assert_eq!(engine.bot_registry.bots[&dead].health, 0);
+        left_beside_the_wall(&engine, dead);
+    }
+}
+
 fn deaths_credited(engine: &Engine<Vec<u8>>) -> Vec<String> {
     let bots = engine.bot_registry.bots.iter().filter_map(|(id, bot)| {
         let kd = &bot.firearm_kd;
@@ -537,7 +618,7 @@ fn a_failed_record_changes_nothing() {
 }
 
 /// Arm the bots, and let them fire at once, always missing.
-fn arm(engine: &mut Engine<Vec<u8>>) {
+pub(crate) fn arm(engine: &mut Engine<Vec<u8>>) {
     let armed = human_kill_reward_tests::fixture().active.take().unwrap();
     for bot in engine.bot_registry.bots.values_mut() {
         bot.target.loadout = armed.equipped_loadout().unwrap();
@@ -862,7 +943,7 @@ pub(crate) fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
     stand(engine, index, [50., 0., 10.]);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).insert(index);
-    engine.active.as_mut().unwrap().created_bots.insert(index);
+    std::sync::Arc::make_mut(&mut engine.active.as_mut().unwrap().created_bots).insert(index);
     index
 }
 
@@ -870,16 +951,7 @@ pub(crate) fn crewmate(engine: &mut Engine<Vec<u8>>, bot: u16) -> u16 {
 /// The queue is empty.
 fn crewed() -> (Engine<Vec<u8>>, u16, u16) {
     let (mut engine, bot) = fixture(2);
-    let spawns = engine.spawn_catalog.as_ref().unwrap().source_sha256();
-    engine.character_damage_rules = Some(
-        character_damage_rules::Rules::from_json(
-            &json!({"schema_version":1,"application_id":20231,"map_name":engine.map_name(),
-                "game_type":2,"friendly_fire_multiplier":1.,
-                "provenance":{"spawn_catalog_sha256":spawns.unwrap(),"source":"synthetic"}})
-            .to_string(),
-        )
-        .unwrap(),
-    );
+    qualify_damage(&mut engine);
     arm(&mut engine);
     let armed = human_kill_reward_tests::fixture().active.take().unwrap();
     let actor = engine.active.as_mut().unwrap();
@@ -894,7 +966,21 @@ fn crewed() -> (Engine<Vec<u8>>, u16, u16) {
     (engine, bot, mate)
 }
 
-fn character(index: u16) -> u32 {
+/// What damage an effect that is not a shot does.
+pub(crate) fn qualify_damage(engine: &mut Engine<Vec<u8>>) {
+    let spawns = engine.spawn_catalog.as_ref().unwrap().source_sha256();
+    engine.character_damage_rules = Some(
+        character_damage_rules::Rules::from_json(
+            &json!({"schema_version":1,"application_id":20231,"map_name":engine.map_name(),
+                "game_type":2,"friendly_fire_multiplier":1.,
+                "provenance":{"spawn_catalog_sha256":spawns.unwrap(),"source":"synthetic"}})
+            .to_string(),
+        )
+        .unwrap(),
+    );
+}
+
+pub(crate) fn character(index: u16) -> u32 {
     0x0380_0000 | u32::from(index)
 }
 
@@ -904,13 +990,27 @@ fn dead_and_out(engine: &Engine<Vec<u8>>, bot: u16) {
     assert_eq!((dead.health, dead.seat), (0, None));
     assert!(dead.downed.is_none());
     assert_eq!(shown_state(engine, bot).0, 7);
+    // Its body lies outside, not at the gun: people take its weapon there.
+    beside_the_exit(dead.target.runtime.unwrap().position);
+}
+
+/// The exit, or a place next to it if somebody lies there.
+fn beside_the_exit(at: replication::CharacterPosition) {
+    assert!(
+        at.y == EXIT.y && (at.x - EXIT.x).hypot(at.z - EXIT.z) < 2.,
+        "{at:?}"
+    );
 }
 
 /// A death at a hospital exit: (character, hospital, owner, turret owner).
-fn seated_death(update: &Terminal) -> (u16, u16, u16, u16) {
+fn seated_death(engine: &Engine<Vec<u8>>, update: &Terminal) -> (u16, u16, u16, u16) {
     assert_eq!(update.state.unwrap().state, 7);
     assert_eq!(update.health, Some(0));
-    assert_eq!(update.position, Some(EXIT));
+    beside_the_exit(update.position.unwrap());
+    // The server has a bot's body where the clients have it.
+    if let Some(bot) = engine.bot_registry.bots.get(&update.character) {
+        assert_eq!(update.position, Some(bot.target.runtime.unwrap().position));
+    }
     assert!(update.yaw.is_some());
     let (index, owner, turret) = update.bunker.unwrap();
     (update.character, index, owner, turret)
@@ -951,7 +1051,10 @@ fn a_destroyed_bunker_kills_its_bots_and_credits_the_attacker() {
     };
     // The lowest index left inside owns the hospital: the player's is 0.
     assert_eq!(
-        deaths.iter().map(seated_death).collect::<Vec<_>>(),
+        deaths
+            .iter()
+            .map(|death| seated_death(&engine, death))
+            .collect::<Vec<_>>(),
         [
             (bot, 5, player, u16::MAX),
             (mate, 5, player, u16::MAX),
@@ -961,6 +1064,49 @@ fn a_destroyed_bunker_kills_its_bots_and_credits_the_attacker() {
     // Once, for the clients that were told of no death.
     assert!(ownership.state.is_none());
     assert_eq!(ownership.bunker, Some((5, 0x105, u16::MAX)));
+}
+
+/// Where people can take a dead enemy's weapon (`weapon_scavenge`), clients are
+/// told which deaths are final, but the dead player's own keeps the plain one.
+#[test]
+fn deaths_in_a_bunker_are_shown_as_final_where_weapons_can_be_taken() {
+    let (mut engine, bot, mate) = crewed();
+    let config = engine.v212.map(|dialect| dialect.config());
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config
+            .unwrap_or_default()
+            .with_weapon_scavenge(Some("prompt"))
+            .unwrap(),
+    ));
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    let other = crate::bot_crews::tests::join(&mut engine, player + 1);
+    for known in [bot, mate] {
+        engine.bot_registry.known_for_test(&other).insert(known);
+    }
+    engine.peers.get_mut(&other).unwrap().pending_shared.clear();
+    clear_queue(&mut engine);
+    let mut native = engine.owned_acquisition_characters();
+    engine
+        .stage_bunker_occupants(5, character(other_side(bot)), None, &mut native, at(1000))
+        .unwrap();
+    let stages = |actor: &Active| {
+        let updates = actor.pending_shared.iter();
+        updates
+            .filter_map(|wire| crate::seated_death::tests::decode(wire, engine.wire_profile))
+            .filter(|update| update.health == Some(0))
+            .map(|update| (update.character, update.state.unwrap().user_data))
+            .collect::<Vec<_>>()
+    };
+    let last = [3, 0, 0];
+    assert_eq!(
+        stages(engine.active.as_ref().unwrap()),
+        [(bot, last), (mate, last), (player, [0; 3])]
+    );
+    assert_eq!(
+        stages(&engine.peers[&other]),
+        [(bot, last), (mate, last), (player, last)]
+    );
 }
 
 #[test]
@@ -1010,7 +1156,7 @@ fn a_wrecked_turret_kills_only_its_bot_gunner() {
     assert!(passenger.health > 0 && passenger.seated());
     assert!(engine.active.as_ref().unwrap().life.is_alive());
     let told = queued(&engine);
-    assert_eq!(seated_death(&told[0]), (bot, 5, 0, u16::MAX));
+    assert_eq!(seated_death(&engine, &told[0]), (bot, 5, 0, u16::MAX));
     assert_eq!(told.len(), 2);
     // Nobody sits down at the wreck, and the passengers keep their seats.
     assert_eq!(
@@ -1116,7 +1262,7 @@ fn an_area_effect_that_kills_the_gunner_frees_its_seat_and_turret() {
         panic!("the ownership and the death")
     };
     assert_eq!(ownership.bunker, Some((5, 0, u16::MAX)));
-    assert_eq!(seated_death(death), (bot, 5, 0, u16::MAX));
+    assert_eq!(seated_death(&engine, death), (bot, 5, 0, u16::MAX));
 }
 
 #[test]
@@ -1139,7 +1285,7 @@ fn any_death_or_downing_of_a_seated_bot_frees_its_seat() {
         panic!("the ownership and the death")
     };
     assert_eq!(ownership.bunker, Some((5, 0x105, u16::MAX)));
-    assert_eq!(seated_death(death), (bot, 5, 0x105, u16::MAX));
+    assert_eq!(seated_death(&engine, death), (bot, 5, 0x105, u16::MAX));
 
     // A seated bot is never planned a downing; one that came anyway would
     // not keep the gun either.
@@ -1336,7 +1482,7 @@ fn a_client_back_from_its_deploy_screen_is_shown_the_bot_again() {
         tick(&mut engine, 1100);
         assert_eq!(shown_state(&engine, bot).0, state);
         let snapshot = engine.bot_registry.bots[&bot]
-            .snapshot(at(1100), engine.wire_profile)
+            .snapshot(at(1100), engine.wire_profile, false)
             .unwrap();
         let actor = engine.active.as_ref().unwrap();
         assert!(actor.pending_shared.contains(&snapshot), "{state}");

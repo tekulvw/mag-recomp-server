@@ -256,6 +256,7 @@ impl<W: Write> Engine<W> {
             },
             now,
         ));
+        self.rest_bot_gun(bot, now)?;
         self.install_hospital_turret(index, turret);
         let change = SeatChange {
             bot,
@@ -358,11 +359,10 @@ impl<W: Write> Engine<W> {
                 timestamp_ms: now.as_millis() as u32,
                 object_index: bot,
                 damage: dead,
-                forced_state: Some(replication::CharacterState {
-                    state: 7,
-                    stance: 0,
-                    user_data: [0; 3],
-                }),
+                forced_state: Some(weapon_scavenge::death_state(
+                    self.marks_final_deaths(),
+                    true,
+                )),
                 seated_exit: Some(replication::TerminalSeatExit {
                     position: pose.position,
                     packed_yaw: pose.packed_yaw,
@@ -421,6 +421,7 @@ impl<W: Write> Engine<W> {
         held.seat = None;
         held.stance = 0;
         held.yaw = pose.packed_yaw;
+        self.rest_bot_gun(bot, now)?;
         self.install_hospital_turret(index, turret);
         if outcome == BotExit::Removed {
             self.commit_bot_damage(bot, generation, dead, now)?;
@@ -454,6 +455,19 @@ impl<W: Write> Engine<W> {
         Ok(WayOut::Outside(Box::new(leaving)))
     }
 
+    /// Whether every client that takes updates now has room for one more.
+    pub(crate) fn room_for_seat_change(&self) -> Result<(), &'static str> {
+        let gate = self.shared_drain_gate();
+        self.check_hospital_turret_queue(
+            self.active
+                .iter()
+                .chain(self.peers.values())
+                .filter(|actor| actor.initial_objects.is_some() && gate.admits(actor)),
+            1,
+            |_| 0,
+        )
+    }
+
     /// Record and take a way planned just before.
     pub(crate) fn give_way(
         &mut self,
@@ -480,7 +494,7 @@ impl<W: Write> Engine<W> {
         (1..=hospital.passenger_seats).find(|seat| !taken.contains(seat))
     }
 
-    fn hospital_turret(&self, index: u16) -> Option<&hospital_turrets::Runtime> {
+    pub(crate) fn hospital_turret(&self, index: u16) -> Option<&hospital_turrets::Runtime> {
         self.bunker_world.as_ref()?.hospital_turrets.get(&index)
     }
 
@@ -525,6 +539,7 @@ impl<W: Write> Engine<W> {
     /// its own update ([`Self::character_damage_update`]), which must be built
     /// first. It fails only for an index no bot can be seated in.
     pub(crate) fn release_bot_seat(&mut self, bot: u16, now: Duration) -> Result<(), &'static str> {
+        self.rest_bot_gun(bot, now)?;
         match self.vacate_bot_seat(bot) {
             Some(SeatIdentity::Bunker {
                 index: Some(index), ..

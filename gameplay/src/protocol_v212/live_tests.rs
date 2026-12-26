@@ -1215,6 +1215,22 @@ fn the_order_hold_is_off_by_default_and_bounded() {
 }
 
 #[test]
+fn bot_crew_starts_are_on_unless_switched_off() {
+    assert!(LiveConfig::default().bot_crew_starts);
+    let starts = |value| {
+        LiveConfig::default()
+            .with_bot_crew_starts(value)
+            .map(|config| config.bot_crew_starts)
+    };
+    assert_eq!(starts(None), Ok(true));
+    assert_eq!(starts(Some("1")), Ok(true));
+    assert_eq!(starts(Some("0")), Ok(false));
+    for bad in ["off", "2", "turrets", "01"] {
+        assert_eq!(starts(Some(bad)), Err("invalid_v212_bot_crew_starts"));
+    }
+}
+
+#[test]
 fn bot_crews_take_turrets_and_escorts_and_refuse_the_rest() {
     assert_eq!(LiveConfig::default().bot_crews, BotCrews::default());
     let sending = |families| {

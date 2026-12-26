@@ -97,7 +97,7 @@ impl bot_registry::WorldBot {
     }
 
     /// Whether nothing else may move this bot or give it work: it is held
-    /// still, or on its way to a gun.
+    /// still, or on its way to a gun or a vehicle.
     pub(crate) fn on_crew_duty(&self) -> bool {
         self.held_still() || self.crew_walk
     }

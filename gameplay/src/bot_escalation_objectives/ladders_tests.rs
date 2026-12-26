@@ -349,12 +349,12 @@ fn a_bot_climbs_in_the_ladder_state_and_stands_on_the_far_island() {
     // The snapshot a newcomer gets shows it on the ladder too.
     assert_ne!(
         engine.bot_registry.bots[&id]
-            .snapshot(mid, engine.wire_profile)
+            .snapshot(mid, engine.wire_profile, false)
             .unwrap(),
         {
             let mut standing = engine.bot_registry.bots[&id].clone();
             standing.climb = None;
-            standing.snapshot(mid, engine.wire_profile).unwrap()
+            standing.snapshot(mid, engine.wire_profile, false).unwrap()
         }
     );
     // Off the ladder: standing (state 1) on the platform, plan on from there.

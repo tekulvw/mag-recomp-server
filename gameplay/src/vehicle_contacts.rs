@@ -567,7 +567,7 @@ impl<W: Write> Engine<W> {
                 .ok_or("stale_run_over_target")?;
             player.apply_peer_damage(generation, impact.damage, now)?;
             player.life = impact.life.ok_or("stale_run_over_target")?;
-            self.broadcast_bot_packet(impact.packet);
+            self.broadcast_character_packets(impact.packets);
         } else {
             self.commit_planned_bot_damage(
                 victim,
@@ -576,7 +576,7 @@ impl<W: Write> Engine<W> {
                 impact.bot_downed,
                 now,
             )?;
-            self.broadcast_bot_state_packet(victim, impact.packet);
+            self.broadcast_bot_state_packet(victim, impact.packets.shared().clone());
         }
         if let Some(kd) = impact.bot_kd {
             kd.install(self)?;

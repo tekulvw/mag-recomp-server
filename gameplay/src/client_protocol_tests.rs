@@ -213,17 +213,51 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
         escorts: true,
         ..Default::default()
     };
-    for (setting, protocol, crews, recorded) in [
-        (None, 1793, BotCrews::default(), Some(json!([]))),
-        (Some("turrets"), 1793, turrets, Some(json!(["turrets"]))),
-        (Some("escorts"), 1793, escorts, Some(json!(["escorts"]))),
-        (Some("turrets"), 1740, BotCrews::default(), None),
+    let both = BotCrews {
+        turrets: true,
+        escorts: true,
+    };
+    let named = |crews: &[&str]| Some(json!(crews));
+    let on = Some("turrets");
+    let off = BotCrews::default();
+    for (setting, starts, protocol, crews, recorded, told) in [
+        (None, None, 1793, off, None, None),
+        (None, Some("0"), 1793, off, None, None),
+        (on, None, 1793, turrets, named(&["turrets"]), Some(true)),
+        (
+            on,
+            Some("0"),
+            1793,
+            turrets,
+            named(&["turrets"]),
+            Some(false),
+        ),
+        // Nobody starts in a vehicle.
+        (
+            Some("escorts"),
+            None,
+            1793,
+            escorts,
+            named(&["escorts"]),
+            None,
+        ),
+        (
+            Some("turrets,escorts"),
+            None,
+            1793,
+            both,
+            named(&["turrets", "escorts"]),
+            Some(true),
+        ),
+        (on, None, 1740, off, None, None),
     ] {
         let mut engine = engine();
         let config = LiveConfig::default()
             .with_vehicles(Some("emplacement,turret,ground"), None, None)
             .unwrap()
             .with_bot_crews(setting)
+            .unwrap()
+            .with_bot_crew_starts(starts)
             .unwrap();
         engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
         assert_eq!(engine.v212_bot_crews(), BotCrews::default());
@@ -231,6 +265,8 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
         assert_eq!(engine.v212_bot_crews(), crews, "{setting:?} {protocol}");
         let configured = records(&engine, "match_configured");
         assert_eq!(configured[0].get("v212_bot_crews"), recorded.as_ref());
+        let told = told.map(|on| json!(on));
+        assert_eq!(configured[0].get("v212_bot_crew_starts"), told.as_ref());
     }
 }
 

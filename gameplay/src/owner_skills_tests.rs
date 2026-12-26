@@ -248,7 +248,7 @@ fn peers_never_receive_another_players_skill_record() {
     let mut engine = owner_with_skills(Some(SKILLS));
     client_ready(&mut engine);
     let actor = engine.active.as_ref().unwrap();
-    let snapshot = actor.snapshot(Duration::from_millis(20)).unwrap();
+    let snapshot = actor.snapshot(Duration::from_millis(20), false).unwrap();
     let rows = character_rows(&snapshot, engine.wire_profile);
     assert_eq!(rows.len(), 1);
     assert!(!rows[0].present.contains(&20), "{:?}", rows[0].present);

@@ -119,7 +119,7 @@ pub struct Plan {
     outcome: Outcome,
     damage: Option<replication::CharacterDamage>,
     life: Option<CharacterLife>,
-    packet: Option<Vec<u8>>,
+    packets: Option<weapon_scavenge::CharacterPackets>,
     consequences: Option<events::CharacterEffectConsequences>,
     notice: Option<death_notifications::CharacterEffectNotice>,
     audit: Value,
@@ -509,7 +509,7 @@ impl<W: Write> Engine<W> {
             outcome: Outcome::NoDamage,
             damage: None,
             life: None,
-            packet: None,
+            packets: None,
             consequences: None,
             notice: None,
             audit: Value::Null,
@@ -670,18 +670,15 @@ impl<W: Write> Engine<W> {
                         audit["projectile_removal_publications_hex"] = json!(removals);
                     }
                 }
-                plan.packet = Some(
-                    self.character_damage_update(
-                        2,
-                        now.as_millis() as u32,
-                        target.character_id as u16,
-                        damage,
-                        damage.health_quarter_points == 0,
-                    )
-                    .encode_with_profile(self.wire_profile)?,
-                );
-                audit["damage_publication_hex"] =
-                    json!(protocol::encode_hex(plan.packet.as_ref().unwrap()));
+                let packets = self.character_packets(self.character_damage_update(
+                    2,
+                    now.as_millis() as u32,
+                    target.character_id as u16,
+                    damage,
+                    damage.health_quarter_points == 0,
+                ))?;
+                audit["damage_publication_hex"] = json!(protocol::encode_hex(packets.shared()));
+                plan.packets = Some(packets);
                 if !rocket && plan.expected.health > 0 && damage.health_quarter_points == 0 {
                     plan.notice = Some(
                         self.plan_character_effect_notice(
@@ -799,8 +796,8 @@ impl<W: Write> Engine<W> {
                 bot.healing = Default::default();
             }
         }
-        if let Some(packet) = plan.packet {
-            self.broadcast_bot_packet(packet);
+        if let Some(packets) = plan.packets {
+            self.broadcast_character_packets(packets);
         }
         if let Some(notice) = plan.notice {
             notice.commit(self);
@@ -850,9 +847,10 @@ actor_effect_state! {
     projectile_publications: Vec<ProjectilePublication>,
     grenade_damage: std::collections::VecDeque<PendingDamage>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
-    created_bots: std::collections::BTreeSet<u16>,
+    created_bots: std::sync::Arc<std::collections::BTreeSet<u16>>,
     absent_frames: std::collections::VecDeque<u64>,
     missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
+    state_frames: std::collections::VecDeque<u64>,
     ordered_health_pending: bool,
     replication_backlogged: bool,
     mounted_seat: Option<u8>,
@@ -873,6 +871,8 @@ struct EffectState {
     bots: bot_registry::CharacterDamageCandidate,
     /// The turrets of those bots: one that dies in its seat gives up its gun.
     bot_turrets: crate::hospital_turrets::BotTurrets,
+    /// What the bots at those guns were doing. Without bot crews there are none.
+    gunners: bot_gunners::Guns,
     rewards: std::collections::BTreeMap<String, progression::RewardEvent>,
     reward_order: std::collections::VecDeque<String>,
 }
@@ -892,6 +892,7 @@ impl EffectState {
                 .collect(),
             bots: engine.bot_registry.character_damage_candidate(),
             bot_turrets: engine.bot_turrets(),
+            gunners: engine.bot_gunners.guns.clone(),
             rewards: engine.pending_rewards.clone(),
             reward_order: engine.reward_order.clone(),
         }
@@ -921,6 +922,7 @@ impl EffectState {
             .bot_registry
             .install_character_damage_candidate(self.bots);
         engine.restore_bot_turrets(self.bot_turrets);
+        engine.bot_gunners.guns = self.gunners;
         engine.pending_rewards = self.rewards;
         engine.reward_order = self.reward_order;
     }
@@ -1038,6 +1040,7 @@ impl Candidate {
                 .checked_sub(actor.hospital_bootstrap.len())
                 .and_then(|ordinary| ordinary.checked_sub(actor.smoke_bootstrap.len()))
                 .and_then(|ordinary| ordinary.checked_sub(staged.absent_frames.len()))
+                .and_then(|ordinary| ordinary.checked_sub(staged.state_frames.len()))
                 .and_then(|ordinary| ordinary.checked_add(count))
                 .is_some_and(|total| total <= actor.shared_queue_limit);
             if staged.replication_backlogged || !fits {

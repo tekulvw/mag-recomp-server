@@ -122,7 +122,7 @@ fn issue_kits(engine: &mut Engine<Vec<u8>>) {
 /// Every connected player has been shown `bot`.
 pub(crate) fn meet(engine: &mut Engine<Vec<u8>>, bot: u16) {
     for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
-        actor.created_bots.insert(bot);
+        std::sync::Arc::make_mut(&mut actor.created_bots).insert(bot);
         let id = &actor.reservation.id;
         engine.bot_registry.known_for_test(id).insert(bot);
     }
@@ -193,10 +193,11 @@ fn ground(map: &str, slope: f64, boxes: &[([f64; 3], [f64; 3])]) -> collision::C
     .unwrap()
 }
 
-/// A lid over the whole floor nobody can stand under, apart from the vehicle.
+/// Two lids over the whole floor, and nobody can stand under either, apart from
+/// the vehicle. Who stands on top is not in the open from it.
 fn no_room(engine: &mut Engine<Vec<u8>>) {
-    let lid = ([80., 2.6, 80.], [120., 3.0, 120.]);
-    engine.collision_world = Some(ground(engine.map_name(), 0., &[lid]));
+    let lids = [(2.6, 3.), (4.2, 4.6)].map(|(low, high)| ([80., low, 80.], [120., high, 120.]));
+    engine.collision_world = Some(ground(engine.map_name(), 0., &lids));
 }
 
 /// The rotation by `degrees` about `axis`.
@@ -223,7 +224,8 @@ pub(crate) fn put_vehicle(
 /// What one player's client believes, from what it was sent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Client {
-    /// Where it shows each character: (vehicle, seat), or None on foot or dead.
+    /// Where it shows each character: (vehicle, or 128 + bunker, seat), or None
+    /// on foot or dead.
     seats: BTreeMap<u16, Option<(u8, u8)>>,
     places: BTreeMap<u16, CharacterPosition>,
     wheels: BTreeMap<u16, u16>,
@@ -294,9 +296,8 @@ impl Client {
                 4 => {
                     let state = bits.read(8).unwrap() & 63;
                     let data: [u8; 3] = std::array::from_fn(|_| bits.read(8).unwrap() as u8);
-                    assert!(state != 14 || data[0] == 1);
                     self.seats
-                        .insert(index, (state == 14).then_some((data[1], data[2])));
+                        .insert(index, (state == 14).then(|| shown_seat(data)));
                 }
                 5 => {
                     let place = read_place(bits);
@@ -320,7 +321,7 @@ impl Client {
         let state = bits.read(8).unwrap() & 63;
         let data: [u8; 3] = std::array::from_fn(|_| bits.read(8).unwrap() as u8);
         self.seats
-            .insert(index, (state == 14).then_some((data[1], data[2])));
+            .insert(index, (state == 14).then(|| shown_seat(data)));
     }
 
     fn read_vehicle(&mut self, bits: &mut BitReader<'_>) {
@@ -364,6 +365,15 @@ impl Client {
     }
 }
 
+/// The seat in a state's data: the family of what it is in, its index, the seat.
+fn shown_seat([family, index, seat]: [u8; 3]) -> (u8, u8) {
+    match family {
+        1 => (index, seat),
+        13 => (128 + index, seat),
+        _ => panic!("a seat of family {family}"),
+    }
+}
+
 fn read_place(bits: &mut BitReader<'_>) -> CharacterPosition {
     let x = bits.read(16).unwrap() as f32 / 32.;
     let sign = if bits.read(1).unwrap() == 0 { 1. } else { -1. };
@@ -399,7 +409,11 @@ impl std::ops::Index<u16> for Clients {
 impl Clients {
     /// The server's reply to one request, as it leaves: the answer, then what
     /// else waits for each player and fits.
-    fn read(&mut self, engine: &mut Engine<Vec<u8>>, answer: Vec<OutboundMessage>) -> bool {
+    pub(crate) fn read(
+        &mut self,
+        engine: &mut Engine<Vec<u8>>,
+        answer: Vec<OutboundMessage>,
+    ) -> bool {
         let frames = engine.drain_shared(answer, 1).unwrap();
         for frame in &frames {
             let wire = protocol::decode_hex(&frame.payload_hex);
@@ -1819,7 +1833,7 @@ fn a_client_that_has_not_met_the_bot_is_told_only_whose_gun_it_is() {
     let (mut engine, vehicle, bot) = fixture(Apc);
     let id = engine.active.as_ref().unwrap().reservation.id.clone();
     engine.bot_registry.known_for_test(&id).clear();
-    engine.active.as_mut().unwrap().created_bots.clear();
+    engine.active.as_mut().unwrap().created_bots = Default::default();
     let mut seen = Clients::default();
     for (seat, owner) in [(GUN, bot), (2, NOBODY), (GUN, bot)] {
         seat_bot(&mut engine, bot, vehicle, seat, None);
@@ -2215,6 +2229,28 @@ fn a_failed_record_changes_nothing() {
         assert_eq!(failed, Err("log_limit_reached"), "{case}");
         assert_eq!(look(&engine, vehicle), before, "{case}");
     }
+}
+
+#[test]
+fn a_vehicle_with_bots_is_boarded_from_as_far_as_an_empty_one() {
+    let mut reach = Vec::new();
+    for driven in [false, true] {
+        let from_there = |away: f32| {
+            let (mut engine, vehicle, bot) = fixture(Escort);
+            if driven {
+                seat_bot(&mut engine, bot, vehicle, WHEEL, None);
+            }
+            walk_to(&mut engine, [100. + away, FLOOR, 100.], 1500);
+            let mut seen = Clients::default();
+            let refused = ask(&mut engine, &mut seen, vehicle, WHEEL, 1600).is_some();
+            // Nobody gives a seat up for someone who can't reach it.
+            assert_eq!(engine.bot_driver(vehicle).is_some(), driven && refused);
+            refused
+        };
+        reach.push([3., 4., 5., 6., 8., 12., 20.].map(from_there));
+    }
+    assert_eq!(reach[0], reach[1]);
+    assert!(!reach[0][0] && reach[0][6], "{reach:?}");
 }
 
 #[test]

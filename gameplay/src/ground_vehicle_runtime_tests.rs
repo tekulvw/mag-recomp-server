@@ -540,7 +540,7 @@ fn apc_insertion_all_factions_emits_ground_state_and_replays_exactly() {
             .active
             .as_ref()
             .unwrap()
-            .snapshot(Duration::from_millis(103))
+            .snapshot(Duration::from_millis(103), false)
             .unwrap();
         let mut bits = BitReader::with_profile(&snapshot, engine.wire_profile);
         bits.position = engine.wire_profile.header_bits();
@@ -753,7 +753,7 @@ fn apc_late_join_mount_snapshot_waits_for_creation_and_lifecycle_frees_seats() {
         .active
         .as_ref()
         .unwrap()
-        .snapshot(Duration::from_millis(102))
+        .snapshot(Duration::from_millis(102), false)
         .unwrap();
     reserve(&mut engine, 1);
     ready(engine.active.as_mut().unwrap());

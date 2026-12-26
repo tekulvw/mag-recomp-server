@@ -362,7 +362,7 @@ mod runtime_tests {
         assert_eq!(take(&mut e, 0), vec![(0, 1)]);
         assert_eq!(take(&mut e, 1), vec![(1, 1)]);
         // Explicit synthetic existing snapshots, matching the normal creation seam.
-        let snapshot = current(&e, 0).snapshot(Duration::ZERO).unwrap();
+        let snapshot = current(&e, 0).snapshot(Duration::ZERO, false).unwrap();
         current_mut(&mut e, 1).queue_shared(snapshot.clone());
         e.note_leadership_character_created();
         e.publish_inherited_leadership(1).unwrap();

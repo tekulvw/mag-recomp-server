@@ -21,6 +21,13 @@ impl Yaw {
         Ok(Self(packed))
     }
 
+    /// The nearest step to `radians`.
+    pub(crate) fn from_radians(radians: f64) -> Result<Self, &'static str> {
+        nearest_step(radians, 1 << 10, 128.0)
+            .map(Self)
+            .ok_or("hospital_turret_yaw_out_of_range")
+    }
+
     pub(crate) fn packed(self) -> u16 {
         self.0
     }
@@ -43,6 +50,13 @@ impl Pitch {
         Ok(Self(packed))
     }
 
+    /// The nearest step to `radians`.
+    pub(crate) fn from_radians(radians: f64) -> Result<Self, &'static str> {
+        nearest_step(radians, 1 << 9, 256.0)
+            .map(Self)
+            .ok_or("hospital_turret_pitch_out_of_range")
+    }
+
     pub(crate) fn packed(self) -> u16 {
         self.0
     }
@@ -50,6 +64,20 @@ impl Pitch {
     pub(crate) fn radians(self) -> f32 {
         signed_fixed(self.0, 1 << 9, 256.0)
     }
+}
+
+/// Sign and magnitude, as [`signed_fixed`] reads them. None: no step is near.
+fn nearest_step(radians: f64, sign_bit: u16, scale: f64) -> Option<u16> {
+    let steps = (radians * scale).round();
+    if steps.is_nan() || steps.abs() >= f64::from(sign_bit) {
+        return None;
+    }
+    let magnitude = steps.abs() as u16;
+    Some(if steps < 0. {
+        magnitude | sign_bit
+    } else {
+        magnitude
+    })
 }
 
 fn signed_fixed(packed: u16, sign_bit: u16, scale: f32) -> f32 {

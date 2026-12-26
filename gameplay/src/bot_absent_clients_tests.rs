@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     bot_crews::tests::{board, join},
-    bot_seats::tests::{at, crewmate, fixture, life},
+    bot_seats::tests::{arm, at, crewmate, fixture, life},
     replication::{BitReader, ObjectUpdate},
     seated_death::tests::decode,
 };
@@ -285,7 +285,7 @@ fn a_bots_change_of_seat_does_not_fill_the_queue_of_a_client_that_is_away() {
 fn a_client_that_is_away_is_told_nothing_of_a_bot_it_has_not_met() {
     let (mut engine, [gunner, mate], mut seen) = watched();
     let watcher = actor(&mut engine, WATCHER);
-    watcher.created_bots.clear();
+    watcher.created_bots = Default::default();
     engine.unseat_bot(mate, "test", at(400), 1).unwrap();
     engine.seat_bot(gunner, 5, 3, "test", at(400), 1).unwrap();
     seen.insert(WATCHER, Shown::default());
@@ -314,7 +314,7 @@ fn a_bot_that_boards_is_shown_whole_to_a_client_that_is_away() {
     engine.unseat_bot(mate, "test", at(400), 1).unwrap();
     engine.seat_bot(mate, 5, 2, "test", at(410), 1).unwrap();
     let snapshot = engine.bot_registry.bots[&mate]
-        .snapshot(at(410), engine.wire_profile)
+        .snapshot(at(410), engine.wire_profile, false)
         .unwrap();
     let watcher = actor(&mut engine, WATCHER);
     assert_eq!(watcher.pending_shared.len(), 3);
@@ -340,7 +340,7 @@ fn a_client_still_loading_the_hospital_ends_with_its_owner() {
         watcher.ready_for_updates = true;
         deliver(&mut engine, &mut seen, Vec::new());
         let watcher = actor(&mut engine, WATCHER);
-        watcher.created_bots.clear();
+        watcher.created_bots = Default::default();
         let creation = watcher.emplacement_creation.take();
         assert!(creation.is_some());
         board(&mut engine, 5, 0, 350);
@@ -370,4 +370,156 @@ fn a_client_still_loading_the_hospital_ends_with_its_owner() {
         }
         assert_eq!(owner, (now.owner, now.turret_owner), "seat {seat}");
     }
+}
+
+/// The other way round: a player dies in a seat while the client is away, and
+/// a bot takes it.
+#[test]
+fn a_seat_that_passes_from_a_dead_player_to_a_bot_is_never_shown_twice() {
+    for (which, seat) in [(0, 0), (1, 2)] {
+        let (mut engine, bots, mut seen) = watched();
+        let bot = bots[which];
+        engine.unseat_bot(bot, "test", at(400), 1).unwrap();
+        let replies = board(&mut engine, 5, seat, 500);
+        deliver(&mut engine, &mut seen, replies);
+        // Dressed so that it can be hurt.
+        arm(&mut engine);
+        let armed = human_kill_reward_tests::fixture().active.take().unwrap();
+        let victim = actor(&mut engine, PLAYER);
+        victim.spawned_loadout = armed.spawned_loadout;
+        victim.current_inventory_handle = armed.current_inventory_handle;
+        assert_eq!(victim.mounted_seat, Some(seat as u8));
+        let CharacterLife::Alive { generation, .. } = victim.life else {
+            panic!("the player lives");
+        };
+        let target = acquisition_character_effects::Target {
+            character_id: 0x0380_0000 | u32::from(PLAYER),
+            generation,
+            world: victim.reservation.world,
+        };
+        let lethal = acquisition_character_effects::Request::VolumeLethal {
+            victim_vector: [0., 1., 0.],
+        };
+        let mut native = engine.owned_acquisition_characters();
+        let death = engine
+            .prepare_acquisition_character_effects(&[(target, lethal)], &native, at(9000))
+            .unwrap();
+        engine
+            .install_acquisition_character_effects(death, &mut native)
+            .unwrap();
+        assert_eq!(actor(&mut engine, PLAYER).mounted_seat, None);
+        engine
+            .seat_bot(bot, 5, seat as u8, "test", at(9100), 1)
+            .unwrap();
+        back(&mut engine, &mut seen, 9200);
+        let client = &seen[&WATCHER];
+        assert_eq!(client.seats[&PLAYER], None);
+        assert_eq!(client.seats[&bot], Some([13, 5, seat as u8]));
+        assert_eq!(client.guns[&5], bots[0]);
+    }
+}
+
+/// Everyone is at hospital 5: the watcher's client is ready too.
+fn all_ready() -> (Engine<Vec<u8>>, [u16; 2], BTreeMap<u16, Shown>) {
+    let (mut engine, bots, seen) = watched();
+    actor(&mut engine, WATCHER).ready_for_updates = true;
+    (engine, bots, seen)
+}
+
+fn leave(engine: &mut Engine<Vec<u8>>, ms: u64) -> Vec<OutboundMessage> {
+    let mut wire = 0x0217_u16.to_be_bytes().to_vec();
+    for word in [0x0d00_0005, 1, 0x0380_0000 | u32::from(PLAYER), 90] {
+        wire.extend(word.to_be_bytes());
+    }
+    crate::spawn_progression::dispatch(engine, &wire, ms).unwrap()
+}
+
+/// A second key press, or a repeated packet, is answered with the update the
+/// player had before. It may name a gunner who has left since.
+#[test]
+fn a_repeated_request_to_board_does_not_bring_the_last_gunner_back() {
+    let (mut engine, [gunner, _], mut seen) = all_ready();
+    let replies = board(&mut engine, 5, 1, 400);
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], gunner);
+    engine.seat_bot(gunner, 5, 3, "test", at(450), 1).unwrap();
+    deliver(&mut engine, &mut seen, Vec::new());
+    let replies = board(&mut engine, 5, 1, 500);
+    assert!(!replies.is_empty(), "the answer is sent again");
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], NOBODY);
+    assert_eq!(seen[&PLAYER].seats[&PLAYER], Some([13, 5, 1]));
+}
+
+#[test]
+fn a_repeated_request_to_get_out_does_not_take_the_gun_from_a_bot() {
+    let (mut engine, [gunner, _], mut seen) = all_ready();
+    let replies = board(&mut engine, 5, 1, 400);
+    deliver(&mut engine, &mut seen, replies);
+    engine.seat_bot(gunner, 5, 3, "test", at(450), 1).unwrap();
+    let replies = leave(&mut engine, 1500);
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], NOBODY);
+    engine.seat_bot(gunner, 5, 0, "test", at(1600), 1).unwrap();
+    deliver(&mut engine, &mut seen, Vec::new());
+    let replies = leave(&mut engine, 1700);
+    assert!(!replies.is_empty(), "the answer is sent again");
+    deliver(&mut engine, &mut seen, replies);
+    assert_eq!(seen[&PLAYER].guns[&5], gunner);
+    assert_eq!(seen[&PLAYER].seats[&PLAYER], None);
+}
+
+/// With the setting off, the answer is the stored update and nothing else.
+#[test]
+fn a_repeated_request_is_answered_as_ever_without_bot_crews() {
+    let (mut engine, bots, _) = all_ready();
+    for bot in bots {
+        engine.unseat_bot(bot, "test", at(350), 1).unwrap();
+    }
+    let config = engine.v212.unwrap().config().with_bot_crews(None).unwrap();
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config,
+    ));
+    for request in [
+        |engine: &mut Engine<Vec<u8>>, ms| board(engine, 5, 1, ms),
+        leave,
+    ] {
+        let first = 400 + 1100 * u64::from(actor(&mut engine, PLAYER).is_mounted());
+        request(&mut engine, first);
+        engine.drain_shared(Vec::new(), 1).unwrap();
+        let stored = actor(&mut engine, PLAYER).last_seat_transition().unwrap();
+        let replies = request(&mut engine, first + 100);
+        let sent: Vec<_> = replies.iter().map(|m| &m.payload_hex).collect();
+        assert_eq!(sent, [&protocol::encode_hex(&stored)]);
+        assert!(actor(&mut engine, PLAYER).pending_shared.is_empty());
+        assert!(engine.drain_shared(Vec::new(), 1).unwrap().is_empty());
+    }
+}
+
+/// Every Domination tick captures each client's state twice, bot crews or not.
+#[test]
+fn staged_effects_do_not_copy_which_bots_the_clients_have() {
+    let (mut engine, [gunner, _], _) = watched();
+    let shared = |engine: &Engine<Vec<u8>>| {
+        let people = engine.active.iter().chain(engine.peers.values());
+        people
+            .map(|actor| std::sync::Arc::as_ptr(&actor.created_bots))
+            .collect::<Vec<_>>()
+    };
+    let before = shared(&engine);
+    let nothing = engine
+        .prepare_acquisition_character_effects(&[], &BTreeMap::new(), at(400))
+        .unwrap();
+    let mut native = BTreeMap::new();
+    engine
+        .install_acquisition_character_effects(nothing, &mut native)
+        .unwrap();
+    assert_eq!(shared(&engine), before);
+    // What the staged work changes is its own.
+    let point = engine.character_effect_savepoint();
+    assert!(actor(&mut engine, WATCHER).forget_bot(gunner));
+    engine.restore_character_effect_savepoint(point).unwrap();
+    assert!(actor(&mut engine, WATCHER).created_bots.contains(&gunner));
+    assert_eq!(shared(&engine), before);
 }

@@ -59,6 +59,7 @@ mod bot_escalation_objectives;
 mod bot_firearm_kd;
 pub mod bot_firearms;
 mod bot_ground_seats;
+mod bot_gunners;
 pub mod bot_healing;
 pub mod bot_incapacitation;
 mod bot_interdiction_objectives;
@@ -81,6 +82,7 @@ pub mod bot_resupply_approach_policy;
 pub mod bot_resupply_catalog;
 mod bot_road_breach;
 mod bot_seats;
+mod bot_shots;
 mod bot_spawn_selection;
 mod bot_squad_orders;
 #[cfg(test)]
@@ -289,6 +291,7 @@ pub mod retail_combat;
 mod retail_firearm_coverage_tests;
 pub mod retail_melee;
 pub mod rotating_log;
+mod round_clock;
 pub mod sabotage_structures;
 mod score_clock;
 mod seated_death;
@@ -317,6 +320,8 @@ pub mod vehicle_collision;
 mod vehicle_contacts;
 mod vehicle_driving;
 pub mod vehicle_exit;
+pub mod weapon_scavenge;
+mod weapon_swap;
 pub mod wire_profile;
 pub mod worker_drain;
 pub mod worker_identity;
@@ -395,6 +400,11 @@ fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
 pub(crate) const GRENADE_GEARS: [u8; 2] = [4, 5];
 
 impl Active {
+    /// Whether its EnterGame counts: it claimed, reported ready and was given
+    /// its initial objects.
+    pub(crate) fn may_enter_game(&self) -> bool {
+        self.claimed.is_some() && self.initial_objects.is_some() && self.ready_for_updates
+    }
     /// Remaining throws for the item in an equipment gear.
     fn grenade_count(&self, gear: u8) -> u8 {
         if gear == GRENADE_GEARS[1] {
@@ -1440,20 +1450,23 @@ struct Active {
     /// The bots this client has created, or will once its queue drains. Unlike
     /// `BotRegistry::known`, a stay on the deploy screen does not end this: the
     /// client keeps them until it is told that they have gone.
-    created_bots: std::collections::BTreeSet<u16>,
+    /// Shared, since staged effects capture it for every client in every tick.
+    created_bots: std::sync::Arc<std::collections::BTreeSet<u16>>,
     /// FIFO frame numbers of what waits for this client of bots it takes no
     /// updates of now, and what it was not told: see `bot_absent_clients`.
     absent_frames: std::collections::VecDeque<u64>,
     missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
     /// FIFO frame numbers of this player's own queued seat changes.
     seat_frames: std::collections::VecDeque<u64>,
-    /// FIFO frame number of this player's last queued respawn into a seat.
-    seated_spawn_frame: Option<u64>,
+    /// FIFO frame number of this player's last queued respawn, and whether it
+    /// is into a seat.
+    queued_respawn: Option<(u64, bool)>,
     /// When the server put the player in its current seat, or, if that had to
     /// wait in the queue, the last event before it was sent.
     seat_since: Option<Duration>,
-    /// Health replies must join the FIFO until scheduled health, or the
-    /// player's own queued seat change, drains.
+    /// Health and respawn replies must join the FIFO until scheduled health,
+    /// or the player's own queued seat change, respawn into a seat or weapon
+    /// exchange, drains.
     ordered_health_pending: bool,
     replication_backlogged: bool,
     /// Reliable shared-frame bound for this recipient, from the world size.
@@ -1476,6 +1489,7 @@ struct Active {
     /// The ground vehicle this character last left, and when. Its own vehicle
     /// cannot run it over for a short grace period after it gets out.
     ground_exit: Option<(u16, Duration)>,
+    weapon_scavenge: weapon_scavenge::PlayerState,
     match_clock_started: Option<Duration>,
     last_clock_points: i16,
     round_scores: Option<teams::PerTeam<i16>>,
@@ -1567,10 +1581,14 @@ pub struct Engine<W: Write> {
     last_wall_secs: u64,
     /// The last planned event's gameplay denial, read back by `admin_kill`.
     last_gameplay_denial: Option<&'static str>,
+    /// The current event's Character update, when the character's own client
+    /// gets another form of it than its peers (see `weapon_scavenge`).
+    split_update: Option<weapon_scavenge::CharacterPackets>,
     world_epoch: Option<Duration>,
     bot_registry: bot_registry::BotRegistry,
     bot_crews: bot_crews::Crews,
     bot_vehicles: bot_vehicles::Vehicles,
+    bot_gunners: bot_gunners::Gunners,
     bot_perception: bot_perception::World,
     bot_cover: bot_cover::World,
     /// Spawn-route qualification jobs that run off the world tick.
@@ -2240,7 +2258,7 @@ impl<W: Write> Engine<W> {
             }
             _ => None,
         };
-        let request = match self.v212_inbound(dialect, request, wall_secs) {
+        let request = match self.v212_inbound(dialect, request, now, wall_secs) {
             Ok(request) => request,
             Err(response) => return *response,
         };
@@ -2259,9 +2277,14 @@ impl<W: Write> Engine<W> {
             // The shared engine validates identity, route and entry readiness.
             // Raw EnterGame bytes alone must never open a recipient's holds.
             if let Some(reservation_id) = entering_reservation
-                && self
+                && (self
                     .reservation_actor(&reservation_id)
                     .is_some_and(|actor| actor.entered_game)
+                    // Its match was archived while it loaded: it enters for the results.
+                    || self
+                        .results_owner(&reservation_id)
+                        .and_then(|cohort| cohort.actors.get(&reservation_id))
+                        .is_some_and(Active::may_enter_game))
                 && let Some(holds) = self.v212_holds.as_mut()
             {
                 holds.entered(&reservation_id);
@@ -2310,6 +2333,7 @@ impl<W: Write> Engine<W> {
         &mut self,
         dialect: protocol_v212::live::Dialect,
         mut request: Request,
+        now: Duration,
         wall_secs: u64,
     ) -> Result<Request, Box<Response>> {
         if request.validate().is_err() {
@@ -2319,7 +2343,11 @@ impl<W: Write> Engine<W> {
             request_id,
             payload_hex,
             reservation_id,
+            world_id,
             player_id,
+            direction: Direction::ClientToServer,
+            rt_type,
+            plugin_id,
             ..
         } = &mut request
         else {
@@ -2329,6 +2357,24 @@ impl<W: Write> Engine<W> {
         let wire = bytes
             .get(..2)
             .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+        if let Some(corpse) = dialect.weapon_scavenge_corpse(&bytes)
+            && (*rt_type, *plugin_id) == (0x3d, Some(1))
+        {
+            match self.request_weapon_scavenge(
+                reservation_id,
+                *world_id,
+                *player_id,
+                corpse,
+                now,
+                wall_secs,
+            ) {
+                Ok(true) => return Err(Box::new(Response::success(request_id.clone()))),
+                // Not an admitted player's own message: ignored below, as
+                // without the setting.
+                Ok(false) => {}
+                Err(code) => return Err(Box::new(Response::error(request_id.clone(), code))),
+            }
+        }
         match dialect.inbound(&bytes) {
             Ok(protocol_v212::live::Inbound::Forward(mut v1)) => {
                 // NAKs and correction acknowledgements name 2.12 sequences.
@@ -2401,6 +2447,9 @@ impl<W: Write> Engine<W> {
                 .get(..2)
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
             let mut out = dialect.outbound(&bytes);
+            if wire == 0x0005 {
+                self.correct_clock_end(&mut out.messages, now);
+            }
             // A recipient's last own StatUpdate before CharacterStatsComplete
             // is its end-of-game sheet, which 2.12 takes again with the
             // trailing bit set just before Complete. The bounded drain can
@@ -3204,11 +3253,18 @@ impl<W: Write> Engine<W> {
                     configured["v212_vehicle_wave_deadlines"] =
                         json!(config.vehicle_wave_deadlines);
                     configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
-                    configured["v212_bot_crews"] = json!(config.bot_crews.describe());
-                    self.describe_bot_escorts(config.bot_crews, &mut configured);
+                    let crews = config.bot_crews.describe();
+                    if !crews.is_empty() {
+                        configured["v212_bot_crews"] = json!(crews);
+                        self.describe_bot_escorts(config.bot_crews, &mut configured);
+                    }
+                    if config.bot_crews.turrets {
+                        configured["v212_bot_crew_starts"] = json!(config.bot_crew_starts);
+                    }
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
                     configured["v212_kill_box"] = json!(config.kill_box);
+                    configured["v212_weapon_scavenge"] = json!(config.weapon_scavenge.describe());
                     // `no_data`: this map's profile names no border file.
                     let no_border = self.map_border.is_none()
                         && config.map_border != protocol_v212::live::MapBorderRule::Off;
@@ -3266,9 +3322,15 @@ impl<W: Write> Engine<W> {
                 self.sync_escalation_forward_spawns(now)?;
                 self.interdiction = interdiction;
                 self.v212 = dialect;
+                // Players still on a finished match's results keep their holds.
+                let old_holds = self.v212_holds.take();
                 self.v212_holds = dialect.map(|d| {
-                    protocol_v212::hold::Holds::new(d.config().hold)
-                        .with_deferred_delay(d.config().defer_delay)
+                    let holds = protocol_v212::hold::Holds::new(d.config().hold)
+                        .with_deferred_delay(d.config().defer_delay);
+                    match old_holds {
+                        Some(old) => holds.with_kept(old, |id| self.results_owner(id).is_some()),
+                        None => holds,
+                    }
                 });
                 self.minimum_players = minimum_players;
                 self.minimum_players_per_team = minimum_players_per_team;

@@ -68,7 +68,9 @@ fn bot_character_snapshots_round_trip_through_the_212_transcoder() {
     assert_eq!(engine.bot_registry.bots.len(), 2);
     let mut teams = BTreeSet::new();
     for bot in engine.bot_registry.bots.values() {
-        let v1 = bot.snapshot(Duration::ZERO, engine.wire_profile).unwrap();
+        let v1 = bot
+            .snapshot(Duration::ZERO, engine.wire_profile, false)
+            .unwrap();
         for entries in [1, 2] {
             let up = live_objects::to_v212(&v1, entries, u32::MAX, &IndexMap::default());
             assert!(up.notes.is_empty(), "{:?}", up.notes);

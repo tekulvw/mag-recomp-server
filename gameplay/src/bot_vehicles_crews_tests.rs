@@ -9,6 +9,8 @@ use crate::{
 
 #[path = "bot_vehicles_blocked_tests.rs"]
 mod blocked;
+#[path = "bot_both_crews_tests.rs"]
+mod both_crews;
 
 /// The Escort of the first capture, and the one of the second platoon's.
 const ESCORT: u16 = 4;

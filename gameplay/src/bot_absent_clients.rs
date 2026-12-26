@@ -62,9 +62,16 @@ impl Active {
         }
     }
 
+    /// The client has bot `index` no longer. Returns whether it had.
+    pub(crate) fn forget_bot(&mut self, index: u16) -> bool {
+        // Not even a copy for one it never had.
+        self.created_bots.contains(&index)
+            && std::sync::Arc::make_mut(&mut self.created_bots).remove(&index)
+    }
+
     /// Whether `packets` now wait for this client. If too much does, `gun`'s
     /// owner is told when it is back.
-    fn queue_absent(&mut self, gun: Gun, packets: &[Vec<u8>]) -> bool {
+    pub(crate) fn queue_absent(&mut self, gun: Gun, packets: &[Vec<u8>]) -> bool {
         let fits = self.absent_frames.len() + packets.len() <= WAITING;
         if fits {
             self.queue_uncounted(packets);
@@ -98,7 +105,7 @@ impl<W: Write> Engine<W> {
                 self.bot_registry
                     .bots
                     .get(&bot)?
-                    .snapshot(at, self.wire_profile)
+                    .snapshot(at, self.wire_profile, self.marks_final_deaths())
                     .ok()
             })
             .flatten()
@@ -125,7 +132,7 @@ impl<W: Write> Engine<W> {
             if recipient.created_bots.contains(&bot) {
                 if !recipient.queue_absent(gun, joint) {
                     // Once for each bot at most: the client has it no longer.
-                    recipient.created_bots.remove(&bot);
+                    recipient.forget_bot(bot);
                     recipient.queue_uncounted(std::slice::from_ref(&gone));
                 }
             } else if !admitted {
@@ -229,14 +236,22 @@ impl<W: Write> Engine<W> {
             if guns.is_empty() {
                 continue;
             }
-            let packets = guns
-                .into_iter()
-                .map(|gun| match gun {
-                    Gun::Hospital(index) => Ok(vec![self.hospital_owner_now(index, now)?]),
-                    Gun::Vehicle(index) => self.ground_gun_owner_now(index, now),
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .concat();
+            let mut packets = Vec::new();
+            for gun in guns {
+                match gun {
+                    Gun::Hospital(index) => {
+                        let held = self
+                            .hospital_turret(index)
+                            .is_some_and(|turret| turret.has_grant());
+                        if !held {
+                            // It may have missed that its last gunner, a bot, left it full.
+                            packets.extend(self.gun_at_rest(index, now)?);
+                        }
+                        packets.push(self.hospital_owner_now(index, now)?);
+                    }
+                    Gun::Vehicle(index) => packets.extend(self.ground_gun_owner_now(index, now)?),
+                }
+            }
             if let Some(recipient) = self
                 .active
                 .iter_mut()
@@ -245,6 +260,19 @@ impl<W: Write> Engine<W> {
             {
                 recipient.queue_uncounted(&packets);
             }
+        }
+        Ok(())
+    }
+
+    /// Queue for the active client whose hospital `index` and its gun are now.
+    pub(crate) fn tell_active_whose_gun(
+        &mut self,
+        index: u16,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        let packet = self.hospital_owner_now(index, now)?;
+        if let Some(active) = &mut self.active {
+            active.queue_absent(Gun::Hospital(index), &[packet]);
         }
         Ok(())
     }

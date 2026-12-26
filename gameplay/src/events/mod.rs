@@ -102,6 +102,8 @@ struct EventPlan {
     audit: EventAudit,
     messages: Vec<OutboundMessage>,
     outgoing: Option<Vec<u8>>,
+    /// The hospital whose owner now follows `outgoing`, a stored seat update.
+    repeated_bunker: Option<u16>,
     rejection: Option<&'static str>,
     gameplay_denial: Option<&'static str>,
     /// Consumed only after the physical spawn and evidence have committed.
@@ -256,6 +258,9 @@ struct ReplicationChanges {
     spawn_delta: Option<Vec<u8>>,
     wave_delta: Option<Vec<u8>>,
     damage_delta: Option<Vec<u8>>,
+    /// `damage_delta` as each client gets it, when the character's own client
+    /// gets another form than its peers.
+    split_update: Option<weapon_scavenge::CharacterPackets>,
     projectile_delta: Option<Vec<u8>>,
     dummy_delta: Option<Vec<u8>>,
     objective_delta: Option<Vec<u8>>,
@@ -273,6 +278,17 @@ struct ReplicationChanges {
 }
 
 impl ReplicationChanges {
+    /// This event's Character update as the acting `player`'s client gets it.
+    /// Its peers' form is kept for them when it differs.
+    fn character_packet(
+        &mut self,
+        packets: weapon_scavenge::CharacterPackets,
+        player: u16,
+    ) -> Vec<u8> {
+        let packet = packets.for_player(player).clone();
+        self.split_update = packets.is_split().then_some(packets);
+        packet
+    }
     fn history_packet(&self) -> Option<&Vec<u8>> {
         if self.ordered_health.is_some() || self.ordered_seat.is_some() {
             return None;
@@ -795,25 +811,23 @@ impl<W: Write> Engine<W> {
                 history_available: self.history_available(active),
             };
             let decoded = plan_message(&ctx, &mut plan)?;
-            // The queue may still hold the update that takes a bot out of the
-            // seat a new life starts in.
-            let after_bots = self.bot_registry.ground_seats_used;
-            let starts_aboard = plan.replication.spawn_delta.is_some()
-                && (self.v212_bot_crews().turrets && plan.session.new_mounted_bunker.is_some()
-                    || after_bots && plan.session.new_ground_seat.flatten().is_some());
-            if (active.ordered_health_pending || starts_aboard)
-                && !active.pending_shared.is_empty()
-                && (plan.replication.damage_delta.is_some()
-                    || plan.replication.spawn_delta.is_some()
-                    || plan.replication.wave_delta.is_some())
+            let seated_respawn =
+                plan.replication.spawn_delta.is_some() && plan.session.takes_seat();
+            if !active.pending_shared.is_empty()
+                && (seated_respawn
+                    || active.ordered_health_pending
+                        && (plan.replication.damage_delta.is_some()
+                            || plan.replication.spawn_delta.is_some()
+                            || plan.replication.wave_delta.is_some()))
             {
                 // A newer health/life body must not overtake a scheduled
                 // model already waiting in this recipient's reliable FIFO.
                 // Assign its sequence only when that FIFO actually drains.
+                // Nor may a respawn into a seat overtake the update that
+                // takes the seat's last occupant out of it.
                 plan.replication.ordered_health = plan.outgoing.take();
             }
-            if (self.maximum_players > 1 || self.v212_bot_crews().turrets || after_bots)
-                && plan.replication.seat_transition.is_some()
+            if plan.replication.seat_transition.is_some()
                 && !active.pending_shared.is_empty()
                 && (plan.session.takes_seat() || active.seat_update_waiting())
             {
@@ -1141,6 +1155,7 @@ impl<W: Write> Engine<W> {
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         let previously_driving = self.active_ground_drivers();
         let takes_seat = plan.session.takes_seat();
+        let respawned = plan.replication.spawn_delta.is_some();
         let seating_transition = plan.replication.seat_transition.is_some();
         let reconcile_hospital_grants = plan.hospital_turret.is_some()
             || plan.combat.new_life.is_some()
@@ -1779,26 +1794,36 @@ impl<W: Write> Engine<W> {
             self.install_squad_order_candidate(candidate);
         }
         if let Some(packet) = plan.replication.ordered_health {
-            if let Some(active) = self.active.as_mut() {
-                // Later health and life bodies wait for this one in turn.
-                active.ordered_health_pending = true;
-                if takes_seat {
-                    active.seated_spawn_frame = Some(
-                        active
-                            .shared_frames_drained
-                            .saturating_add(active.pending_shared.len() as u64),
-                    );
+            let view = |player| {
+                plan.replication
+                    .split_update
+                    .as_ref()
+                    .map_or_else(|| packet.clone(), |split| split.view(&packet, player))
+            };
+            if let Some(active) = self
+                .active
+                .as_mut()
+                .filter(|active| active.initial_objects.is_some())
+            {
+                let packet = view(active.reservation.player);
+                // It waits only to keep its place, and is never sent again: a
+                // full queue must not evict the player for it.
+                if respawned {
+                    active.queue_respawn(packet, takes_seat);
+                } else {
+                    active.queue_state_shared(packet);
                 }
             }
-            for recipient in self
-                .active
-                .iter_mut()
-                .chain(self.peers.values_mut())
-                .filter(|a| a.initial_objects.is_some())
+            for peer in self
+                .peers
+                .values_mut()
+                .filter(|peer| peer.initial_objects.is_some())
             {
-                recipient.queue_shared(packet.clone());
+                peer.queue_shared(view(peer.reservation.player));
             }
         }
+        // The relay of this event's update to the peers follows the commit.
+        self.split_update = plan.replication.split_update;
         if let Some((index, turret)) = plan.ground_turret {
             let accepts = !turret.has_grant()
                 || (self.ground_vehicle_is_operational(index)
@@ -1913,6 +1938,9 @@ impl<W: Write> Engine<W> {
             if let Some(active) = self.active.as_mut() {
                 active.queue_seat_transition(packet);
             }
+        }
+        if let Some(index) = plan.repeated_bunker {
+            self.tell_active_whose_gun(index, now)?;
         }
         if let Some(active) = self.active.as_mut()
             && active.seat_update_waiting()

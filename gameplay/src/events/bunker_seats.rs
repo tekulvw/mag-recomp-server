@@ -74,7 +74,7 @@ impl<W: Write> Engine<W> {
         } else if !aboard
             && !actor.tracking.sample.is_some_and(|sample| {
                 sample.received_at_ms <= now.as_millis() as u64
-                    && bunker.within_mount_range(sample.position)
+                    && bunker.in_boarding_range(sample.position)
                     && (!matches!(
                         sample.origin,
                         player_tracking::PositionOrigin::ClientReported
@@ -281,6 +281,19 @@ impl<W: Write> Engine<W> {
     }
 }
 
+/// The stored update that answers a repeated request may name a gunner who has
+/// left since, or miss a new one: bots change seats as soon as somebody boards.
+/// Have the player told whose the gun of hospital `index` is now, behind it.
+fn tell_owner_after_repeat<W: Write>(
+    ctx: &PlanningContext<'_, W>,
+    plan: &mut EventPlan,
+    index: u16,
+) {
+    if plan.outgoing.is_some() && ctx.engine.v212_bot_crews().turrets {
+        plan.repeated_bunker = Some(index);
+    }
+}
+
 pub(super) fn mount<W: Write>(
     ctx: &PlanningContext<'_, W>,
     plan: &mut EventPlan,
@@ -310,6 +323,10 @@ pub(super) fn mount<W: Write>(
         plan.gameplay_denial = Some(denial);
     } else if duplicate {
         plan.outgoing = active.last_seat_transition();
+        // A player at the gun is its owner still.
+        if seat != 0 {
+            tell_owner_after_repeat(ctx, plan, index);
+        }
     } else {
         let mut definition = None;
         if switching
@@ -398,6 +415,7 @@ pub(super) fn dismount<W: Write>(
         plan.gameplay_denial = Some("invalid_bunker_exit_target");
     } else if !active.is_mounted() && active.last_exit == Some(request) {
         plan.outgoing = active.last_seat_transition();
+        tell_owner_after_repeat(ctx, plan, index);
     } else if active.mounted_bunker != Some(index) || active.mounted_seat.is_none() {
         // The seat number is not compared; see `seats::dismount_seat`.
         plan.gameplay_denial = Some("bunker_seat_not_owned");

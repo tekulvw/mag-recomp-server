@@ -79,7 +79,8 @@ impl<W: Write> Engine<W> {
         let mut step = Step::default();
         // A fresh match has no outcome and may be started only once. The shared
         // round's scores distinguish that initial tick from subsequent polls.
-        if self.round.scores.is_none() {
+        let starting = self.round.scores.is_none();
+        if starting {
             let Some(epoch) = self
                 .match_epoch
                 .or_else(|| self.active.as_ref().and_then(|a| a.match_clock_started))
@@ -113,6 +114,9 @@ impl<W: Write> Engine<W> {
             self.record(record, wall)?;
         }
         messages.extend(self.commit_interdiction(game, step, now, wall)?);
+        if starting {
+            self.queue_round_clock_end();
+        }
         Ok(messages)
     }
 

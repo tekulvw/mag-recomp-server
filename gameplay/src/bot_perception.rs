@@ -219,8 +219,7 @@ pub(crate) fn bot_sight_range(
 ) -> f64 {
     let kit = &bot.target.loadout;
     let band = kit
-        .inventories
-        .get(usize::from(kit.handle.inventory_index))
+        .current_inventory()
         .and_then(|inventory| inventory.slots.get(usize::from(kit.primary.gear_slot)))
         .copied()
         .flatten()
@@ -579,6 +578,10 @@ impl World {
         }
         self.pending.push(sound);
     }
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> &[Sound] {
+        &self.pending
+    }
     fn clear(&mut self) {
         self.minds.clear();
         self.pending.clear();
@@ -670,7 +673,7 @@ fn firearm_kind(
     kit: &replication::CharacterLoadout,
     gear_slot: u8,
 ) -> SoundKind {
-    let Some(inventory) = kit.inventories.get(usize::from(kit.handle.inventory_index)) else {
+    let Some(inventory) = kit.current_inventory() else {
         return SoundKind::Firearm;
     };
     // Muzzle attachments occupy a fixed slot per gear role (see retail_combat).

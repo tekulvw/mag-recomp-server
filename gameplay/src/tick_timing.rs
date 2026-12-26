@@ -25,6 +25,8 @@ pub enum Phase {
     BotsMedics,
     /// Who mans the bunker guns, and making room there for players.
     BotsCrews,
+    /// Bunker gunners looking, aiming and firing.
+    BotsGunners,
     /// Vehicles that bots drive.
     BotsVehicles,
     /// Strategic player waves and team spawn-wave deadlines.
@@ -49,7 +51,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    pub const ALL: [Phase; 22] = [
+    pub const ALL: [Phase; 23] = [
         Phase::Peers,
         Phase::Incapacitation,
         Phase::Perception,
@@ -60,6 +62,7 @@ impl Phase {
         Phase::BotsObjectives,
         Phase::BotsMedics,
         Phase::BotsCrews,
+        Phase::BotsGunners,
         Phase::BotsVehicles,
         Phase::Waves,
         Phase::Firearms,
@@ -86,6 +89,7 @@ impl Phase {
             Phase::BotsObjectives => "bots.objectives",
             Phase::BotsMedics => "bots.objectives.medics",
             Phase::BotsCrews => "bots.crews",
+            Phase::BotsGunners => "bots.gunners",
             Phase::BotsVehicles => "bots.vehicles",
             Phase::Waves => "waves",
             Phase::Firearms => "firearms",
