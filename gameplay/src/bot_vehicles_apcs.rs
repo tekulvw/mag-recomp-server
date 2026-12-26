@@ -1,0 +1,640 @@
+//! In Interdiction the bots of a squad drive the APC they spawn at to the post
+//! their squad works on.
+//!
+//! All of the squad's free bots within [`REACH_M`] get in, as many as leave a
+//! place for each of its players on foot nearby. Where they go is the squad's
+//! own business: the post its lane or its player leader's order names. Without
+//! a road there the APC stays where it is and the squad walks.
+//!
+//! A squad with players has [`HEAD_START`] for itself, from when the first of
+//! them appears while its APC stands at its start, and again with each new APC.
+//! Nobody who joins later stops one that is under way.
+//!
+//! At the end of the road, or behind others parked there, everybody but the
+//! gunner gets out. The gunner stays while there is somebody to shoot at, and
+//! [`GUNNER_WAITS`] more. When the squad's post changes on the way, the APC turns
+//! onto the road to the new one if that is near. Otherwise it goes on to the old
+//! one while that is still to be won or defended, or nearly reached. If it is
+//! neither, or their player leader has ordered the new one, they walk from where
+//! it stops. One that players of the squad ride in always goes on to where it was
+//! going.
+//!
+//! The crew itself, its walk, its seats and its start are those of `crews`.
+use super::{crews::*, *};
+use crate::{
+    bot_crews::free_for_crew, character_seats::Count, ground_vehicles::Creation,
+    teams::INTERDICTION_GAME_TYPE, vehicle_routes::VehicleKind,
+};
+
+/// Bots nearer than this get in, if their way isn't longer than the second.
+pub(super) const REACH_M: f64 = 60.;
+pub(super) const LONGEST_WAY_M: f64 = 90.;
+/// A whole side starts in one crowd, and its squads walk to eight APCs. A bot
+/// held up in it for longer than this walks on to the post.
+pub(super) const HELD_UP_FOR: Duration = Duration::from_secs(20);
+/// A side's APCs leave one after the other. A crew waits this long for the one
+/// ahead of it if that has a crew too.
+pub(super) const QUEUES_FOR: Duration = Duration::from_secs(40);
+const HEAD_START: Duration = Duration::from_secs(60);
+/// A place is left for each player of the squad on foot this near.
+const PLAYERS_WITHIN_M: f64 = 30.;
+const GUNNER_WAITS: Duration = Duration::from_secs(60);
+/// Nobody gets in for less than this much of a road.
+const WORTH_M: f64 = 60.;
+/// With this much of its road left an APC is at the post: three stand there one
+/// behind the other. It takes a vehicle ahead for parked after the second.
+const NEAR_THE_END_M: f64 = 45.;
+const PARKED_FOR: Duration = Duration::from_secs(2);
+/// A vehicle this near its place in the catalog stands at its start.
+const AT_ITS_START_M: f64 = 5.;
+
+/// The time players have with the APC of their squad.
+struct HeadStart {
+    /// The APC, by generation.
+    generation: u32,
+    /// When players of the squad and the APC were first both there, and when
+    /// the first of them appeared.
+    since: Duration,
+    appeared: Option<Duration>,
+}
+
+impl HeadStart {
+    fn until(&self) -> Duration {
+        self.appeared.unwrap_or(self.since) + HEAD_START
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Apcs {
+    head_starts: BTreeMap<u16, HeadStart>,
+    /// The posts bots have driven to last. They don't get in again for those.
+    reached: BTreeMap<u16, (Key, Goal)>,
+}
+
+/// What only the crew of an APC has.
+pub(super) struct Squad {
+    pub(super) index: u16,
+    /// How many bots it is to have, those on foot nearby included.
+    pub(super) bots: usize,
+    /// It has set off at least once.
+    off: bool,
+    /// Where it was going when it turned for its present goal.
+    before: Option<Goal>,
+    /// Everybody gets out for this reason as soon as it stands.
+    pub(super) leaves: Option<&'static str>,
+    /// The bot that stays at the gun at the end of the road, and since when it
+    /// has had no target.
+    gunner: Option<(u16, Duration)>,
+}
+
+impl<W: Write> Engine<W> {
+    /// Whether bots drive APCs in this mode.
+    pub(crate) fn bots_drive_apcs(&self) -> bool {
+        self.v212_bot_crews().apcs && self.match_profile().game_type == INTERDICTION_GAME_TYPE
+    }
+
+    /// Whether the wheel of a vehicle is kept from `actor` because it is the
+    /// spawn point of other squads. The 2.12 client offers it to those only.
+    pub(crate) fn wheel_is_another_squads(&self, vehicle: &Creation, actor: &Active) -> bool {
+        self.bots_drive_apcs() && {
+            let squads = self.ground_vehicle_squads(vehicle);
+            !squads.is_empty() && !squads.contains(&actor.squad_catalog.squad_index())
+        }
+    }
+
+    /// `match_configured` says whether bots drive APCs, and which posts each has
+    /// no road to.
+    pub(crate) fn describe_bot_apcs(&self, crews: BotCrews, configured: &mut Value) {
+        if !crews.apcs {
+            return;
+        }
+        if self.match_profile().game_type != INTERDICTION_GAME_TYPE {
+            configured["v212_bot_apcs"] = json!("not_in_this_mode");
+            return;
+        }
+        let routes = self.vehicle_routes.as_ref();
+        let Some(routes) = routes.filter(|routes| routes.all().next().is_some()) else {
+            configured["v212_bot_apcs"] = json!("no_routes");
+            return;
+        };
+        let catalog = self.ground_vehicles.as_ref();
+        let apcs: Vec<_> = catalog
+            .into_iter()
+            .flat_map(|catalog| {
+                let of_squads = |vehicle: &&Creation| {
+                    catalog.source_spawn_type(vehicle) == Some(3)
+                        && !self.ground_vehicle_squads(vehicle).is_empty()
+                };
+                catalog.creations().filter(of_squads)
+            })
+            .map(|vehicle| vehicle.index)
+            .collect();
+        let posts = self.interdiction_config.iter();
+        let posts: Vec<_> = posts
+            .flat_map(|config| config.captures().map(|post| post.object_index))
+            .collect();
+        let without: Vec<_> = apcs
+            .iter()
+            .filter_map(|&index| {
+                let mut posts = posts.clone();
+                posts.retain(|&post| routes.to(index, Goal::Objective(post)).next().is_none());
+                (!posts.is_empty()).then(|| json!({"vehicle_index":index,"objectives":posts}))
+            })
+            .collect();
+        configured["v212_bot_apcs"] = json!("on");
+        configured["apcs_without_route"] = json!(without);
+        let unusable: Vec<_> = apcs
+            .iter()
+            .filter_map(|&index| Some((index, self.unusable_vehicle_gun(index)?)))
+            .map(|(index, reason)| json!({"vehicle_index":index,"reason":reason}))
+            .collect();
+        if !unusable.is_empty() {
+            configured["vehicle_guns_unusable"] = json!(unusable);
+        }
+    }
+
+    // ---- Whose it is, and where it goes ----------------------------------
+
+    /// The APCs with roads to posts that can be driven now, each with the squad
+    /// that spawns at it.
+    fn squads_apcs(&self) -> Vec<(Key, u16)> {
+        let (Some(routes), Some(vehicles)) = (&self.vehicle_routes, &self.ground_vehicles) else {
+            return Vec::new();
+        };
+        let mut apcs = Vec::new();
+        for vehicle in vehicles.creations() {
+            let mut roads = routes.of(vehicle.index);
+            if roads.any(|road| {
+                road.kind == VehicleKind::Apc && matches!(road.goal, Goal::Objective(_))
+            }) && let Some(squad) = self.apc_squad(vehicle.index)
+                && let Some(current) = self
+                    .ground_runtime
+                    .as_ref()
+                    .and_then(|r| r.get(vehicle.index))
+                && self.current(current.key).is_some()
+            {
+                apcs.push((current.key, squad));
+            }
+        }
+        apcs
+    }
+
+    pub(super) fn apc_squad(&self, vehicle: u16) -> Option<u16> {
+        let vehicle = self.ground_vehicles.as_ref()?.vehicle(vehicle)?;
+        self.ground_vehicle_squads(vehicle).into_iter().next()
+    }
+
+    /// The post the squad of an APC works on, if one of the APC's roads goes
+    /// there.
+    pub(super) fn apc_goal(&self, vehicle: u16) -> Option<Goal> {
+        let squad = self.apc_squad(vehicle)?;
+        let goal = Goal::Objective(self.bot_squad_current_objective(squad)?);
+        self.vehicle_routes.as_ref()?.to(vehicle, goal).next()?;
+        Some(goal)
+    }
+
+    /// The roads of a vehicle in the order it tries them: the main one first. An
+    /// APC goes round those parked on its main road while they still are, and
+    /// takes one with a vehicle across it last.
+    pub(super) fn roads_to(&self, vehicle: u16, goal: Goal) -> Vec<&Arc<Route>> {
+        let Some(routes) = &self.vehicle_routes else {
+            return Vec::new();
+        };
+        let mut roads: Vec<_> = routes.to(vehicle, goal).collect();
+        if matches!(goal, Goal::Objective(_)) {
+            let goes_round = |road: &Route| {
+                let mut parked = road.parked.iter();
+                parked.any(|&other| self.stands_at_its_start(other))
+            };
+            roads.sort_by_key(|road| (self.is_parked_on(vehicle, road), !goes_round(road)));
+        }
+        roads
+    }
+
+    fn stands_at_its_start(&self, vehicle: u16) -> bool {
+        let start = self
+            .ground_vehicles
+            .as_ref()
+            .and_then(|v| v.vehicle(vehicle));
+        let current = self.ground_runtime.as_ref().and_then(|r| r.get(vehicle));
+        start.zip(current).is_some_and(|(start, current)| {
+            current.body != ground::Body::Inactive
+                && apart(start.position, current.pose.position) <= AT_ITS_START_M
+        })
+    }
+
+    /// Whether some road to `goal` can be got onto from where the vehicle
+    /// stands, is `worth` so many metres and leads there.
+    fn gets_on(&self, vehicle: u16, goal: Goal, worth: f64) -> bool {
+        self.roads_to(vehicle, goal).into_iter().any(|road| {
+            let far = self.place_on(vehicle, road);
+            far.is_some_and(|place| place.track.length() - place.from >= worth)
+                && !self.is_parked_on(vehicle, road)
+                && self.hindrance(vehicle, road) != Some(OFF_THE_ROAD)
+        })
+    }
+
+    /// Whether a vehicle that nobody drives or is about to drive stands across
+    /// the road between here and the post. Bots have no way to move it.
+    fn is_parked_on(&self, vehicle: u16, road: &Route) -> bool {
+        let (Some(place), Some(runtime)) = (self.place_on(vehicle, road), &self.ground_runtime)
+        else {
+            return false;
+        };
+        let until = place.track.length() - NEAR_THE_END_M;
+        let [half_width, half_length] = road.half_extents;
+        runtime.vehicles().any(|other| {
+            let index = other.key.index;
+            if index == vehicle || other.body == ground::Body::Inactive {
+                return false;
+            }
+            // One without a road of its own is as large as this one.
+            let extents = self.half_extents(index).unwrap_or(road.half_extents);
+            let (at, off) = place.track.nearest(ground_under(other.pose));
+            let reach = extents[0].hypot(extents[1]);
+            if at <= place.from || at >= until || off > half_width + reach {
+                return false;
+            }
+            let its = road::outline_of(other.pose, extents);
+            let first = at - reach - half_length;
+            let looks = 2 * (reach + half_length).ceil() as usize;
+            (0..=looks)
+                .map(|n| outline_on(&place.track, first + n as f64, road.half_extents))
+                .any(|own| road::overlap(&own, &its))
+                && !self.is_driven(index)
+        })
+    }
+
+    /// Whether somebody drives a vehicle or is about to.
+    pub(super) fn is_driven(&self, vehicle: u16) -> bool {
+        let crews = &self.bot_vehicles.crews;
+        self.bot_vehicles.drives(vehicle)
+            || crews.get(&vehicle).is_some_and(|crew| crew.wanted)
+            || self
+                .ground_occupants(vehicle, Count::PlayersOnly)
+                .next()
+                .is_some()
+    }
+
+    // ---- Players ---------------------------------------------------------
+
+    /// Until when an APC is its squad's players' alone, if it is now.
+    pub(super) fn head_start(&self, vehicle: u16, now: Duration) -> Option<Duration> {
+        let current = self.ground_runtime.as_ref()?.get(vehicle)?.key;
+        let start = self.bot_vehicles.apcs.head_starts.get(&vehicle)?;
+        let until = start.until();
+        (start.generation == current.generation && now < until).then_some(until)
+    }
+
+    /// See which squads have players, and since when with their APC in place.
+    fn note_head_starts(&mut self, apcs: &[(Key, u16)], now: Duration) {
+        // The next APC may have the number and the generation of a lost one.
+        let is_there = |vehicle: u16| apcs.iter().find(|(key, _)| key.index == vehicle);
+        let mut noted = std::mem::take(&mut self.bot_vehicles.apcs);
+        noted.reached.retain(|&vehicle, (key, _)| {
+            is_there(vehicle).is_some_and(|(current, _)| current == key)
+        });
+        noted.head_starts.retain(|&vehicle, start| {
+            is_there(vehicle).is_some_and(|(key, _)| key.generation == start.generation)
+        });
+        for &(key, squad) in apcs {
+            let mut players = self.active.iter().chain(self.peers.values());
+            let ours = |actor: &&Active| actor.squad_catalog.squad_index() == squad;
+            let Some(first) = players.find(ours) else {
+                noted.head_starts.remove(&key.index);
+                continue;
+            };
+            if self.bot_vehicles.drives(key.index) || !self.stands_at_its_start(key.index) {
+                continue;
+            }
+            let appeared = |actor: &Active| actor.entered_game && actor.life.is_alive();
+            let start = noted.head_starts.entry(key.index).or_insert(HeadStart {
+                generation: key.generation,
+                since: now,
+                appeared: None,
+            });
+            if start.appeared.is_none() && (appeared(first) || players.filter(ours).any(appeared)) {
+                start.appeared = Some(now);
+            }
+        }
+        self.bot_vehicles.apcs = noted;
+        for &(key, _) in apcs {
+            if self.head_start(key.index, now).is_some() {
+                // The 20 s for who is near it are part of that time.
+                self.offer_to_players(key, now);
+            }
+        }
+    }
+
+    /// Whether a player of the squad is aboard.
+    fn squad_rides(&self, vehicle: u16, squad: u16) -> bool {
+        let mut players = self.ground_occupants(vehicle, Count::PlayersOnly);
+        players.any(|holder| holder.squad == squad)
+    }
+
+    // ---- The crew --------------------------------------------------------
+
+    /// Give each APC a crew that has a road to its squad's post and bots nearby.
+    pub(super) fn call_apc_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
+        self.forget_lost_vehicles();
+        let apcs = self.squads_apcs();
+        self.note_head_starts(&apcs, now);
+        for (vehicle, squad) in apcs {
+            let index = vehicle.index;
+            if self.bot_vehicles.crews.contains_key(&index) || self.head_start(index, now).is_some()
+            {
+                continue;
+            }
+            let Some(goal) = self.apc_goal(index) else {
+                continue;
+            };
+            let reached = self.bot_vehicles.apcs.reached.get(&index);
+            if reached == Some(&(vehicle, goal))
+                || self.is_left(vehicle, goal, now)
+                || self.apc_bots(vehicle, squad) == 0
+                || !self.gets_on(index, goal, WORTH_M)
+            {
+                continue;
+            }
+            let mut crew = VehicleCrew::new(vehicle, goal, now);
+            crew.squad = Some(Squad {
+                index: squad,
+                bots: 0,
+                off: false,
+                before: None,
+                leaves: None,
+                gunner: None,
+            });
+            self.record(crew.receipt("called", now), wall)?;
+            self.bot_vehicles.crews.insert(index, crew);
+        }
+        Ok(())
+    }
+
+    /// The free bots of a squad within reach of its APC.
+    fn apc_bots(&self, vehicle: Key, squad: u16) -> usize {
+        let Some(place) = self.current(vehicle).map(|current| current.pose.position) else {
+            return 0;
+        };
+        let bots = self.bot_registry.bots.iter();
+        bots.filter(|(bot, held)| {
+            let near = |at: CharacterPosition| apart(at, place) <= REACH_M;
+            held.target.squad.squad_index() == squad
+                && held
+                    .target
+                    .runtime
+                    .is_some_and(|runtime| near(runtime.position))
+                && free_for_crew(held).is_some_and(|generation| {
+                    let bot = Crew {
+                        bot: **bot,
+                        generation,
+                    };
+                    !self.bot_vehicles.unfit.contains_key(&bot)
+                })
+        })
+        .count()
+    }
+
+    /// How many bots an APC is to have: those it has, those on their way and the
+    /// free ones nearby, less a place for each player of the squad who may come.
+    fn apc_places(&self, crew: &VehicleCrew, squad: u16) -> usize {
+        let index = crew.vehicle.index;
+        let Some(vehicle) = self.current_ground_vehicle(index) else {
+            return 0;
+        };
+        let aboard = self.bots_aboard(index).count();
+        let bots = aboard + crew.walking().len() + self.apc_bots(crew.vehicle, squad);
+        let players = self.active.iter().chain(self.peers.values());
+        let near = players.filter(|actor| {
+            actor.squad_catalog.squad_index() == squad
+                && events::on_foot_in_the_world(actor)
+                && actor.tracking.sample.is_some_and(|sample| {
+                    apart(sample.position, vehicle.position) <= PLAYERS_WITHIN_M
+                })
+        });
+        let kept = near.count() + self.ground_occupants(index, Count::PlayersOnly).count();
+        let room = usize::from(vehicle.maximum_occupancy.unwrap_or(1));
+        bots.min(room.saturating_sub(kept)).max(aboard)
+    }
+
+    /// What the crew of an APC does that others don't. Returns whether there
+    /// still is one if that was all there is to do now.
+    pub(super) fn advance_apc(
+        &mut self,
+        crew: &mut VehicleCrew,
+        looks: bool,
+        now: Duration,
+        wall: u64,
+    ) -> Result<Option<bool>, &'static str> {
+        let index = crew.vehicle.index;
+        let drives = self.bot_vehicles.trips.contains_key(&index);
+        let Some(squad) = &mut crew.squad else {
+            return Ok(None);
+        };
+        let number = squad.index;
+        squad.off |= drives;
+        self.stop_behind_arrived(index, now);
+        if !drives && squad.leaves.is_none() {
+            let reached = self.bot_vehicles.apcs.reached.get(&index);
+            if reached == Some(&(crew.vehicle, crew.goal)) {
+                return self.stay_at_post(crew, looks, now, wall).map(Some);
+            }
+        }
+        if looks
+            && crew
+                .squad
+                .as_ref()
+                .is_some_and(|squad| squad.leaves.is_none())
+        {
+            let leaves = self.follow_post(crew, drives, now, wall)?;
+            let places = self.apc_places(crew, number);
+            if let Some(squad) = &mut crew.squad {
+                squad.bots = places;
+                squad.leaves = leaves.or((places == 0 && !drives).then_some("nobody_near"));
+            }
+        }
+        let Some(reason) = crew.squad.as_ref().and_then(|squad| squad.leaves) else {
+            return Ok(None);
+        };
+        if let Some(trip) = self.bot_vehicles.trips.get_mut(&index) {
+            trip.ends.get_or_insert(reason);
+            return Ok(None);
+        }
+        crew.wanted = false;
+        self.dismiss_crew(crew, now, wall).map(Some)
+    }
+
+    /// Whether a vehicle under way to a post is as good as there.
+    fn near_the_end(&self, vehicle: u16) -> bool {
+        let trip = self.bot_vehicles.trips.get(&vehicle);
+        trip.is_some_and(|trip| {
+            matches!(trip.route.goal, Goal::Objective(_))
+                && trip.drive.track().length() - trip.drive.along() <= NEAR_THE_END_M
+        })
+    }
+
+    /// The roads to a post end at one place. An APC that comes to one already
+    /// parked there has arrived.
+    fn stop_behind_arrived(&mut self, vehicle: u16, now: Duration) {
+        let trips = &self.bot_vehicles.trips;
+        let behind = trips.get(&vehicle).is_some_and(|trip| {
+            matches!(trip.waits_for, Some(Wait::Vehicle(ahead)) if !trips.contains_key(&ahead))
+                && trip.drive.speed() <= 0.
+                && trip
+                    .waiting_since
+                    .is_some_and(|since| now.saturating_sub(since) >= PARKED_FOR)
+        });
+        if behind
+            && self.near_the_end(vehicle)
+            && let Some(trip) = self.bot_vehicles.trips.get_mut(&vehicle)
+        {
+            trip.ends.get_or_insert("arrived");
+        }
+    }
+
+    /// See whether the squad still works on the post the APC goes to, and take it
+    /// to the new one if it can get there. Returns why they get out otherwise.
+    fn follow_post(
+        &mut self,
+        crew: &mut VehicleCrew,
+        drives: bool,
+        now: Duration,
+        wall: u64,
+    ) -> Result<Option<&'static str>, &'static str> {
+        const NO_ROAD: &str = "no_road_to_post";
+        let index = crew.vehicle.index;
+        let Some(squad) = &crew.squad else {
+            return Ok(None);
+        };
+        if !drives && self.head_start(index, now).is_some() {
+            return Ok(Some("left_to_players"));
+        }
+        let ordered = self.follows_order(squad.index);
+        let side = self.current_ground_vehicle(index).map(|apc| apc.team);
+        let open = |goal: Goal| {
+            matches!((goal, side), (Goal::Objective(post), Some(side))
+                if self.objective_open_for(post, side))
+        };
+        // It has rolled past the road it wanted to turn onto.
+        if let Some(before) = squad
+            .before
+            .filter(|&before| !drives && !ordered && open(before))
+            && !self.gets_on(index, crew.goal, 0.)
+            && self.gets_on(index, before, 0.)
+        {
+            return self.turn_to(crew, before, None, now, wall);
+        }
+        let post = self.bot_squad_current_objective(squad.index);
+        let stays = squad.off && self.squad_rides(index, squad.index);
+        // While something blocks it, turning would only begin the wait again.
+        let trip = self.bot_vehicles.trips.get(&index);
+        let held = trip.is_some_and(|trip| trip.blocked.is_some());
+        let there = !ordered && (held || self.near_the_end(index));
+        if post.map(Goal::Objective) == Some(crew.goal) || stays || there {
+            return Ok(None);
+        }
+        // One squad's turn changes whenever any post does. What they ride to is
+        // still worth it while their side has something to do there.
+        let rides_on = squad.off && open(crew.goal) && !ordered;
+        let otherwise = (!rides_on).then_some(NO_ROAD);
+        let Some(goal) = self.apc_goal(index) else {
+            return Ok(otherwise);
+        };
+        if !self.gets_on(index, goal, 0.) {
+            return Ok(otherwise);
+        }
+        let before = drives.then_some(crew.goal);
+        self.turn_to(crew, goal, before, now, wall)
+    }
+
+    /// Take the crew to another goal, from where the vehicle stops if it drives.
+    fn turn_to(
+        &mut self,
+        crew: &mut VehicleCrew,
+        goal: Goal,
+        before: Option<Goal>,
+        now: Duration,
+        wall: u64,
+    ) -> Result<Option<&'static str>, &'static str> {
+        crew.take_to(goal, now);
+        if let Some(squad) = &mut crew.squad {
+            squad.before = before;
+        }
+        self.record(crew.receipt("new_post", now), wall)?;
+        if let Some(trip) = self.bot_vehicles.trips.get_mut(&crew.vehicle.index) {
+            trip.ends.get_or_insert("new_post");
+        }
+        Ok(None)
+    }
+
+    /// The APC is where it was to go. Everybody gets out but the gunner, who
+    /// stays while there is somebody to shoot at.
+    fn stay_at_post(
+        &mut self,
+        crew: &mut VehicleCrew,
+        looks: bool,
+        now: Duration,
+        wall: u64,
+    ) -> Result<bool, &'static str> {
+        let index = crew.vehicle.index;
+        self.release_walkers(crew, "arrived", now, wall)?;
+        let known = crew.squad.as_ref().and_then(|squad| squad.gunner);
+        let gunner = match known {
+            Some((bot, _)) => Some(bot),
+            None => self.gunner_of(index),
+        };
+        let aboard: Vec<_> = self.bots_aboard(index).map(|(bot, _)| bot).collect();
+        let gunner = gunner.filter(|bot| aboard.contains(bot));
+        if self.stands(crew.vehicle, now) {
+            for &bot in aboard.iter().filter(|bot| Some(**bot) != gunner) {
+                self.let_out(crew, bot, "arrived", now, wall)?;
+            }
+        }
+        let body = self
+            .current(crew.vehicle)
+            .zip(self.half_extents(index))
+            .map(|(current, extents)| road::outline_of(current.pose, extents));
+        if let Some(body) = body {
+            self.look_for_players(crew.vehicle, &body, &mut crew.company, now);
+            let company = crew.company.present(now);
+            self.offer_gun(crew, company, now, wall)?;
+        }
+        let quiet = match known {
+            Some((_, quiet)) if !self.bot_gunners.has_target(index) => quiet,
+            _ => now,
+        };
+        let post = looks.then(|| crew.squad.as_ref().map(|squad| squad.index));
+        let post = post
+            .flatten()
+            .map(|squad| self.bot_squad_current_objective(squad));
+        let moved_on = post.is_some_and(|post| post.map(Goal::Objective) != Some(crew.goal));
+        let done = gunner.is_none() || moved_on || now.saturating_sub(quiet) >= GUNNER_WAITS;
+        if let Some(squad) = &mut crew.squad {
+            squad.gunner = gunner.map(|bot| (bot, quiet));
+            squad.leaves = done.then_some("arrived");
+        }
+        if !done {
+            return Ok(true);
+        }
+        crew.wanted = false;
+        self.dismiss_crew(crew, now, wall)
+    }
+
+    /// The bot at the gun, or in the back for a player who might want it.
+    fn gunner_of(&self, vehicle: u16) -> Option<u16> {
+        let gun = self.gun_of(vehicle)?.seat;
+        let mut holders = self.ground_occupants(vehicle, Count::Everyone);
+        match holders.find(|holder| holder.seat.number() == gun) {
+            Some(holder) => holder.bot.then_some(holder.character),
+            None => self.bot_in_the_back(vehicle),
+        }
+    }
+
+    /// A trip has come to the end of its road.
+    pub(super) fn note_post_reached(&mut self, vehicle: Key, route: &Route) {
+        if matches!(route.goal, Goal::Objective(_)) {
+            let reached = &mut self.bot_vehicles.apcs.reached;
+            reached.insert(vehicle.index, (vehicle, route.goal));
+        }
+    }
+}

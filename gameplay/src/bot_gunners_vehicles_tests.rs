@@ -105,6 +105,15 @@ fn scene(kind: VehicleFixture) -> Scene {
     }
 }
 
+/// The gun of an APC as here, and a policy with which every bot sees and none
+/// hits.
+pub(crate) fn arm_apc(engine: &mut World, vehicle: u16) {
+    opt_in_primary(engine, vehicle, TURRET);
+    crate::bot_seats::tests::arm(engine);
+    engine.item_catalog = items(Some(row(Apc)));
+    policy(engine).enabled = true;
+}
+
 /// An enemy who cannot die within a test.
 fn sturdy(engine: &mut World, bot: u16) {
     engine.bot_registry.bots.get_mut(&bot).unwrap().health = 4000;
@@ -801,12 +810,13 @@ fn it_points_no_farther_up_or_down_than_the_guns_of_its_kind_do() {
 }
 
 #[test]
-fn only_escort_crews_fire_the_guns_of_vehicles() {
+fn only_vehicle_crews_fire_the_guns_of_vehicles() {
     for (crews, fires) in [
         (None, false),
         (Some("turrets"), false),
         (Some("escorts"), true),
         (Some("turrets,escorts"), true),
+        (Some("apcs"), true),
     ] {
         let mut scene = scene(Escort);
         scene.engine.v212 = Some(dialect(crews));

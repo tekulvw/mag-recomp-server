@@ -392,6 +392,12 @@ impl Gunners {
         }
     }
 
+    /// Whether the gunner of a vehicle has somebody to shoot at.
+    pub(crate) fn has_target(&self, vehicle: u16) -> bool {
+        let gunner = self.guns.get(&GunMount::Ground(vehicle));
+        gunner.is_some_and(|gunner| gunner.target.is_some())
+    }
+
     /// The vehicles of a world that is over are no longer of interest.
     pub(crate) fn forget_vehicles(&mut self) {
         self.lost.clear();

@@ -31,7 +31,7 @@ pub(crate) enum VehicleKind {
     Apc,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Goal {
     /// The Arrival of this objective token.
@@ -58,7 +58,6 @@ pub(crate) struct Need {
 pub(crate) struct Route {
     pub name: String,
     pub vehicle: u16,
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the APC trips"))]
     pub kind: VehicleKind,
     pub goal: Goal,
     /// 0 for the main road; others in the order to try them.

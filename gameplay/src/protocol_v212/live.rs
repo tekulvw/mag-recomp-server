@@ -120,10 +120,11 @@ pub const ORDER_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_ORDER_HOLD_MS";
 pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
 /// The vehicle and turret crews bots form, `,`-separated: `turrets` (bots man
 /// bunker turrets), `escorts` (bots crew the Escorts their side captures, drive
-/// them to their delivery and move parked APCs out of their way; it needs
-/// `--vehicle-collision-rules`). Unset or empty: none. `apcs` and `rockets`
-/// are planned but not built, so they refuse startup, as unknown names do (see
-/// [`BotCrews`]).
+/// them to their delivery and move parked APCs out of their way) and `apcs`
+/// (in Interdiction, bots drive the APC of their squad to its post). A crew
+/// fires its own vehicle's gun, and the last two need
+/// `--vehicle-collision-rules`. Unset or empty: none. `rockets` is planned but
+/// not built, so it refuses startup, as unknown names do (see [`BotCrews`]).
 pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
 /// `0`: no gunner starts the match at its bunker (see
 /// [`LiveConfig::bot_crew_starts`]). Unset or `1`: one for each gun does.
@@ -370,6 +371,8 @@ pub struct BotCrews {
     /// Bots crew captured Escorts and drive them along prepared roads
     /// (`bot_vehicles`).
     pub escorts: bool,
+    /// Bots drive the APC of their squad to its post in Interdiction.
+    pub apcs: bool,
 }
 impl BotCrews {
     /// Parses [`BOT_CREWS_ENV`] (unset or blank: no crews).
@@ -382,7 +385,8 @@ impl BotCrews {
             match name.trim() {
                 "turrets" => crews.turrets = true,
                 "escorts" => crews.escorts = true,
-                "apcs" | "rockets" => return Err("v212_bot_crews_not_built"),
+                "apcs" => crews.apcs = true,
+                "rockets" => return Err("v212_bot_crews_not_built"),
                 _ => return Err("unknown_v212_bot_crews"),
             }
         }
@@ -390,10 +394,18 @@ impl BotCrews {
     }
     /// The crews switched on, for records.
     pub fn describe(self) -> Vec<&'static str> {
-        [(self.turrets, "turrets"), (self.escorts, "escorts")]
-            .into_iter()
-            .filter_map(|(on, name)| on.then_some(name))
-            .collect()
+        [
+            (self.turrets, "turrets"),
+            (self.escorts, "escorts"),
+            (self.apcs, "apcs"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
+    }
+    /// Whether bots drive vehicles and fire their guns.
+    pub fn vehicles(self) -> bool {
+        self.escorts || self.apcs
     }
 }
 
@@ -787,7 +799,7 @@ impl LiveConfig {
         if crews.turrets && !(sent.emplacements() && sent.turrets()) {
             return Err("v212_bot_crews_require_emplacement_and_turret");
         }
-        if crews.escorts && !sent.ground() {
+        if crews.vehicles() && !sent.ground() {
             return Err("v212_bot_crews_require_ground");
         }
         self.bot_crews = crews;

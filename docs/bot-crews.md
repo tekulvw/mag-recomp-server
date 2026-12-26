@@ -6,12 +6,13 @@ its bunker; later ones walk there. Players always come first: a bot gives its se
 any player who could have it.
 
 In Acquisition, bots can also crew the Escorts their side has captured and drive them to
-their delivery ([Bots in vehicles](#bots-in-vehicles)). The two are switched on separately
-and share the bots: one at a gun, or on its way there, is never called to a vehicle, and
-one of a vehicle's crew never to a gun.
+their delivery, and in Interdiction the bots of a squad drive the APC they spawn at to the
+post they work on ([Bots in vehicles](#bots-in-vehicles)). The three are switched on
+separately and share the bots: one at a gun, or on its way there, is never called to a
+vehicle, and one of a vehicle's crew never to a gun.
 
-Off by default. Turn the guns on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, the vehicles
-with `escorts` and both with `turrets,escorts` (see the
+Off by default. Turn the guns on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, the Escorts
+with `escorts`, the APCs with `apcs`, and all with `turrets,escorts,apcs` (see the
 settings table in [retail-v212-integration.md](retail-v212-integration.md)).
 Unset, bots never sit down, and packets, records and bot decisions are as
 before. One rule for a client whose queue of updates is full is new with or
@@ -285,8 +286,8 @@ A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailab
 
 #### The gun of a vehicle
 
-With `escorts`, the bot at the gun of an Escort fires it, standing or driving. `turrets` alone
-changes nothing in vehicles. **(not confirmed)** in a real game.
+With `escorts`, the bot at the gun of an Escort fires it, standing or driving, and with `apcs`
+the one at the gun of a squad's APC. `turrets` alone changes nothing in vehicles. **(not confirmed)** in a real game.
 
 - **It fires at people on foot only**, never at vehicles or whoever is in one, also not when
   those shoot at it.
@@ -308,7 +309,7 @@ changes nothing in vehicles. **(not confirmed)** in a real game.
   the next vehicle after one was destroyed with a bot at its gun.
 - The guns of bunkers and vehicles share the 8 sight rays per tick.
 
-An Escort whose gun the loaded data cannot fire has a bot at it that does not shoot.
+An Escort or APC whose gun the loaded data cannot fire has a bot at it that does not shoot.
 `match_configured` names it in `vehicle_guns_unusable`, and also an APC that has a gunner's seat
 but a gun no bot can fire.
 
@@ -469,8 +470,10 @@ but a gun no bot can fire.
 ## Bots in vehicles
 
 Bots get into the Escorts their side has captured
-([Bots crew the Escorts they capture](#bots-crew-the-escorts-they-capture)), and into an APC
-only to clear it off an Escort's road. The test-only placement file can put them in either.
+([Bots crew the Escorts they capture](#bots-crew-the-escorts-they-capture)) and in Interdiction
+into their squad's APC ([Bots drive their squad's APC](#bots-drive-their-squads-apc)). In
+Acquisition they get into an APC only to clear it off an Escort's road. In Domination they
+drive none yet. The test-only placement file can put them in either.
 This is what the server does with a bot in a vehicle. It has synthetic tests and headless
 runs on real maps **(not confirmed)** in a real game.
 
@@ -556,19 +559,58 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   Otherwise bots leave it alone. If a player has the wheel of a vehicle that was left, bots
   take it again afterwards.
 
+### Bots drive their squad's APC
+
+In Interdiction, with `MAG_GAMEPLAY_V212_BOT_CREWS=apcs` (or `turrets,apcs`). It needs the
+vehicle collision rules, as `escorts` does. **(not confirmed)** in a real game: it has synthetic
+tests and headless runs on real maps. `apcs` is accepted in every mode. **In Domination bots do
+not crew the APCs yet**, and `match_configured` says `not_in_this_mode`.
+
+- **Only the squad that spawns at an APC crews it**, with all its free bots within 60 m whose way
+  to it is no longer than 90 m. One drives, one takes the gun, the others ride along. A place
+  stays free for each player of the squad who is aboard or on foot within 30 m.
+- **A squad with players has it to itself for 60 seconds**, from when the first of them appears
+  while the APC stands at its start, and again with each new APC. While the first player of the
+  squad is still on the deploy screen, bots wait for up to 60 seconds as well. A squad of bots
+  drives off at once. A player who joins it later does not stop an APC that is under way.
+- **It goes to the post the squad works on.** That is the one its player leader has ordered, or
+  else the squad's turn. It stays where it is and the squad walks if no prepared road leads there,
+  if less than 60 m of one is left, or if a vehicle stands across every road there that nobody
+  drives or is about to drive. It takes a road that leads round such a vehicle if there is one.
+- **Getting in, setting off, giving way and being blocked** are as for an Escort. A bot held up in
+  the crowd at the start has 20 seconds instead of 6 before it walks to the post instead, and the
+  APC does not wait for it. A side's APCs leave one after the other: behind one that has a crew,
+  the next waits up to 40 seconds instead of 30 before its bots get out.
+- **At the end of the road everybody but the gunner gets out** and goes on to the post. An APC that
+  comes to another one parked within the last 45 m has arrived too. The gunner stays until there
+  has been nobody to shoot at for 60 seconds, or the squad works on another post.
+- **The squad's post changes on the way.** Whenever a post changes hands, all squads are given
+  their turns anew. If the road to the new post is within 12 m and the APC can turn onto it, it
+  does. It does not turn while something blocks it, and if it rolls past the other road it goes
+  on to the old post. Otherwise it goes on as long as its side still has something to do at the
+  old post, or if it is within 45 m of the end. If that post has been won, or the player leader
+  has ordered the new one, the crew brakes, gets out and walks.
+- **With a player of the squad aboard** the APC goes on to where it was going.
+- **You begin your life in the moving APC** if it is your spawn point, and get a bot's place if it
+  is full.
+- **Only the squad that spawns at it gets its wheel.** The 2.12 client offers it to nobody else, and
+  with `apcs` the server refuses it to others in Interdiction
+  (`ground_wheel_of_another_squad`). Other squads can still ride along.
+
 In the records, `bot_vehicle_crew` has an `event`:
 
 | `event` | |
 |---|---|
-| `called` | the vehicle has a crew from now on; `for` is `delivery`, or `aside` for an APC |
+| `called` | the vehicle has a crew from now on; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), or `aside` for an APC on an Escort's road |
 | `assigned` | a bot walks to it, with `route_m` |
 | `boarded`, `complete` | a bot got in; all places are filled, `after_ms` it was called |
 | `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended`, a reason of `gives_up` and others |
+| `new_post` | the APC goes to another post from now on, `objective` |
 | `road` | `closed_by` is what closes its main road, or `null` |
 | `refused` | a bot could not change its seat; `code` says why |
 | `steps_aside` | a bot on foot is sent out of the vehicle's way |
 | `gives_up` | bots leave the vehicle for at least `for_ms`; `reason` is `blocked`, `off_the_road`, `on_its_side`, `no_ground`, `cannot_start` or `gives_turn` |
-| `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone`, `not_needed` or that of `gives_up` |
+| `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone`, `not_needed` or that of `gives_up`; for a squad's APC also `arrived`, `no_road_to_post`, `left_to_players` (its head start) or `nobody_near` |
 
 ### How a bot drives
 
@@ -608,7 +650,7 @@ In the records, `bot_drive` has a `state`:
 | `moving` | nothing holds it any more |
 | `backs_up` | it goes back `metres`, because of what `waits` names |
 | `other_road` | it goes on along `next_route` |
-| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `vehicle_gone`, `blocked`, `no_ground`, `stopped` or `match_ended` |
+| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `new_post`, `no_road_to_post`, `vehicle_gone`, `blocked`, `no_ground`, `stopped` or `match_ended` |
 | `refused` | it could not start; `reason` says why |
 
 All have `vehicle_index`, `generation`, `driver`, `driver_generation`, `route`, `why`
@@ -792,3 +834,20 @@ planning of walks to a vehicle, mostly of ones refused for being longer than 150
 ends as soon as a walk is sure to be too long: over 66 such walks on three maps it took a fifth
 of the time, and all 160 walks planned came out the same. A walk that is short enough costs what
 it did, up to 8 ms if it leads round placed structures.
+
+Nine headless Interdiction matches of 900 s on three maps with `turrets,apcs`, bots only, against
+nine with `turrets`. A ride counts as good if the APC arrived or ended face to face with an enemy
+vehicle:
+
+| Map | Good rides | Their own side had won the post | Blocked otherwise | Median time to the first post, with `turrets` |
+|---|---|---|---|---|
+| Raven | 9 of 9 | 0 | 0 | 142 s, 161 s |
+| SVER | 35 of 52 | 6 (and 1 post changed) | 10 | 65 s, 135 s |
+| Valor | 22 of 24 | 2 | 0 | 356 s, 419 s |
+
+**SVER misses the aim of 80%.** The APCs of both sides meet on the same roads in the middle of the
+map, neither can pass, and those behind them are blocked too. On Raven and Valor few bots start
+within 60 m of an APC, so crews had 1 to 4 bots on average and most bots walked. No APC with a crew
+stood for more than 36 s. Nobody was run over or shot by their own side. Both sides held posts in
+every match. `bots.vehicles` cost 0.02 to 0.13 ms on average, 0.11 to 0.65 ms in the 99th percentile
+and 2.9 ms at most.

@@ -2316,14 +2316,17 @@ impl<W: Write> Engine<W> {
     /// they don't stop for enemies, so without the collision rules they would
     /// drive through them.
     pub fn check_bot_crews(&self) -> Result<(), &'static str> {
-        let escorts = self
-            .v212_enabled
-            .as_ref()
-            .is_some_and(|(_, config)| config.bot_crews.escorts);
-        if escorts && self.vehicle_collision_rules.is_none() {
-            return Err("v212_bot_escorts_need_vehicle_collision_rules");
+        let crews = self.v212_enabled.as_ref();
+        let crews = crews.map_or_else(Default::default, |(_, config)| config.bot_crews);
+        if self.vehicle_collision_rules.is_some() {
+            Ok(())
+        } else if crews.escorts {
+            Err("v212_bot_escorts_need_vehicle_collision_rules")
+        } else if crews.apcs {
+            Err("v212_bot_apcs_need_vehicle_collision_rules")
+        } else {
+            Ok(())
         }
-        Ok(())
     }
     /// Rewrites a 1793 client event to its v1.0 form. A message the engine has
     /// no counterpart for is answered with success and recorded once by
@@ -3257,6 +3260,7 @@ impl<W: Write> Engine<W> {
                     if !crews.is_empty() {
                         configured["v212_bot_crews"] = json!(crews);
                         self.describe_bot_escorts(config.bot_crews, &mut configured);
+                        self.describe_bot_apcs(config.bot_crews, &mut configured);
                     }
                     if config.bot_crews.turrets {
                         configured["v212_bot_crew_starts"] = json!(config.bot_crew_starts);

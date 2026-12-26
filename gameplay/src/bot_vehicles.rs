@@ -9,10 +9,10 @@
 //! After [`PATIENCE`] it creeps up to a teammate, and past one its body stays
 //! clear of. Enemies on foot are run over.
 //!
-//! `crews` decides who drives which Escort where, and `mates` sends the bots
-//! that stand in the way aside. `blocked` is what becomes of a vehicle that
-//! doesn't get on, `way_back` whether one beside its road can get onto it, and
-//! `breaches` which obstacles are broken for them.
+//! `crews` decides who drives which Escort where, `apcs` the same for a squad's
+//! APC, and `mates` sends the bots that stand in the way aside. `blocked` is
+//! what becomes of a vehicle that doesn't get on, `way_back` whether one beside
+//! its road can get onto it, and `breaches` which obstacles are broken for them.
 //!
 //! `players` is what it does for the players round the vehicle, `clients` what the
 //! clients are told of it.
@@ -37,6 +37,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "bot_vehicles_apcs.rs"]
+mod apcs;
 #[path = "bot_vehicles_blocked.rs"]
 mod blocked;
 #[path = "bot_vehicles_breaches.rs"]
@@ -177,6 +179,7 @@ pub(crate) struct Vehicles {
     crews: BTreeMap<u16, crews::VehicleCrew>,
     /// The crew that is served first, by vehicle.
     first_crew: u16,
+    apcs: apcs::Apcs,
     /// When the crews next look for bots and roads.
     look_at: Duration,
     /// Until when each vehicle is left to the players near it, and which one it
@@ -442,6 +445,7 @@ impl<W: Write> Engine<W> {
         }
         if reason == "arrived" {
             self.leave_parked(vehicle, &trip.route);
+            self.note_post_reached(trip.vehicle, &trip.route);
         }
         let Some(current) = self.current(trip.vehicle).map(|current| current.pose) else {
             return Ok(()); // Its death told the clients.

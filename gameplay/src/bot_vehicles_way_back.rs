@@ -30,11 +30,11 @@ pub(super) struct Place {
     pub pose: Pose,
 }
 
-/// The ways looked at, by vehicle and alternative: from where, with which
+/// The ways looked at, by vehicle, goal and alternative: from where, with which
 /// structures standing, and the drive if the way is clear. It takes milliseconds
 /// to look at one, and vehicles stand for minutes.
 #[derive(Default)]
-pub(super) struct Ways(RefCell<BTreeMap<(u16, u8), Way>>);
+pub(super) struct Ways(RefCell<BTreeMap<(u16, Goal, u8), Way>>);
 
 struct Way {
     from: Pose,
@@ -57,7 +57,8 @@ impl<W: Write> Engine<W> {
         let structures = self.level().structures.map_or((0, 0), |all| all.key());
         let closed = self.closed_needs(road);
         let mut ways = self.bot_vehicles.ways.0.borrow_mut();
-        let known = ways.get(&(vehicle, road.alternative));
+        let which = (vehicle, road.goal, road.alternative);
+        let known = ways.get(&which);
         if known.is_none_or(|way| {
             way.from != place.pose || way.structures != structures || way.closed != closed
         }) {
@@ -76,9 +77,9 @@ impl<W: Write> Engine<W> {
                 closed,
                 drive,
             };
-            ways.insert((vehicle, road.alternative), way);
+            ways.insert(which, way);
         }
-        let way = &ways[&(vehicle, road.alternative)];
+        let way = &ways[&which];
         way.drive
             .as_ref()
             .is_some_and(|drive| self.is_free(vehicle, drive))

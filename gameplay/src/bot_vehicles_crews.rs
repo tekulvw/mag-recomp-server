@@ -21,7 +21,10 @@
 //! An APC that stands across the road counts as closing it. The nearest free
 //! bot drives it down its prepared way aside, once, unless players have it or
 //! may still want it.
+//!
+//! In Interdiction the crews are squads with their own APC (see `apcs`).
 use super::{
+    apcs::Squad,
     blocked::FREE_AHEAD_M,
     players::Company,
     way_back::{ON_ITS_ROAD_M, Place},
@@ -136,10 +139,12 @@ pub(crate) struct VehicleCrew {
     pub open_since: Duration,
     /// Since when it has had a driver.
     pub ready_since: Option<Duration>,
-    /// It is still an Escort to deliver, or an APC in the way, and bots have not
-    /// given it up.
+    /// It is still an Escort to deliver, an APC in the way or a squad's to drive,
+    /// and bots have not given it up.
     pub(super) wanted: bool,
-    company: Company,
+    /// The squad whose APC it is, if they drive it to their post.
+    pub(super) squad: Option<Squad>,
+    pub(super) company: Company,
     ways: BTreeMap<u16, Way>,
     /// What the leader of each bot's squad had ordered when the bot joined.
     joined: BTreeMap<u16, Option<u16>>,
@@ -147,7 +152,7 @@ pub(crate) struct VehicleCrew {
     wheel_empty_since: Option<Duration>,
     /// What closes the main road, and since when one thing or another has.
     pub(super) closed_by: Option<Wait>,
-    closed_since: Option<Duration>,
+    pub(super) closed_since: Option<Duration>,
     /// Since when its driver has waited for something nobody clears away.
     pub(super) stuck_since: Option<Duration>,
     /// It doesn't set off again before this.
@@ -159,7 +164,7 @@ pub(crate) struct VehicleCrew {
 }
 
 impl VehicleCrew {
-    fn new(vehicle: Key, goal: Goal, now: Duration) -> Self {
+    pub(super) fn new(vehicle: Key, goal: Goal, now: Duration) -> Self {
         Self {
             vehicle,
             goal,
@@ -167,6 +172,7 @@ impl VehicleCrew {
             open_since: now,
             ready_since: None,
             wanted: true,
+            squad: None,
             company: Company::default(),
             ways: BTreeMap::new(),
             joined: BTreeMap::new(),
@@ -180,13 +186,45 @@ impl VehicleCrew {
         }
     }
 
-    fn receipt(&self, event: &'static str, now: Duration) -> Value {
-        json!({"op":"bot_vehicle_crew","event":event,"timestamp_ms":now.as_millis() as u64,
-            "vehicle_index":self.vehicle.index,"generation":self.vehicle.generation,
-            "for":if self.goal == Goal::Aside { "aside" } else { "delivery" }})
+    /// It is to go somewhere else, and may do so at once. If that road is closed
+    /// too, it has waited as long as it has.
+    pub(super) fn take_to(&mut self, goal: Goal, now: Duration) {
+        self.goal = goal;
+        self.starts_at = now;
     }
 
-    fn walking(&self) -> Vec<(Crew, CharacterPosition, Duration)> {
+    /// How far from the vehicle its bots come from, and how long their way may be.
+    fn reach(&self) -> [f64; 2] {
+        match self.squad {
+            Some(_) => [apcs::REACH_M, apcs::LONGEST_WAY_M],
+            None => [CREW_REACH_M; 2],
+        }
+    }
+
+    /// How long a bot on its way may get no nearer.
+    fn patience(&self) -> Duration {
+        match self.squad {
+            Some(_) => apcs::HELD_UP_FOR,
+            None => STALL,
+        }
+    }
+
+    pub(super) fn receipt(&self, event: &'static str, now: Duration) -> Value {
+        let to = match self.goal {
+            Goal::Aside => "aside",
+            Goal::Objective(_) => "post",
+            _ => "delivery",
+        };
+        let mut row = json!({"op":"bot_vehicle_crew","event":event,
+            "timestamp_ms":now.as_millis() as u64,"vehicle_index":self.vehicle.index,
+            "generation":self.vehicle.generation,"for":to});
+        if let Goal::Objective(post) = self.goal {
+            row["objective"] = json!(post);
+        }
+        row
+    }
+
+    pub(super) fn walking(&self) -> Vec<(Crew, CharacterPosition, Duration)> {
         let places = self.places.iter();
         places
             .filter_map(|place| match place.duty {
@@ -229,7 +267,11 @@ pub(super) fn ground_under(pose: Pose) -> [f64; 3] {
 }
 
 /// The outline of a body with its middle this far along a line.
-fn outline_on(track: &Track, s: f64, [half_width, half_length]: [f64; 2]) -> road::Outline {
+pub(super) fn outline_on(
+    track: &Track,
+    s: f64,
+    [half_width, half_length]: [f64; 2],
+) -> road::Outline {
     let (rear, front) = (track.at(s - half_length), track.at(s + half_length));
     let way = [front[0] - rear[0], front[2] - rear[2]];
     let long = way[0].hypot(way[1]).max(f64::EPSILON);
@@ -248,16 +290,19 @@ impl<W: Write> Engine<W> {
     /// Bring every crew up to date with where its bots, the players and the
     /// vehicles are now.
     pub(super) fn tick_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
-        if !self.v212_bot_crews().escorts
-            || !self.match_started
-            || self.match_profile().game_type != 1
-        {
+        let apcs = self.bots_drive_apcs();
+        let escorts = self.v212_bot_crews().escorts && self.match_profile().game_type == 1;
+        if !(escorts || apcs) || !self.match_started {
             return Ok(());
         }
         let looks = now >= self.bot_vehicles.look_at;
         if looks {
             self.bot_vehicles.look_at = now + LOOK_EVERY;
-            self.call_crews(now, wall)?;
+            if apcs {
+                self.call_apc_crews(now, wall)?;
+            } else {
+                self.call_crews(now, wall)?;
+            }
         }
         // The routes that may still be planned in this tick.
         let mut routes = 1;
@@ -386,6 +431,9 @@ impl<W: Write> Engine<W> {
         let Some(wheel) = self.ground_driver_seat(index).map(|wheel| wheel.seat) else {
             return Ok(true);
         };
+        if let Some(stays) = self.advance_apc(crew, looks, now, wall)? {
+            return Ok(stays);
+        }
         self.let_called_go(crew, now, wall)?;
         let players: Vec<_> = self
             .ground_occupants(index, Count::PlayersOnly)
@@ -437,12 +485,19 @@ impl<W: Write> Engine<W> {
             self.fill_wheel(crew, wheel, now, wall)?;
         }
         self.advance_walkers(crew, &body, (left, boarding), routes, now, wall)?;
+        if looks {
+            self.look_at_road(crew, now, wall)?;
+        }
+        // A side's APCs all want their squads at once.
+        let sends = looks || crew.squad.is_some();
+        if sends && *routes > 0 && self.send_walker(crew, &body, now, wall)? {
+            *routes -= 1;
+            if crew.squad.is_some() {
+                self.bot_vehicles.first_crew = index + 1;
+            }
+        }
         if !looks {
             return Ok(true);
-        }
-        self.look_at_road(crew, now, wall)?;
-        if *routes > 0 && self.send_walker(crew, &body, now, wall)? {
-            *routes -= 1;
         }
         if !left && !boarding {
             self.set_off(crew, now, wall)?;
@@ -457,7 +512,7 @@ impl<W: Write> Engine<W> {
     /// Take a crew apart whose vehicle is gone, delivered, given up or no longer
     /// needed.
     /// Returns whether bots still sit in it.
-    fn dismiss_crew(
+    pub(super) fn dismiss_crew(
         &mut self,
         crew: &mut VehicleCrew,
         now: Duration,
@@ -465,11 +520,12 @@ impl<W: Write> Engine<W> {
     ) -> Result<bool, &'static str> {
         let index = crew.vehicle.index;
         let given_up = self.bot_vehicles.left.get(&index).map(|left| left.reason);
+        let leaves = crew.squad.as_ref().and_then(|squad| squad.leaves);
         let is_there = self.current(crew.vehicle).is_some();
         let reason = match self.ground_runtime.as_ref().and_then(|r| r.get(index)) {
             Some(vehicle) if vehicle.key != crew.vehicle => "vehicle_gone",
             Some(vehicle) if vehicle.state == 8 => "delivered",
-            Some(_) if is_there => given_up.unwrap_or("not_needed"),
+            Some(_) if is_there => leaves.or(given_up).unwrap_or("not_needed"),
             _ => "vehicle_gone",
         };
         self.release_walkers(crew, reason, now, wall)?;
@@ -492,7 +548,7 @@ impl<W: Write> Engine<W> {
         Ok(false)
     }
 
-    fn half_extents(&self, vehicle: u16) -> Option<[f64; 2]> {
+    pub(super) fn half_extents(&self, vehicle: u16) -> Option<[f64; 2]> {
         let routes = self.vehicle_routes.as_ref()?;
         Some(routes.of(vehicle).next()?.half_extents)
     }
@@ -508,7 +564,7 @@ impl<W: Write> Engine<W> {
 
     /// Leave a standing vehicle to the players who may have its wheel, from
     /// when the first of them is near or aboard.
-    fn offer_to_players(&mut self, vehicle: Key, now: Duration) {
+    pub(super) fn offer_to_players(&mut self, vehicle: Key, now: Duration) {
         let offered = self.bot_vehicles.offers.get(&vehicle.index);
         if offered.is_some_and(|(generation, _)| *generation == vehicle.generation) {
             return;
@@ -542,7 +598,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// The gun of `vehicle`, if it has one.
-    fn gun_of(&self, vehicle: u16) -> Option<PassengerSeat> {
+    pub(super) fn gun_of(&self, vehicle: u16) -> Option<PassengerSeat> {
         const GUN: u8 = 1;
         let gun = self.ground_roles(vehicle, GUN.into()).gunner;
         gun.then_some(PassengerSeat {
@@ -553,7 +609,7 @@ impl<W: Write> Engine<W> {
 
     /// The gunner sits in the back while a player might want the gun. A bot in
     /// the back takes a gun nobody has when they have gone.
-    fn offer_gun(
+    pub(super) fn offer_gun(
         &mut self,
         crew: &mut VehicleCrew,
         company: bool,
@@ -587,7 +643,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// The bot in the lowest passenger seat of `vehicle`.
-    fn bot_in_the_back(&self, vehicle: u16) -> Option<u16> {
+    pub(super) fn bot_in_the_back(&self, vehicle: u16) -> Option<u16> {
         let wheel = self.ground_driver_seat(vehicle)?.seat;
         let gun = self.gun_of(vehicle).map(|gun| gun.seat);
         self.bots_aboard(vehicle)
@@ -619,7 +675,7 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    fn let_out(
+    pub(super) fn let_out(
         &mut self,
         crew: &mut VehicleCrew,
         bot: u16,
@@ -658,7 +714,8 @@ impl<W: Write> Engine<W> {
     /// The other work the leader of a bot's squad orders now, if it does.
     fn ordered_away(&self, bot: u16, goal: Goal) -> Option<u16> {
         let squad = self.bot_registry.bots.get(&bot)?.target.squad.squad_index();
-        if !self.follows_order(squad) {
+        // Its squad's order is what an APC goes by.
+        if !self.follows_order(squad) || matches!(goal, Goal::Objective(_)) {
             return None;
         }
         let orders = &self.bot_registry.director.squad_orders;
@@ -776,10 +833,16 @@ impl<W: Write> Engine<W> {
             );
             let free = vehicle.passenger_seats.iter();
             let free = free.filter(|seat| !taken.contains(seat));
-            let missing = PASSENGERS.saturating_sub(riders);
+            let missing = match &crew.squad {
+                Some(squad) => squad.bots.saturating_sub(places.len()),
+                None => PASSENGERS.saturating_sub(riders),
+            };
             places.extend(free.take(missing).map(|&seat| CrewPlace::open(seat)));
         }
-        let room = usize::from(vehicle.maximum_occupancy.unwrap_or(1));
+        let mut room = usize::from(vehicle.maximum_occupancy.unwrap_or(1));
+        if let Some(squad) = &crew.squad {
+            room = room.min(squad.bots + players.len());
+        }
         while places.len() + players.len() > room
             && let Some(last) = places.iter().rposition(|place| place.crew.is_none())
         {
@@ -867,7 +930,7 @@ impl<W: Write> Engine<W> {
         let walk = if beside {
             None
         } else {
-            match self.plan_bot_walk(walker.bot, goal, CREW_REACH_M, now) {
+            match self.plan_bot_walk(walker.bot, goal, crew.reach()[1], now) {
                 Ok(walk) => Some(walk),
                 Err(_) => {
                     self.bot_vehicles.unfit.insert(walker, now + NO_WAY_FOR);
@@ -914,7 +977,8 @@ impl<W: Write> Engine<W> {
                     return None;
                 }
                 let away = apart(held.target.runtime?.position, vehicle.position);
-                if away > CREW_REACH_M {
+                let other = |ours: &Squad| ours.index != squad.squad_index();
+                if away > crew.reach()[0] || crew.squad.as_ref().is_some_and(other) {
                     return None;
                 }
                 let generation = free_for_crew(held)?;
@@ -1079,7 +1143,7 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    fn release_walkers(
+    pub(super) fn release_walkers(
         &mut self,
         crew: &mut VehicleCrew,
         reason: &'static str,
@@ -1121,6 +1185,8 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
+        let [_, longest_m] = crew.reach();
+        let patience = crew.patience();
         for (walker, goal, since) in crew.walking() {
             let called = || "squad_order";
             let over = self.walk_over(walker);
@@ -1152,7 +1218,7 @@ impl<W: Write> Engine<W> {
                 way.best_m = nearer.unwrap_or(way.best_m);
                 way.progress_at = now;
             }
-            if now.saturating_sub(way.progress_at) >= STALL
+            if now.saturating_sub(way.progress_at) >= patience
                 || now.saturating_sub(since) >= LONGEST_WALK
             {
                 self.bot_vehicles.unfit.insert(walker, now + STUCK_FOR);
@@ -1163,8 +1229,7 @@ impl<W: Write> Engine<W> {
             if remaining.is_none() && !paused && waited && *routes > 0 {
                 *routes -= 1;
                 way.planned_at = now;
-                if let Ok((target, route_m)) =
-                    self.plan_bot_walk(walker.bot, goal, CREW_REACH_M, now)
+                if let Ok((target, route_m)) = self.plan_bot_walk(walker.bot, goal, longest_m, now)
                     && let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot)
                 {
                     bot.target = target;
@@ -1249,9 +1314,8 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<(), &'static str> {
         let index = crew.vehicle.index;
-        let routes = self.vehicle_routes.as_ref();
-        let main = routes.and_then(|routes| routes.to(index, crew.goal).next());
-        let closed_by = main.and_then(|main| self.hindrance(index, main));
+        let roads = self.roads_to(index, crew.goal);
+        let closed_by = roads.first().and_then(|main| self.hindrance(index, main));
         if closed_by.is_none() {
             crew.closed_since = None;
         } else {

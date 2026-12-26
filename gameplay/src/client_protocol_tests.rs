@@ -216,6 +216,7 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
     let both = BotCrews {
         turrets: true,
         escorts: true,
+        ..Default::default()
     };
     let named = |crews: &[&str]| Some(json!(crews));
     let on = Some("turrets");

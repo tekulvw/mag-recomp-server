@@ -413,7 +413,13 @@ impl<W: Write> Engine<W> {
             Some(OFF_THE_ROAD) => "off_the_road",
             _ => "blocked",
         };
-        (now.saturating_sub(since) >= self.patience(crew.closed_by)).then_some(reason)
+        let patience = match crew.closed_by {
+            Some(Wait::Vehicle(ahead)) if crew.squad.is_some() && self.is_driven(ahead) => {
+                apcs::QUEUES_FOR
+            }
+            closed_by => self.patience(closed_by),
+        };
+        (now.saturating_sub(since) >= patience).then_some(reason)
     }
 
     /// The road a standing vehicle takes to its goal now, after the main one has
@@ -427,7 +433,7 @@ impl<W: Write> Engine<W> {
         goal: Goal,
         waited: Duration,
     ) -> Option<Arc<Route>> {
-        let mut roads = self.vehicle_routes.as_ref()?.to(vehicle, goal);
+        let mut roads = self.roads_to(vehicle, goal).into_iter();
         let main = roads.next()?;
         let closed_by = self.hindrance(vehicle, main);
         if closed_by.is_none() {
@@ -493,16 +499,14 @@ impl<W: Write> Engine<W> {
     }
 
     fn could_get_on(&self, vehicle: Key, goal: Goal) -> bool {
-        let Some(routes) = self.vehicle_routes.as_ref() else {
-            return false;
-        };
+        let roads = self.roads_to(vehicle.index, goal).into_iter();
         let open = |(n, road): (usize, &Arc<Route>)| match self.hindrance(vehicle.index, road) {
             None => true,
             // Only the main road's obstacles are broken.
             Some(Wait::Road(objective)) if n == 0 => self.may_be_opened(road, objective),
             Some(_) => false,
         };
-        !self.has_tipped_over(vehicle) && routes.to(vehicle.index, goal).enumerate().any(open)
+        !self.has_tipped_over(vehicle) && roads.enumerate().any(open)
     }
 
     /// Whether a vehicle leans too far to be driven.

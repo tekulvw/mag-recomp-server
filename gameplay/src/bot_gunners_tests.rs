@@ -17,7 +17,7 @@ use crate::{
 use std::sync::Arc;
 
 #[path = "bot_gunners_vehicles_tests.rs"]
-mod vehicles;
+pub(crate) mod vehicles;
 
 type World = Engine<Vec<u8>>;
 

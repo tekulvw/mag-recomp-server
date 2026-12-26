@@ -1231,7 +1231,7 @@ fn bot_crew_starts_are_on_unless_switched_off() {
 }
 
 #[test]
-fn bot_crews_take_turrets_and_escorts_and_refuse_the_rest() {
+fn bot_crews_take_turrets_escorts_and_apcs_and_refuse_the_rest() {
     assert_eq!(LiveConfig::default().bot_crews, BotCrews::default());
     let sending = |families| {
         LiveConfig::default()
@@ -1239,28 +1239,40 @@ fn bot_crews_take_turrets_and_escorts_and_refuse_the_rest() {
             .unwrap()
     };
     let sent = || sending("emplacement,turret,ground");
-    for (value, turrets, escorts, named) in [
-        (None, false, false, vec![]),
-        (Some(""), false, false, vec![]),
-        (Some("  "), false, false, vec![]),
-        (Some(" turrets "), true, false, vec!["turrets"]),
-        (Some("escorts"), false, true, vec!["escorts"]),
+    let crews = |[turrets, escorts, apcs]: [bool; 3]| BotCrews {
+        turrets,
+        escorts,
+        apcs,
+    };
+    let (on, off) = (true, false);
+    for (value, expected, named) in [
+        (None, [off, off, off], vec![]),
+        (Some(""), [off, off, off], vec![]),
+        (Some("  "), [off, off, off], vec![]),
+        (Some(" turrets "), [on, off, off], vec!["turrets"]),
+        (Some("escorts"), [off, on, off], vec!["escorts"]),
+        (Some("apcs"), [off, off, on], vec!["apcs"]),
         (
             Some("escorts, turrets"),
-            true,
-            true,
+            [on, on, off],
             vec!["turrets", "escorts"],
         ),
+        (
+            Some("apcs,escorts,turrets"),
+            [on, on, on],
+            vec!["turrets", "escorts", "apcs"],
+        ),
     ] {
-        let crews = sent().with_bot_crews(value).unwrap().bot_crews;
-        assert_eq!(crews, BotCrews { turrets, escorts }, "{value:?}");
-        assert_eq!(crews.describe(), named, "{value:?}");
+        let parsed = sent().with_bot_crews(value).map(|config| config.bot_crews);
+        assert_eq!(parsed, Ok(crews(expected)), "{value:?}");
+        assert_eq!(parsed.unwrap().describe(), named, "{value:?}");
     }
     for (value, error) in [
-        ("apcs", "v212_bot_crews_not_built"),
-        ("turrets,apcs", "v212_bot_crews_not_built"),
-        ("escorts,rockets", "v212_bot_crews_not_built"),
+        ("rockets", "v212_bot_crews_not_built"),
+        ("turrets,rockets", "v212_bot_crews_not_built"),
+        ("apcs,rockets", "v212_bot_crews_not_built"),
         ("escort", "unknown_v212_bot_crews"),
+        ("apc", "unknown_v212_bot_crews"),
         ("turrets,,", "unknown_v212_bot_crews"),
         ("1", "unknown_v212_bot_crews"),
     ] {
@@ -1283,8 +1295,14 @@ fn bot_crews_take_turrets_and_escorts_and_refuse_the_rest() {
             "escorts",
             Some("v212_bot_crews_require_ground"),
         ),
+        (
+            "emplacement,turret",
+            "turrets,apcs",
+            Some("v212_bot_crews_require_ground"),
+        ),
         ("emplacement,turret", "turrets", None),
         ("ground", "escorts", None),
+        ("ground", "apcs", None),
     ] {
         let config = sending(families).with_bot_crews(Some(value));
         assert_eq!(config.err(), error, "{families} {value}");

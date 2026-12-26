@@ -101,7 +101,7 @@ impl<W: Write> Engine<W> {
         record: &mut Value,
     ) -> Result<Plan, &'static str> {
         let index = request.vehicle;
-        if !self.v212_bot_crews().escorts {
+        if !self.v212_bot_crews().vehicles() {
             return Err("bot_crews_off");
         }
         let vehicle = self

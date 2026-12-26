@@ -7,6 +7,8 @@ use crate::{
     vehicle_driving::CREEP_MPS,
 };
 
+#[path = "bot_vehicles_apcs_tests.rs"]
+mod apcs;
 #[path = "bot_vehicles_blocked_tests.rs"]
 mod blocked;
 #[path = "bot_both_crews_tests.rs"]

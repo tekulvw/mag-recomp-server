@@ -405,6 +405,8 @@ impl<W: Write> Engine<W> {
             || vehicle.faction != actor.reservation.character.faction
         {
             Some("passenger_vehicle_side_mismatch")
+        } else if taken.driver && self.wheel_is_another_squads(&vehicle, actor) {
+            Some("ground_wheel_of_another_squad")
         } else if vehicle.exit_policy().is_none() {
             Some("ground_exit_policy_required")
         } else if self

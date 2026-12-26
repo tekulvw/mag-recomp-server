@@ -117,7 +117,7 @@ impl<W: Write> Engine<W> {
         let mut guns: Vec<_> = bunkers
             .map(|(index, bot, life)| (GunMount::Hospital(index), bot, life))
             .collect();
-        if self.v212_bot_crews().escorts {
+        if self.v212_bot_crews().vehicles() {
             let vehicles = self.bot_held_ground_guns().into_iter();
             guns.extend(vehicles.map(|(index, bot, life)| (GunMount::Ground(index), bot, life)));
         }
@@ -245,7 +245,7 @@ impl<W: Write> Engine<W> {
                 .is_some_and(|hospital| hospital.turret_operational),
             // Without crews no bot fires one, and none is to be shown at rest.
             GunMount::Ground(index) => {
-                self.v212_bot_crews().escorts && self.ground_vehicle_is_operational(index)
+                self.v212_bot_crews().vehicles() && self.ground_vehicle_is_operational(index)
             }
         }
     }
