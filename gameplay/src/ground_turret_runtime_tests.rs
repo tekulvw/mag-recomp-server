@@ -134,7 +134,7 @@ fn primary(version: u8) -> InventoryItem {
     }
 }
 
-fn report(
+pub(crate) fn report(
     engine: &mut Engine<Vec<u8>>,
     sequence: u32,
     row: TurretUpdate,

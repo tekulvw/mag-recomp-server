@@ -10,6 +10,9 @@ use crate::{
     spawn_progression::tests::ground_vehicle_runtime::spawn_apc,
 };
 
+#[path = "bot_vehicles_deploy_screen_tests.rs"]
+mod deploy_screen;
+
 /// The APC of squad 0, and the one of squad 16 on the other side.
 const OURS: u16 = ESCORT;
 const THEIRS: u16 = OTHER;

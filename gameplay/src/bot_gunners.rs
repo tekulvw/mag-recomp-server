@@ -1038,7 +1038,8 @@ impl<W: Write> Engine<W> {
             self.encode_guns(all.filter_map(shown), now)?
         };
         let packets = news.len().max(whole.len()).max(1);
-        // Whoever has none of the vehicles yet gets their guns with them.
+        // Whoever has none of the vehicles yet gets their guns with them, but
+        // reads what waits after that: perhaps how a player had turned one.
         let vehicles = changed
             .iter()
             .any(|mount| matches!(mount, GunMount::Ground(_)));
@@ -1073,7 +1074,8 @@ impl<W: Write> Engine<W> {
             } else if missed
                 || !news.is_empty()
                     && (actor.emplacement_creation.is_some()
-                        || vehicles && actor.ground_vehicle_batch > 0)
+                        || vehicles
+                            && (actor.ground_vehicle_batch > 0 || !actor.pending_shared.is_empty()))
             {
                 behind.insert(actor.reservation.id.clone());
             }

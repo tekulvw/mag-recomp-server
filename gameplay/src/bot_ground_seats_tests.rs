@@ -360,7 +360,7 @@ impl Client {
         }
     }
 
-    fn seat(&self, character: u16) -> Option<u8> {
+    pub(crate) fn seat(&self, character: u16) -> Option<u8> {
         self.seats.get(&character).copied()?.map(|(_, seat)| seat)
     }
 }
