@@ -1250,6 +1250,9 @@ only numbers, widths and orders are recorded in source.
      point counts, a drop zone because one of each platoon's names its aircraft.
      Escalation's catalogs list their bunker and helicopter points as on-foot
      insertion points, so its worlds send 0 until those rows say what they are.
+     An Interdiction catalog without its ground vehicle step
+     (`project-retail-interdiction-ground.py`) lists its APC points as
+     unsupported and would send 0 too.
 
   A two-team match sends team 2 with faction `0xFF` and zero points
   (`GameInfo::two_teams`). The message no longer carries the client index.
