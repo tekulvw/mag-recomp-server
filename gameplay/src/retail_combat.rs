@@ -517,6 +517,22 @@ impl RetailCombatCatalog {
         self.bullet_by_usage(item_id, RetailBulletUsage::GroundEscortPrimary)
             .ok_or(RetailCombatError::UnsupportedItem(item_id))
     }
+    /// The primary of the gun of a vehicle of this `kind`.
+    pub(crate) fn ground_primary_for_damage(
+        &self,
+        kind: crate::ground_turrets::PolicyKind,
+        item_id: u16,
+    ) -> Result<&RetailBulletMetadata, &'static str> {
+        use crate::ground_turrets::PolicyKind;
+        match kind {
+            PolicyKind::Apc => self
+                .ground_apc_primary_for_damage(item_id)
+                .map_err(|_| "unsupported_ground_apc_primary_bullet"),
+            PolicyKind::Escort => self
+                .ground_escort_primary_for_damage(item_id)
+                .map_err(|_| "unsupported_ground_escort_primary_bullet"),
+        }
+    }
     pub fn grenade_for_damage(
         &self,
         item_id: u16,
@@ -1080,15 +1096,15 @@ impl RetailBulletProfile {
         if request.fire_mode != 0 {
             return Err("unsupported_ground_turret_fire_mode");
         }
-        use crate::ground_turrets::PolicyKind;
-        let metadata = match kind {
-            PolicyKind::Apc => catalog
-                .ground_apc_primary_for_damage(item_id)
-                .map_err(|_| "unsupported_ground_apc_primary_bullet"),
-            PolicyKind::Escort => catalog
-                .ground_escort_primary_for_damage(item_id)
-                .map_err(|_| "unsupported_ground_escort_primary_bullet"),
-        }?;
+        Self::from_ground_item(catalog, kind, item_id)
+    }
+    /// The primary of a vehicle's turret itself, for a shot the server fires.
+    pub(crate) fn from_ground_item(
+        catalog: &RetailCombatCatalog,
+        kind: crate::ground_turrets::PolicyKind,
+        item_id: u16,
+    ) -> Result<Self, &'static str> {
+        let metadata = catalog.ground_primary_for_damage(kind, item_id)?;
         Ok(Self::from_metadata(item_id, metadata))
     }
     fn from_metadata(item_id: u16, p: &RetailBulletMetadata) -> Self {

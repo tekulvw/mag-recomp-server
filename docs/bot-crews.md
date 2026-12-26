@@ -236,6 +236,9 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
 Everything here is **(not confirmed)** in a real game.
 
+This is about bunkers. The bot at a vehicle's gun fights by the same rules;
+[what differs is below](#the-gun-of-a-vehicle).
+
 A bot at the gun fires its main weapon at enemies on foot, by the same rules as a bot with
 a rifle: players and bots alike, but nobody who is dead, downed, under a parachute or in
 a seat. It never fires at vehicles, and never fires the gun's rockets.
@@ -279,6 +282,32 @@ reported for the gun is forgotten when a bot gets it: neither the bot's updates 
 late joiners are sent hold any until a player reports it again.
 
 A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailable` says so.
+
+#### The gun of a vehicle
+
+With `escorts`, the bot at the gun of an Escort fires it, standing or driving. `turrets` alone
+changes nothing in vehicles. **(not confirmed)** in a real game.
+
+- **It fires at people on foot only**, never at vehicles or whoever is in one, also not when
+  those shoot at it.
+- **The gun turns all the way round**, because the 2.12 data sets it no limit to the sides, and
+  takes the shorter way. Up and down it has the 30° and 10° of a bunker's gun, so whoever stands
+  close to the vehicle is below its fire. The 10° are from the vehicle's own floor: on a slope
+  the arc leans with it.
+- **It keeps pointing at its target while the vehicle turns.** Without a target it turns with
+  the vehicle.
+- **Shots start at the authored position of the gun's seat**, the middle the gun turns about. The
+  loaded data has no muzzle for the guns of vehicles, and a bunker's is not used in its place.
+- **Its own vehicle is never in its line.** Every other vehicle, wreck, structure, wall and
+  person is.
+- **Damage, rate of fire and magazine are those of that vehicle's gun.** A kill names the bot
+  and that gun.
+- **You take the gun**, and the bot stops in the same update. You get it full, pointing where the
+  bot left it. The same goes for whoever gets in after the bot has left it.
+- The guns of bunkers and vehicles share the 8 sight rays per tick.
+
+An Escort whose gun the loaded data cannot fire has a bot at it that does not shoot.
+`match_configured` names it in `vehicle_guns_unusable`.
 
 ### What a server operator sees
 
@@ -351,10 +380,10 @@ A turret the loaded data cannot fire gets no bot at all, and `bot_crew_unavailab
   | `unsupported_firearm_schedule` | that row has no rate of fire or reload time |
   | `unsupported_turret_magazine` | its magazine holds a single round |
 - `bot_gunner_shot`, for every shot of a gunner: the fields of `bot_firearm_shot` without the
-  recoil and the reserve, plus `bunker_index`. The records of a hit's consequences are the
+  recoil and the reserve, plus `bunker_index`, or `vehicle_index` at a vehicle's gun. The records of a hit's consequences are the
   rifle's own (`bot_firearm_lifecycle_planned`, `bot_firearm_death_planned`).
 - `bot_gunner_blocked`, at most once a second per gun, with `object_index`, `generation`,
-  `bunker_index` and a `reason`: `world_blocked`, `structure_blocked`, `vehicle_blocked` or `body_blocked` for
+  `bunker_index` or `vehicle_index`, and a `reason`: `world_blocked`, `structure_blocked`, `vehicle_blocked` or `body_blocked` for
   what was between the muzzle and a person, `geometry_coverage_unknown` where the map data is
   not verified, or `perception_budget`, `geometry_query_budget` or `body_query_budget` when the
   gunners' share of the tick was used up and the look waits for the next one.
@@ -737,6 +766,12 @@ Seconds each bunker was destroyed at, for the first time: map 1 off 99, 101, 113
 
 Four Escorts driving at once cost 0.09 ms of a world tick on average and 0.12 ms in the
 99th percentile (`bots.vehicles`; three headless runs of 300 s on one map, on a Mac).
+
+With the guns of the Escorts firing, in three whole matches on that map with
+`turrets,escorts` and no players, the gunners of bunkers and vehicles together cost 0.05 ms on
+average and 0.15 ms in the 99th percentile (`bots.gunners`). The Escorts' gunners hit 41, 33 and 37
+times and killed 15, 17 and 19 people, half of the hits from 26 m or nearer. Nobody was hit by
+their own side.
 
 Nine headless Acquisition matches on three maps with `turrets,escorts`, bots only: 21 Escorts
 captured, 20 set off, 18 delivered, and two under way when the match ended. Trips waited 0 to

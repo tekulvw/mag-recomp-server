@@ -1455,7 +1455,7 @@ struct Active {
     /// FIFO frame numbers of what waits for this client of bots it takes no
     /// updates of now, and what it was not told: see `bot_absent_clients`.
     absent_frames: std::collections::VecDeque<u64>,
-    missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
+    missed_guns: std::collections::BTreeSet<bot_gunners::GunMount>,
     /// FIFO frame numbers of this player's own queued seat changes.
     seat_frames: std::collections::VecDeque<u64>,
     /// FIFO frame number of this player's last queued respawn, and whether it

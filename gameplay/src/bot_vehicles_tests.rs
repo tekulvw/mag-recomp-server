@@ -1417,12 +1417,18 @@ fn match_configured_names_the_escorts_without_a_road() {
         (json!("aside"), vehicle, json!([vehicle])),
     ] {
         engine.vehicle_routes = Some(Arc::new(prepared("road", driven, goal)));
+        // This world has no weapon data at all.
         assert_eq!(
             said(&engine, on),
             json!({"op":"match_configured","v212_bot_escorts":"on",
-                "vehicles_without_route":without})
+                "vehicles_without_route":without,
+                "vehicle_guns_unusable":[
+                    {"vehicle_index":vehicle,"reason":"retail_combat_unavailable"}]})
         );
     }
+    engine.item_catalog = crate::human_kill_reward_tests::bot_firearm_items();
+    let reason = &said(&engine, on)["vehicle_guns_unusable"][0]["reason"];
+    assert_eq!(reason, "unsupported_ground_escort_primary_bullet");
 }
 
 #[test]

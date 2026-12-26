@@ -849,7 +849,7 @@ actor_effect_state! {
     pending_shared: std::collections::VecDeque<Vec<u8>>,
     created_bots: std::sync::Arc<std::collections::BTreeSet<u16>>,
     absent_frames: std::collections::VecDeque<u64>,
-    missed_guns: std::collections::BTreeSet<bot_absent_clients::Gun>,
+    missed_guns: std::collections::BTreeSet<bot_gunners::GunMount>,
     state_frames: std::collections::VecDeque<u64>,
     ordered_health_pending: bool,
     replication_backlogged: bool,

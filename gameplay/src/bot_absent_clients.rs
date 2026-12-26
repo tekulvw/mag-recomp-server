@@ -10,7 +10,7 @@
 //! These updates do not count toward the bound that disconnects a client. Only
 //! so many wait: after [`WAITING`] of them the client is told that a bot that
 //! moves has gone, once, and is shown it anew when it is back.
-use crate::*;
+use crate::{bot_gunners::GunMount, *};
 
 /// How many of these updates may wait for one client.
 const WAITING: usize = 256;
@@ -18,30 +18,12 @@ const WAITING: usize = 256;
 /// it again when it drains.
 const DELTA: u32 = 2;
 
-/// A gun whose owner a client was not told, once too much waits for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Gun {
-    Hospital(u16),
-    Vehicle(u16),
-}
-
-impl Gun {
-    /// The gun of what `seat` is in.
-    fn beside(seat: seated_death::SeatIdentity) -> Option<Self> {
-        match seat {
-            seated_death::SeatIdentity::Bunker { index, .. } => index.map(Self::Hospital),
-            seated_death::SeatIdentity::Ground(seat) => Some(Self::Vehicle(seat.vehicle_index)),
-            seated_death::SeatIdentity::Helo(_) => None,
-        }
-    }
-}
-
 /// A bot's change of seat, or its death in one, at `at`.
 #[derive(Clone, Copy)]
 pub(crate) struct SeatChange {
     pub(crate) bot: u16,
     /// The gun whose owner the update also tells.
-    pub(crate) gun: Gun,
+    pub(crate) gun: GunMount,
     /// Whether the bot was on foot before.
     pub(crate) boards: bool,
     pub(crate) at: Duration,
@@ -71,7 +53,7 @@ impl Active {
 
     /// Whether `packets` now wait for this client. If too much does, `gun`'s
     /// owner is told when it is back.
-    pub(crate) fn queue_absent(&mut self, gun: Gun, packets: &[Vec<u8>]) -> bool {
+    pub(crate) fn queue_absent(&mut self, gun: GunMount, packets: &[Vec<u8>]) -> bool {
         let fits = self.absent_frames.len() + packets.len() <= WAITING;
         if fits {
             self.queue_uncounted(packets);
@@ -151,7 +133,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<(), &'static str> {
         let seat = self.bot_registry.bots.get(&bot).and_then(|bot| bot.seat);
-        let Some(gun) = seat.and_then(|held| Gun::beside(held.seat)) else {
+        let Some(gun) = seat.and_then(|held| GunMount::beside(held.seat)) else {
             return Ok(());
         };
         let death = self
@@ -176,12 +158,12 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let ownership = self.bunker_ownership_after(index, u16::MAX, None);
         let packet = self.bunker_ownership_alone(index, ownership, None, now)?;
-        self.tell_gun_owner(Gun::Hospital(index), &[packet]);
+        self.tell_gun_owner(GunMount::Hospital(index), &[packet]);
         Ok(())
     }
 
     /// Queue `packets`, whose `gun` is now, for every client.
-    fn tell_gun_owner(&mut self, gun: Gun, packets: &[Vec<u8>]) {
+    fn tell_gun_owner(&mut self, gun: GunMount, packets: &[Vec<u8>]) {
         let gate = self.shared_drain_gate();
         for recipient in self
             .peers
@@ -211,7 +193,7 @@ impl<W: Write> Engine<W> {
             return Ok(());
         }
         let packets = self.ground_turret_revocation_packet(index, now)?;
-        self.tell_gun_owner(Gun::Vehicle(index), &packets);
+        self.tell_gun_owner(GunMount::Ground(index), &packets);
         Ok(())
     }
 
@@ -238,18 +220,16 @@ impl<W: Write> Engine<W> {
             }
             let mut packets = Vec::new();
             for gun in guns {
+                let held = self.turret_at(gun).is_some_and(|turret| turret.has_grant());
+                if !held {
+                    // It may have missed that its last gunner, a bot, left it full.
+                    packets.extend(self.gun_at_rest(gun, now)?);
+                }
                 match gun {
-                    Gun::Hospital(index) => {
-                        let held = self
-                            .hospital_turret(index)
-                            .is_some_and(|turret| turret.has_grant());
-                        if !held {
-                            // It may have missed that its last gunner, a bot, left it full.
-                            packets.extend(self.gun_at_rest(index, now)?);
-                        }
-                        packets.push(self.hospital_owner_now(index, now)?);
+                    GunMount::Hospital(index) => packets.push(self.hospital_owner_now(index, now)?),
+                    GunMount::Ground(index) => {
+                        packets.extend(self.ground_gun_owner_now(index, now)?);
                     }
-                    Gun::Vehicle(index) => packets.extend(self.ground_gun_owner_now(index, now)?),
                 }
             }
             if let Some(recipient) = self
@@ -272,7 +252,7 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let packet = self.hospital_owner_now(index, now)?;
         if let Some(active) = &mut self.active {
-            active.queue_absent(Gun::Hospital(index), &[packet]);
+            active.queue_absent(GunMount::Hospital(index), &[packet]);
         }
         Ok(())
     }

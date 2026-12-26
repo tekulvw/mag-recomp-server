@@ -3,6 +3,7 @@ use crate::{
     Active, Engine, Write, bullet_hit,
     character_seats::Count,
     ground_vehicles::{Catalog, OwnerUpdate, TurretUpdate},
+    hospital_rockets::{Muzzle, MuzzleNode},
     hospital_turret_wire::InventoryDefinition,
     hospital_turrets::Runtime as Turret,
     item_catalog::ItemCatalog,
@@ -110,14 +111,30 @@ impl PolicyKind {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Policy {
-    kind: PolicyKind,
-    primary: u16,
+    pub(crate) kind: PolicyKind,
+    pub(crate) primary: u16,
     local_position_xyz: [f32; 3],
 }
 
 impl Policy {
     pub(crate) fn initial_turret(self) -> Turret {
         Turret::new(self.primary, None)
+    }
+
+    /// Where a shot leaves the gun, in the vehicle's frame. The loaded rules know
+    /// no muzzle of the gun itself, only where the gunner is: the middle the gun
+    /// turns about.
+    pub(crate) fn muzzle(self) -> Muzzle {
+        let at = |position_xyz| MuzzleNode {
+            position_xyz,
+            rotation_xyzw: [0., 0., 0., 1.],
+        };
+        Muzzle {
+            root: at(self.local_position_xyz.map(f64::from)),
+            yaw: at([0.; 3]),
+            pitch: at([0.; 3]),
+            firepoint: at([0.; 3]),
+        }
     }
 
     pub(crate) fn position(
@@ -513,6 +530,21 @@ impl<W: Write> Engine<W> {
             && bot.target.faction == vehicle.faction
             && self.ground_vehicle_is_operational(index))
         .then_some(gunner)
+    }
+
+    /// The guns of vehicles bots hold now: the vehicle, the bot and its life.
+    pub(crate) fn bot_held_ground_guns(&self) -> Vec<(u16, u16, u32)> {
+        self.ground_runtime
+            .iter()
+            .flat_map(|runtime| runtime.vehicles())
+            .filter(|vehicle| vehicle.turret.as_ref().is_some_and(Turret::held_by_bot))
+            .filter_map(|vehicle| {
+                let index = vehicle.key.index;
+                let bot = self.ground_bot_gunner(index)?;
+                let life = self.bot_registry.bots[&bot].target.runtime?.generation;
+                Some((index, bot, life))
+            })
+            .collect()
     }
 
     pub(crate) fn prepare_ground_turret_report(

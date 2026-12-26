@@ -513,11 +513,12 @@ impl<W: Write> Engine<W> {
 
     /// Whether a ground vehicle, or the hulk of one, is between `from` and `to`
     /// now for a bullet: the bodies of [`Self::dynamic_collision_snapshot`] that
-    /// stop a rocket. `work` pays for it.
+    /// stop a rocket. Vehicle `except` is not looked at. `work` pays for it.
     pub(crate) fn vehicle_between(
         &self,
         from: [f64; 3],
         to: [f64; 3],
+        except: Option<u16>,
         work: &mut usize,
     ) -> Result<bool, &'static str> {
         let (Some(resources), Some(vehicles), Some(ground)) = (
@@ -534,7 +535,7 @@ impl<W: Write> Engine<W> {
             let contacts = self.projectile_contacts.as_ref();
             contacts.is_some_and(|contacts| contacts.ground_phantom(root))
         };
-        for v in vehicles.creations() {
+        for v in vehicles.creations().filter(|v| Some(v.index) != except) {
             *work = work.checked_sub(1).ok_or("body_query_budget")?;
             let Some(runtime) = ground.get(v.index) else {
                 continue;

@@ -1,15 +1,15 @@
-//! Bot gunners aim and fire a bunker's gun at people on foot.
+//! Bot gunners aim and fire the gun of a bunker or a vehicle at people on foot.
 //!
-//! Who sits at a gun is decided elsewhere (`bot_crews`, `bot_seats`): whichever
-//! bot holds the grant of a turret fires it. What it does with it follows the
+//! Who sits at a gun is decided elsewhere (`bot_crews`, `bot_seats`,
+//! `bot_vehicles`): whichever bot holds the grant of a turret fires it. What it does with it follows the
 //! rifle bots (`bot_firearms`): the same people can be shot, the same policy
 //! sets how fast it reacts, turns and how often it hits, and a sight line is
 //! checked before every shot. The gun's own numbers come from the loaded rules
 //! only. Clients see the gun through ordinary turret updates, as if its gunner
 //! were a player.
 //!
-//! [`Gun`], [`GunnerState`] and the free functions know nothing of bunkers;
-//! [`BunkerGun`] and the engine half do.
+//! `mounts` is what a gun stands on, and all that differs between a bunker's and
+//! a vehicle's.
 use crate::{
     bot_firearms::{self, Actor, HIT_LOCATION, Life, Policy, Structures, intersects, length},
     bot_shots::BotShot,
@@ -17,11 +17,16 @@ use crate::{
     hospital_rockets::Muzzle,
     hospital_turret_wire::{self as wire, Fields, Pitch, ServerUpdate, Yaw},
     replication::InventoryItem,
-    retail_combat::{RetailBulletProfile, RetailCombatCatalog, RetailFirearmSchedule},
+    retail_combat::{RetailBulletMetadata, RetailBulletProfile, RetailFirearmSchedule},
     vehicle_exit::BunkerTransform,
     *,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "bot_gunners_mounts.rs"]
+mod mounts;
+pub(crate) use mounts::GunMount;
+use mounts::{MountedGun, Traverse};
 
 /// How often a gunner looks for people, or checks that it still sees its target.
 const LOOK_INTERVAL: Duration = Duration::from_millis(250);
@@ -43,15 +48,13 @@ const GEOMETRY_WORK_PER_TICK: usize = 16_384;
 const OWN_GUN_M: f64 = 0.5;
 /// Nothing fits between two points this close.
 const TOUCHING_M: f64 = 1e-3;
-/// Turret indices are below this.
+/// The indices of bunkers' turrets are below this.
 const TURRETS: u16 = 16;
+/// The indices of ground vehicles are below this.
+const VEHICLES: u16 = 32;
 
 /// How far a gunner shoots, if its weapon reaches that far.
 const RANGE_M: f64 = 120.;
-/// How far the gun turns to either side of straight ahead, down and up.
-const ARC_SIDE_DEGREES: f64 = 60.;
-const ARC_DOWN_DEGREES: f64 = 10.;
-const ARC_UP_DEGREES: f64 = 30.;
 /// Shots leave anywhere within this angle of the barrel, evenly spread.
 const SPREAD_DEGREES: f64 = 1.;
 
@@ -75,11 +78,7 @@ struct Gun {
 }
 
 impl Gun {
-    fn hospital_primary(combat: &RetailCombatCatalog, item: u16) -> Result<Self, &'static str> {
-        let profile = RetailBulletProfile::from_hospital_item(combat, item)?;
-        let row = combat
-            .hospital_primary_for_damage(item)
-            .map_err(|_| "unsupported_hospital_primary_bullet")?;
+    fn new(profile: RetailBulletProfile, row: &RetailBulletMetadata) -> Result<Self, &'static str> {
         // The last round stays in the gun: one round alone could not be fired.
         if row.magazine_capacity < 2 {
             return Err("unsupported_turret_magazine");
@@ -93,22 +92,13 @@ impl Gun {
     }
 }
 
-/// The gun of one bunker: its weapon, and where that stands and turns.
-#[derive(Clone, Copy, Debug)]
-struct BunkerGun {
-    gun: Gun,
-    body: BunkerTransform,
-    /// The loaded rules name one muzzle per turret, that of its rockets.
-    muzzle: Muzzle,
-}
-
-impl BunkerGun {
+impl MountedGun {
     /// The turret angles that point the barrel at `target`, if they are within
     /// the gun's arc.
     fn aim(&self, target: [f64; 3]) -> Option<(f64, f64)> {
         turret_aim(self.body, self.muzzle, target)
             .ok()
-            .filter(|&(yaw, pitch)| within_arc(yaw, pitch))
+            .filter(|&(yaw, pitch)| self.arc.holds(yaw, pitch))
     }
 
     /// Where the muzzle is once the gun points at `person`, who is within the
@@ -129,12 +119,6 @@ impl BunkerGun {
             && intersects(from, straight, person.bounds()))
         .then_some(from)
     }
-}
-
-/// Positive pitch points the barrel down.
-fn within_arc(yaw: f64, pitch: f64) -> bool {
-    yaw.abs() <= ARC_SIDE_DEGREES.to_radians()
-        && (-ARC_UP_DEGREES.to_radians()..=ARC_DOWN_DEGREES.to_radians()).contains(&pitch)
 }
 
 /// Turret yaw and pitch that point the muzzle at `target`: the direction from
@@ -222,6 +206,8 @@ pub(crate) struct GunnerState {
     looked_past: usize,
     yaw: f64,
     pitch: f64,
+    /// How the body the gun stands on was turned then.
+    body: [f32; 4],
     last_tick: Duration,
     burst_until: Duration,
     pause_until: Duration,
@@ -238,7 +224,7 @@ impl GunnerState {
     fn new(
         (bot, generation, version): (u16, u32, u8),
         aim: Fields,
-        ammo: u8,
+        gun: &MountedGun,
         next_look: Duration,
         now: Duration,
     ) -> Self {
@@ -255,11 +241,12 @@ impl GunnerState {
             // The gun starts from where clients last saw it.
             yaw: aim.yaw.map_or(0., |yaw| yaw.radians().into()),
             pitch: aim.pitch.map_or(0., |pitch| pitch.radians().into()),
+            body: gun.body.rotation_xyzw,
             last_tick: now,
             burst_until: Duration::ZERO,
             pause_until: Duration::ZERO,
             next_shot: Duration::ZERO,
-            ammo,
+            ammo: gun.gun.magazine,
             reload_until: None,
             shot_number: 0,
             last_aim_sent: None,
@@ -302,16 +289,47 @@ impl GunnerState {
         }
     }
 
+    /// The body under the gun may have turned since the last tick. A gunner with
+    /// a target keeps the barrel pointing the way it did; without one the gun
+    /// goes round with the body.
+    fn follow_body(&mut self, gun: &MountedGun) -> Result<(), &'static str> {
+        let before = std::mem::replace(&mut self.body, gun.body.rotation_xyzw);
+        if before == self.body || self.target.is_none() {
+            return Ok(());
+        }
+        let was = BunkerTransform {
+            rotation_xyzw: before,
+            ..gun.body
+        };
+        let (_, barrel) = muzzle_pose(was, gun.muzzle, self.yaw as f32, self.pitch as f32)?;
+        // So far off that where on the body the gun is doesn't matter.
+        let body = [
+            gun.body.position.x,
+            gun.body.position.y,
+            gun.body.position.z,
+        ];
+        let far = ahead(body.map(f64::from), barrel, [0., 0., 1.], 1e5);
+        (self.yaw, self.pitch) = turret_aim(gun.body, gun.muzzle, far)?;
+        Ok(())
+    }
+
     /// Turn toward `aim` at the policy's rate. Returns whether the gun points
     /// near enough to it to fire.
-    fn turn(&mut self, (yaw, pitch): (f64, f64), policy: &Policy, elapsed: Duration) -> bool {
+    fn turn(
+        &mut self,
+        (yaw, pitch): (f64, f64),
+        arc: Traverse,
+        policy: &Policy,
+        elapsed: Duration,
+    ) -> bool {
         // As the rifle bots, a gunner makes up for a late tick only in part.
         let seconds = elapsed.as_secs_f64().min(0.25);
         let most = policy.turn_degrees_per_second.to_radians() * seconds;
-        self.yaw += (yaw - self.yaw).clamp(-most, most);
+        let off = arc.wrap(yaw - self.yaw);
+        self.yaw = arc.wrap(self.yaw + off.clamp(-most, most));
         self.pitch += (pitch - self.pitch).clamp(-most, most);
         let tolerance = policy.aim_tolerance_degrees.to_radians();
-        (yaw - self.yaw).abs() <= tolerance && (pitch - self.pitch).abs() <= tolerance
+        arc.wrap(yaw - self.yaw).abs() <= tolerance && (pitch - self.pitch).abs() <= tolerance
     }
 
     fn drop_target(&mut self) {
@@ -343,13 +361,14 @@ fn primary(version: u8, ammo_count: u8, reloading: bool) -> InventoryItem {
     }
 }
 
-pub(crate) type Guns = BTreeMap<u16, GunnerState>;
+pub(crate) type Guns = BTreeMap<GunMount, GunnerState>;
 
-/// The gunners at work, by turret.
+/// The gunners at work, by gun.
 #[derive(Debug, Default)]
 pub(crate) struct Gunners {
     pub(crate) guns: Guns,
-    /// The turret whose turn is next when there are not enough rays for all.
+    /// The number of the gun whose turn is next when there are not enough rays
+    /// for all.
     cursor: u16,
     /// The reservations that missed an update of the guns. Each gets the whole
     /// state of all of them once its queue has room.
@@ -361,10 +380,10 @@ pub(crate) struct Gunners {
 
 /// A gun with its bot, in one tick.
 struct Post {
-    index: u16,
+    mount: GunMount,
     bot: u16,
     generation: u32,
-    gun: BunkerGun,
+    gun: MountedGun,
 }
 
 /// What the gunners share in one tick.
@@ -378,8 +397,8 @@ struct Tick {
     work: usize,
     /// The people who can be shot, once a gunner needs them.
     actors: Option<Vec<Actor>>,
-    /// The turrets clients are to be shown.
-    changed: Vec<u16>,
+    /// The guns clients are to be shown.
+    changed: Vec<GunMount>,
     damage: Vec<weapon_scavenge::CharacterPackets>,
     messages: Vec<OutboundMessage>,
 }
@@ -391,8 +410,8 @@ struct Sight<'a, W: Write> {
     structures: Option<Structures<'a>>,
     map: &'a str,
     actors: &'a [Actor],
-    /// The bunker of the gun, and the bot at it.
-    bunker: u16,
+    /// The gun, and the bot at it.
+    mount: GunMount,
     shooter: u16,
     rays: &'a mut usize,
     work: &'a mut usize,
@@ -407,13 +426,21 @@ impl<W: Write> Sight<'_, W> {
         }
         *self.rays -= 1;
         let distance = length(from, to);
-        let past_gun = if distance > OWN_GUN_M + TOUCHING_M {
+        // What the gun stands on is not in its way: a bunker right before the
+        // muzzle, a vehicle at all.
+        let (bunker, vehicle) = match self.mount {
+            GunMount::Hospital(index) => (Some(index), None),
+            GunMount::Ground(index) => (None, Some(index)),
+        };
+        let past_gun = if bunker.is_none() {
+            from
+        } else if distance > OWN_GUN_M + TOUCHING_M {
             let part = OWN_GUN_M / distance;
             [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * part)
         } else {
             to
         };
-        for (from, to, except) in [(past_gun, to, None), (from, past_gun, Some(self.bunker))] {
+        for (from, to, except) in [(past_gun, to, None), (from, past_gun, bunker)] {
             if length(from, to) <= TOUCHING_M {
                 continue;
             }
@@ -431,7 +458,7 @@ impl<W: Write> Sight<'_, W> {
                 self.work,
             )?;
         }
-        if self.engine.vehicle_between(from, to, self.work)? {
+        if self.engine.vehicle_between(from, to, vehicle, self.work)? {
             return Err("vehicle_blocked");
         }
         Ok(())
@@ -454,13 +481,13 @@ struct Shot {
 }
 
 impl<W: Write> Engine<W> {
-    /// Let every bot at a bunker's gun look, aim and fire.
+    /// Let every bot at a gun look, aim and fire.
     pub(crate) fn tick_bot_gunners(
         &mut self,
         now: Duration,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
-        let guns = self.bot_held_guns();
+        let guns = self.guns_bots_fire();
         if guns.is_empty() && self.bot_gunners.guns.is_empty() && self.bot_gunners.behind.is_empty()
         {
             return Ok(Vec::new());
@@ -474,11 +501,12 @@ impl<W: Write> Engine<W> {
         };
         let posts: Vec<_> = guns
             .into_iter()
-            // One without the rules to fire it was named when its post was made.
-            .filter_map(|(index, bot, generation)| {
-                let gun = self.bunker_gun(index).ok()?;
+            // One without the rules to fire it was named when its post was made,
+            // or at the start of the match.
+            .filter_map(|(mount, bot, generation)| {
+                let gun = self.gun_at(mount).ok()?;
                 Some(Post {
-                    index,
+                    mount,
                     bot,
                     generation,
                     gun,
@@ -500,26 +528,34 @@ impl<W: Write> Engine<W> {
             damage: Vec::new(),
             messages: Vec::new(),
         };
+        let at = |slot| {
+            let post = posts.iter().find(|post| post.mount.slot() == slot);
+            post.unwrap()
+        };
         let mut order = bot_firearms::order_engaged_first(
-            posts.iter().map(|post| post.index),
+            posts.iter().map(|post| post.mount.slot()),
             self.bot_gunners.cursor,
-            |index| self.bot_gunners.guns[&index].target.is_some(),
+            |slot| self.bot_gunners.guns[&at(slot).mount].target.is_some(),
         );
         // The gun whose turn it is comes before all, or the engaged ones could
         // leave nothing for one that is still looking.
         if let Some(post) = posts.get(usize::from(self.bot_gunners.cursor) % posts.len().max(1)) {
-            let place = order.iter().position(|&index| index == post.index);
+            let place = order.iter().position(|&slot| slot == post.mount.slot());
             order[..=place.unwrap()].rotate_right(1);
         }
-        self.bot_gunners.cursor = (self.bot_gunners.cursor + 1) % TURRETS;
+        // Bunkers alone take turns as if there were no vehicles.
+        let vehicles = posts
+            .iter()
+            .any(|post| matches!(post.mount, GunMount::Ground(_)));
+        let slots = TURRETS + if vehicles { VEHICLES } else { 0 };
+        self.bot_gunners.cursor = (self.bot_gunners.cursor + 1) % slots;
         let mut outcome = Ok(());
-        for index in order {
+        for slot in order {
             // Nothing is credited after the end, and planning a kill would fail.
             if self.match_terminal.is_some() {
                 break;
             }
-            let post = posts.iter().find(|post| post.index == index).unwrap();
-            outcome = self.advance_gunner(post, &mut tick);
+            outcome = self.advance_gunner(at(slot), &mut tick);
             if outcome.is_err() {
                 break;
             }
@@ -558,56 +594,16 @@ impl<W: Write> Engine<W> {
         })
     }
 
-    /// The gun of turret `index` as the loaded rules describe it, or what they
-    /// lack to fire it.
-    fn bunker_gun(&self, index: u16) -> Result<BunkerGun, &'static str> {
-        let hospital = self
-            .bunker_world
-            .as_ref()
-            .and_then(|world| world.hospital(index))
-            .ok_or("hospital_turret_unknown_index")?;
-        let turret = self
-            .hospital_turret(index)
-            .ok_or("hospital_turret_unqualified")?;
-        let item = turret
-            .primary_item()
-            .ok_or("hospital_turret_primary_missing")?;
-        let gun = Gun::hospital_primary(self.item_catalog.retail_combat()?, item)?;
-        let muzzle = turret
-            .secondary_item()
-            .zip(self.hospital_rockets.as_ref())
-            .and_then(|(item, catalog)| catalog.secondary_for(hospital.faction, item))
-            .ok_or("turret_muzzle_missing")?
-            .muzzle;
-        let gun = BunkerGun {
-            gun,
-            body: hospital.exit_policy.transform,
-            muzzle,
-        };
-        let (from, rotation) = muzzle_pose(gun.body, muzzle, 0., 0.)?;
-        turret_aim(
-            gun.body,
-            muzzle,
-            ahead(from, rotation, [0., 0., 1.], RANGE_M),
-        )?;
-        Ok(gun)
-    }
-
-    /// Why no bot is to be sent to turret `index`, if there is a reason.
-    pub(crate) fn unusable_bunker_gun(&self, index: u16) -> Option<&'static str> {
-        self.bunker_gun(index).err()
-    }
-
     /// Forget the state of whoever is no longer among the bots at `guns`, or
     /// has been away since.
-    fn forget_left_guns(&mut self, guns: &[(u16, u16, u32)]) {
+    fn forget_left_guns(&mut self, guns: &[(GunMount, u16, u32)]) {
         let mut before = std::mem::take(&mut self.bot_gunners.guns);
-        for &(index, bot, generation) in guns {
-            let version = self.hospital_turret(index).map(|turret| turret.version());
-            if let Some(state) = before.remove(&index)
+        for &(mount, bot, generation) in guns {
+            let version = self.turret_at(mount).map(|turret| turret.version());
+            if let Some(state) = before.remove(&mount)
                 && (state.bot, state.generation, Some(state.version)) == (bot, generation, version)
             {
-                self.bot_gunners.guns.insert(index, state);
+                self.bot_gunners.guns.insert(mount, state);
             }
         }
     }
@@ -615,23 +611,23 @@ impl<W: Write> Engine<W> {
     /// Start a state for whoever is new at its gun.
     fn admit_gunners(&mut self, posts: &[Post], now: Duration) {
         for (slot, post) in posts.iter().enumerate() {
-            if self.bot_gunners.guns.contains_key(&post.index) {
+            if self.bot_gunners.guns.contains_key(&post.mount) {
                 continue;
             }
-            let turret = self.hospital_turret(post.index).unwrap();
+            let turret = self.turret_at(post.mount).unwrap();
             let key = (post.bot, post.generation, turret.version());
             let next_look = now + LOOK_STAGGER * (slot % 5) as u32;
-            let magazine = post.gun.gun.magazine;
-            let state = GunnerState::new(key, turret.shown(), magazine, next_look, now);
-            self.bot_gunners.guns.insert(post.index, state);
+            let state = GunnerState::new(key, turret.shown(), &post.gun, next_look, now);
+            self.bot_gunners.guns.insert(post.mount, state);
         }
     }
 
     fn advance_gunner(&mut self, post: &Post, tick: &mut Tick) -> Result<(), &'static str> {
         let now = tick.now;
-        let mut state = self.bot_gunners.guns[&post.index].clone();
+        let mut state = self.bot_gunners.guns[&post.mount].clone();
         let elapsed = now.saturating_sub(state.last_tick);
         state.last_tick = now;
+        state.follow_body(&post.gun)?;
         // Clients see the gun full before the next shot.
         let refilled = state.finish_reload(now, post.gun.gun.magazine);
 
@@ -659,7 +655,7 @@ impl<W: Write> Engine<W> {
         if state.target.is_some() {
             match post.gun.aim(state.seen_at) {
                 Some(aim) => {
-                    let on_target = state.turn(aim, &tick.policy, elapsed);
+                    let on_target = state.turn(aim, post.gun.arc, &tick.policy, elapsed);
                     if fires && on_target {
                         match self.shoot(post, tick, &mut state)? {
                             Ok(fired) => shot = fired,
@@ -689,7 +685,7 @@ impl<W: Write> Engine<W> {
             structures: self.bot_sight_structures(),
             map: &tick.map,
             actors,
-            bunker: post.index,
+            mount: post.mount,
             shooter: post.bot,
             rays: &mut tick.rays,
             work: &mut tick.work,
@@ -808,7 +804,7 @@ impl<W: Write> Engine<W> {
             structures: self.bot_sight_structures(),
             map: &tick.map,
             actors,
-            bunker: post.index,
+            mount: post.mount,
             shooter: post.bot,
             rays: &mut tick.rays,
             work: &mut tick.work,
@@ -861,11 +857,10 @@ impl<W: Write> Engine<W> {
                 .is_none_or(|last| now.saturating_sub(last) >= BLOCKED_RECORD_INTERVAL)
         {
             state.last_blocked = Some(now);
-            receipts.push(
-                json!({"op":"bot_gunner_blocked","timestamp_ms":now.as_millis() as u64,
-                "object_index":post.bot,"generation":post.generation,"bunker_index":post.index,
-                "reason":reason}),
-            );
+            let mut receipt = json!({"op":"bot_gunner_blocked","timestamp_ms":now.as_millis() as u64,
+                "object_index":post.bot,"generation":post.generation,"reason":reason});
+            post.mount.name_in(&mut receipt);
+            receipts.push(receipt);
         }
         let mut planned = None;
         let mut sound = None;
@@ -876,7 +871,7 @@ impl<W: Write> Engine<W> {
         }
 
         let shown = self
-            .hospital_turret(post.index)
+            .turret_at(post.mount)
             .ok_or("hospital_turret_unqualified")?;
         let fields = state.fields()?;
         let before = shown.shown();
@@ -898,12 +893,10 @@ impl<W: Write> Engine<W> {
         }
         if let Some((next, _)) = next {
             state.last_aim_sent = Some(now);
-            if let Some(world) = &mut self.bunker_world {
-                world.hospital_turrets.insert(post.index, next);
-            }
-            tick.changed.push(post.index);
+            self.install_turret_at(post.mount, next);
+            tick.changed.push(post.mount);
         }
-        self.bot_gunners.guns.insert(post.index, state);
+        self.bot_gunners.guns.insert(post.mount, state);
         if let Some(planned) = planned {
             let actors = tick.actors.as_deref_mut().unwrap_or_default();
             let packets = self.commit_bot_shot(planned, actors, &mut tick.messages, now)?;
@@ -957,7 +950,7 @@ impl<W: Write> Engine<W> {
         )?;
         let after = resolved.map_or(target.health, |damage| damage.health_quarter_points);
         let mut receipt = json!({"op":"bot_gunner_shot","timestamp_ms":tick.now.as_millis() as u64,
-            "object_index":post.bot,"generation":post.generation,"bunker_index":post.index,
+            "object_index":post.bot,"generation":post.generation,
             "target":target.life.id,"target_generation":target.life.generation,
             "weapon_item":profile.item_id(),"magazine":state.ammo,
             "origin":from,"destination":target.torso(),"aim_endpoint":end,
@@ -965,6 +958,7 @@ impl<W: Write> Engine<W> {
             "amount_hp":if hit {amount} else {0.},"damage_calculation":calculation,
             "distance_m":distance,"accuracy_per_mille":accuracy,
             "health_before":target.health,"health_after":if hit {after} else {target.health}});
+        post.mount.name_in(&mut receipt);
         let mut more = Vec::new();
         let mut planned = None;
         if hit {
@@ -1001,20 +995,23 @@ impl<W: Write> Engine<W> {
     /// Show the `changed` guns to every client whose queue is at most half
     /// full. One left out gets the whole state of all guns once it has room, so
     /// a slow client misses the turning of a gun but never loses its place.
-    fn show_guns(&mut self, changed: &[u16], now: Duration) -> Result<(), &'static str> {
+    fn show_guns(&mut self, changed: &[GunMount], now: Duration) -> Result<(), &'static str> {
         if changed.is_empty() && self.bot_gunners.behind.is_empty() {
             return Ok(());
         }
-        let encode = |rows: Vec<ServerUpdate>| {
-            wire::encode_updates(1, now.as_millis() as u32, &rows, self.wire_profile)
-        };
-        let news = encode(changed.iter().filter_map(|&at| self.gun_row(at)).collect())?;
+        let shown = |&mount: &GunMount| Some((mount, self.turret_at(mount)?.shown()));
+        let news = self.encode_guns(changed.iter().filter_map(shown), now)?;
         let whole = if self.bot_gunners.behind.is_empty() {
             Vec::new()
         } else {
             let all = self.bot_gunners.guns.keys();
-            encode(all.filter_map(|&at| self.gun_row(at)).collect())?
+            self.encode_guns(all.filter_map(shown), now)?
         };
+        let packets = news.len().max(whole.len()).max(1);
+        // Whoever has none of the vehicles yet gets their guns with them.
+        let vehicles = changed
+            .iter()
+            .any(|mount| matches!(mount, GunMount::Ground(_)));
         let gate = self.shared_drain_gate();
         let has_room: Vec<_> = self
             .peers
@@ -1024,7 +1021,7 @@ impl<W: Write> Engine<W> {
                 gate.admits(actor)
                     && actor.initial_objects.is_some()
                     && self
-                        .check_hospital_turret_queue(std::iter::once(actor), 1, |actor| {
+                        .check_hospital_turret_queue(std::iter::once(actor), packets, |actor| {
                             actor.shared_queue_limit / 2
                         })
                         .is_ok()
@@ -1043,20 +1040,15 @@ impl<W: Write> Engine<W> {
                 for packet in if missed { &whole } else { &news } {
                     actor.queue_shared(packet.clone());
                 }
-            } else if missed || (!news.is_empty() && actor.emplacement_creation.is_some()) {
+            } else if missed
+                || !news.is_empty()
+                    && (actor.emplacement_creation.is_some()
+                        || vehicles && actor.ground_vehicle_batch > 0)
+            {
                 behind.insert(actor.reservation.id.clone());
             }
         }
         Ok(())
-    }
-
-    /// The state clients are to have of a gun a bot holds.
-    fn gun_row(&self, index: u16) -> Option<ServerUpdate> {
-        Some(ServerUpdate {
-            index,
-            definition: None,
-            fields: self.hospital_turret(index)?.shown(),
-        })
     }
 
     /// `bot` leaves its gun, if it is at one: show clients the gun full and not
@@ -1065,20 +1057,22 @@ impl<W: Write> Engine<W> {
     /// while the bot still has the grant.
     pub(crate) fn rest_bot_gun(&mut self, bot: u16, now: Duration) -> Result<(), &'static str> {
         let guns = &mut self.bot_gunners.guns;
-        let Some(index) = guns
+        let Some(mount) = guns
             .iter()
-            .find_map(|(&index, state)| (state.bot == bot).then_some(index))
+            .find_map(|(&mount, state)| (state.bot == bot).then_some(mount))
         else {
             return Ok(());
         };
-        let state = guns.remove(&index).unwrap();
+        let state = guns.remove(&mount).unwrap();
         if state.last_aim_sent.is_none() {
             return Ok(());
         }
-        let packets = self.gun_at_rest(index, now)?;
+        let packets = self.gun_at_rest(mount, now)?;
         let gate = self.shared_drain_gate();
         for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
-            if actor.initial_objects.is_none() || actor.emplacement_creation.is_none() {
+            // What waits for a client without the vehicles is read after them.
+            let bunker = matches!(mount, GunMount::Hospital(_));
+            if actor.initial_objects.is_none() || bunker && actor.emplacement_creation.is_none() {
                 continue;
             }
             if gate.admits(actor) {
@@ -1087,35 +1081,32 @@ impl<W: Write> Engine<W> {
                 }
             } else {
                 // Any number of these may wait for one on its deploy screen.
-                actor.queue_absent(bot_absent_clients::Gun::Hospital(index), &packets);
+                actor.queue_absent(mount, &packets);
             }
         }
         Ok(())
     }
 
-    /// The update that shows gun `index` full and where it points, or nothing
-    /// if it does not stand: a wrecked turret comes back with a new state of its
-    /// own.
+    /// The update that shows the gun at `mount` full and where it points, or
+    /// nothing if it does not stand: a wrecked turret comes back with a new state
+    /// of its own.
     pub(crate) fn gun_at_rest(
         &self,
-        index: u16,
+        mount: GunMount,
         now: Duration,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
-        let stands = self
-            .bunker_world
-            .as_ref()
-            .and_then(|world| world.hospital(index))
-            .is_some_and(|hospital| hospital.turret_operational);
-        let (true, Ok(gun), Some(mut row), Some(turret)) = (
-            stands,
-            self.bunker_gun(index),
-            self.gun_row(index),
-            self.hospital_turret(index),
+        let (true, Ok(gun), Some(turret)) = (
+            self.gun_stands(mount),
+            self.gun_at(mount),
+            self.turret_at(mount),
         ) else {
             return Ok(Vec::new());
         };
-        row.fields.primary = Some(primary(turret.version(), gun.gun.magazine, false));
-        wire::encode_updates(1, now.as_millis() as u32, &[row], self.wire_profile)
+        let fields = Fields {
+            primary: Some(primary(turret.version(), gun.gun.magazine, false)),
+            ..turret.shown()
+        };
+        self.encode_guns([(mount, fields)], now)
     }
 }
 

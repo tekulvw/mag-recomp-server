@@ -6,8 +6,9 @@
 //! clients. A bot at the wheel drives for the server, which stays the owner
 //! clients are sent.
 use crate::{
-    bot_absent_clients::{self as absent, SeatChange},
+    bot_absent_clients::SeatChange,
     bot_crews::Crew,
+    bot_gunners::GunMount,
     bot_seats::{BotExit, QUEUED_SEQUENCE, living},
     character_seats::{BotSeat, Count},
     ground_seats::PassengerSeat,
@@ -258,6 +259,7 @@ impl<W: Write> Engine<W> {
         let held = self.bot_registry.bots.get_mut(&bot).unwrap();
         held.firearm.disengage();
         held.seat = Some(to);
+        self.rest_bot_gun(bot, now)?;
         match gun {
             Gun::Kept => {}
             Gun::Released => self.revoke_ground_gunner(seat.vehicle_index),
@@ -269,7 +271,7 @@ impl<W: Write> Engine<W> {
         }
         let change = SeatChange {
             bot,
-            gun: absent::Gun::Vehicle(seat.vehicle_index),
+            gun: GunMount::Ground(seat.vehicle_index),
             boards: from.is_none(),
             at: now,
         };
@@ -461,6 +463,7 @@ impl<W: Write> Engine<W> {
         held.seat = None;
         held.stance = 0;
         held.yaw = pose.packed_yaw;
+        self.rest_bot_gun(bot, now)?;
         if releases_gun {
             self.revoke_ground_gunner(seat.vehicle_index);
         }
@@ -469,7 +472,7 @@ impl<W: Write> Engine<W> {
         }
         let change = SeatChange {
             bot,
-            gun: absent::Gun::Vehicle(seat.vehicle_index),
+            gun: GunMount::Ground(seat.vehicle_index),
             boards: false,
             at: now,
         };

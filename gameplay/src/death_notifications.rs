@@ -1,6 +1,6 @@
 //! Transactional retail firearm and knife notices for an on-foot victim.
 use super::*;
-use crate::seated_death::SeatIdentity;
+use crate::{bot_gunners::GunMount, seated_death::SeatIdentity};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShooterMount {
@@ -112,17 +112,14 @@ impl<W: Write> Engine<W> {
             }
             let mount = match bot.seat.map(|held| held.seat) {
                 None => None,
-                Some(SeatIdentity::Bunker {
-                    index: Some(index),
-                    seat: 0,
-                }) if self
-                    .hospital_turret(index)
-                    .is_some_and(|turret| turret.bot_grant(id, runtime.generation)) =>
-                {
-                    Some(ShooterMount::Hospital(index))
-                }
-                // Like a player in a seat with no gun of its own, below.
-                Some(_) => return None,
+                Some(seat) => Some(match (self.gun_of_bot(id, runtime.generation), seat) {
+                    (Some(GunMount::Hospital(index)), _) => ShooterMount::Hospital(index),
+                    (Some(GunMount::Ground(_)), SeatIdentity::Ground(seat)) => {
+                        ShooterMount::Ground(seat)
+                    }
+                    // Like a player in a seat with no gun of its own, below.
+                    _ => return None,
+                }),
             };
             return Some(Participant {
                 id,

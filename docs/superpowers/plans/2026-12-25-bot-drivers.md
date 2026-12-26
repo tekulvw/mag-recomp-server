@@ -583,11 +583,12 @@ Rules, for a vehicle, closed gate or solid thing ahead: stand 3 m short. After *
 Starts when Task 10 of the previous plan (`bot_gunners.rs`) is merged. It needs these changes there:
 
 **Files:**
-- Modify: `gameplay/src/bot_gunners.rs` and tests, `gameplay/src/retail_combat.rs`, `gameplay/src/ground_turrets.rs`, `gameplay/src/bot_shots.rs` (only if its mount has no vehicle form), `docs/bot-crews.md`
+- Modify: `gameplay/src/bot_gunners.rs` and tests, `gameplay/src/retail_combat.rs`, `gameplay/src/ground_turrets.rs`, `gameplay/src/bot_shots.rs` and `gameplay/src/death_notifications.rs` (their mounts had no vehicle form for bots), `gameplay/src/bot_absent_clients.rs`, `gameplay/src/bot_ground_seats.rs`, `gameplay/src/dynamic_collision_runtime.rs`, `docs/bot-crews.md`
+- Create: `gameplay/src/bot_gunners_mounts.rs`, `gameplay/src/bot_gunners_vehicles_tests.rs`
 
 **Interfaces:**
 - Consumes: `turret_aim(body, muzzle, target)`, `GunnerState`, `tick_bot_gunners`, `plan_bot_shot` and `commit_bot_shot`, `RetailBulletProfile::from_hospital_item`, `ground_turrets::Policy::position`, `TurretUpdate`.
-- Produces: gunner state keyed by `SeatIdentity`, not by hospital index; `enum GunMount { Hospital(u16), Ground(u16) }` with `body`, `muzzle`, `primary`, `publish`; `RetailBulletProfile::from_ground_item(catalog, kind: ground_turrets::PolicyKind, item_id) -> Result<Self, &'static str>` from `ground_apc_primary_for_damage` and `ground_escort_primary_for_damage`.
+- Produces: gunner state keyed by `GunMount`, not by hospital index; `enum GunMount { Hospital(u16), Ground(u16) }`, which was `bot_absent_clients::Gun`; `Engine::gun_at(mount) -> Result<MountedGun, &'static str>` with the weapon, `body`, `muzzle` and arc, and `Engine::encode_guns` for the updates, in the new `gameplay/src/bot_gunners_mounts.rs`; `Policy::muzzle()` from the authored gun position, because the merged data has no muzzle for a vehicle's gun; `RetailBulletProfile::from_ground_item(catalog, kind: ground_turrets::PolicyKind, item_id) -> Result<Self, &'static str>` from `ground_apc_primary_for_damage` and `ground_escort_primary_for_damage`.
 
 - [ ] **Step 0: Read the merged module** and correct the names above in this plan if they differ. If the merged data has no muzzle for a vehicle's gun, use the policy's authored gun position and say so in the document; don't borrow a bunker's.
 - [ ] **Step 1: Write the failing tests:** a gunner in a standing and in a moving vehicle hits a visible enemy with that vehicle's own damage; the aim follows the body's turn within one update; it never fires at vehicles, seated people, teammates or the downed; the vehicle itself is not in its line; it stops in the update in which a player takes the gun; its kill names bot and gun; state goes with the vehicle; bunker gunners fire as before.

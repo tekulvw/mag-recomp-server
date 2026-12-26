@@ -7,7 +7,8 @@
 //! dies or is removed in its seat frees it through [`Engine::release_bot_seat`]
 //! instead, once the caller has recorded that.
 use crate::{
-    bot_absent_clients::{Gun, SeatChange},
+    bot_absent_clients::SeatChange,
+    bot_gunners::GunMount,
     bot_registry::WorldBot,
     character_seats::{BotSeat, Count},
     seated_death::SeatIdentity,
@@ -260,7 +261,7 @@ impl<W: Write> Engine<W> {
         self.install_hospital_turret(index, turret);
         let change = SeatChange {
             bot,
-            gun: Gun::Hospital(index),
+            gun: GunMount::Hospital(index),
             boards: from.is_none(),
             at: now,
         };
@@ -428,7 +429,7 @@ impl<W: Write> Engine<W> {
         }
         let change = SeatChange {
             bot,
-            gun: Gun::Hospital(index),
+            gun: GunMount::Hospital(index),
             boards: false,
             at: now,
         };

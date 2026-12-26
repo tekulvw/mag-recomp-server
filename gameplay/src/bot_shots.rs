@@ -124,19 +124,6 @@ impl<W: Write> Engine<W> {
         Ok(actors)
     }
 
-    /// Whether the bot sits at a bunker's gun and holds its grant.
-    fn bot_mans_a_turret(&self, life: &Life) -> bool {
-        self.bot_registry
-            .bots
-            .get(&life.id)
-            .and_then(|bot| bot.seat)
-            .is_some_and(|held| {
-                matches!(held.seat, seated_death::SeatIdentity::Bunker { index: Some(index), seat: 0 }
-                    if self.hospital_turret(index)
-                        .is_some_and(|turret| turret.bot_grant(life.id, life.generation)))
-            })
-    }
-
     /// Work out what a hit changes. The assists and statistics go into
     /// `receipt`, the caller's record of the shot, and the records that follow
     /// it into `more`.
@@ -149,7 +136,7 @@ impl<W: Write> Engine<W> {
     /// - `target` is from [`Engine::bot_shot_actors`] of this tick, with every
     ///   hit since then applied by [`Engine::commit_bot_shot`];
     /// - a shooter with [`death_notifications::Weapon::MountedPrimary`] sits
-    ///   at a turret's gun and holds its grant.
+    ///   at the gun of a bunker or a vehicle and holds its grant.
     pub(super) fn plan_bot_shot(
         &self,
         world: u32,
@@ -168,7 +155,9 @@ impl<W: Write> Engine<W> {
         } = shot;
         // Without the grant the death notice would be left out in silence.
         if matches!(weapon, death_notifications::Weapon::MountedPrimary(_))
-            && !self.bot_mans_a_turret(&shooter.life)
+            && self
+                .gun_of_bot(shooter.life.id, shooter.life.generation)
+                .is_none()
         {
             return Err("bot_shot_requires_a_turret_grant");
         }

@@ -16,10 +16,14 @@ use crate::{
 };
 use std::sync::Arc;
 
+#[path = "bot_gunners_vehicles_tests.rs"]
+mod vehicles;
+
 type World = Engine<Vec<u8>>;
 
 /// The gun of the fixtures: hospital 5 at (20, 1.5, 20), pointing along +z.
 const GUN: u16 = 5;
+const HELD: GunMount = GunMount::Hospital(GUN);
 const TURRET: u16 = 4;
 const MAGAZINE: u8 = 30;
 /// On the floor 30 m ahead of the gun's muzzle.
@@ -77,12 +81,16 @@ fn mesh(map: &str, vertices: &[[f64; 3]], triangles: &[[usize; 3]]) -> collision
 
 /// The rifle and an armour that holds back part of a hit, with the gun `row`.
 fn items(row: Option<Value>) -> Arc<item_catalog::ItemCatalog> {
+    items_with(row.map(|row| (TURRET, row)))
+}
+
+fn items_with(rows: impl IntoIterator<Item = (u16, Value)>) -> Arc<item_catalog::ItemCatalog> {
     let (raw, mut combat) = rewards::combat_fixture_documents(false, 0., 0., None, true, false);
     combat["armor"]["3"]["rating"] = json!(2.);
     combat["armor"]["3"]["prevention"] = json!(0.25);
     combat["armor"]["3"]["coverage"] = json!([1., 1., 1., 1.]);
-    if let Some(row) = row {
-        combat["bullets"]["4"] = row;
+    for (item, row) in rows {
+        combat["bullets"][item.to_string()] = row;
     }
     let blast = rewards::synthetic_blast_rules();
     let items = item_catalog::ItemCatalog::from_value_for_application(raw, blast, 20231).unwrap();
@@ -604,17 +612,20 @@ fn looking_past_vehicles_is_paid_from_the_ticks_work() {
     let engine = with_vehicle(manned().0, ACROSS);
     let line = ([21.25, 1.5, 21.], [21.25, 1.5, 50.]);
     let mut work = 1000;
-    assert_eq!(engine.vehicle_between(line.0, line.1, &mut work), Ok(true));
+    assert_eq!(
+        engine.vehicle_between(line.0, line.1, None, &mut work),
+        Ok(true)
+    );
     let cost = 1000 - work;
     assert!(cost > 1);
     // Close to a vehicle, but beside its boxes: one step for each of the 16
     // vehicles and for the two bodies of this one.
     let engine_beside = with_vehicle(manned().0, [23., 2., 35.]);
     let mut work = 1000;
-    let beside = engine_beside.vehicle_between(line.0, line.1, &mut work);
+    let beside = engine_beside.vehicle_between(line.0, line.1, None, &mut work);
     assert_eq!((beside, 1000 - work), (Ok(false), 18));
     for work in [0, 1, cost - 1] {
-        let short = engine.vehicle_between(line.0, line.1, &mut { work });
+        let short = engine.vehicle_between(line.0, line.1, None, &mut { work });
         assert_eq!(short, Err("body_query_budget"));
     }
 }
@@ -638,10 +649,10 @@ fn someone_stepping_into_the_line_stops_the_fire_at_once() {
     let wall = ([15., 0., 35.], [30., 6., 36.]);
     engine.collision_world = Some(arena(engine.map_name(), &[wall]));
     run(&mut engine, 2100, 2500);
-    let aimed = engine.bot_gunners.guns[&GUN].yaw;
+    let aimed = engine.bot_gunners.guns[&HELD].yaw;
     walk(&mut engine, [35., 0., 50.]);
     run(&mut engine, 2500, 3500);
-    assert_eq!(engine.bot_gunners.guns[&GUN].yaw, aimed);
+    assert_eq!(engine.bot_gunners.guns[&HELD].yaw, aimed);
     engine.collision_world = Some(arena(engine.map_name(), &[]));
     run(&mut engine, 3500, 4300);
     assert_eq!(shots(&engine).len(), before);
@@ -730,7 +741,7 @@ fn a_teammate_crossing_the_line_does_not_cost_the_reaction_time() {
     run(&mut engine, 2500, 2900);
     assert_eq!(shots(&engine).len(), before);
     stand(&mut engine, mate, [50., 0., 10.]);
-    engine.bot_gunners.guns.get_mut(&GUN).unwrap().pause_until = at(2900);
+    engine.bot_gunners.guns.get_mut(&HELD).unwrap().pause_until = at(2900);
     run(&mut engine, 2900, 3000);
     assert!(shots(&engine).len() > before);
 
@@ -848,7 +859,7 @@ fn it_fires_in_bursts_and_reloads_at_the_loaded_schedule() {
     let mut reload = None;
     for ms in (1000..16_000).step_by(50) {
         run(&mut engine, ms, ms + 50);
-        let state = &engine.bot_gunners.guns[&GUN];
+        let state = &engine.bot_gunners.guns[&HELD];
         match (reload, state.reload_until) {
             (None, Some(_)) => {
                 assert_eq!((previous, state.ammo), (2, 1));
@@ -1083,7 +1094,7 @@ fn a_recipient_with_a_full_queue_misses_aim_but_is_not_evicted() {
     // With room again it gets the whole state at once, even if the gun rests.
     actor.pending_shared.clear();
     walk(&mut engine, BEHIND);
-    let state = engine.bot_gunners.guns[&GUN].clone();
+    let state = engine.bot_gunners.guns[&HELD].clone();
     run(&mut engine, 4000, 4050);
     let rows = shown(&engine);
     assert_eq!(rows.len(), 1);
@@ -1172,7 +1183,7 @@ fn a_match_that_ends_while_a_gunner_fires_ends_the_fire() {
         end(&mut engine);
         run(&mut engine, 2200, 4000);
         assert_eq!(shots(&engine).len(), before);
-        assert!(engine.bot_gunners.guns[&GUN].target.is_none());
+        assert!(engine.bot_gunners.guns[&HELD].target.is_none());
     }
 }
 
@@ -1249,7 +1260,7 @@ fn a_client_that_is_away_is_not_disconnected_by_guns_left_half_empty() {
             walk(&mut engine, [50., 0., 50.]);
         }
         run(&mut engine, since, until);
-        engine.bot_gunners.guns.get_mut(&GUN).unwrap().ammo = 5;
+        engine.bot_gunners.guns.get_mut(&HELD).unwrap().ammo = 5;
         engine.unseat_bot(bot, "test", at(until), 1).unwrap();
         clear_queue(&mut engine);
         engine.active.as_mut().unwrap().state_frames.clear();
@@ -1318,7 +1329,7 @@ fn a_gunners_death_that_comes_to_nothing_leaves_no_trace() {
         peer.created_bots = Arc::new([bot].into());
         peer.ready_for_updates = false;
         run(&mut engine, 1000, 2200);
-        let gun = &engine.bot_gunners.guns[&GUN];
+        let gun = &engine.bot_gunners.guns[&HELD];
         assert!(gun.ammo < MAGAZINE && gun.shot_number > 0);
         let victim = Target {
             character_id: character(bot),
@@ -1566,7 +1577,7 @@ fn a_guns_own_barrel_in_the_bunkers_shape_does_not_stop_it() {
         }
 
         run(&mut engine, 1000, 1050);
-        engine.bot_gunners.guns.get_mut(&GUN).unwrap().yaw = rests_at;
+        engine.bot_gunners.guns.get_mut(&HELD).unwrap().yaw = rests_at;
         run(&mut engine, 1050, 4000);
         if shots(&engine).is_empty() {
             silent.push((case, blocks(&engine)));
@@ -1705,7 +1716,7 @@ fn a_searching_gun_gets_its_turn_while_the_others_are_engaged() {
         }
         engine.tick_bot_gunners(at(ms), 1).unwrap();
         assert_eq!(engine.bot_gunners.rays_spent, RAYS_PER_TICK);
-        let last = &engine.bot_gunners.guns[&(TURRETS - 1)];
+        let last = &engine.bot_gunners.guns[&GunMount::Hospital(TURRETS - 1)];
         if last.target.is_some() {
             assert!(ms <= 5000, "{ms}: a second is long enough to wait");
             return;

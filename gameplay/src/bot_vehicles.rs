@@ -266,7 +266,7 @@ fn rounded(value: f64) -> f64 {
 
 impl<W: Write> Engine<W> {
     /// `match_configured` says which Escorts of an Acquisition map have a road
-    /// to their delivery.
+    /// to their delivery, and which have a gun no bot can fire.
     pub(crate) fn describe_bot_escorts(&self, crews: BotCrews, configured: &mut Value) {
         if !crews.escorts || self.match_profile().game_type != 1 {
             return;
@@ -280,18 +280,25 @@ impl<W: Write> Engine<W> {
             let mut routes = routes.of(vehicle);
             routes.any(|route| matches!(route.goal, Goal::Delivery(_)))
         };
-        let without: Vec<_> = self
-            .ground_vehicles
-            .iter()
-            .flat_map(|catalog| {
+        let escorts = || {
+            let catalog = self.ground_vehicles.as_ref();
+            catalog.into_iter().flat_map(|catalog| {
                 let escorts = catalog.creations();
-                escorts.filter(|creation| catalog.source_spawn_type(creation) == Some(9))
+                escorts
+                    .filter(|creation| catalog.source_spawn_type(creation) == Some(9))
+                    .map(|escort| escort.index)
             })
-            .map(|escort| escort.index)
-            .filter(|&index| !delivers(index))
-            .collect();
+        };
+        let without: Vec<_> = escorts().filter(|&index| !delivers(index)).collect();
         configured["v212_bot_escorts"] = json!("on");
         configured["vehicles_without_route"] = json!(without);
+        let unusable: Vec<_> = escorts()
+            .filter_map(|index| Some((index, self.unusable_vehicle_gun(index)?)))
+            .map(|(index, reason)| json!({"vehicle_index":index,"reason":reason}))
+            .collect();
+        if !unusable.is_empty() {
+            configured["vehicle_guns_unusable"] = json!(unusable);
+        }
     }
 
     /// Whether every gate and bridge of a route is as it must be, or the first
