@@ -131,7 +131,8 @@ drops every voice packet an account with an active **voice mute** or **voice ban
 copy for its talk channel and the proximity copy, counted as `muted` in the `Voice relay:` line. The
 player still hears everyone and is not told. Retail and the client have no listener-side difference
 between the two, so they act alike; the kind records intent (a mute is a cool-off, a ban a standing
-refusal). Either ends at its `--for` time or lasts until lifted.
+refusal). Either ends at its `--for` time or lasts until lifted. Squad requests ("Request Medic"
+and the like) are not speech and keep working.
 
 To mute someone:
 
