@@ -41,7 +41,7 @@ const LIFTS: f64 = 4.0;
 /// metre in this many driven. From farther off than the second it comes over in
 /// so many of the third, or it would need hundreds of metres of clear ground.
 const RUN_IN: f64 = 5.0;
-const FAR_OFF: f64 = 12.0;
+pub(crate) const FAR_OFF: f64 = 12.0;
 const RUN_IN_FROM_FAR: f64 = 2.0;
 /// Where the wheels stand and which part of the line gives the facing, as
 /// parts of the half extents.
@@ -739,10 +739,58 @@ impl Drive {
         }
     }
 
-    /// How far it still has to drive until it has come over to the line.
-    pub(crate) fn runs_in_for(&self) -> f64 {
+    /// The body (as `outline` gives it) in one place after another on its way
+    /// over to the line, until it is on the line with its nose the right way. No
+    /// corner moves more than `most` metres from one to the next. That is counted
+    /// on the way itself: `outline` jumps by many metres where the way cuts
+    /// across a bend. A nose that is off comes round as late as at full speed if
+    /// it is to be `late`, else as soon as it can. The last is `None` if the
+    /// vehicle would have to turn on the spot.
+    pub(crate) fn way_over(
+        &self,
+        late: bool,
+        most: f64,
+    ) -> impl Iterator<Item = Option<[[f64; 2]; 4]>> {
+        const LEAST: f64 = 0.01;
+        let from = self.now.s;
         let joined = self.from + self.off[0].hypot(self.off[2]) * self.run_in;
-        (joined.min(self.end()) - self.now.s).max(0.)
+        let off = wrap(self.now.facing - self.facing(from));
+        let first = Some(Some((from, off, self.body_with(from, self.now.facing))));
+        let places = std::iter::successors(first, move |last| {
+            let (s, off, body) = (*last)?;
+            let mut far = if s < joined {
+                most.min(joined - s)
+            } else if off.abs() > ASKEW[0] {
+                most
+            } else {
+                return None;
+            };
+            far = far.min(self.end() - s);
+            if far < NO_ROOM {
+                return None;
+            }
+            loop {
+                let on = self.facing(s + far);
+                let off = if late {
+                    let off = wrap(off - wrap(on - self.facing(s)));
+                    faded(off, comes_round(off) * far)
+                } else {
+                    faded(off, TURNS_PER_METRE * far)
+                };
+                let next = self.body_with(s + far, on + off);
+                let corners = body.iter().zip(&next);
+                let moved = corners.map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]));
+                let moved = moved.fold(0., f64::max);
+                if moved <= most {
+                    return Some(Some((s + far, off, next)));
+                }
+                far *= 0.95 * most / moved;
+                if far < LEAST {
+                    return Some(None);
+                }
+            }
+        });
+        places.map(|place| place.map(|(.., body)| body))
     }
 
     /// How far along the line it is: its front less half its length. The front
@@ -794,7 +842,11 @@ impl Drive {
         };
         let late = wrap(self.now.facing - self.facing(self.now.s));
         let turned = (s - self.now.s).abs() * TURNS_PER_METRE;
-        let facing = self.facing(s) + faded(late, turned);
+        self.body_with(s, self.facing(s) + faded(late, turned))
+    }
+
+    /// The four corners of the body when it is this far on its way and faces so.
+    fn body_with(&self, s: f64, facing: f64) -> [[f64; 2]; 4] {
         let middle = self.path(s);
         CORNERS.map(|(left, front)| {
             let [x, z] = level_offset(

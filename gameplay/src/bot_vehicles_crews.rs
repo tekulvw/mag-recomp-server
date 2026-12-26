@@ -72,7 +72,7 @@ const LEFT_TO_ITS_SQUAD: Duration = Duration::from_secs(60);
 /// The least time between two starts of one vehicle.
 const STARTS_EVERY: Duration = Duration::from_secs(10);
 /// A vehicle farther than this from another road doesn't turn onto it.
-pub(super) const ON_THE_ROAD_M: f64 = 12.;
+pub(super) const ON_THE_ROAD_M: f64 = vehicle_driving::FAR_OFF;
 /// One farther than this from its road doesn't get back onto it.
 pub(super) const NEAR_THE_ROAD_M: f64 = vehicle_driving::REACH;
 /// Room beside the body in which a parked vehicle is in the way.
@@ -980,7 +980,10 @@ impl<W: Write> Engine<W> {
         self.bot_vehicles.unfit.retain(|_, until| now < *until);
         let vehicle = self.current_ground_vehicle(crew.vehicle.index)?;
         let ours = crew.squad.as_ref();
-        let ride = ours.and_then(|ours| self.ride(crew.vehicle, ours.index, crew.goal));
+        let ride = match ours {
+            Some(ours) => Some(self.ride(crew.vehicle, ours.index, crew.goal)?),
+            None => None,
+        };
         let bots = self.bot_registry.bots.iter();
         let mut choices: Vec<_> = bots
             .filter_map(|(&bot, held)| {
@@ -1356,14 +1359,16 @@ impl<W: Write> Engine<W> {
     /// What keeps a standing vehicle from driving down a road from there: that it
     /// is not where it can get onto it, or what closes it.
     pub(super) fn hindrance(&self, vehicle: u16, route: &Arc<Route>) -> Option<Wait> {
-        let Some(place) = self.place_on(vehicle, route) else {
+        let out = self.way_out(vehicle, route);
+        let Some(place) = self.place_after(vehicle, route, out.as_ref()) else {
             return Some(OFF_THE_ROAD);
         };
-        // What is on the road after that is seen from there.
-        if self.way_out(vehicle, route).is_some() {
-            let place = self.joins_at(vehicle, route)?;
-            let need = self.first_need(route, &place.track, place.from, |_| true);
-            return need.map(Wait::Road);
+        // Bots don't clear away what is behind it. Which vehicles are on the road
+        // after that is seen from there.
+        if let Some(out) = out {
+            let need = || self.first_need(route, &place.track, place.from, |_| true);
+            let behind = self.stands_behind(vehicle, &out);
+            return behind.or_else(|| need().map(Wait::Road));
         }
         let turned = Drive::faces_away(&place.track, body(route), place.pose, place.from);
         let beside = place.off > ON_ITS_ROAD_M;

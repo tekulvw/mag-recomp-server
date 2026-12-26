@@ -1047,3 +1047,43 @@ fn a_vehicle_that_moves_does_not_keep_another_from_giving_its_turn() {
     assert!(!turns.iter().any(|(vehicle, _)| *vehicle == ESCORT));
     assert!(jobs(&engine).contains(&(OTHER, vec![8])));
 }
+
+/// The Escort 14 or 24 m beside a road that turns off to the right by a right
+/// angle, on the inside, so that its way back cuts across the bend.
+fn inside_a_bend(from: f32, off: f32) -> World {
+    const LINE: f32 = 124.;
+    let (mut engine, _) = camp(&BESIDE);
+    let mut road = to_delivery(&engine, ESCORT, 0);
+    let mut points: Vec<_> = (0..=14)
+        .map(|n| [100. + 5. * n as f32, FLOOR, LINE])
+        .collect();
+    points.extend((1..=9).map(|n| [170., FLOOR, LINE - 5. * n as f32]));
+    road["points"] = json!(points);
+    roads(&mut engine, vec![road]);
+    put_vehicle(&mut engine, ESCORT, [from, 3., LINE - off], ahead());
+    engine
+}
+
+#[test]
+fn the_way_back_round_a_bend_is_looked_at_all_along() {
+    let drives_on = |engine: &World| {
+        let known = engine.vehicle_routes.as_ref().unwrap();
+        let road = known.of(ESCORT).next().unwrap().clone();
+        engine.bot_vehicles.ways.next_tick();
+        engine.drives_on_from_beside(ESCORT, &road)
+    };
+    // Its left side comes here while its front, counted along the road, goes from
+    // one side of the bend to the other in one step.
+    for (from, off, [x, z]) in [(154., 14., [173.6, 118.2]), (144., 24., [173.6, 113.3])] {
+        let mut engine = inside_a_bend(from, off);
+        assert!(drives_on(&engine));
+        let post = ([x - 0.2, 2., z - 0.2], [x + 0.2, 6., z + 0.2]);
+        let origin = dynamic_collision::Pose::at([0.; 3]);
+        let post = mesh(engine.map_name(), &[post]);
+        let placed = vec![("hulk-9".to_owned(), origin, post)];
+        let placed = StructureObstacles::from_surfaces((1, 2), placed);
+        let world = engine.collision_world.as_mut().unwrap();
+        world.set_bot_structures(Some(Arc::new(placed)));
+        assert!(!drives_on(&engine), "{from} {off}");
+    }
+}

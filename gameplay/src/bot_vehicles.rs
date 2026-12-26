@@ -362,6 +362,7 @@ impl<W: Write> Engine<W> {
         let ahead = nose[0] * line[0] + nose[1] * line[1];
         record["off_the_line_deg"] = json!(rounded(across.atan2(ahead).to_degrees().abs()));
         self.record(record, wall)?;
+        self.note_leaves_post(vehicle);
         self.bot_vehicles.trips.insert(trip.vehicle.index, trip);
         Ok(())
     }

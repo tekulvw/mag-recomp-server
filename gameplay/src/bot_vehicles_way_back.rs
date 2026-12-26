@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 
 /// A vehicle this near to its road is on it, as those parked at its start are.
 pub(super) const ON_ITS_ROAD_M: f64 = 3.;
-/// How far the body is moved between two looks.
+/// The most a corner of the body moves between two looks.
 const LOOK_EVERY_M: f64 = 1.;
 /// The ground may rise or fall by so much for each metre a corner moves, and by
 /// so much more from one look to the next.
@@ -83,6 +83,9 @@ impl<W: Write> Engine<W> {
         } else {
             NEAR_THE_ROAD_M
         };
+        if place.off > reach {
+            return false;
+        }
         let structures = self.level().structures.map_or((0, 0), |all| all.key());
         let closed = self.closed_needs(road);
         let Ways { known, looked, .. } = &self.bot_vehicles.ways;
@@ -93,14 +96,14 @@ impl<W: Write> Engine<W> {
             let changed = way.structures != structures || way.closed != closed;
             (way.from, way.reach) != (place.pose, reach) || changed && !looked.get()
         }) {
-            looked.set(true);
             let counts = |label: &str| {
                 let its = objective_of(label);
                 !closed.iter().any(|need| Some(need.objective) == its)
             };
-            // Laying the way out takes as long as looking at it.
-            let plan = (place.off <= reach).then(|| self.plan_road(vehicle, road));
-            let drive = plan.and_then(Result::ok).map(|(_, drive)| drive);
+            let plan = self.plan_road(vehicle, road);
+            // One that is refused outright takes no time.
+            looked.set(looked.get() || plan.is_ok());
+            let drive = plan.ok().map(|(_, drive)| drive);
             let clear = |drive: &Drive| self.is_way_clear(drive, road, &place, counts);
             let drive = drive.filter(clear);
             let way = Way {
@@ -159,11 +162,8 @@ impl<W: Write> Engine<W> {
         if place.off <= ON_THE_LINE_M {
             return true;
         }
-        let joined = from + drive.runs_in_for() + LOOK_EVERY_M;
-        let looks = ((joined - from) / LOOK_EVERY_M).ceil() as usize;
         let floor = ground_under(place.pose)[1];
-        let points = |s: f64| {
-            let [left, right, rear_right, rear_left] = drive.outline(s);
+        let points = |[left, right, rear_right, rear_left]: road::Outline| {
             let middle = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
             let front = middle(left, right);
             let centre = middle(left, rear_right);
@@ -173,36 +173,45 @@ impl<W: Write> Engine<W> {
             let ground = level.ground([at[0], y, at[1]], &counts, &mut work);
             Some([at[0], ground.ok()??, at[1]])
         };
-        let Some(mut near) = all(points(from).map(|at| stand(at, floor))) else {
-            return false;
-        };
-        for look in 1..=looks {
-            let at = points(from + look as f64 * LOOK_EVERY_M);
-            let next = std::array::from_fn(|n| stand(at[n], near[n][1]));
-            let Some(far) = all(next) else {
+        // A nose that is off comes round between as soon and as late as it can.
+        [false, true].into_iter().all(|late| {
+            let mut looks = drive.way_over(late, LOOK_EVERY_M);
+            let Some(first) = looks.next().flatten() else {
                 return false;
             };
-            let steep = near.iter().zip(&far).any(|(a, b)| {
-                let way = (a[0] - b[0]).hypot(a[2] - b[2]);
-                (a[1] - b[1]).abs() > STEEPEST * way + LEDGE_M
-            });
-            // What each point passes, and what is inside the body.
-            let [left, front, right, rear_right, rear_left, centre] = far;
-            let passed = near.into_iter().zip(far);
-            let inside = [
-                (left, right),
-                (rear_left, rear_right),
-                (front, centre),
-                (left, rear_right),
-                (right, rear_left),
-            ];
-            let hits = |(a, b)| level.hits(a, b, &counts);
-            if steep || passed.chain(inside).any(hits) {
+            let Some(mut near) = all(points(first).map(|at| stand(at, floor))) else {
                 return false;
+            };
+            for look in looks {
+                let Some(at) = look.map(points) else {
+                    return false;
+                };
+                let next = std::array::from_fn(|n| stand(at[n], near[n][1]));
+                let Some(far) = all(next) else {
+                    return false;
+                };
+                let steep = near.iter().zip(&far).any(|(a, b)| {
+                    let way = (a[0] - b[0]).hypot(a[2] - b[2]);
+                    (a[1] - b[1]).abs() > STEEPEST * way + LEDGE_M
+                });
+                // What each point passes, and what is inside the body.
+                let [left, front, right, rear_right, rear_left, centre] = far;
+                let passed = near.into_iter().zip(far);
+                let inside = [
+                    (left, right),
+                    (rear_left, rear_right),
+                    (front, centre),
+                    (left, rear_right),
+                    (right, rear_left),
+                ];
+                let hits = |(a, b)| level.hits(a, b, &counts);
+                if steep || passed.chain(inside).any(hits) {
+                    return false;
+                }
+                near = far;
             }
-            near = far;
-        }
-        true
+            true
+        })
     }
 }
 

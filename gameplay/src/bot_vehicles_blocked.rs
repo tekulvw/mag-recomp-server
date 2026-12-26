@@ -30,8 +30,8 @@ const LOOKS_ROUND_EVERY: Duration = Duration::from_secs(2);
 const BACKS_UP_M: f64 = 10.;
 const LEAST_BACK_M: f64 = 2.;
 /// It keeps this far from what is behind it, and looks in such steps.
-const KEEPS_BEHIND_M: f64 = 1.5;
-const LOOK_BEHIND_M: f64 = 0.5;
+pub(super) const KEEPS_BEHIND_M: f64 = 1.5;
+pub(super) const LOOK_BEHIND_M: f64 = 0.5;
 /// One that made room stands for this long, so that the other gets on.
 const MAKES_ROOM_FOR: Duration = Duration::from_secs(3);
 /// This much farther than where it was blocked it has got past.
@@ -451,7 +451,11 @@ impl<W: Write> Engine<W> {
         if let Some(other) = roads.find(|road| self.hindrance(vehicle, road).is_none()) {
             return Some(other.clone());
         }
+        // What holds one that has to go back stands right behind it.
         let far = || {
+            if self.way_out(vehicle, main).is_some() {
+                return None;
+            }
             let place = self.place_on(vehicle, main)?;
             Some(self.vehicle_near(vehicle, main, &place).is_none())
         };

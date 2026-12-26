@@ -77,6 +77,8 @@ pub(super) struct Apcs {
     head_starts: BTreeMap<u16, HeadStart>,
     /// The posts bots have driven to last. They don't get in again for those.
     reached: BTreeMap<u16, (Key, Goal)>,
+    /// The APC the next round of calls begins with.
+    first: u16,
 }
 
 /// What only the crew of an APC has.
@@ -384,16 +386,21 @@ impl<W: Write> Engine<W> {
     /// Give each APC a crew that has a road to its squad's post and bots nearby.
     pub(super) fn call_apc_crews(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
         self.forget_lost_vehicles();
-        let apcs = self.squads_apcs();
+        let mut apcs = self.squads_apcs();
         self.note_head_starts(&apcs, now);
+        let first = self.bot_vehicles.apcs.first;
+        apcs.sort_by_key(|(vehicle, _)| (vehicle.index < first, vehicle.index));
         for (vehicle, squad) in apcs {
+            let index = vehicle.index;
             // Looking at the ways of one onto its roads is enough for a tick. The
-            // next time those are known, and it is another one's turn.
+            // others have their turn before it is looked at again.
             if self.bot_vehicles.ways.has_looked() {
+                self.bot_vehicles.apcs.first = index;
                 break;
             }
-            let index = vehicle.index;
-            if self.bot_vehicles.crews.contains_key(&index) || self.head_start(index, now).is_some()
+            if self.bot_vehicles.crews.contains_key(&index)
+                || self.player_has_wheel(index)
+                || self.head_start(index, now).is_some()
             {
                 continue;
             }
@@ -676,6 +683,11 @@ impl<W: Write> Engine<W> {
         self.bots_aboard(crew.vehicle.index)
             .find(|(bot, seat)| *seat == gun && living(&self.bot_registry.bots[bot]).is_ok())
             .map(|(bot, _)| bot)
+    }
+
+    /// An APC sets off: it is no longer where it was to go.
+    pub(super) fn note_leaves_post(&mut self, vehicle: u16) {
+        self.bot_vehicles.apcs.reached.remove(&vehicle);
     }
 
     /// A trip has come to the end of its road.

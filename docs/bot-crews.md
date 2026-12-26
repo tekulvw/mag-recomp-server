@@ -556,8 +556,10 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   stands for 3 seconds.
 - A vehicle that leans more than 45 degrees, or has no ground under it, is left at once.
 - One a player left beside its road is driven on if it is within 30 m of it, its nose is less than
-  100 degrees off the road and the way back is clear: the ground, the walls and the structures are
-  looked at for every metre. From farther than 12 m it comes over more steeply, by 1 m in 2 instead
+  100 degrees off the road and the way back is clear. The ground, the walls and the structures are
+  looked at all the way until it is on the road: no corner of the body moves more than 1 m from one
+  look to the next. That is done twice, for a nose that comes round as soon as it can and for one
+  that does as late as it can. From farther than 12 m it comes over more steeply, by 1 m in 2 instead
   of 1 m in 5. A shut gate of that road does not count: the crew waits there until it is broken.
   Otherwise bots leave it alone. If a player has the wheel of a vehicle that was left, bots
   take it again afterwards.
@@ -577,7 +579,8 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   the road, than straight to where the squad fights, and if it is there in at most 2.5 times the
   time. Riding is seldom faster, but the APC brings armour, a gun and a place to spawn at. So a
   squad fetches it from its start points. A bot that stands at its objective or is threatened does
-  not go back for it, and none walks more than 200 m. This is the same in Domination.
+  not go back for it, and none walks more than 200 m. If nobody can say where the squad fights,
+  none goes. This is the same in Domination.
 - **A squad with players has it to itself for 60 seconds**, from when the first of them appears
   while the APC stands at its start, and again with each new APC. While the first player of the
   squad is still on the deploy screen, bots wait for up to 60 seconds as well. A squad of bots
@@ -643,8 +646,10 @@ seats, and bots leave them alone.
   others of their squad take it without them.
 - **Back from the bunker.** The roads to the bunker line end tens of metres from every other road.
   An APC at the end of one goes back along it at walking pace, up to 120 m, to where the road it
-  wants parts from it, and sets off again from there. It stops for whoever is behind it. If the
-  way back stays blocked for 30 seconds, the crew gets out, as for any blockage. The road counts as
+  wants parts from it, and sets off again from there. It stops for whoever is behind it. It does not
+  set off while a vehicle or a structure stands within the first 20 m behind it. If the way back
+  stays blocked for 30 seconds, the crew gets out, as for any blockage, and none comes back before
+  those metres are free. Of two APCs behind each other the rear one leaves first. The road counts as
   open only if everything on it is from that place on.
 - **It stops 1 m before the end of its prepared road**, because the front would touch a wall or a
   bunker at the end of some.
@@ -919,6 +924,6 @@ APC than from their objective, so for them it isn't worth the walk, and many rid
 line later on. Six times an APC went back from the end of such a road for another one.
 Nobody was run over by their own side, and no APC with a crew stood for more than 22 s.
 
-In all these matches `bots.vehicles` cost at most 0.64 ms in the 99th percentile on the Interdiction
+In all these matches `bots.vehicles` cost at most 0.68 ms in the 99th percentile on the Interdiction
 maps and 0.24 ms on the Domination maps. Single ticks cost up to 5 ms, one 6.4 ms: one long walk is
 planned in one piece.

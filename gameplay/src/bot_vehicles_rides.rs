@@ -17,69 +17,57 @@ const TIMES_AS_LONG: f64 = 2.5;
 /// farther from its own, and finding a longer way takes milliseconds.
 pub(super) const LONGEST_WAY_M: f64 = 200.;
 
-/// Where the ride of an APC leads.
-struct Fight {
-    at: CharacterPosition,
-    /// How far from there it ends, and how long it takes to there.
-    ends_m: f64,
-    takes_s: f64,
-}
-
 /// A ride a squad's bots can have.
 pub(super) struct Ride {
     from: CharacterPosition,
-    /// Nobody can say where that is without an objective.
-    fight: Option<Fight>,
+    /// Where the squad fights.
+    fight: CharacterPosition,
+    /// How far from there the ride ends, and how long it takes to there.
+    ends_m: f64,
+    takes_s: f64,
 }
 
 impl Ride {
     /// How far a bot that stands here may have to walk to the APC, if the ride
     /// is worth it for that bot at all.
     pub(super) fn longest_walk(&self, bot: CharacterPosition) -> Option<f64> {
-        let pays = |fight: &Fight| {
-            let directly = apart(bot, fight.at);
-            let less = directly - fight.ends_m;
-            let ride = fight.takes_s * WALK_FORWARD_MPS;
-            less.min(TIMES_AS_LONG * directly - fight.ends_m - ride)
-        };
-        let longest = self.fight.as_ref().map_or(LONGEST_WAY_M, pays);
+        let directly = apart(bot, self.fight);
+        let less = directly - self.ends_m;
+        let ride = self.takes_s * WALK_FORWARD_MPS;
+        let longest = less.min(TIMES_AS_LONG * directly - self.ends_m - ride);
         let longest = longest.min(LONGEST_WAY_M);
         (apart(bot, self.from) <= longest).then_some(longest)
     }
 }
 
 impl<W: Write> Engine<W> {
-    /// The ride of `squad` in its APC to `goal` from where that stands.
+    /// The ride of `squad` in its APC to `goal` from where that stands. None
+    /// without a road there, and if nobody knows where the squad fights: then it
+    /// isn't worth the walk for anybody.
     pub(super) fn ride(&self, vehicle: Key, squad: u16, goal: Goal) -> Option<Ride> {
-        let from = self.current(vehicle)?.pose.position;
-        let fight = || {
-            let objective = match goal {
-                Goal::Objective(objective) => objective,
-                _ => self.bot_squad_current_objective(squad)?,
-            };
-            let ([x, y, z], _) = self.bot_objective_center(objective)?;
-            let at = CharacterPosition { x, y, z };
-            let road = *self.roads_to(vehicle.index, goal).first()?;
-            let [x, y, z] = road.points.last()?.map(|part| part as f32);
-            let place = self.joins_at(vehicle.index, road)?;
-            let back = self
-                .way_out(vehicle.index, road)
-                .map_or(0., |out| out.metres);
-            let left = place.track.length() - place.from;
-            Some(Fight {
-                at,
-                ends_m: apart(CharacterPosition { x, y, z }, at),
-                takes_s: back / WALKING_MPS + left / CRUISE_MPS,
-            })
+        let objective = match goal {
+            Goal::Objective(objective) => objective,
+            _ => self.bot_squad_current_objective(squad)?,
         };
+        let ([x, y, z], _) = self.bot_objective_center(objective)?;
+        let fight = CharacterPosition { x, y, z };
+        let index = vehicle.index;
+        let road = *self.roads_to(index, goal).first()?;
+        let [x, y, z] = road.points.last()?.map(|part| part as f32);
+        let out = self.way_out(index, road);
+        let place = self.place_after(index, road, out.as_ref())?;
+        let back = out.map_or(0., |out| out.metres);
+        let left = place.track.length() - place.from;
         Some(Ride {
-            from,
-            fight: fight(),
+            from: self.current(vehicle)?.pose.position,
+            fight,
+            ends_m: apart(CharacterPosition { x, y, z }, fight),
+            takes_s: back / WALKING_MPS + left / CRUISE_MPS,
         })
     }
 
-    /// Whether this bot has nothing to do that comes before a ride: it is free,
-    /// and nobody threatens it now.
+    /// Whether nobody threatens this bot now: one that fights stays. Whether it
+    /// is free is for [`free_for_crew`] to say.
     fn may_ride(&self, bot: u16) -> bool {
         !self.bot_perception.holds(bot)
     }

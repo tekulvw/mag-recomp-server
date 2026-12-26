@@ -714,6 +714,7 @@ fn a_player_who_spawns_in_a_moving_full_apc_gets_a_place() {
     populate(&mut engine);
     let orders = &mut engine.bot_registry.director.squad_orders;
     orders.current.insert(squad, Some(POST));
+    engine.set_bot_escalation_board(Some(board())).unwrap();
     let road = to_post(apc, 0);
     roads(&mut engine, vec![road]);
     let vehicles = engine.ground_vehicles.as_mut().unwrap();

@@ -6,6 +6,8 @@
 //! goes at walking pace, stops for what is behind it, and is given up like any
 //! other blocked vehicle if that stays. Then it sets off anew.
 use super::{
+    blocked::{FREE_AHEAD_M, KEEPS_BEHIND_M, LOOK_BEHIND_M},
+    crews::outline_on,
     way_back::{ON_ITS_ROAD_M, ON_THE_LINE_M, Place},
     *,
 };
@@ -60,11 +62,43 @@ impl<W: Write> Engine<W> {
     /// The place on a road nearest to a vehicle, or the one where it gets onto it
     /// if it has to go back for it.
     pub(super) fn joins_at(&self, vehicle: u16, road: &Arc<Route>) -> Option<Place> {
+        self.place_after(vehicle, road, self.way_out(vehicle, road).as_ref())
+    }
+
+    /// The same for one that has this way out, or none.
+    pub(super) fn place_after(
+        &self,
+        vehicle: u16,
+        road: &Route,
+        out: Option<&WayOut>,
+    ) -> Option<Place> {
         let mut place = self.place_on(vehicle, road)?;
-        if let Some(out) = self.way_out(vehicle, road) {
+        if let Some(out) = out {
             place.from = out.onto;
         }
         Some(place)
+    }
+
+    /// What stands so near behind an APC that it waits where it is, before it
+    /// goes back: within [`FREE_AHEAD_M`], or on the whole way if that is less.
+    /// Behind a structure it counts as off the road it wants: nobody is called.
+    pub(super) fn stands_behind(&self, vehicle: u16, out: &WayOut) -> Option<Wait> {
+        let place = self.place_on(vehicle, &out.by)?;
+        let half_extents = out.by.half_extents;
+        let far = out.metres.min(FREE_AHEAD_M) + KEEPS_BEHIND_M;
+        let looks = (far / LOOK_BEHIND_M).ceil() as usize;
+        let mut near = road::outline_of(place.pose, half_extents);
+        (1..=looks).find_map(|look| {
+            let s = place.from - look as f64 * LOOK_BEHIND_M;
+            let body = outline_on(&place.track, s, half_extents);
+            let floor = place.track.at(s - half_extents[1])[1];
+            let passed = std::mem::replace(&mut near, body);
+            let vehicle = self.vehicle_at(vehicle, &body, floor);
+            vehicle.map(Wait::Vehicle).or_else(|| {
+                let solid = self.level().structure_behind(&passed, &body, floor);
+                solid.then_some(Wait::Road(NAMELESS))
+            })
+        })
     }
 
     /// How far along each of two roads of a vehicle they part for good.
