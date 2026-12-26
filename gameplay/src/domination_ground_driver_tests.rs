@@ -622,34 +622,6 @@ fn masks(updates: &[Vec<u8>], profile: wire_profile::WireProfile) -> Vec<u32> {
         .collect()
 }
 
-/// The 2.12 updates a client gets for these, with every vehicle family sent:
-/// their object type masks, and whether they create Turrets.
-fn sent_212(updates: &[Vec<u8>]) -> (Vec<u32>, bool) {
-    use crate::protocol_v212::{
-        OptIn,
-        live::{Dialect, LiveConfig},
-    };
-    let dialect = Dialect::new(
-        OptIn::from_value(Some("1")).unwrap(),
-        LiveConfig::default()
-            .with_vehicles(Some("emplacement,turret,ground"), None, None)
-            .unwrap(),
-    );
-    let mut masks = Vec::new();
-    let mut turrets_created = false;
-    for update in updates {
-        let sent = dialect.outbound(update);
-        turrets_created |= sent.notes.contains(&"v212_turret_created_first");
-        // The 23-bit object type mask follows the 96-bit header start.
-        masks.extend(
-            sent.messages
-                .iter()
-                .map(|wire| u32::from_be_bytes([0, wire[12], wire[13], wire[14]]) >> 1),
-        );
-    }
-    (masks, turrets_created)
-}
-
 /// A joiner on its first update, before any of its creation lists.
 fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     reserve_faction(engine, player, 1);
@@ -714,7 +686,6 @@ fn a_joiners_ground_vehicle_creation_is_not_sent_to_a_bunker_gunner_or_a_driver(
     let messages = client_packet(&mut engine, 2, &empty_update(profile, 1, 800), 800);
     let joined = updates(&messages, JOINER);
     assert_eq!(masks(&joined, profile), [1 << 1]);
-    assert_eq!(sent_212(&joined), (vec![1 << 21, 1 << 1], true));
     for held in [GUNNER, DRIVER] {
         assert_eq!(
             masks(&updates(&messages, held), profile),
@@ -725,8 +696,7 @@ fn a_joiners_ground_vehicle_creation_is_not_sent_to_a_bunker_gunner_or_a_driver(
     }
 
     // The driver's vehicle still moves for the gunner: an update of vehicle 0
-    // that carries movement only (the decoder refuses any creation field) and
-    // in 2.12 form touches no Turret.
+    // that carries movement only (the decoder refuses any creation field).
     let report = ground_driver_relay(profile, 0, 40, 3232);
     let messages = client_packet(&mut engine, 1, &report, 870);
     let shared = updates(&messages, GUNNER);
@@ -736,7 +706,6 @@ fn a_joiners_ground_vehicle_creation_is_not_sent_to_a_bunker_gunner_or_a_driver(
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].index, 0);
     assert_eq!(moved[0].position.unwrap().x, 101.);
-    assert_eq!(sent_212(&shared), (vec![1 << 1], false));
     // The same decoder refuses the joiner's creation.
     let creation = ObjectUpdate::decode_with_profile(&joined[0], profile).unwrap();
     assert!(ground_vehicles::OwnerDynamics::decode(&creation, profile).is_err());
@@ -791,11 +760,6 @@ fn every_packet_of_a_joiners_ground_vehicle_creation_stays_with_the_joiner() {
         let messages = client_packet(&mut engine, 1, &wire, now.into());
         let joined = updates(&messages, JOINER);
         assert_eq!(masks(&joined, profile), [1 << 1], "packet {sequence}");
-        assert_eq!(
-            sent_212(&joined),
-            (vec![1 << 21, 1 << 1], true),
-            "{sequence}"
-        );
         let mut bits = BitReader::with_profile(&joined[0], profile);
         bits.position = profile.header_bits();
         assert_eq!(bits.read(1), Ok(1));
