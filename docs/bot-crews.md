@@ -624,9 +624,8 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   of the squad is at the gun and fights, the bots get in, but the APC does not make its first start.
   **(not confirmed)** in a real game.
   - Each shot holds it for 10 seconds, without a limit.
-  - Somebody whom a bot at that gun could shoot at holds it too, but for at most 60 seconds after your
-    last shot. If you have not fired that APC's gun at all, the 60 seconds count from when the driver
-    took the wheel.
+  - Somebody whom a bot at that gun could shoot at holds it too, but for at most 60 seconds. They count
+    from your last shot or from when the driver took the wheel, whichever was later.
   - This is about the first start only. An APC under way does not stop for a fight, and a passenger
     does not hold it.
 - **Getting in, setting off, giving way and being blocked** are as for an Escort. A bot held up in

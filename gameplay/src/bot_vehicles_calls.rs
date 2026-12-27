@@ -17,7 +17,7 @@
 //! one is at the gun the driver may get in, but the APC doesn't make its first
 //! start until [`FIGHTS_FOR`] after their last shot, nor while a gunner of the bots
 //! would have somebody to shoot at. The latter holds it for [`HELD_BY_TARGETS`]
-//! after the last shot, or after the driver has come if there was none.
+//! after the last shot or after the driver has come, whichever was later.
 use super::{crews::*, *};
 use crate::{
     bot_crews::free_for_crew,
@@ -122,7 +122,8 @@ impl<W: Write> Engine<W> {
         if fired.is_some_and(|at| now.saturating_sub(at) < FIGHTS_FOR) {
             return Ok(true);
         }
-        if now.saturating_sub(fired.unwrap_or(ready_since)) >= HELD_BY_TARGETS {
+        let held_since = fired.map_or(ready_since, |at| at.max(ready_since));
+        if now.saturating_sub(held_since) >= HELD_BY_TARGETS {
             return Ok(false);
         }
         let mut seen = std::mem::take(&mut self.bot_vehicles.calls.seen);

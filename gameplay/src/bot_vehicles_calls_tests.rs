@@ -410,7 +410,7 @@ fn somebody_to_shoot_at_holds_the_driver_for_60_s_at_most() {
         }
     });
     assert!((60_000..=60_500).contains(&waited), "{waited}");
-    // Or else from the last shot, before the driver was there or after.
+    // Or else from a later shot.
     let mut shoots = aboard(GUN, &AHEAD);
     rounds(&mut shoots.0, 20, START_MS + 10);
     let waited = sets_off_with(shoots, &stays, true, |engine, ms| {
@@ -420,15 +420,18 @@ fn somebody_to_shoot_at_holds_the_driver_for_60_s_at_most() {
         }
     });
     assert!((90_000..=90_500).contains(&waited), "{waited}");
+    // One long before the driver came doesn't shorten it.
     let (mut engine, bots) = aboard(GUN, &AHEAD);
     rounds(&mut engine, 20, START_MS + 10);
-    nobody_comes(&mut engine, START_MS, CALLED_MS);
-    rounds(&mut engine, 19, CALLED_MS + 10);
+    let shot = CALLED_MS - 50_000;
+    nobody_comes(&mut engine, START_MS, shot);
+    rounds(&mut engine, 19, shot + 10);
+    nobody_comes(&mut engine, shot, CALLED_MS);
     let foe = enemy(&mut engine, bots[0], 150.);
     stand(&mut engine, foe, [150., FLOOR, 112.]);
     let taken = live(&mut engine, CALLED_MS, 60_000, has_driver);
-    let off = until(&mut engine, taken, 60_000, drives(OURS));
-    let waited = off - CALLED_MS;
+    assert!(taken - shot >= 70_000, "{}", taken - shot);
+    let waited = until(&mut engine, taken, 61_000, drives(OURS)) - taken;
     assert!((60_000..=60_500).contains(&waited), "{waited}");
 }
 
