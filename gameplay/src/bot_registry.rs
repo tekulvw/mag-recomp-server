@@ -4775,7 +4775,9 @@ impl BotRegistry {
 
 impl BotRegistry {
     /// Owned force-position correction invalidates old navigation reservations.
-    /// The next normal bot tick resumes navigation from the corrected body.
+    /// The next normal bot tick resumes navigation from the corrected body. A
+    /// downed bot only lies elsewhere: a revival finds it there, and its life,
+    /// its clock and the task it resumes stand.
     pub(crate) fn correct_character_position(
         &mut self,
         id: u16,
@@ -4792,7 +4794,7 @@ impl BotRegistry {
             .get_mut(&id)
             .ok_or("acquisition_character_missing")?;
         let mut runtime = bot.target.runtime.ok_or("bot_runtime_missing")?;
-        if runtime.generation != generation || bot.health == 0 {
+        if runtime.generation != generation || (bot.health == 0 && bot.downed.is_none()) {
             return Err("stale_acquisition_character_generation");
         }
         let point = [
@@ -4802,6 +4804,7 @@ impl BotRegistry {
         ];
         let mut motion = runtime
             .physics_motion
+            .or(bot.downed.and_then(|downed| downed.motion))
             .unwrap_or_else(|| bot_physics::Motion::new(point));
         motion.position = point;
         motion.blocked = false;
@@ -4813,8 +4816,14 @@ impl BotRegistry {
             navmesh.fall = Some(fall);
         }
         runtime.position = position;
-        runtime.physics_motion = Some(motion);
         runtime.navmesh_state = navmesh;
+        if let Some(downed) = bot.downed.as_mut() {
+            downed.motion = downed.motion.map(|_| motion);
+            bot.target.position = position;
+            bot.target.runtime = Some(runtime);
+            return Ok(());
+        }
+        runtime.physics_motion = Some(motion);
         runtime.navigation_waypoint = 0;
         runtime.phase = BotPhase::Complete;
         runtime.since = now;

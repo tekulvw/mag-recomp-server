@@ -204,6 +204,9 @@ or be targeted, and it does not join a respawn wave.
   firearm K/D belong to the hit that downed it; finishing adds none of them.
   Bots never aim at a body at zero health, so they do not finish downed
   characters.
+- **Arriving vehicles:** a vehicle that appears where a downed bot lies pushes
+  it clear, or finishes it where there is no room, as it does a downed human.
+  A revival finds the bot where the push left it.
 - **Human revive:** `Resuscitate` naming a downed bot on the healer's side is
   accepted under the human conditions (living on-foot healer, unexpired
   downed time, positive `kCharModResuscitatePercent`). The restore is the

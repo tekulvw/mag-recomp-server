@@ -117,6 +117,12 @@ impl<W: Write> Engine<W> {
                             generation: pair.target.key.generation,
                             world,
                         };
+                        // See `Engine::acquisition_character_in_play`: the pair
+                        // stays in the record, without an effect.
+                        if !self.acquisition_character_in_play(victim) {
+                            audit.push(row);
+                            continue;
+                        }
                         let vector = self.acquisition_character_position(victim)?;
                         let state = native
                             .get_mut(&victim.character_id)
