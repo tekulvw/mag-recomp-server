@@ -74,7 +74,7 @@ const HEARD_AFTER: Duration = Duration::from_millis(1500);
 /// of those between two reports is 0.6 m/s.
 const STANDS_BELOW_MPS: f64 = 0.7;
 /// An APC is left to the living players of its squad for this long after it has
-/// appeared.
+/// appeared, and after the battle has opened.
 const LEFT_TO_ITS_SQUAD: Duration = Duration::from_secs(60);
 /// The least time between two starts of one vehicle.
 const STARTS_EVERY: Duration = Duration::from_secs(10);
@@ -435,7 +435,7 @@ impl<W: Write> Engine<W> {
             let Some(apc) = self.apc_ahead(*index, crew.goal) else {
                 continue;
             };
-            if self.could_be_moved(*index, apc) && self.may_move_aside(apc) {
+            if self.could_be_moved(*index, apc) && self.may_move_aside(apc, now) {
                 parked.push((apc, Goal::Aside));
             }
         }
@@ -1718,7 +1718,7 @@ impl<W: Write> Engine<W> {
     /// Whether bots may drive an APC they could move aside now: it isn't new to
     /// the players of its squad, it stands at its way there, and the end of that
     /// is free.
-    fn may_move_aside(&self, apc: Key) -> bool {
+    fn may_move_aside(&self, apc: Key, now: Duration) -> bool {
         let (Some(routes), Some(runtime)) = (&self.vehicle_routes, &self.ground_runtime) else {
             return false;
         };
@@ -1738,20 +1738,23 @@ impl<W: Write> Engine<W> {
             let its = road::outline_of(other.pose, extents);
             other.key != apc && other.body != ground::Body::Inactive && road::overlap(&end, &its)
         };
-        !self.left_to_its_squad(current)
+        !self.left_to_its_squad(current, now)
             && off <= ON_THE_ROAD_M
             && !runtime.vehicles().any(stands_there)
     }
 
     /// Whether a vehicle appeared only just now as the spawn point of a squad
-    /// that has a living player.
-    fn left_to_its_squad(&self, vehicle: &ground::Vehicle) -> bool {
-        if vehicle.state_age_seconds >= LEFT_TO_ITS_SQUAD.as_secs_f32() {
-            return false;
-        }
+    /// that has a living player, or the battle has only just begun for them.
+    fn left_to_its_squad(&self, vehicle: &ground::Vehicle, now: Duration) -> bool {
         let Some(known) = self.current_ground_vehicle(vehicle.key.index) else {
             return false;
         };
+        let opened = self.battle_opened(known.team);
+        if vehicle.state_age_seconds >= LEFT_TO_ITS_SQUAD.as_secs_f32()
+            && opened.is_none_or(|at| now.saturating_sub(at) >= LEFT_TO_ITS_SQUAD)
+        {
+            return false;
+        }
         let squads = self.ground_vehicle_squads(&known);
         let mut players = self.active.iter().chain(self.peers.values());
         players.any(|actor| {

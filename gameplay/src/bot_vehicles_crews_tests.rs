@@ -1391,6 +1391,32 @@ fn an_apc_is_left_to_a_living_player_of_its_squad_for_its_first_minute() {
 }
 
 #[test]
+fn the_first_minute_of_an_apc_begins_with_the_battle_if_it_stood_there_before() {
+    let mut there = BESIDE.to_vec();
+    there.push((0, 180., 96.));
+    let (mut engine, bots) = camp(&there);
+    park(&mut engine, 180.);
+    let mut vehicles = engine.ground_vehicles.as_mut().unwrap().creations_mut();
+    let apc = vehicles.find(|vehicle| vehicle.index == APC).unwrap();
+    apc.spawn_point_index = 0;
+    drop(vehicles);
+    // It has stood there for 90 s while the clients loaded.
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    let key = runtime.get(APC).unwrap().key;
+    drop(runtime.update(key, 90., 0).unwrap());
+    let side = engine.current_ground_vehicle(APC).unwrap().team;
+    let opened = crate::bot_crews::FirstStarts::Over(at(START_MS));
+    engine.bot_registry.first_starts[usize::from(side)] = opened;
+    let over = START_MS + 60_000;
+    run(&mut engine, START_MS, over - 50, |engine, _| {
+        assert!(!engine.bot_vehicles.sent(bots[4]));
+        assert_eq!(engine.bots_aboard(APC).count(), 0);
+    });
+    // The crew of the Escort may have left it for a minute by then.
+    until(&mut engine, over, 65_000, |engine| z(engine, APC) > LINE_Z);
+}
+
+#[test]
 fn an_apc_whose_driver_is_shot_before_the_start_is_moved_by_the_next() {
     let mut there = BESIDE.to_vec();
     there.extend([(2, 180., 96.), (3, 182., 96.)]);

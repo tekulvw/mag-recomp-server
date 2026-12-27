@@ -545,9 +545,10 @@ tests and headless runs on real maps.
   and its crew to that one. It comes back later.
 - **An empty APC of its own side across the road** is driven to its prepared place beside the road,
   once, by the nearest free bot. Not while a player is in it, not in the 20 seconds it is left to
-  players near it, not in its first minute if a living player's squad can spawn at it, and not if
-  something stands where it would go. If it stays, the Escort sets off after 30 seconds all the
-  same and waits in front of it, 3 m short.
+  players near it, not in its first minute if a living player's squad can spawn at it (that minute
+  begins with the battle if the APC stood there before), and not if something stands where it would
+  go. If it stays, the Escort sets off after 30 seconds all the same and waits in front of it, 3 m
+  short.
 - **The Escort leaves such an APC room to pull out.** It stops 3 m short of every place the APC has
   on its way aside, whether or not a bot is coming for it yet, and drives on by itself when the APC is
   out of the way. If it stands in that way already, because a player has parked the APC there or got
