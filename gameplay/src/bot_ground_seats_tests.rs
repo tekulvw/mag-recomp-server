@@ -531,7 +531,7 @@ pub(crate) fn ask(
     seat_request(engine, seen, (true, vehicle, seat), now)
 }
 
-fn get_out(
+pub(crate) fn get_out(
     engine: &mut Engine<Vec<u8>>,
     seen: &mut Clients,
     vehicle: u16,

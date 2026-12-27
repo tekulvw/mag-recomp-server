@@ -89,6 +89,26 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
+    /// As [`Self::player_took_vehicle_seat`], for a player who had the seat
+    /// `before` until this event. One who was in this vehicle already holds it
+    /// for nothing: a client reaches the wheel through the free seats, and is
+    /// to find it at full speed.
+    pub(crate) fn player_changed_vehicle_seat(
+        &mut self,
+        before: Option<PassengerSeat>,
+        seat: PassengerSeat,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let vehicle = seat.vehicle_index;
+        let inside = before.is_some_and(|before| before.vehicle_index == vehicle);
+        let wheel = self.ground_driver_seat(vehicle).map(|wheel| wheel.seat);
+        if inside && wheel != Some(seat.seat) {
+            return Ok(());
+        }
+        self.player_took_vehicle_seat(seat, now, wall)
+    }
+
     /// Look which players who may have the wheel are aboard or near, and
     /// return the one it goes slowly for.
     pub(super) fn look_for_players(

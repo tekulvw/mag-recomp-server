@@ -697,8 +697,8 @@ The test-only placement file can also have a bot drive
   towards it or stand within 2 m of it, for at most 10 seconds each time. If you only stand
   near the road, it does not. While you are within 10 m, and for 3 seconds after, the driver is
   shown in the back, so that your game offers you the wheel. When you get in, it waits 2
-  seconds, also if it was only about to set off. An enemy or a player of another squad's APC
-  does not slow it.
+  seconds, also if it was only about to set off. Changing seats inside does not stop it. An
+  enemy or a player of another squad's APC does not slow it.
 - **The trip ends** when a player has the wheel, the vehicle is destroyed or delivered, or the
   match has a result. The vehicle then stays where it is. Without its driver it brakes first.
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     bot_ground_seats::tests::{
         Client, Clients, VehicleFixture, another_bot, ask, board, bot_seat, feet, fixture, focus,
-        in_seat, own_seat, player, put_vehicle, squad_owned, turned, walk_to,
+        get_out, in_seat, own_seat, player, put_vehicle, squad_owned, turned, walk_to,
     },
     bot_seats::tests::{at, position, records, stand},
     bot_structure_collision::StructureObstacles,
@@ -29,6 +29,7 @@ use crate::{
 mod crews;
 
 const WHEEL: u8 = 0;
+const GUN: u8 = 1;
 /// The fixture floor's height, and the line every road here follows.
 const FLOOR: f32 = 2.;
 const LINE_Z: f32 = 100.;
@@ -1038,6 +1039,102 @@ fn a_player_takes_the_wheel_at_full_speed() {
     let report = ground_driver_relay(engine.wire_profile, vehicle, sequence, next);
     dispatch(&mut engine, &report, now + 1050).unwrap();
     assert_eq!(x(&engine, vehicle), next as f32 / 32.);
+}
+
+/// The player gets into the gun seat before the trip, which then reaches full
+/// speed. Returns the time then.
+fn at_full_speed_with_a_player_at_the_gun(
+    engine: &mut Engine<Vec<u8>>,
+    seen: &mut Clients,
+    (vehicle, bot): (u16, u16),
+) -> u64 {
+    walk_to(engine, [START + 2., FLOOR, LINE_Z + 4.], T0 - 1100);
+    assert_eq!(ask(engine, seen, vehicle, GUN, T0 - 1000), None);
+    assert_eq!(own_seat(engine), Some(GUN));
+    set_off(engine, bot, vehicle, &[]);
+    to_full_speed(engine, vehicle)
+}
+
+#[test]
+fn a_player_who_changes_seats_inside_does_not_slow_it() {
+    let (mut engine, vehicle, bot) = world();
+    let mut seen = Clients::default();
+    let now = at_full_speed_with_a_player_at_the_gun(&mut engine, &mut seen, (vehicle, bot));
+    let (before, told) = (speed(&engine, vehicle), states(&engine).len());
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, 2, now + 10), None);
+    assert_eq!(own_seat(&engine), Some(2));
+    drive(&mut engine, now, now + 1000, |engine, _| {
+        assert!(speed(engine, vehicle) >= before);
+    });
+    assert_eq!(states(&engine).len(), told, "{:?}", states(&engine));
+}
+
+/// A client reaches the wheel through the free seats before it.
+#[test]
+fn a_player_takes_the_wheel_from_inside_at_full_speed() {
+    let (mut engine, vehicle, bot) = world();
+    let mut seen = Clients::default();
+    let now = at_full_speed_with_a_player_at_the_gun(&mut engine, &mut seen, (vehicle, bot));
+    let before = speed(&engine, vehicle);
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, 2, now + 10), None);
+    drive(&mut engine, now, now + 1000, |_, _| {});
+    let there = pose(&engine, vehicle);
+    assert_eq!(
+        ask(&mut engine, &mut seen, vehicle, WHEEL, now + 1010),
+        None
+    );
+    assert_eq!(own_seat(&engine), Some(WHEEL));
+    assert!(!engine.bot_vehicles.drives(vehicle));
+    assert_eq!(pose(&engine, vehicle), there);
+    let last = records(&engine, "bot_drive").pop().unwrap();
+    assert_eq!(last["reason"], "player_took_wheel");
+    assert!(
+        last["speed_mps"].as_f64().unwrap() >= before - 0.01,
+        "{last}"
+    );
+}
+
+#[test]
+fn a_seat_change_leaves_the_wait_for_a_player_who_got_in_as_it_is() {
+    let (mut engine, vehicle, bot) = world();
+    let (who, mut seen) = (player(&engine), Clients::default());
+    take_wheel(&mut engine, bot, vehicle);
+    walk_to(&mut engine, [START + 2., FLOOR, LINE_Z + 4.], T0 - 10);
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, GUN, T0), None);
+    let route = route(vehicle, Goal::Aside, &[]);
+    engine
+        .start_trip(vehicle, bot, &route, Why::Requested, at(T0 + 10), 1)
+        .unwrap();
+    let stands = |engine: &mut Engine<Vec<u8>>, _| {
+        assert_eq!(x(engine, vehicle), START);
+        let trip = &engine.bot_vehicles.trips[&vehicle];
+        assert_eq!(trip.waits_for, Some(Wait::Boarding(who)));
+    };
+    drive(&mut engine, T0, T0 + 1000, stands);
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, 2, T0 + 1010), None);
+    assert_eq!(own_seat(&engine), Some(2));
+    drive(&mut engine, T0 + 1000, T0 + 1950, stands);
+    drive(&mut engine, T0 + 1950, T0 + 2200, |_, _| {});
+    assert!(speed(&engine, vehicle) > 0.);
+}
+
+/// Being in it earlier is not being in it now.
+#[test]
+fn a_player_who_got_out_and_gets_in_again_is_waited_for() {
+    let (mut engine, vehicle, bot) = world();
+    let (who, mut seen) = (player(&engine), Clients::default());
+    let now = at_full_speed_with_a_player_at_the_gun(&mut engine, &mut seen, (vehicle, bot));
+    assert_eq!(
+        get_out(&mut engine, &mut seen, vehicle, GUN, now + 10),
+        None
+    );
+    assert_eq!(own_seat(&engine), None);
+    let beside = [x(&engine, vehicle), FLOOR, LINE_Z + 4.];
+    walk_to(&mut engine, beside, now + 20);
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, 2, now + 30), None);
+    step(&mut engine, now + 50);
+    let trip = &engine.bot_vehicles.trips[&vehicle];
+    assert_eq!(trip.waits_for, Some(Wait::Boarding(who)));
 }
 
 #[test]
