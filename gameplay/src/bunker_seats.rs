@@ -207,9 +207,7 @@ impl<W: Write> Engine<W> {
         }
         let snapshot = self.owned_dynamic_collision_snapshot(u32::MAX, Some(player))?;
         let world = self.exit_world(scene);
-        let order: Vec<usize> = std::iter::once(preferred.candidate_index)
-            .chain((0..policy.candidates.len()).filter(|i| *i != preferred.candidate_index))
-            .collect();
+        let order = policy.exit_order(camera);
         let authored: Vec<[f64; 3]> = (0..policy.candidates.len())
             .map(|candidate| {
                 let offset = policy

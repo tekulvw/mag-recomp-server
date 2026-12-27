@@ -522,6 +522,19 @@ impl BunkerWorld {
             .transform = transform;
     }
 
+    /// SYNTHETIC: exit points at these offsets, in this order.
+    #[cfg(test)]
+    pub(crate) fn set_synthetic_hospital_exits(&mut self, index: u16, offsets: &[[f32; 3]]) {
+        let bunker = self.bunkers.get_mut(&index).unwrap();
+        bunker.exit.as_mut().unwrap().candidates = offsets
+            .iter()
+            .map(|&offset| vehicle_exit::ExitCandidate {
+                ranking_offset: offset,
+                position_offset: offset,
+            })
+            .collect();
+    }
+
     /// SYNTHETIC: name the structure catalog and vehicle type that the
     /// fixture's hospitals were placed with.
     #[cfg(test)]
