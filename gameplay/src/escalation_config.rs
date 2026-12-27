@@ -155,6 +155,8 @@ pub struct CapturePoint {
     pub activate_ms: u32,
     pub complete_ms: u32,
     pub deactivate_ms: u32,
+    /// The level's flag (true for A to C, which start unowned; false for D).
+    /// It does not move the owner: that happens when a capture completes.
     pub own_on_activation: bool,
     pub can_deactivate: bool,
     /// Where a player stands to act on the point (see the module notes).
@@ -191,7 +193,6 @@ impl CapturePoint {
             activate_ms: self.activate_ms,
             complete_ms: self.complete_ms,
             deactivate_ms: self.deactivate_ms,
-            own_on_activation: self.own_on_activation,
             can_deactivate: self.can_deactivate,
         }
     }
@@ -653,7 +654,7 @@ pub(crate) mod tests {
         assert_eq!(config.objectives.a.initial_state(), PointState::Neutral);
         assert_eq!(config.objectives.d.initial_state(), PointState::Locked);
         assert_eq!(config.objectives.d.timings().complete_ms, 30_000);
-        assert!(!config.objectives.d.timings().own_on_activation);
+        assert!(!config.objectives.d.own_on_activation);
         assert_eq!(
             config.objectives.marker.initial_state(),
             PointState::Deactivated

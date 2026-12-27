@@ -15,8 +15,19 @@ fn dismount(
     player: u16,
     now: u64,
 ) -> Vec<OutboundMessage> {
+    dismount_looking(engine, vehicle, seat, player, 90, now)
+}
+
+fn dismount_looking(
+    engine: &mut Engine<Vec<u8>>,
+    vehicle: u32,
+    seat: u32,
+    player: u16,
+    camera: u32,
+    now: u64,
+) -> Vec<OutboundMessage> {
     let mut wire = 0x0217u16.to_be_bytes().to_vec();
-    for word in [vehicle, seat, 0x0380_0000 | u32::from(player), 90] {
+    for word in [vehicle, seat, 0x0380_0000 | u32::from(player), camera] {
         wire.extend(word.to_be_bytes());
     }
     dispatch(engine, &wire, now).unwrap()
@@ -62,6 +73,77 @@ fn hospital() -> Engine<Vec<u8>> {
         (Some(5), Some(0))
     );
     engine
+}
+
+/// The exit point the gunner of a hospital at (30, 30) leaves at. The points
+/// are 6 m out at 180, 90, 0 and 30 degrees, in that authored order; crossed
+/// walls stand on each of the `blocked` ones.
+fn hospital_exit(camera: u32, blocked: &[usize]) -> Value {
+    const POINTS: [[f32; 3]; 4] = [[0., 0., -6.], [6., 0., 0.], [0., 0., 6.], [3., 0., 5.196]];
+    let mut engine = hospital();
+    let mut world: Value = json!({
+        "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+        "metadata":{"map_name":engine.map_name(),"build":"synthetic",
+            "coverage":"provisional","provenance":["synthetic"],"unknowns":[]},
+        "instances":[{"id":"floor","triangles":[[0,1,2],[0,2,3]],
+            "vertices_xyz":[[0.,0.,0.],[0.,0.,60.],[60.,0.,60.],[60.,0.,0.]]}]
+    });
+    for &point in blocked {
+        let [x, _, z] = POINTS[point].map(|v| v + 30.);
+        world["instances"].as_array_mut().unwrap().push(json!({
+            "id":format!("walls-{point}"),
+            "triangles":[[0,1,2],[0,2,3],[4,5,6],[4,6,7]],
+            "vertices_xyz":[
+                [x - 0.3, 0., z],[x + 0.3, 0., z],[x + 0.3, 3., z],[x - 0.3, 3., z],
+                [x, 0., z - 0.3],[x, 0., z + 0.3],[x, 3., z + 0.3],[x, 3., z - 0.3]]}));
+    }
+    engine.collision_world = Some(
+        collision::CollisionWorld::from_bytes(world.to_string().as_bytes(), Default::default())
+            .unwrap(),
+    );
+    let bunkers = engine.bunker_world.as_mut().unwrap();
+    bunkers.set_synthetic_hospital_transform(
+        5,
+        BunkerTransform {
+            position: CharacterPosition {
+                x: 30.,
+                y: 0.,
+                z: 30.,
+            },
+            rotation_xyzw: [0., 0., 0., 1.],
+        },
+    );
+    bunkers.set_synthetic_hospital_exits(5, &POINTS);
+    assert!(!dismount_looking(&mut engine, 0x0d00_0005, 0, 0, camera, 1010).is_empty());
+    let exit = last_event(&engine)["decoded"]["exit"].clone();
+    assert_eq!(exit["fallback"], json!(null));
+    exit["candidate_index"].clone()
+}
+
+#[test]
+fn a_blocked_hospital_exit_gives_way_to_the_next_nearest_to_the_view() {
+    // Looking at 10 degrees, the points are 170, 80, 10 and 20 degrees away.
+    for (blocked, exit) in [
+        (&[][..], 2),
+        (&[2], 3),
+        (&[2, 3], 1),
+        (&[2, 3, 1], 0),
+        (&[3], 2),
+    ] {
+        assert_eq!(hospital_exit(10, blocked), json!(exit), "{blocked:?}");
+    }
+    // Across 0 degrees: 160, 110, 20 and 50 degrees away.
+    assert_eq!(hospital_exit(340, &[2]), json!(3));
+    assert_eq!(hospital_exit(340, &[2, 3]), json!(1));
+}
+
+#[test]
+fn hospital_exits_without_a_view_go_in_authored_order() {
+    for camera in [361, u32::MAX] {
+        assert_eq!(hospital_exit(camera, &[]), json!(0));
+        assert_eq!(hospital_exit(camera, &[0]), json!(1));
+        assert_eq!(hospital_exit(camera, &[0, 1]), json!(2));
+    }
 }
 
 fn turret_granted(engine: &Engine<Vec<u8>>) -> bool {

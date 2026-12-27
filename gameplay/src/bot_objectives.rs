@@ -555,8 +555,8 @@ pub(crate) fn operator_action<'a>(
     }
 }
 /// [`operator_action`], except on an Escalation point: there the rules'
-/// board decides (any team other than the owner captures; the owner stops a
-/// capture), and the authored owner team means nothing.
+/// board decides (any team other than the owner captures; either other team
+/// stops a capture), and the authored owner team means nothing.
 pub(crate) fn mode_operator_action<'a>(
     board: Option<&crate::bot_escalation_objectives::Board>,
     object: &'a objective_catalog::Objective,
@@ -989,8 +989,8 @@ fn boxes_intersect(a: crate::actor_collision::Bounds, b: crate::actor_collision:
 }
 impl<W: Write> Engine<W> {
     /// Escalation's operators: for each capture point (A-D) at most one bot
-    /// of a team the rules let act on it (capture it, or stop a capture of its
-    /// team's point), nearest the trigger first and keeping the bot already
+    /// of a team the rules let act on it (capture it, or stop another team's
+    /// capture), nearest the trigger first and keeping the bot already
     /// working it. The points and their triggers come from the rules and the
     /// map's `escalation_config` (or an Interdiction match's posts,
     /// `bot_interdiction_objectives`); neither mode has an objective catalog.

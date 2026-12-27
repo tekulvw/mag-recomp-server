@@ -19,8 +19,11 @@
 //!   `single_hold_bleed_points` per interval and the others stop.
 //! - **Escalation.** Every bleed stops; A, B and C lock with their owners
 //!   kept; the marker completes; D (still locked) takes the escalating team
-//!   as its controller. After `primary_entry_delay_ms` D opens: owned by that
-//!   team, Deactivated, and only that team bleeds `escalated_bleed_points`.
+//!   as its controller. Of the four, only the point whose capture caused the
+//!   lock keeps its actor: the client names a banner after the actor of any
+//!   point that locks with one (docs/escalation-gameplay.md). After
+//!   `primary_entry_delay_ms` D opens: owned by that team, Deactivated, and
+//!   only that team bleeds `escalated_bleed_points`.
 //! - **Primary captured.** When another team completes D, the reset applies a
 //!   one-time `primary_reset_points` change (recipient:
 //!   [`PRIMARY_RESET_RECIPIENT`]), A, B and C return to Neutral with no
@@ -467,7 +470,7 @@ impl Escalation {
     fn after_entry(&mut self, token: Token, entry: Entry, now_ms: u32, events: &mut Vec<Event>) {
         let state = entry.published.state;
         if self.subs.contains(&token) && state == PointState::Completed {
-            self.recheck(entry.by, now_ms, events);
+            self.recheck(entry.by.map(|by| (token, by)), now_ms, events);
         } else if token == self.primary
             && state == PointState::Completed
             && let (Phase::Primary { holder }, Some(by)) = (self.phase, entry.by)
@@ -517,7 +520,9 @@ impl Escalation {
         holds
     }
 
-    fn recheck(&mut self, by: Option<Actor>, now_ms: u32, events: &mut Vec<Event>) {
+    /// Count the holds again. `cause` is the point just captured and its
+    /// capturer.
+    fn recheck(&mut self, cause: Option<(Token, Actor)>, now_ms: u32, events: &mut Vec<Event>) {
         if self.phase != Phase::Sub {
             return;
         }
@@ -526,7 +531,7 @@ impl Escalation {
             .teams()
             .find(|(_, held)| **held >= self.rules.escalation_threshold)
         {
-            self.escalate(team, by, now_ms, events);
+            self.escalate(team, cause, now_ms, events);
             return;
         }
         for (team, held) in holds.teams() {
@@ -578,9 +583,26 @@ impl Escalation {
         }
     }
 
-    fn escalate(&mut self, team: u8, by: Option<Actor>, now_ms: u32, events: &mut Vec<Event>) {
-        events.push(Event::Escalated { team, by });
+    fn escalate(
+        &mut self,
+        team: u8,
+        cause: Option<(Token, Actor)>,
+        now_ms: u32,
+        events: &mut Vec<Event>,
+    ) {
+        events.push(Event::Escalated {
+            team,
+            by: cause.map(|(_, by)| by),
+        });
         self.stop_bleeds(now_ms, events);
+        // D stays locked until it opens, so it opens without an actor too.
+        for token in self.subs.into_iter().chain([self.primary]) {
+            if cause.is_none_or(|(captured, _)| captured != token)
+                && let Some(point) = self.points.get_mut(&token)
+            {
+                point.clear_actor();
+            }
+        }
         for token in self.subs {
             self.force(token, PointState::Locked, None, None, now_ms, events);
         }
@@ -744,7 +766,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         escalation_config::tests::{config, synthetic},
-        escalation_objectives::{NO_TEAM, PointState::*},
+        escalation_objectives::{NO_ACTOR, NO_TEAM, PointState::*},
     };
 
     pub(crate) const A: Token = Token(0xa1);
@@ -868,7 +890,8 @@ pub(crate) mod tests {
         game.request(A, Action::Capture, actor(9, 2), true, 40_000)
             .unwrap();
         game.tick(43_000, always);
-        assert_eq!(state(&game, A), (Activated, 2, 2));
+        // Team 1 still owns A, but does not hold it.
+        assert_eq!(state(&game, A), (Activated, 1, 2));
         // B completes: A, mid-capture, is held by nobody.
         game.tick(53_000, always);
         assert_eq!(game.bleeds()[1].points, 0);
@@ -961,6 +984,91 @@ pub(crate) mod tests {
             game.request(D, Action::Capture, actor(6, 1), true, 74_000),
             Err("escalation_point_already_owned")
         );
+    }
+
+    /// The actor and owner each of `tokens` was last published with.
+    fn sent(events: &[Event], tokens: [Token; 4]) -> [(PointState, u16, u8); 4] {
+        tokens.map(|token| {
+            events
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    Event::Objective { token: t, entry } if *t == token => Some((
+                        entry.published.state,
+                        entry.published.actor,
+                        entry.published.owner,
+                    )),
+                    _ => None,
+                })
+                .unwrap()
+        })
+    }
+
+    /// SYNTHETIC: the client runs a locking point through the states of a
+    /// capture and names a banner after the actor, so only the point whose
+    /// capture caused the lock may name one.
+    #[test]
+    fn the_lock_names_only_the_character_whose_capture_caused_it() {
+        let mut game = started();
+        // A stays neutral, last touched by a team-1 player who let go.
+        let quitter = actor(7, 1);
+        game.request(A, Action::Capture, quitter, true, 0).unwrap();
+        game.request(A, Action::Release, quitter, true, 1_000)
+            .unwrap();
+        capture(&mut game, B, actor(5, 1), 2_000);
+        let events = capture(&mut game, C, actor(6, 1), 30_000);
+        assert_eq!(
+            sent(&events, [A, B, C, D]),
+            [
+                (Locked, NO_ACTOR, NO_TEAM),
+                (Locked, NO_ACTOR, 1),
+                (Locked, 6, 1),
+                (Locked, NO_ACTOR, NO_TEAM),
+            ]
+        );
+        game.tick(58_000, always);
+        assert_eq!(game.phase(), Phase::Primary { holder: 1 });
+
+        // D's capture locks it with its capturer: it just changed hands.
+        let events = capture(&mut game, D, actor(9, 2), 60_000);
+        assert_eq!(sent(&events, [A, B, C, D])[3], (Locked, 9, 2));
+
+        // Team 0 escalates next, while team 2 is capturing A: nobody but C's
+        // capturer is named, and D opens without its last capturer.
+        capture(&mut game, B, actor(3, 0), 100_000);
+        game.request(C, Action::Capture, actor(4, 0), true, 130_000)
+            .unwrap();
+        game.tick(133_000, always);
+        game.request(A, Action::Capture, actor(9, 2), true, 140_000)
+            .unwrap();
+        game.tick(143_000, always);
+        let events = game.tick(153_000, always);
+        assert_eq!(
+            sent(&events, [A, B, C, D]),
+            [
+                (Locked, NO_ACTOR, NO_TEAM),
+                (Locked, NO_ACTOR, 0),
+                (Locked, 4, 0),
+                (Locked, NO_ACTOR, 2),
+            ]
+        );
+        game.tick(158_000, always);
+        assert_eq!(state(&game, D), (Deactivated, 0, 0));
+        assert_eq!(game.point(D).unwrap().published().actor, NO_ACTOR);
+    }
+
+    /// SYNTHETIC: the team that captured D also escalates next, so D's lock
+    /// changes nothing and is not published; it still opens without an actor.
+    #[test]
+    fn d_opens_without_an_actor_for_the_team_that_last_captured_it() {
+        let mut game = escalated_for_team_1();
+        capture(&mut game, D, actor(9, 2), 60_000);
+        capture(&mut game, A, actor(9, 2), 100_000);
+        capture(&mut game, B, actor(9, 2), 130_000);
+        game.tick(158_000, always);
+        assert_eq!(game.phase(), Phase::Primary { holder: 2 });
+        assert_eq!(state(&game, D), (Deactivated, 2, 2));
+        assert_eq!(game.point(D).unwrap().published().actor, NO_ACTOR);
     }
 
     /// SYNTHETIC: the prehold test lever holds B for team 2 from the start

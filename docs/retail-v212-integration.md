@@ -387,7 +387,7 @@ finer switches go with them:
 | `MAG_GAMEPLAY_V212_OBJECTIVE_STATES` | identity | `v1=v212` pairs (u8) renumbering the objective StateActor state, in case 2.12 renumbered its states. |
 | `MAG_GAMEPLAY_V212_ROUND_SECONDS` | `1200` | After GameInfo, 1793 clients get ClockEndGameTime (`020E`: one u32, the round's end in server-clock ms) at the match start plus this many seconds, for the HUD's countdown (0-86400; 0 sends none in any mode). Escalation and Interdiction, whose rounds end on a clock, ignore the number: their clients get the end their rules' `clock_ms` gives, with GameInfo and once more when the round starts (see [the match clock](escalation-gameplay.md#the-match-clock)). It is a gameplay message, so the snapshot hold holds it. EndOfGame (`020D`) stays the real round end only. |
 | `MAG_GAMEPLAY_V212_STATEACTOR_EXTRA` | unset | Overrides, as `<owner>,<controller>`, the two team indices 2.12 appends to every objective's StateActor (numbers, or `attacker` = team 0 / `defender` = team 1). By default the owner is the objective catalog's owning team and the controller is the owner, or the attacking team while the objective is Activated, Deactivating, Completed or Retaking. Domination uses the same rule: a capture-specific order (the acting team first) flipped the sides on live 2.12 clients. |
-| `MAG_GAMEPLAY_V212_ESC_HELD_STATE` | `1` | Escalation: the StateActor state of a capture point its team holds after capturing it. `1` sends Deactivated, which the 2.12 minimap colours by owner (Ally for the holder's team, Enemy for the others); `7` sends Completed, the earlier behaviour, which the minimap inverts (the Sabotage "taken from its owner" meaning). A hold after a defence and D opened for its holder are Deactivated either way. Escalation never sends Activating (2), Repairing (5) or, by default, Completed (7) for A-D: a capture in progress is Activated (3) with the capturer as actor and controller and the pre-capture holder (or none) as owner, and its end goes out as two updates, 3 already owned by the new holder and then the held state, so the client's "Secured X" banner sees the new owner. Locked A-D send field 6 = 0. See [the Escalation wire mapping](escalation-gameplay.md#212-wire-mapping). `match_configured` carries `v212_esc_held_state`. |
+| `MAG_GAMEPLAY_V212_ESC_HELD_STATE` | `1` | Escalation: the StateActor state of a capture point its team holds after capturing it. `1` sends Deactivated, which the 2.12 minimap colours by owner (Ally for the holder's team, Enemy for the others); `7` sends Completed, the earlier behaviour, which the minimap inverts (the Sabotage "taken from its owner" meaning). A hold after a defence and D opened for its holder are Deactivated either way. Escalation never sends Repairing (5) or, by default, Completed (7) for A-D: a capture in progress is Activating (2), then Activated (3), and Deactivating (4) while another team stops it, with the acting character as actor, the pre-capture holder (or none) as owner and no controller. Its completion goes out as two updates, 3 already owned by the new holder and then the held state, so the client's "Secured X" banner sees the new owner. Locked A-D send field 6 = 0. See [the Escalation wire mapping](escalation-gameplay.md#212-wire-mapping). `match_configured` carries `v212_esc_held_state`. |
 | `MAG_GAMEPLAY_V212_DEFER_TYPES` | none | Object types (names or 2.12 numbers) whose updates wait until the client sends EnterGame, whatever the snapshot hold does. A mixed update is split: the rest goes as usual, the deferred part (same sequence) after EnterGame. Recorded as `v212_snapshot_stage` `deferred_released`. |
 | `MAG_GAMEPLAY_V212_DROP_MESSAGES` | none | Up to 8 hex 2.12 message IDs (for example `0215`) that are never sent (noted `v212_message_dropped_by_config`). |
 
@@ -632,8 +632,7 @@ A hospital's authored exit points say only roughly where an occupant stands
 after leaving. Many sit a few centimetres inside the hospital's own structure
 (its floor or apron), so a body placed exactly there would overlap solid
 geometry; on some maps (Unalaska in Domination, Alaska in Acquisition) every
-point of most hospitals does. The worker therefore, for each point in the
-camera's order:
+point of most hospitals does. The worker therefore, for each point:
 
 1. looks down from 1 m above to 2 m below the point, under the centre,
    corners and edge midpoints of a 0.7 m square footprint, against the
@@ -643,9 +642,19 @@ camera's order:
    feet) to meet no surface, and room for it 0.75 m away, up at most a 0.35 m
    step, in at least one of eight directions.
 
-Points that need at most a 0.3 m step come first, then higher landings. The
-first such point with no character or vehicle body on it is used. Without
-one:
+A player leaves on the side the camera looks to. The points are tried in the
+order of the angle between the camera's direction and the direction from the
+hospital to the point, smallest first; of two equal angles the earlier authored
+point comes first. When the best point is blocked, the next nearest by angle
+follows, not the next authored one. The camera's angle counts 0 degrees along +z
+and 90 along +x, so a larger angle is further to the player's left. With an
+angle above 360 degrees (no view, as for a death in the seat) the authored order
+stays. The player goes on looking where the camera looked, also when another
+point had to be used.
+
+Points that need at most a 0.3 m step come first in that order, then higher
+landings. The first such point with no character or vehicle body on it is used.
+Without one:
 
 1. a free place 0.75 m to 3 m from a point (eight directions) that passes the
    same test and has nothing solid between it and a point that passes

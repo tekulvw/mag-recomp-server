@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.2](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.1...gameplay-v1.0.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **gameplay:** leave a bunker on the side the player looks at ([#736](https://github.com/tekulvw/mag-recomp-server/issues/736)) ([cd7b4ae](https://github.com/tekulvw/mag-recomp-server/commit/cd7b4ae9b8c203b8d37cc02e800e251090410b04))
+* **gameplay:** let either other team stop an Escalation capture and show its progress ([#739](https://github.com/tekulvw/mag-recomp-server/issues/739)) ([f6466eb](https://github.com/tekulvw/mag-recomp-server/commit/f6466ebecd8a2ffa65aa0012c8f85093f39a9242))
+* **gameplay:** show no banner for a point nobody captured when A, B and C lock ([#740](https://github.com/tekulvw/mag-recomp-server/issues/740)) ([e116218](https://github.com/tekulvw/mag-recomp-server/commit/e11621806056fc06cceaa8bcb61eb32902529458))
+
 ## [1.0.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.0...gameplay-v1.0.1) (2026-12-26)
 
 * The minigun on bunkers is visible in MAG 2.12. It worked before, but nobody could see it. The machine guns on trucks show up too.

@@ -28,8 +28,9 @@ fn policy() -> BunkerExitPolicy {
 #[test]
 fn explicit_candidates_choose_camera_facing_without_map_defaults() {
     let policy = policy();
-    let left = policy.exit(90).unwrap();
-    let right = policy.exit(270).unwrap();
+    // 90 degrees looks along +x and 270 along -x.
+    let left = policy.exit(270).unwrap();
+    let right = policy.exit(90).unwrap();
     assert_eq!((left.candidate_index, right.candidate_index), (0, 1));
     assert_eq!(
         (left.position.x, left.position.y, left.position.z),
@@ -39,10 +40,43 @@ fn explicit_candidates_choose_camera_facing_without_map_defaults() {
         (right.position.x, right.position.y, right.position.z),
         (23., 9., 30.)
     );
-    assert_eq!((left.packed_yaw, right.packed_yaw), (256, 768));
+    assert_eq!((left.packed_yaw, right.packed_yaw), (768, 256));
     let fallback = policy.exit(u32::MAX).unwrap();
     assert_eq!(fallback.candidate_index, 0);
     assert_eq!(fallback.packed_yaw, 0);
+}
+/// A bunker whose gun faces 20 degrees, with an exit on each side of the
+/// gunner. The camera angle grows to the left: +x is on the left of +z.
+#[test]
+fn a_gunner_leaves_on_the_side_it_turned_to() {
+    let mut policy = policy();
+    let half = 10_f32.to_radians();
+    policy.transform.rotation_xyzw = [0., half.sin(), 0., half.cos()];
+    let [right, left] = [policy.candidates[0], policy.candidates[1]];
+    for candidates in [[right, left], [left, right]] {
+        policy.candidates = candidates.to_vec();
+        // Slightly to each side, as measured in the game, then 60 degrees.
+        for (camera, side) in [(357, right), (27, left), (320, right), (80, left)] {
+            let exit = policy.exit(camera).unwrap();
+            assert_eq!(
+                policy.candidates[exit.candidate_index].position_offset, side.position_offset,
+                "camera {camera}"
+            );
+            // The player goes on looking where the camera looked.
+            assert_eq!(u32::from(exit.packed_yaw), camera * 1024 / 360);
+        }
+    }
+}
+#[test]
+fn the_earlier_of_two_equally_near_exits_is_chosen() {
+    let mut policy = policy();
+    for camera in [0, 180, 360] {
+        assert_eq!(policy.exit(camera).unwrap().candidate_index, 0, "{camera}");
+    }
+    policy.candidates.reverse();
+    for camera in [0, 180, 360] {
+        assert_eq!(policy.exit(camera).unwrap().candidate_index, 0, "{camera}");
+    }
 }
 #[test]
 fn explicit_transform_rotates_model_offsets_and_rejects_invalid_geometry() {

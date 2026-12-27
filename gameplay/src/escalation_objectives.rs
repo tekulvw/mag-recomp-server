@@ -2,17 +2,26 @@
 //!
 //! One [`Point`] is one objective the Escalation rules publish: its 2.12 state,
 //! owner team, controller team and the character acting on it. A point with
-//! hold timings can be captured by any team that does not own it; the team it
-//! is taken from may stop the capture while it runs. A point without timings
+//! hold timings can be captured by any team that does not own it, and either
+//! other team may stop the capture while it runs. A point without timings
 //! (the primary-phase marker, the helicopter forward spawns and the unused
 //! secure-and-hold) only moves when the rules move it.
 //!
 //! The hold follows the same contract as the two-team secure-and-hold
 //! (`domination_objective_runtime`): a capturer must stay on the point (in
 //! contact, alive, the same life) for the activation time; after that the
-//! capture runs on its own until it completes, unless the defender holds the
-//! point for the deactivation time. The two-team type is left untouched: its
-//! owner never changes, here it changes on every capture.
+//! capture runs on its own until it completes, unless a member of another
+//! team holds the point for the deactivation time. When that stop is done:
+//!
+//! - by the point's owner: the capture is over and the owner keeps the point;
+//! - by any other team (every team, on a neutral point): the capture runs on
+//!   as that team's, on its old clock. The first capturers may stop it in
+//!   turn, and because the clock never starts again no exchange of stops can
+//!   keep a point open.
+//!
+//! The owner stays the team from before the capture until a capture
+//! completes. The two-team type is left untouched: its owner never changes,
+//! here it changes on every capture.
 #![cfg_attr(not(test), allow(dead_code))] // Driven by escalation_match_flow; see its notes.
 
 /// No team: the owner of an unowned point, the controller of an untouched one.
@@ -74,12 +83,9 @@ pub struct Timings {
     pub activate_ms: u32,
     /// From the end of that hold until the capture completes.
     pub complete_ms: u32,
-    /// The defender's hold that stops a running capture.
+    /// The hold of another team's member that stops a running capture.
     pub deactivate_ms: u32,
-    /// The capturer's team becomes the owner when its hold ends rather than
-    /// when the capture completes.
-    pub own_on_activation: bool,
-    /// The defender may stop a running capture.
+    /// A running capture may be stopped.
     pub can_deactivate: bool,
 }
 
@@ -87,7 +93,7 @@ pub struct Timings {
 pub enum Action {
     /// Start capturing a point the actor's team does not own.
     Capture,
-    /// Stop a running capture of the actor's team's point.
+    /// Stop another team's running capture.
     Stop,
     /// End the actor's hold (left the trigger, or cancelled).
     Release,
@@ -123,6 +129,7 @@ struct Settled {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Capture {
+    /// The capturer; after a takeover, the character that stopped the last one.
     by: Actor,
     /// What the point was before the capture began.
     before: Settled,
@@ -193,13 +200,13 @@ impl Point {
         }
     }
     /// While a capture runs (Activating, Activated, or Deactivating while
-    /// the team it is taken from stops it): the team that owned the point
-    /// before it began, and the capturing team.
+    /// another team stops it): the team that owns the point, if any, and the
+    /// capturing team.
     pub fn running_capture(&self) -> Option<(Option<u8>, u8)> {
         self.capture.map(|c| (c.before.owner, c.by.team))
     }
     /// The character whose capture is running, while one runs (also while
-    /// the team it is taken from stops it).
+    /// another team stops it).
     pub fn capturer(&self) -> Option<Actor> {
         self.capture.map(|c| c.by)
     }
@@ -277,9 +284,12 @@ impl Point {
                 if !timings.can_deactivate {
                     return Err("escalation_point_stop_disabled");
                 }
-                // Only the team the point is being taken from defends it.
-                if capture.before.owner != Some(actor.team) {
-                    return Err("escalation_point_not_defender");
+                if capture.by.team == actor.team {
+                    return Err("escalation_point_own_capture");
+                }
+                // Due, though not polled yet: a stop now would hold it open.
+                if now_ms >= capture.deadline_ms {
+                    return Err("escalation_point_capture_over");
                 }
                 self.stop = Some(Stop {
                     by: actor,
@@ -289,6 +299,18 @@ impl Point {
                 Ok(self.enter(PointState::Deactivating, Some(actor), now_ms))
             }
             _ => Err("escalation_point_action_disallowed"),
+        }
+    }
+
+    /// Back to the running capture and its capturer. `by` ended a stop.
+    fn resume(&mut self, by: Actor, now_ms: u32) -> Entry {
+        let capturer = self.capture.expect("a stop has a running capture").by;
+        self.stop = None;
+        self.controller = Some(capturer.team);
+        self.actor = capturer.character;
+        Entry {
+            by: Some(by),
+            ..self.enter(PointState::Activated, None, now_ms)
         }
     }
 
@@ -303,17 +325,17 @@ impl Point {
                 self.enter(capture.before.state, Some(capture.by), now_ms)
             }
             PointState::Deactivating => {
-                let stop = self.stop.take().expect("deactivating point has a stop");
-                let capture = self.capture.expect("deactivating point has a capture");
-                self.controller = Some(capture.by.team);
-                self.enter(PointState::Activated, Some(stop.by), now_ms)
+                let stop = self.stop.expect("deactivating point has a stop");
+                self.resume(stop.by, now_ms)
             }
             _ => unreachable!("release without a holder"),
         }
     }
 
     /// The next due change: a holder that is no longer current (dead, left,
-    /// a new life) releases; an expired timer advances the capture.
+    /// a new life) releases; an expired timer advances the capture. A stop's
+    /// end keeps the point for its owner and hands the capture to any other
+    /// team (see the module documentation).
     pub fn poll(&mut self, now_ms: u32, is_current: impl Fn(Actor) -> bool) -> Option<Entry> {
         if let Some(holder) = self.holder()
             && !is_current(holder)
@@ -329,9 +351,6 @@ impl Point {
                 }
                 capture.deadline_ms = now_ms.wrapping_add(timings.complete_ms);
                 let by = capture.by;
-                if timings.own_on_activation {
-                    self.owner = Some(by.team);
-                }
                 Some(self.enter(PointState::Activated, Some(by), now_ms))
             }
             PointState::Activated => {
@@ -349,14 +368,23 @@ impl Point {
                 if now_ms < stop.deadline_ms {
                     return None;
                 }
+                if self.owner != Some(stop.by.team) {
+                    self.capture.as_mut()?.by = stop.by;
+                    return Some(self.resume(stop.by, now_ms));
+                }
                 self.stop = None;
                 self.capture = None;
-                self.owner = Some(stop.by.team);
-                self.controller = Some(stop.by.team);
+                self.controller = self.owner;
                 Some(self.enter(PointState::Deactivated, Some(stop.by), now_ms))
             }
             _ => None,
         }
+    }
+
+    /// Forget the last actor, for a change the rules make that no character
+    /// caused. The next entry carries it; nothing is published for this alone.
+    pub fn clear_actor(&mut self) {
+        self.actor = NO_ACTOR;
     }
 
     /// A change the rules make. Any running hold ends without completing.
@@ -390,7 +418,6 @@ mod tests {
         activate_ms: 3_000,
         complete_ms: 20_000,
         deactivate_ms: 3_000,
-        own_on_activation: true,
         can_deactivate: true,
     };
     fn actor(character: u16, team: u8) -> Actor {
@@ -434,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_neutral_capture_owns_on_activation_and_completes_after_the_hold() {
+    fn a_neutral_capture_stays_unowned_until_it_completes() {
         let mut point = neutral();
         assert_eq!(point.published().owner, NO_TEAM);
         assert_eq!(point.published().controller, NO_TEAM);
@@ -455,7 +482,7 @@ mod tests {
         assert_eq!(point.poll(3_099, always), None);
         let activated = point.poll(3_100, always).unwrap();
         assert_eq!(activated.published.state, PointState::Activated);
-        assert_eq!(activated.published.owner, 2);
+        assert_eq!(activated.published.owner, NO_TEAM);
         // The capture runs on its own: the capturer may leave.
         assert_eq!(point.poll(23_099, |_| false), None);
         let done = point.poll(23_100, |_| false).unwrap();
@@ -487,50 +514,185 @@ mod tests {
         assert_eq!(point.held_by(), Some(0));
     }
 
-    #[test]
-    fn only_the_team_losing_the_point_may_stop_its_capture() {
-        let mut point = Point::new(PointState::Deactivated, Some(0), Some(TIMINGS));
-        let svr = actor(30, 2);
-        point.request(Action::Capture, svr, true, 0).unwrap();
+    /// A point `owner` held (or a neutral one), captured by character 30 of
+    /// team 2 from 0 ms; its hold ended at 3 s, so it completes at 23 s.
+    fn captured_by_team_2(owner: Option<u8>) -> Point {
+        let state = owner.map_or(PointState::Neutral, |_| PointState::Completed);
+        let mut point = Point::new(state, owner, Some(TIMINGS));
+        point
+            .request(Action::Capture, actor(30, 2), true, 0)
+            .unwrap();
         point.poll(3_000, always).unwrap();
-        assert_eq!(
-            point.request(Action::Stop, actor(20, 1), true, 4_000),
-            Err("escalation_point_not_defender")
-        );
-        let valor = actor(10, 0);
-        let stopping = point.request(Action::Stop, valor, true, 4_000).unwrap();
-        assert_eq!(stopping.published.state, PointState::Deactivating);
-        assert_eq!(stopping.published.controller, 0);
-        // Releasing the stop lets the capture run on.
-        let resumed = point.request(Action::Release, valor, true, 5_000).unwrap();
-        assert_eq!(resumed.published.state, PointState::Activated);
-        assert_eq!(resumed.published.controller, 2);
-        point.request(Action::Stop, valor, true, 6_000).unwrap();
-        let defended = point.poll(9_000, always).unwrap();
-        assert_eq!(defended.published.state, PointState::Deactivated);
-        assert_eq!(
-            (defended.published.owner, defended.published.actor),
-            (0, 10)
-        );
-        assert_eq!(point.held_by(), Some(0));
-        // A neutral point has no defender.
-        let mut point = neutral();
-        point.request(Action::Capture, svr, true, 0).unwrap();
-        point.poll(3_000, always).unwrap();
-        assert_eq!(
-            point.request(Action::Stop, valor, true, 3_500),
-            Err("escalation_point_not_defender")
-        );
+        point
     }
 
     #[test]
-    fn a_point_without_own_on_activation_changes_owner_at_completion() {
-        let timings = Timings {
-            own_on_activation: false,
-            complete_ms: 30_000,
-            ..TIMINGS
+    fn the_owner_keeps_its_point_when_it_stops_a_capture() {
+        let mut point = captured_by_team_2(Some(0));
+        let valor = actor(10, 0);
+        let stopping = point.request(Action::Stop, valor, true, 4_000).unwrap();
+        assert_eq!(stopping.published.state, PointState::Deactivating);
+        assert_eq!(
+            (stopping.published.owner, stopping.published.actor),
+            (0, 10)
+        );
+        // Letting go gives the capture back to its capturer, on its old clock.
+        let resumed = point.request(Action::Release, valor, true, 5_000).unwrap();
+        assert_eq!(resumed.published.state, PointState::Activated);
+        assert_eq!((resumed.published.owner, resumed.published.actor), (0, 30));
+        assert_eq!(point.capturer(), Some(actor(30, 2)));
+        assert_eq!(point.timers(), (23_000, 0));
+        point.request(Action::Stop, valor, true, 6_000).unwrap();
+        let defended = point.poll(9_000, always).unwrap();
+        assert_eq!(
+            defended.published,
+            Published {
+                state: PointState::Deactivated,
+                change_time_ms: 9_000,
+                actor: 10,
+                owner: 0,
+                controller: 0,
+            }
+        );
+        assert_eq!(defended.by, Some(valor));
+        assert_eq!(point.held_by(), Some(0));
+        assert_eq!(point.running_capture(), None);
+    }
+
+    #[test]
+    fn a_team_that_does_not_own_the_point_takes_the_capture_over() {
+        for owner in [None, Some(0)] {
+            let mut point = captured_by_team_2(owner);
+            let raven = actor(20, 1);
+            let stopping = point.request(Action::Stop, raven, true, 4_000).unwrap();
+            assert_eq!(stopping.published.state, PointState::Deactivating);
+            assert_eq!(point.timers(), (23_000, 7_000));
+            assert_eq!(point.poll(6_999, always), None);
+            // The capture runs on, now the stopper's, and still ends at 23 s.
+            let taken = point.poll(7_000, always).unwrap();
+            assert_eq!(taken.previous, PointState::Deactivating);
+            assert_eq!(taken.published.state, PointState::Activated);
+            assert_eq!(taken.published.owner, owner.unwrap_or(NO_TEAM));
+            assert_eq!(taken.published.actor, 20);
+            assert_eq!(point.running_capture(), Some((owner, 1)));
+            assert_eq!(point.timers(), (23_000, 0));
+            assert_eq!(point.held_by(), None);
+            // Nobody has to stay at the point.
+            assert_eq!(point.poll(22_999, |_| false), None);
+            let done = point.poll(23_000, |_| false).unwrap();
+            assert_eq!(done.published.state, PointState::Completed);
+            assert_eq!(done.by, Some(raven));
+            assert_eq!(point.held_by(), Some(1));
+        }
+    }
+
+    #[test]
+    fn a_taken_over_capture_can_be_stopped_by_either_other_team() {
+        // The first capturers win it back.
+        let mut point = captured_by_team_2(Some(0));
+        point
+            .request(Action::Stop, actor(20, 1), true, 4_000)
+            .unwrap();
+        point.poll(7_000, always).unwrap();
+        assert_eq!(
+            point.request(Action::Stop, actor(21, 1), true, 7_500),
+            Err("escalation_point_own_capture")
+        );
+        let mut again = point.clone();
+        again
+            .request(Action::Stop, actor(31, 2), true, 8_000)
+            .unwrap();
+        again.poll(11_000, always).unwrap();
+        assert_eq!(again.running_capture(), Some((Some(0), 2)));
+        assert_eq!(again.capturer(), Some(actor(31, 2)));
+        assert_eq!(again.timers(), (23_000, 0));
+        // The owner ends it.
+        point
+            .request(Action::Stop, actor(10, 0), true, 8_000)
+            .unwrap();
+        let defended = point.poll(11_000, always).unwrap();
+        assert_eq!(defended.published.state, PointState::Deactivated);
+        assert_eq!(point.held_by(), Some(0));
+    }
+
+    #[test]
+    fn stops_are_refused_for_the_capturers_and_outside_a_running_capture() {
+        let mut point = captured_by_team_2(None);
+        for character in [30, 31] {
+            assert_eq!(
+                point.request(Action::Stop, actor(character, 2), true, 4_000),
+                Err("escalation_point_own_capture")
+            );
+        }
+        assert_eq!(
+            point.request(Action::Stop, actor(10, 0), false, 4_000),
+            Err("escalation_point_out_of_range")
+        );
+        // A capture whose time is up is over, even before it is polled.
+        assert_eq!(
+            point.request(Action::Stop, actor(10, 0), true, 23_000),
+            Err("escalation_point_capture_over")
+        );
+        // Not during the capturer's own hold, nor while another stop runs.
+        let mut holding = neutral();
+        holding
+            .request(Action::Capture, actor(30, 2), true, 0)
+            .unwrap();
+        assert_eq!(
+            holding.request(Action::Stop, actor(10, 0), true, 1_000),
+            Err("escalation_point_action_disallowed")
+        );
+        point
+            .request(Action::Stop, actor(10, 0), true, 4_000)
+            .unwrap();
+        assert_eq!(
+            point.request(Action::Stop, actor(20, 1), true, 4_500),
+            Err("escalation_point_action_disallowed")
+        );
+        let mut fixed = Point::new(
+            PointState::Neutral,
+            None,
+            Some(Timings {
+                can_deactivate: false,
+                ..TIMINGS
+            }),
+        );
+        fixed
+            .request(Action::Capture, actor(30, 2), true, 0)
+            .unwrap();
+        fixed.poll(3_000, always).unwrap();
+        assert_eq!(
+            fixed.request(Action::Stop, actor(10, 0), true, 4_000),
+            Err("escalation_point_stop_disabled")
+        );
+    }
+
+    /// Teams 0 and 1 stop each other without pause: the capture still ends
+    /// when its own clock runs out, or with the stop running at that moment.
+    #[test]
+    fn teams_stopping_each_other_cannot_keep_a_neutral_point_open() {
+        let mut point = captured_by_team_2(None);
+        let mut now = 3_000;
+        let mut turn = 0;
+        let done = loop {
+            now += 100;
+            assert!(now <= 26_000, "still contested at {now}");
+            if let Some(entry) = point.poll(now, always)
+                && entry.published.state == PointState::Completed
+            {
+                break entry;
+            }
+            let stopper = actor(10 + turn, turn as u8);
+            if point.request(Action::Stop, stopper, true, now).is_ok() {
+                turn = 1 - turn;
+            }
         };
-        let mut point = Point::new(PointState::Deactivated, Some(1), Some(timings));
+        assert_eq!(point.held_by(), Some(done.by.unwrap().team));
+    }
+
+    #[test]
+    fn the_owner_changes_only_when_a_capture_completes() {
+        let mut point = Point::new(PointState::Deactivated, Some(1), Some(TIMINGS));
         point
             .request(Action::Capture, actor(3, 0), true, 0)
             .unwrap();
@@ -539,8 +701,8 @@ mod tests {
             (activated.published.owner, activated.published.controller),
             (1, 0)
         );
-        assert_eq!(point.poll(32_999, always), None);
-        let done = point.poll(33_000, always).unwrap();
+        assert_eq!(point.poll(22_999, always), None);
+        let done = point.poll(23_000, always).unwrap();
         assert_eq!(done.published.owner, 0);
     }
 
