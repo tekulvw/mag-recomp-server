@@ -249,6 +249,9 @@ Test("unanswered gameplay admission requeues or fails, never hangs", LeadershipP
 Test("restarted legacy gameplay worker is reconfigured before admission", LeadershipProgressionChecks.LegacyWorkerRestartReconfigures);
 Test("gameplay bridge deadlines outlast short worker stalls", BridgeDeadlineChecks.Run);
 Test("world stream resumes on the same worker and releases on a restart", LeadershipProgressionChecks.WorldStreamResumeKeepsPlayers);
+Test("world stream that breaks again after every resume releases its players", () => LeadershipProgressionChecks.WorldStreamThatKeepsBreakingReleases(framesBeforeFailure: 0));
+Test("world stream that breaks again a few frames after every resume releases its players", () => LeadershipProgressionChecks.WorldStreamThatKeepsBreakingReleases(framesBeforeFailure: 5));
+Test("world stream breaks apart from each other keep their players", LeadershipProgressionChecks.SeparateWorldStreamBreaksKeepPlayers);
 
 Test("committed loadout selection persistence", LoadoutSelectionChecks.Run);
 

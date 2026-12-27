@@ -97,9 +97,21 @@ replays the frames after that position and continues live, and Medius logs
 
 - the worker refuses the resume with `world_resume_unavailable`, because it is
   another process (a restart) or no longer holds the frames;
-- 20 seconds pass without a resumed stream;
+- the interruption lasts 20 seconds;
 - a frame is out of sequence, misaddressed or malformed, or the worker reports
   `match_not_configured`.
+
+An interruption begins with the first break and ends when a stream has proved
+healthy: with the first frame that arrives 5 seconds or more after that stream's
+acknowledgement. A resume alone does not end it. The worker acknowledges and
+replays without running a world step, and closes the stream at the first step
+that fails, so a world whose steps keep failing accepts every resume and breaks
+again at once. Its players are released at the first break after the 20 seconds,
+or 20 seconds after the first break if the stream is down then; a stream that
+is up is never closed for this. `Gameplay world stream resumed` therefore
+reports `gap_ms` since the first break, and in `breaks` how often the stream
+broke since. After the release Medius subscribes afresh and admission opens
+again, as after any other gap.
 
 Workers and Medius without the capability keep the previous behaviour, and a
 configured worker registry never resumes. The worker produces frames only while
