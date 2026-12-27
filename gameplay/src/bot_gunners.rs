@@ -406,11 +406,22 @@ impl Gunners {
     }
 }
 
+/// What somebody at the gun of a vehicle sees who looks round as a bot would.
+pub(crate) struct Lookout(GunnerState);
+
+impl Lookout {
+    /// Whether there is somebody to shoot at.
+    pub(crate) fn has_target(&self) -> bool {
+        self.0.target.is_some()
+    }
+}
+
 /// A gun with its bot, in one tick.
 struct Post {
     mount: GunMount,
     bot: u16,
     generation: u32,
+    team: u8,
     gun: MountedGun,
 }
 
@@ -429,6 +440,24 @@ struct Tick {
     changed: Vec<GunMount>,
     damage: Vec<weapon_scavenge::CharacterPackets>,
     messages: Vec<OutboundMessage>,
+}
+
+impl Tick {
+    fn new((now, wall): (Duration, u64), (world, map): (u32, &str), policy: Policy) -> Self {
+        Self {
+            now,
+            wall,
+            world,
+            map: map.to_owned(),
+            policy,
+            rays: RAYS_PER_TICK,
+            work: GEOMETRY_WORK_PER_TICK,
+            actors: None,
+            changed: Vec::new(),
+            damage: Vec::new(),
+            messages: Vec::new(),
+        }
+    }
 }
 
 /// What a gunner may do with a sight line.
@@ -537,25 +566,14 @@ impl<W: Write> Engine<W> {
                     mount,
                     bot,
                     generation,
+                    team: self.bot_registry.bots[&bot].target.squad.team(),
                     gun,
                 })
             })
             .collect();
         self.admit_gunners(&posts, now);
 
-        let mut tick = Tick {
-            now,
-            wall,
-            world,
-            map: self.map_name().to_owned(),
-            policy,
-            rays: RAYS_PER_TICK,
-            work: GEOMETRY_WORK_PER_TICK,
-            actors: None,
-            changed: Vec::new(),
-            damage: Vec::new(),
-            messages: Vec::new(),
-        };
+        let mut tick = Tick::new((now, wall), (world, self.map_name()), policy);
         let at = |slot| {
             let post = posts.iter().find(|post| post.mount.slot() == slot);
             post.unwrap()
@@ -701,6 +719,46 @@ impl<W: Write> Engine<W> {
         self.commit_gunner(post, tick, state, shot, blocked)
     }
 
+    /// Look round from the gun of `vehicle` in place of the player who is at it, as
+    /// a bot there would, going on from the look `before`. None if no player is,
+    /// or if no bot could fire it.
+    pub(crate) fn look_out(
+        &self,
+        vehicle: u16,
+        before: Option<Lookout>,
+        now: Duration,
+    ) -> Result<Option<Lookout>, &'static str> {
+        let mut players = self.active.iter().chain(self.peers.values());
+        let gunner = players.find(|actor| {
+            let seat = actor.ground_seat;
+            seat.is_some_and(|seat| seat.vehicle_index == vehicle) && self.is_ground_gunner(actor)
+        });
+        let mount = GunMount::Ground(vehicle);
+        let (Some(gunner), Ok(gun), Some(turret), Some((policy, world))) = (
+            gunner,
+            self.gun_at(mount),
+            self.turret_at(mount),
+            self.gunners_may_fire(now),
+        ) else {
+            return Ok(None);
+        };
+        let post = Post {
+            mount,
+            bot: gunner.reservation.player,
+            generation: 0,
+            team: gunner.team(),
+            gun,
+        };
+        let key = (post.bot, post.generation, turret.version());
+        let state = before.map(|before| before.0);
+        let mut state =
+            state.unwrap_or_else(|| GunnerState::new(key, turret.shown(), &post.gun, now, now));
+        let mut tick = Tick::new((now, 0), (world, self.map_name()), policy);
+        tick.actors = Some(self.bot_shot_actors(world, now)?);
+        self.look(&post, &mut tick, &mut state)?;
+        Ok(Some(Lookout(state)))
+    }
+
     /// Check that the target is still in sight, or find the nearest one that
     /// is. Returns what was in the way.
     fn look(
@@ -710,7 +768,6 @@ impl<W: Write> Engine<W> {
         state: &mut GunnerState,
     ) -> Result<Option<&'static str>, &'static str> {
         let actors = tick.actors.as_deref().unwrap_or_default();
-        let team = self.bot_registry.bots[&post.bot].target.squad.team();
         let mut sight = Sight {
             engine: self,
             world: self.collision_world.as_ref(),
@@ -724,7 +781,7 @@ impl<W: Write> Engine<W> {
         };
         let mut candidates: Vec<_> = actors
             .iter()
-            .filter(|actor| actor.team != team && actor.health > 0 && actor.armor.is_some())
+            .filter(|actor| actor.team != post.team && actor.health > 0 && actor.armor.is_some())
             .filter_map(|actor| {
                 let from = post.gun.muzzle_toward(&tick.policy, actor)?;
                 Some((from, actor))

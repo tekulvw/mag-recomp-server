@@ -24,7 +24,7 @@
 //! goes for where `assault` sends them.
 //!
 //! The crew itself, its walk, its seats and its start are those of `crews`.
-use super::{crews::*, *};
+use super::{calls::Call, crews::*, *};
 use crate::{
     bot_seats::living, character_seats::Count, ground_vehicles::Creation,
     teams::INTERDICTION_GAME_TYPE, vehicle_routes::VehicleKind,
@@ -87,7 +87,9 @@ pub(super) struct Squad {
     /// How many bots it is to have, those on foot nearby included.
     pub(super) bots: usize,
     /// It has set off at least once.
-    off: bool,
+    pub(super) off: bool,
+    /// A player who waits aboard has called it.
+    pub(super) call: Option<Call>,
     /// Where it was going when it turned for its present goal.
     before: Option<Goal>,
     /// Everybody gets out for this reason as soon as it stands.
@@ -377,14 +379,14 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    fn player_has_wheel(&self, vehicle: u16) -> bool {
+    pub(super) fn player_has_wheel(&self, vehicle: u16) -> bool {
         let wheel = self.ground_driver_seat(vehicle).map(|wheel| wheel.seat);
         let mut players = self.ground_occupants(vehicle, Count::PlayersOnly);
         players.any(|holder| Some(holder.seat.number()) == wheel)
     }
 
     /// Whether a player of the squad is aboard.
-    fn squad_rides(&self, vehicle: u16, squad: u16) -> bool {
+    pub(super) fn squad_rides(&self, vehicle: u16, squad: u16) -> bool {
         let mut players = self.ground_occupants(vehicle, Count::PlayersOnly);
         players.any(|holder| holder.squad == squad)
     }
@@ -396,6 +398,7 @@ impl<W: Write> Engine<W> {
         self.forget_lost_vehicles();
         let mut apcs = self.squads_apcs();
         self.note_head_starts(&apcs, now);
+        self.note_waiting(&apcs, now);
         let first = self.bot_vehicles.apcs.first;
         apcs.sort_by_key(|(vehicle, _)| (vehicle.index < first, vehicle.index));
         for (vehicle, squad) in apcs {
@@ -415,10 +418,11 @@ impl<W: Write> Engine<W> {
             let Some(goal) = self.apc_goal(index) else {
                 continue;
             };
+            let called = self.player_calls(vehicle, squad, now);
             let reached = self.bot_vehicles.apcs.reached.get(&index);
             if reached == Some(&(vehicle, goal))
                 || self.is_left(vehicle, goal, now)
-                || self.apc_bots(vehicle, squad, goal) == 0
+                || !called && self.apc_bots(vehicle, squad, goal) == 0
                 || !self.gets_on(index, goal, WORTH_M)
             {
                 continue;
@@ -428,11 +432,16 @@ impl<W: Write> Engine<W> {
                 index: squad,
                 bots: 0,
                 off: false,
+                call: called.then(Call::default),
                 before: None,
                 leaves: None,
                 gunner: None,
             });
-            self.record(crew.receipt("called", now), wall)?;
+            let mut row = crew.receipt("called", now);
+            if called {
+                row["for_player"] = json!(true);
+            }
+            self.record(row, wall)?;
             self.bot_vehicles.crews.insert(index, crew);
         }
         Ok(())
@@ -447,6 +456,8 @@ impl<W: Write> Engine<W> {
         };
         let aboard = self.bots_aboard(index).count();
         let bots = aboard + crew.walking().len() + self.apc_bots(crew.vehicle, squad, crew.goal);
+        let called = crew.wants_a_driver() && self.somebody_comes(crew.vehicle, squad);
+        let bots = bots.max(usize::from(called));
         let players = self.active.iter().chain(self.peers.values());
         let near = players.filter(|actor| {
             actor.squad_catalog.squad_index() == squad
@@ -482,6 +493,12 @@ impl<W: Write> Engine<W> {
             if reached == Some(&(crew.vehicle, crew.goal)) {
                 return self.stay_at_post(crew, looks, now, wall).map(Some);
             }
+        }
+        if !drives
+            && let Some(reason) = self.advance_call(crew, looks, now, wall)?
+            && let Some(squad) = &mut crew.squad
+        {
+            squad.leaves.get_or_insert(reason);
         }
         if looks
             && crew

@@ -68,7 +68,7 @@ impl<W: Write> Engine<W> {
 
     /// Whether nobody threatens this bot now: one that fights stays. Whether it
     /// is free is for [`free_for_crew`] to say.
-    fn may_ride(&self, bot: u16) -> bool {
+    pub(super) fn may_ride(&self, bot: u16) -> bool {
         !self.bot_perception.holds(bot)
     }
 

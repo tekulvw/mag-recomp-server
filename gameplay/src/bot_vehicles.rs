@@ -10,7 +10,7 @@
 //! clear of. Enemies on foot are run over.
 //!
 //! `crews` decides who drives which Escort where, `apcs` the same for a squad's
-//! APC with `assault` for Domination, and `mates` sends the bots that stand in
+//! APC with `assault` for Domination and `calls` for a player who waits in it, and `mates` sends the bots that stand in
 //! the way aside. `aside` keeps an Escort out of the way of a parked APC that is
 //! driven off its road. `blocked` is what becomes of a vehicle that doesn't get on,
 //! `way_back` whether one beside its road can get onto it, and `breaches` which
@@ -49,6 +49,8 @@ mod assault;
 mod blocked;
 #[path = "bot_vehicles_breaches.rs"]
 mod breaches;
+#[path = "bot_vehicles_calls.rs"]
+mod calls;
 #[path = "bot_vehicles_clients.rs"]
 mod clients;
 #[path = "bot_vehicles_crews.rs"]
@@ -194,6 +196,7 @@ pub(crate) struct Vehicles {
     /// The crew that is served first, by vehicle.
     first_crew: u16,
     apcs: apcs::Apcs,
+    calls: calls::Calls,
     /// When the crews next look for bots and roads.
     look_at: Duration,
     /// Until when each vehicle is left to the players near it, and which one it

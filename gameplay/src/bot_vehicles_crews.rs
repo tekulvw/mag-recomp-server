@@ -46,7 +46,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// Bots farther away than this, or with a longer way, are not sent.
 pub(super) const CREW_REACH_M: f64 = 150.;
 /// A bot this near its squad's objective is at it.
-const AT_OBJECTIVE_M: f64 = 30.;
+pub(super) const AT_OBJECTIVE_M: f64 = 30.;
 /// It boards this near the body, or this near the place it was sent to.
 const BOARDS_FROM_M: f64 = 2.;
 const AT_GOAL_M: f64 = 1.5;
@@ -549,6 +549,7 @@ impl<W: Write> Engine<W> {
         let mut row = crew.receipt("over", now);
         row["reason"] = json!(reason);
         self.record(row, wall)?;
+        self.note_call_over(crew, now);
         Ok(false)
     }
 
@@ -963,6 +964,7 @@ impl<W: Write> Engine<W> {
             planned_at: now,
         };
         crew.ways.insert(walker.bot, way);
+        crew.note_sent();
         let ordered = self.ordered_away(walker.bot, crew.goal);
         crew.joined.insert(walker.bot, ordered);
         Ok(!beside)
@@ -979,10 +981,12 @@ impl<W: Write> Engine<W> {
         self.bot_vehicles.unfit.retain(|_, until| now < *until);
         let vehicle = self.current_ground_vehicle(crew.vehicle.index)?;
         let ours = crew.squad.as_ref();
-        let ride = match ours {
-            Some(ours) => Some(self.ride(crew.vehicle, ours.index, crew.goal)?),
-            None => None,
-        };
+        let ride = ours.and_then(|ours| self.ride(crew.vehicle, ours.index, crew.goal));
+        // A player who waits needs one, whether or not the ride is worth it.
+        let called = crew.wants_a_driver();
+        if ours.is_some() && ride.is_none() && !called {
+            return None;
+        }
         let bots = self.bot_registry.bots.iter();
         let mut choices: Vec<_> = bots
             .filter_map(|(&bot, held)| {
@@ -996,9 +1000,12 @@ impl<W: Write> Engine<W> {
                 if ours.is_some_and(other) {
                     return None;
                 }
-                let longest_m = match &ride {
-                    Some(ride) => self.walks_to_ride(ride, bot, at)?,
-                    None => Some(crew.reach()).filter(|reach| away <= *reach)?,
+                let longest_m = match (ours, &ride) {
+                    (Some(ours), _) if called => {
+                        self.walks_to_player(vehicle.position, ours.index, bot, at)?
+                    }
+                    (_, Some(ride)) => self.walks_to_ride(ride, bot, at)?,
+                    _ => Some(crew.reach()).filter(|reach| away <= *reach)?,
                 };
                 let generation = free_for_crew(held)?;
                 let bot = Crew { bot, generation };
@@ -1181,7 +1188,7 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    fn release_walker_of(
+    pub(super) fn release_walker_of(
         &mut self,
         crew: &mut VehicleCrew,
         walker: Crew,
@@ -1444,7 +1451,8 @@ impl<W: Write> Engine<W> {
         };
         let ready = now.saturating_sub(*crew.ready_since.get_or_insert(now));
         let full = crew.places.iter().all(|place| place.duty == Duty::Aboard);
-        if !full && ready < SETS_OFF_AFTER || now < crew.starts_at {
+        let waits = !full && ready < SETS_OFF_AFTER || now < crew.starts_at;
+        if waits || crew.waits_for_a_fight() {
             return Ok(());
         }
         let closed = crew.closed_since;

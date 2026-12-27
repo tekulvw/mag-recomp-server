@@ -606,6 +606,22 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   if less than 60 m of one is left, or if a vehicle stands across every road there that nobody
   drives or is about to drive. An APC that is where it was to go is such a one, though its gunner
   stays in it. It takes a road that leads round such a vehicle if there is one.
+- **A bot comes to drive you if you wait in your squad's APC.** Without this rule nobody might: the
+  squad's bots can start nearer to the fight than the APC. **(not confirmed)** in a real game.
+  - Once the squad's 60 seconds are over and you have been aboard for 10 seconds more, off the
+    wheel, the nearest free bot comes, even if the ride is not worth its walk. Changing to another
+    seat but the wheel does not start the time again. The others come only if it is worth it.
+  - The bot has to be within 200 m, not threatened, arming, repairing or healing, and not within
+    30 m of what the squad fights for. There has to be a road the APC would take anyway.
+  - **It does not drive you out of a fight.** While you are at the gun it gets in, but sets off only
+    10 seconds after your last shot, and when a bot at that gun would have nobody to shoot at. For
+    a passenger it sets off at once. Once under way it does not stop for a fight.
+  - If you take the wheel before the bot is aboard, it goes back to its work. If it is aboard, it
+    rides along. If you get out before it is aboard, it goes back too, unless the ride is worth
+    the rest of its walk. If it is at the wheel by then, it drives off without you.
+  - If it dies or cannot get there, the next one comes 20 seconds later at the earliest.
+  - At the end of the road it gets out like any crew. Nobody drives you on until the squad has
+    somewhere else to go.
 - **Getting in, setting off, giving way and being blocked** are as for an Escort. A bot held up in
   the crowd at the start has 20 seconds instead of 6 before it walks to the post instead, and the
   APC does not wait for it. A side's APCs leave one after the other: behind one that has a crew,
@@ -673,7 +689,7 @@ In the records, `bot_vehicle_crew` has an `event`:
 
 | `event` | |
 |---|---|
-| `called` | the vehicle has a crew from now on; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), `bunker_line` for one in Domination, or `aside` for an APC on an Escort's road |
+| `called` | the vehicle has a crew from now on, with `for_player` if a player who waits in a squad's APC gets a driver; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), `bunker_line` for one in Domination, or `aside` for an APC on an Escort's road |
 | `assigned` | a bot walks to it, with `route_m` |
 | `boarded`, `complete` | a bot got in; all places are filled, `after_ms` it was called |
 | `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended`, a reason of `gives_up` and others |

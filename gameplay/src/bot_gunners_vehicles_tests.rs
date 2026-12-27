@@ -756,6 +756,7 @@ fn a_gun_that_is_gone_is_named_as_what_it_stood_on() {
         mount,
         bot: scene.gunner,
         generation: life(&scene.engine, scene.gunner),
+        team: 0,
         gun,
     };
     let (policy, world) = scene.engine.gunners_may_fire(at(1050)).unwrap();

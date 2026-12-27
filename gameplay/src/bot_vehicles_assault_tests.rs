@@ -7,6 +7,9 @@ use crate::{
     replication::ObjectiveState::{self, *},
 };
 
+#[path = "bot_vehicles_calls_tests.rs"]
+mod calls;
+
 /// The bunker of the lane, whose capture is [`POST`].
 const BUNKER: u16 = 7;
 /// Each objective, where it is and whether it is a structure. The gate is on the

@@ -1852,6 +1852,10 @@ impl<W: Write> Engine<W> {
                             && turret.grant_matches(actor)
                     }));
             if accepts {
+                let before = self.ground_turret(index);
+                if before.is_some_and(|before| turret.fired_since(before)) {
+                    self.note_player_fired(index, now);
+                }
                 self.ground_runtime
                     .as_mut()
                     .expect("qualified ground world")

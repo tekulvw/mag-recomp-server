@@ -448,6 +448,15 @@ impl Runtime {
         fields
     }
 
+    /// Whether the player it is granted to has fired it since it was as `before`:
+    /// the client says after each shot how many rounds are left.
+    pub(crate) fn fired_since(&self, before: &Self) -> bool {
+        let loaded = |turret: &Self| turret.grant.as_ref().and_then(|grant| grant.primary);
+        let same = self.version == before.version;
+        let rounds = loaded(before).zip(loaded(self)).filter(|_| same);
+        rounds.is_some_and(|(before, now)| now.ammo_count < before.ammo_count && !now.reloading)
+    }
+
     fn can_fire(&self, equipped: InventoryItem) -> bool {
         equipped.inventory_update_id == self.version
             && equipped.gear_slot == 0
