@@ -9,7 +9,7 @@
 //! but no longer than [`WALKS_UP_FOR`] once they could board.
 //!
 //! Players come first. An Escort they may drive and are near to is left to them
-//! for [`LEFT_TO_PLAYERS`], once until one of them had its wheel. Whoever drives
+//! for [`LEFT_TO_PLAYERS`], once until one of them has driven it. Whoever drives
 //! it keeps it, with the bots aboard as passengers. While it stands with such a
 //! player beside it or aboard, its driver and its gunner sit in the back,
 //! because a client asks for no seat that is taken.
@@ -29,7 +29,7 @@
 use super::{
     apcs::Squad,
     blocked::FREE_AHEAD_M,
-    players::Company,
+    players::{AtWheel, Company},
     way_back::{ON_ITS_ROAD_M, Place},
     *,
 };
@@ -489,18 +489,8 @@ impl<W: Write> Engine<W> {
             return Ok(stays);
         }
         self.let_called_go(crew, now, wall)?;
-        let players: Vec<_> = self
-            .ground_occupants(index, Count::PlayersOnly)
-            .map(|holder| holder.seat.number())
-            .collect();
-        if players.contains(&wheel) {
-            // When they leave it, it is offered anew.
-            self.bot_vehicles.offers.remove(&index);
-            crew.ready_since = None;
-            crew.closed_since = None;
-            crew.wheel_empty_since = None;
-            self.release_walkers(crew, "player_drives", now, wall)?;
-            self.settle_and_release(crew, now, wall)?;
+        if let Some(at_wheel) = self.at_wheel(index, now) {
+            self.wait_for_player(crew, at_wheel, routes, now, wall)?;
             return Ok(true);
         }
         self.settle_and_release(crew, now, wall)?;
@@ -564,6 +554,38 @@ impl<W: Write> Engine<W> {
             crew.wanted = false;
         }
         Ok(true)
+    }
+
+    /// A player has the wheel. For one who drives or stays there nobody comes.
+    /// Those on their way to one who may only pass through go on, and wait
+    /// outside.
+    fn wait_for_player(
+        &mut self,
+        crew: &mut VehicleCrew,
+        at_wheel: AtWheel,
+        routes: &mut usize,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let index = crew.vehicle.index;
+        crew.ready_since = None;
+        crew.wheel_empty_since = None;
+        if at_wheel == AtWheel::Drives {
+            crew.closed_since = None;
+        } else {
+            self.offer_to_players(crew.vehicle, now);
+        }
+        if let Some(reason) = at_wheel.keeps_bots_away() {
+            self.release_walkers(crew, reason, now, wall)?;
+            return self.settle_and_release(crew, now, wall);
+        }
+        let current = self.current(crew.vehicle);
+        let body = current.zip(self.half_extents(index));
+        let body = body.map(|(current, extents)| road::outline_of(current.pose, extents));
+        match body {
+            Some(body) => self.advance_walkers(crew, &body, (true, false), routes, now, wall),
+            None => Ok(()),
+        }
     }
 
     /// Take a crew apart whose vehicle is gone, delivered, given up or no longer
@@ -1200,6 +1222,36 @@ impl<W: Write> Engine<W> {
             .min_by(|a, b| apart(feet, *a).total_cmp(&apart(feet, *b)))
     }
 
+    /// Where `bot` gets in now: the nearest place right beside the vehicle, or one
+    /// at its ends.
+    pub(super) fn place_beside(
+        &self,
+        vehicle: Key,
+        body: &road::Outline,
+        bot: u16,
+    ) -> Option<CharacterPosition> {
+        let feet = self.bot_registry.bots.get(&bot)?.target.runtime?.position;
+        self.places_on_its_floor(vehicle, feet, f64::INFINITY)
+            .filter(|place| gap(body, flat(*place)) <= BESIDE_IT_M)
+            .min_by(|a, b| apart(feet, *a).total_cmp(&apart(feet, *b)))
+            .or_else(|| self.place_at_an_end(vehicle, body, bot))
+    }
+
+    fn had_a_player_at_the_wheel(&self, vehicle: Key) -> bool {
+        let current = self.current(vehicle);
+        current.is_some_and(|current| current.wheel_taken_ms().is_some())
+    }
+
+    /// Whether people get out of the vehicle at this place where it is now.
+    fn is_exit_now(&self, vehicle: Key, place: CharacterPosition) -> bool {
+        let known = self.current_ground_vehicle(vehicle.index);
+        let policy = known.and_then(|known| known.exit_policy());
+        policy.is_some_and(|policy| {
+            let mut exits = policy.candidate_positions();
+            exits.any(|exit| apart(exit, place) <= AT_PLACE_M)
+        })
+    }
+
     /// Whether `bot` stands right beside the vehicle at the place it was sent to.
     fn is_at_place(
         &self,
@@ -1377,7 +1429,35 @@ impl<W: Write> Engine<W> {
                 self.release_walker_of(crew, walker, reason, now, wall)?;
                 continue;
             }
-            if self.is_beside(crew.vehicle, body, walker.bot, goal) {
+            // It may have rolled on with a player since the bot was sent.
+            let rolled = self.had_a_player_at_the_wheel(crew.vehicle)
+                && !self.bot_vehicles.drives(crew.vehicle.index)
+                && !self.is_exit_now(crew.vehicle, goal);
+            let goal = if rolled {
+                self.place_beside(crew.vehicle, body, walker.bot)
+            } else {
+                Some(goal)
+            };
+            let planned = crew.ways.get(&walker.bot).map(|way| way.planned_at);
+            if let Some(goal) = goal.filter(|_| rolled && *routes > 0)
+                && planned.is_some_and(|at| now.saturating_sub(at) >= PLAN_AGAIN)
+            {
+                *routes -= 1;
+                if let Some(way) = crew.ways.get_mut(&walker.bot) {
+                    way.planned_at = now;
+                }
+                if let Ok((target, route_m)) = self.plan_bot_walk(walker.bot, goal, longest_m, now)
+                {
+                    crew.send_on(walker, goal, route_m, now);
+                    if let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot) {
+                        bot.target = target;
+                    }
+                    continue;
+                }
+            }
+            if let Some(goal) = goal
+                && self.is_beside(crew.vehicle, body, walker.bot, goal)
+            {
                 if let Some(way) = crew.ways.get_mut(&walker.bot) {
                     way.progress_at = now;
                 }
@@ -1432,7 +1512,12 @@ impl<W: Write> Engine<W> {
                 continue;
             }
             let waited = now.saturating_sub(way.planned_at) >= PLAN_AGAIN;
-            if remaining.is_none() && !paused && waited && *routes > 0 {
+            if let Some(goal) = goal
+                && remaining.is_none()
+                && !paused
+                && waited
+                && *routes > 0
+            {
                 *routes -= 1;
                 way.planned_at = now;
                 if let Ok((target, route_m)) = self.plan_bot_walk(walker.bot, goal, longest_m, now)

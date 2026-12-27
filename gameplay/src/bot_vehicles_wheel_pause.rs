@@ -36,6 +36,8 @@ pub(super) struct WheelPause {
     seat: PassengerSeat,
     /// What it asked, to be handled again.
     request: EventInput,
+    /// The throttle its client was told last.
+    throttle: Option<f32>,
     speed: f64,
     asked_at: Duration,
     /// Until when its client may have been sent a place of the vehicle.
@@ -60,6 +62,13 @@ impl Vehicles {
     /// The player whose client is told no place of `vehicle` now.
     pub(super) fn paused_player(&self, vehicle: u16) -> Option<u16> {
         self.pauses.get(&vehicle).map(|pause| pause.player)
+    }
+
+    /// What a player who has waited for the wheel of `vehicle` was told of its
+    /// throttle before that.
+    pub(super) fn told_before_pause(&self, vehicle: u16) -> Option<Option<f32>> {
+        let pause = self.pauses.get(&vehicle).filter(|pause| pause.giving);
+        pause.map(|pause| pause.throttle)
     }
 
     /// The reply about to go out can carry what the 2.12 layer `holds` for a
@@ -141,6 +150,7 @@ impl<W: Write> Engine<W> {
         };
         let trip = &self.bot_vehicles.trips[&vehicle];
         let (key, driver) = (trip.vehicle, trip.driver);
+        let throttle = trip.shown.and_then(|shown| shown.throttle);
         let Some(active) = &mut self.active else {
             return;
         };
@@ -157,6 +167,7 @@ impl<W: Write> Engine<W> {
             life: active.life.damage_health().map(|(life, _)| life),
             seat,
             request,
+            throttle,
             speed,
             asked_at: now,
             told_until: now,

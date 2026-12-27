@@ -4,12 +4,14 @@
 //! `rides`). Bots that start nearer to the fight never do, and a player who sits
 //! at the gun would wait there for good. So once a player of the squad has been
 //! aboard for [`WAITS_FOR`], off the wheel and without a break, the nearest free
-//! bot comes, however little the ride is worth to it. The others go by the rule
+//! bot comes (one who passes through the wheel without driving takes no time off
+//! anybody's), however little the ride is worth to it. The others go by the rule
 //! as ever. The squad's time to itself comes first, and there has to be a road
 //! the APC would take anyway.
 //!
 //! Until it has set off, the crew is there for that player. It is over when they
-//! take the wheel before the bot is aboard, and when the bot doesn't make it. Then
+//! drive or stay at the wheel before the bot is aboard (see `players`), and when
+//! the bot doesn't make it. Then
 //! nobody is called for [`CALLS_AGAIN_AFTER`], nor after one that is lost on the
 //! way. If they get out, it is a crew like any other from then on.
 //!
@@ -22,7 +24,7 @@
 //! start until [`FIGHTS_FOR`] after their last shot, nor while a gunner of the bots
 //! would have somebody to shoot at. The latter holds it for [`HELD_BY_TARGETS`]
 //! after the last shot or after the driver has come, whichever was later.
-use super::{crews::*, *};
+use super::{crews::*, players::AtWheel, *};
 use crate::{
     bot_gunners::{Lookout, Seen},
     character_seats::Count,
@@ -38,6 +40,8 @@ const HELD_BY_TARGETS: Duration = Duration::from_secs(60);
 pub(super) struct Calls {
     /// Since when each player has waited, by vehicle.
     waiting: BTreeMap<(u16, u16), (Key, Duration)>,
+    /// When that was noted last.
+    noted_at: Duration,
     /// When a bot may be called to each vehicle again.
     again_at: BTreeMap<u16, Duration>,
     /// When a player last fired the gun of each vehicle, and who.
@@ -141,28 +145,40 @@ impl<W: Write> Engine<W> {
     /// See who waits in the APC of their squad, and since when.
     pub(super) fn note_waiting(&mut self, apcs: &[(Key, u16)], now: Duration) {
         let mut waiting = BTreeMap::new();
+        let since_last = now.saturating_sub(self.bot_vehicles.calls.noted_at);
         for &(key, squad) in apcs {
             let index = key.index;
+            let wheel = self.ground_driver_seat(index).map(|wheel| wheel.seat);
             let mut riders = self
                 .ground_occupants(index, Count::PlayersOnly)
                 .filter(|holder| holder.squad == squad)
                 .peekable();
             if riders.peek().is_none()
-                || self.player_has_wheel(index)
+                || self.player_drives(index)
                 || self.head_start(index, now).is_some()
                 || self.bot_vehicles.drives(index)
-                || !self.stands(key, now)
             {
                 continue;
             }
+            let stands = self.stands(key, now);
             for holder in riders {
                 let who = (index, holder.character);
+                let at_wheel = Some(holder.seat.number()) == wheel;
                 let before = self.bot_vehicles.calls.waiting.get(&who);
                 let before = before.filter(|(vehicle, _)| *vehicle == key);
-                waiting.insert(who, before.copied().unwrap_or((key, now)));
+                // Nobody has driven it since. Time at the wheel is no waiting, but
+                // it takes nothing off what was before.
+                let since = match before {
+                    Some((_, since)) if at_wheel => *since + since_last,
+                    Some((_, since)) => *since,
+                    None if at_wheel || !stands => continue,
+                    None => now,
+                };
+                waiting.insert(who, (key, since));
             }
         }
         let calls = &mut self.bot_vehicles.calls;
+        calls.noted_at = now;
         calls.waiting = waiting;
         calls.again_at.retain(|_, again_at| now < *again_at);
     }
@@ -248,8 +264,9 @@ impl<W: Write> Engine<W> {
             return Ok(None);
         };
         let aboard = self.bots_aboard(index).count();
-        if aboard == 0 && self.player_has_wheel(index) {
-            return Ok(Some("player_drives"));
+        let at_wheel = self.at_wheel(index, now).filter(|_| aboard == 0);
+        if let Some(reason) = at_wheel.and_then(AtWheel::keeps_bots_away) {
+            return Ok(Some(reason));
         }
         if !self.squad_rides(index, number) {
             self.end_call(crew, number, now, wall)?;

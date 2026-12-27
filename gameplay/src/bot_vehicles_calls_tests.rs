@@ -189,7 +189,7 @@ fn bots_with_something_to_do_do_not_come() {
 }
 
 #[test]
-fn a_player_who_takes_the_wheel_ends_the_call() {
+fn a_player_who_drives_ends_the_call() {
     let (mut engine, bots) = aboard(GUN, &AHEAD);
     nobody_comes(&mut engine, START_MS, CALLED_MS);
     let now = live(&mut engine, CALLED_MS, 500, |engine| {
@@ -199,8 +199,12 @@ fn a_player_who_takes_the_wheel_ends_the_call() {
         feet(engine, bots[0]).x < 195.
     });
     sit(&mut engine, WHEEL);
+    let now = drives_off(&mut engine, OURS, 4., now);
     let now = until(&mut engine, now, 100, |engine| walkers(engine).is_empty());
     assert_eq!(events(&engine, "released")[0]["reason"], "player_drives");
+    let now = until(&mut engine, now, 3000, |engine| {
+        !over(engine, OURS).is_empty()
+    });
     assert_eq!(over(&engine, OURS), ["player_drives"]);
     run(&mut engine, now, now + 30_000, |engine, _| {
         assert!(engine.bot_vehicles.crews.is_empty() && walkers(engine).is_empty());
@@ -621,12 +625,19 @@ fn a_second_player_of_the_squad_gets_no_second_driver() {
     assert_eq!(events(&engine, "assigned").len(), 1);
     live(&mut engine, now, 1000, drives(OURS));
 
-    // A wheel the second one takes ends the call.
+    // A second one who drives ends the call.
     let (mut engine, _) = aboard(GUN, &AHEAD);
     let mate = another(&mut engine, SQUAD);
     let now = on_its_way(&mut engine);
     engine.peers.get_mut(&mate).unwrap().ground_seat = Some(in_seat(OURS, WHEEL));
-    until(&mut engine, now, 500, |engine| walkers(engine).is_empty());
+    let next = engine.peers.remove(&mate).unwrap();
+    let first = engine.active.replace(next).unwrap();
+    engine.peers.insert(first.reservation.id.clone(), first);
+    let now = drives_off(&mut engine, OURS, 4., now);
+    let now = until(&mut engine, now, 500, |engine| walkers(engine).is_empty());
+    until(&mut engine, now, 3000, |engine| {
+        !over(engine, OURS).is_empty()
+    });
     assert_eq!(over(&engine, OURS), ["player_drives"]);
 }
 

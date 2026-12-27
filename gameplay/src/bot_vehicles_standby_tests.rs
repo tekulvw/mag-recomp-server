@@ -3,6 +3,9 @@
 //! where nobody would fetch it.
 use super::*;
 
+#[path = "bot_vehicles_passing_tests.rs"]
+mod passing;
+
 const BACK: u8 = 5;
 const HEAD_START_MS: u64 = 60_000;
 
@@ -163,14 +166,13 @@ fn it_goes_as_soon_as_a_player_drives_off() {
     let (mut engine, bot) = placed_for_player(true, Some(BACK));
     let now = FIRST_MS + 10_000;
     run_all(&mut engine, FIRST_MS, now, |_| {});
-    // A player at the wheel of an APC that stands may still get out again.
+    // A player at the wheel may still get out again until they drive.
     sit(&mut engine, WHEEL);
     run_all(&mut engine, now, now + 5000, |engine| {
         assert!(on_duty(engine, bot))
     });
-    let level = turned([0., 1., 0.], 90.);
-    put_vehicle(&mut engine, OURS, [START + 7., 3., LINE_Z], level);
-    let now = live(&mut engine, now + 5000, 500, |engine| !on_duty(engine, bot));
+    let now = drives_off(&mut engine, OURS, 7., now + 5000);
+    let now = live(&mut engine, now, 500, |engine| !on_duty(engine, bot));
     assert_eq!(went(&engine), ["player_drives"]);
     // It is free, and nobody else is held back.
     run_all(&mut engine, now, now + 5000, |engine| {
@@ -182,7 +184,11 @@ fn it_goes_as_soon_as_a_player_drives_off() {
 #[test]
 fn a_player_who_keeps_the_wheel_needs_no_driver_once_the_head_start_is_over() {
     let (mut engine, bot) = placed_for_player(true, Some(WHEEL));
-    waits_out_the_head_start(&mut engine, bot);
+    // It has driven, but the APC still stands at its start.
+    let now = drives_off(&mut engine, OURS, 4., FIRST_MS);
+    run_all(&mut engine, now, AFTER_HEAD_START, |engine| {
+        assert!(on_duty(engine, bot))
+    });
     live(&mut engine, AFTER_HEAD_START, 2000, |engine| {
         !on_duty(engine, bot)
     });
@@ -441,14 +447,18 @@ fn it_steps_aside_for_an_apc_of_bots_and_comes_back() {
 }
 
 #[test]
-fn only_a_player_at_the_wheel_counts_as_one_who_drives() {
+fn it_keeps_up_with_an_apc_that_nobody_has_driven_from_its_start() {
     let (mut engine, bot) = placed_for_player(true, None);
     let now = FIRST_MS + 5000;
     run_all(&mut engine, FIRST_MS, now, |_| {});
     let level = turned([0., 1., 0.], 90.);
     put_vehicle(&mut engine, OURS, [START + 7., 3., LINE_Z], level);
-    live(&mut engine, now, 500, |engine| !on_duty(engine, bot));
-    assert_eq!(went(&engine), ["apc_left"]);
+    run_all(&mut engine, now, now + 5000, |engine| {
+        assert!(on_duty(engine, bot))
+    });
+    assert!(went(&engine).is_empty());
+    assert_eq!(events(&engine, "follows").len(), 1);
+    assert!(off_the_hull(&engine, bot, OURS) <= 2.);
 }
 
 #[test]

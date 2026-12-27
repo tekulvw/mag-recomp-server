@@ -762,3 +762,26 @@ fn a_first_report_that_comes_too_soon_costs_only_itself() {
     }
     assert_eq!(x(&lab.engine, lab.vehicle), place as f32 / 32.);
 }
+
+/// What the player's client was told of the throttle before the wait counts, not
+/// what the bot did with it while the client was told nothing.
+#[test]
+fn who_drives_on_drives_although_the_bot_has_braked_in_the_wait() {
+    let mut lab = Lab::at_full_speed("100");
+    lab.asks_for_wheel(10);
+    let trip = lab.engine.bot_vehicles.trips.get_mut(&lab.vehicle).unwrap();
+    trip.ends = Some("driver_called");
+    lab.ticks(3);
+    assert_eq!(lab.seat(lab.who), Some(WHEEL));
+    let sequence = lab.actor(lab.who).latest_owner_sequence + 1;
+    let from = x(&lab.engine, lab.vehicle);
+    for n in 0..20u16 {
+        let place = ((from + 0.4 * f32::from(n)) * 32.) as u32;
+        let profile = lab.engine.wire_profile;
+        let report = ground_driver_relay(profile, lab.vehicle, sequence + u32::from(n), place);
+        dispatch(&mut lab.engine, &report, lab.now + 10).unwrap();
+        lab.tick(50);
+    }
+    let runtime = lab.engine.ground_runtime.as_ref().unwrap();
+    assert!(runtime.get(lab.vehicle).unwrap().was_driven());
+}

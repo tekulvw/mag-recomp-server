@@ -216,11 +216,8 @@ fn it_lets_go_when_a_player_drives_off_while_it_walks_up() {
         assert_eq!(walkers(engine), bots);
     });
     engine.active.as_mut().unwrap().ground_seat = Some(in_seat(ESCORT, WHEEL));
-    let level = turned([0., 1., 0.], 90.);
-    put_vehicle(&mut engine, ESCORT, [START + 6., 3., LINE_Z], level);
-    let now = until(&mut engine, now + 500, 100, |engine| {
-        walkers(engine).is_empty()
-    });
+    let now = drives_off(&mut engine, ESCORT, 6., now + 500);
+    let now = until(&mut engine, now, 100, |engine| walkers(engine).is_empty());
     assert_eq!(events(&engine, "released")[0]["reason"], "player_drives");
     assert!(!engine.bot_vehicles.sent(bots[0]));
     run(&mut engine, now, now + 5000, |engine, _| {

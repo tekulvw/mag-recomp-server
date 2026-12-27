@@ -7,8 +7,11 @@
 //! whom it sees like any bot. Then it is the first the APC's crew takes: for a
 //! player who has waited long enough, or because the ride is worth it.
 //!
+//! If the APC rolls away with a player who doesn't drive it, the bot keeps up
+//! with it.
+//!
 //! It goes to fight like the others as soon as a player has driven off or the
-//! APC is lost, when nobody is aboard and no crew is wanted, and
+//! APC is lost or out of its reach, when nobody is aboard and no crew is wanted, and
 //! [`WITHOUT_A_RIDE`] after the players' time in any case, unless a call is held
 //! for it because it is away just then (see `calls`). Nobody takes the place of
 //! one that dies: from then on a driver is called as ever.
@@ -17,6 +20,12 @@ use crate::{bot_crews::free_for_crew, bot_registry::WorldBot};
 
 /// How long it still waits for a ride once the players' time is over.
 const WITHOUT_A_RIDE: Duration = Duration::from_secs(20);
+/// It goes after an APC that has moved farther than this, and looks for a new
+/// place no more often than every so often.
+const ROLLED_M: f64 = 0.5;
+const FOLLOWS_EVERY: Duration = Duration::from_secs(1);
+/// It gives up one it has found no way to for this long.
+const LOSES_IT_AFTER: Duration = Duration::from_secs(5);
 
 pub(super) struct Standby {
     pub(super) bot: Crew,
@@ -25,9 +34,16 @@ pub(super) struct Standby {
     goal: Goal,
     /// Where it stands, and comes back to if it has to step aside.
     place: CharacterPosition,
+    /// Where the APC was when it got that place.
+    apc_at: Option<CharacterPosition>,
+    /// When it looked for a new one last, and since when it finds none.
+    followed_at: Duration,
+    lost_since: Option<Duration>,
     since: Duration,
     /// At the last look a player's call was held for it.
     awaited: bool,
+    /// A player has driven the APC from its start.
+    pub(super) driven_off: bool,
 }
 
 impl Standby {
@@ -54,8 +70,12 @@ impl<W: Write> Engine<W> {
             apc,
             goal,
             place,
+            apc_at: self.current(apc).map(|current| current.pose.position),
+            followed_at: now,
+            lost_since: None,
             since: now,
             awaited: false,
+            driven_off: false,
         };
         let mut row = standby.receipt("stays", now);
         row["position"] = json!(place);
@@ -122,7 +142,7 @@ impl<W: Write> Engine<W> {
     pub(super) fn check_standbys(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
         let over = |standby: &Standby, held: bool| {
             let index = standby.apc.index;
-            let drives = self.player_has_wheel(index);
+            let drives = self.player_drives(index);
             let time = self.players_time(index);
             let until = time.unwrap_or(standby.since + apcs::HEAD_START);
             if let Some(reason) = self.walk_over(standby.bot) {
@@ -131,8 +151,13 @@ impl<W: Write> Engine<W> {
                 Some("vehicle_gone")
             } else if drives && (!self.stands_at_its_start(index) || now >= until) {
                 Some("player_drives")
-            } else if !self.stands_at_its_start(index) {
+            } else if standby.driven_off && !self.stands_at_its_start(index) {
                 Some("apc_left")
+            } else if standby
+                .lost_since
+                .is_some_and(|since| now >= since + LOSES_IT_AFTER)
+            {
+                Some("no_way")
             } else {
                 // If it is back since the last look, the call is made in this one.
                 let awaited = held || standby.awaited;
@@ -147,10 +172,13 @@ impl<W: Write> Engine<W> {
             })
             .collect();
         for (vehicle, held, reason) in looked {
+            let driven = self.player_drives(vehicle);
             if let Some(standby) = self.bot_vehicles.standbys.get_mut(&vehicle) {
                 standby.awaited = held;
+                standby.driven_off &= driven || reason.is_some();
             }
             let Some(reason) = reason else {
+                self.keep_up_with_apc(vehicle, now, wall)?;
                 continue;
             };
             self.release_standby(vehicle, reason, now, wall)?;
@@ -159,6 +187,51 @@ impl<W: Write> Engine<W> {
             }
         }
         Ok(())
+    }
+
+    /// The bot that stands by goes to a new place beside an APC that has moved.
+    fn keep_up_with_apc(
+        &mut self,
+        vehicle: u16,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let Some(standby) = self.bot_vehicles.standbys.get(&vehicle) else {
+            return Ok(());
+        };
+        let (Some(current), Some(extents)) =
+            (self.current(standby.apc), self.half_extents(vehicle))
+        else {
+            return Ok(());
+        };
+        let (bot, at) = (standby.bot, current.pose.position);
+        let moved = standby
+            .apc_at
+            .is_none_or(|before| apart(before, at) > ROLLED_M);
+        if !moved
+            || now < standby.followed_at + FOLLOWS_EVERY
+            || self.bot_vehicles.steps.contains_key(&bot.bot)
+        {
+            return Ok(());
+        }
+        let body = road::outline_of(current.pose, extents);
+        let place = self.place_beside(standby.apc, &body, bot.bot);
+        let way = place.and_then(|place| {
+            let way = self.plan_bot_walk(bot.bot, place, rides::LONGEST_WAY_M, now);
+            way.ok().map(|(target, _)| (place, target))
+        });
+        let mut row = standby.receipt("follows", now);
+        let Some(standby) = self.bot_vehicles.standbys.get_mut(&vehicle) else {
+            return Ok(());
+        };
+        standby.followed_at = now;
+        let Some((place, target)) = way else {
+            standby.lost_since.get_or_insert(now);
+            return Ok(());
+        };
+        (standby.place, standby.apc_at, standby.lost_since) = (place, Some(at), None);
+        row["position"] = json!(place);
+        self.begin_bot_walk(bot, Some(target), row, now, wall)
     }
 
     /// Whether the bot that stands by this APC is out of another vehicle's way

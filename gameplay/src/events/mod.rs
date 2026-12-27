@@ -1746,6 +1746,7 @@ impl<W: Write> Engine<W> {
                 self.revoke_stale_bot_ground_turrets();
                 if let Some((index, _)) = &plan.ground_dynamics_relay {
                     self.carry_bots(*index);
+                    self.note_player_drives(*index);
                 }
                 if let Some(packet) = plan.ground_damage_relay {
                     self.broadcast_ground_packet(packet);

@@ -29,6 +29,8 @@ const GIVES_UP_AT_LAST: Duration = Duration::from_secs(45);
 /// The same for an Escort while the APC ahead is driven aside.
 const WAITS_FOR_ASIDE: Duration = Duration::from_secs(90);
 const LEFT_FOR: Duration = Duration::from_secs(60);
+/// One that has moved so far with a player at the wheel is no longer left.
+const MOVED_M: f64 = 3.;
 /// How long a vehicle that hasn't set off waits for its main road before it
 /// takes another, while the obstacle on that is being broken.
 const OTHER_ROAD_AFTER: Duration = Duration::from_secs(90);
@@ -88,6 +90,8 @@ pub(crate) struct Left {
     vehicle: Key,
     until: Duration,
     pub(super) reason: &'static str,
+    /// Where a player has taken its wheel since.
+    pub(super) taken_at: Option<CharacterPosition>,
 }
 
 /// Whether a vehicle with this rotation leans farther than [`ON_ITS_SIDE_DEG`].
@@ -533,6 +537,7 @@ impl<W: Write> Engine<W> {
             vehicle,
             until: now + LEFT_FOR,
             reason,
+            taken_at: None,
         };
         self.bot_vehicles.left.insert(vehicle.index, left);
         if let Some(crew) = self.bot_vehicles.crews.get_mut(&vehicle.index) {
@@ -542,12 +547,16 @@ impl<W: Write> Engine<W> {
     }
 
     /// Whether bots still leave a vehicle they gave up. Once the time is over
-    /// they come back as soon as they could get it on.
+    /// they come back as soon as they could get it on, and at once when it has
+    /// moved with a player at the wheel, driven or not.
     pub(super) fn is_left(&mut self, vehicle: Key, goal: Goal, now: Duration) -> bool {
         let Some(left) = self.bot_vehicles.left.get(&vehicle.index) else {
             return false;
         };
-        if now < left.until || !self.could_get_on(vehicle, goal) {
+        let at = self.current(vehicle).map(|current| current.pose.position);
+        let moved = left.taken_at.zip(at);
+        let moved = moved.is_some_and(|(before, at)| apart(before, at) >= MOVED_M);
+        if !moved && (now < left.until || !self.could_get_on(vehicle, goal)) {
             return true;
         }
         self.bot_vehicles.left.remove(&vehicle.index);

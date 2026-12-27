@@ -1,0 +1,427 @@
+//! SYNTHETIC: a player who gets in at the wheel, because that is where a client
+//! puts them, and moves on to another seat has not driven the vehicle. Neither
+//! has one with whom it only rolls. Clients report the throttle when it is no
+//! longer what they were told last.
+use super::*;
+
+/// So far in a tick of 50 ms: 1.25 m/s without a hand on the throttle, and 8.75.
+const ROLLS_M: f32 = 1. / 16.;
+const DRIVES_M: f32 = 7. / 16.;
+const FORWARDS: Option<f32> = Some(-1.);
+const RELEASED: Option<f32> = Some(0.);
+
+fn changes_to(engine: &mut World, vehicle: u16, seat: u8, ms: u64) {
+    let refused = ask(engine, &mut Clients::default(), vehicle, seat, ms);
+    assert_eq!((refused, own_seat(engine)), (None, Some(seat)));
+}
+
+/// Tick for so long while the client of the player at the wheel reports. The
+/// throttle is told once. Returns when that was over.
+fn at_wheel(
+    engine: &mut World,
+    from: u64,
+    lasts: u64,
+    (metres, throttle): (f32, Option<f32>),
+    look: impl Fn(&World),
+) -> u64 {
+    let vehicle = engine.active.as_ref().unwrap().ground_seat.unwrap();
+    let mut told = throttle;
+    for ms in (from..from + lasts).step_by(50) {
+        live(engine, ms, 50, |_| true);
+        report(engine, vehicle.vehicle_index, metres, told.take(), ms + 50);
+        look(engine);
+    }
+    from + lasts
+}
+
+/// The player takes the wheel, stays there for so long and goes to the back.
+fn passes(engine: &mut World, vehicle: u16, from: u64, lasts: u64, metres: f32) -> u64 {
+    changes_to(engine, vehicle, WHEEL, from);
+    let left = at_wheel(engine, from, lasts, (metres, None), |_| {});
+    changes_to(engine, vehicle, BACK, left);
+    left
+}
+
+fn driver_of(engine: &World, vehicle: u16) -> Option<u16> {
+    engine.bot_driver(vehicle).map(|driver| driver.bot)
+}
+
+/// `bot` sets off with the APC so long after the bots' first tick, and nobody was
+/// released before.
+fn sets_off(engine: &mut World, bot: u16, from: u64, due: u64) {
+    let off = live(engine, from, 45_000, drives(OURS)) - FIRST_MS;
+    assert!((due - 250..due + 2500).contains(&off), "{off}, not {due}");
+    assert_eq!(driver_of(engine, OURS), Some(bot));
+    assert!(went(engine).is_empty(), "{:#?}", rows(engine));
+}
+
+// ---- The bot that stays by the APC ---------------------------------------
+
+#[test]
+fn passing_through_the_wheel_costs_no_ride() {
+    // From when, how long, and when the 10 s off the wheel are over.
+    let table = [
+        (62_000, 300, 70_300),
+        (62_000, 3000, 73_000),
+        (50_000, 15_000, 75_000),
+    ];
+    for domination in [true, false] {
+        for (from, lasts, due) in table {
+            let (mut engine, bot) = placed_for_player(domination, Some(BACK));
+            run_all(&mut engine, FIRST_MS, FIRST_MS + from, |_| {});
+            let left = passes(&mut engine, OURS, FIRST_MS + from, lasts, 0.);
+            sets_off(&mut engine, bot, left, due);
+        }
+    }
+}
+
+/// The last throttle the clients were told of a vehicle that stands.
+fn last_told(engine: &mut World, throttle: f32, ms: u64) {
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    let (key, pose) = (
+        runtime.get(OURS).unwrap().key,
+        runtime.get(OURS).unwrap().pose,
+    );
+    runtime.drive(key, pose, throttle, false, ms).unwrap();
+}
+
+#[test]
+fn the_bot_keeps_up_with_an_apc_that_rolls_away() {
+    // 6 m, and as far as one rolled in the lab. A throttle left over from the last
+    // driver is not the player's. The road to the bunker line is too short for more.
+    for (lasts, stale) in [(5000, false), (12_000, false), (12_000, true)] {
+        let (mut engine, bot) = placed_for_player(lasts < 6000, Some(BACK));
+        let from = FIRST_MS + 30_000;
+        run_all(&mut engine, FIRST_MS, from, |_| {});
+        if stale {
+            last_told(&mut engine, -1., from);
+        }
+        let start = x(&engine, OURS);
+        changes_to(&mut engine, OURS, WHEEL, from);
+        let left = at_wheel(&mut engine, from, lasts, (ROLLS_M, None), |engine| {
+            assert!(on_duty(engine, bot) && has(0)(engine));
+            assert!(off_the_hull(engine, bot, OURS) < 4.);
+        });
+        assert!(x(&engine, OURS) >= start + 5.);
+        changes_to(&mut engine, OURS, BACK, left);
+        run_all(&mut engine, left, left + 3000, |_| {});
+        let off = off_the_hull(&engine, bot, OURS);
+        assert!((0.4..=2.).contains(&off), "{off}");
+        sets_off(&mut engine, bot, left + 3000, 70_000);
+    }
+}
+
+#[test]
+fn it_goes_to_fight_if_it_cannot_follow_the_apc() {
+    let (mut engine, bot) = placed_for_player(true, None);
+    let now = FIRST_MS + 5000;
+    run_all(&mut engine, FIRST_MS, now, |_| {});
+    // Nobody can walk there.
+    let level = turned([0., 1., 0.], 90.);
+    put_vehicle(&mut engine, OURS, [START, 3., 50.], level);
+    run_all(&mut engine, now, now + 4000, |engine| {
+        assert!(on_duty(engine, bot))
+    });
+    live(&mut engine, now + 4000, 3000, |engine| {
+        !on_duty(engine, bot)
+    });
+    assert_eq!(went(&engine), ["no_way"]);
+}
+
+#[test]
+fn a_touch_of_the_throttle_is_not_a_drive() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let from = FIRST_MS + 62_000;
+    run_all(&mut engine, FIRST_MS, from, |_| {});
+    changes_to(&mut engine, OURS, WHEEL, from);
+    // 1 m with it, and 3 m more without.
+    let now = at_wheel(&mut engine, from, 200, (0.25, FORWARDS), |_| {});
+    let left = at_wheel(&mut engine, now, 2400, (ROLLS_M, RELEASED), |_| {});
+    changes_to(&mut engine, OURS, BACK, left);
+    sets_off(&mut engine, bot, left, 72_600);
+}
+
+#[test]
+fn it_goes_when_the_player_drives_after_rolling() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let from = FIRST_MS + 20_000;
+    run_all(&mut engine, FIRST_MS, from, |_| {});
+    changes_to(&mut engine, OURS, WHEEL, from);
+    let now = at_wheel(&mut engine, from, 6000, (ROLLS_M, None), |engine| {
+        assert!(on_duty(engine, bot))
+    });
+    let now = at_wheel(&mut engine, now, 1000, (DRIVES_M, FORWARDS), |_| {});
+    assert_eq!(went(&engine), ["player_drives"]);
+    assert!(!on_duty(&engine, bot));
+    // Also if they are out again before anybody looks.
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    run_all(&mut engine, FIRST_MS, from, |_| {});
+    changes_to(&mut engine, OURS, WHEEL, from);
+    for n in 1..=20 {
+        let throttle = FORWARDS.filter(|_| n == 1);
+        report(&mut engine, OURS, DRIVES_M, throttle, from + 2 * 50 * n);
+    }
+    let left = from + 2000;
+    changes_to(&mut engine, OURS, BACK, left);
+    live(&mut engine, left.max(now), 500, |engine| {
+        !on_duty(engine, bot)
+    });
+    assert_eq!(went(&engine), ["apc_left"]);
+}
+
+#[test]
+fn it_does_not_wait_for_ever_for_a_player_who_only_sits_at_the_wheel() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let from = FIRST_MS + 40_000;
+    run_all(&mut engine, FIRST_MS, from, |_| {});
+    changes_to(&mut engine, OURS, WHEEL, from);
+    // 20 s after the 60, and it has no seat before.
+    let now = at_wheel(&mut engine, from, 39_500, (0., None), |engine| {
+        assert!(on_duty(engine, bot) && has(0)(engine));
+    });
+    let now = at_wheel(&mut engine, now, 1000, (0., None), |_| {});
+    assert_eq!(went(&engine), ["no_ride"]);
+    at_wheel(&mut engine, now, 20_000, (0., None), |engine| {
+        assert!(has(0)(engine) && walkers(engine).is_empty());
+    });
+}
+
+#[test]
+fn who_waits_in_the_back_waits_no_longer_because_another_passes_through() {
+    // Until when the other one sits at the wheel, and when the APC sets off.
+    for (until, due) in [(67_000, 70_000), (75_000, 75_000)] {
+        let mut engine = with_player(true);
+        let mate = join_on_foot(&mut engine, 90);
+        let own = engine.active.as_ref().unwrap().squad_catalog.clone();
+        engine.peers.get_mut(&mate).unwrap().squad_catalog = own;
+        place_all(&mut engine);
+        let bot = the_one(&engine);
+        engine.peers.get_mut(&mate).unwrap().ground_seat = Some(in_seat(OURS, BACK));
+        sit(&mut engine, 3);
+        let from = FIRST_MS + 64_000;
+        run_all(&mut engine, FIRST_MS, from, |_| {});
+        changes_to(&mut engine, OURS, WHEEL, from);
+        let left = FIRST_MS + until;
+        at_wheel(&mut engine, from, left - from, (0., None), |_| {});
+        let refused = get_out(&mut engine, &mut Clients::default(), OURS, WHEEL, left);
+        assert_eq!((refused, own_seat(&engine)), (None, None));
+        sets_off(&mut engine, bot, left, due);
+    }
+}
+
+// ---- A bot that is on its way --------------------------------------------
+
+/// The one that stood by the APC is dead, and another one is called for the
+/// player. It has walked for 2 s.
+fn on_its_way() -> (World, u16, u64) {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    run_all(&mut engine, FIRST_MS, FIRST_MS + 5000, |_| {});
+    kill(&mut engine, bot, FIRST_MS + 5000);
+    let now = live(&mut engine, FIRST_MS + 5000, 70_000, |engine| {
+        !events(engine, "assigned").is_empty()
+    });
+    let [walker] = walkers(&engine)[..] else {
+        panic!("{:#?}", rows(&engine))
+    };
+    assert_eq!(went(&engine), ["died"]);
+    engine.writer.clear();
+    run_all(&mut engine, now, now + 2000, |_| {});
+    (engine, walker, now + 2000)
+}
+
+#[test]
+fn a_bot_on_its_way_comes_for_a_player_who_passes_through_the_wheel() {
+    let table = [(300, 0.), (3000, 0.), (15_000, 0.), (12_000, ROLLS_M)];
+    for (lasts, metres) in table {
+        let (mut engine, walker, now) = on_its_way();
+        let left = passes(&mut engine, OURS, now, lasts, metres);
+        assert!(went(&engine).is_empty() && walkers(&engine) == [walker]);
+        let there = live(&mut engine, left - 50, 30_000, |engine| {
+            off_the_hull(engine, walker, OURS) <= 2. || drives(OURS)(engine)
+        });
+        // It walks up for 2 s at most.
+        let off = live(&mut engine, there - 50, 4000, drives(OURS));
+        assert_eq!(driver_of(&engine, OURS), Some(walker), "{off}");
+        assert!(went(&engine).is_empty(), "{:#?}", rows(&engine));
+    }
+}
+
+#[test]
+fn a_bot_that_waits_outside_gets_in_when_the_player_makes_room() {
+    let (mut engine, walker, now) = on_its_way();
+    let near = live(&mut engine, now, 30_000, |engine| {
+        off_the_hull(engine, walker, OURS) <= 4.
+    });
+    changes_to(&mut engine, OURS, WHEEL, near);
+    let left = at_wheel(&mut engine, near, 15_000, (0., None), |engine| {
+        assert!(has(0)(engine) && walkers(engine) == [walker]);
+    });
+    changes_to(&mut engine, OURS, BACK, left);
+    live(&mut engine, left, 1500, drives(OURS));
+    assert_eq!(seats(&engine, OURS), [(WHEEL, walker)]);
+}
+
+#[test]
+fn a_bot_that_waits_outside_keeps_up_with_an_apc_that_rolls_away() {
+    let (mut engine, walker, now) = on_its_way();
+    let near = live(&mut engine, now, 30_000, |engine| {
+        off_the_hull(engine, walker, OURS) <= 2.
+    });
+    changes_to(&mut engine, OURS, WHEEL, near);
+    let left = at_wheel(&mut engine, near, 8000, (-ROLLS_M, None), |engine| {
+        assert!(walkers(engine) == [walker] && has(0)(engine));
+        assert!(off_the_hull(engine, walker, OURS) < 4.);
+    });
+    changes_to(&mut engine, OURS, BACK, left);
+    live(&mut engine, left, 5000, drives(OURS));
+    assert_eq!(driver_of(&engine, OURS), Some(walker));
+}
+
+#[test]
+fn a_bot_on_its_way_goes_back_if_the_player_drives_or_stays_at_the_wheel() {
+    let (mut engine, _, now) = on_its_way();
+    changes_to(&mut engine, OURS, WHEEL, now);
+    let now = at_wheel(&mut engine, now, 1000, (DRIVES_M, FORWARDS), |_| {});
+    assert_eq!(went(&engine), ["player_drives"]);
+    // The crew is over when it stands.
+    at_wheel(&mut engine, now, 500, (0., RELEASED), |_| {});
+    assert_eq!(over(&engine, OURS), ["player_drives"]);
+
+    let (mut engine, _, now) = on_its_way();
+    changes_to(&mut engine, OURS, WHEEL, now);
+    let now = at_wheel(&mut engine, now, 19_500, (0., None), |engine| {
+        assert!(went(engine).is_empty())
+    });
+    at_wheel(&mut engine, now, 1000, (0., None), |_| {});
+    assert_eq!(went(&engine), ["player_at_wheel"]);
+    assert_eq!(over(&engine, OURS), ["player_at_wheel"]);
+}
+
+// ---- A bot at the wheel --------------------------------------------------
+
+/// The bot drives its player at full speed.
+fn driven() -> (World, u16, u64) {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let config = engine.v212.unwrap().config();
+    engine.v212 = Some(Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        config.with_wheel_pause(Some("0")).unwrap(),
+    ));
+    let off = live(&mut engine, FIRST_MS, 80_000, drives(OURS));
+    let now = live(&mut engine, off, 6000, |engine| speed(engine, OURS) > 8.5);
+    (engine, bot, now)
+}
+
+#[test]
+fn who_takes_over_a_moving_apc_and_drives_on_has_driven_it() {
+    // The client has nothing to say of a throttle that is as the bot's was.
+    let (mut engine, bot, now) = driven();
+    changes_to(&mut engine, OURS, WHEEL, now);
+    let left = at_wheel(&mut engine, now, 2000, (DRIVES_M, None), |_| {});
+    changes_to(&mut engine, OURS, BACK, left);
+    let took = live(&mut engine, left, 30_000, |engine| {
+        driver_of(engine, OURS).is_some()
+    });
+    assert!((20_000..23_000).contains(&(took - left)), "{}", took - left);
+    assert_eq!(driver_of(&engine, OURS), Some(bot));
+}
+
+#[test]
+fn who_only_passes_through_the_wheel_of_a_moving_apc_is_driven_on() {
+    let (mut engine, bot, now) = driven();
+    changes_to(&mut engine, OURS, WHEEL, now);
+    // It rolls on fast, but the first thing the client says is that nobody has a
+    // hand on the throttle.
+    let left = at_wheel(&mut engine, now, 1000, (0.3125, RELEASED), |_| {});
+    changes_to(&mut engine, OURS, BACK, left);
+    // 10 s after it has set off before, and not 20 after the player was there.
+    let on = live(&mut engine, left, 15_000, drives(OURS)) - left;
+    assert!(on < 8000, "{on}");
+    assert_eq!(driver_of(&engine, OURS), Some(bot));
+}
+
+// ---- Escorts -------------------------------------------------------------
+
+/// A player stands beside an Escort when it is captured. The bots wait beside it
+/// too. The time 4 s later.
+fn at_an_escort() -> (World, u64) {
+    let (engine, _) = camp(&BESIDE);
+    let mut engine = walkable(engine);
+    let beside = [START + 1., FLOOR, LINE_Z + 4.];
+    walk_to(&mut engine, beside, START_MS);
+    let now = START_MS + 4000;
+    run_all(&mut engine, START_MS, now, |_| {});
+    walk_to(&mut engine, beside, now);
+    (engine, now)
+}
+
+fn someone_aboard(engine: &World) -> bool {
+    engine.bots_aboard(ESCORT).next().is_some()
+}
+
+#[test]
+fn the_20_s_with_an_escort_go_on_while_a_player_passes_through() {
+    for lasts in [300, 3000, 15_000] {
+        let (mut engine, from) = at_an_escort();
+        let left = passes(&mut engine, ESCORT, from, lasts, 0.);
+        let took = live(&mut engine, left, 30_000, someone_aboard) - START_MS;
+        assert!((20_000..21_500).contains(&took), "{lasts}: {took}");
+        // One of them because the player has a seat of theirs in the end.
+        assert_eq!(went(&engine), ["place_taken"]);
+    }
+}
+
+#[test]
+fn the_20_s_after_a_drive_go_on_while_a_player_passes_through() {
+    let (mut engine, from) = at_an_escort();
+    changes_to(&mut engine, ESCORT, WHEEL, from);
+    let left = at_wheel(&mut engine, from, 1000, (DRIVES_M, FORWARDS), |_| {});
+    changes_to(&mut engine, ESCORT, BACK, left);
+    run_all(&mut engine, left, left + 8000, |_| {});
+    let again = passes(&mut engine, ESCORT, left + 8000, 1000, 0.);
+    let took = live(&mut engine, again, 30_000, someone_aboard) - left;
+    assert!((20_000..22_500).contains(&took), "{took}");
+}
+
+/// A player gets in at the wheel, does this and goes to the back: whether they
+/// have driven it.
+fn has_driven(engine: &mut World, metres: f32, throttle: Option<f32>) -> bool {
+    changes_to(engine, OURS, WHEEL, FIRST_MS);
+    let left = at_wheel(engine, FIRST_MS, 1000, (metres, throttle), |_| {});
+    changes_to(engine, OURS, BACK, left);
+    let runtime = engine.ground_runtime.as_ref().unwrap();
+    runtime.get(OURS).unwrap().was_driven()
+}
+
+#[test]
+fn it_is_driving_only_with_the_throttle_pressed() {
+    let table = [
+        (DRIVES_M, FORWARDS, true),
+        (-DRIVES_M, Some(1.), true),
+        // Slowly up a slope too.
+        (6. / 32., FORWARDS, true),
+        (DRIVES_M, RELEASED, false),
+        (DRIVES_M, None, false),
+        (0., FORWARDS, false),
+    ];
+    for (metres, throttle, drives) in table {
+        let (mut engine, _) = placed_for_player(true, Some(BACK));
+        let driven = has_driven(&mut engine, metres, throttle);
+        assert_eq!(driven, drives, "{metres} {throttle:?}");
+    }
+}
+
+#[test]
+fn without_a_throttle_in_the_reports_the_speed_decides() {
+    for (metres, drives) in [(DRIVES_M, true), (ROLLS_M, false)] {
+        let (mut engine, _) = placed_for_player(true, Some(BACK));
+        let mut config = engine.v212.unwrap().config();
+        let vehicles = config.indices.vehicles().with_ground_throttle(Some("0"));
+        config.indices = config.indices.with_vehicles(vehicles.unwrap());
+        engine.v212 = Some(Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            config,
+        ));
+        assert_eq!(has_driven(&mut engine, metres, None), drives);
+    }
+}

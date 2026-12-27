@@ -937,6 +937,7 @@ fn a_player_takes_over_and_leaves_and_bots_drive_on_from_there() {
     assert_eq!(seats(&engine, ESCORT).len(), others);
     assert!(seats(&engine, ESCORT).iter().any(|&(_, bot)| bot == driver));
     // It drives a little way and gets out beside it.
+    let left = drives_off(&mut engine, ESCORT, 5., now + 10_100);
     put_vehicle(
         &mut engine,
         ESCORT,
@@ -944,7 +945,6 @@ fn a_player_takes_over_and_leaves_and_bots_drive_on_from_there() {
         turned([0., 1., 0.], 90.),
     );
     engine.active.as_mut().unwrap().ground_seat = None;
-    let left = now + 10_100;
     walk_to(&mut engine, [160., FLOOR, LINE_Z + 15.], left);
     clear(&mut engine);
     let off = until(&mut engine, left, 30_000, drives(ESCORT));
@@ -1057,6 +1057,41 @@ fn reports(engine: &mut World, vehicle: u16, metres: f32, ms: u64) {
     let next = ((x(engine, vehicle) + metres) * 32.).round() as u32;
     let report = ground_driver_relay(engine.wire_profile, vehicle, sequence, next);
     dispatch(engine, &report, ms).unwrap();
+}
+
+/// The client of the player at the wheel says that the vehicle has gone on by so
+/// much, and what became of the throttle.
+fn report(engine: &mut World, vehicle: u16, metres: f32, throttle: Option<f32>, ms: u64) {
+    let mut place = pose(engine, vehicle).position;
+    place.x = ((place.x + metres) * 32.).round() / 32.;
+    let update = OwnerDynamics {
+        index: vehicle,
+        position: Some(place),
+        throttle,
+        ..Default::default()
+    };
+    let profile = engine.wire_profile;
+    let sequence = engine.active.as_ref().unwrap().latest_owner_sequence + 1;
+    let wire = update.encode_relay(profile, ms as u32).unwrap();
+    let wire =
+        replication::multiplayer::for_recipient_with_profile(&wire, sequence, profile).unwrap();
+    dispatch(engine, &wire, ms).unwrap();
+    assert_eq!(pose(engine, vehicle).position.x, place.x);
+}
+
+/// The player at the wheel really drives it, so many metres at 9 m/s. The time
+/// then. One who was only put there takes the wheel first.
+fn drives_off(engine: &mut World, vehicle: u16, metres: f32, from: u64) -> u64 {
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    if runtime.get(vehicle).unwrap().wheel_taken_ms().is_none() {
+        runtime.begin_driver(vehicle, from).unwrap();
+    }
+    let reports = (metres / 0.4375).round() as u64;
+    for n in 1..=reports {
+        let throttle = (n == 1).then_some(-1.);
+        report(engine, vehicle, 0.4375, throttle, from + 50 * n);
+    }
+    from + 50 * reports
 }
 
 /// A player takes the wheel of a vehicle bots drive, and their client reports

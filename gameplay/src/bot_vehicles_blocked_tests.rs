@@ -193,8 +193,8 @@ fn nobody_walks_to_a_blocked_vehicle_again_before_its_road_is_free() {
     });
 }
 
-#[test]
-fn one_a_player_has_driven_is_no_longer_left() {
+/// The Escort is left, and a player is at its wheel. The time.
+fn left_with_a_player_at_the_wheel() -> (World, u64) {
     let (mut engine, bots) = camp(&BESIDE);
     obstruct(&mut engine, 160.);
     let now = until(&mut engine, START_MS, 90_000, |engine| {
@@ -203,7 +203,44 @@ fn one_a_player_has_driven_is_no_longer_left() {
     settle(&mut engine, &bots);
     assert!(engine.bot_vehicles.left.contains_key(&ESCORT));
     player_takes_wheel(&mut engine, ESCORT, now);
-    assert!(!engine.bot_vehicles.left.contains_key(&ESCORT));
+    (engine, now + 50)
+}
+
+fn is_left(engine: &mut World, now: u64) -> bool {
+    let key = engine
+        .ground_runtime
+        .as_ref()
+        .unwrap()
+        .get(ESCORT)
+        .unwrap()
+        .key;
+    let goal = Goal::Delivery(arrival(engine, ESCORT));
+    engine.is_left(key, goal, at(now))
+}
+
+/// The client reports a way back of so many metres in all, 0.5 m each time.
+fn goes_back(engine: &mut World, metres: f32, now: u64) -> u64 {
+    let ticks = (metres / 0.5) as u64;
+    for n in 0..ticks {
+        reports(engine, ESCORT, -0.5, now + 50 * n + 40);
+        run(engine, now + 50 * n, now + 50 * (n + 1), |_, _| {});
+    }
+    now + 50 * ticks
+}
+
+#[test]
+fn one_a_player_has_moved_is_no_longer_left() {
+    // Whether they drove it or it only rolled.
+    let (mut engine, now) = left_with_a_player_at_the_wheel();
+    let now = goes_back(&mut engine, 5., now);
+    assert!(!is_left(&mut engine, now));
+}
+
+#[test]
+fn one_a_player_has_only_sat_in_is_still_left() {
+    let (mut engine, now) = left_with_a_player_at_the_wheel();
+    let now = goes_back(&mut engine, 1., now);
+    assert!(is_left(&mut engine, now));
 }
 
 #[test]

@@ -419,10 +419,8 @@ impl<W: Write> Engine<W> {
         }
         self.bot_vehicles.apcs = noted;
         for &(key, _) in apcs {
-            if self.player_has_wheel(key.index) {
-                // When they leave it, it is offered anew, crew or not.
-                self.bot_vehicles.offers.remove(&key.index);
-            } else if self.head_start(key.index, now).is_some() {
+            // When one who has driven it leaves it, it is offered anew, crew or not.
+            if !self.player_drives(key.index) && self.head_start(key.index, now).is_some() {
                 // The 20 s for who is near it are part of that time.
                 self.offer_to_players(key, now);
             }

@@ -454,7 +454,8 @@ fn a_player_who_has_driven_it_gets_20_s_again_when_they_park_it() {
         stand(&mut engine, bot, [240., FLOOR, 90. + 3. * n as f32]);
     }
     let left = START_MS + 65_000;
-    run(&mut engine, now + 50, left, |engine, _| {
+    let now = drives_off(&mut engine, OURS, 10., now + 100);
+    run(&mut engine, now, left, |engine, _| {
         assert!(engine.bot_vehicles.crews.is_empty());
     });
     let took = parks(&mut engine, &bots, START + 20., left);
@@ -475,7 +476,8 @@ fn a_player_who_has_driven_it_from_the_post_gets_20_s_again() {
     let now = until(&mut engine, now, 1000, has(1));
     player_takes_wheel(&mut engine, OURS, now);
     let left = now + 10_000;
-    run(&mut engine, now + 50, left, |_, _| {});
+    let now = drives_off(&mut engine, OURS, 10., now + 100);
+    run(&mut engine, now, left, |_, _| {});
     work_on(&mut engine, BESIDE_ROAD);
     let took = parks(&mut engine, &bots, START + 2., left);
     assert!((20_000..23_000).contains(&(took - left)), "{}", took - left);
