@@ -2,11 +2,11 @@
 //!
 //! When a trip waits for a teammate, the free bots its body would touch within
 //! [`CLEARS_M`] are sent to the nearest place beside the road, wait there until
-//! it has passed, and go back to their work. Players are never moved, and
-//! neither is a bot that arms, defuses, repairs or does anything else a crew
-//! must not take it from.
+//! it has passed, and go back to their work, or to the APC they stand by.
+//! Players are never moved, and neither is a bot that arms, defuses, repairs or
+//! does anything else a crew must not take it from.
 use super::{crews::*, *};
-use crate::{bot_crews::free_for_crew, vehicle_contacts::InTheWay};
+use crate::vehicle_contacts::InTheWay;
 
 /// How far ahead the road is cleared.
 const CLEARS_M: f64 = 15.;
@@ -54,6 +54,9 @@ impl<W: Write> Engine<W> {
             .collect();
         for bot in over {
             self.bot_vehicles.steps.remove(&bot.bot);
+            if self.walk_over(bot).is_none() && self.back_to_its_apc(bot, now) {
+                continue;
+            }
             self.bot_vehicles.unfit.insert(bot, now + RESTS);
             self.release_walker(bot, now);
         }
@@ -124,7 +127,7 @@ impl<W: Write> Engine<W> {
                 let held = self.bot_registry.bots.get(&person.character)?;
                 let bot = Crew {
                     bot: person.character,
-                    generation: free_for_crew(held)?,
+                    generation: self.may_step_aside(person.character, held)?,
                 };
                 let rests = self.bot_vehicles.unfit.get(&bot);
                 let at = held.target.runtime?.position;

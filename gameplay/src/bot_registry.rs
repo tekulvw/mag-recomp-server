@@ -2584,7 +2584,7 @@ impl<W: Write> Engine<W> {
                                 "precommit_passage_retreat",
                             _ if bot.target.registry_ground_recovery() => "mesh_recovery",
                             _ if bot.resupply_seek.is_some() => "resupply",
-                            _ if bot.crew_walk && self.bot_vehicles.sent(id) => "vehicle",
+                            _ if bot.crew_walk && self.bot_vehicles.has(id) => "vehicle",
                             _ if bot.crew_walk => "bunker_gun",
                             _ if bot.traffic_yield.is_some() => "traffic_yield",
                             _ if bot.drop_holding_goal.is_some() => "drop_holding",

@@ -18,10 +18,12 @@ use crate::{bot_crews::free_for_crew, bot_registry::WorldBot};
 const WITHOUT_A_RIDE: Duration = Duration::from_secs(20);
 
 pub(super) struct Standby {
-    bot: Crew,
+    pub(super) bot: Crew,
     apc: Key,
     /// Where the APC was to go then, for the records.
     goal: Goal,
+    /// Where it stands, and comes back to if it has to step aside.
+    place: CharacterPosition,
     since: Duration,
 }
 
@@ -40,7 +42,7 @@ impl<W: Write> Engine<W> {
         &mut self,
         (apc, goal): (Key, Goal),
         bot: Crew,
-        place: CharacterPosition,
+        (place, clear_of): (CharacterPosition, &'static str),
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
@@ -48,10 +50,12 @@ impl<W: Write> Engine<W> {
             bot,
             apc,
             goal,
+            place,
             since: now,
         };
         let mut row = standby.receipt("stays", now);
         row["position"] = json!(place);
+        row["clear_of"] = json!(clear_of);
         self.record(row, wall)?;
         self.bot_vehicles.standbys.insert(apc.index, standby);
         Ok(())
@@ -59,21 +63,48 @@ impl<W: Write> Engine<W> {
 
     /// Whether this bot waits beside some APC.
     pub(super) fn stands_by(&self, bot: u16) -> bool {
+        self.bot_vehicles.stands_by(bot)
+    }
+
+    /// The life of a bot that may be sent out of a vehicle's way: one that is
+    /// free, or one that stands by.
+    pub(super) fn may_step_aside(&self, bot: u16, held: &WorldBot) -> Option<u32> {
         let mut all = self.bot_vehicles.standbys.values();
-        all.any(|standby| standby.bot.bot == bot)
+        self.free_or_standby(all.find(|standby| standby.bot.bot == bot), held)
+    }
+
+    fn free_or_standby(&self, standby: Option<&Standby>, held: &WorldBot) -> Option<u32> {
+        let Some(standby) = standby else {
+            return free_for_crew(held);
+        };
+        let steps = self.bot_vehicles.steps.contains_key(&standby.bot.bot);
+        let waits = !steps && self.walk_over(standby.bot).is_none();
+        waits.then_some(standby.bot.generation)
+    }
+
+    /// A vehicle has passed for which this bot stepped aside. If it stands by an
+    /// APC, it goes back there, or stays where it is without a way. Returns
+    /// whether it does.
+    pub(super) fn back_to_its_apc(&mut self, bot: Crew, now: Duration) -> bool {
+        let mut all = self.bot_vehicles.standbys.values();
+        let Some(place) = all.find(|standby| standby.bot == bot).map(|own| own.place) else {
+            return false;
+        };
+        let way = self.plan_bot_walk(bot.bot, place, rides::LONGEST_WAY_M, now);
+        if let Some(held) = self.bot_registry.bots.get_mut(&bot.bot) {
+            match way {
+                Ok((target, _)) => held.target = target,
+                Err(_) => held.target.stop_registry_move(),
+            }
+        }
+        true
     }
 
     /// The life of a bot that this vehicle's crew may have: one that is free, or
     /// the one that waits beside it.
     pub(super) fn free_for_ride(&self, vehicle: u16, bot: u16, held: &WorldBot) -> Option<u32> {
         let standby = self.bot_vehicles.standbys.get(&vehicle);
-        match standby.filter(|standby| standby.bot.bot == bot) {
-            Some(standby) => {
-                let waits = self.walk_over(standby.bot).is_none();
-                waits.then_some(standby.bot.generation)
-            }
-            None => free_for_crew(held),
-        }
+        self.free_or_standby(standby.filter(|standby| standby.bot.bot == bot), held)
     }
 
     /// `bot` is in a crew now, if it stood by.
@@ -94,8 +125,10 @@ impl<W: Write> Engine<W> {
                 Some(reason)
             } else if self.current(standby.apc).is_none() {
                 Some("vehicle_gone")
-            } else if !self.stands_at_its_start(index) || drives && now >= until {
+            } else if drives && (!self.stands_at_its_start(index) || now >= until) {
                 Some("player_drives")
+            } else if !self.stands_at_its_start(index) {
+                Some("apc_left")
             } else {
                 (now >= until + WITHOUT_A_RIDE).then_some("no_ride")
             }
@@ -119,7 +152,8 @@ impl<W: Write> Engine<W> {
     }
 
     /// The APC is to have no crew now, though its players' time is over. Whoever
-    /// stands by goes, unless a player is aboard who may still get a ride.
+    /// stands by goes, unless a player is aboard who may still get a ride, or it
+    /// is out of another vehicle's way for the moment and can't take the APC.
     pub(super) fn standby_not_needed(
         &mut self,
         vehicle: u16,
@@ -127,7 +161,13 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        if self.waits_for_a_rider(vehicle, squad) {
+        let standby = self.bot_vehicles.standbys.get(&vehicle);
+        let steps = standby.is_some_and(|standby| {
+            let steps = &self.bot_vehicles.steps;
+            let unfit = &self.bot_vehicles.unfit;
+            steps.contains_key(&standby.bot.bot) || unfit.contains_key(&standby.bot)
+        });
+        if steps || self.waits_for_a_rider(vehicle, squad) {
             return Ok(());
         }
         self.release_standby(vehicle, "not_needed", now, wall)
@@ -162,6 +202,7 @@ impl<W: Write> Engine<W> {
         row["reason"] = json!(reason);
         self.record(row, wall)?;
         self.bot_vehicles.standbys.remove(&vehicle);
+        self.bot_vehicles.steps.remove(&bot.bot);
         self.release_walker(bot, now);
         Ok(())
     }

@@ -241,8 +241,19 @@ impl Vehicles {
         self.trips.contains_key(&vehicle) || self.starting.iter().any(|s| s.vehicle == vehicle)
     }
 
-    /// Whether a bot walks to a vehicle, or out of its way. One that stands by
-    /// goes nowhere.
+    /// Whether a bot has a duty at a vehicle: it is sent somewhere for it, or
+    /// stands by an APC.
+    pub(crate) fn has(&self, bot: u16) -> bool {
+        self.sent(bot) || self.stands_by(bot)
+    }
+
+    /// Whether this bot waits beside some APC.
+    fn stands_by(&self, bot: u16) -> bool {
+        let mut all = self.standbys.values();
+        all.any(|standby| standby.bot.bot == bot)
+    }
+
+    /// Whether a bot walks to a vehicle, or out of its way.
     pub(crate) fn sent(&self, bot: u16) -> bool {
         self.steps.contains_key(&bot) || self.crews.values().any(|crew| crew.expects(bot))
     }

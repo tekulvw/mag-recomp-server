@@ -303,24 +303,31 @@ fn without_room_or_a_road_the_squad_starts_as_ever() {
     everybody_starts_normally(&engine, Some("not_operational"));
 }
 
-#[test]
-fn it_stands_in_the_way_of_no_apc_however_far_that_has_driven() {
-    // The second one stands 50 m behind. Its road comes past close to the first
-    // one, 45 m on, on the side where people are put first.
+/// The second APC stands 50 m behind, and its roads come past the first one, 45 m
+/// on, this far beside it. That one's own road curves to the other side at once.
+/// The bots of the second one's squad start with it.
+fn passed_by(beside: &[f32]) -> World {
     let mut engine = two_apcs(8., 0.);
-    let z = LINE_Z - 4.;
     let level = turned([0., 1., 0.], 90.);
+    let z = LINE_Z + beside[0];
     bring(&mut engine, 20, [START - 50., 3., z], level);
-    let mut far = road_of_second(0, 0., 0.);
-    far["points"] = points(START - 50., LINE_END, z);
-    // And its own curves to the other side at once.
+    let mut all: Vec<_> = beside
+        .iter()
+        .enumerate()
+        .map(|(n, over)| {
+            let mut far = road_of_second(n as u8, 0., 0.);
+            far["points"] = points(START - 50., LINE_END, LINE_Z + over);
+            far
+        })
+        .collect();
     let mut own = to_line(0, LINE_END);
     own["points"] = json!(
         (0..=18)
             .map(|n| [START + 4. * n as f32, FLOOR, LINE_Z + 0.4 * n as f32])
             .collect::<Vec<_>>()
     );
-    roads(&mut engine, vec![own, far]);
+    all.push(own);
+    roads(&mut engine, all);
     let mine = spawns_of(
         &engine,
         SQUAD,
@@ -332,19 +339,114 @@ fn it_stands_in_the_way_of_no_apc_however_far_that_has_driven() {
         ],
     );
     engine.active.as_mut().unwrap().squad_catalog = Arc::new(mine);
-    place_all(&mut engine);
-    let bot = the_one(&engine);
-    let at = here(&engine, bot);
+    engine
+}
+
+/// The least distance of a place from all that drives on a vehicle's roads from
+/// here to there, in metres along them.
+fn off_the_roads(engine: &World, at: CharacterPosition, vehicle: u16, part: [usize; 2]) -> f64 {
     let routes = engine.vehicle_routes.as_ref().unwrap();
-    for road in routes.all() {
+    let mut least = f64::INFINITY;
+    for road in routes.of(vehicle) {
         let track = engine.track(road).unwrap();
-        for n in 0..(2. * track.length()) as usize {
+        for n in 2 * part[0]..2 * part[1].min(track.length() as usize) {
             let body =
                 crate::bot_vehicles::crews::outline_on(&track, n as f64 / 2., road.half_extents);
-            let off = gap(&body, [at.x.into(), at.z.into()]);
-            assert!(off >= 0.75, "{} at {n}: {off}", road.name);
+            least = least.min(gap(&body, [at.x.into(), at.z.into()]));
         }
     }
+    least
+}
+
+#[test]
+fn it_stands_in_the_way_of_no_apc_however_far_that_has_driven() {
+    let mut engine = passed_by(&[-4.]);
+    place_all(&mut engine);
+    let at = here(&engine, the_one(&engine));
+    for vehicle in [OURS, 20] {
+        let off = off_the_roads(&engine, at, vehicle, [0, 1000]);
+        assert!(off >= 0.75, "{vehicle}: {off}");
+    }
+    let row = &events(&engine, "stays")[0];
+    assert_eq!(row["clear_of"], "every_road");
+}
+
+/// Roads of the other APC on both sides of ours and over it leave no place clear.
+const ALL_OVER: [f32; 3] = [-3.4, 3.4, 0.];
+
+#[test]
+fn without_a_place_off_every_road_it_keeps_clear_of_those_who_leave() {
+    let mut engine = passed_by(&ALL_OVER);
+    place_all(&mut engine);
+    let at = here(&engine, the_one(&engine));
+    assert!(off_the_roads(&engine, at, 20, [0, 1000]) < 0.5);
+    assert!(off_the_roads(&engine, at, 20, [0, 38]) >= 0.75);
+    assert!(off_the_roads(&engine, at, OURS, [0, 38]) >= 0.75);
+    let row = &events(&engine, "stays")[0];
+    assert_eq!(row["clear_of"], "first_metres");
+}
+
+#[test]
+fn it_steps_aside_for_an_apc_of_bots_and_comes_back() {
+    let mut engine = passed_by(&ALL_OVER);
+    place_all(&mut engine);
+    let bot = the_one(&engine);
+    let place = here(&engine, bot);
+    // The road it stands on is the only one the other APC has.
+    let routes = engine.vehicle_routes.as_ref().unwrap();
+    let mut kept: Vec<_> = routes.all().map(|road| road.name.clone()).collect();
+    kept.sort();
+    let off = |over: f32| f64::from((place.z - LINE_Z - over).abs());
+    let over = ALL_OVER
+        .into_iter()
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)));
+    let mut far = road_of_second(0, 0., 0.);
+    far["points"] = points(START - 50., LINE_END, LINE_Z + over.unwrap());
+    roads(&mut engine, vec![to_line(0, LINE_END), far]);
+    let aside = live(&mut engine, FIRST_MS, 20_000, |engine| {
+        !events(engine, "steps_aside").is_empty()
+    });
+    assert_eq!(events(&engine, "steps_aside")[0]["object_index"], bot);
+    let passed = live(&mut engine, aside, 20_000, |engine| {
+        x(engine, 20) > START + 12.
+    });
+    let back = live(&mut engine, passed, 10_000, |engine| {
+        let at = here(engine, bot);
+        (at.x - place.x).hypot(at.z - place.z) < 0.6
+    });
+    assert!(on_duty(&engine, bot) && went(&engine).is_empty());
+    assert!(records(&engine, "bot_run_over").is_empty());
+    let walked = String::from_utf8_lossy(&engine.writer).into_owned();
+    let walked = walked
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let walked: Vec<_> = walked
+        .filter(|row| row["object_index"] == bot && row.get("movement_purpose").is_some())
+        .filter(|row| row["timestamp_ms"].as_u64().is_none_or(|ms| ms > FIRST_MS))
+        .collect();
+    assert!(
+        walked
+            .iter()
+            .all(|row| row["movement_purpose"] == "vehicle"),
+        "{walked:#?}"
+    );
+    // It is still there for its player.
+    sit(&mut engine, BACK);
+    live(&mut engine, back, 75_000, |engine| {
+        engine.bot_driver(OURS).is_some()
+    });
+    assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
+}
+
+#[test]
+fn only_a_player_at_the_wheel_counts_as_one_who_drives() {
+    let (mut engine, bot) = placed_for_player(true, None);
+    let now = FIRST_MS + 5000;
+    run_all(&mut engine, FIRST_MS, now, |_| {});
+    let level = turned([0., 1., 0.], 90.);
+    put_vehicle(&mut engine, OURS, [START + 7., 3., LINE_Z], level);
+    live(&mut engine, now, 500, |engine| !on_duty(engine, bot));
+    assert_eq!(went(&engine), ["apc_left"]);
 }
 
 #[test]

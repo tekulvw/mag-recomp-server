@@ -336,8 +336,10 @@ impl<W: Write> Engine<W> {
         let Some(around) = around else {
             return Ok(Err(NoStart::NoRoom));
         };
+        let mut clear_of = "every_road";
         let mut found = self.places_beside(vehicle, 1, around, Suits::OffEveryRoad);
         if !matches!(&found, Ok((places, _)) if !places.is_empty()) {
+            clear_of = "first_metres";
             found = self.places_beside(vehicle, 1, around, Suits::OutOfTheWay);
         }
         let (place, yaw) = match found {
@@ -348,7 +350,7 @@ impl<W: Write> Engine<W> {
             Err(code) => return Ok(Err(NoStart::Failed(code))),
         };
         around.taken.push(place);
-        self.stand_by((vehicle, goal), bot, place, now, wall)?;
+        self.stand_by((vehicle, goal), bot, (place, clear_of), now, wall)?;
         self.start_on_duty(bot, Some((place, yaw)), actors, now)?;
         Ok(Ok(1))
     }
