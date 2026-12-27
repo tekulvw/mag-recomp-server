@@ -95,6 +95,64 @@ internal static partial class LeadershipProgressionChecks
         }
     });
 
+    /// <summary>A worker whose world step keeps failing accepts every resume and breaks the stream again.
+    /// Those reconnects are one interruption: its grace period ends and the players are released. The
+    /// world then opens again under the ordinary rules, as after any other lost stream.</summary>
+    /// <param name="framesBeforeFailure">Live frames each stream still delivers before the next failure.</param>
+    public static void WorldStreamThatKeepsBreakingReleases(int framesBeforeFailure) => WithLegacyWorld(DrainCapabilities, async (host, gameplay, join) =>
+    {
+        var grace = TimeSpan.FromSeconds(6);
+        typeof(LocalDmeHost).GetField("_worldStreamResumeGrace", HostInternals)!.SetValue(host, grace);
+        Check((await join()).Result == 0, "Synthetic admission failed");
+        await WaitUntil(() => Position(host) >= 2);
+        var reservation = OnlyReservation(host);
+        int Resumes() => gameplay.Requests("subscribe_world").Count(r => r["resume"] != null);
+
+        var broken = System.Diagnostics.Stopwatch.StartNew();
+        gameplay.FailStepsAfter = framesBeforeFailure;
+        while (LiveReservations(host) > 0 && broken.Elapsed < 3 * grace) await Task.Delay(25);
+        Check(LiveReservations(host) == 0, $"A stream that broke after each of {Resumes()} resumes kept its players past the grace period");
+        Check(broken.Elapsed >= grace, "The players were released before the grace period ended");
+        Check(Resumes() >= 1 && gameplay.Refusals == 0, "The stream never resumed before its players were released");
+        Check((string)reservation.GetType().GetField("ReleaseReason")!.GetValue(reservation)! == "world_stream_gap",
+            "The players were not released as after a lost stream");
+        await WaitUntil(() => gameplay.Count("release") == 1);
+        Check(host.World.Clients.Count == 0, "A released player kept its game connection");
+
+        gameplay.FailStepsAfter = null;
+        Check(await Opens(host) && (await join()).Result == 0, "The world stayed closed after its worker recovered");
+        // The next interruption has the whole grace period again.
+        int resumes = Resumes();
+        gameplay.DropStream(lostFrames: 1);
+        await WaitUntil(() => Resumes() > resumes && host.IsReady);
+        Check(LiveReservations(host) == 1 && gameplay.Count("release") == 1, "The next short interruption released its players");
+    });
+
+    /// <summary>Short interruptions, each followed by a stream that proved healthy, are separate: together
+    /// they may outlast the grace period.</summary>
+    public static void SeparateWorldStreamBreaksKeepPlayers() => WithLegacyWorld(DrainCapabilities, async (host, gameplay, join) =>
+    {
+        var grace = TimeSpan.FromSeconds(6);
+        var proven = TimeSpan.FromMilliseconds(500);
+        typeof(LocalDmeHost).GetField("_worldStreamResumeGrace", HostInternals)!.SetValue(host, grace);
+        typeof(LocalDmeHost).GetField("_worldStreamProvenAfter", HostInternals)!.SetValue(host, proven);
+        Check((await join()).Result == 0, "Synthetic admission failed");
+        await WaitUntil(() => Position(host) >= 2);
+        var first = System.Diagnostics.Stopwatch.StartNew();
+        for (int breaks = 0; breaks < 4 || first.Elapsed < 1.5 * grace; breaks++)
+        {
+            int subscriptions = gameplay.Count("subscribe_world");
+            gameplay.DropStream(lostFrames: 1);
+            await WaitUntil(() => gameplay.Count("subscribe_world") > subscriptions && host.IsReady);
+            // The stream is acknowledged, so a frame routed after this wait proves it healthy.
+            await Task.Delay(proven);
+            ulong position = Position(host);
+            await WaitUntil(() => Position(host) > position + 1);
+            Check(LiveReservations(host) == 1 && gameplay.Count("release") == 0,
+                $"Interruption {breaks + 1}, after a healthy stream, released its players");
+        }
+    });
+
     static ulong Position(LocalDmeHost host)
     {
         var position = (GameplayWorldStreamPosition)typeof(LocalDmeHost).GetField("_worldStreamPosition", HostInternals)!.GetValue(host);
@@ -165,6 +223,11 @@ internal static partial class LeadershipProgressionChecks
         public Task ReleasesAnswered = Task.CompletedTask;
         /// <summary>A configuration takes effect and is answered once this completes.</summary>
         public Task ConfigurationAnswered = Task.CompletedTask;
+        /// <summary>The world step fails after this many frames on each stream, and the worker closes that
+        /// stream; it still answers everything else. Null: steps never fail.</summary>
+        public int? FailStepsAfter { get { lock (_gate) return _failStepsAfter; } set { lock (_gate) _failStepsAfter = value; } }
+        private int? _failStepsAfter;
+        private int _framesOnStream;
         /// <summary>No process is listening: every connection closes unanswered.</summary>
         public volatile bool Offline;
 
@@ -258,6 +321,12 @@ internal static partial class LeadershipProgressionChecks
                     try
                     {
                         if (_subscriber == null) continue; // Frames are produced only while subscribed.
+                        if (FailStepsAfter is int frames && _framesOnStream++ >= frames)
+                        {
+                            _subscription?.Cancel();
+                            _subscriber = null;
+                            continue;
+                        }
                         var line = Journal().Replace("\"journal\"", "\"" + _subscriberId + "\"");
                         try { await _subscriber.WriteLineAsync(line.AsMemory(), _stop.Token); }
                         catch (IOException) { _subscriber = null; }
@@ -402,6 +471,7 @@ internal static partial class LeadershipProgressionChecks
                 _subscription = ended = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                 _subscriber = writer;
                 _subscriberId = id;
+                _framesOnStream = 0;
             }
             finally { _stream.Release(); }
             // Hold the connection until the stream is dropped or the worker stops.

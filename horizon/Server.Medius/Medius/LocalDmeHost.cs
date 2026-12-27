@@ -90,10 +90,23 @@ namespace Server.Medius
         bool _workerDraining;
         GameplayWorldStreamPosition _worldStreamPosition;
         bool _worldStreamResuming;
+        // One interruption lasts from its first break until a stream has proved healthy, however many
+        // resumes break again in between: the grace period runs from that first break.
         long _worldStreamGapStarted;
+        int _worldStreamBreaks; // In the current interruption; 0 when there is none.
+        long _worldStreamAcknowledged;
         TimeSpan _worldStreamResumeGrace = WorldStreamResumeGrace;
-        /// <summary>Longest world-stream gap that keeps players while it resumes.</summary>
+        TimeSpan _worldStreamProvenAfter = WorldStreamProvenAfter;
+        /// <summary>Longest world-stream interruption that keeps players while it resumes.</summary>
         public static readonly TimeSpan WorldStreamResumeGrace = TimeSpan.FromSeconds(20);
+        /// <summary>A stream is healthy again with the first frame this host handles this long after its acknowledgement.</summary>
+        /// <remarks>The acknowledgement and replayed frames need no world step, and an early heartbeat can come
+        /// from a step that had nothing to do yet. The worker closes the stream at the first step that fails
+        /// and otherwise sends a frame at least once a second, so a frame this late normally means that the
+        /// world has run since the acknowledgement. It is no proof when this host itself falls that far behind,
+        /// for example while it stores receipts: the acknowledgement does not say where the replay ends, so a
+        /// replayed frame handled late counts too, and a break after it starts a new grace period.</remarks>
+        public static readonly TimeSpan WorldStreamProvenAfter = TimeSpan.FromSeconds(5);
         /// <summary>Attempts for one client event when the worker can replay its reply.</summary>
         public const int EventAttempts = 3;
         static readonly TimeSpan EventRetryDelay = TimeSpan.FromMilliseconds(250);
@@ -893,11 +906,14 @@ namespace Server.Medius
                             ApplyVoiceGroups(reply);
                             NoteWorkerDraining(reply, first);
                             _lastWorldFrameTimestamp = _timeProvider.GetTimestamp();
+                            if (first) _worldStreamAcknowledged = _lastWorldFrameTimestamp;
+                            else if (_timeProvider.GetElapsedTime(_worldStreamAcknowledged, _lastWorldFrameTimestamp) >= _worldStreamProvenAfter)
+                                _worldStreamBreaks = 0;
                             _worldStreamHealthy = true;
                             if (_worldStreamResuming)
                             {
                                 _worldStreamResuming = false;
-                                Logger.Warn($"Gameplay world stream resumed: after={resumeAfter?.Sequence.ToString() ?? "none"} gap_ms={(long)_timeProvider.GetElapsedTime(_worldStreamGapStarted).TotalMilliseconds}; kept {_reservations.Count} reservations");
+                                Logger.Warn($"Gameplay world stream resumed: after={resumeAfter?.Sequence.ToString() ?? "none"} gap_ms={(long)_timeProvider.GetElapsedTime(_worldStreamGapStarted).TotalMilliseconds} breaks={_worldStreamBreaks}; kept {_reservations.Count} reservations");
                             }
                             _firstWorldStream.TrySetResult(true);
                         }
@@ -915,7 +931,7 @@ namespace Server.Medius
                 }
                 catch (Exception error) when (error is IOException || error is InvalidDataException || error is System.Net.Sockets.SocketException || error is OperationCanceledException)
                 {
-                    bool retained; int count;
+                    bool retained, expired; int count;
                     lock (_gate)
                     {
                         // Later attempts to reconnect are the same interruption.
@@ -934,12 +950,12 @@ namespace Server.Medius
                         }
                         // Likewise a worker rolled back below voice_groups_v1 refuses the request.
                         if (voiceGroups && unsupported) _supportsVoiceGroups = false;
-                        retained = RetainThroughWorldStreamGap(error);
+                        retained = RetainThroughWorldStreamGap(error, out expired);
                         count = _reservations.Count;
                     }
                     if (InRegistry && error is GameplayWorkerIdentityException)
                         _firstWorldStream.TrySetException(error);
-                    string failure = DescribeStreamFailure(error, acknowledged);
+                    string failure = DescribeStreamFailure(error, acknowledged) + (expired ? "; resume grace expired" : "");
                     if (retained)
                         Logger.Warn($"Gameplay world stream interrupted: {StreamScope} {failure}; keeping {count} reservations while it resumes after frame {_worldStreamPosition?.Sequence}");
                     else
@@ -999,20 +1015,21 @@ namespace Server.Medius
         }
         /// <summary>Decide whether a broken stream keeps its reservations. Called with _gate
         /// held. Only a transport break of a numbered stream can resume, and only within the
-        /// grace period; data and identity faults, and a restarted worker, release at once.</summary>
-        bool RetainThroughWorldStreamGap(Exception error)
+        /// grace period; data and identity faults, and a restarted worker, release at once.
+        /// A stream that breaks before it has proved healthy continues the same interruption.</summary>
+        bool RetainThroughWorldStreamGap(Exception error, out bool expired)
         {
+            expired = false;
             bool resumable = !InRegistry && !_disposed && _supportsWorldStreamResume && _worldStreamPosition != null &&
                 !(error is InvalidDataException) && !(error is GameplayWorldSubscriptionRefusedException) &&
                 !(error is GameplayWorkerIdentityException);
-            if (resumable && !_worldStreamResuming)
-            {
-                _worldStreamResuming = true;
-                _worldStreamGapStarted = _timeProvider.GetTimestamp();
-            }
-            else if (resumable && _timeProvider.GetElapsedTime(_worldStreamGapStarted) >= _worldStreamResumeGrace)
-                resumable = false;
-            return resumable;
+            if (!resumable) return false;
+            if (_worldStreamBreaks == 0) _worldStreamGapStarted = _timeProvider.GetTimestamp();
+            // Further failures to reconnect are the same break.
+            if (!_worldStreamResuming) _worldStreamBreaks++;
+            expired = _timeProvider.GetElapsedTime(_worldStreamGapStarted) >= _worldStreamResumeGrace;
+            _worldStreamResuming = !expired;
+            return !expired;
         }
         async Task ReleaseExpiredWorldStreamGapAsync()
         {
@@ -1032,6 +1049,7 @@ namespace Server.Medius
             {
                 _worldStreamHealthy = false;
                 _worldStreamResuming = false;
+                _worldStreamBreaks = 0;
                 _worldStreamPosition = null;
                 // Its players are gone, and the next worker process was never told the formation.
                 _formationLost = true;
