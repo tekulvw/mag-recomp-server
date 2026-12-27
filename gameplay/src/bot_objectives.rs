@@ -328,7 +328,8 @@ pub(super) struct Director {
     pub(super) breach: crate::bot_breach::Book,
     /// Each attacking squad's wave on its open point (bot_assault).
     pub(super) waves: BTreeMap<u16, crate::bot_assault::Wave>,
-    /// (medic, patient) pairs whose approach route failed, until when.
+    /// (medic, patient) pairs whose approach failed, with the deadline of the
+    /// down it failed in. A later down has another deadline and is tried.
     pub(super) medic_failures: BTreeMap<(u16, crate::bot_medic_approach::Patient), Duration>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
