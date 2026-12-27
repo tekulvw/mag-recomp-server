@@ -623,7 +623,10 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   - Once the squad's 60 seconds are over and you have been aboard for 10 seconds more, off the
     wheel, the nearest free bot comes, even if the ride is not worth its walk. Changing to another
     seat but the wheel does not start the time again. The others come only if it is worth it.
-  - A bot that [stayed by the APC](#one-stays-by-the-apc-of-a-squad-with-players) comes first.
+  - A bot that [stayed by the APC](#one-stays-by-the-apc-of-a-squad-with-players) comes first. If
+    it is out of the way for another APC just then, or found no place to go to and waits a few
+    seconds, the call is held for it, but for no more than 20 seconds. Then the nearest other bot
+    comes.
   - Any other bot has to be within 200 m, not threatened, arming, repairing or healing, and not within
     30 m of what the squad fights for. There has to be a road the APC would take anyway.
   - If you take the wheel before the bot is aboard, it goes back to its work. If it is aboard, it
@@ -708,7 +711,7 @@ one that is called may be shot on the way back.
   would come for it, and goes to fight like the others if not.
 - **It goes to fight** as soon as a player drives the APC off or the APC is lost, and if a player is
   at the wheel when the 60 seconds are over. 20 seconds after them it goes in any case, unless it
-  has been called by then.
+  has been called by then or a call is held for it because it has stepped aside.
 - **Nobody takes its place if it dies.** A driver is called as above, 20 seconds after that at the
   earliest.
 - **Once a match.** A player who joins a squad of bots later changes nothing about its start.
