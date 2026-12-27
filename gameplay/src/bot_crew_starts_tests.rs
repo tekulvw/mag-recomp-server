@@ -52,6 +52,13 @@ fn set(engine: &mut World, crews: Option<&str>, starts: Option<&str>) {
     ));
 }
 
+/// The first bots were placed with these starts switched off. They are still to
+/// come from here on.
+fn switch_on(engine: &mut World) {
+    set(engine, Some("turrets"), None);
+    engine.bot_registry.first_starts = Default::default();
+}
+
 /// The first tick of the bots, which places them all.
 fn place_all(engine: &mut World) {
     engine.active.as_mut().unwrap().last_event = at(1000);
@@ -589,7 +596,7 @@ fn a_medic_goes_only_when_nobody_else_can() {
                     bot_teammate_healing_tests::with_item(kit, bot_teammate_healing_tests::MEDKIT);
             }
         }
-        set(&mut engine, Some("turrets"), None);
+        switch_on(&mut engine);
         let all = engine.bot_registry.bots.keys().copied().collect();
         engine
             .start_first_bots(1, &all, true, &mut Default::default(), at(1000), 1)
@@ -942,7 +949,7 @@ fn nobody_else_bumps_into_the_place_a_gunner_left() {
     let mut engine = opening(2, &PLACES);
     set(&mut engine, Some("turrets"), Some("0"));
     place_all(&mut engine);
-    set(&mut engine, Some("turrets"), None);
+    switch_on(&mut engine);
     // The bodies of this tick, as they are before the gunners go.
     let body = engine.bot_movement_body();
     let mut actors = crate::actor_collision::ActorGrid::default();

@@ -608,11 +608,13 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   not go back for it, and none walks more than 200 m. If nobody can say where the squad fights,
   none goes. This is the same in Domination.
 - **A squad with players has it to itself for 60 seconds**, from when the first of them appears
-  while the APC stands at its start, and again with each new APC. While the first player of the
-  squad is still on the deploy screen, bots wait for up to 60 seconds as well. A squad of bots
-  drives off at once. A player who joins it later does not stop an APC that is under way.
-  After every drive by a player it is left alone for 20 seconds again while a player of the squad
-  is within 30 m.
+  while the APC stands at its start, and again with each new APC. For those who are there before
+  the battle, the 60 seconds count from its start: the first wave of their side, with which its
+  first bots come in. Loading and the countdown take nothing off them. While the first player of
+  the squad is still on the deploy screen, bots wait for up to 60 seconds as well, from the start of
+  the battle at the earliest. A squad of bots drives off at once. A player who joins it later does
+  not stop an APC that is under way. After every drive by a player it is left alone for 20 seconds
+  again while a player of the squad is within 30 m.
 - **It goes to the post the squad works on.** That is the one its player leader has ordered, or
   else the squad's turn. It stays where it is and the squad walks if no prepared road leads there,
   if less than 60 m of one is left, or if a vehicle stands across every road there that nobody

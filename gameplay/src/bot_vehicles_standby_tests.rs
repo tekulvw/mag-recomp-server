@@ -575,3 +575,154 @@ fn the_call_waits_for_it_20_s_at_most() {
     live(&mut engine, now, 500, |engine| !on_duty(engine, bot));
     assert_eq!(went(&engine), ["no_ride"]);
 }
+
+/// The first wave of both sides, when the first bots come in.
+const OPENS: u64 = FIRST_MS + 100_000;
+const LOADS: CharacterLife = CharacterLife::AwaitingFirstSpawn;
+
+/// One match, which opens at `opens`. The squad's player is in its world for
+/// `there` before that. Their client loads until it shows the deploy screen, 35 s
+/// before the opening if there is time, and their first life begins `appears`
+/// after it, in the back of the APC. Returns how long after the opening a bot is
+/// called for them.
+fn called_after(engine: &mut World, opens: u64, there: u64, appears: u64) -> u64 {
+    engine.writer.clear();
+    engine.team_waves = engine.empty_team_waves();
+    let me = engine.active.as_mut().unwrap();
+    let alive = CharacterLife::Alive {
+        generation: 1,
+        health_quarter_points: 400,
+    };
+    (me.life, me.entered_game, me.ground_seat) = (LOADS, false, None);
+    let screen = opens - there.min(35_000);
+    run_all(engine, opens - there, screen, |_| {});
+    engine.active.as_mut().unwrap().entered_game = true;
+    let wave = TeamWaveClock::starting(at(opens), Duration::from_secs(20));
+    engine.team_waves[0] = Some(wave);
+    run_all(engine, screen, opens - 50, |engine| {
+        assert!(engine.bot_registry.bots.is_empty());
+    });
+    let nobody = |engine: &World| assert!(events(engine, "called").is_empty(), "{there}");
+    run_all(engine, opens - 50, opens + appears, nobody);
+    assert!(!members(engine, SQUAD).is_empty());
+    engine.active.as_mut().unwrap().life = alive;
+    sit(engine, BACK);
+    let now = live(engine, opens + appears, 90_000, |engine| {
+        !events(engine, "called").is_empty()
+    });
+    assert_eq!(events(engine, "called")[0]["for_player"], json!(true));
+    now - opens
+}
+
+/// The client of a player who is there at the opening says so a moment later.
+const AT_ONCE: u64 = 300;
+
+#[test]
+fn the_players_time_begins_with_the_battle_or_with_them_if_they_come_later() {
+    // How long before the opening the player is there, when they appear after it,
+    // and from when their 60 s count.
+    let table = [
+        (5000, AT_ONCE, 0),
+        (35_000, AT_ONCE, 0),
+        (60_000, AT_ONCE, 0),
+        (90_000, AT_ONCE, 0),
+        (90_000, 10_000, 10_000),
+        (90_000, 30_000, 30_000),
+    ];
+    for domination in [true, false] {
+        for (there, appears, from) in table {
+            let mut engine = with_player(domination);
+            let called = called_after(&mut engine, OPENS, there, appears);
+            let what = format!("{domination} {there} {appears}: {called}");
+            // Their 60 s and the 10 s aboard.
+            assert!(called >= from + 70_000, "{what}");
+            assert!(called <= from + 71_000, "{what}");
+            let bot = the_one(&engine);
+            let now = live(&mut engine, OPENS + called, 1500, drives(OURS));
+            assert!(now <= OPENS + from + 72_000);
+            assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
+        }
+    }
+}
+
+/// The player waits on the deploy screen from 90 s before the opening on. The
+/// first bots that take the APC, for which the ride is worth it, drive off when
+/// the 60 s are over.
+fn stays_on_the_deploy_screen(mut engine: World) -> World {
+    let me = engine.active.as_mut().unwrap();
+    (me.life, me.entered_game) = (LOADS, true);
+    let wave = TeamWaveClock::starting(at(OPENS), Duration::from_secs(20));
+    engine.team_waves[0] = Some(wave);
+    run_all(&mut engine, OPENS - 90_000, OPENS + 59_500, |engine| {
+        assert!(events(engine, "called").is_empty());
+    });
+    live(&mut engine, OPENS + 59_500, 1000, |engine| {
+        !events(engine, "called").is_empty()
+    });
+    engine
+}
+
+#[test]
+fn a_player_on_the_deploy_screen_since_before_the_battle_has_60_s_of_it() {
+    for domination in [true, false] {
+        let engine = stays_on_the_deploy_screen(with_player(domination));
+        assert_eq!(stays(&engine).len(), 1);
+    }
+}
+
+#[test]
+fn without_starts_at_the_apc_the_players_time_begins_with_the_battle_too() {
+    for domination in [true, false] {
+        // The bots start round it by themselves.
+        let mut engine = opening(domination, &ROUND_IT);
+        join_squad(&mut engine, domination);
+        set(&mut engine, "apcs", Some("0"));
+        let engine = stays_on_the_deploy_screen(engine);
+        assert!(stays(&engine).is_empty() && summaries(&engine).is_empty());
+    }
+}
+
+#[test]
+fn a_second_match_in_the_same_world_begins_anew() {
+    for domination in [true, false] {
+        let mut engine = with_player(domination);
+        let first = called_after(&mut engine, OPENS, 5000, AT_ONCE);
+        // It ends before the bot has driven off, and its APC is in place for the
+        // next one, which opens much later.
+        engine.active.as_mut().unwrap().ground_seat = None;
+        engine.clear_bot_world();
+        work_on(&mut engine, POST);
+        if domination {
+            lane(&mut engine, &[]);
+        }
+        let second = called_after(&mut engine, OPENS + 200_000, 90_000, AT_ONCE);
+        for called in [first, second] {
+            assert!((70_000..=71_000).contains(&called), "{first} {second}");
+        }
+    }
+}
+
+#[test]
+fn a_squad_of_bots_waits_for_the_battle_only() {
+    for domination in [true, false] {
+        let mut engine = opening(domination, &PLACES);
+        // The only player has another squad on the same side, and loads.
+        join_squad(&mut engine, domination);
+        let mut own = spawns(&engine, 1);
+        if domination {
+            own.set_game_type_for_test(2);
+        }
+        let me = engine.active.as_mut().unwrap();
+        me.squad_catalog = Arc::new(own);
+        (me.life, me.entered_game) = (LOADS, true);
+        let wave = TeamWaveClock::starting(at(OPENS), Duration::from_secs(20));
+        engine.team_waves[0] = Some(wave);
+        run_all(&mut engine, OPENS - 90_000, OPENS - 50, |engine| {
+            assert!(engine.bot_registry.bots.is_empty());
+        });
+        let now = live(&mut engine, OPENS - 50, 1000, drives(OURS));
+        assert!(now <= OPENS + 500, "{now}");
+        let bots = members(&engine, SQUAD);
+        assert!(bots.len() >= 5 && has(bots.len())(&engine));
+    }
+}

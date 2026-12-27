@@ -9,7 +9,8 @@
 //!
 //! A squad with players has [`HEAD_START`] for itself, from when the first of
 //! them appears while its APC stands at its start, and again with each new APC.
-//! Nobody who joins later stops one that is under way.
+//! None of that counts before the battle is open for their side. Nobody who
+//! joins later stops one that is under way.
 //!
 //! At the end of the road, or behind others parked there, everybody but the
 //! gunner gets out. The gunner stays while there is somebody to shoot at, and
@@ -221,9 +222,11 @@ impl<W: Write> Engine<W> {
             .collect()
     }
 
-    /// Those that can be driven now.
+    /// Those that can be driven now. Before the battle is open for its side none
+    /// can, so no time of its players begins earlier.
     fn squads_apcs(&self) -> Vec<(Key, u16)> {
         let apcs = self.apcs_with_roads().into_iter();
+        let apcs = apcs.filter(|(vehicle, _)| self.battle_is_open(vehicle.team));
         apcs.filter_map(|(vehicle, squad)| Some((self.drivable(vehicle.index)?, squad)))
             .collect()
     }

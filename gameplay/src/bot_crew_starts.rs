@@ -54,7 +54,8 @@ pub(crate) enum FirstStarts {
     Waiting(Duration),
     /// Its first bots are coming in, since then.
     Since(Duration, Started),
-    Over,
+    /// They came in then.
+    Over(Duration),
 }
 
 /// Where the first bots of a side have started so far.
@@ -168,6 +169,22 @@ impl<W: Write> Engine<W> {
         (!stand()).then_some("bunkers_not_up")
     }
 
+    /// Since when the battle has been open for `team`: its first wave, with which
+    /// its first bots come in. Before that nobody of the side is in the world.
+    pub(crate) fn battle_opened(&self, team: u8) -> Option<Duration> {
+        match self.bot_registry.first_starts[usize::from(team)] {
+            FirstStarts::Since(at, _) | FirstStarts::Over(at) => Some(at),
+            FirstStarts::Ahead | FirstStarts::Waiting(_) => None,
+        }
+    }
+
+    /// Whether it is open. Where bots of the side are in the world without a first
+    /// wave (tests) it always was.
+    pub(crate) fn battle_is_open(&self, team: u8) -> bool {
+        let mut bots = self.bot_registry.bots.values();
+        self.battle_opened(team).is_some() || bots.any(|bot| bot.target.squad.team() == team)
+    }
+
     /// Record that the first bots of `team`, which are due, wait for `reason`, and
     /// when that is over: each once in a match.
     pub(crate) fn note_first_bots_wait(
@@ -211,16 +228,13 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<(), &'static str> {
         let (guns, apcs) = (self.gunners_start_at_guns(), self.squads_start_at_apcs());
-        if !guns && !apcs {
-            return Ok(());
-        }
         let side = usize::from(team);
         let (since, mut started) = match &self.bot_registry.first_starts[side] {
             FirstStarts::Ahead | FirstStarts::Waiting(_) => (now, Started::default()),
             FirstStarts::Since(since, started) => (*since, started.clone()),
-            FirstStarts::Over => return Ok(()),
+            FirstStarts::Over(_) => return Ok(()),
         };
-        let last = complete || now.saturating_sub(since) >= STARTS_FOR;
+        let last = complete || !guns && !apcs || now.saturating_sub(since) >= STARTS_FOR;
         if guns {
             self.start_gunners(team, placed, &mut started.guns, last, actors, now, wall)?;
         }
@@ -228,7 +242,7 @@ impl<W: Write> Engine<W> {
             self.start_squads(team, placed, &mut started.apcs, last, actors, now, wall)?;
         }
         self.bot_registry.first_starts[side] = if last {
-            FirstStarts::Over
+            FirstStarts::Over(since)
         } else {
             FirstStarts::Since(since, started)
         };
