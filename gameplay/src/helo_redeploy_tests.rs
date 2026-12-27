@@ -263,3 +263,27 @@ fn helo_redeploy_preserves_both_occupancy_mirrors_when_recording_fails() {
             .eq([(peer_seat.seat, 1), (seat.seat, 0)])
     );
 }
+
+#[test]
+fn a_rider_who_reports_not_ready_dies_with_the_helicopter() {
+    let (mut engine, seat, _) = fixture();
+    let peer = &engine.peers[PEER];
+    let (loadout, handle) = (peer.spawned_loadout.clone(), peer.current_inventory_handle);
+    let actor = engine.active.as_mut().unwrap();
+    actor.spawned_loadout = loadout;
+    actor.current_inventory_handle = handle;
+    crate::spawn_progression::tests::report_ready(&mut engine, false, 900);
+    let position = CharacterPosition {
+        x: 40.,
+        y: 12.,
+        z: 30.,
+    };
+    engine
+        .run_helo_destruction(seat.object_index, position, Duration::from_secs(1))
+        .unwrap();
+    let riders = engine.active.iter().chain(engine.peers.values());
+    for rider in riders.filter(|actor| actor.reservation.player < 2) {
+        assert!(!rider.life.is_alive());
+        assert_eq!(rider.helo_seat, None);
+    }
+}
