@@ -55,14 +55,31 @@ fn sent(
 
 /// One v1.0 update for `player`, straight to the 2.12 layer.
 fn tell(engine: &mut Engine<Vec<u8>>, to: Dialect, player: u16, v1: &[u8]) -> Vec<(u16, Vec<u8>)> {
-    let message = OutboundMessage {
+    sent(engine, to, vec![message(player, v1)])
+}
+
+fn message(player: u16, wire: &[u8]) -> OutboundMessage {
+    OutboundMessage {
         reservation_id: id(player),
         world_id: 1,
         player_id: player,
         plugin_id: 1,
-        payload_hex: protocol::encode_hex(v1),
-    };
-    sent(engine, to, vec![message])
+        payload_hex: protocol::encode_hex(wire),
+    }
+}
+
+const ON_FOOT: CharacterState = CharacterState {
+    state: 1,
+    stance: 0,
+    user_data: [0; 3],
+};
+
+/// `count` updates for player 2 that share a reply with the one that matters.
+fn others(engine: &Engine<Vec<u8>>, count: usize) -> Vec<OutboundMessage> {
+    let updates = (9..).take(count);
+    updates
+        .map(|sequence| message(2, &state(engine, sequence, 1, ON_FOOT)))
+        .collect()
 }
 
 /// A client packet through the whole request path; the engine's own replies.
@@ -353,17 +370,12 @@ fn state(engine: &Engine<Vec<u8>>, sequence: u32, player: u16, state: CharacterS
 /// Every way out ends in one of these updates of the player's own Character.
 #[test]
 fn each_way_of_leaving_ends_it() {
-    let on_foot_state = CharacterState {
-        state: 1,
-        stance: 0,
-        user_data: [0; 3],
-    };
     type Leave = Box<dyn Fn(&Engine<Vec<u8>>) -> Vec<u8>>;
     let to_state =
         |to: CharacterState| -> Leave { Box::new(move |engine| state(engine, 9, 0, to)) };
     type Told = Vec<(u16, u64)>;
     let ways: Vec<(&str, Leave, Told)> = vec![
-        ("out or thrown out", to_state(on_foot_state), vec![(0, 0)]),
+        ("out or thrown out", to_state(ON_FOOT), vec![(0, 0)]),
         (
             "dead",
             Box::new(|engine| {
@@ -387,7 +399,7 @@ fn each_way_of_leaving_ends_it() {
         ("another seat", to_state(seated_in(1, 0, 0)), vec![]),
         (
             "somebody else",
-            Box::new(move |engine| state(engine, 9, 1, on_foot_state)),
+            Box::new(move |engine| state(engine, 9, 1, ON_FOOT)),
             vec![],
         ),
     ];
@@ -404,12 +416,6 @@ fn each_way_of_leaving_ends_it() {
         let wire = leave(&engine);
         let told = tell(&mut engine, to, 0, &wire);
         assert_eq!(follows(&told, 0), expected, "{way}");
-        let longest = told.iter().filter(|(_, wire)| !follow_of(wire).is_empty());
-        let longest = longest.map(|(_, wire)| wire.len()).max().unwrap_or(0);
-        assert!(
-            longest <= crate::protocol_v212::follow::MAX_BYTES,
-            "{longest}"
-        );
     }
 }
 
@@ -512,31 +518,16 @@ fn it_waits_when_the_reply_is_full() {
     let to = dialect(None);
     on_foot(&mut engine, to);
     let limit = engine.shared_reply_limits().messages;
-    let message = |player: u16, wire: &[u8]| OutboundMessage {
-        reservation_id: id(player),
-        world_id: 1,
-        player_id: player,
-        plugin_id: 1,
-        payload_hex: protocol::encode_hex(wire),
-    };
-    let on_foot_state = CharacterState {
-        state: 1,
-        stance: 0,
-        user_data: [0; 3],
-    };
-    let other = |engine: &_, sequence| state(engine, sequence, 1, on_foot_state);
     let mut full = vec![message(0, &state(&engine, 8, 0, seated_in(1, 0, 4)))];
-    for sequence in 9..8 + limit as u32 {
-        full.push(message(2, &other(&engine, sequence)));
-    }
+    full.extend(others(&engine, limit - 1));
     assert_eq!(full.len(), limit);
     let reply = sent(&mut engine, to, full.clone());
     assert_eq!(reply.len(), limit);
     assert!(follows(&reply, 0).is_empty());
     // An update that says nothing about seats or vehicles will do.
-    let wire = other(&engine, 9);
+    let wire = state(&engine, 9, 1, ON_FOOT);
     assert_eq!(follows(&tell(&mut engine, to, 0, &wire), 0), [(0, 150)]);
-    let wire = other(&engine, 10);
+    let wire = state(&engine, 10, 1, ON_FOOT);
     assert!(follows(&tell(&mut engine, to, 0, &wire), 0).is_empty());
     // One message fewer, and there is room at once.
     let mut engine = driver_engine(0);
@@ -545,6 +536,174 @@ fn it_waits_when_the_reply_is_full() {
     let reply = sent(&mut engine, to, full);
     assert_eq!(reply.len(), limit);
     assert_eq!(follows(&reply, 0), [(0, 150)]);
+}
+
+/// So does an update sent again. What it leaves out keeps its number: no other
+/// update gets that one, and asking for it brings both again.
+#[test]
+fn a_repeat_leaves_it_out_when_the_reply_is_full() {
+    let mut engine = driver_engine(0);
+    let to = dialect(None);
+    on_foot(&mut engine, to);
+    let limit = engine.shared_reply_limits().messages;
+    let seat = state(&engine, 8, 0, seated_in(1, 0, 4));
+    let grant = tell(&mut engine, to, 0, &seat);
+    assert_eq!(follows(&grant, 0), [(0, 150)]);
+    let mut full = vec![message(0, &seat)];
+    full.extend(others(&engine, limit - 1));
+    let reply = sent(&mut engine, to, full.clone());
+    assert_eq!(reply.len(), limit);
+    let own: Vec<_> = reply.into_iter().filter(|(to, _)| *to == 0).collect();
+    assert_eq!(own, grant[..1], "the seat alone, as it was");
+
+    // The next update leaves that number free, and says nothing about it.
+    let left_out = update_sequences(&grant[1].1).unwrap().0;
+    let next = state(&engine, 9, 1, ON_FOOT);
+    let next = tell(&mut engine, to, 0, &next);
+    assert_eq!(next.len(), 1);
+    assert_eq!(update_sequences(&next[0].1).unwrap().0, left_out + 1);
+    // Whoever misses it asks for it by that number.
+    assert_eq!(engine.v212_sequences[&id(0)].inbound(left_out), 8);
+    assert_eq!(tell(&mut engine, to, 0, &seat), grant);
+    // With room for one more, a repeat is whole.
+    full.pop();
+    let reply = sent(&mut engine, to, full);
+    assert_eq!(reply.len(), limit);
+    assert_eq!(follows(&reply, 0), [(0, 150)]);
+}
+
+/// The rest of a reply can grow on its way to 2.12: here a joiner's vehicles,
+/// whose Turrets go out ahead in an update of their own.
+#[test]
+fn room_counts_what_the_rest_of_the_reply_becomes() {
+    let mut engine = driver_engine(0);
+    let to = dialect_with("ground,turret", None, None);
+    on_foot(&mut engine, to);
+    let limit = engine.shared_reply_limits().messages;
+    let seat = message(0, &state(&engine, 8, 0, seated_in(1, 0, 4)));
+    let list = engine.current_ground_batch(0, 200, 5).unwrap();
+    let mut reply = vec![seat];
+    reply.extend(others(&engine, limit - 3));
+    reply.push(message(1, &list));
+    let reply = sent(&mut engine, to, reply);
+    assert_eq!(reply.len(), limit);
+    assert!(follows(&reply, 0).is_empty());
+}
+
+/// The other bound of a reply is its payload bytes, a repeat's too.
+#[test]
+fn it_waits_when_the_reply_has_no_bytes_left() {
+    let mut engine = driver_engine(0);
+    let to = dialect(None);
+    on_foot(&mut engine, to);
+    let limits = engine.shared_reply_limits();
+    let seat = state(&engine, 8, 0, seated_in(1, 0, 4));
+    let size = |wire: &[u8]| -> usize { to.outbound(wire).messages.iter().map(Vec::len).sum() };
+    let mut full = vec![message(0, &seat)];
+    let mut bytes = size(&seat);
+    let fillers = [
+        engine.current_ground_batch(0, 200, 5).unwrap(),
+        state(&engine, 201, 1, ON_FOOT),
+    ];
+    for wire in fillers {
+        while bytes + size(&wire) <= limits.payload_bytes {
+            full.push(message(1, &wire));
+            bytes += size(&wire);
+        }
+    }
+    assert!(full.len() + 1 < limits.messages);
+    for repeat in [false, true] {
+        let reply = sent(&mut engine, to, full.clone());
+        let carried: usize = reply.iter().map(|(_, wire)| wire.len()).sum();
+        assert_eq!(carried, bytes, "{repeat}");
+        assert!(carried <= limits.payload_bytes);
+        assert!(follows(&reply, 0).is_empty());
+        if !repeat {
+            // Told now, so that the next one is a repeat of what it was told.
+            engine.v212_followers.clear();
+            engine.v212_sequences.clear();
+            let list = engine.current_ground_batch(0, 7, 5).unwrap();
+            tell(&mut engine, to, 0, &list);
+            assert_eq!(follows(&tell(&mut engine, to, 0, &seat), 0), [(0, 150)]);
+        }
+    }
+}
+
+/// As vehicles are normally served: the Turrets a list creates go ahead of it,
+/// and the interval comes behind both.
+#[test]
+fn it_comes_behind_the_turrets_and_their_vehicles() {
+    let mut engine = driver_engine(0);
+    let to = dialect_with("ground,turret", None, None);
+    let seat = state(&engine, 2, 0, seated_in(1, 0, 4));
+    assert!(follows(&tell(&mut engine, to, 0, &seat), 0).is_empty());
+    let list = engine.current_ground_batch(0, 3, 5).unwrap();
+    let created = tell(&mut engine, to, 0, &list);
+    let mask = |wire: &[u8]| u32::from_be_bytes([0, wire[12], wire[13], wire[14]]) >> 1;
+    let masks: Vec<_> = created.iter().map(|(_, wire)| mask(wire)).collect();
+    assert_eq!(masks, [1 << 21, 1 << 1, 1 << 1]);
+    assert_eq!(follow_of(&created[2].1), [(0, 150)]);
+    let numbers = |sent: &[(u16, Vec<u8>)]| -> Vec<_> {
+        let numbers = sent.iter().map(|(_, wire)| update_sequences(wire));
+        numbers.map(|numbers| numbers.unwrap().0).collect()
+    };
+    assert_eq!(numbers(&created), [3, 4, 5]);
+    let next = state(&engine, 4, 1, ON_FOOT);
+    assert_eq!(numbers(&tell(&mut engine, to, 0, &next)), [6]);
+    // Whichever of the three it asks for, all come again.
+    for number in 3..6 {
+        assert_eq!(engine.v212_sequences[&id(0)].inbound(number), 3);
+    }
+    assert_eq!(tell(&mut engine, to, 0, &list), created);
+}
+
+/// A delivery lets everyone out: the engine's own update of that ends it.
+#[test]
+fn a_delivery_that_throws_the_player_out_ends_it() {
+    use crate::spawn_progression::tests::dynamic_bodies::acquisition_gameplay_tests::delivery;
+    let mut engine = delivery::delivery_fixture();
+    let to = dialect_with("ground,turret", None, None);
+    let reservation = &engine.active.as_ref().unwrap().reservation;
+    let (reservation, player) = (reservation.id.clone(), reservation.player);
+    let tell = |engine: &mut Engine<Vec<u8>>, wire: &[u8]| {
+        let mut message = message(player, wire);
+        message.reservation_id = reservation.clone();
+        sent(engine, to, vec![message])
+    };
+    let list = engine.current_ground_batch(0, 2, 5).unwrap();
+    tell(&mut engine, &list);
+    let seat = state(&engine, 3, player, seated_in(1, 4, 0));
+    let told = tell(&mut engine, &seat);
+    assert_eq!(follows(&told, player), [(4, 150)]);
+    engine.active.as_mut().unwrap().outbound_sequence = 3;
+    delivery::position(&mut engine, 1000., 1040.);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
+        .unwrap();
+    assert!(engine.active.as_ref().unwrap().ground_seat.is_none());
+    let v1 = engine.drain_shared(Vec::new(), 3).unwrap();
+    assert_eq!(follows(&sent(&mut engine, to, v1), player), [(4, 0)]);
+}
+
+/// An interval that cannot be written is noted, and not taken as sent.
+#[test]
+fn one_that_cannot_be_written_is_noted_and_still_owed() {
+    let mut engine = driver_engine(0);
+    let to = dialect(None);
+    on_foot(&mut engine, to);
+    let limit = engine.shared_reply_limits().messages;
+    // Owed since a full reply.
+    let mut full = vec![message(0, &state(&engine, 8, 0, seated_in(1, 0, 4)))];
+    full.extend(others(&engine, limit - 1));
+    assert!(follows(&sent(&mut engine, to, full), 0).is_empty());
+    // An update cut off behind its numbers has no time to send it with.
+    let cut = state(&engine, 9, 1, ON_FOOT)[..10].to_vec();
+    assert!(follows(&tell(&mut engine, to, 0, &cut), 0).is_empty());
+    let notes = crate::bot_seats::tests::records(&engine, "v212_transcode_note");
+    let noted = |note: &Value| note["reason"] == "v212_vehicle_follow_not_encoded";
+    assert_eq!(notes.iter().filter(|note| noted(note)).count(), 1);
+    let wire = state(&engine, 10, 1, ON_FOOT);
+    assert_eq!(follows(&tell(&mut engine, to, 0, &wire), 0), [(0, 150)]);
 }
 
 /// With ground vehicles held back until the client enters

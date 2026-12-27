@@ -2489,16 +2489,8 @@ impl<W: Write> Engine<W> {
             }
             // For the recipient whose own player got into or out of a ground
             // vehicle, behind this update and with a number of its own.
-            let follow = self.v212_follow(dialect, &message, &bytes, &out.news, |limits| {
-                let size = |m: &OutboundMessage| m.payload_hex.len() / 2;
-                let own = || out.messages.iter().chain(&out.deferred);
-                let carried = || response.messages.iter().chain(messages.as_slice());
-                carried().count() + own().count() < limits.messages
-                    && carried().map(size).sum::<usize>()
-                        + own().map(Vec::len).sum::<usize>()
-                        + protocol_v212::follow::MAX_BYTES
-                        <= limits.payload_bytes
-            });
+            let carried = [response.messages.as_slice(), messages.as_slice()];
+            let follow = self.v212_follow(dialect, &message, &bytes, &mut out, carried);
             // A split update's parts take consecutive 2.12 sequences; later
             // updates follow them (identity until the first split).
             let mut first_sequence = None;
@@ -2641,27 +2633,61 @@ impl<W: Write> Engine<W> {
     }
     /// The update that tells `message`'s recipient how to follow the ground
     /// vehicles its own player got into or left ([`protocol_v212::follow`]), to
-    /// go out behind the engine update `v1`. `room`: whether the reply can still
-    /// carry it; if not, it goes behind a later update.
+    /// go out behind `out`, the 2.12 form of engine update `v1`. `carried`: what
+    /// the reply has already, in 2.12 form, and what is still to come, in v1.0
+    /// form. Horizon refuses a reply past its limits as a whole, so without room
+    /// for one more there is none, not even for a `v1` sent again: that leaves
+    /// the number it had unused, and the client can ask for it once more.
     fn v212_follow(
         &mut self,
         dialect: protocol_v212::live::Dialect,
         message: &OutboundMessage,
         v1: &[u8],
-        news: &[protocol_v212::live_objects::News],
-        room: impl FnOnce(reply_budget::Budget) -> bool,
+        out: &mut protocol_v212::live::Outbound,
+        carried: [&[OutboundMessage]; 2],
     ) -> Option<Vec<u8>> {
         let interval = dialect.config().follow_interval()?;
         let (sequence, _) = protocol_v212::live::update_sequences(v1)?;
         let limits = self.shared_reply_limits();
-        if !news.is_empty() && !self.v212_followers.contains_key(&message.reservation_id) {
+        if !out.news.is_empty() && !self.v212_followers.contains_key(&message.reservation_id) {
             let id = message.reservation_id.clone();
             self.v212_followers.insert(id, Default::default());
         }
         let follower = self.v212_followers.get_mut(&message.reservation_id)?;
-        let changes =
-            follower.changes(sequence, message.player_id, news, interval, || room(limits));
-        dialect.follow_update(v1, &changes)
+        let changes = follower.changes(sequence, message.player_id, &out.news, interval);
+        if changes.is_empty() {
+            return None;
+        }
+        let Ok(follow) = dialect.follow_update(v1, &changes) else {
+            out.notes.push("v212_vehicle_follow_not_encoded");
+            return None;
+        };
+        let mut count = 1;
+        let mut bytes = follow.len();
+        let mut add = |length: usize| {
+            count += 1;
+            bytes += length;
+        };
+        let [done, to_come] = carried;
+        done.iter().for_each(|m| add(m.payload_hex.len() / 2));
+        let own = out.messages.iter().chain(&out.deferred);
+        own.for_each(|m| add(m.len()));
+        for message in to_come {
+            let v1 = protocol::decode_hex(&message.payload_hex);
+            // It can grow, or become several.
+            let out = dialect.outbound(&v1);
+            let own = out.messages.iter().chain(&out.deferred);
+            own.for_each(|m| add(m.len()));
+            // CharacterStatsComplete goes out behind one more sheet.
+            if v1.starts_with(&[0x02, 0x05]) {
+                add(replication::MAX_UPDATE_BYTES);
+            }
+        }
+        if count > limits.messages || bytes > limits.payload_bytes {
+            return None;
+        }
+        follower.sent(sequence, changes);
+        Some(follow)
     }
     #[allow(clippy::too_many_arguments)]
     fn note_v212(

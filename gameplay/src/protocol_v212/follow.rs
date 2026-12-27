@@ -31,10 +31,6 @@ pub type Change = (u16, u16);
 /// [`super::live::SequenceMap`] keeps numbers of.
 const CHANGES_KEPT: usize = 1024;
 
-/// The most bytes such an update takes: its header, the vehicle its player left
-/// and the one it got into.
-pub const MAX_BYTES: usize = 33;
-
 /// One 1793 client's ground vehicles and whose seat its player holds.
 #[derive(Clone, Debug, Default)]
 pub struct Follower {
@@ -48,16 +44,16 @@ pub struct Follower {
     sent: VecDeque<(u32, Vec<Change>)>,
 }
 impl Follower {
-    /// The changes to send behind engine update `sequence`, which told the
-    /// client of `player` this `news`. An update sent again has the changes it
-    /// had the first time. Without `room` they wait for a later update.
+    /// The changes to send behind engine update `sequence`, which tells the
+    /// client of `player` this `news`; an update sent again has the changes it
+    /// had the first time. They stay owed, and come up again behind later
+    /// updates, until [`Self::sent`].
     pub(crate) fn changes(
         &mut self,
         sequence: u32,
         player: u16,
         news: &[News],
         interval: u16,
-        room: impl FnOnce() -> bool,
     ) -> Vec<Change> {
         if sequence <= self.latest {
             let sent = self.sent.iter().find(|(at, _)| *at == sequence);
@@ -79,20 +75,23 @@ impl Follower {
         }
         let aboard = self.aboard;
         let wanted = |vehicle| if aboard == Some(vehicle) { interval } else { 0 };
-        let changes: Vec<Change> = self
-            .vehicles
+        self.vehicles
             .iter()
             .filter(|(vehicle, has)| **has != wanted(**vehicle))
             .map(|(vehicle, _)| (*vehicle, wanted(*vehicle)))
-            .collect();
-        if changes.is_empty() || !room() {
-            return Vec::new();
+            .collect()
+    }
+    /// The changes [`Self::changes`] gave for `sequence` go out. For an update
+    /// sent again that says nothing new.
+    pub(crate) fn sent(&mut self, sequence: u32, changes: Vec<Change>) {
+        let known = self.sent.back().is_some_and(|(at, _)| *at == sequence);
+        if sequence < self.latest || known {
+            return;
         }
         self.vehicles.extend(changes.iter().copied());
-        self.sent.push_back((sequence, changes.clone()));
+        self.sent.push_back((sequence, changes));
         if self.sent.len() > CHANGES_KEPT {
             self.sent.pop_front();
         }
-        changes
     }
 }

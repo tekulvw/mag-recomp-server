@@ -1518,16 +1518,14 @@ impl Dialect {
         }
     }
     /// The update that sets the follow interval of these ground vehicles, for
-    /// the recipient of engine update `v1` alone ([`super::follow`]). `None`
-    /// when there is nothing to change. The caller numbers it.
+    /// the recipient of engine update `v1` alone ([`super::follow`]). The caller
+    /// numbers it.
     pub(crate) fn follow_update(
         &self,
         v1: &[u8],
         changes: &[super::follow::Change],
-    ) -> Option<Vec<u8>> {
-        (!changes.is_empty())
-            .then(|| super::live_vehicles::follow_update(v1, changes).ok())
-            .flatten()
+    ) -> Result<Vec<u8>, &'static str> {
+        super::live_vehicles::follow_update(v1, changes)
     }
     /// Whether ground vehicles wait for EnterGame ([`DEFER_TYPES_ENV`]).
     pub(crate) fn defers_ground(&self) -> bool {
