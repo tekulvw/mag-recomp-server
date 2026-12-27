@@ -254,3 +254,51 @@ fn a_motor_pool_is_demolished_and_repaired_alike_whether_its_truck_is_sent() {
         assert!(alive_at_full_health(&engine), "{families:?}");
     }
 }
+
+/// Domination's repaired motor pool.
+#[test]
+fn a_truck_appears_whoever_is_in_its_place() {
+    use crate::acquisition_spawn_effects::clearance_tests::{Arrival, every_arrival_succeeds};
+    let far = CharacterPosition { x: 60., ..TARGET };
+    let now = Duration::from_millis(1200);
+    let rows = |engine: &Engine<Vec<u8>>| {
+        let mut rows = engine
+            .domination_gameplay
+            .as_ref()
+            .unwrap()
+            .state
+            .filter_rows;
+        rows[6] = (1 << 6) | (1 << 21) | (1 << 22);
+        rows[21] = 1 << 6;
+        rows
+    };
+    let destroyed = || {
+        let mut engine = world(V1, far);
+        blow_up_truck(&mut engine);
+        let filter_rows = rows(&engine);
+        let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+        state.filter_rows = filter_rows;
+        let catalog = engine.ground_vehicles.as_ref().unwrap();
+        let place = catalog.vehicle(MOTOR_POOL).unwrap().position;
+        Arrival { engine, place, now }
+    };
+    every_arrival_succeeds(destroyed, |engine| {
+        let truck = engine.current_ground_vehicle(MOTOR_POOL).unwrap();
+        let point = SpawnIdentity {
+            native_id: 0x2380_0000 | u32::from(truck.spawn_point_index),
+            token: truck.spawn_point_token,
+        };
+        engine.run_motor_pool_hook(VehicleHook::OnFspActivate, point, now)?;
+        let ground = engine.ground_runtime.as_ref().unwrap();
+        assert_eq!(ground.get(MOTOR_POOL).unwrap().state, 2);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_truck_that_blows_up_hurts_a_player_who_reports_not_ready() {
+    let mut engine = world(V1, CharacterPosition { x: 5., ..TARGET });
+    crate::spawn_progression::tests::report_ready(&mut engine, false, 1050);
+    blow_up_truck(&mut engine);
+    assert!(!alive_at_full_health(&engine));
+}

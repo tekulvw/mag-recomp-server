@@ -117,8 +117,13 @@ pub(super) fn client_ready<W: Write>(
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
     let now = ctx.now;
+    // A client is not ready while it loads the map and on its deploy screen,
+    // never with a living or downed character. World effects count on that: on a
+    // character that is not ready they fail the world tick. So such a report
+    // changes nothing, and it protects nobody either.
+    let ignored = !request.ready && active.life.damage_health().is_some();
     if let Some(claimed) = &active.claimed {
-        plan.session.new_ready = Some(request.ready);
+        plan.session.new_ready = Some(request.ready || ignored);
         if request.ready
             && let Some(ground) = &ctx.engine.ground_runtime
         {
@@ -258,11 +263,14 @@ pub(super) fn client_ready<W: Write>(
             plan.replication.initial_objects = Some(snapshot);
         }
     }
-    Ok(
-        json!({"type":"client_ready","ready":request.ready,"map_announced":active.claimed.is_some(),
+    let mut decoded = json!({"type":"client_ready","ready":request.ready,
+        "map_announced":active.claimed.is_some(),
         "initial_player_squad":plan.replication.initial_objects.is_some(),
-        "initial_match_state":plan.replication.initial_objects.is_some()}),
-    )
+        "initial_match_state":plan.replication.initial_objects.is_some()});
+    if ignored {
+        decoded["ignored"] = json!("character_has_a_life");
+    }
+    Ok(decoded)
 }
 
 pub(super) fn enter_game<W: Write>(

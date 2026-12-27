@@ -35,36 +35,13 @@ fn seventeen_vehicles() -> Engine<Vec<u8>> {
     engine.with_ground_vehicles(vehicles).unwrap()
 }
 
-/// The client's own message as it goes to its deploy screen, or returns.
+/// The client goes to its deploy screen, after a death, or returns.
 pub(crate) fn client_ready(engine: &mut Engine<Vec<u8>>, ready: bool, now: u64) {
-    let level_name = engine.map_name().to_owned();
-    let game_type = engine.match_profile().game_type;
-    engine
-        .active
-        .as_mut()
-        .unwrap()
-        .claimed
-        .get_or_insert_with(|| Claimed {
-            wire: Vec::new(),
-            np_identity: [0; 36],
-            game_info: protocol::GameInfo {
-                client_index: 0,
-                level_name,
-                start_time_ms: 0,
-                attacking_faction: 1,
-                defending_faction: 0,
-                maximum_points: [1000, 1000],
-                current_points: [1000, 1000],
-                game_type,
-            },
-        });
-    let mut bytes = engine
-        .wire_profile
-        .wire_message_type(0x0005)
-        .to_be_bytes()
-        .to_vec();
-    bytes.push(u8::from(ready) << 7);
-    dispatch(engine, &bytes, now).unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    if !ready && let Some((generation, _)) = actor.life.damage_health() {
+        actor.life = CharacterLife::AwaitingRespawn { generation };
+    }
+    report_ready(engine, ready, now);
     assert_eq!(engine.active.as_ref().unwrap().ready_for_updates, ready);
 }
 

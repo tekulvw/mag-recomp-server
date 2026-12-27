@@ -629,3 +629,29 @@ fn an_explosion_passes_over_a_bot_seated_in_another_vehicle() {
     assert!(bot.seat.is_some());
     assert_eq!(bot.health, healthy);
 }
+
+/// A client may say at any time that it is not ready. Its living character is
+/// killed with the vehicle it sits in like any other, and the world goes on.
+#[test]
+fn a_dying_vehicle_kills_an_occupant_who_reports_not_ready() {
+    let mut engine = destruction_fixture(false);
+    let occupant = "synthetic-reservation-0000";
+    peer_reports_ready(&mut engine, occupant, false, 7250);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let occupant = &engine.peers[occupant];
+    assert!(!occupant.life.is_alive());
+    assert!(occupant.ground_seat.is_none());
+}
+
+#[test]
+fn a_dying_vehicles_blast_hurts_a_player_who_reports_not_ready() {
+    let mut engine = destruction_fixture(false);
+    report_ready(&mut engine, false, 7250);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let life = engine.active.as_ref().unwrap().life;
+    assert!(life.damage_health().unwrap().1 < 400);
+}

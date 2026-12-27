@@ -414,6 +414,21 @@ mod hospital {
         let other = engine.peers.values().next().unwrap();
         assert_eq!(other.mounted_bunker, Some(6));
     }
+
+    #[test]
+    fn an_occupant_who_reports_not_ready_dies_with_its_emplacement() {
+        let (mut engine, mut native) = occupant_fixture();
+        crate::spawn_progression::tests::report_ready(&mut engine, false, 900);
+        let candidate = engine
+            .prepare_hospital_occupants(5, u32::MAX, &native, Duration::from_secs(1))
+            .unwrap();
+        engine
+            .record_acquisition_character_effects(candidate, &mut native, 1)
+            .unwrap();
+        let active = engine.active.as_ref().unwrap();
+        assert!(!active.life.is_alive());
+        assert_eq!((active.mounted_bunker, active.mounted_seat), (None, None));
+    }
 }
 
 #[test]

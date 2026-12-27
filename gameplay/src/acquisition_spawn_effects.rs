@@ -245,15 +245,21 @@ impl<W: Write> Engine<W> {
             }
             match target.kind {
                 acquisition_volume_damage::TargetKind::Character => {
-                    let resolved = acquisition_spawn_blockers::resolve_character(
-                        &mut world.character(key, root.clone())?,
-                    )?;
                     let victim = character::Target {
                         character_id: u32::try_from(target.key.id)
                             .map_err(|_| "invalid_acquisition_character_identity")?,
                         generation: target.key.generation,
                         world: world_id,
                     };
+                    // A body, or a player whose client is elsewhere, stays
+                    // where it is. Refusing it here would fail this tick and,
+                    // with the vehicle still due, every later one.
+                    if !self.acquisition_character_in_play(victim) {
+                        continue;
+                    }
+                    let resolved = acquisition_spawn_blockers::resolve_character(
+                        &mut world.character(key, root.clone())?,
+                    )?;
                     if let Some((_, _, p)) = world
                         .moved_positions()
                         .find(|(id, g, _)| *id == target.key.id && *g == target.key.generation)
@@ -425,3 +431,7 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "respawn_clearance_tests.rs"]
+pub(crate) mod clearance_tests;

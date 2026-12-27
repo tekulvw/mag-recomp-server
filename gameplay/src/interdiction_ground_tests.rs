@@ -171,7 +171,8 @@ fn inputs_from(world: &World, edit: impl FnOnce(&mut Value)) -> Inputs {
     world.write("ground-damage.json", damage);
     world.write("blast-areas.json", areas);
     let mut rows = [u32::MAX; 32];
-    rows[6] = (1 << 22) | (1 << 21);
+    rows[6] = (1 << 22) | (1 << 21) | (1 << 6);
+    rows[21] = 1 << 6;
     let row = json!({"profile_id":"interdiction-ground","spawn_catalog":spawns,
         "interdiction_config":config,"collision_world":collision,
         "collision_filter_rows":world.write("rows.json", json!(rows)),
@@ -409,6 +410,44 @@ fn a_destroyed_apc_blasts_wrecks_and_returns_with_its_teams_wave() {
     assert_eq!((after.state, after.health_quarter_points), (2, 800));
     assert_eq!(now.saturating_sub(100) % 20_000, 0, "{now}");
     assert!(!records(&engine, "interdiction_ground_update").is_empty());
+}
+
+/// Interdiction's reinforcement wave: team 1's APC, destroyed and due again.
+#[test]
+fn an_apc_appears_whoever_is_in_its_place() {
+    use crate::acquisition_spawn_effects::clearance_tests::{Arrival, every_arrival_succeeds};
+    let world = World::new();
+    let waiting = || {
+        let mut engine = started(&world);
+        run(&mut engine, 100, 1000);
+        let key = apc(&engine, 1).key;
+        let ground = engine.ground_runtime.as_mut().unwrap();
+        ground
+            .apply_explosion_damage(key, 500., 0x0380_0001)
+            .unwrap();
+        let mut now = 1100;
+        while apc(&engine, 1).state != 6 {
+            engine.tick_match_clock(at(now), 1).unwrap();
+            now += 100;
+            assert!(now < 90_000);
+        }
+        let catalog = engine.ground_vehicles.as_ref().unwrap();
+        let place = catalog.vehicle(SIDES[1].0).unwrap().position;
+        Arrival {
+            engine,
+            place,
+            now: at(now),
+        }
+    };
+    every_arrival_succeeds(waiting, |engine| {
+        let waves = engine.interdiction_ground.as_ref().unwrap();
+        let due = waves.vehicle_waves.as_ref().unwrap().next_timestamp(1)?;
+        for now in [due, due + 50, due + 100] {
+            engine.tick_interdiction_ground(at(u64::from(now)), 1)?;
+        }
+        assert_eq!(apc(engine, 1).state, 2);
+        Ok(())
+    });
 }
 
 /// What a client shows of one vehicle: its state and health, kept up to date

@@ -1,4 +1,7 @@
 use super::*;
+use crate::acquisition_spawn_effects::clearance_tests::{
+    Arrival, a_pushed_downed_bot_revives_clear_of_the_vehicle, every_arrival_succeeds,
+};
 
 fn wave_fixture() -> (Engine<Vec<u8>>, Duration, Duration) {
     let mut engine = capture_fixture_with_reinforcements(None, None, true);
@@ -345,61 +348,67 @@ fn a_queued_vehicle_respawned_before_its_wave_is_dropped_and_the_world_keeps_tic
     );
 }
 
+/// The motor-pool objective's hook for the truck (vehicle 8), committed.
+fn stage_motor_pool(
+    engine: &mut Engine<Vec<u8>>,
+    hook: crate::domination_fsp::VehicleHook,
+    now: Duration,
+) -> Result<Vec<Value>, &'static str> {
+    use crate::{
+        acquisition_structural::Frame,
+        domination_fsp::{SpawnIdentity, VehicleRequest},
+    };
+    let setup = engine.acquisition_gameplay.as_ref().unwrap().setup.clone();
+    let mut ground = engine.ground_runtime.clone().unwrap();
+    let mut spawns = engine.spawn_catalog.clone().unwrap();
+    let mut queued = waves(engine);
+    let mut native = engine.owned_acquisition_characters();
+    let mut audit = Vec::new();
+    let mut frame = Frame {
+        engine,
+        assignments: &[],
+        ground: &mut ground,
+        spawns: &mut spawns,
+        native: &mut native,
+        ground_changes: &mut BTreeMap::new(),
+        audit: &mut audit,
+        messages: &mut Vec::new(),
+        sequences: &mut BTreeMap::new(),
+        filter_rows: &setup.filter_rows,
+        physics: setup.physics,
+        ground_policy: None,
+        hospitals: &mut None,
+        hospital_packets: &mut Vec::new(),
+        vehicle_waves: Some(&mut queued),
+        now,
+    };
+    frame.stage_vehicle(
+        VehicleRequest {
+            point: SpawnIdentity {
+                token: 321,
+                native_id: 21,
+            },
+            objective_token: 7,
+            hook,
+        },
+        7,
+    )?;
+    engine.ground_runtime = Some(ground);
+    engine.acquisition_gameplay.as_mut().unwrap().vehicle_waves = Some(queued);
+    Ok(audit)
+}
+
 /// SYNTHETIC: the motor-pool spawner is destroyed (FSP deactivation) while
 /// its truck waits in the wave, then repaired (FSP activation). The repair
 /// respawns the truck directly and cancels its wave entry, so the wave never
 /// meets a stale entry, and the truck serves on after the repair.
 #[test]
 fn motor_pool_destroy_and_repair_cancels_the_queued_wave_entry() {
-    use crate::{
-        acquisition_structural::Frame,
-        domination_fsp::{SpawnIdentity, VehicleHook, VehicleRequest},
-    };
+    use crate::domination_fsp::VehicleHook;
     let (mut engine, first, second) = wave_fixture();
     engine.tick_acquisition_objectives(first, 2).unwrap();
     assert_eq!(ground_vehicle(&engine, 8).state, 6);
-    let setup = engine.acquisition_gameplay.as_ref().unwrap().setup.clone();
-    let stage = |engine: &mut Engine<Vec<u8>>, hook| {
-        let mut ground = engine.ground_runtime.clone().unwrap();
-        let mut spawns = engine.spawn_catalog.clone().unwrap();
-        let mut queued = waves(engine);
-        let mut native = engine.owned_acquisition_characters();
-        let mut audit = Vec::new();
-        let mut frame = Frame {
-            engine,
-            assignments: &[],
-            ground: &mut ground,
-            spawns: &mut spawns,
-            native: &mut native,
-            ground_changes: &mut BTreeMap::new(),
-            audit: &mut audit,
-            messages: &mut Vec::new(),
-            sequences: &mut BTreeMap::new(),
-            filter_rows: &setup.filter_rows,
-            physics: setup.physics,
-            ground_policy: None,
-            hospitals: &mut None,
-            hospital_packets: &mut Vec::new(),
-            vehicle_waves: Some(&mut queued),
-            now: first,
-        };
-        frame
-            .stage_vehicle(
-                VehicleRequest {
-                    point: SpawnIdentity {
-                        token: 321,
-                        native_id: 21,
-                    },
-                    objective_token: 7,
-                    hook,
-                },
-                7,
-            )
-            .unwrap();
-        engine.ground_runtime = Some(ground);
-        engine.acquisition_gameplay.as_mut().unwrap().vehicle_waves = Some(queued);
-        audit
-    };
+    let stage = |engine: &mut _, hook| stage_motor_pool(engine, hook, first).unwrap();
     // Destroyed: the cycle stops and the truck keeps its place in the wave.
     let audit = stage(&mut engine, VehicleHook::OnFspDeactivate);
     assert!(audit.is_empty(), "{audit:?}");
@@ -428,4 +437,75 @@ fn motor_pool_destroy_and_repair_cancels_the_queued_wave_entry() {
     assert_eq!((truck.state, truck.spawn_counter), (2, 1));
     assert_eq!(truck.body, ground::Body::Operational);
     assert_eq!(ground_vehicle(&engine, 0).state, 2);
+}
+
+/// Another player, in the world and out of the way, whose presence keeps the
+/// match going whatever becomes of the first.
+fn add_witness(engine: &mut Engine<Vec<u8>>) {
+    let first = engine.active.take();
+    reserve(engine, 1);
+    let mut witness = engine.active.take().unwrap();
+    ready(&mut witness);
+    witness.life = CharacterLife::Alive {
+        generation: 1,
+        health_quarter_points: 400,
+    };
+    engine.peers.insert(witness.reservation.id.clone(), witness);
+    engine.active = first;
+}
+
+/// The motor-pool truck (vehicle 8), due with the wave at the returned time.
+fn truck_due() -> (Arrival, Duration) {
+    let (mut engine, first, second) = wave_fixture();
+    engine.tick_acquisition_objectives(first, 2).unwrap();
+    add_witness(&mut engine);
+    let catalog = engine.ground_vehicles.as_ref().unwrap();
+    let place = catalog.vehicle(8).unwrap().position;
+    (
+        Arrival {
+            engine,
+            place,
+            now: first,
+        },
+        second,
+    )
+}
+
+/// The wave's tick and the three after it.
+fn truck_arrives(engine: &mut Engine<Vec<u8>>, due: Duration) -> Result<(), &'static str> {
+    for step in 0..4 {
+        engine.tick_acquisition_objectives(due + Duration::from_millis(50) * step, 3)?;
+    }
+    let truck = ground_vehicle(engine, 8);
+    assert_eq!((truck.state, truck.spawn_counter), (2, 1));
+    Ok(())
+}
+
+/// SYNTHETIC regression for the broken-off Acquisition matches: a downed bot
+/// beside the place of a vehicle failed that world tick and all later ones.
+#[test]
+fn a_wave_vehicle_appears_whoever_is_in_its_place() {
+    let due = truck_due().1;
+    every_arrival_succeeds(|| truck_due().0, |engine| truck_arrives(engine, due));
+}
+
+#[test]
+fn a_downed_bot_a_wave_vehicle_pushed_revives_clear_of_it() {
+    let (arrival, due) = truck_due();
+    a_pushed_downed_bot_revives_clear_of_the_vehicle(arrival, |engine| truck_arrives(engine, due));
+}
+
+/// The repaired motor pool of an Acquisition structure, before the wave.
+#[test]
+fn a_repaired_motor_pools_vehicle_appears_whoever_is_in_its_place() {
+    use crate::domination_fsp::VehicleHook;
+    every_arrival_succeeds(
+        || truck_due().0,
+        |engine| {
+            let now = truck_due().0.now;
+            stage_motor_pool(engine, VehicleHook::OnFspActivate, now)?;
+            assert_eq!(ground_vehicle(engine, 8).state, 2);
+            Ok(())
+        },
+    );
 }

@@ -2459,3 +2459,59 @@ impl<W: Write> Engine<W> {
         Ok(handled)
     }
 }
+
+#[cfg(test)]
+impl<W: Write> Engine<W> {
+    /// A helicopter's destruction, as its hull's last damage runs it. Installs
+    /// the vehicles and character effects it leaves.
+    pub(crate) fn run_helo_destruction(
+        &mut self,
+        index: u16,
+        position: crate::replication::CharacterPosition,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        let state = self
+            .domination_gameplay
+            .as_ref()
+            .ok_or("domination_gameplay_required")?
+            .state
+            .clone();
+        let passengers: Vec<_> = state
+            .helo
+            .iter()
+            .flat_map(|fleet| &fleet.carriers)
+            .filter(|carrier| carrier.source.object_index == index)
+            .flat_map(|carrier| carrier.motion.passengers())
+            .collect();
+        let mut native = self.owned_acquisition_characters();
+        let mut provider = Provider {
+            ground: self.ground_runtime.clone(),
+            bunkers: self.bunker_world.clone(),
+            engine: self,
+            native: &mut native,
+            state,
+            phase: MatchPhase::Playing,
+            now,
+            audit: Vec::new(),
+            messages: Vec::new(),
+            packets: Vec::new(),
+        };
+        provider.stage_helo_destruction(
+            index,
+            position,
+            &passengers,
+            u32::MAX,
+            crate::domination_helo_damage::Destruction {
+                effect_seconds: 1.,
+                damage: 100.,
+                material_penetration: 0.,
+                inner_radius: 2.,
+                outer_radius: 5.,
+            },
+        )?;
+        let (ground, bunkers) = (provider.ground, provider.bunkers);
+        self.ground_runtime = ground;
+        self.bunker_world = bunkers;
+        Ok(())
+    }
+}
