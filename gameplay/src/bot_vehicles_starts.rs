@@ -308,6 +308,18 @@ impl<W: Write> Engine<W> {
         Ok(goal)
     }
 
+    /// Where it might go, as long as it isn't known where it can. That is so while
+    /// a player has the wheel, and for some ticks after.
+    fn may_go_to(&self, vehicle: Key, squad: u16) -> Option<Goal> {
+        let index = vehicle.index;
+        if !self.is_looked_at(index) {
+            return None;
+        }
+        let goal = self.apc_goal(index);
+        let goal = goal.or_else(|| self.goal_out_of_reach(index, squad))?;
+        self.ride(vehicle, squad, goal).map(|_| goal)
+    }
+
     /// Start one bot of a squad with players at its APC, whoever is aboard, to
     /// stay there. Returns how many do.
     #[allow(clippy::too_many_arguments)]
@@ -332,7 +344,10 @@ impl<W: Write> Engine<W> {
         };
         let goal = match self.would_go_to(vehicle, squad, now) {
             Ok(goal) => goal,
-            Err(why) => return Ok(Err(why)),
+            Err(why) => match self.may_go_to(vehicle, squad) {
+                Some(goal) => goal,
+                None => return Ok(Err(why)),
+            },
         };
         if around.is_none() {
             *around = match self.look_around(index) {

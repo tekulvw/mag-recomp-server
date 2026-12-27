@@ -743,6 +743,7 @@ one that is called may be shot on the way back.
 - **One bot starts on foot beside the APC**, by the rules above, whoever of the squad sits in it
   already. The others start as ever. That is also so if a player is at the wheel by then, where the
   game puts whoever gets in first. Then nobody starts before or behind the APC, because it may roll.
+  An APC beside its road gets its bot too: where it can go is looked at later.
   If that player has [driven](#bots-crew-the-escorts-they-capture) it since they took the wheel, all
   start as ever. Who drove it before, changed seats and is back at the wheel gets a bot, which goes when
   they drive again.
@@ -758,8 +759,8 @@ one that is called may be shot on the way back.
   finds no way there for 5 seconds, it goes to fight.
 - **It goes to fight** as soon as a player [drives](#bots-crew-the-escorts-they-capture) the APC off or
   the APC is lost, and if a player drives it when the 60 seconds are over. 20 seconds after them it goes
-  in any case, also if a player has only sat at the wheel, unless it has been called by then or a call
-  is held for it because it has stepped aside.
+  in any case, also if a player has only sat at the wheel, unless it has been called by then, a call
+  is held for it because it has stepped aside, or it is still being looked at where the APC can go.
 - **Nobody takes its place if it dies.** A driver is called as above, 20 seconds after that at the
   earliest.
 - **Once a match.** A player who joins a squad of bots later changes nothing about its start.

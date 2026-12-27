@@ -677,3 +677,153 @@ fn without_a_throttle_in_the_reports_the_speed_decides() {
         assert_eq!(has_driven(&mut engine, metres, None), drives);
     }
 }
+
+// ---- Beside its road -----------------------------------------------------
+
+/// Where the players leave the APC, with something before its nose: 9 m to the
+/// left of the road, a little farther on than its start.
+const LEFT_AT: [f32; 3] = [START + 6., 3., LINE_Z + 9.];
+
+/// The bots can walk round that thing, which is there from the start.
+fn with_something_beside(engine: World) -> World {
+    let mut engine = engine;
+    let [x, _, z] = LEFT_AT.map(f64::from);
+    let nose = x + HALF[1] + 0.3;
+    let floor = ([40., 1., 70.], [260., f64::from(FLOOR), 130.]);
+    let thing = ([nose, 2., z - 1.5], [nose + 1., 2.9, z + 1.5]);
+    engine.collision_world = Some(mesh(engine.map_name(), &[floor, thing]));
+    walkable(engine)
+}
+
+fn beside_its_road(engine: &mut World) {
+    put_vehicle(engine, OURS, LEFT_AT, turned([0., 1., 0.], 90.));
+}
+
+/// The player at the wheel takes the APC there from its start, in 24 ticks.
+fn goes_beside_its_road(engine: &mut World, from: u64, throttle: Option<f32>) -> u64 {
+    let start = pose(engine, OURS).position;
+    let on = |a: f32, b: f32, n: u64| a + (b - a) * n as f32 / 24.;
+    for n in 1..=24 {
+        let ms = from + 50 * n;
+        live(engine, ms - 50, 50, |_| true);
+        let place = CharacterPosition {
+            x: on(start.x, LEFT_AT[0], n),
+            z: on(start.z, LEFT_AT[2], n),
+            ..start
+        };
+        send_report(engine, OURS, place, throttle.filter(|_| n == 1), ms);
+    }
+    from + 24 * 50
+}
+
+/// A bot takes the wheel, backs up straight and goes back to the road.
+fn backs_up_and_drives_on(engine: &mut World, from: u64) -> u64 {
+    let took = live(engine, from, 80_000, |engine| {
+        driver_of(engine, OURS).is_some()
+    });
+    let off = live(engine, took, 5000, drives(OURS));
+    let back = |engine: &World| {
+        let rows = records(engine, "bot_drive");
+        rows.iter().any(|row| row["straight_back_m"].is_number())
+    };
+    live(engine, off, 60_000, |engine| {
+        let at = pose(engine, OURS).position;
+        back(engine) && at.x > LEFT_AT[0] + 8. && (at.z - LINE_Z).abs() < 1.
+    });
+    assert!(events(engine, "no_way_back").is_empty());
+    took
+}
+
+#[test]
+fn after_a_drive_beside_the_road_a_bot_backs_up_and_drives_on_20_s_later() {
+    for domination in [true, false] {
+        // In the 60 s, and after them: then a crew is there first.
+        for (from, due) in [(50_000, 20_000), (65_000, 20_000)] {
+            let (engine, _) = placed_for_player(domination, Some(BACK));
+            let mut engine = with_something_beside(engine);
+            let from = FIRST_MS + from;
+            run_all(&mut engine, FIRST_MS, from, |_| {});
+            changes_to(&mut engine, OURS, WHEEL, from);
+            let left = goes_beside_its_road(&mut engine, from, FORWARDS);
+            assert_eq!(went(&engine), ["player_drives"]);
+            changes_to(&mut engine, OURS, BACK, left);
+            let took = backs_up_and_drives_on(&mut engine, left) - left;
+            assert!((due..due + 3500).contains(&took), "{took}");
+        }
+    }
+}
+
+#[test]
+fn sitting_at_the_wheel_beside_the_road_starts_no_20_s() {
+    // As on the road: from when, how long, and when the 10 s off the wheel are
+    // over. It is looked where it can go only then, in the last row across the
+    // end of the time a bot stays without a ride.
+    let table = [
+        (62_000, 300, 70_300),
+        (62_000, 3000, 73_000),
+        (50_000, 15_000, 75_000),
+        (60_500, 9000, 79_000),
+    ];
+    for domination in [true, false] {
+        for (from, lasts, due) in table {
+            let (engine, bot) = placed_for_player(domination, Some(BACK));
+            let mut engine = with_something_beside(engine);
+            beside_its_road(&mut engine);
+            run_all(&mut engine, FIRST_MS, FIRST_MS + from, |_| {});
+            let left = passes(&mut engine, OURS, FIRST_MS + from, lasts, 0.);
+            let took = backs_up_and_drives_on(&mut engine, left) - FIRST_MS;
+            assert!((due..due + 2500).contains(&took), "{took}, not {due}");
+            assert_eq!(driver_of(&engine, OURS), Some(bot));
+            assert!(went(&engine).is_empty(), "{:?}", went(&engine));
+        }
+    }
+}
+
+#[test]
+fn one_stays_by_an_apc_beside_its_road_too() {
+    // Where it can go is not known when the bots come in.
+    for domination in [true, false] {
+        for seat in [WHEEL, BACK] {
+            let mut engine = with_something_beside(seated_at_the_wheel(domination));
+            sit(&mut engine, seat);
+            beside_its_road(&mut engine);
+            place_all(&mut engine);
+            let bot = the_one(&engine);
+            if seat == WHEEL {
+                at_wheel(&mut engine, FIRST_MS, 3000, (0., None), |_| {});
+                changes_to(&mut engine, OURS, BACK, FIRST_MS + 3000);
+            } else {
+                run_all(&mut engine, FIRST_MS, FIRST_MS + 3000, |_| {});
+            }
+            let took = backs_up_and_drives_on(&mut engine, FIRST_MS + 3000);
+            assert!(took >= FIRST_MS + 70_000, "{took}");
+            assert_eq!(driver_of(&engine, OURS), Some(bot));
+        }
+    }
+}
+
+#[test]
+fn a_left_apc_that_a_player_has_moved_is_looked_at_anew_once_it_stands() {
+    // Driven there and rolled there. It rolls on for a second without anybody.
+    for (throttle, due) in [(FORWARDS, 20_000), (None, 10_000)] {
+        let (engine, _) = placed_for_player(true, Some(BACK));
+        let mut engine = with_something_beside(engine);
+        let from = FIRST_MS + 61_000;
+        run_all(&mut engine, FIRST_MS, from, |_| {});
+        let ours = engine.drivable(OURS).unwrap();
+        engine.give_up(ours, "blocked", at(from), 1).unwrap();
+        changes_to(&mut engine, OURS, WHEEL, from);
+        let left = goes_beside_its_road(&mut engine, from, throttle);
+        changes_to(&mut engine, OURS, BACK, left);
+        for ms in (left..left + 1000).step_by(50) {
+            live(&mut engine, ms, 50, |_| true);
+            let runtime = engine.ground_runtime.as_mut().unwrap();
+            let mut place = runtime.get(OURS).unwrap().pose;
+            place.position.x -= ROLLS_M;
+            runtime.drive(ours, place, 0., false, ms + 50).unwrap();
+            assert_eq!(engine.bot_vehicles.ways.looks(), 0);
+        }
+        let took = backs_up_and_drives_on(&mut engine, left + 1000) - left;
+        assert!((due..due + 4500).contains(&took), "{took}, not {due}");
+    }
+}

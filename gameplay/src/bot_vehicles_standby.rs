@@ -13,7 +13,8 @@
 //! It goes to fight like the others as soon as a player has driven off or the
 //! APC is lost or out of its reach, when nobody is aboard and no crew is wanted, and
 //! [`WITHOUT_A_RIDE`] after the players' time in any case, unless a call is held
-//! for it because it is away just then (see `calls`). Nobody takes the place of
+//! for it because it is away just then (see `calls`), or it is still looked where
+//! the APC can go. Nobody takes the place of
 //! one that dies: from then on a driver is called as ever.
 use super::{crews::*, *};
 use crate::{bot_crews::free_for_crew, bot_registry::WorldBot};
@@ -40,7 +41,8 @@ pub(super) struct Standby {
     followed_at: Duration,
     lost_since: Option<Duration>,
     since: Duration,
-    /// At the last look a player's call was held for it.
+    /// At the last look a player's call was held for it, or it wasn't known where
+    /// the APC can go.
     awaited: bool,
     /// A player has driven the APC from its start.
     pub(super) driven_off: bool,
@@ -159,7 +161,8 @@ impl<W: Write> Engine<W> {
             {
                 Some("no_way")
             } else {
-                // If it is back since the last look, the call is made in this one.
+                // If it is back since the last look, or known since where the APC
+                // can go, the call is made in this one.
                 let awaited = held || standby.awaited;
                 (now >= until + WITHOUT_A_RIDE && !awaited).then_some("no_ride")
             }
@@ -167,7 +170,7 @@ impl<W: Write> Engine<W> {
         let all = self.bot_vehicles.standbys.iter();
         let looked: Vec<_> = all
             .map(|(&vehicle, standby)| {
-                let held = self.call_is_held(vehicle, now);
+                let held = self.call_is_held(vehicle, now) || self.is_looked_at(vehicle);
                 (vehicle, held, over(standby, held))
             })
             .collect();

@@ -255,7 +255,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// The post one without a goal would have if it could get onto its road.
-    fn goal_out_of_reach(&self, vehicle: u16, squad: u16) -> Option<Goal> {
+    pub(super) fn goal_out_of_reach(&self, vehicle: u16, squad: u16) -> Option<Goal> {
         let assaults = self.apcs_assault();
         assaults.then(|| self.assault_goal_wherever_it_is(vehicle, squad))?
     }
