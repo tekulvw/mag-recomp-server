@@ -306,9 +306,9 @@ fn without_room_or_a_road_the_squad_starts_as_ever() {
 #[test]
 fn it_stands_in_the_way_of_no_apc_however_far_that_has_driven() {
     // The second one stands 50 m behind. Its road comes past close to the first
-    // one, 45 m on, on one side of it.
+    // one, 45 m on, on the side where people are put first.
     let mut engine = two_apcs(8., 0.);
-    let z = LINE_Z + 4.4;
+    let z = LINE_Z - 4.;
     let level = turned([0., 1., 0.], 90.);
     bring(&mut engine, 20, [START - 50., 3., z], level);
     let mut far = road_of_second(0, 0., 0.);
@@ -317,7 +317,7 @@ fn it_stands_in_the_way_of_no_apc_however_far_that_has_driven() {
     let mut own = to_line(0, LINE_END);
     own["points"] = json!(
         (0..=18)
-            .map(|n| [START + 4. * n as f32, FLOOR, LINE_Z - 0.4 * n as f32])
+            .map(|n| [START + 4. * n as f32, FLOOR, LINE_Z + 0.4 * n as f32])
             .collect::<Vec<_>>()
     );
     roads(&mut engine, vec![own, far]);
@@ -342,7 +342,7 @@ fn it_stands_in_the_way_of_no_apc_however_far_that_has_driven() {
             let body =
                 crate::bot_vehicles::crews::outline_on(&track, n as f64 / 2., road.half_extents);
             let off = gap(&body, [at.x.into(), at.z.into()]);
-            assert!(off >= 0.5, "{} at {n}: {off}", road.name);
+            assert!(off >= 0.75, "{} at {n}: {off}", road.name);
         }
     }
 }
