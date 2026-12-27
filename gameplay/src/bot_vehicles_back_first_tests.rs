@@ -423,14 +423,23 @@ fn placed(engine: &mut World, revision: u32, solid: &[Box]) {
 fn nothing_is_looked_at_while_a_player_has_the_wheel() {
     for assaults in [true, false] {
         let (mut engine, _, now) = left_here(assaults, &[floor()], 90.);
+        // It was driven there: the squad's 60 s are for one nobody has driven.
+        rolls(&mut engine, 4., now);
         put_vehicle(&mut engine, OURS, [START, 3., LEFT_Z], facing(90.));
         join(&mut engine, SQUAD);
         let driver = seats(&engine, OURS)[0].1;
         engine.vacate_bot_seat(driver);
         engine.active.as_mut().unwrap().ground_seat = Some(in_seat(OURS, WHEEL));
         let road = open_road(&engine);
-        // 9 m/s along the road, 9 m beside it.
-        let driving = looks(&mut engine, now, 4000, |engine, ms| rolls(engine, 0.45, ms));
+        let runtime = engine.ground_runtime.as_mut().unwrap();
+        runtime.begin_driver(OURS, now).unwrap();
+        // 9 m/s along the road, 9 m beside it, as their client reports it.
+        let driving = looks(&mut engine, now, 4000, |engine, ms| {
+            let throttle = (ms == now + 50).then_some(-1.);
+            let mut place = pose(engine, OURS).position;
+            place.x += 0.4375;
+            send_report(engine, OURS, place, throttle, ms);
+        });
         assert_eq!(driving, [0; 80], "{assaults}");
         // It stands, and the player still sits there, whoever asks.
         let now = now + 4000;
