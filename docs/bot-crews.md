@@ -18,8 +18,8 @@ Unset, bots never sit down, and packets, records and bot decisions are as
 before. One rule for a client whose queue of updates is full is new with or
 without it, and only saves that client from being disconnected: the removal of
 a bot whose place a player takes no longer counts against the queue of a client
-on its deploy screen. An invalid `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` stops
-the server's start, also without crews.
+on its deploy screen. An invalid `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` or
+`MAG_GAMEPLAY_V212_BOT_APC_STARTS` stops the server's start, also without crews.
 
 **State of this feature:** bots choose guns, walk to them and fire them by themselves.
 Synthetic tests cover the behaviour below on the server, and runs on the real maps
@@ -157,6 +157,10 @@ place to get out at will do: there is no room to stand, the gun can't be boarded
 there, or somebody is there already. A bot is then sent to it on foot.
 
 `MAG_GAMEPLAY_V212_BOT_CREW_STARTS=0` turns only this off, to compare the two.
+
+With `apcs`, squads of bots start beside their APC in the same way, and the first bots wait for the
+start of the match for that too: see
+[Bots that start the match at their APC](#bots-that-start-the-match-at-their-apc).
 
 ### How bots choose and reach a gun later
 
@@ -320,7 +324,7 @@ but a gun no bot can fire.
 - `bot_crew_starts_waiting`, when the first bots of a side are due but wait: `team` and
   the `reason`, `match_not_started` or `bunkers_not_up`. When that is over,
   `bot_crew_starts_ready` has the `team` and `waited_ms`. Each comes at most once a match
-  for each side. There are no bots in between.
+  for each side, also if only the starts at the APCs need it. There are no bots in between.
 - `bot_crew_start`, for each bot that starts beside its gun: `object_index`,
   `generation`, `bunker_index`, `squad_index`, the `exit` it is at, its `position`
   and `gun_m`, how far that is from the nearest place to board. Its
@@ -650,6 +654,35 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   with `apcs` the server refuses it to others in Interdiction and Domination
   (`ground_wheel_of_another_squad`). Other squads can still ride along.
 
+#### Bots that start the match at their APC
+
+Everything here is **(not confirmed)** in a real game. It is the same in Interdiction and Domination.
+
+When the first bots of a side come into a match, those of a squad without a player start beside the
+squad's APC instead of at their normal start points: on foot, on the ground, where people get out of
+it. They get in a moment later by the same rules as bots that have walked there, the first at the
+wheel, the next at the gun, and drive off once all of them are aboard. Whether the ride is worth the
+walk is not asked, because they have none.
+
+- **As many as the APC has seats for bots.** Those who would have started nearest to it go first. The
+  others start where they would have without this, and fetch the APC or walk by the rules above.
+- **Only if they could drive off now.** The APC stands and works, nobody is aboard, and the rules
+  above give it a road that is open from where it stands. An APC right behind another one counts
+  as free if that one gets a crew. Otherwise the whole squad starts as ever.
+- **Not with a player in the squad**, also one who has yet to appear. The squad's 60 seconds are as
+  above. If a player joins while the bots stand beside the APC or are aboard and it has not set off,
+  they get out and leave it to the player.
+- **Only on free places.** Nobody starts inside or against a vehicle, where somebody stands, where the
+  APC can't be boarded from, or where another APC of the side drives in its first 40 m. With fewer
+  places fewer bots start there.
+- **Only a side's first bots of a match**, and again after a map change or in a new match. If they come
+  in over several ticks, more of the squad may join for up to **5 seconds** while the APC stands, and it
+  waits that long for them. Later lives start as ever.
+- **The first bots of both sides come in only once the match has started**, as for the
+  [guns](#bots-that-start-the-match-at-their-gun).
+
+`MAG_GAMEPLAY_V212_BOT_APC_STARTS=0` turns only this off, to compare the two.
+
 #### In Domination
 
 **(not confirmed)** in a real game. Only the attackers have APCs. The defenders' trucks have no
@@ -695,7 +728,8 @@ In the records, `bot_vehicle_crew` has an `event`:
 
 | `event` | |
 |---|---|
-| `called` | the vehicle has a crew from now on, with `for_player` if a player who waits in a squad's APC gets a driver; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), `bunker_line` for one in Domination, or `aside` for an APC on an Escort's road |
+| `called` | the vehicle has a crew from now on, with `for_player` if a player who waits in a squad's APC gets a driver, and `at_start` if its first bots start the match beside it; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), `bunker_line` for one in Domination, or `aside` for an APC on an Escort's road |
+| `starts` | a bot starts the match beside it, with its `seat` and `position`; its `bot_population_spawn` just before still names its normal start point, and no `assigned` follows |
 | `assigned` | a bot walks to it, with `route_m` |
 | `boarded`, `complete` | a bot got in; all places are filled, `after_ms` it was called |
 | `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended`, a reason of `gives_up` and others |
@@ -705,6 +739,28 @@ In the records, `bot_vehicle_crew` has an `event`:
 | `steps_aside` | a bot on foot is sent out of the vehicle's way |
 | `gives_up` | bots leave the vehicle for at least `for_ms`; `reason` is `blocked`, `off_the_road`, `on_its_side`, `no_ground`, `cannot_start` or `gives_turn` |
 | `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone`, `not_needed` or that of `gives_up`; for a squad's APC also `arrived`, `no_road_to_post`, `left_to_players` (its head start) or `nobody_near` |
+
+`match_configured` has `v212_bot_apc_starts` with `apcs`: whether squads start at their APCs. If they
+do, two more records tell how it went, once that is settled:
+
+- `bot_apc_no_start`, for each APC nobody starts at: `vehicle_index`, `squad_index` and a `reason`:
+
+  | `reason` | |
+  |---|---|
+  | `player_in_squad` | a player has a place in the squad |
+  | `not_operational` | the APC is wrecked or not there |
+  | `somebody_aboard` | somebody sits in it |
+  | `crew_leaves` | its bots have set off or are getting out |
+  | `no_bot` | no bot of the squad came in, or all have other work |
+  | `no_open_road` | its crew would have no road now |
+  | `no_room` | nobody can stand beside it |
+  | another code | the places could not be examined |
+
+- `bot_apc_starts`, once a match for each side with APCs: `team`, `apcs`, `placed` (the APCs somebody
+  started at), `bots`, and `not_placed`, how many APCs for each `reason`.
+
+`bot_crew_starts_waiting` and `bot_crew_starts_ready` come with this as with the
+[guns](#what-a-server-operator-sees).
 
 ### How a bot drives
 
@@ -995,6 +1051,30 @@ three with `turrets` on each:
 APC than from their objective, so for them it isn't worth the walk, and many rides are to the bunker
 line later on. Six times an APC went back from the end of such a road for another one.
 Nobody was run over by their own side, and no APC with a crew stood for more than 22 s.
+
+**With the squads starting at their APCs.** Headless matches of 900 s with `turrets,apcs` and
+one idle client, on newly prepared roads, each with `MAG_GAMEPLAY_V212_BOT_APC_STARTS` on and off. In
+Domination the client was a defender, so that all eight squads of attackers were bots. In Interdiction
+one squad of 16 had it and started as ever. A point taken in Domination is secured 20 s later.
+
+| Map | Matches each | APCs with starters | Rides begun in the first minute, on and off | First three points taken, on | Off |
+|---|---|---|---|---|---|
+| Canal | 3 | 8 of 8 | 8, 4 | 24, 28, 32 s | 42 to 47, 47 to 50, 50 to 52 s |
+| Baku | 1 | 8 of 8 | 8, 1 | 27, 30, 33 s | 24, 45, 58 s |
+| Unalaska | 1 | 8 of 8 | 8, 0 | 34, 48, 52 s | 40, 44, 45 s |
+
+| Map | Matches each | APCs with starters | Rides begun in the first minute, on and off | First capture begun, on | Off |
+|---|---|---|---|---|---|
+| Raven, Interdiction | 3 | 15 of 16 | 15, 10 to 12 | 59 s | 71 to 106 s |
+| SVER, Interdiction | 3 | 15 of 16 | 15, 15 | 48 s | 55 to 58 s |
+
+All who started beside an APC were aboard one tick later, and most APCs set off within 2 s, the last after
+13 s. Nobody was run over by their own side. On SVER as many APCs as before blocked each other on the way.
+
+Moving the bots takes 11 to 13 ms once in a Domination match, in the tick that places all 255 bots anyway:
+64 to 74 ms instead of 53 to 62, and the longest of the first 30 s with and without it. In Interdiction that
+tick takes 11 ms. In the first 32 s, the busiest, `bots.vehicles` took 0.25 ms on average and 0.89 in the 99th
+percentile on Canal at most, and over 900 s 0.07 and 0.52 on the five maps at most.
 
 **What it costs.** Domination with 224 bots and 32 clients, 300 s, three pairs of runs on each of
 Baku, Canal and Unalaska, `turrets` against `turrets,apcs`, one run at a time on a Mac. The first 20 s
