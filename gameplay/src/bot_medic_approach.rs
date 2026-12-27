@@ -41,8 +41,9 @@ pub(crate) struct Approach {
     pub(crate) best_distance_m: f64,
     pub(crate) progress_at: Duration,
     pub(crate) arrived: bool,
-    /// The patient's downed deadline: a failed pair is not tried again
-    /// before it.
+    /// The patient's downed deadline, set once when it goes down. It tells
+    /// this down from the next one, which a revival leaves in the same
+    /// generation: a failed pair is not tried again during this down.
     pub(crate) deadline: Duration,
 }
 
@@ -294,7 +295,7 @@ impl<W: Write> Engine<W> {
                         .director
                         .medic_failures
                         .get(&(id, patient.patient))
-                        .is_some_and(|until| *until > now)
+                        .is_some_and(|failed| *failed == patient.deadline)
                 {
                     continue;
                 }
