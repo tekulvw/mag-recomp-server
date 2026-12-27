@@ -219,3 +219,106 @@ fn it_lets_go_when_a_player_drives_off_while_it_walks_up() {
         assert!(walkers(engine).is_empty() && seats(engine, ESCORT).is_empty());
     });
 }
+
+/// The front of the vehicle at its start. The place before it is 3.4 m ahead.
+const FRONT: f64 = START as f64 + HALF[1];
+
+/// What stands there that the map of the ways knows nothing of: a wall across
+/// the front 2.5 m ahead, or vehicles parked on both sides, 0.7 m off and
+/// reaching 2.7 m ahead.
+fn blocked_sides() -> [Vec<([f64; 3], [f64; 3])>; 2] {
+    let wall = ([FRONT + 2.5, 2., 85.], [FRONT + 2.7, 5., 115.]);
+    let parked = [102.2, 94.8].map(|z| ([FRONT - 7., 2., z], [FRONT + 2.7, 5., z + 3.]));
+    [vec![wall], parked.to_vec()]
+}
+
+fn stands_there(engine: &mut World, solid: &[([f64; 3], [f64; 3])]) {
+    let floor = ([40., 1., 70.], [260., f64::from(FLOOR), 130.]);
+    let all = [&[floor], solid].concat();
+    engine.collision_world = Some(mesh(engine.map_name(), &all));
+}
+
+/// Nobody was lost, and nobody was seated from farther than before.
+fn as_it_did(engine: &World, boarded: &[Boarded]) {
+    assert!(boarded.iter().all(|one| one.off < 5.), "{boarded:?}");
+    assert!(events(engine, "released").is_empty(), "{:#?}", rows(engine));
+}
+
+#[test]
+fn one_who_cannot_get_from_the_front_to_the_side_boards_at_the_front() {
+    for solid in blocked_sides() {
+        // An Escort's crew, straight ahead of it.
+        let (engine, _) = camp(&[(1, FRONT as f32 + 8.5, 100.3)]);
+        let mut engine = walkable(engine);
+        everywhere(&mut engine);
+        stands_there(&mut engine, &solid);
+        let (_, boarded) = board(&mut engine, ESCORT, (1, true), START_MS, 6000);
+        as_it_did(&engine, &boarded);
+        // A driver who comes back for a player.
+        let (mut engine, bots) = aboard(BACK, &AHEAD);
+        everywhere(&mut engine);
+        stands_there(&mut engine, &solid);
+        nobody_comes(&mut engine, START_MS, CALLED_MS);
+        let (_, boarded) = board(&mut engine, OURS, (1, true), CALLED_MS, 40_000);
+        assert_eq!(boarded[0].bot, bots[0]);
+        as_it_did(&engine, &boarded);
+    }
+}
+
+#[test]
+fn one_who_is_stuck_on_its_way_to_the_side_goes_to_the_front() {
+    // Something stands across its straight way to the side, 5 m from the place
+    // before the front. The way to that is free.
+    let (engine, _) = camp(&[(1, 110., 108.)]);
+    let mut engine = walkable(engine);
+    everywhere(&mut engine);
+    stands_there(&mut engine, &[([105., 2., 101.5], [105.5, 5., 115.])]);
+    let (_, boarded) = board(&mut engine, ESCORT, (1, true), START_MS, 12_000);
+    as_it_did(&engine, &boarded);
+}
+
+#[test]
+fn without_a_way_to_the_side_it_is_sent_to_the_front() {
+    // A cut leaves the sides farther away than anybody is sent.
+    // One of the two stays at their squad's objective.
+    let (engine, _) = camp(&[(1, 230., 100.), (1, 230., 103.)]);
+    let mut engine = walkable_on(
+        engine,
+        &[41., 103.5, 105.5, 259.],
+        &[71., 126., 129.],
+        &[(1, 0)],
+    );
+    everywhere(&mut engine);
+    let (_, boarded) = board(&mut engine, ESCORT, (1, true), START_MS, 45_000);
+    as_it_did(&engine, &boarded);
+    let route_m = events(&engine, "assigned")[0]["route_m"].as_f64().unwrap();
+    assert!((115. ..130.).contains(&route_m), "{route_m}");
+}
+
+#[test]
+fn whoever_could_board_is_not_left_behind() {
+    // It is too far away to be sent until just before the driver has waited long
+    // enough, and then within reach.
+    let (engine, bots) = camp(&[(1, START + 1., 102.4), (1, 255., 100.)]);
+    let mut engine = walkable(engine);
+    everywhere(&mut engine);
+    let driver = until(&mut engine, START_MS, 1000, |engine| {
+        engine.bot_driver(ESCORT).is_some()
+    });
+    let late = driver + 14_000;
+    run(&mut engine, driver, late, |engine, _| {
+        assert!(walkers(engine).is_empty() && !drives(ESCORT)(engine));
+    });
+    stand(&mut engine, bots[1], [START, FLOOR, 103.4]);
+    // Its legs do nothing.
+    let sent = until(&mut engine, late, 500, |engine| {
+        walkers(engine) == [bots[1]]
+    });
+    until(&mut engine, sent, 1200, drives(ESCORT));
+    assert!(
+        events(&engine, "released").is_empty(),
+        "{:#?}",
+        rows(&engine)
+    );
+    assert_eq!(seats(&engine, ESCORT).len(), 2);
+}

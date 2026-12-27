@@ -48,7 +48,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 pub(super) const CREW_REACH_M: f64 = 150.;
 /// A bot this near its squad's objective is at it.
 pub(super) const AT_OBJECTIVE_M: f64 = 30.;
-/// It can board this near the body, or this near the place it was sent to.
+/// It can board this near the body, or this near a place where people get out.
 pub(super) const BOARDS_FROM_M: f64 = 2.;
 const AT_GOAL_M: f64 = 1.5;
 /// It walks on from there to a place this near the body, and is at it from the
@@ -140,6 +140,8 @@ struct Way {
     planned_at: Duration,
     /// Since when it could board.
     near_since: Option<Duration>,
+    /// It didn't get to the side and goes to a place at an end instead.
+    to_the_end: bool,
 }
 
 /// The bots of one vehicle, and where they are to take it.
@@ -263,9 +265,23 @@ impl VehicleCrew {
             progress_at: now,
             planned_at: now,
             near_since: None,
+            to_the_end: false,
         };
         self.ways.insert(walker.bot, way);
         self.joined.insert(walker.bot, ordered);
+    }
+
+    /// `walker` goes to this place now, which is `route_m` away.
+    fn send_on(&mut self, walker: Crew, to: CharacterPosition, route_m: f64, now: Duration) {
+        let mut places = self.places.iter_mut();
+        if let Some(place) = places.find(|place| place.crew == Some(walker))
+            && let Duty::Walking { goal, .. } = &mut place.duty
+        {
+            *goal = to;
+        }
+        if let Some(way) = self.ways.get_mut(&walker.bot) {
+            (way.best_m, way.progress_at, way.planned_at) = (route_m, now, now);
+        }
     }
 
     /// Whether this bot is on its way to the vehicle.
@@ -963,18 +979,28 @@ impl<W: Write> Engine<W> {
         let Some(slot) = open.clone().position(|place| place.duty == Duty::Open) else {
             return Ok(false);
         };
-        let Some((walker, goal, longest_m)) = self.choose_walker(crew, body, now) else {
+        let Some((walker, mut goal, longest_m)) = self.choose_walker(crew, body, now) else {
             return Ok(false);
         };
-        let there =
-            self.stands_by(walker.bot) || self.is_at_place(crew.vehicle, body, walker.bot, goal);
+        let near = self.is_beside(crew.vehicle, body, walker.bot, goal);
+        let there = near && self.stands_by(walker.bot)
+            || self.is_at_place(crew.vehicle, body, walker.bot, goal);
+        let mut to_the_end = false;
         let walk = if there {
             None
         } else {
-            match self.plan_bot_walk(walker.bot, goal, longest_m, now) {
+            let mut walk = self.plan_bot_walk(walker.bot, goal, longest_m, now);
+            if walk.is_err()
+                && !near
+                && let Some(end) = self.place_at_an_end(crew.vehicle, body, walker.bot)
+            {
+                walk = self.plan_bot_walk(walker.bot, end, longest_m, now);
+                (goal, to_the_end) = (end, true);
+            }
+            match walk {
                 Ok(walk) => Some(walk),
                 // It can board from where it is.
-                Err(_) if self.is_beside(crew.vehicle, body, walker.bot, goal) => None,
+                Err(_) if near => None,
                 Err(_) => {
                     self.bot_vehicles.unfit.insert(walker, now + NO_WAY_FOR);
                     // The others plan before this one looks for another bot.
@@ -993,6 +1019,9 @@ impl<W: Write> Engine<W> {
         self.end_standby(walker.bot);
         let ordered = self.ordered_away(walker.bot, crew.goal);
         crew.expect(slot, walker, goal, (route_m, ordered), now);
+        if let Some(way) = crew.ways.get_mut(&walker.bot) {
+            way.to_the_end = to_the_end;
+        }
         crew.note_sent();
         Ok(!there)
     }
@@ -1118,6 +1147,49 @@ impl<W: Write> Engine<W> {
         let up = f64::from(feet.y) - ground_under(current.pose)[1];
         apart(feet, goal) <= AT_GOAL_M
             || up.abs() <= road::LEVEL_M && gap(body, flat(feet)) <= BOARDS_FROM_M
+            || self
+                .places_on_its_floor(vehicle, feet, AT_GOAL_M)
+                .next()
+                .is_some()
+    }
+
+    /// Where people get out of a vehicle, up to `within` from these feet and on
+    /// the same floor.
+    fn places_on_its_floor(
+        &self,
+        vehicle: Key,
+        feet: CharacterPosition,
+        within: f64,
+    ) -> impl Iterator<Item = CharacterPosition> {
+        let known = self.current_ground_vehicle(vehicle.index);
+        let policy = known.and_then(|known| known.exit_policy());
+        let places: Vec<_> = policy
+            .iter()
+            .flat_map(|policy| policy.candidate_positions())
+            .filter(|place| apart(feet, *place) <= within)
+            .collect();
+        let floor = |at: CharacterPosition| {
+            let at = [at.x, at.y, at.z].map(f64::from);
+            self.navmesh_world.as_ref()?.component_id(at).ok()
+        };
+        let own = (!places.is_empty()).then(|| floor(feet));
+        places
+            .into_iter()
+            .filter(move |place| Some(floor(*place)) == own)
+    }
+
+    /// The nearest of the places a few metres before and behind the vehicle that
+    /// is on the bot's floor.
+    fn place_at_an_end(
+        &self,
+        vehicle: Key,
+        body: &road::Outline,
+        bot: u16,
+    ) -> Option<CharacterPosition> {
+        let feet = self.bot_registry.bots.get(&bot)?.target.runtime?.position;
+        self.places_on_its_floor(vehicle, feet, f64::INFINITY)
+            .filter(|place| gap(body, flat(*place)) > BESIDE_IT_M)
+            .min_by(|a, b| apart(feet, *a).total_cmp(&apart(feet, *b)))
     }
 
     /// Whether `bot` stands right beside the vehicle at the place it was sent to.
@@ -1323,6 +1395,27 @@ impl<W: Write> Engine<W> {
                 way.best_m = nearer.unwrap_or(way.best_m);
                 way.progress_at = now;
             }
+            // The side may be out of reach though a way leads there: the map of the
+            // ways knows of no vehicle that stands in between.
+            let stalled = now.saturating_sub(way.progress_at) >= WALKS_UP_FOR;
+            if stalled && !way.to_the_end && *routes > 0 {
+                way.to_the_end = true;
+                if let Some(end) = self.place_at_an_end(crew.vehicle, body, walker.bot) {
+                    *routes -= 1;
+                    if let Ok((target, route_m)) =
+                        self.plan_bot_walk(walker.bot, end, longest_m, now)
+                    {
+                        crew.send_on(walker, end, route_m, now);
+                        if let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot) {
+                            bot.target = target;
+                        }
+                        continue;
+                    }
+                }
+            }
+            let Some(way) = crew.ways.get_mut(&walker.bot) else {
+                continue;
+            };
             if now.saturating_sub(way.progress_at) >= patience
                 || now.saturating_sub(since) >= LONGEST_WALK
             {
@@ -1352,6 +1445,29 @@ impl<W: Write> Engine<W> {
         let moving = matches!(runtime.phase, BotPhase::Relocating)
             && !runtime.navmesh_state.navigation_aborted;
         moving.then(|| target.registry_route_remaining()).flatten()
+    }
+
+    /// Those that could board do so now, wherever they were going.
+    fn board_all_near(
+        &mut self,
+        crew: &mut VehicleCrew,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
+        let index = crew.vehicle.index;
+        let pose = self.current(crew.vehicle).map(|current| current.pose);
+        let (Some(pose), Some(extents)) = (pose, self.half_extents(index)) else {
+            return Ok(());
+        };
+        let body = road::outline_of(pose, extents);
+        for (walker, goal, _) in crew.walking() {
+            if self.walk_over(walker).is_none()
+                && self.is_beside(crew.vehicle, &body, walker.bot, goal)
+            {
+                self.board(crew, walker, now, wall)?;
+            }
+        }
+        Ok(())
     }
 
     /// Whoever comes first has the first place that is not filled.
@@ -1535,6 +1651,7 @@ impl<W: Write> Engine<W> {
         let Some(road) = self.next_road(index, crew.goal, waited) else {
             return Ok(());
         };
+        self.board_all_near(crew, now, wall)?;
         self.release_walkers(crew, "set_off", now, wall)?;
         crew.starts_at = now + STARTS_EVERY;
         crew.closed_since = None;
