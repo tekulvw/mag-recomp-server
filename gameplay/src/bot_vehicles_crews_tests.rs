@@ -187,6 +187,13 @@ fn walkers(engine: &World) -> Vec<u16> {
         .collect()
 }
 
+/// How far from the hull of a vehicle a bot stands.
+fn off_the_hull(engine: &World, bot: u16, vehicle: u16) -> f64 {
+    let at = feet(engine, bot);
+    let hull = road::outline_of(pose(engine, vehicle), HALF);
+    gap(&hull, [at.x.into(), at.z.into()])
+}
+
 /// Four bots of three squads right beside the Escort.
 const BESIDE: [(u16, f32, f32); 4] = [
     (1, 100., 102.5),

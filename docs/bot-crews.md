@@ -521,6 +521,11 @@ tests and headless runs on real maps.
   drives, one takes the gun, two ride along. They are the nearest free ones within 150 m, those
   of squads whose player has given an order last. The last bot of a squad at its objective stays
   there, and so does a bot that arms, defuses, repairs or heals.
+- **They walk right up to it** before they get in: to the nearest of the places beside its body where
+  people get out, at most 1.5 m from it. **(not confirmed)** in a real game. A bot that can board, from
+  2 m off the body, but has not got there after 2 seconds, gets no nearer or is threatened gets in from
+  where it is. Until then it can still be shot. The same goes for a squad's APC and for the driver
+  of an APC in the way.
 - **Players come first.** If someone who may drive it is within 30 m or aboard, the bots wait
   20 seconds before they get in or set off, once each time players have left it to them. Whoever
   drives keeps it, with the bots as passengers. When they leave it, the 20 seconds count again,
@@ -671,8 +676,9 @@ walk is not asked, because they have none.
   above give it a road that is open from where it stands. An APC right behind another one counts
   as free if that one gets a crew. Otherwise the whole squad starts as ever.
 - **Only one with a player in the squad**, also one who has yet to appear, and that one stays there:
-  see [below](#one-stays-by-the-apc-of-a-squad-with-players). If a player joins a squad of bots while the bots stand beside the APC or are aboard and it has not set off,
-  they get out and leave it to the player.
+  see [below](#one-stays-by-the-apc-of-a-squad-with-players). If a player joins a squad of bots
+  while the bots stand beside the APC or are aboard and it has not set off, they get out and leave
+  it to the player.
 - **Only on free places.** Nobody starts inside or against a vehicle, where somebody stands, where the
   APC can't be boarded from, or where another APC of the side drives in the first 40 m of any road it
   may take: in Interdiction those to its squad's post, in Domination all that are open. If it has to

@@ -157,13 +157,6 @@ fn starts_normally(engine: &World, bot: u16) -> bool {
     here(engine, bot) == normal_place(engine, bot)
 }
 
-/// How far from the hull of a vehicle a bot stands.
-fn off_the_hull(engine: &World, bot: u16, vehicle: u16) -> f64 {
-    let at = here(engine, bot);
-    let hull = road::outline_of(pose(engine, vehicle), HALF);
-    gap(&hull, [at.x.into(), at.z.into()])
-}
-
 /// Everybody starts at their normal place, and this is why.
 fn everybody_starts_normally(engine: &World, why: Option<&str>) {
     assert_eq!(starters(engine), []);

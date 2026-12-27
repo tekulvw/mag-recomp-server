@@ -9,6 +9,9 @@ use crate::{
     replication::InventoryItem,
 };
 
+#[path = "bot_vehicles_boarding_tests.rs"]
+mod boarding;
+
 /// 105 m and more from the APC, the nearest first, and 35 m and less from the
 /// post, but none at it.
 const AHEAD: [(u16, f32, f32); 3] = [(0, 205., 100.), (0, 207., 104.), (0, 209., 97.)];
