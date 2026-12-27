@@ -893,7 +893,7 @@ fn a_player_at_the_wheel_takes_back_a_trip_that_has_not_begun() {
         .bot_vehicles
         .queue(vehicle, bot, route, Why::Requested);
     engine
-        .player_took_vehicle_seat(in_seat(vehicle, WHEEL), at(T0), 1)
+        .player_took_vehicle_seat(None, in_seat(vehicle, WHEEL), at(T0), 1)
         .unwrap();
     assert!(!engine.bot_vehicles.drives(vehicle));
     step(&mut engine, T0 + 50);
@@ -1158,7 +1158,7 @@ fn whoever_takes_the_wheel_the_others_see_nobody_press_the_pedals() {
     engine.bot_registry.bots.get_mut(&bot).unwrap().seat = None;
     engine.active.as_mut().unwrap().ground_seat = Some(in_seat(vehicle, WHEEL));
     engine
-        .player_took_vehicle_seat(in_seat(vehicle, WHEEL), at(9000), 1)
+        .player_took_vehicle_seat(None, in_seat(vehicle, WHEEL), at(9000), 1)
         .unwrap();
     assert!(engine.active.as_ref().unwrap().pending_shared.is_empty());
     let other = engine.peers.values().next().unwrap();

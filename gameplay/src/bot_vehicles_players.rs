@@ -64,36 +64,10 @@ impl Company {
 
 impl<W: Write> Engine<W> {
     /// A player was given a seat in this event: the wheel ends the trip, any
-    /// other holds the vehicle until the player is in.
+    /// other holds the vehicle until the player is in. A player who had a seat of
+    /// this vehicle `before` does not make it wait: a client reaches the wheel
+    /// through the free seats, and is to find it at full speed.
     pub(crate) fn player_took_vehicle_seat(
-        &mut self,
-        seat: PassengerSeat,
-        now: Duration,
-        wall: u64,
-    ) -> Result<(), &'static str> {
-        let vehicle = seat.vehicle_index;
-        let wheel = self.ground_driver_seat(vehicle).map(|wheel| wheel.seat);
-        let player = self.active.as_ref().map(|actor| actor.reservation.player);
-        if wheel == Some(seat.seat) {
-            self.bot_vehicles.starting.retain(|s| s.vehicle != vehicle);
-            // Bots take it again from where the player leaves it.
-            self.bot_vehicles.left.remove(&vehicle);
-            if self.bot_vehicles.trips.contains_key(&vehicle) {
-                self.end_trip(vehicle, "player_took_wheel", now, wall)?;
-            }
-        } else if let Some(player) = player {
-            let boarding = &mut self.bot_vehicles.boarding;
-            boarding.retain(|_, (_, until)| now < *until);
-            boarding.insert(vehicle, (player, now + BOARDING));
-        }
-        Ok(())
-    }
-
-    /// As [`Self::player_took_vehicle_seat`], for a player who had the seat
-    /// `before` until this event. One who was in this vehicle already holds it
-    /// for nothing: a client reaches the wheel through the free seats, and is
-    /// to find it at full speed.
-    pub(crate) fn player_changed_vehicle_seat(
         &mut self,
         before: Option<PassengerSeat>,
         seat: PassengerSeat,
@@ -103,10 +77,20 @@ impl<W: Write> Engine<W> {
         let vehicle = seat.vehicle_index;
         let inside = before.is_some_and(|before| before.vehicle_index == vehicle);
         let wheel = self.ground_driver_seat(vehicle).map(|wheel| wheel.seat);
-        if inside && wheel != Some(seat.seat) {
-            return Ok(());
+        let player = self.active.as_ref().map(|actor| actor.reservation.player);
+        if wheel == Some(seat.seat) {
+            self.bot_vehicles.starting.retain(|s| s.vehicle != vehicle);
+            // Bots take it again from where the player leaves it.
+            self.bot_vehicles.left.remove(&vehicle);
+            if self.bot_vehicles.trips.contains_key(&vehicle) {
+                self.end_trip(vehicle, "player_took_wheel", now, wall)?;
+            }
+        } else if let Some(player) = player.filter(|_| !inside) {
+            let boarding = &mut self.bot_vehicles.boarding;
+            boarding.retain(|_, (_, until)| now < *until);
+            boarding.insert(vehicle, (player, now + BOARDING));
         }
-        self.player_took_vehicle_seat(seat, now, wall)
+        Ok(())
     }
 
     /// Look which players who may have the wheel are aboard or near, and

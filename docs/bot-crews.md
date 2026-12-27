@@ -895,23 +895,25 @@ match ended.
 **The other five stood in front of a parked APC, all on VOZ, and those are the five matches the
 defenders won there.** The Escort sets off after its 30 seconds although the bot that is to move the
 APC aside hasn't reached it. It stops right behind the APC, and then the APC has no room to pull out:
-each waits for the other until the Escort is given up after 60 seconds. This isn't fixed yet.
+each waits for the other until the Escort is given up, after 30 seconds, or 45 if a bot is on its way
+to the APC. This isn't fixed yet.
 
-Two more matches, one on Subpen and one on VOZ, broke off and were run again. A vehicle was to appear
-where a downed bot was lying, and the server refused every tick from then on
-(`acquisition_move_target_not_living`). One run with `turrets` alone ended the same way, and the code
-for it is older than the bot drivers.
+Two more matches, one on Subpen and one on VOZ, broke off and were run again: the server refused every
+tick from some moment on (`acquisition_move_target_not_living`). As far as the code shows, this happens
+when a vehicle is to appear where a downed bot is lying; no test has confirmed it. One run with
+`turrets` alone ended the same way, and the code for it is older than the bot drivers.
 
 In nine earlier matches trips waited 0 to 70 s for teammates, and bots broke an obstacle in 0.4 to
 3.3 minutes. Nobody was run over by their own side in the sixty matches.
 
 In earlier runs on the same maps bots were kept from breaking obstacles or from moving parked APCs.
 There each vehicle stood for 30 s before it was given up, and its bots came back about every two to
-four minutes. With all Escorts captured in the first seconds, single ticks cost up to 20 ms while crews were being called (22 to 76 ticks over 1 ms in each run). That was the
-planning of walks to a vehicle, mostly of ones refused for being longer than 150 m. Planning now
-ends as soon as a walk is sure to be too long: over 66 such walks on three maps it took a fifth
-of the time, and all 160 walks planned came out the same. A walk that is short enough costs what
-it did, up to 8 ms if it leads round placed structures.
+four minutes. With all Escorts captured in the first seconds, single ticks cost up to 20 ms while
+crews were being called (22 to 76 ticks over 1 ms in each run). That was the planning of walks to a
+vehicle, mostly of ones refused for being longer than 150 m. Planning now ends as soon as a walk is
+sure to be too long: over 66 such walks on three maps it took a fifth of the time, and all 160 walks
+planned came out the same. A walk that is short enough costs what it did, up to 8 ms if it leads
+round placed structures.
 
 Fifteen headless Interdiction matches of 900 s, five on each of three maps, with `turrets,apcs` and
 bots only. A ride counts as good if the APC arrived or ended face to face with an enemy vehicle. The

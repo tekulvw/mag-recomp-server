@@ -1022,7 +1022,7 @@ impl<W: Write> Engine<W> {
         let before = self.active.as_ref().and_then(|actor| actor.ground_seat);
         let messages = self.commit_event(&event, decoded, plan, now)?;
         if let Some(seat) = boards {
-            self.player_changed_vehicle_seat(before, seat, now, wall_secs)?;
+            self.player_took_vehicle_seat(before, seat, now, wall_secs)?;
         }
         if let Some(report) = movement {
             self.watch_owner_movement(report, now, wall_secs);
