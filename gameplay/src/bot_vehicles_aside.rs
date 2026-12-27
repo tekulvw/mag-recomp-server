@@ -29,6 +29,13 @@ type Places = Arc<[Other]>;
 #[derive(Default)]
 pub(super) struct Asides(RefCell<BTreeMap<u16, (Pose, Option<Places>)>>);
 
+#[cfg(test)]
+impl Asides {
+    pub(super) fn knows(&self, apc: u16) -> bool {
+        self.0.borrow().contains_key(&apc)
+    }
+}
+
 fn middle(body: &Outline) -> [f64; 2] {
     [0, 1].map(|axis| (body[0][axis] + body[2][axis]) / 2.)
 }
@@ -61,6 +68,14 @@ impl<W: Write> Engine<W> {
     pub(super) fn drives_aside(&self, apc: u16) -> Option<&Trip> {
         let trip = self.bot_vehicles.trips.get(&apc);
         trip.filter(|trip| trip.route.goal == Goal::Aside)
+    }
+
+    /// Whether an APC is to leave the road of `escort`: it drives aside already,
+    /// or bots could move it.
+    pub(super) fn is_to_leave(&self, escort: u16, apc: u16) -> bool {
+        let current = self.ground_runtime.as_ref().and_then(|all| all.get(apc));
+        let could = |apc: &ground::Vehicle| self.could_be_moved(escort, apc.key);
+        self.drives_aside(apc).is_some() || current.is_some_and(could)
     }
 
     /// Every place an APC has from where it is to the end of its way aside, the
@@ -99,6 +114,9 @@ impl<W: Write> Engine<W> {
         track: &Track,
         from: f64,
     ) -> Option<Places> {
+        if !self.is_to_leave(escort, apc.key.index) {
+            return None;
+        }
         let places = self.places_aside(apc)?;
         let (its, _) = track.nearest(ground_under(apc.pose));
         if its <= from {
@@ -118,8 +136,7 @@ impl<W: Write> Engine<W> {
             })
         };
         let drives = self.drives_aside(apc.key.index).is_some();
-        let parked = || self.could_be_moved(escort, apc.key) && across();
-        (drives || parked()).then_some(places)
+        (drives || across()).then_some(places)
     }
 
     /// The first place between two on the road of `escort` where it would be in
@@ -143,7 +160,11 @@ impl<W: Write> Engine<W> {
         let runtime = self.ground_runtime.as_ref()?;
         let ahead = runtime.vehicles().filter_map(|apc| {
             let index = apc.key.index;
-            self.way_aside(index).filter(|_| index != escort)?;
+            // Laying the way of one that players drive out anew in every tick would
+            // cost much.
+            if index == escort || !self.is_to_leave(escort, index) {
+                return None;
+            }
             self.places_aside(apc)?.iter().find(|place| near(place))?;
             let places = self.leaves_road(escort, apc, &body, track, from)?;
             let (last, _) = looks(from, to, LOOK_EVERY_M).find(|&(here, next)| {

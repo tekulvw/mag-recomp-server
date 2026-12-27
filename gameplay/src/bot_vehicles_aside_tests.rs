@@ -11,6 +11,12 @@ const RIGHT_BEHIND: std::ops::Range<f64> = 172. ..173.6;
 /// `aside` is false for one no way is prepared for.
 fn park_facing_back(engine: &mut World, x: f32, aside: bool) {
     bring(engine, APC, [x, 3., LINE_Z], turned([0., 1., 0.], -90.));
+    let mut all = vec![to_delivery(engine, ESCORT, 0)];
+    all.extend(aside.then(|| way_facing_back(x)));
+    roads(engine, all);
+}
+
+fn way_facing_back(x: f32) -> Value {
     let bend = |n: i32| {
         let (sin, cos) = (f64::from(n) * 11.25).to_radians().sin_cos();
         [10. * sin, 10. * (1. - cos)]
@@ -29,9 +35,7 @@ fn park_facing_back(engine: &mut World, x: f32, aside: bool) {
         .collect();
     let mut way = prepared_road("aside", APC, json!("aside"));
     way["points"] = json!(points);
-    let mut all = vec![to_delivery(engine, ESCORT, 0)];
-    all.extend(aside.then_some(way));
-    roads(engine, all);
+    way
 }
 
 /// The crew of the Escort, and one bot more by the APC that is `held`.
@@ -80,6 +84,12 @@ fn given_up(engine: &World) -> usize {
 
 /// The Escort gets past, and nothing touches on the way.
 fn until_it_is_past(engine: &mut World, from: u64, within: u64) {
+    let least = until_past(engine, from, within);
+    assert!(least > 0.9, "{least}");
+}
+
+/// The least room between the two until it is past.
+fn until_past(engine: &mut World, from: u64, within: u64) -> f64 {
     let mut least = f64::INFINITY;
     let past = |engine: &World| x(engine, ESCORT) > PARKED + 5.;
     let mut now = from;
@@ -89,7 +99,7 @@ fn until_it_is_past(engine: &mut World, from: u64, within: u64) {
         now += 50;
         least = least.min(apart(engine));
     }
-    assert!(least > 0.9, "{least}");
+    least
 }
 
 #[test]
@@ -175,6 +185,127 @@ fn an_escort_waits_for_an_apc_that_waits_for_teammates_on_its_way_aside() {
     assert_eq!(given_up(&engine), 0);
     stand(&mut engine, bots[5], [PARKED, FLOOR, 80.]);
     until_it_is_past(&mut engine, held + 60_000, 30_000);
+}
+
+/// An APC on its way aside, held by a player who stands in front of it, and
+/// since when.
+fn until_a_player_holds_it(engine: &mut World, from: u64) -> u64 {
+    until(engine, from, 30_000, |engine| {
+        let trip = engine.bot_vehicles.trips.get(&APC);
+        let waits = trip.and_then(|trip| trip.waits_for);
+        matches!(waits, Some(Wait::Teammate(who)) if !engine.bot_registry.bots.contains_key(&who))
+    })
+}
+
+/// The Escort on its way and the APC held by a player, since when the first
+/// waits, and the time.
+fn held_by_a_player() -> (World, u64, u64) {
+    let (mut engine, mover) = with_one_held(true);
+    let waits = until_it_waits(&mut engine, START_MS);
+    walk_to(&mut engine, [PARKED - 12., FLOOR, LINE_Z + 5.], waits);
+    hold(&mut engine, mover, false);
+    let now = until_a_player_holds_it(&mut engine, waits);
+    (engine, waits, now)
+}
+
+fn until_given_up(engine: &mut World, now: u64) -> u64 {
+    until(engine, now, 120_000, |engine| given_up(engine) == 1)
+}
+
+#[test]
+fn an_escort_does_not_wait_for_good_for_an_apc_a_player_holds() {
+    let (mut engine, waits, now) = held_by_a_player();
+    let left = until_given_up(&mut engine, now);
+    let waited = left - waits;
+    assert!((90_000..=90_100).contains(&waited), "{waited}");
+    // Its crew gets out, and is back after a minute. The APC is still held.
+    let out = until(&mut engine, left, 5000, |engine| {
+        engine.bots_aboard(ESCORT).next().is_none()
+    });
+    let again = until(&mut engine, out, 65_000, |engine| {
+        let called = events(engine, "called").into_iter();
+        called.filter(|row| row["vehicle_index"] == ESCORT).count() == 2
+    });
+    assert!(again >= left + 60_000);
+    assert!(drives(APC)(&engine));
+    // The player goes, and both get on.
+    walk_to(&mut engine, [PARKED, FLOOR, 80.], again);
+    for bot in engine.bot_registry.bots.keys().copied().collect::<Vec<_>>() {
+        let feet = feet(&engine, bot);
+        stand(&mut engine, bot, [feet.x, FLOOR, feet.z]);
+    }
+    until_it_is_past(&mut engine, again, 60_000);
+}
+
+#[test]
+fn an_escort_takes_another_road_round_an_apc_that_drives_aside() {
+    let (mut engine, _, now) = held_by_a_player();
+    // This one passes on the side the APC doesn't pull out to.
+    let mut other = to_delivery(&engine, ESCORT, 1);
+    for point in other["points"].as_array_mut().unwrap() {
+        point[2] = json!(LINE_Z - 6.);
+    }
+    let mut all = vec![to_delivery(&engine, ESCORT, 0), other];
+    all.push(way_facing_back(PARKED));
+    roads(&mut engine, all);
+    let least = until_past(&mut engine, now, 40_000);
+    assert!(least > crate::bot_vehicles::crews::SIDE_ROOM_M, "{least}");
+    assert!(drives(APC)(&engine));
+    assert_eq!(engine.bot_vehicles.trips[&ESCORT].route.name, "road-4-1");
+}
+
+#[test]
+fn an_escort_that_has_not_set_off_waits_as_long_for_an_apc_that_drives_aside() {
+    // So near ahead that it doesn't set off, with a way straight off the road.
+    let near = START + 16.;
+    let mut there = BESIDE.to_vec();
+    there.push((2, near, 96.));
+    let (mut engine, _) = camp(&there);
+    park(&mut engine, near);
+    walk_to(&mut engine, [near, FLOOR, LINE_Z + 7.], START_MS);
+    let now = until_a_player_holds_it(&mut engine, START_MS);
+    let left = until_given_up(&mut engine, now);
+    assert!(
+        !records(&engine, "bot_drive")
+            .iter()
+            .any(|row| row["vehicle_index"] == ESCORT)
+    );
+    let boarded = events(&engine, "boarded")[0]["timestamp_ms"]
+        .as_u64()
+        .unwrap();
+    let waited = left - boarded;
+    assert!((90_000..=93_000).contains(&waited), "{waited}");
+}
+
+#[test]
+fn an_escort_waits_no_longer_for_an_aside_trip_that_was_asked_for() {
+    let (mut engine, mover) = with_one_held(true);
+    let waits = until_it_waits(&mut engine, START_MS);
+    walk_to(&mut engine, [PARKED - 12., FLOOR, LINE_Z + 5.], waits);
+    hold(&mut engine, mover, false);
+    engine
+        .seat_bot_in_vehicle(mover, in_seat(APC, 0), None, "test", at(waits), 1)
+        .unwrap();
+    let routes = engine.vehicle_routes.clone().unwrap();
+    let way = routes.to(APC, Goal::Aside).next().unwrap();
+    engine
+        .start_trip(APC, mover, way, Why::Requested, at(waits), 1)
+        .unwrap();
+    let now = until_a_player_holds_it(&mut engine, waits);
+    let left = until_given_up(&mut engine, now);
+    let waited = left - waits;
+    assert!((90_000..=90_100).contains(&waited), "{waited}");
+}
+
+#[test]
+fn the_way_aside_of_an_apc_nobody_is_to_move_is_not_laid_out() {
+    let (mut engine, _) = with_one_held(true);
+    player_in_the_apc(&mut engine, true);
+    until_it_waits(&mut engine, START_MS);
+    assert!(!engine.bot_vehicles.asides.knows(APC));
+    player_in_the_apc(&mut engine, false);
+    run(&mut engine, 60_000, 60_100, |_, _| {});
+    assert!(engine.bot_vehicles.asides.knows(APC));
 }
 
 /// The Escort right behind the APC, which a player has just left.

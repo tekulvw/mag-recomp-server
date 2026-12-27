@@ -557,8 +557,12 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   for a minute, or after 45 if a bot is on its way to drive the APC ahead aside. Then bots come back
   as soon as a road is open or its obstacle can be broken.
 - While bots break the obstacle, the crew stays, however long it takes. So do the crews of the
-  vehicles queueing behind. It also stays while a bot drives the APC ahead aside, even if that has
-  to stand for teammates in its way, unless something blocks the APC too.
+  vehicles queueing behind.
+- An Escort's crew also stays while a bot drives the APC ahead aside, even if that has to stand for
+  teammates in its way, but for 90 seconds at most from when the Escort first stood for it, and not if
+  something blocks the APC too. The Escort still takes another road after 10 seconds. If a player
+  stays in front of the APC, the Escort is left after the 90 seconds as above, while the APC waits
+  there, and bots come back after a minute to try again.
 - Of two that face each other, the one with the higher `vehicle_index` backs up at once, then
   stands for 3 seconds.
 - A vehicle that leans more than 45 degrees, or has no ground under it, is left at once.
@@ -917,8 +921,8 @@ and one on Panama, led through its door:
 
 No Escort and APC blocked each other. **One trip of the 67 was still given up behind a parked APC**, in
 the last row: the bot that was to move it had 145 m to walk and the Escort's 45 seconds ran out while
-it was under way. The attackers won that match all the same. Such a walk mostly takes 32 seconds, but
-a fight on the way can make it 54. The other nine trips that did not deliver were under way when the
+it was under way. The attackers won that match all the same. Such a walk mostly took 32 seconds in
+these matches, and 54 at most. The other nine trips that did not deliver were under way when the
 match ended.
 
 Two more matches, one on Subpen and one on VOZ, broke off and were run again: the server refused every

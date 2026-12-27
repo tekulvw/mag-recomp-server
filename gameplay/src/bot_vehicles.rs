@@ -165,6 +165,8 @@ pub(crate) struct Trip {
     backs_out: bool,
     /// What has stopped it and isn't being cleared away.
     blocked: Option<blocked::Blocked>,
+    /// The APC that is to leave its road it waited for last, and since when.
+    stood_for: Option<(u16, Duration)>,
     /// When the delivery was last asked for, and the answer.
     asked: Option<(Duration, Result<(), &'static str>)>,
 }
@@ -445,6 +447,7 @@ impl<W: Write> Engine<W> {
             ends: None,
             backs_out: way_out.is_some(),
             blocked: None,
+            stood_for: None,
             asked: None,
         })
     }

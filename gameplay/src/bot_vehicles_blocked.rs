@@ -11,9 +11,11 @@
 //! out of that at once.
 //!
 //! An obstacle that is being broken is no blockage, neither for the vehicle in
-//! front of it nor for those behind that one. Nor is an APC that bots drive aside,
-//! as long as nothing blocks that one. Of two that wait for each other the
-//! one with the higher number makes room.
+//! front of it nor for those behind that one. An APC that bots drive aside is one.
+//! But an Escort waits longer for that, for [`WAITS_FOR_ASIDE`] from when it first
+//! stood for it, unless something blocks the APC too: teammates may stand in the
+//! way of that for good. Of two that wait for each other the one with the higher
+//! number makes room.
 //!
 //! The same counts for what closes the road of a vehicle that has not set off.
 //! A trip the placement file asked for does none of this and waits.
@@ -24,6 +26,8 @@ const GOES_ROUND_AFTER: Duration = Duration::from_secs(10);
 const GIVES_UP_AFTER: Duration = Duration::from_secs(30);
 /// The same while a bot is on its way to drive the vehicle ahead aside.
 const GIVES_UP_AT_LAST: Duration = Duration::from_secs(45);
+/// The same for an Escort while the APC ahead is driven aside.
+const WAITS_FOR_ASIDE: Duration = Duration::from_secs(90);
 const LEFT_FOR: Duration = Duration::from_secs(60);
 /// How long a vehicle that hasn't set off waits for its main road before it
 /// takes another, while the obstacle on that is being broken.
@@ -224,7 +228,13 @@ impl<W: Write> Engine<W> {
             }
         });
         let waits = trip.waits_for.filter(|_| trip.stands());
-        let opens = self.is_being_opened(trip.vehicle.index, waits) || self.pulls_out(waits);
+        if let Some(Wait::Vehicle(ahead)) = waits
+            && trip.stood_for.is_none_or(|(apc, _)| apc != ahead)
+            && self.is_to_leave(trip.vehicle.index, ahead)
+        {
+            trip.stood_for = Some((ahead, now));
+        }
+        let opens = self.is_being_opened(trip.vehicle.index, waits);
         if passed || opens {
             trip.blocked = None;
         }
@@ -269,7 +279,13 @@ impl<W: Write> Engine<W> {
         }
         // Without a wait it has just backed up.
         let held = matches!(waits, None | Some(Wait::Road(_) | Wait::Vehicle(_)));
-        if waited >= self.patience(waits) && (held || waits == Some(Wait::Delivery)) {
+        // Creeping after an APC that gives way bit by bit is no getting on.
+        let patience = self.patience(trip.route.goal, waits);
+        let in_all = match trip.stood_for {
+            Some((_, since)) if patience == WAITS_FOR_ASIDE => now.saturating_sub(since),
+            _ => waited,
+        };
+        if in_all >= patience && (held || waits == Some(Wait::Delivery)) {
             return Unblock::GiveUp;
         }
         if !held || trip.makes_room(now).is_some() || !blocked.looks(now) {
@@ -313,10 +329,15 @@ impl<W: Write> Engine<W> {
     }
 
     /// How long it is blocked before it is given up.
-    fn patience(&self, waits: Option<Wait>) -> Duration {
+    fn patience(&self, goal: Goal, waits: Option<Wait>) -> Duration {
         let Some(Wait::Vehicle(ahead)) = waits else {
             return GIVES_UP_AFTER;
         };
+        // It may stand for teammates on its way, but isn't blocked.
+        let pulls_out = |trip: &Trip| trip.blocked.is_none();
+        if matches!(goal, Goal::Delivery(_)) && self.drives_aside(ahead).is_some_and(pulls_out) {
+            return WAITS_FOR_ASIDE;
+        }
         let crew = self.bot_vehicles.crews.get(&ahead);
         let moves = crew.is_some_and(|crew| {
             let has_driver = crew.places.iter().any(|place| place.crew.is_some());
@@ -362,16 +383,6 @@ impl<W: Write> Engine<W> {
             }
         }
         false
-    }
-
-    /// Whether the vehicle ahead is an APC that bots drive aside. It may stand
-    /// for teammates on its way, but isn't blocked.
-    fn pulls_out(&self, waits: Option<Wait>) -> bool {
-        let Some(Wait::Vehicle(ahead)) = waits else {
-            return false;
-        };
-        let trip = self.drives_aside(ahead);
-        trip.is_some_and(|trip| trip.blocked.is_none())
     }
 
     /// The first other road to the same goal that passes a standing trip and on
@@ -454,7 +465,7 @@ impl<W: Write> Engine<W> {
             Some(Wait::Vehicle(ahead)) if crew.squad.is_some() && self.is_driven(ahead) => {
                 apcs::QUEUES_FOR
             }
-            closed_by => self.patience(closed_by),
+            closed_by => self.patience(crew.goal, closed_by),
         };
         (now.saturating_sub(since) >= patience).then_some(reason)
     }
