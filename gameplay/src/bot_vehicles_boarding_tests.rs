@@ -152,6 +152,14 @@ fn one_who_gets_no_nearer_boards_from_there_after_2_s() {
     let (_, boarded) = board(&mut engine, ESCORT, (1, false), START_MS, 5000);
     let after = boarded[0].after;
     assert!((2000..2400).contains(&after), "{after}");
+    // Neither do those of one near the place before the front.
+    let (engine, _) = camp(&[(1, FRONT as f32 + 4.4, 100.)]);
+    let mut engine = walkable(engine);
+    everywhere(&mut engine);
+    let (now, boarded) = board(&mut engine, ESCORT, (1, false), START_MS, 5000);
+    let after = now - START_MS;
+    assert!((2000..2400).contains(&after), "{after}");
+    assert!(boarded[0].off > 4., "{boarded:?}");
     // A wall that the map of the ways knows nothing of stands before its side.
     let bots = [(1, 97., 110.), (1, 103., 112.)];
     let (engine, _) = camp(&bots);
