@@ -87,7 +87,7 @@ enum LifeIdentity {
     Alive,
     Incapacitated(incapacitation::Downed),
     Dead,
-    Bot(u8),
+    Bot { phase: u8, downed: bool },
 }
 #[derive(PartialEq)]
 struct Snapshot {
@@ -154,6 +154,27 @@ pub(crate) fn explosion_direction_user_data(vector: [f32; 3]) -> Result<u32, &'s
 }
 
 impl<W: Write> Engine<W> {
+    /// Whether a world callback may move or hurt this character: it is alive or
+    /// downed, and a player's client is in the world, not on its deploy screen
+    /// or loading. The dynamic bodies also hold the others. A callback must
+    /// leave those out, as the blasts do: planning an effect on one fails, and
+    /// with it the whole world tick.
+    pub(crate) fn acquisition_character_in_play(&self, target: Target) -> bool {
+        if let Some(actor) = self.active.iter().chain(self.peers.values()).find(|a| {
+            a.reservation.world == target.world
+                && (0x0380_0000 | u32::from(a.reservation.player)) == target.character_id
+        }) {
+            return actor.entered_game
+                && actor.ready_for_updates
+                && actor.initial_objects.is_some()
+                && actor.life.damage_health().is_some();
+        }
+        self.bot_registry
+            .bots
+            .get(&(target.character_id as u16))
+            .is_some_and(|bot| bot.health > 0 || bot.downed.is_some())
+    }
+
     fn acquisition_character_snapshot(&self, target: Target) -> Result<Snapshot, &'static str> {
         if target.character_id & 0xffff_0000 != 0x0380_0000 || target.generation == 0 {
             return Err("invalid_acquisition_character_identity");
@@ -203,12 +224,15 @@ impl<W: Write> Engine<W> {
         Ok(Snapshot {
             reservation: None,
             health: bot.health,
-            life: LifeIdentity::Bot(match runtime.phase {
-                development_target::BotPhase::Moving => 0,
-                development_target::BotPhase::Dead => 1,
-                development_target::BotPhase::Complete => 2,
-                development_target::BotPhase::Relocating => 3,
-            }),
+            life: LifeIdentity::Bot {
+                phase: match runtime.phase {
+                    development_target::BotPhase::Moving => 0,
+                    development_target::BotPhase::Dead => 1,
+                    development_target::BotPhase::Complete => 2,
+                    development_target::BotPhase::Relocating => 3,
+                },
+                downed: bot.downed.is_some(),
+            },
             last_damage: damage_identity(bot.damage),
             mounted: false,
         })
@@ -1303,9 +1327,13 @@ impl<W: Write> Engine<W> {
     ) -> Result<Value, &'static str> {
         position.validate()?;
         let snapshot = self.acquisition_character_snapshot(target)?;
-        if snapshot.life == LifeIdentity::Dead
-            || snapshot.health == 0 && snapshot.reservation.is_none()
-        {
+        // A downed character, player or bot, still lives and is moved.
+        let dead = match snapshot.life {
+            LifeIdentity::Dead => true,
+            LifeIdentity::Bot { downed, .. } => snapshot.health == 0 && !downed,
+            LifeIdentity::Alive | LifeIdentity::Incapacitated(_) => false,
+        };
+        if dead {
             return Err("acquisition_move_target_not_living");
         }
         let fields = player_tracking::ClientCharacterFields {

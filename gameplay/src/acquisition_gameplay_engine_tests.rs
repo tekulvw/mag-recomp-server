@@ -594,6 +594,88 @@ fn engine_capture_callback_activates_existing_escort_and_starts_score_rate() {
     assert_eq!(round.update_bleed(8101), [Some(1199), None]);
 }
 
+/// A capture due at 3.1 s, which brings in the Escort (vehicle 4). The captor is
+/// out of the way; the active player is another.
+fn capture_due() -> crate::acquisition_spawn_effects::clearance_tests::Arrival {
+    let mut engine = capture_fixture();
+    start_capture(&mut engine, 0, 100);
+    let captor = engine.active.take().unwrap();
+    reserve(&mut engine, 1);
+    ready(engine.active.as_mut().unwrap());
+    engine.peers.insert(captor.reservation.id.clone(), captor);
+    let place = engine.current_ground_vehicle(4).unwrap().position;
+    crate::acquisition_spawn_effects::clearance_tests::Arrival {
+        engine,
+        place,
+        now: Duration::from_millis(3000),
+    }
+}
+
+/// The capture's own callback brings the Escort in, at `Effect::Blockers`.
+#[test]
+fn a_captured_escort_appears_whoever_is_in_its_place() {
+    use crate::acquisition_spawn_effects::clearance_tests::every_arrival_succeeds;
+    every_arrival_succeeds(capture_due, |engine| {
+        for now in [3200, 3250, 3300] {
+            engine.tick_acquisition_objectives(Duration::from_millis(now), 2)?;
+        }
+        let ground = engine.ground_runtime.as_ref().unwrap();
+        assert_eq!(ground.get(4).unwrap().state, 2);
+        Ok(())
+    });
+}
+
+/// The controller's lethal damage volume kills whoever is in play there. It
+/// goes off in the objective tick, so a player on the deploy screen must not
+/// fail it.
+#[test]
+fn a_lethal_volume_leaves_out_who_is_not_in_play() {
+    use crate::acquisition_spawn_effects::clearance_tests::{Life, human_now, place_human};
+    let at = CharacterPosition {
+        x: 500.,
+        y: 5.,
+        z: 500.,
+    };
+    for (life, in_world, after) in [
+        (Life::Alive, true, Life::Dead),
+        (Life::Downed, true, Life::Dead),
+        (Life::Dead, true, Life::Dead),
+        (Life::Alive, false, Life::Alive),
+        (Life::Dead, false, Life::Dead),
+        (Life::Waiting, false, Life::Waiting),
+    ] {
+        let mut arrival = capture_due();
+        let engine = &mut arrival.engine;
+        place_human(engine, life, in_world, at, arrival.now);
+        let request = crate::acquisition_volume_effects::VolumeRequest {
+            query: QueryBox {
+                pose: Pose::at([500., 5., 500.]),
+                half_extents: [1.; 3],
+                radius: 0.05,
+            },
+            arguments: crate::acquisition_volume_damage::Arguments {
+                player_damage: -1.,
+                ground_vehicle_damage: -1.,
+                mine_damage: -1.,
+                apply_to_team: -1,
+            },
+            row6: (1 << 6) | (1 << 21) | (1 << 22),
+            limits: Default::default(),
+            now: arrival.now,
+        };
+        let mut native = engine.owned_acquisition_characters();
+        let volume = engine
+            .prepare_acquisition_volume(request, &native)
+            .unwrap_or_else(|error| panic!("{life:?} (in world: {in_world}): {error}"));
+        let pairs = volume.audit()["pairs"].as_array().unwrap().len();
+        assert_eq!(pairs, 1, "{life:?} is in the volume");
+        engine
+            .record_acquisition_volume(volume, &mut native, 1)
+            .unwrap();
+        assert_eq!(human_now(engine).0, after, "{life:?}");
+    }
+}
+
 #[test]
 fn engine_capture_callback_log_failure_preserves_objective_and_escort_state() {
     let mut e = capture_fixture();
