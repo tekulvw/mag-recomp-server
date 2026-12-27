@@ -879,18 +879,35 @@ average and 0.15 ms in the 99th percentile (`bots.gunners`). The Escorts' gunner
 times and killed 15, 17 and 19 people, half of the hits from 26 m or nearer. Nobody was hit by
 their own side.
 
-Nine headless Acquisition matches on three maps with `turrets,escorts`, bots only: 21 Escorts
-captured, 20 set off, 18 delivered, and two under way when the match ended. Trips waited 0 to
-70 s for teammates. The attackers won all nine; with `turrets` alone the defenders had won three
-of three. Bots broke an obstacle in 0.4 to 3.3 minutes. No vehicle with a driver stood for more
-than 30 s for anything but an obstacle being broken, and none had to be given up. From the first
-call of a crew to the last trip, `bots.vehicles` cost 0.04 ms on average, 0.09 ms in the 99th
-percentile and 3 ms at most.
+Sixty headless Acquisition matches at full length with `turrets,escorts`, bots only, twenty on each
+of three maps. The aim was a delivery in more than half of them and at least two wins for each side:
 
-Vehicles were given up only in runs on the same maps in which bots were kept from breaking
-obstacles or from moving parked APCs. There each stood for 30 s, and its bots came back about
-every two to four minutes. With all Escorts captured in the first seconds, single ticks cost up
-to 20 ms while crews were being called (22 to 76 ticks over 1 ms in each run). That was the
+| Map | Attackers won | Defenders won | Matches with a delivery | Escorts set off | Delivered | Length (median) |
+|---|---|---|---|---|---|---|
+| Subpen | 20 | 0 | 20 | 45 | 40 | 709 s |
+| Panama | 18 | 2 | 20 | 45 | 38 | 918 s |
+| VOZ | 15 | 5 | 16 | 41 | 31 | 926 s |
+
+**On Subpen the defenders never won**, so that map misses the aim. With `turrets` alone they had won
+three of three, one on each map. Of the 22 Escorts that did not arrive, 17 were under way when the
+match ended.
+
+**The other five stood in front of a parked APC, all on VOZ, and those are the five matches the
+defenders won there.** The Escort sets off after its 30 seconds although the bot that is to move the
+APC aside hasn't reached it. It stops right behind the APC, and then the APC has no room to pull out:
+each waits for the other until the Escort is given up after 60 seconds. This isn't fixed yet.
+
+Two more matches, one on Subpen and one on VOZ, broke off and were run again. A vehicle was to appear
+where a downed bot was lying, and the server refused every tick from then on
+(`acquisition_move_target_not_living`). One run with `turrets` alone ended the same way, and the code
+for it is older than the bot drivers.
+
+In nine earlier matches trips waited 0 to 70 s for teammates, and bots broke an obstacle in 0.4 to
+3.3 minutes. Nobody was run over by their own side in the sixty matches.
+
+In earlier runs on the same maps bots were kept from breaking obstacles or from moving parked APCs.
+There each vehicle stood for 30 s before it was given up, and its bots came back about every two to
+four minutes. With all Escorts captured in the first seconds, single ticks cost up to 20 ms while crews were being called (22 to 76 ticks over 1 ms in each run). That was the
 planning of walks to a vehicle, mostly of ones refused for being longer than 150 m. Planning now
 ends as soon as a walk is sure to be too long: over 66 such walks on three maps it took a fifth
 of the time, and all 160 walks planned came out the same. A walk that is short enough costs what
@@ -928,7 +945,27 @@ APC than from their objective, so for them it isn't worth the walk, and many rid
 line later on. Six times an APC went back from the end of such a road for another one.
 Nobody was run over by their own side, and no APC with a crew stood for more than 22 s.
 
-In all these matches `bots.vehicles` cost at most 0.68 ms in the 99th percentile on the Interdiction
-maps and 0.24 ms on the Domination maps. Single ticks cost up to 6.4 ms, because one long walk is
-planned in one piece. One tick took 10.2 ms: such a walk and a look at the way back to a road came
-together, while a test suite ran beside the match.
+**What it costs.** Domination with 224 bots and 32 clients, 300 s, three pairs of runs on each of
+Baku, Canal and Unalaska, `turrets` against `turrets,apcs`, one run at a time on a Mac. The first 20 s
+are left out. Milliseconds per tick:
+
+| | Mean | p50 | p99 | Highest |
+|---|---|---|---|---|
+| `bots.vehicles`, with APCs | 0.038 | 0.008 | 0.200 | 3.31 |
+| `bots.crews`, without and with | 0.023, 0.023 | 0.022, 0.023 | 0.030, 0.031 | 1.93, 3.97 |
+| `bots.gunners`, without and with | 0.202, 0.201 | 0.201, 0.201 | 0.326, 0.327 | 0.49, 4.34 |
+| The three together | 0.225, 0.262 | 0.224, 0.257 | 0.350, 0.452 | 2.05, 4.37 |
+| All work in a tick | 6.60, 6.82 | 5.00, 5.09 | 24.4, 27.9 | 42.9, 48.5 |
+
+The limit was 0.5 ms on average and 1 ms in the 99th percentile. The costliest run had 0.068 and
+0.243 ms in `bots.vehicles`. The difference in the last row proves nothing: from pair to pair it
+was between -0.08 and +1.01 ms on average, and the largest came from ordinary route planning. The
+APCs were on the road for only a part of the 300 s, with one to six rides in each run.
+
+**Single long ticks.** In 27 matches of 900 s, three on each of nine maps, `bots.vehicles` took more
+than 5 ms in 5 of about 486,000 ticks, 16.6 ms at most. Four of the five were one walk to an Escort,
+planned in one piece. Nearly all of its time goes into leading it round placed structures: 16.3 of
+16.5 ms for a walk of 54 m. The fifth, 5.2 ms, was several looks at the way back to a road and the
+calling of crews in one tick. The ordinary route planning of bots has far longer single searches, with
+and without vehicles, up to 50 ms. The 99th percentile of `bots.vehicles` was at most 0.63 ms, on an
+Interdiction map.
