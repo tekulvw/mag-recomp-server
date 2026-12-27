@@ -557,11 +557,13 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 - A vehicle that leans more than 45 degrees, or has no ground under it, is left at once.
 - One a player left beside its road is driven on if it is within 30 m of it, its nose is less than
   100 degrees off the road and the way back is clear. The ground, the walls and the structures are
-  looked at all the way until it is on the road: no corner of the body moves more than 1 m from one
-  look to the next. That is done twice, for a nose that comes round as soon as at the slowest it
-  drives and for one that does as late as at full speed. What lies between the two is not looked at:
-  on all prepared roads the body gets at most 0.5 m outside the places looked at. From farther than
-  12 m it comes over more steeply, by 1 m in 2 instead of 1 m in 5. A shut gate of that road does
+  looked at all the way until it is on the road, and one length of the vehicle farther: no corner of
+  the body moves more than 1 m from one look to the next. That is done twice. One nose comes round as
+  late as at full speed, from which the vehicle has to brake first. The other does as soon as at the
+  slowest it takes a corner, 0.4 m/s; only in the first centimetres, while it sets off, a real one
+  turns a little more for each metre. What lies between the two is not looked at: beside all prepared
+  roads the body gets at most 0.5 m outside the places looked at and those on the road. From farther
+  than 12 m it comes over more steeply, by 1 m in 2 instead of 1 m in 5. A shut gate of that road does
   not count: the crew waits there until it is broken. Otherwise bots leave it alone. If a player has
   the wheel of a vehicle that was left, bots take it again afterwards.
 

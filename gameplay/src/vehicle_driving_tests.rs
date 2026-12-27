@@ -1560,7 +1560,9 @@ fn outside(body: &Corners, all: &[&Corners]) -> f64 {
 
 /// How well the places looked at on the way over to a line cover it: the most a
 /// corner moves between two, how far the last is off the line, and how far any
-/// part of the body gets outside all of them when it drives there.
+/// part of the body gets outside all of them when it drives there at full speed,
+/// until it is well on the line. From where it joins that on, the places a body
+/// has on it count as looked at.
 #[derive(Debug, Default)]
 struct Covered {
     looks: usize,
@@ -1597,18 +1599,24 @@ fn covered(line: &Arc<Track>, body: Body, from: Pose) -> Result<Covered, &'stati
         });
         covered.ends_off = covered.ends_off.max(pieces.fold(f64::INFINITY, f64::min));
     }
-    let over = drive.from + drive.off[0].hypot(drive.off[2]) * drive.run_in;
+    const PAST: f64 = 15.;
+    let joined = drive.from + drive.off[0].hypot(drive.off[2]) * drive.run_in;
+    let on_line = |s: f64| {
+        let ([x, _, z], half_length) = (line.at(s), body.half_length);
+        let facing = line.facing(s, FACING * half_length);
+        CORNERS.map(|(left, front)| {
+            let off = level_offset(facing, left * body.half_width, front * half_length);
+            [x + off[0], z + off[1]]
+        })
+    };
     let mut last = [0; 2];
-    while drive.now.s < over.min(drive.end() - 1.) {
+    while drive.now.s < (joined + PAST).min(drive.end() - 1.) {
         let along = drive.along();
         let ground = |p: [f64; 3]| {
             let (near, _) = line.nearest_between(p, [along - 30., along + 30.], LEVEL);
             Some(line.at(near)[1])
         };
         drive.step(FREE, TICK, ground)?;
-        if drive.now.s > over {
-            break; // There is no look past the end of the way over.
-        }
         let now = drive.body_with(drive.now.s, drive.now.facing);
         let mut near = Vec::new();
         for (places, last) in ways.iter().zip(&mut last) {
@@ -1619,6 +1627,9 @@ fn covered(line: &Arc<Track>, body: Body, from: Pose) -> Result<Covered, &'stati
             }
             near.extend(&places[last.saturating_sub(12)..(*last + 13).min(places.len())]);
         }
+        let around = (-10..=10).map(|n| drive.now.s + 0.25 * f64::from(n));
+        let on_line: Vec<_> = around.filter(|&s| s >= joined).map(on_line).collect();
+        near.extend(&on_line);
         covered.strays = covered.strays.max(outside(&now, &near));
     }
     Ok(covered)
@@ -1650,14 +1661,38 @@ fn the_way_onto_a_made_up_road_is_looked_at_metre_by_metre() {
     assert!(ways > 400, "{ways}");
 }
 
+/// It is fast where it joins the line. Where the line bends away there it has to
+/// brake before its nose comes round.
+#[test]
+fn the_way_onto_a_gentle_bend_is_looked_at_until_the_nose_is_round() {
+    const RADIUS: f64 = 30.;
+    for (straight, left) in [(17, 14.), (27, 20.), (39, 26.)] {
+        let (mut at, mut heading) = ([1000., 20., 1000.], 0_f64);
+        let mut points = vec![at];
+        for metre in 0..straight + 90 {
+            if metre >= straight && heading < 50_f64.to_radians() {
+                heading += 1. / RADIUS;
+            }
+            at[0] += heading.sin();
+            at[2] += heading.cos();
+            points.push(at);
+        }
+        let line = track(&points);
+        for left in [left, -left] {
+            let way = covered(&line, BODY, turned_away(&line, 5., left, 0.)).unwrap();
+            assert!(way.is_good(0.55), "{straight} {left} {way:?}");
+        }
+    }
+}
+
 /// Starts every 10 m beside every real line, on both sides, with the nose along
-/// it, or turned towards it by 30 or 60 degrees.
+/// it, turned towards it by 30, 60 or 90 degrees, or away from it by 60.
 #[test]
 #[ignore = "needs MAG_VEHICLE_ROUTES_DIR: a directory of vehicle route documents"]
 fn the_way_onto_every_real_line_is_looked_at_metre_by_metre() {
     let mut dice = Dice(23);
     let mut failed = 0;
-    let turns = [0., 30., 60.];
+    let turns = [0., 30., 60., 90., -60.];
     let mut found = turns.map(|_| Vec::new());
     for (points, body) in real_lines() {
         let line = Arc::new(Track::new(points).unwrap());

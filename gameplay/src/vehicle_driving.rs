@@ -219,11 +219,15 @@ fn askew(off: f64) -> f64 {
     CRUISE_MPS - (CRUISE_MPS - ASKEW_MPS) * part
 }
 
-/// The least a nose this far off comes round for each metre driven: at speed the
-/// sideways limit slows it.
+/// The least a nose this far off comes round for each metre driven.
 fn comes_round(off: f64) -> f64 {
-    let fastest = askew(off);
-    (TURNS_PER_METRE * (1. / fastest).max(1.)).min(SIDEWAYS / fastest.powi(2))
+    turns_at(askew(off))
+}
+
+/// The most it turns for each metre driven at this speed: when it is fast the
+/// sideways limit slows it.
+fn turns_at(speed: f64) -> f64 {
+    (TURNS_PER_METRE * (1. / speed).max(1.)).min(SIDEWAYS / speed.powi(2))
 }
 
 /// An angle as the same one within half a turn of zero.
@@ -740,14 +744,19 @@ impl Drive {
     }
 
     /// The body (as `outline` gives it) in one place after another on its way
-    /// over to the line, until it is on the line with its nose the right way. No
-    /// corner moves more than `most` metres from one to the next. That is counted
-    /// on the way itself: `outline` jumps by many metres where the way cuts
-    /// across a bend. A nose that is off comes round as late as at full speed if
-    /// it is to be `late`, else as soon as at the slowest it drives. The real one
-    /// comes round between the two: no part of the body gets more than about half
-    /// a metre outside all these places. The last is `None` if the vehicle would
-    /// have to turn on the spot.
+    /// over to the line, until it is a length of its own past where it joins it,
+    /// with its nose the right way: the nose comes round a little later than the
+    /// way. No corner moves more than `most` metres from one to the next. That is
+    /// counted on the way itself: `outline` jumps by many metres where the way
+    /// cuts across a bend.
+    ///
+    /// If it is to be `late`, a nose that is off comes round as at full speed,
+    /// from which it has to brake first where the way bends off under it. Else it
+    /// does as at the slowest it takes a corner; only in the first centimetres,
+    /// while it sets off, it turns a little more for each metre. The real one is
+    /// between the two: no part of the body gets more than about half a metre
+    /// outside all these places and those it has on the line itself. The last is
+    /// `None` if the vehicle would have to turn on the spot.
     pub(crate) fn way_over(
         &self,
         late: bool,
@@ -756,12 +765,13 @@ impl Drive {
         const LEAST: f64 = 0.01;
         let from = self.now.s;
         let joined = self.from + self.off[0].hypot(self.off[2]) * self.run_in;
+        let until = joined + 2. * self.body.half_length;
         let off = wrap(self.now.facing - self.facing(from));
-        let first = Some(Some((from, off, self.body_with(from, self.now.facing))));
+        let first = Some(Some((from, off, 0., self.body_with(from, self.now.facing))));
         let places = std::iter::successors(first, move |last| {
-            let (s, off, body) = (*last)?;
-            let mut far = if s < joined {
-                most.min(joined - s)
+            let (s, off, speed, body): (f64, f64, f64, _) = (*last)?;
+            let mut far = if s < until {
+                most.min(until - s)
             } else if off.abs() > ASKEW[0] {
                 most
             } else {
@@ -775,18 +785,19 @@ impl Drive {
                 let on = self.facing(s + far);
                 // The nose keeps where it points while the way turns under it.
                 let off = wrap(off - wrap(on - self.facing(s)));
-                let turns = if late {
-                    comes_round(off)
+                let braked = (speed.powi(2) - 2. * BRAKES * far).max(0.).sqrt();
+                let speed = if late {
+                    askew(off).max(braked)
                 } else {
-                    TURNS_PER_METRE / CORNER_MPS
+                    CORNER_MPS
                 };
-                let off = faded(off, turns * far);
+                let off = faded(off, turns_at(speed) * far);
                 let next = self.body_with(s + far, on + off);
                 let corners = body.iter().zip(&next);
                 let moved = corners.map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]));
                 let moved = moved.fold(0., f64::max);
                 if moved <= most {
-                    return Some(Some((s + far, off, next)));
+                    return Some(Some((s + far, off, speed, next)));
                 }
                 far *= 0.95 * most / moved;
                 if far < LEAST {
