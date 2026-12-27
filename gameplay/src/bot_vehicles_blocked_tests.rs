@@ -468,7 +468,7 @@ fn one_without_ground_under_it_is_left_at_once() {
 }
 
 /// The vehicle is destroyed with everybody aboard.
-fn destroy(engine: &mut World, vehicle: u16) {
+pub(super) fn destroy(engine: &mut World, vehicle: u16) {
     let runtime = engine.ground_runtime.as_mut().unwrap();
     let key = runtime.get(vehicle).unwrap().key;
     let destruction = ground::Destruction {

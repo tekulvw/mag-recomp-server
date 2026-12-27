@@ -9,6 +9,8 @@ use crate::{
 
 #[path = "bot_vehicles_calls_tests.rs"]
 mod calls;
+#[path = "bot_vehicles_starts_tests.rs"]
+mod starts;
 
 /// The bunker of the lane, whose capture is [`POST`].
 const BUNKER: u16 = 7;

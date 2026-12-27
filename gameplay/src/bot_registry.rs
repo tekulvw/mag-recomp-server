@@ -184,7 +184,7 @@ pub(crate) struct BotRegistry {
     /// team; a two-team world never uses the third.
     pub(super) sides_started: [bool; crate::teams::MAX_TEAMS],
     /// How far each side is with starting bots at its bunker guns.
-    pub(crate) gunner_starts: [crate::bot_crews::GunnerStarts; crate::teams::MAX_TEAMS],
+    pub(crate) first_starts: [crate::bot_crews::FirstStarts; crate::teams::MAX_TEAMS],
     /// The structure gates the spawn caches below were routed through.
     pub(super) spawn_route_gates: Option<(u64, u32)>,
     /// Placements per (spawn point, population source spawn).
@@ -4459,7 +4459,7 @@ impl<W: Write> Engine<W> {
             let on_side = humans.iter().filter(|h| h.1 == team).count()
                 + bots.filter(|b| b.target.squad.team() == team).count();
             let complete = full || on_side >= self.bot_registry.total.div_ceil(teams.len());
-            self.start_gunners(team, &placed, complete, actors, now, wall)?;
+            self.start_first_bots(team, &placed, complete, actors, now, wall)?;
         }
         Ok(())
     }
@@ -4515,7 +4515,7 @@ impl<W: Write> Engine<W> {
         self.bot_registry.spawn_candidates = Default::default();
         self.bot_spawn_routes.forget();
         self.bot_registry.sides_started = Default::default();
-        self.bot_registry.gunner_starts = Default::default();
+        self.bot_registry.first_starts = Default::default();
     }
 }
 

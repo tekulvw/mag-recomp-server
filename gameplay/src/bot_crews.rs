@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "bot_crew_starts.rs"]
 mod starts;
-pub(crate) use starts::GunnerStarts;
+pub(crate) use starts::FirstStarts;
 
 /// A player on foot this near to a mount point of the bunker wants the gun.
 pub(crate) const YIELD_RADIUS_M: f32 = 5.0;
@@ -497,7 +497,7 @@ pub(crate) fn free_for_crew(bot: &WorldBot) -> Option<u32> {
 }
 
 /// The life of a bot without other work.
-fn without_work(bot: &WorldBot) -> Option<u32> {
+pub(crate) fn without_work(bot: &WorldBot) -> Option<u32> {
     let free = !bot.on_crew_duty()
         && bot.descent.is_none()
         && bot.climb.is_none()

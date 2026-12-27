@@ -63,6 +63,8 @@ mod players;
 mod rides;
 #[path = "bot_vehicles_road.rs"]
 mod road;
+#[path = "bot_vehicles_starts.rs"]
+mod starts;
 #[path = "bot_vehicles_survey.rs"]
 mod survey;
 #[path = "bot_vehicles_way_back.rs"]

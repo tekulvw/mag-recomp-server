@@ -1218,6 +1218,22 @@ fn bot_crew_starts_are_on_unless_switched_off() {
 }
 
 #[test]
+fn bot_apc_starts_are_on_unless_switched_off() {
+    assert!(LiveConfig::default().bot_apc_starts);
+    let starts = |value| {
+        LiveConfig::default()
+            .with_bot_apc_starts(value)
+            .map(|config| config.bot_apc_starts)
+    };
+    assert_eq!(starts(None), Ok(true));
+    assert_eq!(starts(Some("1")), Ok(true));
+    assert_eq!(starts(Some("0")), Ok(false));
+    for bad in ["off", "2", "apcs", "01"] {
+        assert_eq!(starts(Some(bad)), Err("invalid_v212_bot_apc_starts"));
+    }
+}
+
+#[test]
 fn bot_crews_take_turrets_escorts_and_apcs_and_refuse_the_rest() {
     assert_eq!(LiveConfig::default().bot_crews, BotCrews::default());
     let sending = |families| {

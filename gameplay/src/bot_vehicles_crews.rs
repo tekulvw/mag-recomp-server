@@ -48,7 +48,7 @@ pub(super) const CREW_REACH_M: f64 = 150.;
 /// A bot this near its squad's objective is at it.
 pub(super) const AT_OBJECTIVE_M: f64 = 30.;
 /// It boards this near the body, or this near the place it was sent to.
-const BOARDS_FROM_M: f64 = 2.;
+pub(super) const BOARDS_FROM_M: f64 = 2.;
 const AT_GOAL_M: f64 = 1.5;
 /// A driver waits this long for the others.
 const SETS_OFF_AFTER: Duration = Duration::from_secs(15);
@@ -236,6 +236,26 @@ impl VehicleCrew {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `walker` is on its way of `route_m` to its place in this seat.
+    pub(super) fn expect(
+        &mut self,
+        slot: usize,
+        walker: Crew,
+        goal: CharacterPosition,
+        (route_m, ordered): (f64, Option<u16>),
+        now: Duration,
+    ) {
+        self.places[slot].crew = Some(walker);
+        self.places[slot].duty = Duty::Walking { goal, since: now };
+        let way = Way {
+            best_m: route_m,
+            progress_at: now,
+            planned_at: now,
+        };
+        self.ways.insert(walker.bot, way);
+        self.joined.insert(walker.bot, ordered);
     }
 
     /// Whether this bot is on its way to the vehicle.
@@ -717,7 +737,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// The other work the leader of a bot's squad orders now, if it does.
-    fn ordered_away(&self, bot: u16, goal: Goal) -> Option<u16> {
+    pub(super) fn ordered_away(&self, bot: u16, goal: Goal) -> Option<u16> {
         let squad = self.bot_registry.bots.get(&bot)?.target.squad.squad_index();
         // Its squad's order is what an APC goes by.
         if !self.follows_order(squad) || apcs::is_a_squads(goal) {
@@ -793,7 +813,7 @@ impl<W: Write> Engine<W> {
 
     /// Set the places by who sits where now. Walkers keep the first ones still
     /// open; those left without one are returned.
-    fn settle(&self, crew: &mut VehicleCrew, now: Duration) -> Vec<Crew> {
+    pub(super) fn settle(&self, crew: &mut VehicleCrew, now: Duration) -> Vec<Crew> {
         let index = crew.vehicle.index;
         let (Some(vehicle), Some(wheel)) = (
             self.current_ground_vehicle(index),
@@ -956,17 +976,9 @@ impl<W: Write> Engine<W> {
         row["seat"] = json!(crew.places[slot].seat);
         row["route_m"] = json!(rounded(route_m));
         self.begin_bot_walk(walker, walk.map(|(target, _)| target), row, now, wall)?;
-        crew.places[slot].crew = Some(walker);
-        crew.places[slot].duty = Duty::Walking { goal, since: now };
-        let way = Way {
-            best_m: route_m,
-            progress_at: now,
-            planned_at: now,
-        };
-        crew.ways.insert(walker.bot, way);
-        crew.note_sent();
         let ordered = self.ordered_away(walker.bot, crew.goal);
-        crew.joined.insert(walker.bot, ordered);
+        crew.expect(slot, walker, goal, (route_m, ordered), now);
+        crew.note_sent();
         Ok(!beside)
     }
 
@@ -1451,7 +1463,8 @@ impl<W: Write> Engine<W> {
         };
         let since = *crew.ready_since.get_or_insert(now);
         let ready = now.saturating_sub(since);
-        let full = crew.places.iter().all(|place| place.duty == Duty::Aboard);
+        let full = crew.places.iter().all(|place| place.duty == Duty::Aboard)
+            && !self.more_may_start(crew);
         let waits = !full && ready < SETS_OFF_AFTER || now < crew.starts_at;
         if waits || self.waits_for_a_fight(crew, since, now)? {
             return Ok(());

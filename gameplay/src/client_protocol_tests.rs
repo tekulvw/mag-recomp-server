@@ -272,6 +272,31 @@ fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
 }
 
 #[test]
+fn a_212_world_records_whether_bots_start_at_their_apc_only_with_apc_crews() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    for (crews, starts, told) in [
+        (None, Some("0"), None),
+        (Some("turrets,escorts"), None, None),
+        (Some("apcs"), None, Some(json!(true))),
+        (Some("turrets,apcs"), Some("0"), Some(json!(false))),
+    ] {
+        let mut engine = engine();
+        let config = LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .unwrap()
+            .with_bot_crews(crews)
+            .unwrap()
+            .with_bot_apc_starts(starts)
+            .unwrap();
+        engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
+        engine.vehicle_collision_rules = crate::spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::vehicle_collision::scene(2, 400).vehicle_collision_rules;
+        assert!(configure(&mut engine, Some(1793)).ok);
+        let configured = records(&engine, "match_configured");
+        assert_eq!(configured[0].get("v212_bot_apc_starts"), told.as_ref());
+    }
+}
+
+#[test]
 fn a_212_world_joins_through_the_live_transcoder() {
     use crate::protocol_v212::{OptIn, first_match};
     let opt_in = OptIn::from_value(Some("1")).unwrap();

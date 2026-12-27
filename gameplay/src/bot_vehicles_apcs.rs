@@ -47,7 +47,7 @@ const GUNNER_WAITS: Duration = Duration::from_secs(60);
 /// The gunner takes a wheel that has been empty for this long if nobody else can.
 const GUNNER_DRIVES_AFTER: Duration = Duration::from_secs(5);
 /// Nobody gets in for less than this much of a road.
-const WORTH_M: f64 = 60.;
+pub(super) const WORTH_M: f64 = 60.;
 /// With this much of its road left an APC is at the post: three stand there one
 /// behind the other. It takes a vehicle ahead for parked after the second.
 const NEAR_THE_END_M: f64 = 45.;
@@ -103,6 +103,24 @@ pub(super) struct Squad {
     /// The bot that stays at the gun at the end of the road, and since when it
     /// has had no target.
     gunner: Option<(u16, Duration)>,
+}
+
+impl VehicleCrew {
+    /// The crew a squad is to give its APC.
+    pub(super) fn of_squad(vehicle: Key, goal: Goal, squad: u16, now: Duration) -> Self {
+        let mut crew = Self::new(vehicle, goal, now);
+        crew.squad = Some(Squad {
+            index: squad,
+            bots: 0,
+            off: false,
+            call: None,
+            fight: Fight::default(),
+            before: None,
+            leaves: None,
+            gunner: None,
+        });
+        crew
+    }
 }
 
 impl<W: Write> Engine<W> {
@@ -188,27 +206,32 @@ impl<W: Write> Engine<W> {
 
     // ---- Whose it is, and where it goes ----------------------------------
 
-    /// The APCs with roads to posts that can be driven now, each with the squad
-    /// that spawns at it.
-    fn squads_apcs(&self) -> Vec<(Key, u16)> {
+    /// The APCs of the map with roads to posts, each with the squad that spawns
+    /// at it, whether or not they stand now.
+    pub(super) fn apcs_with_roads(&self) -> Vec<(&Creation, u16)> {
         let (Some(routes), Some(vehicles)) = (&self.vehicle_routes, &self.ground_vehicles) else {
             return Vec::new();
         };
-        let mut apcs = Vec::new();
-        for vehicle in vehicles.creations() {
+        let with_a_road = vehicles.creations().filter(|vehicle| {
             let mut roads = routes.of(vehicle.index);
-            if roads.any(|road| road.kind == VehicleKind::Apc && is_a_squads(road.goal))
-                && let Some(squad) = self.apc_squad(vehicle.index)
-                && let Some(current) = self
-                    .ground_runtime
-                    .as_ref()
-                    .and_then(|r| r.get(vehicle.index))
-                && self.current(current.key).is_some()
-            {
-                apcs.push((current.key, squad));
-            }
-        }
-        apcs
+            roads.any(|road| road.kind == VehicleKind::Apc && is_a_squads(road.goal))
+        });
+        with_a_road
+            .filter_map(|vehicle| Some((vehicle, self.apc_squad(vehicle.index)?)))
+            .collect()
+    }
+
+    /// Those that can be driven now.
+    fn squads_apcs(&self) -> Vec<(Key, u16)> {
+        let apcs = self.apcs_with_roads().into_iter();
+        apcs.filter_map(|(vehicle, squad)| Some((self.drivable(vehicle.index)?, squad)))
+            .collect()
+    }
+
+    /// The vehicle that has this number now, if it can be driven.
+    pub(super) fn drivable(&self, vehicle: u16) -> Option<Key> {
+        let key = self.ground_runtime.as_ref()?.get(vehicle)?.key;
+        self.current(key).map(|current| current.key)
     }
 
     pub(super) fn apc_squad(&self, vehicle: u16) -> Option<u16> {
@@ -262,9 +285,16 @@ impl<W: Write> Engine<W> {
         })
     }
 
+    /// Whether the crew of an APC would have nothing to do with it now: it is
+    /// where this goal is, or bots have given it up.
+    pub(super) fn is_done_with(&mut self, vehicle: Key, goal: Goal, now: Duration) -> bool {
+        let reached = self.bot_vehicles.apcs.reached.get(&vehicle.index);
+        reached == Some(&(vehicle, goal)) || self.is_left(vehicle, goal, now)
+    }
+
     /// Whether some road to `goal` can be got onto from where the vehicle
     /// stands, is `worth` so many metres and leads there.
-    fn gets_on(&self, vehicle: u16, goal: Goal, worth: f64) -> bool {
+    pub(super) fn gets_on(&self, vehicle: u16, goal: Goal, worth: f64) -> bool {
         self.roads_to(vehicle, goal).into_iter().any(|road| {
             let far = self.joins_at(vehicle, road);
             far.is_some_and(|place| place.track.length() - place.from >= worth)
@@ -425,25 +455,16 @@ impl<W: Write> Engine<W> {
                 continue;
             };
             let called = self.player_calls(vehicle, squad, now);
-            let reached = self.bot_vehicles.apcs.reached.get(&index);
-            if reached == Some(&(vehicle, goal))
-                || self.is_left(vehicle, goal, now)
+            if self.is_done_with(vehicle, goal, now)
                 || !called && self.apc_bots(vehicle, squad, goal) == 0
                 || !self.gets_on(index, goal, WORTH_M)
             {
                 continue;
             }
-            let mut crew = VehicleCrew::new(vehicle, goal, now);
-            crew.squad = Some(Squad {
-                index: squad,
-                bots: 0,
-                off: false,
-                call: called.then(Call::default),
-                fight: Fight::default(),
-                before: None,
-                leaves: None,
-                gunner: None,
-            });
+            let mut crew = VehicleCrew::of_squad(vehicle, goal, squad, now);
+            if let Some(squad) = &mut crew.squad {
+                squad.call = called.then(Call::default);
+            }
             let mut row = crew.receipt("called", now);
             if called {
                 row["for_player"] = json!(true);

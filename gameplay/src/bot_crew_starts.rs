@@ -13,6 +13,9 @@
 //!
 //! A place beside a gun can be told only once the bunkers stand. So the first
 //! bots of a match come in after that, which is a tick after it has started.
+//!
+//! The bots of a squad with an APC start beside that in the same way: see
+//! `bot_vehicles::starts`.
 use super::*;
 use crate::{actor_collision::ActorGrid, bunker_seats::occupied_by_body};
 
@@ -36,21 +39,31 @@ enum NoStart {
     Failed(&'static str),
 }
 
-/// How long after a side's first bots were due its guns may still get starters.
+/// How long after a side's first bots were due its guns and APCs may still get
+/// starters.
 const STARTS_FOR: Duration = Duration::from_secs(5);
 
-/// Where a side is with the start of its gunners. It begins when the first bots
-/// of the side are due, even if players hold all its places, and happens once
-/// in a match.
+/// Where a side is with the start of its first bots at its guns and APCs. It
+/// begins when they are due, even if players hold all the side's places, and
+/// happens once in a match.
 #[derive(Clone, Debug, Default)]
-pub(crate) enum GunnerStarts {
+pub(crate) enum FirstStarts {
     #[default]
     Ahead,
     /// Its first bots are due, but wait since then for the bunkers.
     Waiting(Duration),
-    /// Its first bots are coming in, since then; these guns have had a starter.
-    Since(Duration, BTreeSet<u16>),
+    /// Its first bots are coming in, since then.
+    Since(Duration, Started),
     Over,
+}
+
+/// Where the first bots of a side have started so far.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Started {
+    /// The guns that have had their starter.
+    guns: BTreeSet<u16>,
+    /// How many have started at each APC, or why nobody has.
+    pub(crate) apcs: BTreeMap<u16, Result<usize, &'static str>>,
 }
 
 impl NoStart {
@@ -139,8 +152,9 @@ impl<W: Write> Engine<W> {
 
     /// What the first bots of a match are to wait for: some start at its bunkers,
     /// which its mode puts up in its own first tick, once the match has started.
+    /// Where the APCs are to go is known only then too.
     pub(crate) fn first_bots_wait_for(&self) -> Option<&'static str> {
-        if !self.gunners_start_at_guns() {
+        if !self.gunners_start_at_guns() && !self.squads_start_at_apcs() {
             return None;
         }
         if !self.match_started {
@@ -165,28 +179,29 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let side = usize::from(team);
         let timestamp_ms = now.as_millis() as u64;
-        let (row, next) = match (&self.bot_registry.gunner_starts[side], reason) {
-            (GunnerStarts::Ahead, Some(reason)) => (
+        let (row, next) = match (&self.bot_registry.first_starts[side], reason) {
+            (FirstStarts::Ahead, Some(reason)) => (
                 json!({"op":"bot_crew_starts_waiting","timestamp_ms":timestamp_ms,"team":team,
                     "reason":reason}),
-                GunnerStarts::Waiting(now),
+                FirstStarts::Waiting(now),
             ),
-            (GunnerStarts::Waiting(since), None) => (
+            (FirstStarts::Waiting(since), None) => (
                 json!({"op":"bot_crew_starts_ready","timestamp_ms":timestamp_ms,"team":team,
                     "waited_ms":now.saturating_sub(*since).as_millis() as u64}),
-                GunnerStarts::Since(now, BTreeSet::new()),
+                FirstStarts::Since(now, Started::default()),
             ),
             _ => return Ok(()),
         };
         self.record(row, wall)?;
-        self.bot_registry.gunner_starts[side] = next;
+        self.bot_registry.first_starts[side] = next;
         Ok(())
     }
 
     /// The first bots of `team` in this match are due, and `placed` are the bots
-    /// of all sides that came in this tick. Move one to each gun of the side.
-    /// Unless the side is `complete`, more may come in the next ticks.
-    pub(crate) fn start_gunners(
+    /// of all sides that came in this tick. Move one to each gun of the side, and
+    /// those of its squads with an APC to that. Unless the side is `complete`,
+    /// more may come in the next ticks.
+    pub(crate) fn start_first_bots(
         &mut self,
         team: u8,
         placed: &BTreeSet<u16>,
@@ -195,16 +210,44 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        if !self.gunners_start_at_guns() {
+        let (guns, apcs) = (self.gunners_start_at_guns(), self.squads_start_at_apcs());
+        if !guns && !apcs {
             return Ok(());
         }
         let side = usize::from(team);
-        let (since, mut started) = match &self.bot_registry.gunner_starts[side] {
-            GunnerStarts::Ahead | GunnerStarts::Waiting(_) => (now, BTreeSet::new()),
-            GunnerStarts::Since(since, guns) => (*since, guns.clone()),
-            GunnerStarts::Over => return Ok(()),
+        let (since, mut started) = match &self.bot_registry.first_starts[side] {
+            FirstStarts::Ahead | FirstStarts::Waiting(_) => (now, Started::default()),
+            FirstStarts::Since(since, started) => (*since, started.clone()),
+            FirstStarts::Over => return Ok(()),
         };
         let last = complete || now.saturating_sub(since) >= STARTS_FOR;
+        if guns {
+            self.start_gunners(team, placed, &mut started.guns, last, actors, now, wall)?;
+        }
+        if apcs {
+            self.start_squads(team, placed, &mut started.apcs, last, actors, now, wall)?;
+        }
+        self.bot_registry.first_starts[side] = if last {
+            FirstStarts::Over
+        } else {
+            FirstStarts::Since(since, started)
+        };
+        Ok(())
+    }
+
+    /// Move one of `placed` to each gun of `team` that has had no starter yet.
+    /// This is the `last` try or not.
+    #[allow(clippy::too_many_arguments)]
+    fn start_gunners(
+        &mut self,
+        team: u8,
+        placed: &BTreeSet<u16>,
+        started: &mut BTreeSet<u16>,
+        last: bool,
+        actors: &mut ActorGrid,
+        now: Duration,
+        wall: u64,
+    ) -> Result<(), &'static str> {
         self.build_posts();
         let mut guns = 0;
         let mut not_placed = BTreeMap::<_, usize>::new();
@@ -246,11 +289,6 @@ impl<W: Write> Engine<W> {
                 wall,
             )?;
         }
-        self.bot_registry.gunner_starts[side] = if last {
-            GunnerStarts::Over
-        } else {
-            GunnerStarts::Since(since, started)
-        };
         Ok(())
     }
 
@@ -408,19 +446,8 @@ impl<W: Write> Engine<W> {
         row["position"] = json!(place.position);
         row["gun_m"] = json!(place.gun_m);
         self.record(row, wall)?;
-        let body = self.bot_movement_body();
-        let registry = &mut self.bot_registry;
-        if let Some(yaw) = place.packed_yaw {
-            registry.correct_character_position(crew.bot, crew.generation, place.position, now)?;
-            bot_registry::reserve_pose(actors, crew.bot, point(place.position), body)?;
-            if let Some(bot) = registry.bots.get_mut(&crew.bot) {
-                bot.yaw = yaw;
-            }
-        }
-        if let Some(bot) = registry.bots.get_mut(&crew.bot) {
-            bot.crew_walk = true;
-            bot.move_attempted = true;
-        }
+        let moves = place.packed_yaw.map(|yaw| (place.position, yaw));
+        self.start_on_duty(crew, moves, actors, now)?;
         let post = &mut self.bot_crews.posts[slot];
         post.way = Way {
             set_out: now,
@@ -433,6 +460,31 @@ impl<W: Write> Engine<W> {
             best_distance_m: 0.,
             progress_at: now,
         };
+        Ok(())
+    }
+
+    /// A bot that came in this tick starts with a crew's duty, at another place
+    /// than its normal one if it `moves`.
+    pub(crate) fn start_on_duty(
+        &mut self,
+        crew: Crew,
+        moves: Option<(replication::CharacterPosition, u16)>,
+        actors: &mut ActorGrid,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        let body = self.bot_movement_body();
+        let registry = &mut self.bot_registry;
+        if let Some((position, yaw)) = moves {
+            registry.correct_character_position(crew.bot, crew.generation, position, now)?;
+            bot_registry::reserve_pose(actors, crew.bot, point(position), body)?;
+            if let Some(bot) = registry.bots.get_mut(&crew.bot) {
+                bot.yaw = yaw;
+            }
+        }
+        if let Some(bot) = registry.bots.get_mut(&crew.bot) {
+            bot.crew_walk = true;
+            bot.move_attempted = true;
+        }
         Ok(())
     }
 }

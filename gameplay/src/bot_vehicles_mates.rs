@@ -14,7 +14,7 @@ const CLEARS_M: f64 = 15.;
 const LOOKS_M: f64 = 3.;
 /// They stand at least this far from where the body comes: their own is 0.4 m
 /// wide to each side.
-const ROOM_M: f64 = 0.8;
+pub(super) const ROOM_M: f64 = 0.8;
 /// Places tried: so far beside the middle of the body's side, and so far along
 /// the road from where the bot stands.
 const BESIDE_M: [f64; 4] = [1.2, 2., 3., 4.5];

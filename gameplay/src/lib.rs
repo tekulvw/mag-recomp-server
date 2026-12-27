@@ -3279,6 +3279,9 @@ impl<W: Write> Engine<W> {
                     if config.bot_crews.turrets {
                         configured["v212_bot_crew_starts"] = json!(config.bot_crew_starts);
                     }
+                    if config.bot_crews.apcs {
+                        configured["v212_bot_apc_starts"] = json!(config.bot_apc_starts);
+                    }
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
                     configured["v212_kill_box"] = json!(config.kill_box);

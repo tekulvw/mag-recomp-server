@@ -126,6 +126,9 @@ pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
 /// `0`: no gunner starts the match at its bunker (see
 /// [`LiveConfig::bot_crew_starts`]). Unset or `1`: one for each gun does.
 pub const BOT_CREW_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREW_STARTS";
+/// `0`: no squad of bots starts the match at its APC (see
+/// [`LiveConfig::bot_apc_starts`]). Unset or `1`: those that can ride do.
+pub const BOT_APC_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_APC_STARTS";
 /// `0`: nobody dies for leaving the world (see [`LiveConfig::kill_box`]).
 /// Unset or `1`: a character below -300 m or outside the 2048 m world square
 /// dies.
@@ -353,6 +356,10 @@ pub struct LiveConfig {
     /// On (the default): with turret crews, one bot for each bunker gun starts
     /// the match beside it ([`BOT_CREW_STARTS_ENV`]).
     pub bot_crew_starts: bool,
+    /// On (the default): with APC crews, the bots of a squad without a player
+    /// start the match beside its APC if that can drive off
+    /// ([`BOT_APC_STARTS_ENV`]).
+    pub bot_apc_starts: bool,
     /// Test levers, all off by default.
     pub dev: DevLevers,
 }
@@ -717,6 +724,7 @@ impl Default for LiveConfig {
             esc_held_state: EscHeldState::Deactivated,
             bot_crews: BotCrews::default(),
             bot_crew_starts: true,
+            bot_apc_starts: true,
             dev: DevLevers::default(),
         }
     }
@@ -784,7 +792,8 @@ impl LiveConfig {
             .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
             .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())?
             .with_bot_crews(var(BOT_CREWS_ENV).as_deref())?
-            .with_bot_crew_starts(var(BOT_CREW_STARTS_ENV).as_deref())
+            .with_bot_crew_starts(var(BOT_CREW_STARTS_ENV).as_deref())?
+            .with_bot_apc_starts(var(BOT_APC_STARTS_ENV).as_deref())
     }
     /// Selects the crews bots form ([`BotCrews::parse`]). Call it after
     /// [`Self::with_vehicles`]: turret crews need the `emplacement` and
@@ -808,6 +817,15 @@ impl LiveConfig {
             "" | "1" => true,
             "0" => false,
             _ => return Err("invalid_v212_bot_crew_starts"),
+        };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_BOT_APC_STARTS`: unset or `1` on, `0` off.
+    pub fn with_bot_apc_starts(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.bot_apc_starts = match value.unwrap_or("").trim() {
+            "" | "1" => true,
+            "0" => false,
+            _ => return Err("invalid_v212_bot_apc_starts"),
         };
         Ok(self)
     }

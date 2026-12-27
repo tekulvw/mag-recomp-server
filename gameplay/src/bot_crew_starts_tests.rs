@@ -592,7 +592,7 @@ fn a_medic_goes_only_when_nobody_else_can() {
         set(&mut engine, Some("turrets"), None);
         let all = engine.bot_registry.bots.keys().copied().collect();
         engine
-            .start_gunners(1, &all, true, &mut Default::default(), at(1000), 1)
+            .start_first_bots(1, &all, true, &mut Default::default(), at(1000), 1)
             .unwrap();
         engine.bot_registry.bots[&starters(&engine)[0].1].slot
     };
@@ -952,7 +952,7 @@ fn nobody_else_bumps_into_the_place_a_gunner_left() {
     }
     let all = engine.bot_registry.bots.keys().copied().collect();
     engine
-        .start_gunners(1, &all, true, &mut actors, at(1000), 1)
+        .start_first_bots(1, &all, true, &mut actors, at(1000), 1)
         .unwrap();
     let started = starters(&engine);
     assert_eq!(started.len(), 2);
