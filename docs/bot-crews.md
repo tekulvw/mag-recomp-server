@@ -557,7 +557,8 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   for a minute, or after 45 if a bot is on its way to drive the APC ahead aside. Then bots come back
   as soon as a road is open or its obstacle can be broken.
 - While bots break the obstacle, the crew stays, however long it takes. So do the crews of the
-  vehicles queueing behind.
+  vehicles queueing behind. It also stays while a bot drives the APC ahead aside, even if that has
+  to stand for teammates in its way, unless something blocks the APC too.
 - Of two that face each other, the one with the higher `vehicle_index` backs up at once, then
   stands for 3 seconds.
 - A vehicle that leans more than 45 degrees, or has no ground under it, is left at once.

@@ -153,6 +153,30 @@ fn an_escort_goes_up_to_an_apc_bots_do_not_move() {
     }
 }
 
+#[test]
+fn an_escort_waits_for_an_apc_that_waits_for_teammates_on_its_way_aside() {
+    let mut there = BESIDE.to_vec();
+    there.push((2, PARKED, 96.));
+    there.push((2, PARKED - 12., LINE_Z + 5.));
+    let (mut engine, bots) = camp(&there);
+    park_facing_back(&mut engine, PARKED, true);
+    hold(&mut engine, bots[4], true);
+    hold(&mut engine, bots[5], true);
+    let now = until_it_waits(&mut engine, START_MS);
+    hold(&mut engine, bots[4], false);
+    // One who doesn't step aside stands in front of the APC.
+    let held = until(&mut engine, now, 20_000, |engine| {
+        let mut trips = engine.bot_vehicles.trips.values();
+        trips.any(|trip| {
+            trip.vehicle.index == APC && matches!(trip.waits_for, Some(Wait::Teammate(_)))
+        })
+    });
+    run(&mut engine, held, held + 60_000, |_, _| {});
+    assert_eq!(given_up(&engine), 0);
+    stand(&mut engine, bots[5], [PARKED, FLOOR, 80.]);
+    until_it_is_past(&mut engine, held + 60_000, 30_000);
+}
+
 /// The Escort right behind the APC, which a player has just left.
 fn too_close() -> (World, u16, u64) {
     let (mut engine, mover) = with_one_held(true);

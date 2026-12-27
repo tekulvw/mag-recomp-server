@@ -11,7 +11,8 @@
 //! out of that at once.
 //!
 //! An obstacle that is being broken is no blockage, neither for the vehicle in
-//! front of it nor for those behind that one. Of two that wait for each other the
+//! front of it nor for those behind that one. Nor is an APC that bots drive aside,
+//! as long as nothing blocks that one. Of two that wait for each other the
 //! one with the higher number makes room.
 //!
 //! The same counts for what closes the road of a vehicle that has not set off.
@@ -223,7 +224,7 @@ impl<W: Write> Engine<W> {
             }
         });
         let waits = trip.waits_for.filter(|_| trip.stands());
-        let opens = self.is_being_opened(trip.vehicle.index, waits);
+        let opens = self.is_being_opened(trip.vehicle.index, waits) || self.pulls_out(waits);
         if passed || opens {
             trip.blocked = None;
         }
@@ -361,6 +362,16 @@ impl<W: Write> Engine<W> {
             }
         }
         false
+    }
+
+    /// Whether the vehicle ahead is an APC that bots drive aside. It may stand
+    /// for teammates on its way, but isn't blocked.
+    fn pulls_out(&self, waits: Option<Wait>) -> bool {
+        let Some(Wait::Vehicle(ahead)) = waits else {
+            return false;
+        };
+        let trip = self.drives_aside(ahead);
+        trip.is_some_and(|trip| trip.blocked.is_none())
     }
 
     /// The first other road to the same goal that passes a standing trip and on

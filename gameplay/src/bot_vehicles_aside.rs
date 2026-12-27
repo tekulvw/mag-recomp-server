@@ -58,7 +58,7 @@ impl<W: Write> Engine<W> {
         self.vehicle_routes.as_ref()?.to(apc, Goal::Aside).next()
     }
 
-    fn drives_aside(&self, apc: u16) -> Option<&Trip> {
+    pub(super) fn drives_aside(&self, apc: u16) -> Option<&Trip> {
         let trip = self.bot_vehicles.trips.get(&apc);
         trip.filter(|trip| trip.route.goal == Goal::Aside)
     }
