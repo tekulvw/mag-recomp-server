@@ -75,6 +75,14 @@ correction/damage is consumed immediately on the isolated candidate so a death's
 filter change affects later casts. Ground negative damage changes model health
 and vaporize/pending-death state; it does not synchronously delete the vehicle.
 
+A living or downed character, player or bot, is pushed clear of the vehicle, or
+crushed where there is no room. The query also meets bodies and players whose
+client is on its deploy screen or loading. They stay where they are, unhurt, and
+the vehicle appears. This holds for every arriving vehicle (reinforcement waves,
+captures and motor pools, in Acquisition, Domination and Interdiction): an error
+here would fail the world tick, and every later one with the vehicle still due.
+A lethal damage volume leaves the same characters out.
+
 Preparation restores live authority before returning. The record method checks
 Engine origin/revision/round, native inputs and unchanged ground state, records
 the complete effect/output data once, then installs without fallible checks.
