@@ -900,10 +900,26 @@ three of three, one on each map. Of the 22 Escorts that did not arrive, 17 were 
 match ended.
 
 **The other five stood in front of a parked APC, all on VOZ, and those are the five matches the
-defenders won there.** The Escort sets off after its 30 seconds although the bot that is to move the
-APC aside hasn't reached it. It stops right behind the APC, and then the APC has no room to pull out:
-each waits for the other until the Escort is given up, after 30 seconds, or 45 if a bot is on its way
-to the APC. This isn't fixed yet.
+defenders won there.** The Escort set off after its 30 seconds although the bot that was to move the
+APC aside hadn't reached it. It stopped right behind the APC, which then had no room to pull out: each
+waited for the other until the Escort was given up. Now the Escort leaves that room and waits for an
+APC that is on its way.
+
+Thirty matches since then, with the roads that ended against a delivery container on VOZ and Subpen,
+and one on Panama, led through its door:
+
+| Map | Matches | Attackers won | Defenders won | Matches with a delivery | Escorts set off | Delivered | Length (median) |
+|---|---|---|---|---|---|---|---|
+| Subpen | 5 | 5 | 0 | 5 | 12 | 10 | 643 s |
+| Panama | 5 | 5 | 0 | 5 | 10 | 10 | 1120 s |
+| VOZ, the roads of the matches above | 10 | 8 | 2 | 10 | 21 | 18 | 972 s |
+| VOZ, two more roads | 10 | 9 | 1 | 10 | 24 | 19 | 969 s |
+
+No Escort and APC blocked each other. **One trip of the 67 was still given up behind a parked APC**, in
+the last row: the bot that was to move it had 145 m to walk and the Escort's 45 seconds ran out while
+it was under way. The attackers won that match all the same. Such a walk mostly takes 32 seconds, but
+a fight on the way can make it 54. The other nine trips that did not deliver were under way when the
+match ended.
 
 Two more matches, one on Subpen and one on VOZ, broke off and were run again: the server refused every
 tick from some moment on (`acquisition_move_target_not_living`). As far as the code shows, this happens
