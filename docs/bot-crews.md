@@ -926,9 +926,9 @@ these matches, and 54 at most. The other nine trips that did not deliver were un
 match ended.
 
 Two more matches, one on Subpen and one on VOZ, broke off and were run again: the server refused every
-tick from some moment on (`acquisition_move_target_not_living`). As far as the code shows, this happens
-when a vehicle is to appear where a downed bot is lying; no test has confirmed it. One run with
-`turrets` alone ended the same way, and the code for it is older than the bot drivers.
+tick from some moment on (`acquisition_move_target_not_living`), because a vehicle was to appear
+where a downed bot was lying. One run with `turrets` alone ended the same way. That is fixed: the bot is
+pushed aside or killed, as a living one is.
 
 In nine earlier matches trips waited 0 to 70 s for teammates, and bots broke an obstacle in 0.4 to
 3.3 minutes. Nobody was run over by their own side in the sixty matches.
