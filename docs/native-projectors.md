@@ -354,8 +354,11 @@ refuses it. The tool's own description has the name forms and the exact rules.
 Some things the players' game shows as solid are in neither the level collision nor the placed
 structures, such as the container at an Acquisition delivery. `--solid-boxes` names them as a private
 `mag_solid_boxes_v1` document, `{"format", "map_name", "boxes"}`, each box with a `label`, its
-`centre`, three unit `axes` at right angles and its `half_extents`. A road or line that brings its
-vehicle within 0.2 m of one is refused. The boxes change nothing in the document.
+`centre`, three unit `axes` at right angles and its `half_extents` along them. The centre and the
+half extents are in metres, the centre and the axes in the world frame of the study and the level
+collision (x, y up, z), not in that of the object the box belongs to. A road or line that brings its
+vehicle within 0.2 m of one is refused, and so is a file without a box. The boxes change nothing in
+the document.
 
 ### 2.12 Domination Helo
 

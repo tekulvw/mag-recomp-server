@@ -268,23 +268,31 @@ def short_of_the_goal(line, half, structures):
 
 # --- Solid boxes ------------------------------------------------------------------------------
 
+def is_vector(value):
+    return (isinstance(value, list) and len(value) == 3
+            and all(type(part) in (int, float) and math.isfinite(part) for part in value))
+
+
 def solid_boxes(document, map_name):
     """The faces of the boxes a vehicle must keep clear of, or None without any."""
     if document is None:
         return None
-    require(document.get('format') == BOXES_FORMAT, 'Not a solid boxes file')
-    require(document['map_name'] == map_name, 'The solid boxes are of another map')
+    require(isinstance(document, dict) and document.get('format') == BOXES_FORMAT, 'Not a solid boxes file')
+    require(document.get('map_name') == map_name, 'The solid boxes are of another map')
+    boxes = document.get('boxes')
+    require(isinstance(boxes, list) and boxes, 'No solid boxes in the file')
     rows = []
-    for box in document['boxes']:
-        centre, axes, half = box['centre'], box['axes'], box['half_extents']
-        rigid = (len(centre) == len(axes) == len(half) == 3 and all(len(axis) == 3 for axis in axes)
-                 and all(math.isfinite(value) for value in (*centre, *half, *axes[0], *axes[1], *axes[2]))
-                 and min(half) > 0
+    for number, box in enumerate(boxes, 1):
+        label = box.get('label') if isinstance(box, dict) else None
+        require(isinstance(label, str), f'Solid box {number} is no box with a label')
+        centre, axes, half = (box.get(member) for member in ('centre', 'axes', 'half_extents'))
+        rigid = (is_vector(centre) and is_vector(half) and min(half) > 0
+                 and isinstance(axes, list) and len(axes) == 3 and all(is_vector(axis) for axis in axes)
                  and all(abs(dot(axes[i], axes[j]) - (i == j)) < 1e-3 for i in range(3) for j in range(i, 3)))
-        require(rigid, f'{box["label"]} is no box')
+        require(rigid, f'{label} is no box')
         corners = [[centre[k] + sum(sign * axis[k] * size for sign, axis, size in zip(signs, axes, half))
                     for k in range(3)] for signs in itertools.product((-1, 1), repeat=3)]
-        rows.append({'label': box['label'], 'vertices_xyz': corners, 'triangles': BOX_FACES})
+        rows.append({'label': label, 'vertices_xyz': corners, 'triangles': BOX_FACES})
     return Structures({'format': STRUCTURES_FORMAT, 'map_name': map_name, 'structures': rows}, map_name)
 
 
@@ -456,6 +464,7 @@ def main():
 
         study = read('study_sha256', args.study)
         boxes = json.loads(args.solid_boxes.read_bytes()) if args.solid_boxes else None
+        require(boxes is not None or not args.solid_boxes, 'Not a solid boxes file')
         rows = project(study, read('ground_catalog_sha256', args.ground_catalog),
                        read('goals_sha256', args.acquisition_control or args.goals),
                        read('placed_structures_sha256', args.placed_structures), args.half_extents,

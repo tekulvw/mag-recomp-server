@@ -330,6 +330,7 @@ class VehicleRouteTests(unittest.TestCase):
         self.refuses('another map', [line], boxes={**solids(box), 'map_name': 'another'})
         self.refuses('Not a solid boxes file', [line], boxes=structures())
         for wrong in ({'half_extents': [1.0, 0.0, 1.0]}, {'half_extents': [1.0, 1.0]}, {'centre': [130.0, float('nan'), 100.0]},
+                      {'centre': 130.0}, {'centre': None}, {'centre': ['a', 'b', 'c']}, {'axes': [1.0, 1.0, 1.0]}, {'half_extents': {}},
                       {'axes': [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5]]}):
             with self.subTest(wrong=wrong):
                 self.refuses('box is no box', [line], boxes=solids({**box, **wrong}))
@@ -386,6 +387,17 @@ class VehicleRouteTests(unittest.TestCase):
             self.assertEqual(run('e.json', extra=['--solid-boxes', str(folder / 'solids')]), first)
             (folder / 'solids').write_text(json.dumps(solids(solid('box', 130.0))))
             self.assertIn('within 0.2 m of box', run('f.json', extra=['--solid-boxes', str(folder / 'solids')]))
+            for wrong, message in ((None, 'Not a solid boxes file'), ([], 'Not a solid boxes file'),
+                                   ([solid('box', 130.0)], 'Not a solid boxes file'), (3, 'Not a solid boxes file'),
+                                   ({**solids(), 'boxes': None}, 'No solid boxes'), (solids(), 'No solid boxes'),
+                                   ({'format': 'mag_solid_boxes_v1'}, 'of another map'), (solids(3), 'Solid box 1 is no box with a label'),
+                                   (solids({'label': 'box'}), 'box is no box')):
+                with self.subTest(wrong=wrong):
+                    (folder / 'solids').write_text(json.dumps(wrong))
+                    said = run('g.json', extra=['--solid-boxes', str(folder / 'solids')])
+                    self.assertIn('vehicle-routes: ', said)
+                    self.assertIn(message, said)
+                    self.assertFalse((folder / 'g.json').exists())
             (folder / 'study').write_text(json.dumps(study(road('T0V4-roof'))))
             self.assertIn('Unknown route name', run('d.json'))
             self.assertFalse((folder / 'd.json').exists())
