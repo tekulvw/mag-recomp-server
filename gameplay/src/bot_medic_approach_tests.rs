@@ -425,6 +425,136 @@ fn a_patient_off_the_medics_walking_component_gets_no_approach_and_no_retry() {
     assert_eq!(records(&engine, "bot_medic_approach_unroutable").len(), 1);
 }
 
+/// Down the human through the ordinary damage path.
+fn down_human(engine: &mut Engine<Vec<u8>>, now: Duration) {
+    let human = engine.active.as_ref().unwrap();
+    let damage = replication::CharacterDamage {
+        last_location_and_type: 0x13,
+        health_quarter_points: 0,
+        ..human.last_damage
+    };
+    let (model, life) = engine.plan_human_damage(human, 40., damage, now).unwrap();
+    assert!(matches!(life, CharacterLife::Incapacitated { .. }));
+    let human = engine.active.as_mut().unwrap();
+    human.last_damage = model;
+    human.life = life;
+}
+
+/// A patient's generation and downed deadline, when it is down.
+fn down_of(engine: &Engine<Vec<u8>>, patient: Patient) -> Option<(u32, Duration)> {
+    engine
+        .downed_patients(Duration::ZERO)
+        .into_iter()
+        .find(|p| p.patient == patient)
+        .map(|p| (p.generation, p.deadline))
+}
+
+/// A failed approach holds for that one down: not after another medic's
+/// revival (which keeps the generation) and not in a later life, even while
+/// the first down's deadline is still ahead.
+#[test]
+fn a_failed_medic_is_sent_again_when_the_patient_goes_down_anew() {
+    let mut wrong = Vec::new();
+    for human in [false, true] {
+        for failure in ["no_progress", "unroutable"] {
+            for next in ["revived", "new_life"] {
+                let case = format!("human={human} {failure} {next}");
+                // The generated navmesh ends at 119 m.
+                let lies_at = if failure == "unroutable" { 125. } else { 110. };
+                let slots = [(A, SA, 100., 60.), (A, SA, 60., 60.), (A, SA, 110., 60.)];
+                let mut engine = world_with(
+                    &slots,
+                    &[(100., 60.), (60., 60.)],
+                    Some(if human { (lies_at, 60.) } else { (20., 110.) }),
+                );
+                let (medic, other) = (bot_at(&engine, 100., 60.), bot_at(&engine, 60., 60.));
+                let body = bot_at(&engine, 110., 60.);
+                let patient = if human {
+                    place(&mut engine, body, 20., 20.);
+                    Patient::Human(63)
+                } else {
+                    place(&mut engine, body, lies_at, 60.);
+                    Patient::Bot(body)
+                };
+                let fall = |engine: &mut Engine<Vec<u8>>, now| match patient {
+                    Patient::Bot(id) => down(engine, id, now),
+                    Patient::Human(_) => down_human(engine, now),
+                };
+
+                // The first down: the medic fails and is not sent again.
+                fall(&mut engine, at(0));
+                let first = down_of(&engine, patient).unwrap();
+                plan_tick(&mut engine, 1000);
+                if failure == "no_progress" {
+                    assert!(approach(&engine, medic).is_some(), "{case}");
+                    plan_tick(&mut engine, 7000);
+                    assert_eq!(ended(&engine), ["no_progress"], "{case}");
+                } else {
+                    let refused = records(&engine, "bot_medic_approach_unroutable");
+                    assert_eq!(refused.len(), 1, "{case}");
+                }
+                assert!(approach(&engine, medic).is_none(), "{case}");
+                plan_tick(&mut engine, 8000);
+                assert!(approach(&engine, medic).is_none(), "{case}: same down");
+
+                if next == "revived" {
+                    // The other medic comes from beyond 30 m, revives and leaves.
+                    place(&mut engine, other, lies_at - 2., 60.);
+                    engine.tick_bot_healing(at(9000), 1).unwrap();
+                    place(&mut engine, other, 60., 60.);
+                } else if let Patient::Bot(id) = patient {
+                    engine.bleed_out_bot(id, "expired", at(9000), 1).unwrap();
+                    let bot = engine.bot_registry.bots.get_mut(&id).unwrap();
+                    bot.target.runtime.as_mut().unwrap().generation += 1;
+                    bot.health = 400;
+                    bot.damage.health_quarter_points = 400;
+                } else {
+                    engine.active.as_mut().unwrap().life = CharacterLife::Alive {
+                        generation: first.0 + 1,
+                        health_quarter_points: 400,
+                    };
+                }
+                assert!(down_of(&engine, patient).is_none(), "{case}: up again");
+                // Next time the patient falls where the medic can walk.
+                match patient {
+                    Patient::Bot(id) => place(&mut engine, id, 110., 60.),
+                    Patient::Human(_) => {
+                        engine.active.as_mut().unwrap().tracking.server_position(
+                            replication::CharacterPosition {
+                                x: 110.,
+                                y: 0.,
+                                z: 60.,
+                            },
+                            player_tracking::PositionOrigin::ServerSpawn,
+                            0,
+                        );
+                    }
+                }
+
+                // The second down, well before the first one's deadline.
+                fall(&mut engine, at(10_000));
+                let second = down_of(&engine, patient).unwrap();
+                assert_eq!(second.0 == first.0, next == "revived", "{case}");
+                assert!(second.1 > first.1, "{case}");
+                plan_tick(&mut engine, 11_000);
+                assert!(at(11_000) < first.1, "{case}");
+                if approach(&engine, medic).map(|a| a.patient) != Some(patient) {
+                    wrong.push(case);
+                    continue;
+                }
+                // And a failure in this down holds until its own deadline.
+                plan_tick(&mut engine, 17_000);
+                assert!(approach(&engine, medic).is_none(), "{case}");
+                for ms in [18_000, 30_500, 39_000] {
+                    plan_tick(&mut engine, ms);
+                    assert!(approach(&engine, medic).is_none(), "{case} {ms}");
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not sent to a new down: {wrong:#?}");
+}
+
 #[test]
 fn the_medic_and_the_revived_bot_resume_their_objective_tasks() {
     let slots = [(A, SA, 45., 60.), (A, SA, 60., 60.)];
