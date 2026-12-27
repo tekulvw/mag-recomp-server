@@ -498,3 +498,29 @@ fn detached_ground_damage_origin_survives_repair_and_changes_only_on_applied_dam
         0x0380_0001
     );
 }
+
+/// A client may say at any time that it is not ready. Its living character is
+/// killed with the vehicle it sits in like any other, and the world goes on.
+#[test]
+fn a_dying_vehicle_kills_an_occupant_who_reports_not_ready() {
+    let mut engine = destruction_fixture(false);
+    let occupant = "synthetic-reservation-0000";
+    peer_reports_ready(&mut engine, occupant, false, 7250);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let occupant = &engine.peers[occupant];
+    assert!(!occupant.life.is_alive());
+    assert!(occupant.ground_seat.is_none());
+}
+
+#[test]
+fn a_dying_vehicles_blast_hurts_a_player_who_reports_not_ready() {
+    let mut engine = destruction_fixture(false);
+    report_ready(&mut engine, false, 7250);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let life = engine.active.as_ref().unwrap().life;
+    assert!(life.damage_health().unwrap().1 < 400);
+}

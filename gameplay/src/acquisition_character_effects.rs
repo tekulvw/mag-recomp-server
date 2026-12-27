@@ -155,10 +155,11 @@ pub(crate) fn explosion_direction_user_data(vector: [f32; 3]) -> Result<u32, &'s
 
 impl<W: Write> Engine<W> {
     /// Whether a world callback may move or hurt this character: it is alive or
-    /// downed, and a player's client is in the world, not on its deploy screen
-    /// or loading. The dynamic bodies also hold the others. A callback must
-    /// leave those out, as the blasts do: planning an effect on one fails, and
-    /// with it the whole world tick.
+    /// downed. The dynamic bodies also hold the dead, and players whose client
+    /// still loads or is on its deploy screen. A callback must leave those out:
+    /// planning an effect on one fails, and with it the whole world tick. Only a
+    /// player without a life can be not ready (`events::control::client_ready`),
+    /// so the paths that only ask for a life leave them out too.
     pub(crate) fn acquisition_character_in_play(&self, target: Target) -> bool {
         if let Some(actor) = self.active.iter().chain(self.peers.values()).find(|a| {
             a.reservation.world == target.world

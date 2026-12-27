@@ -294,3 +294,11 @@ fn a_truck_appears_whoever_is_in_its_place() {
         Ok(())
     });
 }
+
+#[test]
+fn a_truck_that_blows_up_hurts_a_player_who_reports_not_ready() {
+    let mut engine = world(V1, CharacterPosition { x: 5., ..TARGET });
+    crate::spawn_progression::tests::report_ready(&mut engine, false, 1050);
+    blow_up_truck(&mut engine);
+    assert!(!alive_at_full_health(&engine));
+}

@@ -301,9 +301,13 @@ fn a_dead_client_on_its_deploy_screen_is_not_sent_a_burning_helicopter() {
             (helo(Some(Critical)), helo(None), helo(Some(Destroyed)));
         engine.active.as_mut().unwrap().pending_shared.clear();
         if away_before {
+            // Before this life: a client with a living character is never away.
+            let life = engine.active.as_ref().unwrap().life;
             client_ready(&mut engine, false, 1700);
             commit_packets(&mut engine, now, &[critical.clone(), burning.clone()]);
-            engine.active.as_mut().unwrap().ready_for_updates = true;
+            let actor = engine.active.as_mut().unwrap();
+            actor.ready_for_updates = true;
+            actor.life = life;
         }
 
         let player = engine.active.as_ref().unwrap().reservation.player;

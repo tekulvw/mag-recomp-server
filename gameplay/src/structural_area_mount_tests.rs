@@ -59,6 +59,17 @@ fn hidden_ground_seat_does_not_block_the_structural_scan_cursor() {
 
 #[test]
 fn exposed_ground_occupant_uses_current_vehicle_root_not_cached_on_foot_position() {
+    exposed_ground_occupant_is_hurt(|_| {});
+}
+
+#[test]
+fn area_damage_hurts_an_exposed_occupant_who_reports_not_ready() {
+    exposed_ground_occupant_is_hurt(|engine| {
+        crate::spawn_progression::tests::report_ready(engine, false, 50);
+    });
+}
+
+fn exposed_ground_occupant_is_hurt(before: impl Fn(&mut Engine<Vec<u8>>)) {
     let mut engine = area_vehicle_fixture(Some(true));
     engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
     let actor = engine.active.as_mut().unwrap();
@@ -73,6 +84,7 @@ fn exposed_ground_occupant_uses_current_vehicle_root_not_cached_on_foot_position
     loadout.inventories[0].slots[12] = Some(3);
     actor.current_inventory_handle = Some(loadout.handle);
     actor.spawned_loadout = Some(loadout);
+    before(&mut engine);
     let mut state = AreaDamageState::default();
     let mut native = engine.owned_acquisition_characters();
     engine
