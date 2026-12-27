@@ -867,7 +867,7 @@ fn objective_interaction_handles_are_unchanged() {
             map: &map,
             fields: &ALL_FIELDS,
             object: None,
-            seats: None,
+            news: None,
         };
         for t in 0..=22u32 {
             for index in [0u32, 1, 0x27, 0xffff] {
@@ -1431,7 +1431,7 @@ fn a_vehicle_outside_the_client_pool_is_never_sent() {
             map: &map,
             fields: &ALL_FIELDS,
             object: None,
-            seats: None,
+            news: None,
         };
         for flag in [0, 0x0080_0000] {
             let handle = u32::from(v1_type) << 24 | flag;

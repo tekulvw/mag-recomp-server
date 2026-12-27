@@ -815,6 +815,10 @@ The test-only placement file can also have a bot drive
 - **It does not stop for enemies.** It runs them over.
 - **You can take the wheel at any time**, also at full speed. The bot moves to another seat,
   and the vehicle is yours where it is and as fast as it is.
+  In half of the lab's takeovers it clearly lost speed on the new driver's screen first. The game of
+  everyone aboard is now told to follow the vehicle over a longer time, which should leave at
+  most a slight drop **(not confirmed)**
+  ([`MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS`](retail-v212-integration.md)).
 - **You walk up to it.** If you may have the wheel, it slows to walking pace while you walk
   towards it or stand within 2 m of it, for at most 10 seconds each time. If you only stand
   near the road, it does not. While you are within 10 m, and for 3 seconds after, the driver is

@@ -308,6 +308,7 @@ fn a_212_world_joins_through_the_live_transcoder() {
     let logged = records(&engine, "match_configured");
     assert_eq!(logged[0]["protocol"], 1793);
     assert_eq!(logged[0]["v212_squad_entries"], 1);
+    assert_eq!(logged[0]["v212_vehicle_follow_ms"], 150);
     reserve(&mut engine, 0);
     reserve(&mut engine, 1);
     // The world now expects 1793 and refuses 1740.

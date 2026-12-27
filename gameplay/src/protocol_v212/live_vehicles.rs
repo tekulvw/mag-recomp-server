@@ -76,8 +76,8 @@
 use std::collections::BTreeMap;
 
 use super::live_objects::{
-    BitIn, BitOut, Cx, Direction, IndexKind, skip_vehicle_list, transcode_payload, type_to_v1,
-    v1_vehicle_codecs,
+    BitIn, BitOut, Cx, Direction, IndexKind, News, skip_vehicle_list, transcode_payload,
+    type_to_v1, v1_vehicle_codecs,
 };
 
 /// The vehicle-family objects sent to 1793 clients: `,`-separated names
@@ -320,6 +320,10 @@ impl Vehicles {
         (0..GROUND_212_FIELDS)
             .filter_map(|f| self.ground_create_fields[f].map(|v| (f, v)))
             .collect()
+    }
+    /// Whether every creation carries a follow interval already.
+    pub(super) fn creates_with_follow_interval(self) -> bool {
+        self.ground_create_fields[UPDATE_RATE].is_some()
     }
     /// `MAG_GAMEPLAY_V212_GROUND_ROTATION`: unset or `1` sends the rotation,
     /// `0` leaves it out of server-sent ground vehicles.
@@ -786,6 +790,9 @@ fn vehicle(
         None
     };
     let creation = v1[0].is_some();
+    if kind.v1_type == GROUND && creation && v1[3].is_some() {
+        cx.note(News::GroundCreated(index));
+    }
     // The overheat byte also goes to the first Turret's u8 (f8).
     let overheat = (turrets && kind.parent.is_some())
         .then(|| v1[V1_OVERHEAT].as_ref().map(|byte| byte.reader().read(8)))
@@ -875,6 +882,25 @@ fn vehicle(
     body.write(1, 1)?;
     body.write(out_index.into(), 16)?;
     write_fields(body, &mut fields, cx.fields.allowed(kind.v212_type), notes)
+}
+
+/// The field that holds a vehicle's follow interval ([`super::follow`]).
+const UPDATE_RATE: usize = 2;
+
+/// A 2.12 update that sets the follow interval of these ground vehicles and
+/// nothing else, with the header of the v1.0 update it goes out behind.
+pub(super) fn follow_update(
+    v1: &[u8],
+    changes: &[super::follow::Change],
+) -> Result<Vec<u8>, &'static str> {
+    let mut out = super::live_objects::update_start(v1, 1 << GROUND)?;
+    for &(vehicle, interval) in changes {
+        let mut fields = no_fields::<GROUND_212_FIELDS>();
+        fields[UPDATE_RATE] = Some(value(interval.into(), GROUND_212_WIDTHS[UPDATE_RATE])?);
+        write_object(&mut out, vehicle, &mut fields, u64::MAX, &mut Vec::new())?;
+    }
+    out.write(0, 1)?;
+    Ok(out.finish())
 }
 
 /// The engine's three-slot inventory in the client's slot count, or `None`

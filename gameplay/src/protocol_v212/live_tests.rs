@@ -1234,6 +1234,60 @@ fn bot_apc_starts_are_on_unless_switched_off() {
 }
 
 #[test]
+fn the_vehicle_follow_interval_is_150_ms_unless_set() {
+    let follow = |value| {
+        LiveConfig::default()
+            .with_vehicle_follow(value)
+            .map(|config| config.vehicle_follow_ms)
+    };
+    assert_eq!(LiveConfig::default().vehicle_follow_ms, 150);
+    for (value, ms) in [
+        (None, 150),
+        (Some(""), 150),
+        (Some(" "), 150),
+        (Some("0"), 0),
+        (Some("1"), 1),
+        (Some(" 300 "), 300),
+        (Some("65535"), 65535),
+    ] {
+        assert_eq!(follow(value), Ok(ms), "{value:?}");
+    }
+    for bad in ["65536", "-1", "+5", "1.5", "150ms", "0x96", "off"] {
+        assert_eq!(follow(Some(bad)), Err("invalid_v212_vehicle_follow"));
+    }
+}
+
+/// It is sent only where the client can hold the vehicle and take the field.
+#[test]
+fn the_vehicle_follow_interval_applies_to_vehicles_that_are_sent() {
+    let ground = |config: LiveConfig| {
+        let config = config.with_vehicles(Some("ground"), None, None).unwrap();
+        config.follow_interval()
+    };
+    let base = LiveConfig::default;
+    assert_eq!(ground(base()), Some(150));
+    assert_eq!(base().follow_interval(), None, "no ground vehicles");
+    let off = base().with_vehicle_follow(Some("0")).unwrap();
+    assert_eq!(ground(off), None);
+    let aid = |fills| {
+        let config = base().with_vehicles(Some("ground"), None, None).unwrap();
+        let config = config.with_ground_create_fields(Some(fills)).unwrap();
+        config.follow_interval()
+    };
+    assert_eq!(aid("f2=0"), None);
+    assert_eq!(aid("f13=0"), Some(150));
+    // The bisecting aids take the type, the field or every update away.
+    let types = base().with_diagnostics(Some("character"), None).unwrap();
+    assert_eq!(ground(types), None);
+    let fields = base().with_bisect(Some("ground:0,1"), None).unwrap();
+    assert_eq!(ground(fields), None);
+    let fields = base().with_bisect(Some("ground:2"), None).unwrap();
+    assert_eq!(ground(fields), Some(150));
+    let updates = base().with_bisect(None, Some("0x0008")).unwrap();
+    assert_eq!(ground(updates), None);
+}
+
+#[test]
 fn bot_crews_take_turrets_escorts_and_apcs_and_refuse_the_rest() {
     assert_eq!(LiveConfig::default().bot_crews, BotCrews::default());
     let sending = |families| {

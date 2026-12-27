@@ -129,6 +129,12 @@ pub const BOT_CREW_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREW_STARTS";
 /// `0`: no squad of bots starts the match at its APC (see
 /// [`LiveConfig::bot_apc_starts`]). Unset or `1`: those that can ride do.
 pub const BOT_APC_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_APC_STARTS";
+/// The follow interval, in ms: how long the 2.12 client of a player aboard a
+/// ground vehicle takes to follow each position the server sends (see
+/// [`super::follow`]). Unset or empty: 150. `0`: none is sent, and the client
+/// keeps its own default. Any other whole number up to 65535 is used.
+pub const VEHICLE_FOLLOW_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS";
+const DEFAULT_VEHICLE_FOLLOW_MS: u16 = 150;
 /// `0`: nobody dies for leaving the world (see [`LiveConfig::kill_box`]).
 /// Unset or `1`: a character below -300 m or outside the 2048 m world square
 /// dies.
@@ -360,6 +366,9 @@ pub struct LiveConfig {
     /// start the match beside its APC if that can drive off
     /// ([`BOT_APC_STARTS_ENV`]).
     pub bot_apc_starts: bool,
+    /// The follow interval ([`VEHICLE_FOLLOW_ENV`]), in ms; 0: none is sent.
+    /// [`Self::follow_interval`] says whether it applies.
+    pub vehicle_follow_ms: u16,
     /// Test levers, all off by default.
     pub dev: DevLevers,
 }
@@ -725,6 +734,7 @@ impl Default for LiveConfig {
             bot_crews: BotCrews::default(),
             bot_crew_starts: true,
             bot_apc_starts: true,
+            vehicle_follow_ms: DEFAULT_VEHICLE_FOLLOW_MS,
             dev: DevLevers::default(),
         }
     }
@@ -768,6 +778,7 @@ impl LiveConfig {
             .with_ground_create_fields(
                 var(super::live_vehicles::GROUND_CREATE_FIELDS_ENV).as_deref(),
             )?
+            .with_vehicle_follow(var(VEHICLE_FOLLOW_ENV).as_deref())?
             .with_ground_rotation(var(super::live_vehicles::GROUND_ROTATION_ENV).as_deref())?
             .with_dev_levers(
                 var(DEV_ACQ_CAPTURE_SECONDS_ENV).as_deref(),
@@ -940,6 +951,32 @@ impl LiveConfig {
             .indices
             .with_vehicles(self.indices.vehicles().with_ground_create_fields(value)?);
         Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS` ([`VEHICLE_FOLLOW_ENV`]).
+    pub fn with_vehicle_follow(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.vehicle_follow_ms = match value.unwrap_or("").trim() {
+            "" => DEFAULT_VEHICLE_FOLLOW_MS,
+            ms if ms.bytes().all(|b| b.is_ascii_digit()) => {
+                ms.parse().map_err(|_| "invalid_v212_vehicle_follow")?
+            }
+            _ => return Err("invalid_v212_vehicle_follow"),
+        };
+        Ok(self)
+    }
+    /// The follow interval a client gets for the ground vehicle its player is
+    /// aboard; `None` when none is sent. The creation aid's own interval
+    /// ([`super::live_vehicles::GROUND_CREATE_FIELDS_ENV`]) holds for everyone
+    /// instead, and the bisecting aids can leave out what it needs.
+    pub fn follow_interval(&self) -> Option<u16> {
+        const GROUND: u8 = 1;
+        const UPDATE_RATE: u8 = 2;
+        let vehicles = self.indices.vehicles();
+        let sent = vehicles.ground()
+            && !vehicles.creates_with_follow_interval()
+            && self.snapshot_types & (1 << GROUND) != 0
+            && self.fields.allowed(GROUND) & (1 << UPDATE_RATE) != 0
+            && !self.drop_messages.contains(&OBJECT_UPDATE);
+        (sent && self.vehicle_follow_ms != 0).then_some(self.vehicle_follow_ms)
     }
     /// `0` leaves the GroundVehicle rotation out of server-sent updates, a
     /// test aid.
@@ -1239,6 +1276,8 @@ pub struct Outbound {
     pub notes: Vec<&'static str>,
     /// The deferred object types' part of an update, sent after EnterGame.
     pub deferred: Vec<Vec<u8>>,
+    /// What an update tells its recipient about seats and ground vehicles.
+    pub news: Vec<live_objects::News>,
 }
 
 /// v1.0 retail wire numbers of the DME-level messages.
@@ -1308,7 +1347,7 @@ impl Dialect {
             map: &self.config.indices,
             fields: &live_objects::ALL_FIELDS,
             object: None,
-            seats: None,
+            news: None,
         }
     }
 
@@ -1468,13 +1507,31 @@ impl Dialect {
                     Vec::new()
                 },
                 deferred: Vec::new(),
+                news: Vec::new(),
             },
             Err(reason) => Outbound {
                 messages: Vec::new(),
                 notes: vec![reason],
                 deferred: Vec::new(),
+                news: Vec::new(),
             },
         }
+    }
+    /// The update that sets the follow interval of these ground vehicles, for
+    /// the recipient of engine update `v1` alone ([`super::follow`]). `None`
+    /// when there is nothing to change. The caller numbers it.
+    pub(crate) fn follow_update(
+        &self,
+        v1: &[u8],
+        changes: &[super::follow::Change],
+    ) -> Option<Vec<u8>> {
+        (!changes.is_empty())
+            .then(|| super::live_vehicles::follow_update(v1, changes).ok())
+            .flatten()
+    }
+    /// Whether ground vehicles wait for EnterGame ([`DEFER_TYPES_ENV`]).
+    pub(crate) fn defers_ground(&self) -> bool {
+        self.config.defer_types & (1 << 1) != 0
     }
     /// One engine (v1.0) message → its 2.12 messages.
     pub fn outbound(&self, bytes: &[u8]) -> Outbound {
@@ -1505,6 +1562,7 @@ impl Dialect {
                 messages: Vec::new(),
                 notes: vec![reason],
                 deferred: Vec::new(),
+                news: Vec::new(),
             },
         }
     }
@@ -1514,7 +1572,7 @@ impl Dialect {
     /// at object boundaries into several updates (`v212_update_split`) instead
     /// of being dropped. The caller gives each part its own sequence
     /// ([`SequenceMap`]).
-    fn bounded_update(&self, bytes: &[u8]) -> (Vec<Vec<u8>>, Vec<&'static str>) {
+    fn bounded_update(&self, bytes: &[u8]) -> Outbound {
         let done = live_objects::to_v212_with(
             bytes,
             self.config.squad_entries,
@@ -1526,20 +1584,26 @@ impl Dialect {
             && let Some([first, second]) =
                 live_objects::split_v1(bytes, self.config.squad_entries, &self.config.indices)
         {
-            let (mut messages, mut notes) = self.bounded_update(&first);
-            let (more, more_notes) = self.bounded_update(&second);
-            messages.extend(more);
-            notes.extend(more_notes);
-            notes.push("v212_update_split");
-            notes.sort_unstable();
-            notes.dedup();
-            return (messages, notes);
+            let mut done = self.bounded_update(&first);
+            let more = self.bounded_update(&second);
+            done.messages.extend(more.messages);
+            done.news.extend(more.news);
+            done.notes.extend(more.notes);
+            done.notes.push("v212_update_split");
+            done.notes.sort_unstable();
+            done.notes.dedup();
+            return done;
         }
         let mut messages: Vec<Vec<u8>> = done.ahead.into_iter().collect();
         if !done.bytes.is_empty() {
             messages.push(done.bytes);
         }
-        (messages, done.notes)
+        Outbound {
+            messages,
+            notes: done.notes,
+            deferred: Vec::new(),
+            news: done.news,
+        }
     }
 
     fn try_outbound(&self, bytes: &[u8]) -> Result<Outbound, &'static str> {
@@ -1554,6 +1618,7 @@ impl Dialect {
             messages: vec![bytes],
             notes: Vec::new(),
             deferred: Vec::new(),
+            news: Vec::new(),
         };
         match wire {
             V1_GAME_INFO => return self.game_info(bytes),
@@ -1587,6 +1652,8 @@ impl Dialect {
                     };
                     let mut notes = keep(now.notes);
                     notes.extend(keep(later.notes));
+                    let mut news = now.news;
+                    news.extend(later.news);
                     return Ok(Outbound {
                         // An update of deferred types alone waits whole.
                         messages: if carried & !deferred == 0 {
@@ -1596,14 +1663,10 @@ impl Dialect {
                         },
                         notes,
                         deferred: later.ahead.into_iter().chain([later.bytes]).collect(),
+                        news,
                     });
                 }
-                let (messages, notes) = self.bounded_update(bytes);
-                return Ok(Outbound {
-                    messages,
-                    notes,
-                    deferred: Vec::new(),
-                });
+                return Ok(self.bounded_update(bytes));
             }
             CORRECTION_ACK => {
                 return self
@@ -1632,6 +1695,7 @@ impl Dialect {
                         messages: vec![out],
                         notes: vec!["v212_stat_without_212_id"],
                         deferred: Vec::new(),
+                        news: Vec::new(),
                     });
                 }
             }
@@ -1704,6 +1768,7 @@ impl Dialect {
             messages,
             notes: Vec::new(),
             deferred: Vec::new(),
+            news: Vec::new(),
         })
     }
 

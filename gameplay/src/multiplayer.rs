@@ -1415,6 +1415,15 @@ impl<W: Write> Engine<W> {
         Ok((limit, total))
     }
 
+    /// What one reply may carry, shared frames included.
+    pub(crate) fn shared_reply_limits(&self) -> crate::reply_budget::Budget {
+        if self.per_recipient_reply_budget {
+            crate::reply_budget::PER_RECIPIENT
+        } else {
+            crate::reply_budget::Budget::legacy(self.maximum_players)
+        }
+    }
+
     /// Which recipients [`Self::drain_shared`] may release shared frames to.
     pub(crate) fn shared_drain_gate(&self) -> SharedDrainGate {
         SharedDrainGate {
@@ -1439,11 +1448,7 @@ impl<W: Write> Engine<W> {
         // Larger match admission explicitly opts into the expanded message count;
         // the aggregate raw-byte budget is the same for every match size.
         let (mut limit, mut total) = self.reply_budget(&messages)?;
-        let budget = if self.per_recipient_reply_budget {
-            crate::reply_budget::PER_RECIPIENT
-        } else {
-            crate::reply_budget::Budget::legacy(self.maximum_players)
-        };
+        let budget = self.shared_reply_limits();
         limit = limit.max(budget.messages);
         let byte_limit = budget.payload_bytes;
         self.publish_inherited_leadership(wall)?;

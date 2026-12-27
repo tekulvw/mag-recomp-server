@@ -1573,6 +1573,9 @@ pub struct Engine<W: Write> {
     /// Engine ↔ 2.12 ObjectUpdate sequences per 1793 recipient (identity until
     /// an update is split).
     v212_sequences: std::collections::BTreeMap<String, protocol_v212::live::SequenceMap>,
+    /// Whose player sits in which ground vehicle, and the follow interval its
+    /// client has for it, per 1793 recipient.
+    v212_followers: std::collections::BTreeMap<String, protocol_v212::follow::Follower>,
     /// Each 1793 recipient's last own StatUpdate (v1.0 bytes), sent again as
     /// its full end-of-game sheet at the next CharacterStatsComplete.
     v212_final_rows: std::collections::BTreeMap<String, Vec<u8>>,
@@ -2298,6 +2301,7 @@ impl<W: Write> Engine<W> {
                 self.v212_sequences.remove(&reservation_id);
                 self.v212_game_state.remove(&reservation_id);
                 self.v212_final_rows.remove(&reservation_id);
+                self.v212_followers.remove(&reservation_id);
                 if let Some(holds) = self.v212_holds.as_mut() {
                     holds.forget(&reservation_id);
                 }
@@ -2448,8 +2452,8 @@ impl<W: Write> Engine<W> {
         if !response.ok {
             return;
         }
-        let messages = std::mem::take(&mut response.messages);
-        for message in messages {
+        let mut messages = std::mem::take(&mut response.messages).into_iter();
+        while let Some(message) = messages.next() {
             let bytes = protocol::decode_hex(&message.payload_hex);
             let wire = bytes
                 .get(..2)
@@ -2483,6 +2487,18 @@ impl<W: Write> Engine<W> {
                 out.messages
                     .splice(0..0, dialect.final_sheet(&row).messages);
             }
+            // For the recipient whose own player got into or out of a ground
+            // vehicle, behind this update and with a number of its own.
+            let follow = self.v212_follow(dialect, &message, &bytes, &out.news, |limits| {
+                let size = |m: &OutboundMessage| m.payload_hex.len() / 2;
+                let own = || out.messages.iter().chain(&out.deferred);
+                let carried = || response.messages.iter().chain(messages.as_slice());
+                carried().count() + own().count() < limits.messages
+                    && carried().map(size).sum::<usize>()
+                        + own().map(Vec::len).sum::<usize>()
+                        + protocol_v212::follow::MAX_BYTES
+                        <= limits.payload_bytes
+            });
             // A split update's parts take consecutive 2.12 sequences; later
             // updates follow them (identity until the first split).
             let mut first_sequence = None;
@@ -2493,7 +2509,8 @@ impl<W: Write> Engine<W> {
                     .v212_sequences
                     .entry(message.reservation_id.clone())
                     .or_default();
-                let first = map.outbound(sequence, parts as u32);
+                let extra = usize::from(follow.is_some());
+                let first = map.outbound(sequence, (parts + extra) as u32);
                 first_sequence = Some(first);
                 let mut next = first;
                 for part in out.messages.iter_mut().filter(|m| is_update(m)) {
@@ -2502,6 +2519,16 @@ impl<W: Write> Engine<W> {
                 }
                 for part in out.deferred.iter_mut().filter(|m| is_update(m)) {
                     protocol_v212::live::set_update_sequence(part, first);
+                }
+                if let Some(mut follow) = follow {
+                    let last = first.wrapping_add(parts as u32);
+                    protocol_v212::live::set_update_sequence(&mut follow, last);
+                    // Behind the vehicle, wherever that waits.
+                    if dialect.defers_ground() {
+                        out.deferred.push(follow);
+                    } else {
+                        out.messages.push(follow);
+                    }
                 }
             }
             if dialect.config().hexdump {
@@ -2611,6 +2638,30 @@ impl<W: Write> Engine<W> {
             }
             let _ = self.record(record, wall_secs);
         }
+    }
+    /// The update that tells `message`'s recipient how to follow the ground
+    /// vehicles its own player got into or left ([`protocol_v212::follow`]), to
+    /// go out behind the engine update `v1`. `room`: whether the reply can still
+    /// carry it; if not, it goes behind a later update.
+    fn v212_follow(
+        &mut self,
+        dialect: protocol_v212::live::Dialect,
+        message: &OutboundMessage,
+        v1: &[u8],
+        news: &[protocol_v212::live_objects::News],
+        room: impl FnOnce(reply_budget::Budget) -> bool,
+    ) -> Option<Vec<u8>> {
+        let interval = dialect.config().follow_interval()?;
+        let (sequence, _) = protocol_v212::live::update_sequences(v1)?;
+        let limits = self.shared_reply_limits();
+        if !news.is_empty() && !self.v212_followers.contains_key(&message.reservation_id) {
+            let id = message.reservation_id.clone();
+            self.v212_followers.insert(id, Default::default());
+        }
+        let follower = self.v212_followers.get_mut(&message.reservation_id)?;
+        let changes =
+            follower.changes(sequence, message.player_id, news, interval, || room(limits));
+        dialect.follow_update(v1, &changes)
     }
     #[allow(clippy::too_many_arguments)]
     fn note_v212(
@@ -3296,6 +3347,7 @@ impl<W: Write> Engine<W> {
                     });
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
+                    configured["v212_vehicle_follow_ms"] = json!(config.vehicle_follow_ms);
                     configured["v212_ground_rotation"] =
                         json!(config.indices.vehicles().ground_rotation());
                     configured["v212_dev_acq_capture_ms"] = json!(config.dev.acq_capture_ms);

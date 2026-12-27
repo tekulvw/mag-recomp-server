@@ -1011,3 +1011,6 @@ fn every_packet_of_a_joiners_ground_vehicle_creation_stays_with_the_joiner() {
 
 #[path = "vehicle_collision_tests.rs"]
 pub(crate) mod vehicle_collision;
+
+#[path = "vehicle_follow_tests.rs"]
+mod vehicle_follow;

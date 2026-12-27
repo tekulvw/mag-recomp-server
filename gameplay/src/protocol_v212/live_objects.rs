@@ -668,8 +668,19 @@ pub(crate) struct Cx<'a> {
     pub fields: &'a FieldFilter,
     /// The v1.0 index of the object being transcoded, when known.
     pub object: Option<u16>,
-    /// Collects the seated characters an outbound update names.
-    pub seats: Option<&'a std::cell::RefCell<Vec<Seat>>>,
+    /// Collects what an outbound update tells about seats and vehicles.
+    pub news: Option<&'a std::cell::RefCell<Vec<News>>>,
+}
+
+/// What an outbound update tells its recipient about seats and vehicles, in the
+/// order it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    Seated(Seat),
+    /// The character's state is another one than seated.
+    NotSeated(u16),
+    /// The update creates this ground vehicle.
+    GroundCreated(u16),
 }
 
 /// A character seated in a vehicle, in 2.12 numbering.
@@ -680,7 +691,22 @@ pub struct Seat {
     pub object_index: u8,
     pub seat: u8,
 }
+impl Seat {
+    /// The index of the vehicle, if that is a ground vehicle.
+    pub fn ground_vehicle(&self) -> Option<u16> {
+        const GROUND: u8 = 1;
+        (self.object_type == GROUND).then_some(self.object_index.into())
+    }
+}
 impl Cx<'_> {
+    /// Notes `news` when the update goes to a client and someone collects it.
+    pub(super) fn note(&self, news: News) {
+        if self.direction == Direction::ToV212
+            && let Some(sink) = self.news
+        {
+            sink.borrow_mut().push(news);
+        }
+    }
     pub(super) fn index(&self, kind: IndexKind, index: u16) -> u16 {
         if index == u16::MAX {
             return index;
@@ -780,6 +806,9 @@ pub(super) fn transcode_payload(
                 for byte in [kind, index, seat] {
                     dst.write(byte, 8)?;
                 }
+                if let Some(character) = cx.object {
+                    cx.note(News::NotSeated(character));
+                }
                 return Ok(());
             }
             let (to, v1_kind) = match direction {
@@ -798,15 +827,13 @@ pub(super) fn transcode_payload(
                     .map_err(|_| "v212_seat_object_index_out_of_range")?,
                 None => index as u8,
             };
-            if direction == Direction::ToV212
-                && let (Some(sink), Some(character)) = (cx.seats, cx.object)
-            {
-                sink.borrow_mut().push(Seat {
+            if let Some(character) = cx.object {
+                cx.note(News::Seated(Seat {
                     character,
                     object_type: to,
                     object_index: index,
                     seat: seat as u8,
-                });
+                }));
             }
             dst.write(to.into(), 8)?;
             dst.write(index.into(), 8)?;
@@ -1177,6 +1204,8 @@ pub(crate) struct Transcoded {
     /// with `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` (same sequence header;
     /// the caller numbers each part).
     pub ahead: Option<Vec<u8>>,
+    /// What `bytes` tells a client about seats and ground vehicles.
+    pub news: Vec<News>,
 }
 
 /// v1.0 server update → 2.12. An update that cannot be transcoded still yields
@@ -1194,19 +1223,23 @@ pub(crate) fn to_v212_with(
     map: &IndexMap,
     fields: &FieldFilter,
 ) -> Transcoded {
+    let news = std::cell::RefCell::default();
     let cx = Cx {
         direction: Direction::ToV212,
         map,
         fields,
         object: None,
-        seats: None,
+        news: Some(&news),
     };
     match transcode(v1, cx, squad_entries, allowed) {
-        Ok(done) => done,
+        Ok(done) => Transcoded {
+            news: news.take(),
+            ..done
+        },
         Err(reason) => Transcoded {
             bytes: header_only(v1).unwrap_or_default(),
             notes: vec![reason],
-            ahead: None,
+            ..Transcoded::default()
         },
     }
 }
@@ -1220,10 +1253,16 @@ pub(crate) fn seated_v212(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Vec<S
         map,
         fields: &ALL_FIELDS,
         object: None,
-        seats: Some(&sink),
+        news: Some(&sink),
     };
     let _ = transcode(v1, cx, squad_entries, 1 << 3);
     sink.into_inner()
+        .into_iter()
+        .filter_map(|news| match news {
+            News::Seated(seat) => Some(seat),
+            _ => None,
+        })
+        .collect()
 }
 /// Splits a v1.0 server update in two at an object boundary, for a 2.12
 /// encoding that outgrows the unfragmented message limit (2.12 objects are
@@ -1236,7 +1275,7 @@ pub(crate) fn split_v1(v1: &[u8], squad_entries: u8, map: &IndexMap) -> Option<[
         map,
         fields: &ALL_FIELDS,
         object: None,
-        seats: None,
+        news: None,
     };
     let mut src = BitIn::new(v1);
     if src.read(16).ok()? != MESSAGE {
@@ -1335,7 +1374,7 @@ pub(crate) fn to_v1(
         map,
         fields: &ALL_FIELDS,
         object: None,
-        seats: None,
+        news: None,
     };
     transcode(v212, cx, squad_entries, u32::MAX)
 }
@@ -1449,6 +1488,11 @@ impl GameStateFields {
 }
 
 fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {
+    update_start(v1, 0).map(BitOut::finish)
+}
+/// The start of a 2.12 update up to its object lists: the header of a v1.0
+/// server update, naming the 2.12 types in `mask` instead.
+pub(super) fn update_start(v1: &[u8], mask: u32) -> Result<BitOut, &'static str> {
     let mut src = BitIn::new(v1);
     if src.read(16)? != MESSAGE {
         return Err("v212_wrong_update_message");
@@ -1457,9 +1501,9 @@ fn header_only(v1: &[u8]) -> Result<Vec<u8>, &'static str> {
     dst.write(MESSAGE, 16)?;
     dst.copy(&mut src, 32 + 32 + 16)?;
     src.read(V1_TYPE_BITS)?;
-    dst.write(0, V212_TYPE_BITS)?;
+    dst.write(mask.into(), V212_TYPE_BITS)?;
     dst.copy(&mut src, 32)?;
-    Ok(dst.finish())
+    Ok(dst)
 }
 
 fn transcode(
@@ -1647,6 +1691,7 @@ fn transcode(
         bytes: head.finish(),
         notes,
         ahead,
+        news: Vec::new(),
     })
 }
 
