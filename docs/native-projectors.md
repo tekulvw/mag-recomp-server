@@ -332,7 +332,7 @@ compares existing files instead of writing. How the worker uses them is describe
 ```sh
 python3 tools/extraction/project-retail-v212-vehicle-routes.py --study STUDY_ROUTES \
   --ground-catalog GROUND_VEHICLES (--acquisition-control CONTROL | --goals GOALS) \
-  (--placed-structures PLACED_JSON | --no-placed-structures) \
+  (--placed-structures PLACED_JSON | --no-placed-structures) [--solid-boxes BOXES] \
   --half-extents WIDTH LENGTH --parked-body SPAWN_TYPE WIDTH LENGTH [--parked-body ...] \
   --output PRIVATE_FILE
 ```
@@ -350,6 +350,12 @@ each with the size `--parked-body` gives its spawn type. An APC that is parked o
 has a short line of its own, with the goal `aside`: it ends at least 1 m clear of all the Escorts'
 roads of the study, meets no parked vehicle and needs nothing destroyed or standing, or the tool
 refuses it. The tool's own description has the name forms and the exact rules.
+
+Some things the players' game shows as solid are in neither the level collision nor the placed
+structures, such as the container at an Acquisition delivery. `--solid-boxes` names them as a private
+`mag_solid_boxes_v1` document, `{"format", "map_name", "boxes"}`, each box with a `label`, its
+`centre`, three unit `axes` at right angles and its `half_extents`. A road or line that brings its
+vehicle within 0.2 m of one is refused. The boxes change nothing in the document.
 
 ### 2.12 Domination Helo
 

@@ -70,13 +70,24 @@ def structures(*rows):
     return {'format': 'mag_placed_structures_v1', 'map_name': MAP, 'world_sha256': '0' * 64, 'structures': list(rows)}
 
 
+def solid(label, x, z=100.0, half=(2.0, 2.0, 1.0), y=11.0, turn=0.0):
+    """A box to keep clear of, turned about the vertical."""
+    sin, cos = math.sin(math.radians(turn)), math.cos(math.radians(turn))
+    return {'label': label, 'centre': [x, y, z], 'axes': [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos]],
+            'half_extents': list(half)}
+
+
+def solids(*rows):
+    return {'format': 'mag_solid_boxes_v1', 'map_name': MAP, 'boxes': list(rows)}
+
+
 ONE_APC = ground([(4, 0, APC, 100.0, 100.0)])
 
 
-def project(routes, catalog=ONE_APC, goal_source=None, placed=(), half=HALF, bodies=BODIES):
+def project(routes, catalog=ONE_APC, goal_source=None, placed=(), half=HALF, bodies=BODIES, boxes=None):
     goal_source = goals(O1=7) if goal_source is None else goal_source
     placed = None if placed is None else structures(*placed)
-    return ROUTES['project'](study(*routes), catalog, goal_source, placed, half, bodies)
+    return ROUTES['project'](study(*routes), catalog, goal_source, placed, half, bodies, boxes)
 
 
 def needs(*placed, **kwargs):
@@ -293,6 +304,36 @@ class VehicleRouteTests(unittest.TestCase):
         apc, = project([aside(104.1)], parked, goals())
         self.assertEqual(apc['goal'], 'aside')
 
+    def test_no_road_touches_a_solid_box(self):
+        # The road runs along x at z 100, 1.5 m to each side, and ends with its front at 163.
+        line, front = road('T0V4-O1'), 163.0
+        open_road, = project([line])
+        # A garage at the end: a wall to each side and one behind, open towards the road.
+        for room in (0.25, 1.0):
+            garage = [solid('left', 164.0, 100 - 1.5 - room - 0.5, (4.0, 2.0, 0.5)),
+                      solid('right', 164.0, 100 + 1.5 + room + 0.5, (4.0, 2.0, 0.5)),
+                      solid('rear', front + room + 0.5, 100.0, (0.5, 2.0, 4.0))]
+            row, = project([line], boxes=solids(*garage))
+            self.assertEqual(row, open_road)
+        for name, box in {'beside': solid('beside', 130.0, 102.6), 'end': solid('end', front + 2.1),
+                          'turned': solid('turned', 130.0, 103.4, (2.0, 2.0, 1.0), turn=45.0)}.items():
+            with self.subTest(name=name):
+                self.refuses(f'T0V4-O1 comes within 0.2 m of {name}', [line], boxes=solids(box))
+        # What is above the body or under the road does not count.
+        self.assertEqual(project([line], boxes=solids(solid('roof', 130.0, y=14.5), solid('slab', 130.0, y=8.2))),
+                         [open_road])
+        aside = road('T0V4-aside', length=20.0)
+        self.refuses('T0V4-aside comes within 0.2 m of box', [aside], boxes=solids(solid('box', 125.0)))
+
+    def test_solid_boxes_must_be_boxes_of_the_map(self):
+        line, box = road('T0V4-O1'), solid('box', 130.0, 120.0)
+        self.refuses('another map', [line], boxes={**solids(box), 'map_name': 'another'})
+        self.refuses('Not a solid boxes file', [line], boxes=structures())
+        for wrong in ({'half_extents': [1.0, 0.0, 1.0]}, {'half_extents': [1.0, 1.0]}, {'centre': [130.0, float('nan'), 100.0]},
+                      {'axes': [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5]]}):
+            with self.subTest(wrong=wrong):
+                self.refuses('box is no box', [line], boxes=solids({**box, **wrong}))
+
     def test_a_road_cut_short_keeps_its_step(self):
         # 4.8 m, then 1.5 m to the end: the cut takes the point between and leaves 5.05 m.
         line = road('T0V4-O1', length=48.0, step=4.8)
@@ -340,6 +381,11 @@ class VehicleRouteTests(unittest.TestCase):
             bare = json.loads(run('c.json', 'placed-structures', extra=['--no-placed-structures']))
             self.assertIsNone(bare['source']['placed_structures_sha256'])
             self.assertEqual(bare['routes'][0]['needs'], [])
+            # Solid boxes only refuse a road: the document is the same with them.
+            (folder / 'solids').write_text(json.dumps(solids(solid('box', 130.0, 120.0))))
+            self.assertEqual(run('e.json', extra=['--solid-boxes', str(folder / 'solids')]), first)
+            (folder / 'solids').write_text(json.dumps(solids(solid('box', 130.0))))
+            self.assertIn('within 0.2 m of box', run('f.json', extra=['--solid-boxes', str(folder / 'solids')]))
             (folder / 'study').write_text(json.dumps(study(road('T0V4-roof'))))
             self.assertIn('Unknown route name', run('d.json'))
             self.assertFalse((folder / 'd.json').exists())

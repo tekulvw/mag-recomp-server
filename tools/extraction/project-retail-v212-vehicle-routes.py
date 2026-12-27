@@ -29,9 +29,14 @@ in the study, meets no other parked vehicle and needs nothing destroyed or stand
 APC's own of `--parked-body`, not that of `--half-extents`.
 
 A road to a place, not to a delivery, whose last 2 m touch a structure ends short of it.
+
+Solid boxes. `--solid-boxes` names what the players' game shows as solid and neither the level
+collision nor the placed structures have. No vehicle may come within 0.2 m of one, so a road or line
+that does is refused. The document is the same with and without them.
 """
 import argparse
 import hashlib
+import itertools
 import json
 import math
 from pathlib import Path
@@ -46,6 +51,7 @@ SCHEMA_VERSION = 1
 SOURCE_SET = source_sets.V212
 CONTROL_FORMAT = 'mag_acquisition_control'
 STRUCTURES_FORMAT = 'mag_placed_structures_v1'
+BOXES_FORMAT = 'mag_solid_boxes_v1'
 AXES = 'x,y(up),z metres'
 SPAWN_TYPES = {'escort': 9, 'apc': 3}
 VARIANTS = ('', '_parked', '_alt')
@@ -59,7 +65,11 @@ BODY_LOW_M, BODY_HIGH_M = 0.4, 2.0
 CARRY_M = 0.3  # How far a surface may be above or below the road and still be the road.
 END_TOUCH_M, END_STEP_M = 2.0, 0.25
 ASIDE_M = 1.0
+SOLID_M = 0.2  # The room to each side the study keeps from the level.
 CELL_M = 8.0
+# The sides of a box whose corners are numbered 4x + 2y + z, each as two triangles.
+BOX_FACES = [[0, 1, 3], [0, 2, 3], [4, 5, 7], [4, 6, 7], [0, 1, 5], [0, 4, 5],
+             [2, 3, 7], [2, 6, 7], [0, 2, 6], [0, 4, 6], [1, 3, 7], [1, 5, 7]]
 
 
 def require(condition, message):
@@ -256,6 +266,28 @@ def short_of_the_goal(line, half, structures):
     return line
 
 
+# --- Solid boxes ------------------------------------------------------------------------------
+
+def solid_boxes(document, map_name):
+    """The faces of the boxes a vehicle must keep clear of, or None without any."""
+    if document is None:
+        return None
+    require(document.get('format') == BOXES_FORMAT, 'Not a solid boxes file')
+    require(document['map_name'] == map_name, 'The solid boxes are of another map')
+    rows = []
+    for box in document['boxes']:
+        centre, axes, half = box['centre'], box['axes'], box['half_extents']
+        rigid = (len(centre) == len(axes) == len(half) == 3 and all(len(axis) == 3 for axis in axes)
+                 and all(math.isfinite(value) for value in (*centre, *half, *axes[0], *axes[1], *axes[2]))
+                 and min(half) > 0
+                 and all(abs(dot(axes[i], axes[j]) - (i == j)) < 1e-3 for i in range(3) for j in range(i, 3)))
+        require(rigid, f'{box["label"]} is no box')
+        corners = [[centre[k] + sum(sign * axis[k] * size for sign, axis, size in zip(signs, axes, half))
+                    for k in range(3)] for signs in itertools.product((-1, 1), repeat=3)]
+        rows.append({'label': box['label'], 'vertices_xyz': corners, 'triangles': BOX_FACES})
+    return Structures({'format': STRUCTURES_FORMAT, 'map_name': map_name, 'structures': rows}, map_name)
+
+
 # --- Vehicles and goals -----------------------------------------------------------------------
 
 def parked_outline(vehicle, half):
@@ -336,7 +368,7 @@ class Goals:
 
 # --- Document ---------------------------------------------------------------------------------
 
-def project(study, ground, goals, placed, half, parked_bodies):
+def project(study, ground, goals, placed, half, parked_bodies, boxes=None):
     """The route rows of one map, by vehicle, main road and variant."""
     require(study['axes'] == AXES, 'The study has other axes')
     require(ground['source']['native_elf_sha256'] == source_sets.identity(SOURCE_SET, 'engine'),
@@ -350,7 +382,7 @@ def project(study, ground, goals, placed, half, parked_bodies):
         spawn_type = named.spawn_types.get(index)
         require(spawn_type in parked_bodies, f'Unknown size of a parked vehicle of spawn type {spawn_type}')
         parked[index] = vehicle, parked_bodies[spawn_type]
-    structures = Structures(placed, study['map'])
+    structures, solid = Structures(placed, study['map']), solid_boxes(boxes, study['map'])
     roads = {}
     for route in study['routes']:
         name = route['name']
@@ -376,6 +408,8 @@ def project(study, ground, goals, placed, half, parked_bodies):
             hit = parked_met(line, vehicle, parked, body)
             require(VARIANTS[variant] != '_parked' or not hit, f'{name} meets parked vehicle {min(hit, default=0)}')
             needs = needs_of(name, line, body, structures)
+            touched = solid.met(line, [value + SOLID_M for value in body])[0] if solid else ()
+            require(not touched, f'{name} comes within {SOLID_M} m of {", ".join(sorted(touched))}')
             if goal == 'aside':
                 require(not hit, f'{name} meets parked vehicle {min(hit, default=0)}')
                 require(not needs, f'{name} depends on objective {needs[0]["objective"] if needs else 0}')
@@ -404,6 +438,7 @@ def main():
     placed = parser.add_mutually_exclusive_group(required=True)
     placed.add_argument('--placed-structures', type=Path, help='the structures standing at the start of a match')
     placed.add_argument('--no-placed-structures', action='store_true', help='the mode places none')
+    parser.add_argument('--solid-boxes', type=Path, help='boxes no vehicle may touch that neither input has')
     parser.add_argument('--half-extents', type=float, nargs=2, required=True, metavar=('WIDTH', 'LENGTH'),
                         help='half width and half length of the body the study used, in metres')
     parser.add_argument('--parked-body', type=float, nargs=3, action='append', required=True,
@@ -420,10 +455,11 @@ def main():
             return raw and json.loads(raw)
 
         study = read('study_sha256', args.study)
+        boxes = json.loads(args.solid_boxes.read_bytes()) if args.solid_boxes else None
         rows = project(study, read('ground_catalog_sha256', args.ground_catalog),
                        read('goals_sha256', args.acquisition_control or args.goals),
                        read('placed_structures_sha256', args.placed_structures), args.half_extents,
-                       {spawn_type: body for spawn_type, *body in args.parked_body})
+                       {spawn_type: body for spawn_type, *body in args.parked_body}, boxes)
         args.output.write_bytes(encode({
             'format': FORMAT, 'schema_version': SCHEMA_VERSION, 'source_set': SOURCE_SET, 'map_name': study['map'],
             'source': digests, 'routes': rows}))
