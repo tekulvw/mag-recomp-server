@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/tekulvw/mag-recomp-server/compare/medius-v1.0.0...medius-v1.0.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **medius:** release players when the world stream keeps breaking ([#748](https://github.com/tekulvw/mag-recomp-server/issues/748)) ([e283d9a](https://github.com/tekulvw/mag-recomp-server/commit/e283d9abf08abf7c19ff0037d3e13fbf6934ce53))
+
 ## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.1...medius-v1.0.0) (2026-12-26)
 
 MAG 2.12 is now the main version. Retail v1.0 keeps getting fixes from the `v1` branch.
