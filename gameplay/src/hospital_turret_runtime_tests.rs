@@ -585,6 +585,296 @@ fn indexed_hospital_rejects_equipment_for_unpopulated_slot() {
     }
 }
 
+/// Ask for `seat` of a hospital. The v1.0 client changes seats with this same
+/// request, without leaving its seat first.
+fn ask_seat(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32, now: u64) -> Vec<OutboundMessage> {
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    let mut wire = 0x0216u16.to_be_bytes().to_vec();
+    for word in [
+        0x0d00_0000 | u32::from(index),
+        seat,
+        0x0380_0000 | u32::from(player),
+    ] {
+        wire.extend(word.to_be_bytes());
+    }
+    dispatch(engine, &wire, now).unwrap()
+}
+
+/// The same request through the bridge, which also delivers what it sends to the
+/// other players. Returns player 0's and player 1's update.
+fn ask_seat_relayed(engine: &mut Engine<Vec<u8>>, seat: u32, now: u64) -> [Vec<Vec<u8>>; 2] {
+    let reservation = &engine.active.as_ref().unwrap().reservation;
+    let mut wire = 0x0216u16.to_be_bytes().to_vec();
+    for word in [0x0d00_0005, seat, 0x0380_0000] {
+        wire.extend(word.to_be_bytes());
+    }
+    let request = Request::Event {
+        v: BRIDGE_VERSION,
+        request_id: format!("synthetic-seat-change-{now}"),
+        reservation_id: reservation.id.clone(),
+        world_id: reservation.world,
+        player_id: reservation.player,
+        transport: Transport::Udp,
+        direction: Direction::ClientToServer,
+        rt_type: 0x3d,
+        plugin_id: Some(1),
+        payload_hex: protocol::encode_hex(&wire),
+    };
+    let reply = engine.handle(request, Duration::from_millis(now), 1);
+    assert!(reply.ok, "{:?}", reply.error);
+    [0, 1].map(|player| {
+        let own = reply.messages.iter().filter(|m| m.player_id == player);
+        own.map(|m| protocol::decode_hex(&m.payload_hex)).collect()
+    })
+}
+
+fn seat_of(engine: &Engine<Vec<u8>>) -> (Option<u16>, Option<u8>) {
+    let actor = engine.active.as_ref().unwrap();
+    (actor.mounted_bunker, actor.mounted_seat)
+}
+
+/// The last recorded player event.
+fn last_event(engine: &Engine<Vec<u8>>) -> serde_json::Value {
+    let log = std::str::from_utf8(&engine.writer).unwrap();
+    let mut rows = log.lines().rev().map(|line| {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        row
+    });
+    rows.find(|row| row["op"] == "event").unwrap()
+}
+
+/// Player 1, ready for updates, in `seat` of hospital 5.
+fn other_occupant(engine: &mut Engine<Vec<u8>>, seat: u8) -> String {
+    let mut other = fixture().active.take().unwrap();
+    other.reservation.id = "synthetic-hospital-occupant".into();
+    other.reservation.player = 1;
+    other.mounted_bunker = Some(5);
+    other.mounted_seat = Some(seat);
+    let id = other.reservation.id.clone();
+    engine.peers.insert(id.clone(), other);
+    id
+}
+
+/// The one update a seat change of player 0 in hospital 5 sends to everyone:
+/// the new seat, who owns the hospital and its gun, and the gun's equipment
+/// when the player takes it.
+fn seat_update(
+    engine: &Engine<Vec<u8>>,
+    seat: u8,
+    (owner, turret_owner): (u16, u16),
+    grant: Option<u8>,
+    now: u32,
+) -> Vec<u8> {
+    crate::replication::AlphaSeatTransition {
+        sequence: engine.active.as_ref().unwrap().outbound_sequence,
+        timestamp_ms: now,
+        action: crate::replication::AlphaSeatAction::Mount {
+            seat,
+            client_index: 0,
+        },
+    }
+    .encode_bunker_with_definition(
+        5,
+        0,
+        Some(crate::replication::AlphaVehicleOwnership {
+            owner,
+            turret_owner,
+        }),
+        grant.map(|version| InventoryDefinition {
+            version,
+            items: [Some(4), Some(5), None],
+        }),
+        engine.wire_profile,
+    )
+    .unwrap()
+}
+
+/// An update without its header, which differs per recipient.
+fn body(wire: &[u8], engine: &Engine<Vec<u8>>) -> Vec<u8> {
+    wire[engine.wire_profile.header_bits().div_ceil(8)..].to_vec()
+}
+
+#[test]
+fn a_seated_player_changes_to_the_gun_and_back_inside() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    let other = other_occupant(&mut engine, 3);
+    assert!(!ask_seat(&mut engine, 5, 12, 1000).is_empty());
+    // A client inside reports no position near the mount point.
+    let actor = engine.active.as_mut().unwrap();
+    actor.tracking.server_position(
+        crate::replication::CharacterPosition {
+            x: 99.,
+            y: 0.,
+            z: 0.,
+        },
+        crate::player_tracking::PositionOrigin::ServerMount,
+        1001,
+    );
+    engine.peers.get_mut(&other).unwrap().pending_shared.clear();
+
+    let check = |engine: &Engine<Vec<u8>>, [own, relayed]: [Vec<Vec<u8>>; 2], expected: Vec<u8>| {
+        assert_eq!((own.len(), relayed.len()), (1, 1));
+        assert_eq!(own[0], expected);
+        assert_eq!(body(&relayed[0], engine), body(&expected, engine));
+        let event = last_event(engine);
+        assert_eq!(event["gameplay_denial"], serde_json::Value::Null);
+        assert_eq!(event["decoded"]["seat_change"], true);
+    };
+
+    // To the gun: the answer is that of boarding at the gun.
+    let sent = ask_seat_relayed(&mut engine, 0, 1010);
+    assert_eq!(seat_of(&engine), (Some(5), Some(0)));
+    let expected = seat_update(&engine, 0, (0, 0), Some(3), 1010);
+    check(&engine, sent, expected);
+    let equip = Fields {
+        yaw: Some(wire::Yaw::new(256).unwrap()),
+        primary: Some(primary(3)),
+        ..Fields::default()
+    };
+    report(&mut engine, 5, 10, equip, Transport::Udp).unwrap();
+    let gunner = engine.active.as_ref().unwrap();
+    assert!(turret(&engine, 5).primary_for(gunner).is_some());
+    engine.peers.get_mut(&other).unwrap().pending_shared.clear();
+
+    // The other occupant's seat is taken; the player keeps the gun.
+    assert!(ask_seat(&mut engine, 5, 3, 1030).is_empty());
+    assert_eq!(
+        last_event(&engine)["gameplay_denial"],
+        "bunker_seat_occupied"
+    );
+    assert_eq!(seat_of(&engine), (Some(5), Some(0)));
+    let gunner = engine.active.as_ref().unwrap();
+    assert!(turret(&engine, 5).primary_for(gunner).is_some());
+
+    // Back inside: the gun is released and keeps its direction.
+    let sent = ask_seat_relayed(&mut engine, 4, 1040);
+    assert_eq!(seat_of(&engine), (Some(5), Some(4)));
+    let expected = seat_update(&engine, 4, (0, u16::MAX), None, 1040);
+    check(&engine, sent, expected);
+    assert!(!turret(&engine, 5).has_grant());
+    assert_eq!(turret(&engine, 5).yaw(), equip.yaw.map(wire::Yaw::radians));
+    report_at(&mut engine, 5, 11, equip, Transport::Udp, 1045).unwrap();
+    assert_eq!(
+        last_event(&engine)["gameplay_denial"],
+        "hospital_turret_requires_living_exclusive_owner"
+    );
+
+    // From one inside seat to another.
+    let sent = ask_seat_relayed(&mut engine, 12, 1050);
+    assert_eq!(seat_of(&engine), (Some(5), Some(12)));
+    let expected = seat_update(&engine, 12, (0, u16::MAX), None, 1050);
+    check(&engine, sent, expected);
+
+    // The other occupant can take the free gun now, and is given it anew.
+    let first = engine.active.take().unwrap();
+    engine.active = engine.peers.remove(&other);
+    engine.peers.insert(first.reservation.id.clone(), first);
+    assert!(!ask_seat(&mut engine, 5, 0, 1060).is_empty());
+    assert_eq!(turret(&engine, 5).version, 4);
+    let ownership = engine.bunker_ownership_after(5, u16::MAX, None);
+    assert_eq!((ownership.owner, ownership.turret_owner), (1, 1));
+}
+
+#[test]
+fn a_refused_seat_change_leaves_the_player_seated() {
+    for (case, index, seat, reason) in [
+        ("gunner", 5, 0, "bunker_seat_occupied"),
+        ("no gun", 5, 0, "bunker_turret_authority_unavailable"),
+        ("wreck", 5, 0, "bunker_not_operational"),
+        ("wreck", 5, 4, "bunker_not_operational"),
+        ("dead", 5, 4, "bunker_mount_requires_ready_living_actor"),
+        ("", 5, 13, "invalid_bunker_seat"),
+        // Another bunker is left and boarded on foot.
+        ("", 6, 0, "must_exit_current_seat"),
+        ("", 6, 12, "must_exit_current_seat"),
+    ] {
+        let mut engine = fixture();
+        enable_synthetic_hospital_turrets(&mut engine);
+        assert!(!ask_seat(&mut engine, 5, 12, 1000).is_empty());
+        match case {
+            "gunner" => {
+                other_occupant(&mut engine, 0);
+            }
+            "no gun" => {
+                let world = engine.bunker_world.as_mut().unwrap();
+                world.hospital_turrets.clear();
+            }
+            "wreck" => crate::structures::domination_bunker_seat_tests::wreck(&mut engine, 5),
+            "dead" => {
+                engine.active.as_mut().unwrap().life =
+                    CharacterLife::AwaitingRespawn { generation: 1 }
+            }
+            _ => (),
+        }
+        assert!(
+            ask_seat(&mut engine, index, seat, 1010).is_empty(),
+            "{case} {seat}"
+        );
+        assert_eq!(last_event(&engine)["gameplay_denial"], reason);
+        assert_eq!(seat_of(&engine), (Some(5), Some(12)), "{case} {seat}");
+        let turrets = &engine.bunker_world.as_ref().unwrap().hospital_turrets;
+        assert!(turrets.values().all(|turret| !turret.has_grant()));
+    }
+}
+
+#[test]
+fn seats_change_in_a_full_bunker() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    assert!(!ask_seat(&mut engine, 5, 12, 1000).is_empty());
+    // Eleven others take the seats 1 to 11: twelve is the most it holds.
+    for seat in 1..12 {
+        let id = other_occupant(&mut engine, seat);
+        let mut other = engine.peers.remove(&id).unwrap();
+        other.reservation.id = format!("{id}-{seat}");
+        other.reservation.player = seat.into();
+        engine.peers.insert(other.reservation.id.clone(), other);
+    }
+    assert!(!ask_seat(&mut engine, 5, 0, 1010).is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(0)));
+    assert!(!ask_seat(&mut engine, 5, 12, 1020).is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(12)));
+}
+
+#[test]
+fn only_a_change_to_the_gun_waits_for_room_in_every_queue() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    let other = other_occupant(&mut engine, 3);
+    let fill = |engine: &mut Engine<Vec<u8>>, depth| {
+        let queue = &mut engine.peers.get_mut(&other).unwrap().pending_shared;
+        queue.clear();
+        queue.resize(depth, vec![0]);
+    };
+    assert!(!ask_seat(&mut engine, 5, 12, 1000).is_empty());
+    fill(&mut engine, crate::multiplayer::MAX_SHARED_QUEUE);
+    assert!(ask_seat(&mut engine, 5, 0, 1010).is_empty());
+    assert_eq!(seat_of(&engine), (Some(5), Some(12)));
+    assert!(!turret(&engine, 5).has_grant());
+
+    fill(&mut engine, 0);
+    assert!(!ask_seat(&mut engine, 5, 0, 1020).is_empty());
+    fill(&mut engine, crate::multiplayer::MAX_SHARED_QUEUE);
+    assert!(!ask_seat(&mut engine, 5, 12, 1030).is_empty());
+    assert!(!turret(&engine, 5).has_grant());
+}
+
+#[test]
+fn a_seat_change_that_cannot_be_recorded_changes_nothing() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    assert!(!mount(&mut engine, 5, 1000).unwrap().is_empty());
+    engine.max_log = engine.written;
+    let mut wire = 0x0216u16.to_be_bytes().to_vec();
+    for word in [0x0d00_0005u32, 12, 0x0380_0000] {
+        wire.extend(word.to_be_bytes());
+    }
+    assert!(dispatch(&mut engine, &wire, 1010).is_err());
+    assert_eq!(seat_of(&engine), (Some(5), Some(0)));
+    assert!(turret(&engine, 5).has_grant());
+}
+
 /// SYNTHETIC: invented emplacement rules bound to the two-hospital fixture
 /// under a profile's game type, with three faction variants and six profiles.
 mod profile_binding {
