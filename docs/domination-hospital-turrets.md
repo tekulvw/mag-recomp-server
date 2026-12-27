@@ -77,6 +77,33 @@ owner reports remain UDP. Aim, ownership, equipment, damage and late-join public
 the existing record-before-install and bounded packet/recipient checks. Two
 occupied hospitals retain independent indices and authority.
 
+## Changing seats inside a bunker
+
+The v1.0 client's change-seat action sends an ordinary mount request for another
+seat of the bunker the player already sits in, with no exit first. The client
+picks the seat, as it does [in a vehicle](ground-vehicles.md#changing-seats-in-place).
+
+The server answers with the update it sends for boarding at that seat: the
+character's state 14 with the bunker and the seat, the bunker's owner, the gun's
+owner, and the gun's equipment when the player takes it. The other players get
+the same update. There is no step on foot in between. v1.0 clients change seats
+in APCs this way and then drive, or aim and fire the gun; no v1.0 client has been
+seen doing it in a bunker yet.
+
+- To the gun: the player gets a new equipment grant, as after boarding there.
+- From the gun: it is released, as after an exit. It keeps its direction, and the
+  next occupant can take it.
+- The occupancy limit and the distance to the mount point are not checked again,
+  because the player is already inside.
+- A taken seat, a gun without authority and a destroyed bunker are refused as
+  before, and the player keeps the seat. Taking the gun also waits for room in
+  every player's queue; leaving it does not.
+- A seat of another bunker is still refused with `must_exit_current_seat`.
+
+The `mount_seat` record has `seat_change: true` for such a request, whether it is
+granted or refused. An exit right after a seat change is covered in
+[Which seat an exit leaves](seat-exits.md#which-seat-an-exit-leaves).
+
 ## Remaining acceptance and scope
 
 The source qualification covers retail field widths, authored primary and

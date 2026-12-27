@@ -77,6 +77,11 @@ pub(crate) fn fixture_for_mode(game_type: u8) -> Engine<Vec<u8>> {
     world.bunkers.insert(6, bunker);
     engine
 }
+/// SYNTHETIC: the hospital is a wreck.
+pub(crate) fn wreck(engine: &mut Engine<Vec<u8>>, index: u16) {
+    let bunkers = &mut engine.bunker_world.as_mut().unwrap().bunkers;
+    bunkers.get_mut(&index).unwrap().vehicle_state = replication::VehicleState::Destroyed;
+}
 fn mount(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32) -> Vec<OutboundMessage> {
     mount_at(engine, index, seat, 1000)
 }

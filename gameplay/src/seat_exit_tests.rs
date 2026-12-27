@@ -343,6 +343,24 @@ fn a_leftover_hospital_exit_does_not_empty_the_new_seat() {
 }
 
 #[test]
+fn an_exit_after_a_seat_change_inside_a_hospital_leaves_the_new_seat() {
+    // From the gun to an inside seat, without leaving the hospital.
+    let mut engine = hospital();
+    mount(&mut engine, 0x0d00_0005, 3, 1000);
+    assert_leftover_exit(&mut engine, 0x0d00_0005, 0, 3);
+    // And back to the gun, which the exit releases.
+    let mut engine = hospital();
+    mount(&mut engine, 0x0d00_0005, 3, 1000);
+    mount(&mut engine, 0x0d00_0005, 0, 1010);
+    let gun = |engine: &Engine<Vec<u8>>| {
+        engine.bunker_world.as_ref().unwrap().hospital_turrets[&5].has_grant()
+    };
+    assert!(gun(&engine));
+    assert!(!dismount(&mut engine, 0x0d00_0005, 0, 0, 1011).is_empty());
+    assert!(!mounted(&engine) && !gun(&engine));
+}
+
+#[test]
 fn a_leftover_legacy_bunker_exit_does_not_empty_the_new_seat() {
     let mut engine = legacy_bunker();
     mount(&mut engine, 0x0d00_0000, 4, 1000);
