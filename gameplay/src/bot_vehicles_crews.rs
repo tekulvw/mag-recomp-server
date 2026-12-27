@@ -76,7 +76,7 @@ pub(super) const ON_THE_ROAD_M: f64 = vehicle_driving::FAR_OFF;
 /// One farther than this from its road doesn't get back onto it.
 pub(super) const NEAR_THE_ROAD_M: f64 = vehicle_driving::REACH;
 /// Room beside the body in which a parked vehicle is in the way.
-const SIDE_ROOM_M: f64 = 0.3;
+pub(super) const SIDE_ROOM_M: f64 = 0.3;
 /// A walk that stops is planned again after this long, one that gets no nearer
 /// for the second is given up, and so is one that takes the third.
 const PLAN_AGAIN: Duration = Duration::from_secs(1);
@@ -386,8 +386,7 @@ impl<W: Write> Engine<W> {
             let Some(apc) = self.apc_ahead(*index, crew.goal) else {
                 continue;
             };
-            let team = |key: Key| Some(self.ground_vehicles.as_ref()?.vehicle(key.index)?.team);
-            if team(apc) == team(crew.vehicle) && self.may_move_aside(apc) {
+            if self.could_be_moved(*index, apc) && self.may_move_aside(apc) {
                 parked.push((apc, Goal::Aside));
             }
         }
@@ -1512,14 +1511,13 @@ impl<W: Write> Engine<W> {
             .map(|(_, key)| key)
     }
 
-    /// Whether bots may drive an APC aside now: nobody of the players is in it,
-    /// it isn't new to those of its squad, it stands at its way there, and the
-    /// end of that is free.
+    /// Whether bots may drive an APC they could move aside now: it isn't new to
+    /// the players of its squad, it stands at its way there, and the end of that
+    /// is free.
     fn may_move_aside(&self, apc: Key) -> bool {
         let (Some(routes), Some(runtime)) = (&self.vehicle_routes, &self.ground_runtime) else {
             return false;
         };
-        let mut players = self.ground_occupants(apc.index, Count::PlayersOnly);
         let (Some(current), Some(aside)) =
             (self.current(apc), routes.to(apc.index, Goal::Aside).next())
         else {
@@ -1536,8 +1534,7 @@ impl<W: Write> Engine<W> {
             let its = road::outline_of(other.pose, extents);
             other.key != apc && other.body != ground::Body::Inactive && road::overlap(&end, &its)
         };
-        players.next().is_none()
-            && !self.left_to_its_squad(current)
+        !self.left_to_its_squad(current)
             && off <= ON_THE_ROAD_M
             && !runtime.vehicles().any(stands_there)
     }

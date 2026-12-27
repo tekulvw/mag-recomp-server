@@ -535,7 +535,13 @@ tests and headless runs on real maps.
   once, by the nearest free bot. Not while a player is in it, not in the 20 seconds it is left to
   players near it, not in its first minute if a living player's squad can spawn at it, and not if
   something stands where it would go. If it stays, the Escort sets off after 30 seconds all the
-  same and waits in front of it.
+  same and waits in front of it, 3 m short.
+- **The Escort leaves such an APC room to pull out.** It stops 3 m short of every place the APC has
+  on its way aside, whether or not a bot is coming for it yet, and drives on by itself when the APC is
+  out of the way. If it stands in that way already, because a player has parked the APC there or got
+  out of it later, it backs out of it at once. If it can't, because something stands behind it, it is
+  given up like any other blocked vehicle, and bots come back after a minute to try again. For an APC
+  bots don't move (no prepared place, a player in it, moved once before) nothing changes.
 - **It loses its driver.** It brakes to a stop, and a second later one of the passengers drives on.
   If only the gunner is left and no other bot is on its way, the gunner does after 5 seconds.
   A squad leader's new order takes a bot out of the crew once the vehicle stands, and it stops for

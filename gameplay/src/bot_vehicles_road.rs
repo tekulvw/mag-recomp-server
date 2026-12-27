@@ -15,7 +15,7 @@ pub(crate) type Outline = [[f64; 2]; 4];
 
 /// How far apart the outlines are that it looks between, and how far one look
 /// for people goes: a road hardly bends in that.
-const LOOK_EVERY_M: f64 = 1.0;
+pub(super) const LOOK_EVERY_M: f64 = 1.0;
 const PEOPLE_EVERY_M: f64 = 3.0;
 /// The rays from the front go this high over the road.
 pub(super) const HEIGHTS_M: [f64; 2] = [0.5, 1.5];
@@ -54,7 +54,7 @@ pub(super) struct Level<'a> {
 
 /// The pairs of places between `from` and `to` one look goes from and to. They
 /// lie on a fixed grid, so that a stop stays where it is as the vehicle nears it.
-fn looks(from: f64, to: f64, every: f64) -> impl Iterator<Item = (f64, f64)> {
+pub(super) fn looks(from: f64, to: f64, every: f64) -> impl Iterator<Item = (f64, f64)> {
     let mut at = from;
     std::iter::from_fn(move || {
         let here = at;
@@ -290,8 +290,8 @@ pub(super) fn span(trip: &Trip, places: [f64; 2]) -> (f64, f64) {
     (low, high - low + BODY_HEIGHT_M)
 }
 
-/// The outline with room for [`KEEPS_OFF_M`] on every side.
-fn widened(outline: Outline) -> Outline {
+/// The outline with `room` on every side.
+pub(super) fn widened(outline: Outline, room: f64) -> Outline {
     let middle = [0, 1].map(|axis| (outline[0][axis] + outline[2][axis]) / 2.);
     let unit = |from: [f64; 2], to: [f64; 2]| {
         let way = [to[0] - from[0], to[1] - from[1]];
@@ -303,7 +303,7 @@ fn widened(outline: Outline) -> Outline {
         let off = [corner[0] - middle[0], corner[1] - middle[1]];
         let side = |way: [f64; 2]| (off[0] * way[0] + off[1] * way[1]).signum();
         let (x, z) = (side(across), side(along));
-        [0, 1].map(|axis| corner[axis] + KEEPS_OFF_M * (x * across[axis] + z * along[axis]))
+        [0, 1].map(|axis| corner[axis] + room * (x * across[axis] + z * along[axis]))
     })
 }
 
@@ -400,12 +400,26 @@ impl<W: Write> Engine<W> {
         let teammate = mate.map(|(place, who)| (place, Wait::Teammate(who)));
         let vehicle = self
             .vehicle_ahead(trip, [here, reach + VEHICLE_SHORT_M - STANDS_SHORT_M])
+            .into_iter()
+            .chain(self.way_aside_in_reach(trip))
             .map(|(place, which)| (place - VEHICLE_SHORT_M, Wait::Vehicle(which)));
         Ok(road
             .chain(teammate)
             .chain(vehicle)
             .map(|(place, wait)| (place + half_length, wait))
             .min_by(|a, b| a.0.total_cmp(&b.0)))
+    }
+
+    /// Where an Escort would get into the way of an APC that leaves its road.
+    fn way_aside_in_reach(&self, trip: &Trip) -> Option<(f64, u16)> {
+        let Goal::Delivery(_) = trip.route.goal else {
+            return None;
+        };
+        let (drive, track) = (&trip.drive, trip.drive.track());
+        let [here, reach] = reach(drive);
+        let range = [here, reach + VEHICLE_SHORT_M - STANDS_SHORT_M];
+        let body = |s: f64| (drive.outline(s), track.at(s)[1]);
+        self.way_aside_ahead(trip.vehicle.index, body, track, range)
     }
 
     /// The first teammate it would touch within its reach, and the last place
@@ -425,7 +439,8 @@ impl<W: Write> Engine<W> {
             looks.push((s, drive.outline(s)));
         }
         let (floor, height) = span(trip, [here, looks[CREEPS_LOOKS].0]);
-        let [near, far] = [looks[0].1, looks[CREEPS_LOOKS].1].map(widened);
+        let [near, far] =
+            [looks[0].1, looks[CREEPS_LOOKS].1].map(|outline| widened(outline, KEEPS_OFF_M));
         let mut met = self.people_in_the_way(trip.vehicle.index, near, far, floor, height);
         met.retain(|person| person.teammate);
         let clear = |outline: &Outline| {
@@ -551,15 +566,15 @@ impl<W: Write> Engine<W> {
 }
 
 /// A vehicle, or where one is about to be.
-struct Other {
-    vehicle: u16,
+pub(super) struct Other {
+    pub vehicle: u16,
     /// Of the ground under it.
-    height: f64,
-    outline: Outline,
+    pub height: f64,
+    pub outline: Outline,
 }
 
 impl Other {
-    fn meets(&self, body: &Outline, height: f64) -> bool {
+    pub(super) fn meets(&self, body: &Outline, height: f64) -> bool {
         (self.height - height).abs() <= LEVEL_M && overlap(body, &self.outline)
     }
 }

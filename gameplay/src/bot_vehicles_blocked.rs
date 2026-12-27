@@ -7,6 +7,9 @@
 //! without ground under it, is left at once. Nobody walks to a vehicle that was
 //! left before one of its roads is open or can be opened.
 //!
+//! One that stands in the way of an APC that is to be driven off its road backs
+//! out of that at once.
+//!
 //! An obstacle that is being broken is no blockage, neither for the vehicle in
 //! front of it nor for those behind that one. Of two that wait for each other the
 //! one with the higher number makes room.
@@ -51,8 +54,11 @@ pub(super) enum Unblock {
     /// has laid out a road already.
     LookOn(Option<u8>),
     OtherRoad(Arc<Route>, Box<Drive>),
-    /// So many metres.
-    BackUp(f64),
+    /// So many metres. The other vehicle gets on then, and so does this one.
+    BackUp {
+        metres: f64,
+        for_the_other: bool,
+    },
     GiveUp,
 }
 
@@ -162,7 +168,10 @@ impl<W: Write> Engine<W> {
                 }
             }
             Unblock::GiveUp => return Ok(Some("blocked")),
-            Unblock::BackUp(metres) => {
+            Unblock::BackUp {
+                metres,
+                for_the_other,
+            } => {
                 let mut row = trip.receipt("backs_up", now);
                 row["metres"] = json!(rounded(metres));
                 row["waits"] = waits;
@@ -173,9 +182,10 @@ impl<W: Write> Engine<W> {
                     blocked.backed_up = true;
                     blocked.looked_at = None;
                     blocked.tried.clear();
-                    if let Some(other) = other {
-                        // That gets both on.
+                    if for_the_other {
                         blocked.since = now;
+                    }
+                    if let Some(other) = other {
                         blocked.room_for = Some((other, None));
                     }
                 }
@@ -264,6 +274,18 @@ impl<W: Write> Engine<W> {
         if !held || trip.makes_room(now).is_some() || !blocked.looks(now) {
             return Unblock::Wait;
         }
+        // An APC can't get aside through it. It stands clear of that afterwards.
+        if let Some(Wait::Vehicle(apc)) = waits
+            && let Some(metres) = self.back_out(trip, apc)
+        {
+            let metres = self.free_behind(trip, metres);
+            if metres >= LEAST_BACK_M {
+                return Unblock::BackUp {
+                    metres,
+                    for_the_other: true,
+                };
+            }
+        }
         let faces = self.faces(index, waits).is_some();
         if waited >= GOES_ROUND_AFTER
             && let Some(road) = self.other_road(trip, &blocked.tried)
@@ -280,7 +302,10 @@ impl<W: Write> Engine<W> {
         if faces || waited >= GOES_ROUND_AFTER && !blocked.backed_up {
             let metres = self.free_behind(trip, BACKS_UP_M);
             if metres >= LEAST_BACK_M {
-                return Unblock::BackUp(metres);
+                return Unblock::BackUp {
+                    metres,
+                    for_the_other: faces,
+                };
             }
         }
         Unblock::Wait
@@ -427,7 +452,8 @@ impl<W: Write> Engine<W> {
     /// been closed for as long as it has `waited`. That is the main road when it
     /// is open, and after a while another that is. A vehicle farther down the
     /// main road, which nobody drives off it, doesn't hold it here for ever: it
-    /// goes as far as it can.
+    /// goes as far as it can. It also sets off if it stands in the way of an APC
+    /// that is to be driven aside, to back out of that.
     pub(super) fn next_road(
         &self,
         vehicle: u16,
@@ -457,7 +483,8 @@ impl<W: Write> Engine<W> {
                 return None;
             }
             let place = self.place_on(vehicle, main)?;
-            Some(self.vehicle_near(vehicle, main, &place).is_none())
+            let near = self.vehicle_near(vehicle, main, &place);
+            Some(near.is_none_or(|near| self.stands_in_way_aside(vehicle, main, &place, near)))
         };
         let parked = matches!(closed_by, Some(Wait::Vehicle(_)));
         (parked && waited >= GIVES_UP_AFTER && far() == Some(true)).then(|| main.clone())
@@ -509,6 +536,11 @@ impl<W: Write> Engine<W> {
             None => true,
             // Only the main road's obstacles are broken.
             Some(Wait::Road(objective)) if n == 0 => self.may_be_opened(road, objective),
+            // So are only the APCs on it moved.
+            Some(Wait::Vehicle(ahead)) if n == 0 => {
+                let ahead = self.ground_runtime.as_ref().and_then(|all| all.get(ahead));
+                ahead.is_some_and(|apc| self.could_be_moved(vehicle.index, apc.key))
+            }
             Some(_) => false,
         };
         !self.has_tipped_over(vehicle) && roads.enumerate().any(open)

@@ -11,7 +11,8 @@
 //!
 //! `crews` decides who drives which Escort where, `apcs` the same for a squad's
 //! APC with `assault` for Domination, and `mates` sends the bots that stand in
-//! the way aside. `blocked` is what becomes of a vehicle that doesn't get on,
+//! the way aside. `aside` keeps an Escort out of the way of a parked APC that is
+//! driven off its road. `blocked` is what becomes of a vehicle that doesn't get on,
 //! `way_back` whether one beside its road can get onto it, and `breaches` which
 //! obstacles are broken for them.
 //!
@@ -40,6 +41,8 @@ use std::{
 
 #[path = "bot_vehicles_apcs.rs"]
 mod apcs;
+#[path = "bot_vehicles_aside.rs"]
+mod aside;
 #[path = "bot_vehicles_assault.rs"]
 mod assault;
 #[path = "bot_vehicles_blocked.rs"]
@@ -196,6 +199,7 @@ pub(crate) struct Vehicles {
     offers: BTreeMap<u16, (u32, Duration)>,
     /// The vehicles that were driven off a road, or cannot be.
     moved: Vec<Key>,
+    asides: aside::Asides,
     /// The bots no way was found for, and until when they are not asked again.
     unfit: BTreeMap<Crew, Duration>,
     /// The vehicles bots have given up for a while.
