@@ -1,6 +1,7 @@
 //! SYNTHETIC trips: a bot drives the Escort of the seat fixture down a straight
 //! road, past an invented gate and into an invented trigger box.
 use super::*;
+use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 use crate::{
     bot_ground_seats::tests::{
         Client, Clients, VehicleFixture, another_bot, ask, board, bot_seat, feet, fixture, focus,
@@ -441,7 +442,7 @@ fn a_client_that_was_away_is_told_once_where_the_vehicle_is() {
     let (mut engine, vehicle, bot) = world();
     let who = player(&engine);
     set_off(&mut engine, bot, vehicle, &[]);
-    engine.active.as_mut().unwrap().ready_for_updates = false;
+    to_deploy_screen(engine.active.as_mut().unwrap());
     drive(&mut engine, T0, T0 + 1000, |_, _| {});
     assert!(engine.active.as_ref().unwrap().pending_shared.is_empty());
     engine
@@ -449,7 +450,7 @@ fn a_client_that_was_away_is_told_once_where_the_vehicle_is() {
         .unwrap();
     step(&mut engine, T0 + 1050);
     assert!(engine.active.as_ref().unwrap().pending_shared.is_empty());
-    engine.active.as_mut().unwrap().ready_for_updates = true;
+    from_deploy_screen(engine.active.as_mut().unwrap());
     for ms in [1100, 1150, 1200] {
         step(&mut engine, T0 + ms);
     }
@@ -869,7 +870,7 @@ fn a_player_back_from_the_deploy_screen_is_told_unless_it_drives() {
         let (mut engine, vehicle, bot) = world();
         let who = player(&engine);
         set_off(&mut engine, bot, vehicle, &[]);
-        engine.active.as_mut().unwrap().ready_for_updates = false;
+        to_deploy_screen(engine.active.as_mut().unwrap());
         drive(&mut engine, T0, T0 + 1000, |_, _| {});
         engine
             .end_trip(vehicle, "stopped", at(T0 + 1010), 1)
@@ -877,7 +878,7 @@ fn a_player_back_from_the_deploy_screen_is_told_unless_it_drives() {
         engine.bot_registry.bots.get_mut(&bot).unwrap().seat = None;
         let actor = engine.active.as_mut().unwrap();
         actor.ground_seat = Some(in_seat(vehicle, seat));
-        actor.ready_for_updates = true;
+        from_deploy_screen(actor);
         step(&mut engine, T0 + 1050);
         assert_eq!(told(&mut engine, who, vehicle).len(), poses, "{seat}");
         assert!(engine.bot_vehicles.idle());

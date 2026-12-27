@@ -2,6 +2,7 @@
 //! tests: they fire as those do, and only what a vehicle changes is here. The
 //! policy's gun stands beside and above the vehicle's middle.
 use super::*;
+use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 use crate::{
     bot_ground_seats::tests::{
         Clients, VehicleFixture, another_bot, ask, bot_seat, fixture as vehicle_fixture, in_seat,
@@ -648,7 +649,9 @@ fn the_gun_of_a_vehicle_that_comes_back_is_full_for_the_next_player() {
         }
         // Nobody can take the gun of a wreck.
         assert!(rows.is_empty(), "{rows:?}");
-        scene.engine.active.as_mut().unwrap().ready_for_updates = !away;
+        if away {
+            to_deploy_screen(scene.engine.active.as_mut().unwrap());
+        }
         respawn(&mut scene);
         // As fast as the server's limit per tick lets them go.
         for ms in (2500..3000).step_by(50) {
@@ -657,7 +660,7 @@ fn the_gun_of_a_vehicle_that_comes_back_is_full_for_the_next_player() {
         if away {
             assert!(rows.is_empty());
             rows.extend(told(&scene.engine));
-            scene.engine.active.as_mut().unwrap().ready_for_updates = true;
+            from_deploy_screen(scene.engine.active.as_mut().unwrap());
         }
         assert_eq!(rows.len(), 1, "{kind:?} away {away}");
         let turret = scene.engine.ground_turret(scene.vehicle).unwrap();
@@ -861,7 +864,7 @@ fn a_client_that_was_away_or_behind_gets_the_gun_as_it_is() {
     // On its deploy screen it misses a gunner who leaves the gun half empty.
     stand(engine, scene.enemy, from_middle([31., 0., 3.]));
     let actor = engine.active.as_mut().unwrap();
-    actor.ready_for_updates = false;
+    to_deploy_screen(actor);
     let id = actor.reservation.id.clone();
     ready_on_foot(engine, 9, 4000);
     run(engine, 4000, 6000);
@@ -978,7 +981,7 @@ fn a_client_that_missed_the_last_gunner_is_told_the_gun_is_full_and_free() {
     run(engine, 1000, 2200);
     clear_queue(engine);
     let actor = engine.active.as_mut().unwrap();
-    actor.ready_for_updates = false;
+    to_deploy_screen(actor);
     let id = actor.reservation.id.clone();
     // More changes than wait for a client that is away.
     let mate = another_bot(engine, gunner, 1);
@@ -994,7 +997,7 @@ fn a_client_that_missed_the_last_gunner_is_told_the_gun_is_full_and_free() {
         .unwrap();
     let actor = engine.active.as_mut().unwrap();
     assert!(actor.missed_guns.contains(&GunMount::Ground(vehicle)));
-    actor.ready_for_updates = true;
+    from_deploy_screen(actor);
     clear_queue(engine);
     engine.tell_missed_guns(&[id], at(4100)).unwrap();
     let rows = told(engine);

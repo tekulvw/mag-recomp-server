@@ -4,6 +4,7 @@
 //! [`Client`] reads the packets a player is really sent, one at a time and in
 //! order, and never sees two people in one seat.
 use super::*;
+use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 use crate::{
     acquisition_ground_runtime::Pose,
     bot_registry::identity_tests::adopt_population,
@@ -1188,7 +1189,7 @@ fn a_full_vehicle_makes_room_for_a_player_who_spawns_in_it() {
         seen.catch_up(&mut engine);
         if away {
             let id = engine.active.as_ref().unwrap().reservation.id.clone();
-            engine.active.as_mut().unwrap().ready_for_updates = false;
+            to_deploy_screen(engine.active.as_mut().unwrap());
             // As the world's next tick does.
             engine.bot_registry.known_for_test(&id).clear();
         }
@@ -1606,7 +1607,7 @@ fn a_client_back_from_its_deploy_screen_never_sees_two_in_a_seat() {
                 assert_eq!(shown(&seen[own], bot), Some(Some(seat)));
 
                 focus(&mut engine, own);
-                engine.active.as_mut().unwrap().ready_for_updates = false;
+                to_deploy_screen(engine.active.as_mut().unwrap());
                 change(&mut engine, bot, vehicle);
                 focus(&mut engine, OTHER);
                 walk_to(&mut engine, [104., FLOOR, 96.], 1500);
@@ -1616,7 +1617,7 @@ fn a_client_back_from_its_deploy_screen_never_sees_two_in_a_seat() {
 
                 // It reads what waited before the world's next tick, and after.
                 focus(&mut engine, own);
-                engine.active.as_mut().unwrap().ready_for_updates = true;
+                from_deploy_screen(engine.active.as_mut().unwrap());
                 for step in 0..5 {
                     seen.catch_up(&mut engine);
                     let client = &seen[own];
@@ -1644,7 +1645,7 @@ fn a_client_that_stays_away_from_a_vehicle_is_told_whose_its_gun_is_in_the_end()
     let mut seen = Clients::default();
     seat_bot(&mut engine, bot, vehicle, GUN, None);
     seen.catch_up(&mut engine);
-    engine.active.as_mut().unwrap().ready_for_updates = false;
+    to_deploy_screen(engine.active.as_mut().unwrap());
     for step in 0..601 {
         let seat = if step % 2 == 0 { 2 } else { 3 };
         seat_bot(&mut engine, bot, vehicle, seat, None);
@@ -1656,7 +1657,7 @@ fn a_client_that_stays_away_from_a_vehicle_is_told_whose_its_gun_is_in_the_end()
     seat_bot(&mut engine, bot, vehicle, GUN, None);
     let actor = engine.active.as_mut().unwrap();
     assert!(!actor.replication_backlogged);
-    actor.ready_for_updates = true;
+    from_deploy_screen(actor);
     seen.read(&mut engine, Vec::new());
     for step in 0..5 {
         tick(&mut engine, 1100 + 50 * step);
@@ -1768,7 +1769,11 @@ fn random_games_with_deploy_screens_never_show_two_in_a_seat() {
                 }
                 3 | 4 if own_seat(&engine).is_none() => {
                     let actor = engine.active.as_mut().unwrap();
-                    actor.ready_for_updates = !there;
+                    if there {
+                        to_deploy_screen(actor);
+                    } else {
+                        from_deploy_screen(actor);
+                    }
                     returns += usize::from(!there);
                 }
                 5..=7 if living => {
@@ -1803,7 +1808,7 @@ fn random_games_with_deploy_screens_never_show_two_in_a_seat() {
         }
         for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
             assert!(!actor.replication_backlogged);
-            actor.ready_for_updates = true;
+            from_deploy_screen(actor);
             actor.last_event = at(now);
         }
         for step in 1..20 {
@@ -2092,7 +2097,7 @@ fn a_bot_keeps_the_gun_while_another_players_queue_has_no_room_for_the_grant() {
         seen.catch_up(&mut engine);
         // Its client reads nothing now.
         let other = engine.peers.values_mut().next().unwrap();
-        other.ready_for_updates = false;
+        to_deploy_screen(other);
         while other.ordinary_shared_len() + room < other.shared_queue_limit {
             other.queue_shared(vec![0]);
         }
@@ -2373,7 +2378,7 @@ fn without_bots_aboard_every_ground_seat_answer_is_as_before() {
         answer(&mut engine, 3),
         said("ground_mount_requires_living_actor")
     );
-    engine.active.as_mut().unwrap().ready_for_updates = true;
+    from_deploy_screen(engine.active.as_mut().unwrap());
     assert_eq!(answer(&mut engine, 3), said("must_exit_current_seat"));
     engine.active.as_mut().unwrap().ground_seat = None;
     assert_eq!(

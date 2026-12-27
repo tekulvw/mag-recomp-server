@@ -1,6 +1,7 @@
 //! SYNTHETIC bots boarding, changing and leaving a hospital seat. Each test
 //! calls the seat operations itself.
 use super::*;
+use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 use crate::{
     bot_absent_clients::tests::Shown,
     character_seats::{BotSeat, tests::fixture as seats_fixture},
@@ -1466,7 +1467,7 @@ fn a_client_back_from_its_deploy_screen_is_shown_the_bot_again() {
     type Change = fn(&mut Engine<Vec<u8>>, u16) -> (u8, u16);
     for change in [seated as Change, killed as Change] {
         let (mut engine, bot) = fixture(2);
-        engine.active.as_mut().unwrap().ready_for_updates = false;
+        to_deploy_screen(engine.active.as_mut().unwrap());
         let (state, gunner) = change(&mut engine, bot);
         // It keeps the change for when it is back.
         let mut client = Shown::default();
@@ -1478,7 +1479,7 @@ fn a_client_back_from_its_deploy_screen_is_shown_the_bot_again() {
         assert_eq!(client.guns[&5], gunner);
         clear_queue(&mut engine);
         tick(&mut engine, 1050);
-        engine.active.as_mut().unwrap().ready_for_updates = true;
+        from_deploy_screen(engine.active.as_mut().unwrap());
         tick(&mut engine, 1100);
         assert_eq!(shown_state(&engine, bot).0, state);
         let snapshot = engine.bot_registry.bots[&bot]

@@ -4,6 +4,7 @@
 //! each shows what a client that joins now is sent.
 use super::*;
 use crate::spawn_progression::tests::ground_vehicle_runtime::ground_deploy_screen::View;
+use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 
 /// These players' clients: one that takes every update, one on its deploy
 /// screen, and one that is there before it has the list of vehicles.
@@ -64,8 +65,8 @@ fn scene() -> Scene {
     let actor = scene.actor(WITHOUT);
     actor.ground_vehicle_batch = 0;
     actor.emplacement_creation = None;
-    scene.actor(AWAY).ready_for_updates = false;
-    scene.actor(WITHOUT).ready_for_updates = false;
+    to_deploy_screen(scene.actor(AWAY));
+    to_deploy_screen(scene.actor(WITHOUT));
     scene
 }
 
@@ -122,7 +123,7 @@ impl Scene {
     fn return_and_compare(&mut self, what: &str) {
         self.create(WITHOUT);
         for player in [AWAY, WITHOUT] {
-            self.actor(player).ready_for_updates = true;
+            from_deploy_screen(self.actor(player));
         }
         // The first tick may find the vehicle moving on.
         for _ in 0..40 {
@@ -368,14 +369,14 @@ fn a_players_old_aim_does_not_undo_the_gun_a_bot_has_turned_since() {
     ready_on_foot(&mut scene.engine, PLAYER, scene.now);
     join(&mut scene.engine, SQUAD);
     scene.create(WITHOUT);
-    scene.actor(WITHOUT).ready_for_updates = true;
+    from_deploy_screen(scene.actor(WITHOUT));
     scene.ask_for_the_gun(true);
     scene.run(500);
     let joins = scene.actor(WITHOUT);
     assert!(joins.pending_shared.is_empty());
     joins.ground_vehicle_batch = 0;
     joins.emplacement_creation = None;
-    joins.ready_for_updates = false;
+    to_deploy_screen(joins);
     scene.turn_the_gun(700);
     let old = scene.yaw();
     scene.run(200);

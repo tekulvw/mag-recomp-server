@@ -1,6 +1,7 @@
 //! SYNTHETIC clients on their deploy screen while bots and players change seats
 //! in a bunker. Each client is judged by the packets it reads, in order.
 use super::*;
+use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 use crate::{
     bot_crews::tests::{board, join},
     bot_seats::tests::{arm, at, crewmate, fixture, life},
@@ -141,13 +142,13 @@ fn watched() -> (Engine<Vec<u8>>, [u16; 2], BTreeMap<u16, Shown>) {
         assert_eq!(shown.seats[&mate], Some([13, 5, 2]));
     }
     assert_eq!(seen.len(), 2);
-    actor(&mut engine, WATCHER).ready_for_updates = false;
+    to_deploy_screen(actor(&mut engine, WATCHER));
     (engine, [gunner, mate], seen)
 }
 
 /// The watcher's client is ready again, and is shown every bot anew.
 fn back(engine: &mut Engine<Vec<u8>>, seen: &mut BTreeMap<u16, Shown>, ms: u64) {
-    actor(engine, WATCHER).ready_for_updates = true;
+    from_deploy_screen(actor(engine, WATCHER));
     // It reads what waited before the world's next tick, and after it.
     deliver(engine, seen, Vec::new());
     for step in 0..5 {
@@ -216,7 +217,7 @@ fn a_seat_that_passes_from_a_bot_to_a_player_is_never_shown_twice() {
 fn a_client_back_from_its_deploy_screen_takes_the_seat_a_bot_has_left() {
     let (mut engine, [gunner, _], mut seen) = watched();
     engine.unseat_bot(gunner, "test", at(400), 1).unwrap();
-    actor(&mut engine, WATCHER).ready_for_updates = true;
+    from_deploy_screen(actor(&mut engine, WATCHER));
     focus(&mut engine, WATCHER);
     let replies = board(&mut engine, 5, 0, 500);
     deliver(&mut engine, &mut seen, replies);
@@ -289,7 +290,7 @@ fn a_client_that_is_away_is_told_nothing_of_a_bot_it_has_not_met() {
     engine.unseat_bot(mate, "test", at(400), 1).unwrap();
     engine.seat_bot(gunner, 5, 3, "test", at(400), 1).unwrap();
     seen.insert(WATCHER, Shown::default());
-    actor(&mut engine, WATCHER).ready_for_updates = true;
+    from_deploy_screen(actor(&mut engine, WATCHER));
     deliver(&mut engine, &mut seen, Vec::new());
     assert!(seen[&WATCHER].seats.is_empty());
     assert_eq!(seen[&WATCHER].guns[&5], NOBODY);
@@ -337,7 +338,7 @@ fn a_client_still_loading_the_hospital_ends_with_its_owner() {
         engine.unseat_bot(gunner, "test", at(310), 1).unwrap();
         engine.unseat_bot(mate, "test", at(310), 1).unwrap();
         let watcher = actor(&mut engine, WATCHER);
-        watcher.ready_for_updates = true;
+        from_deploy_screen(watcher);
         deliver(&mut engine, &mut seen, Vec::new());
         let watcher = actor(&mut engine, WATCHER);
         watcher.created_bots = Default::default();
@@ -422,7 +423,7 @@ fn a_seat_that_passes_from_a_dead_player_to_a_bot_is_never_shown_twice() {
 /// Everyone is at hospital 5: the watcher's client is ready too.
 fn all_ready() -> (Engine<Vec<u8>>, [u16; 2], BTreeMap<u16, Shown>) {
     let (mut engine, bots, seen) = watched();
-    actor(&mut engine, WATCHER).ready_for_updates = true;
+    from_deploy_screen(actor(&mut engine, WATCHER));
     (engine, bots, seen)
 }
 

@@ -2,6 +2,7 @@
 //! a navmesh nothing sends a bot to a gun: tests of what happens there give a
 //! bot the post themselves (`man`).
 use super::*;
+use crate::spawn_progression::tests::to_deploy_screen;
 use crate::{
     bot_seats::tests::{
         at, clear_queue, crewmate, fixture, left_beside_the_wall, life as bot_life, position,
@@ -1618,7 +1619,7 @@ fn posts_wait_until_a_client_is_ready() {
     let (mut engine, _) = manned(2);
     walk(&mut engine, 4.);
     let before = look(&engine);
-    engine.active.as_mut().unwrap().ready_for_updates = false;
+    to_deploy_screen(engine.active.as_mut().unwrap());
     tick(&mut engine, 1000);
     assert_eq!(look(&engine), before);
 }
@@ -1951,7 +1952,7 @@ fn every_client_sees_the_bot_leave_before_the_player_sits_down() {
     let loading = join(&mut engine, OTHERS + 1);
     engine.bot_registry.known_for_test(&ready).insert(bot);
     engine.bot_registry.known_for_test(&loading).insert(bot);
-    engine.peers.get_mut(&loading).unwrap().ready_for_updates = false;
+    to_deploy_screen(engine.peers.get_mut(&loading).unwrap());
     for peer in engine.peers.values_mut() {
         peer.pending_shared.clear();
     }

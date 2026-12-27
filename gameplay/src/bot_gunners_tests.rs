@@ -1,6 +1,7 @@
 //! SYNTHETIC gunners at a bunker's gun: what they shoot at, what a shot does,
 //! and what clients see of the gun. Weapon, muzzle and geometry are invented.
 use super::*;
+use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 use crate::{
     acquisition_ground_runtime as ground,
     bot_seats::tests::{
@@ -1173,7 +1174,7 @@ fn a_match_that_ends_while_a_gunner_fires_ends_the_fire() {
         },
         |engine| engine.match_started = false,
         |engine| policy(engine).enabled = false,
-        |engine| engine.active.as_mut().unwrap().ready_for_updates = false,
+        |engine| to_deploy_screen(engine.active.as_mut().unwrap()),
     ];
     for end in ends {
         let (mut engine, _, _) = manned();
@@ -1240,7 +1241,7 @@ fn a_client_that_is_away_is_not_disconnected_by_guns_left_half_empty() {
     let away = crate::bot_crews::tests::join(&mut engine, player + 1);
     let peer = engine.peers.get_mut(&away).unwrap();
     peer.created_bots = Arc::new([bot].into());
-    peer.ready_for_updates = false;
+    to_deploy_screen(peer);
     let changes = peer.shared_queue_limit as u64 + 10;
     engine.unseat_bot(bot, "test", at(1000), 1).unwrap();
     for change in 0..changes {
@@ -1276,7 +1277,7 @@ fn a_client_that_is_away_is_not_disconnected_by_guns_left_half_empty() {
     assert!(peer.pending_shared.len() < peer.shared_queue_limit);
 
     // Back, it ends with the gun as it is, and nobody at it.
-    engine.peers.get_mut(&away).unwrap().ready_for_updates = true;
+    from_deploy_screen(engine.peers.get_mut(&away).unwrap());
     engine
         .tell_missed_guns(std::slice::from_ref(&away), at(end))
         .unwrap();
@@ -1327,7 +1328,7 @@ fn a_gunners_death_that_comes_to_nothing_leaves_no_trace() {
         engine.bot_registry.known_for_test(&away).insert(bot);
         let peer = engine.peers.get_mut(&away).unwrap();
         peer.created_bots = Arc::new([bot].into());
-        peer.ready_for_updates = false;
+        to_deploy_screen(peer);
         run(&mut engine, 1000, 2200);
         let gun = &engine.bot_gunners.guns[&HELD];
         assert!(gun.ammo < MAGAZINE && gun.shot_number > 0);
