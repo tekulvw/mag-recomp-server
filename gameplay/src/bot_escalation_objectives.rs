@@ -182,9 +182,10 @@ impl Board {
         }
         Some(goals[usize::from(squad % 16) % goals.len()])
     }
-    /// What a member of `team` does at `objective`: capture a point it does
-    /// not own while no other team is capturing it, or stop another team's
-    /// capture of its own. Nothing on a locked point.
+    /// What a member of `team` does at `objective`: stop another team's
+    /// capture (which keeps the team's own point, and takes over the capture
+    /// of any other), or capture a point it does not own. Nothing on a locked
+    /// point.
     pub(crate) fn interaction(
         &self,
         objective: u16,
@@ -195,13 +196,10 @@ impl Board {
         if !self.team_count().contains(team) {
             return None;
         }
-        if point.owner == Some(team) {
-            point.capturing.filter(|c| *c != team).map(|_| Deactivate)
+        if point.capturing.is_some_and(|c| c != team) {
+            Some(Deactivate)
         } else {
-            point
-                .capturing
-                .is_none_or(|c| c == team)
-                .then_some(Activate)
+            (point.owner != Some(team)).then_some(Activate)
         }
     }
 }
@@ -214,10 +212,10 @@ impl Board {
     ///
     /// While a capture runs (Activating, Activated, and Deactivating while
     /// it is being stopped) the board shows the point owned by the team it is
-    /// being taken from and captured by the capturing team, even on a point
-    /// that changes owner on activation: that owner may still stop the
-    /// capture, so its bots must see their point under attack, and the
-    /// capturers keep working it until it completes.
+    /// being taken from, if any, and captured by the capturing team: the
+    /// owner's bots must see their point under attack, and the capturers keep
+    /// working it until it completes. A stop that takes the capture over
+    /// changes the capturing team.
     pub(crate) fn from_escalation(
         game: &crate::escalation_rules::Escalation,
         config: &crate::escalation_config::Config,

@@ -300,9 +300,8 @@ fn bots_alone_walk_into_a_trigger_capture_it_and_start_the_bleed() {
     );
 }
 
-/// Team 0 holds A (the prehold lever). Team 1 takes it over: A owns on
-/// activation, so the rules already name team 1 its owner while the
-/// capture runs. Team 0's bot still sees its point under attack, walks
+/// Team 0 holds A (the prehold lever) and team 1 captures it. While the
+/// capture runs team 0's bot sees its point under attack, walks
 /// into the trigger and stops the capture before it completes.
 #[test]
 fn a_defending_bot_stops_a_capture_of_its_teams_point() {
@@ -332,7 +331,7 @@ fn a_defending_bot_stops_a_capture_of_its_teams_point() {
         .unwrap();
     game.tick(3_200, |_| true);
     assert_eq!(a_point(&engine).published().state, PointState::Activated);
-    assert_eq!(a_point(&engine).owner(), Some(1));
+    assert_eq!(a_point(&engine).running_capture(), Some((Some(0), 1)));
     // The capture would complete at 23.2 s.
     let stopped = run_until(&mut engine, 3_300, 23_100, |e| {
         a_point(e).published().state == PointState::Deactivated

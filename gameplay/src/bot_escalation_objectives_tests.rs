@@ -126,15 +126,15 @@ fn a_team_defends_its_point_first_while_another_team_captures_it() {
         board.goals(2),
         [Goal::Defend(B), Goal::Capture(A), Goal::Capture(C)]
     );
-    // The owner stops the capture; the capturing team keeps going; the
-    // third team waits until the capture in progress ends.
+    // Either other team stops the capture; the capturing team keeps going.
     assert_eq!(board.interaction(B, 2), Some(Deactivate));
     assert_eq!(board.interaction(B, 0), Some(Activate));
-    assert_eq!(board.interaction(B, 1), None);
+    assert_eq!(board.interaction(B, 1), Some(Deactivate));
     // A capture of a neutral point by one team.
     board.points[0].capturing = Some(1);
     assert_eq!(board.interaction(A, 1), Some(Activate));
-    assert_eq!(board.interaction(A, 0), None);
+    assert_eq!(board.interaction(A, 0), Some(Deactivate));
+    assert_eq!(board.interaction(A, 2), Some(Deactivate));
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn after_an_escalation_the_holder_defends_d_and_the_others_attack_it() {
     board.points[3].capturing = Some(2);
     assert_eq!(board.interaction(DO, 1), Some(Deactivate));
     assert_eq!(board.interaction(DO, 2), Some(Activate));
-    assert_eq!(board.interaction(DO, 0), None);
+    assert_eq!(board.interaction(DO, 0), Some(Deactivate));
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn the_board_follows_the_escalation_rules() {
     let board = Board::from_escalation(&game, &config, place).unwrap();
     assert_eq!(board.points[0].capturing, Some(2));
     assert_eq!(board.interaction(A, 2), Some(Activate));
-    assert_eq!(board.interaction(A, 0), None);
+    assert_eq!(board.interaction(A, 0), Some(Deactivate));
     // Team 1 takes A and B: it escalates; D opens for it after its delay.
     let mut game = crate::escalation_rules::Escalation::new(&config);
     game.start(0).unwrap();

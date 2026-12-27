@@ -868,7 +868,8 @@ pub(crate) mod tests {
         game.request(A, Action::Capture, actor(9, 2), true, 40_000)
             .unwrap();
         game.tick(43_000, always);
-        assert_eq!(state(&game, A), (Activated, 2, 2));
+        // Team 1 still owns A, but does not hold it.
+        assert_eq!(state(&game, A), (Activated, 1, 2));
         // B completes: A, mid-capture, is held by nobody.
         game.tick(53_000, always);
         assert_eq!(game.bleeds()[1].points, 0);
