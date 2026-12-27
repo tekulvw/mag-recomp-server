@@ -394,6 +394,13 @@ fn road_to_line(engine: &World) -> Arc<Route> {
     roads.to(OURS, Goal::BunkerLine).next().unwrap().clone()
 }
 
+/// The first one that needs nothing opened.
+fn open_road(engine: &World) -> Arc<Route> {
+    let mut roads = engine.vehicle_routes.as_ref().unwrap().of(OURS);
+    let open = |road: &&Arc<Route>| road.needs.is_empty();
+    roads.find(open).unwrap().clone()
+}
+
 /// So that nobody sets off.
 fn nobody_lives(engine: &mut World, bots: Vec<u16>) {
     let driver = engine.bot_driver(OURS).unwrap().bot;
@@ -421,12 +428,16 @@ fn nothing_is_looked_at_while_a_player_has_the_wheel() {
         let driver = seats(&engine, OURS)[0].1;
         engine.vacate_bot_seat(driver);
         engine.active.as_mut().unwrap().ground_seat = Some(in_seat(OURS, WHEEL));
+        let road = open_road(&engine);
         // 9 m/s along the road, 9 m beside it.
         let driving = looks(&mut engine, now, 4000, |engine, ms| rolls(engine, 0.45, ms));
         assert_eq!(driving, [0; 80], "{assaults}");
-        // It stands, and the player still sits there.
+        // It stands, and the player still sits there, whoever asks.
         let now = now + 4000;
-        let waiting = looks(&mut engine, now, 4000, |engine, ms| rolls(engine, 0., ms));
+        let waiting = looks(&mut engine, now, 4000, |engine, ms| {
+            engine.hindrance(OURS, &road);
+            rolls(engine, 0., ms);
+        });
         assert_eq!(waiting, [0; 80], "{assaults}");
         assert!(has(5)(&engine), "{:#?}", rows(&engine));
         // The bots drive on once the player has gone.
@@ -443,9 +454,7 @@ fn nothing_is_looked_at_while_it_rolls_without_a_driver() {
         let (mut engine, bots, now) = left_here(assaults, &[floor()], 90.);
         nobody_lives(&mut engine, bots);
         put_vehicle(&mut engine, OURS, [START, 3., LEFT_Z], facing(90.));
-        let road = engine.vehicle_routes.as_ref().unwrap();
-        let open = |road: &&Arc<Route>| road.needs.is_empty();
-        let road = road.of(OURS).find(open).unwrap().clone();
+        let road = open_road(&engine);
         rolls(&mut engine, 0., now);
         rolls(&mut engine, 0.45, now);
         let rolling = looks(&mut engine, now, 3000, |engine, ms| {
@@ -464,23 +473,38 @@ fn nothing_is_looked_at_while_it_rolls_without_a_driver() {
 
 #[test]
 fn several_roads_are_looked_at_one_in_a_tick() {
-    let (mut engine, _, now) = left_here(true, &[floor(), at_its_nose()], 90.);
+    let (mut engine, bots, now) = left_here(true, &[floor()], 90.);
+    nobody_lives(&mut engine, bots);
     let lines = (0..4).map(|n| to_line(n, LINE_END));
     roads(&mut engine, lines.collect());
-    let looks = looks(&mut engine, now, 10_000, |_, _| {});
+    let known = engine.vehicle_routes.as_ref().unwrap();
+    let lines: Vec<_> = known.of(OURS).cloned().collect();
+    let looks = looks(&mut engine, now, 2000, |engine, _| {
+        // All in the same tick, at a new place.
+        for road in &lines {
+            engine.hindrance(OURS, road);
+        }
+    });
     assert_eq!(looks.iter().max(), Some(&1), "{looks:?}");
-    assert!(looks.iter().sum::<u32>() > 4 + 5, "{looks:?}");
-    assert!(started_back(&engine).is_some());
+    assert!(looks.iter().sum::<u32>() >= 4, "{looks:?}");
+    for road in &lines {
+        assert_eq!(engine.hindrance(OURS, road), None);
+    }
 }
 
 #[test]
 fn it_keeps_its_goal_until_its_roads_have_been_looked_at() {
-    // The road to the bunker line is no better than the one to its post.
+    // The road to the bunker line is clear at once, the one to its post only from
+    // farther back.
     let (mut engine, _) = assault(&ROUND_IT);
     now_are(&mut engine, &[(BUNKER, Completed), (GATE, Completed)]);
+    let mut line = to_line(0, LINE_END);
+    line["points"] = points(START, LINE_END, LEFT_Z + 9.);
+    roads(&mut engine, vec![to_capture(), line]);
     let now = until(&mut engine, START_MS, 5000, has(6));
     engine.stop_vehicle(OURS, at(now), 1).unwrap();
-    solid(&mut engine, &[floor(), at_its_nose()]);
+    let between = ([140., 2., 105.2], [141., 5., 105.7]);
+    solid(&mut engine, &[floor(), between]);
     put_vehicle(&mut engine, OURS, [LEFT_X, 3., LEFT_Z], facing(90.));
     arrives(&mut engine, now);
     assert_eq!(goes_to(&engine), ["post"]);
@@ -513,7 +537,8 @@ fn the_crew_of_an_escort_leaves_at_once_when_none_of_its_roads_has_a_way() {
     solid(&mut engine, &[floor(), at_its_nose(), wall_behind(1.)]);
     put_vehicle(&mut engine, ESCORT, [LEFT_X, 3., LEFT_Z], facing(90.));
     engine.writer.clear();
-    until(&mut engine, now, 1500, |engine| {
+    // A quarter of a second later if it asked for one after the other.
+    until(&mut engine, now, 1000, |engine| {
         engine.bots_aboard(ESCORT).count() == 0
     });
     assert_eq!(no_way_back(&engine).len(), 4);
@@ -545,7 +570,7 @@ fn a_change_that_cannot_open_a_way_is_not_looked_at() {
     let ([x0, y0, z0], [x1, _, z1]) = at_its_nose();
     let high = ([x0, y0, z0], [x1, 5., z1]);
     let far_away = ([50., 2., 75.], [51., 5., 76.]);
-    let beside = ([120., 2., 112.], [121., 5., 113.]);
+    let beside = ([140., 2., 109.4], [141., 5., 110.]);
     for (nose, built) in [(at_its_nose(), far_away), (high, beside)] {
         let boxes = [floor(), nose, wall_behind(1.)];
         let (mut engine, bots, now) = left_here(true, &boxes, 90.);
@@ -585,6 +610,43 @@ fn a_change_that_opens_a_way_is_looked_at() {
     until(&mut engine, now + 1500, 2000, |engine| {
         engine.hindrance(OURS, &road).is_none()
     });
+}
+
+#[test]
+fn it_does_not_back_up_because_of_a_vehicle_ahead() {
+    // Also where it would have, before what was built there had gone.
+    for built in [false, true] {
+        let (mut engine, bots, now) = left_here(true, &[floor()], 90.);
+        nobody_lives(&mut engine, bots);
+        let road = road_to_line(&engine);
+        let back = |engine: &World| {
+            let holds = engine.hindrance(OURS, &road).is_some();
+            let out = engine.way_out(OURS, &road);
+            (holds, out.is_some_and(|out| out.metres > 0.))
+        };
+        let mut now = now;
+        if built {
+            let ([x0, y0, z0], [x1, _, z1]) = at_its_nose();
+            placed(&mut engine, 3, &[([x0, y0, z0], [x1, 5., z1])]);
+            now = until(&mut engine, now, 2000, |engine| back(engine).1);
+            let world = engine.collision_world.as_mut().unwrap();
+            world.set_bot_structures(None);
+        }
+        // From near its nose to where it is too far off to matter.
+        let mut held = Vec::new();
+        for metres in 0..60 {
+            let ahead = LEFT_X + 2. * HALF[1] as f32 + 1. + 0.5 * metres as f32;
+            bring(&mut engine, OTHER, [ahead, 3., LEFT_Z - 2.], facing(90.));
+            run(&mut engine, now, now + 500, |engine, _| {
+                back(engine);
+            });
+            now += 500;
+            let (holds, backs) = back(&engine);
+            assert!(!backs, "{built} {ahead}");
+            held.push(holds);
+        }
+        assert!(held.contains(&true) && held.contains(&false), "{held:?}");
+    }
 }
 
 // ---- On the way back -----------------------------------------------------
