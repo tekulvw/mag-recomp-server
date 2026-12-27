@@ -2,6 +2,7 @@
 //! squad's bots stand 105 m farther on. Nobody would fetch it by themselves.
 use super::*;
 use crate::{
+    bot_crews::tests::join as join_on_foot,
     ground_turrets::tests::{equip_synthetic_ground_turret, report},
     ground_vehicles::TurretUpdate,
     hospital_turret_wire::Fields,
@@ -274,39 +275,161 @@ fn shots_count_where_bots_may_not_fire_themselves() {
     until(&mut engine, now + 9500, 1500, drives(OURS));
 }
 
-/// When the APC sets off with a player in this seat and an enemy at `x` who dies
-/// 20 s after the driver has got in, from that moment.
-fn sets_off_after(seat: u8, x: f32, wall_at: Option<f64>) -> u64 {
-    let (mut engine, bots) = aboard(seat, &AHEAD);
-    if let Some(wall) = wall_at {
-        let floor = ([40., 1., 70.], [260., f64::from(FLOOR), 130.]);
-        let wall = ([wall, 2., 99.], [wall + 1., 12., 129.]);
-        engine.collision_world = Some(mesh(engine.map_name(), &[floor, wall]));
+/// The player at the gun fires while the squad's own bots, for whom the ride is
+/// worth the walk, get in.
+fn fires_as_they_board((engine, _): (World, Vec<u16>)) {
+    let mut engine = walkable(engine);
+    crate::bot_gunners::tests::vehicles::arm_apc(&mut engine, OURS);
+    join(&mut engine, SQUAD);
+    sit(&mut engine, GUN);
+    let mut left = 20;
+    rounds(&mut engine, left, START_MS + 10);
+    let mut now = START_MS;
+    let mut last_shot = now;
+    for _ in 0..12 {
+        left -= 1;
+        last_shot = now + 10;
+        rounds(&mut engine, left, last_shot);
+        run(&mut engine, now, now + 9000, |engine, _| {
+            assert!(!drives(OURS)(engine));
+        });
+        now += 9000;
     }
+    let called = events(&engine, "called");
+    assert!(called.len() == 1 && called[0].get("for_player").is_none());
+    assert!(has_driver(&engine) && seats(&engine, OURS).len() > 1);
+    let waited = until(&mut engine, now, 2000, drives(OURS)) - last_shot;
+    assert!((10_000..=10_500).contains(&waited), "{waited}");
+}
+
+#[test]
+fn a_crew_that_comes_by_itself_waits_for_the_players_fight_too() {
+    fires_as_they_board(assault(&ROUND_IT));
+    fires_as_they_board(landing(&ROUND_IT));
+}
+
+#[test]
+fn the_fight_of_another_squads_player_holds_nobody() {
+    let (engine, _) = assault(&ROUND_IT);
+    let mut engine = walkable(engine);
+    crate::bot_gunners::tests::vehicles::arm_apc(&mut engine, OURS);
+    sit(&mut engine, GUN);
+    rounds(&mut engine, 20, START_MS + 10);
+    rounds(&mut engine, 19, START_MS + 20);
+    until(&mut engine, START_MS, 9000, drives(OURS));
+}
+
+/// A wall at x = 140 beside the road, which hides who stands behind it at z = 112.
+fn wall(engine: &mut World) {
+    let floor = ([40., 1., 70.], [260., f64::from(FLOOR), 130.]);
+    let wall = ([140., 2., 99.], [141., 12., 129.]);
+    engine.collision_world = Some(mesh(engine.map_name(), &[floor, wall]));
+}
+
+/// When the APC sets off with a player in this seat and enemies at these places,
+/// from when the driver has got in. The enemies die 20 s after that. `then` is
+/// told how long the driver has been there.
+fn sets_off_with(
+    (mut engine, bots): (World, Vec<u16>),
+    foes: &[(f32, f32)],
+    stay: bool,
+    mut then: impl FnMut(&mut World, u64),
+) -> u64 {
     nobody_comes(&mut engine, START_MS, CALLED_MS);
-    let foe = enemy(&mut engine, bots[0], x);
-    stand(&mut engine, foe, [x, FLOOR, 112.]);
+    let foes: Vec<_> = foes
+        .iter()
+        .map(|&(x, z)| {
+            let foe = enemy(&mut engine, bots[0], x);
+            stand(&mut engine, foe, [x, FLOOR, z]);
+            foe
+        })
+        .collect();
+    // The match has as many bots now, who see as before.
+    let sight = engine.bot_registry.config.as_ref().unwrap();
+    let sight = sight.firearms.clone();
+    populate(&mut engine);
+    let config = engine.bot_registry.config.as_mut().unwrap();
+    config.firearms = sight;
     let taken = live(&mut engine, CALLED_MS, 60_000, has_driver);
     let mut off = None;
-    run(&mut engine, taken, taken + 25_000, |engine, ms| {
-        if ms == taken + 20_000 {
-            engine.bot_registry.bots.get_mut(&foe).unwrap().health = 0;
+    run(&mut engine, taken, taken + 100_000, |engine, ms| {
+        if off.is_some() {
+            return;
         }
+        if ms == taken + 20_000 && !stay {
+            for foe in &foes {
+                engine.bot_registry.bots.get_mut(foe).unwrap().health = 0;
+            }
+        }
+        then(engine, ms - taken);
         if drives(OURS)(engine) {
-            off.get_or_insert(ms - taken);
+            off = Some(ms - taken);
         }
     });
     off.expect("it never sets off")
 }
 
+fn sets_off_after(seat: u8, x: f32, walled: bool) -> u64 {
+    let (mut engine, bots) = aboard(seat, &AHEAD);
+    if walled {
+        wall(&mut engine);
+    }
+    sets_off_with((engine, bots), &[(x, 112.)], false, |_, _| {})
+}
+
 #[test]
 fn the_driver_waits_while_the_gun_has_somebody_to_shoot_at() {
-    let waited = sets_off_after(GUN, 150., None);
+    let waited = sets_off_after(GUN, 150., false);
     assert!((20_000..=20_500).contains(&waited), "{waited}");
     // Out of a gunner's range or sight, or without anybody at the gun, it goes.
-    assert!(sets_off_after(GUN, 235., None) <= 500);
-    assert!(sets_off_after(GUN, 150., Some(140.)) <= 500);
-    assert!(sets_off_after(BACK, 150., None) <= 500);
+    assert!(sets_off_after(GUN, 235., false) <= 500);
+    assert!(sets_off_after(GUN, 150., true) <= 500);
+    assert!(sets_off_after(BACK, 150., false) <= 500);
+}
+
+#[test]
+fn the_driver_waits_until_everybody_near_has_been_looked_for() {
+    // More are hidden near by than one look gets through; one farther off is not.
+    let mut foes: Vec<_> = (0..6).map(|n| (145. + n as f32, 112.)).collect();
+    foes.push((175., 88.));
+    let (mut engine, bots) = aboard(GUN, &AHEAD);
+    wall(&mut engine);
+    let waited = sets_off_with((engine, bots), &foes, false, |_, _| {});
+    assert!((20_000..=22_000).contains(&waited), "{waited}");
+}
+
+#[test]
+fn somebody_to_shoot_at_holds_the_driver_for_60_s_at_most() {
+    let stays = [(150., 112.)];
+    // From when the driver got in, if the player has never fired.
+    // Somebody else's shots don't count.
+    let waited = sets_off_with(aboard(GUN, &AHEAD), &stays, true, |engine, ms| {
+        if ms == 30_000 {
+            let now = engine.active.as_ref().unwrap().last_event;
+            engine.note_player_fired(OURS, 99, now);
+        }
+    });
+    assert!((60_000..=60_500).contains(&waited), "{waited}");
+    // Or else from the last shot, before the driver was there or after.
+    let mut shoots = aboard(GUN, &AHEAD);
+    rounds(&mut shoots.0, 20, START_MS + 10);
+    let waited = sets_off_with(shoots, &stays, true, |engine, ms| {
+        if ms == 30_000 {
+            let now = engine.active.as_ref().unwrap().last_event.as_millis() as u64;
+            rounds(engine, 19, now + 10);
+        }
+    });
+    assert!((90_000..=90_500).contains(&waited), "{waited}");
+    let (mut engine, bots) = aboard(GUN, &AHEAD);
+    rounds(&mut engine, 20, START_MS + 10);
+    nobody_comes(&mut engine, START_MS, CALLED_MS);
+    rounds(&mut engine, 19, CALLED_MS + 10);
+    let foe = enemy(&mut engine, bots[0], 150.);
+    stand(&mut engine, foe, [150., FLOOR, 112.]);
+    let taken = live(&mut engine, CALLED_MS, 60_000, has_driver);
+    let off = until(&mut engine, taken, 60_000, drives(OURS));
+    let waited = off - CALLED_MS;
+    assert!((60_000..=60_500).contains(&waited), "{waited}");
 }
 
 #[test]
@@ -365,4 +488,136 @@ fn a_call_nobody_can_follow_is_made_every_20_s_at_most() {
     assert!(calls.windows(2).all(|two| two[1] - two[0] >= 20_000));
     // Nobody takes it for one that is about to leave in between.
     assert!(events(&engine, "over").len() + 1 >= calls.len());
+}
+
+/// The bot that was called drives a player in the back to the bunker line, from
+/// where a road goes on to the post past the gate.
+fn to_the_line(end: f32) -> (World, Vec<u16>, u64) {
+    let (mut engine, bots) = aboard(BACK, &AHEAD);
+    let on = past_the_gate(straight(OURS, 0, json!({"objective":POST}), 250.));
+    roads(&mut engine, vec![on, to_line(0, end)]);
+    let now = fetched(&mut engine);
+    let now = live(&mut engine, now, 1000, drives(OURS));
+    (engine, bots, now)
+}
+
+fn opens(engine: &mut World) {
+    now_are(engine, &[(GATE, Completed), (BUNKER, Completed)]);
+}
+
+#[test]
+fn after_a_finished_ride_10_s_are_enough_for_the_next() {
+    let (mut engine, bots, now) = to_the_line(165.);
+    let now = live(&mut engine, now, 30_000, |engine| {
+        !over(engine, OURS).is_empty()
+    });
+    assert_eq!(over(&engine, OURS), ["arrived"]);
+    let arrived = when(&events(&engine, "over")[0]);
+    // From here the road is worth it to nobody.
+    stand(&mut engine, bots[0], [207., FLOOR, 108.]);
+    opens(&mut engine);
+    live(&mut engine, now, 25_000, |engine| calls(engine, OURS) == 2);
+    let next = &events(&engine, "called")[1];
+    assert_eq!(next["for_player"], true);
+    let waited = when(next) - arrived;
+    assert!((9500..=10_500).contains(&waited), "{waited}");
+}
+
+#[test]
+fn after_a_driver_lost_on_the_way_the_next_comes_20_s_later() {
+    let (mut engine, _, now) = to_the_line(LINE_END);
+    let now = live(&mut engine, now, 10_000, |engine| x(engine, OURS) > 101.);
+    let (_, driver) = seats(&engine, OURS)[0];
+    engine.vacate_bot_seat(driver);
+    engine.bot_registry.bots.get_mut(&driver).unwrap().health = 0;
+    let now = until(&mut engine, now, 10_000, |engine| {
+        !over(engine, OURS).is_empty()
+    });
+    let lost = when(&events(&engine, "over")[0]);
+    live(&mut engine, now, 25_000, |engine| calls(engine, OURS) == 2);
+    let waited = when(&events(&engine, "called")[1]) - lost;
+    assert!((20_000..=20_500).contains(&waited), "{waited}");
+}
+
+/// Called, and the bot is on its way.
+fn on_its_way(engine: &mut World) -> u64 {
+    nobody_comes(engine, START_MS, CALLED_MS);
+    live(engine, CALLED_MS, 500, |engine| !walkers(engine).is_empty())
+}
+
+fn nobody_is_left(engine: &mut World, now: u64) {
+    let now = until(engine, now, 1000, |engine| {
+        walkers(engine).is_empty() && engine.bot_vehicles.crews.is_empty()
+    });
+    run(engine, now, now + 30_000, |engine, _| {
+        assert!(walkers(engine).is_empty() && engine.bot_vehicles.crews.is_empty());
+    });
+    assert_eq!(calls(engine, OURS), 1);
+}
+
+#[test]
+fn a_player_who_dies_ends_the_call() {
+    let (mut engine, _) = aboard(GUN, &AHEAD);
+    let now = on_its_way(&mut engine);
+    let player = engine.active.as_mut().unwrap();
+    player.release_seat_on_death();
+    player.life = CharacterLife::AwaitingRespawn { generation: 1 };
+    nobody_is_left(&mut engine, now);
+}
+
+/// Another player, of this squad.
+fn another(engine: &mut World, squad: u16) -> String {
+    let id = join_on_foot(engine, 200);
+    let catalog = Arc::new(spawns(engine, squad));
+    engine.peers.get_mut(&id).unwrap().squad_catalog = catalog;
+    id
+}
+
+#[test]
+fn a_player_who_disconnects_ends_the_call() {
+    let (mut engine, _) = aboard(GUN, &AHEAD);
+    let other = another(&mut engine, 1);
+    let now = on_its_way(&mut engine);
+    let released = engine.handle(
+        Request::Release {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-waiting-release".into(),
+            reservation_id: engine.active.as_ref().unwrap().reservation.id.clone(),
+        },
+        at(now),
+        1,
+    );
+    assert!(released.ok, "{:?}", released.error);
+    engine.active = engine.peers.remove(&other);
+    nobody_is_left(&mut engine, now);
+}
+
+#[test]
+fn a_second_player_of_the_squad_gets_no_second_driver() {
+    let (mut engine, bots) = aboard(GUN, &AHEAD);
+    let mate = another(&mut engine, SQUAD);
+    let sits = |engine: &mut World, seat: Option<u8>| {
+        engine.peers.get_mut(&mate).unwrap().ground_seat = seat.map(|seat| in_seat(OURS, seat));
+    };
+    let boards = CALLED_MS - 5000;
+    nobody_comes(&mut engine, START_MS, boards);
+    sits(&mut engine, Some(BACK));
+    nobody_comes(&mut engine, boards, CALLED_MS);
+    let now = live(&mut engine, CALLED_MS, 500, |engine| {
+        !walkers(engine).is_empty()
+    });
+    // The first one leaves. The bot still comes, for the other.
+    engine.active.as_mut().unwrap().ground_seat = None;
+    let now = live(&mut engine, now, 60_000, has_driver);
+    assert_eq!(seats(&engine, OURS), [(WHEEL, bots[0])]);
+    assert_eq!(events(&engine, "assigned").len(), 1);
+    live(&mut engine, now, 1000, drives(OURS));
+
+    // A wheel the second one takes ends the call.
+    let (mut engine, _) = aboard(GUN, &AHEAD);
+    let mate = another(&mut engine, SQUAD);
+    let now = on_its_way(&mut engine);
+    engine.peers.get_mut(&mate).unwrap().ground_seat = Some(in_seat(OURS, WHEEL));
+    until(&mut engine, now, 500, |engine| walkers(engine).is_empty());
+    assert_eq!(over(&engine, OURS), ["player_drives"]);
 }

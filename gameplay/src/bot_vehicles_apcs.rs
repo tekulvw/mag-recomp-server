@@ -24,7 +24,11 @@
 //! goes for where `assault` sends them.
 //!
 //! The crew itself, its walk, its seats and its start are those of `crews`.
-use super::{calls::Call, crews::*, *};
+use super::{
+    calls::{Call, Fight},
+    crews::*,
+    *,
+};
 use crate::{
     bot_seats::living, character_seats::Count, ground_vehicles::Creation,
     teams::INTERDICTION_GAME_TYPE, vehicle_routes::VehicleKind,
@@ -90,6 +94,8 @@ pub(super) struct Squad {
     pub(super) off: bool,
     /// A player who waits aboard has called it.
     pub(super) call: Option<Call>,
+    /// What its first start waits for.
+    pub(super) fight: Fight,
     /// Where it was going when it turned for its present goal.
     before: Option<Goal>,
     /// Everybody gets out for this reason as soon as it stands.
@@ -433,6 +439,7 @@ impl<W: Write> Engine<W> {
                 bots: 0,
                 off: false,
                 call: called.then(Call::default),
+                fight: Fight::default(),
                 before: None,
                 leaves: None,
                 gunner: None,
@@ -495,7 +502,7 @@ impl<W: Write> Engine<W> {
             }
         }
         if !drives
-            && let Some(reason) = self.advance_call(crew, looks, now, wall)?
+            && let Some(reason) = self.advance_call(crew, now, wall)?
             && let Some(squad) = &mut crew.squad
         {
             squad.leaves.get_or_insert(reason);

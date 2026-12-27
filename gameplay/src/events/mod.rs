@@ -1853,8 +1853,11 @@ impl<W: Write> Engine<W> {
                     }));
             if accepts {
                 let before = self.ground_turret(index);
-                if before.is_some_and(|before| turret.fired_since(before)) {
-                    self.note_player_fired(index, now);
+                if before.is_some_and(|before| turret.fired_since(before))
+                    && let Some(gunner) = &self.active
+                {
+                    let player = gunner.reservation.player;
+                    self.note_player_fired(index, player, now);
                 }
                 self.ground_runtime
                     .as_mut()

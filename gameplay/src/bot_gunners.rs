@@ -204,6 +204,8 @@ pub(crate) struct GunnerState {
     next_look: Duration,
     /// The candidates the last looks have been through without seeing one.
     looked_past: usize,
+    /// Since there was a target, the looks have been through everybody.
+    nobody: bool,
     yaw: f64,
     pitch: f64,
     /// How the body the gun stands on was turned then.
@@ -238,6 +240,7 @@ impl GunnerState {
             last_seen: now,
             next_look,
             looked_past: 0,
+            nobody: false,
             // The gun starts from where clients last saw it.
             yaw: aim.yaw.map_or(0., |yaw| yaw.radians().into()),
             pitch: aim.pitch.map_or(0., |pitch| pitch.radians().into()),
@@ -410,11 +413,16 @@ impl Gunners {
 pub(crate) struct Lookout(GunnerState);
 
 impl Lookout {
-    /// Whether there is somebody to shoot at.
-    pub(crate) fn has_target(&self) -> bool {
-        self.0.target.is_some()
+    /// Whether there is nobody to shoot at. One look may not get through
+    /// everybody near.
+    pub(crate) fn sees_nobody(&self) -> bool {
+        self.0.nobody
     }
 }
+
+/// Those who can be shot in a tick, for all who look round in it.
+#[derive(Default)]
+pub(crate) struct Seen(Option<(Duration, Vec<Actor>)>);
 
 /// A gun with its bot, in one tick.
 struct Post {
@@ -719,23 +727,21 @@ impl<W: Write> Engine<W> {
         self.commit_gunner(post, tick, state, shot, blocked)
     }
 
-    /// Look round from the gun of `vehicle` in place of the player who is at it, as
-    /// a bot there would, going on from the look `before`. None if no player is,
-    /// or if no bot could fire it.
+    /// Look round from the gun of `vehicle` in place of `player`, who is at it, as
+    /// a bot there would, going on from the look `before`. None if no bot could
+    /// fire it.
     pub(crate) fn look_out(
         &self,
-        vehicle: u16,
+        (vehicle, player): (u16, u16),
         before: Option<Lookout>,
+        seen: &mut Seen,
         now: Duration,
     ) -> Result<Option<Lookout>, &'static str> {
         let mut players = self.active.iter().chain(self.peers.values());
-        let gunner = players.find(|actor| {
-            let seat = actor.ground_seat;
-            seat.is_some_and(|seat| seat.vehicle_index == vehicle) && self.is_ground_gunner(actor)
-        });
+        let gunner = players.find(|actor| actor.reservation.player == player);
         let mount = GunMount::Ground(vehicle);
         let (Some(gunner), Ok(gun), Some(turret), Some((policy, world))) = (
-            gunner,
+            gunner.filter(|gunner| self.is_ground_gunner(gunner)),
             self.gun_at(mount),
             self.turret_at(mount),
             self.gunners_may_fire(now),
@@ -744,18 +750,23 @@ impl<W: Write> Engine<W> {
         };
         let post = Post {
             mount,
-            bot: gunner.reservation.player,
+            bot: player,
             generation: 0,
             team: gunner.team(),
             gun,
         };
         let key = (post.bot, post.generation, turret.version());
-        let state = before.map(|before| before.0);
+        let before = before.map(|before| before.0);
+        let before = before.filter(|state| (state.bot, state.version) == (key.0, key.2));
         let mut state =
-            state.unwrap_or_else(|| GunnerState::new(key, turret.shown(), &post.gun, now, now));
+            before.unwrap_or_else(|| GunnerState::new(key, turret.shown(), &post.gun, now, now));
         let mut tick = Tick::new((now, 0), (world, self.map_name()), policy);
-        tick.actors = Some(self.bot_shot_actors(world, now)?);
+        tick.actors = Some(match seen.0.take().filter(|(at, _)| *at == now) {
+            Some((_, actors)) => actors,
+            None => self.bot_shot_actors(world, now)?,
+        });
         self.look(&post, &mut tick, &mut state)?;
+        seen.0 = tick.actors.map(|actors| (now, actors));
         Ok(Some(Lookout(state)))
     }
 
@@ -768,6 +779,7 @@ impl<W: Write> Engine<W> {
         state: &mut GunnerState,
     ) -> Result<Option<&'static str>, &'static str> {
         let actors = tick.actors.as_deref().unwrap_or_default();
+        let unsure = !std::mem::take(&mut state.nobody);
         let mut sight = Sight {
             engine: self,
             world: self.collision_world.as_ref(),
@@ -856,6 +868,7 @@ impl<W: Write> Engine<W> {
                 }
             }
         }
+        state.nobody = !unsure || state.looked_past >= candidates.len();
         Ok(blocked)
     }
 

@@ -10,18 +10,25 @@
 //!
 //! Until it has set off, the crew is there for that player. It is over when they
 //! take the wheel before the bot is aboard, and when the bot doesn't make it. Then
-//! nobody is called for [`CALLS_AGAIN_AFTER`]. If they get out, it is a crew like
-//! any other from then on.
+//! nobody is called for [`CALLS_AGAIN_AFTER`], nor after one that is lost on the
+//! way. If they get out, it is a crew like any other from then on.
 //!
-//! The driver may get in while the player at the gun fights, but doesn't take
-//! them out of it: it waits until [`FIGHTS_FOR`] after their last shot, and while
-//! a gunner of the bots would have somebody to shoot at.
+//! No crew, however it came, drives a player of the squad out of a fight. While
+//! one is at the gun the driver may get in, but the APC doesn't make its first
+//! start until [`FIGHTS_FOR`] after their last shot, nor while a gunner of the bots
+//! would have somebody to shoot at. The latter holds it for [`HELD_BY_TARGETS`]
+//! after the last shot, or after the driver has come if there was none.
 use super::{crews::*, *};
-use crate::{bot_crews::free_for_crew, bot_gunners::Lookout, character_seats::Count};
+use crate::{
+    bot_crews::free_for_crew,
+    bot_gunners::{Lookout, Seen},
+    character_seats::Count,
+};
 
 const WAITS_FOR: Duration = Duration::from_secs(10);
 const CALLS_AGAIN_AFTER: Duration = Duration::from_secs(20);
 const FIGHTS_FOR: Duration = Duration::from_secs(10);
+const HELD_BY_TARGETS: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -29,8 +36,9 @@ pub(super) struct Calls {
     waiting: BTreeMap<(u16, u16), (Key, Duration)>,
     /// When a bot may be called to each vehicle again.
     again_at: BTreeMap<u16, Duration>,
-    /// When a player last fired the gun of each vehicle.
-    fired_at: BTreeMap<u16, Duration>,
+    /// When a player last fired the gun of each vehicle, and who.
+    fired_at: BTreeMap<u16, (Key, u16, Duration)>,
+    seen: Seen,
 }
 
 /// What only a crew has that a player's waiting has called.
@@ -38,10 +46,13 @@ pub(super) struct Calls {
 pub(super) struct Call {
     /// Its bot has been chosen. There is no second one.
     pub(super) sent: bool,
+}
+
+/// The fight of the player at the gun.
+#[derive(Default)]
+pub(super) struct Fight {
     /// What a bot at the gun would see.
     lookout: Option<Lookout>,
-    /// The player at the gun fights.
-    fights: bool,
 }
 
 impl VehicleCrew {
@@ -65,19 +76,61 @@ impl VehicleCrew {
             call.sent = true;
         }
     }
-
-    /// Whether the driver leaves the APC where it is for the player's fight.
-    pub(super) fn waits_for_a_fight(&mut self) -> bool {
-        self.call_to_start().is_some_and(|call| call.fights)
-    }
 }
 
 impl<W: Write> Engine<W> {
-    /// The client of the player at the gun of `vehicle` has reported a shot.
-    pub(crate) fn note_player_fired(&mut self, vehicle: u16, now: Duration) {
-        if self.bots_drive_apcs() {
-            self.bot_vehicles.calls.fired_at.insert(vehicle, now);
+    /// The client of `player`, who is at the gun of `vehicle`, has reported a shot.
+    pub(crate) fn note_player_fired(&mut self, vehicle: u16, player: u16, now: Duration) {
+        let key = self
+            .ground_runtime
+            .as_ref()
+            .and_then(|all| all.get(vehicle))
+            .map(|vehicle| vehicle.key);
+        if let Some(key) = key
+            && self.bots_drive_apcs()
+        {
+            let fired_at = &mut self.bot_vehicles.calls.fired_at;
+            fired_at.insert(vehicle, (key, player, now));
         }
+    }
+
+    /// Whether an APC with a driver since `ready_since` stays where it is for the
+    /// fight of the player of its squad who is at the gun.
+    pub(super) fn waits_for_a_fight(
+        &mut self,
+        crew: &mut VehicleCrew,
+        ready_since: Duration,
+        now: Duration,
+    ) -> Result<bool, &'static str> {
+        let index = crew.vehicle.index;
+        let Some(squad) = crew.squad.as_mut().filter(|squad| !squad.off) else {
+            return Ok(false);
+        };
+        let before = squad.fight.lookout.take();
+        let gun = self.gun_of(index).map(|gun| gun.seat);
+        let mut players = self.ground_occupants(index, Count::PlayersOnly);
+        let gunner = players.find(|holder| {
+            holder.squad == squad.index && Some(holder.seat.number()) == gun && !holder.unseen
+        });
+        let Some(player) = gunner.map(|holder| holder.character) else {
+            return Ok(false);
+        };
+        drop(players);
+        let fired = self.bot_vehicles.calls.fired_at.get(&index);
+        let fired = fired.filter(|(key, by, _)| (*key, *by) == (crew.vehicle, player));
+        let fired = fired.map(|(.., at)| *at);
+        if fired.is_some_and(|at| now.saturating_sub(at) < FIGHTS_FOR) {
+            return Ok(true);
+        }
+        if now.saturating_sub(fired.unwrap_or(ready_since)) >= HELD_BY_TARGETS {
+            return Ok(false);
+        }
+        let mut seen = std::mem::take(&mut self.bot_vehicles.calls.seen);
+        let lookout = self.look_out((index, player), before, &mut seen, now)?;
+        self.bot_vehicles.calls.seen = seen;
+        let holds = lookout.as_ref().is_some_and(|out| !out.sees_nobody());
+        squad.fight.lookout = lookout;
+        Ok(holds)
     }
 
     /// See who waits in the APC of their squad, and since when.
@@ -163,7 +216,6 @@ impl<W: Write> Engine<W> {
     pub(super) fn advance_call(
         &mut self,
         crew: &mut VehicleCrew,
-        looks: bool,
         now: Duration,
         wall: u64,
     ) -> Result<Option<&'static str>, &'static str> {
@@ -186,19 +238,6 @@ impl<W: Write> Engine<W> {
         let long = now.saturating_sub(crew.open_since) >= CALLS_AGAIN_AFTER;
         if nobody && (sent || long) {
             return Ok(Some("nobody_near"));
-        }
-        if looks {
-            let before = crew.call_to_start().and_then(|call| call.lookout.take());
-            let gun = self.gun_of(index).map(|gun| gun.seat);
-            let mut players = self.ground_occupants(index, Count::PlayersOnly);
-            let at_gun = players.any(|holder| Some(holder.seat.number()) == gun);
-            let lookout = self.look_out(index, before, now)?;
-            let fired = self.bot_vehicles.calls.fired_at.get(&index);
-            let fired = fired.is_some_and(|at| now.saturating_sub(*at) < FIGHTS_FOR);
-            if let Some(call) = crew.call_to_start() {
-                call.fights = at_gun && fired || lookout.as_ref().is_some_and(Lookout::has_target);
-                call.lookout = lookout;
-            }
         }
         Ok(None)
     }
@@ -228,9 +267,11 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    /// A crew is over. If a player had called it, the next call has to wait.
-    pub(super) fn note_call_over(&mut self, crew: &VehicleCrew, now: Duration) {
-        if crew.call().is_some() {
+    /// A crew is over. If a player had called it and has not been brought to the
+    /// end of the road, the next call has to wait.
+    pub(super) fn note_call_over(&mut self, crew: &VehicleCrew, reason: &str, now: Duration) {
+        let brought = crew.squad.as_ref().is_some_and(|squad| squad.off) && reason == "arrived";
+        if crew.call().is_some() && !brought {
             let again_at = &mut self.bot_vehicles.calls.again_at;
             again_at.insert(crew.vehicle.index, now + CALLS_AGAIN_AFTER);
         }

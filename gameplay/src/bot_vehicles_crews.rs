@@ -549,7 +549,7 @@ impl<W: Write> Engine<W> {
         let mut row = crew.receipt("over", now);
         row["reason"] = json!(reason);
         self.record(row, wall)?;
-        self.note_call_over(crew, now);
+        self.note_call_over(crew, reason, now);
         Ok(false)
     }
 
@@ -1449,10 +1449,11 @@ impl<W: Write> Engine<W> {
             crew.ready_since = None;
             return Ok(());
         };
-        let ready = now.saturating_sub(*crew.ready_since.get_or_insert(now));
+        let since = *crew.ready_since.get_or_insert(now);
+        let ready = now.saturating_sub(since);
         let full = crew.places.iter().all(|place| place.duty == Duty::Aboard);
         let waits = !full && ready < SETS_OFF_AFTER || now < crew.starts_at;
-        if waits || crew.waits_for_a_fight() {
+        if waits || self.waits_for_a_fight(crew, since, now)? {
             return Ok(());
         }
         let closed = crew.closed_since;

@@ -10,9 +10,9 @@
 //! clear of. Enemies on foot are run over.
 //!
 //! `crews` decides who drives which Escort where, `apcs` the same for a squad's
-//! APC with `assault` for Domination and `calls` for a player who waits in it, and `mates` sends the bots that stand in
-//! the way aside. `aside` keeps an Escort out of the way of a parked APC that is
-//! driven off its road. `blocked` is what becomes of a vehicle that doesn't get on,
+//! APC with `assault` for Domination and `calls` for a player who sits in it, and
+//! `mates` sends the bots that stand in the way aside. `aside` keeps an Escort out
+//! of the way of a parked APC that is driven off its road. `blocked` is what becomes of a vehicle that doesn't get on,
 //! `way_back` whether one beside its road can get onto it, and `breaches` which
 //! obstacles are broken for them.
 //!

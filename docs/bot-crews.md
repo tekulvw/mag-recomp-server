@@ -613,15 +613,22 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
     seat but the wheel does not start the time again. The others come only if it is worth it.
   - The bot has to be within 200 m, not threatened, arming, repairing or healing, and not within
     30 m of what the squad fights for. There has to be a road the APC would take anyway.
-  - **It does not drive you out of a fight.** While you are at the gun it gets in, but sets off only
-    10 seconds after your last shot, and when a bot at that gun would have nobody to shoot at. For
-    a passenger it sets off at once. Once under way it does not stop for a fight.
   - If you take the wheel before the bot is aboard, it goes back to its work. If it is aboard, it
     rides along. If you get out before it is aboard, it goes back too, unless the ride is worth
     the rest of its walk. If it is at the wheel by then, it drives off without you.
-  - If it dies or cannot get there, the next one comes 20 seconds later at the earliest.
+  - If it dies, cannot get there or is lost on the way with the APC, the next one is called
+    20 seconds later at the earliest. After a finished ride your 10 seconds are enough.
   - At the end of the road it gets out like any crew. Nobody drives you on until the squad has
     somewhere else to go.
+- **No crew drives you out of a fight**, whether you called it or it came by itself. While a player
+  of the squad is at the gun and fights, the bots get in, but the APC does not make its first start.
+  **(not confirmed)** in a real game.
+  - Each shot holds it for 10 seconds, without a limit.
+  - Somebody whom a bot at that gun could shoot at holds it too, but for at most 60 seconds after your
+    last shot. If you have not fired that APC's gun at all, the 60 seconds count from when the driver
+    took the wheel.
+  - This is about the first start only. An APC under way does not stop for a fight, and a passenger
+    does not hold it.
 - **Getting in, setting off, giving way and being blocked** are as for an Escort. A bot held up in
   the crowd at the start has 20 seconds instead of 6 before it walks to the post instead, and the
   APC does not wait for it. A side's APCs leave one after the other: behind one that has a crew,
