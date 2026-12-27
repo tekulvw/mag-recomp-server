@@ -589,8 +589,11 @@ impl<W: Write> Engine<W> {
         for road in roads {
             // It may have to go back along another road first.
             let out = self.way_out(vehicle, road);
-            let by = out.as_ref().map_or(road, |out| &out.by);
-            let drive = match self.plan_road(vehicle, by) {
+            let plan = match &out {
+                Some(out) => self.plan_back(vehicle, out),
+                None => self.plan_road(vehicle, road),
+            };
+            let drive = match plan {
                 Ok((_, drive)) => drive,
                 Err(code) => {
                     failed = code;

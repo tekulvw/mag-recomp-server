@@ -5,6 +5,9 @@
 //! been checked against the map, to where the road it wants parts from that. It
 //! goes at walking pace, stops for what is behind it, and is given up like any
 //! other blocked vehicle if that stays. Then it sets off anew.
+//!
+//! A vehicle a player left beside its roads may go back in the same way, but
+//! straight: see `back_first`.
 use super::{
     blocked::{FREE_AHEAD_M, KEEPS_BEHIND_M, LOOK_BEHIND_M},
     crews::outline_on,
@@ -18,16 +21,28 @@ const BACKS_OUT_M: f64 = 120.;
 const STEP_M: f64 = 0.5;
 
 /// Which road to go back on, how far, and where on the other road that is.
+#[derive(Clone)]
 pub(super) struct WayOut {
     pub by: Arc<Route>,
+    /// The line to go back along instead, for one that is beside the road it
+    /// wants and goes straight back: that road is `by` then.
+    pub straight: Option<Arc<Track>>,
     pub metres: f64,
-    onto: f64,
+    pub onto: f64,
 }
 
 impl<W: Write> Engine<W> {
+    /// How a vehicle gets to a road by going back first: an APC on its road to the
+    /// bunker line along that, and one a player left beside its roads straight
+    /// back (see `back_first`).
+    pub(super) fn way_out(&self, vehicle: u16, road: &Arc<Route>) -> Option<WayOut> {
+        self.way_out_of_line(vehicle, road)
+            .or_else(|| self.straight_back(vehicle, road))
+    }
+
     /// How an APC that isn't on `road` gets to it by going back along its road to
     /// the bunker line, if it stands on that or goes back there already.
-    pub(super) fn way_out(&self, vehicle: u16, road: &Arc<Route>) -> Option<WayOut> {
+    fn way_out_of_line(&self, vehicle: u16, road: &Arc<Route>) -> Option<WayOut> {
         let goes_on = |trip: &Trip| !trip.backs_out;
         let trip = self.bot_vehicles.trips.get(&vehicle);
         if !self.apcs_assault() || trip.is_some_and(goes_on) || self.is_on(vehicle, road) {
@@ -44,11 +59,24 @@ impl<W: Write> Engine<W> {
             let metres = place.from - leaves;
             (metres > 0. && metres <= BACKS_OUT_M).then(|| WayOut {
                 by: line.clone(),
+                straight: None,
                 metres,
                 onto,
             })
         });
         ways.min_by(|a, b| a.metres.total_cmp(&b.metres))
+    }
+
+    /// The drive on the line it goes back along, from where it stands.
+    pub(super) fn plan_back(
+        &self,
+        vehicle: u16,
+        out: &WayOut,
+    ) -> Result<(Key, Drive), &'static str> {
+        match &out.straight {
+            Some(line) => self.plan_along(vehicle, &out.by, line.clone()),
+            None => self.plan_road(vehicle, &out.by),
+        }
     }
 
     /// Whether a vehicle stands on a road, with its nose the way that goes.
@@ -83,7 +111,10 @@ impl<W: Write> Engine<W> {
     /// goes back: within [`FREE_AHEAD_M`], or on the whole way if that is less.
     /// Behind a structure it counts as off the road it wants: nobody is called.
     pub(super) fn stands_behind(&self, vehicle: u16, out: &WayOut) -> Option<Wait> {
-        let place = self.place_on(vehicle, &out.by)?;
+        let place = match &out.straight {
+            Some(line) => self.place_along(vehicle, line.clone())?,
+            None => self.place_on(vehicle, &out.by)?,
+        };
         let half_extents = out.by.half_extents;
         let far = out.metres.min(FREE_AHEAD_M) + KEEPS_BEHIND_M;
         let looks = (far / LOOK_BEHIND_M).ceil() as usize;

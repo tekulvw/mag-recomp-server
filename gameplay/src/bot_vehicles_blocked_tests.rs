@@ -596,20 +596,22 @@ fn one_left_30_m_off_the_road_is_driven_on_and_one_at_31_m_is_not() {
         } else {
             ([140., 2., 103.], [150., 5., 107.])
         };
-        let world = match between {
-            "wall" => mesh(&map, &[floor(70., 140.), wall]),
-            "hole" => mesh(
-                &map,
-                &[
-                    floor(70., 103.),
-                    floor(108., 140.),
-                    ([40., 1., 103.], [140., f64::from(FLOOR), 108.]),
-                    ([160., 1., 103.], [260., f64::from(FLOOR), 108.]),
-                ],
-            ),
-            _ => mesh(&map, &[floor(70., 140.)]),
+        let mut solid = match between {
+            "wall" => vec![floor(70., 140.), wall],
+            "hole" => vec![
+                floor(70., 103.),
+                floor(108., 140.),
+                ([40., 1., 103.], [140., f64::from(FLOOR), 108.]),
+                ([160., 1., 103.], [260., f64::from(FLOOR), 108.]),
+            ],
+            _ => vec![floor(70., 140.)],
         };
-        engine.collision_world = Some(world);
+        if !goes {
+            // With room behind it might back up to where there is a way.
+            let z = f64::from(LINE_Z + off);
+            solid.push(([115., 2., z - 2.], [115.5, 5., z + 2.]));
+        }
+        engine.collision_world = Some(mesh(&map, &solid));
         gate(&mut engine, 2, 215., false);
         match between {
             "structure" => {

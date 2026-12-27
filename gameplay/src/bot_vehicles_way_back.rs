@@ -4,7 +4,7 @@
 //! it has not. So where a vehicle has to come over to its road from farther than
 //! [`ON_ITS_ROAD_M`], its body is moved along the way it would take, and the
 //! ground, the walls and the structures there are looked at.
-use super::{blocked::FREE_AHEAD_M, crews::*, *};
+use super::{back_first::Back, blocked::FREE_AHEAD_M, crews::*, *};
 use crate::{bot_structure_collision::objective_of, vehicle_routes::Need};
 use std::cell::{Cell, RefCell};
 
@@ -39,6 +39,10 @@ pub(super) struct Ways {
     known: RefCell<BTreeMap<(u16, Goal, u8), Way>>,
     looked: Cell<bool>,
     pub(super) parts: RefCell<Parts>,
+    /// Whether each vehicle stands beside all of its roads, and where that is.
+    pub(super) beside: RefCell<BTreeMap<u16, (Pose, bool)>>,
+    /// The place each vehicle was last recorded to have no way back from.
+    pub(super) told: BTreeMap<u16, (Key, Pose)>,
 }
 
 /// Where two roads of a vehicle part, for `way_out`: how far along each, by
@@ -56,13 +60,50 @@ impl Ways {
     }
 }
 
-struct Way {
-    from: Pose,
+pub(super) struct Way {
+    pub(super) from: Pose,
     /// How far off the road it could have been.
     reach: f64,
     structures: (u64, u32),
-    closed: Vec<Need>,
-    drive: Option<Drive>,
+    pub(super) closed: Vec<Need>,
+    drive: Result<Drive, Refusal>,
+    pub(super) back: Back,
+}
+
+/// Why a vehicle has no way onto a road from where it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    TooFar,
+    FacesAway,
+    /// The road ends before it would be on it.
+    EndsTooSoon,
+    /// None there, or too steep.
+    Ground,
+    Map,
+    Structure,
+    Vehicle,
+}
+
+impl Refusal {
+    fn of_start(reason: &str) -> Self {
+        match reason {
+            "vehicle_faces_away_from_route" => Self::FacesAway,
+            "vehicle_joins_route_too_late" => Self::EndsTooSoon,
+            _ => Self::TooFar,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::TooFar => "too_far",
+            Self::FacesAway => "faces_away",
+            Self::EndsTooSoon => "road_ends_too_soon",
+            Self::Ground => "ground",
+            Self::Map => "map",
+            Self::Structure => "structure",
+            Self::Vehicle => "vehicle",
+        }
+    }
 }
 
 impl<W: Write> Engine<W> {
@@ -72,19 +113,36 @@ impl<W: Write> Engine<W> {
     /// [`ON_THE_ROAD_M`] at most: its way is looked at anew wherever it gets to.
     /// The road's own closed gates don't count on it: they are what closes the
     /// road, and the vehicle waits for them where it is.
+    /// One without such a way may have one after it has backed up: see `back_first`.
     /// Without this rule only a player can finish such a delivery; this function
     /// then returns `false`.
     pub(super) fn drives_on_from_beside(&self, vehicle: u16, road: &Arc<Route>) -> bool {
-        let Some(place) = self.place_on(vehicle, road) else {
-            return false;
-        };
+        self.way_onto(vehicle, road, |way| self.refusal(vehicle, way)) == Ok(Ok(()))
+    }
+
+    /// What is in the way forward now.
+    pub(super) fn refusal(&self, vehicle: u16, way: &Way) -> Result<(), Refusal> {
+        let drive = way.drive.as_ref().map_err(|refusal| *refusal)?;
+        let free = self.is_free(vehicle, drive);
+        free.then_some(()).ok_or(Refusal::Vehicle)
+    }
+
+    /// What is known of the way of a vehicle onto a road, looked at now if it
+    /// isn't.
+    pub(super) fn way_onto<R>(
+        &self,
+        vehicle: u16,
+        road: &Arc<Route>,
+        read: impl FnOnce(&mut Way) -> R,
+    ) -> Result<R, Refusal> {
+        let place = self.place_on(vehicle, road).ok_or(Refusal::TooFar)?;
         let reach = if self.bot_vehicles.trips.contains_key(&vehicle) {
             ON_THE_ROAD_M
         } else {
             NEAR_THE_ROAD_M
         };
         if place.off > reach {
-            return false;
+            return Err(Refusal::TooFar);
         }
         let structures = self.level().structures.map_or((0, 0), |all| all.key());
         let closed = self.closed_needs(road);
@@ -92,37 +150,67 @@ impl<W: Write> Engine<W> {
         let mut ways = known.borrow_mut();
         let which = (vehicle, road.goal, road.alternative);
         let known = ways.get(&which);
+        let from_here = |way: &Way| (way.from, way.reach) == (place.pose, reach);
         if known.is_none_or(|way| {
             let changed = way.structures != structures || way.closed != closed;
-            (way.from, way.reach) != (place.pose, reach) || changed && !looked.get()
+            !from_here(way) || changed && !looked.get()
         }) {
-            let counts = |label: &str| {
-                let its = objective_of(label);
-                !closed.iter().any(|need| Some(need.objective) == its)
-            };
             let plan = self.plan_road(vehicle, road);
             // One that is refused outright takes no time.
             looked.set(looked.get() || plan.is_ok());
-            let drive = plan.ok().map(|(_, drive)| drive);
-            let clear = |drive: &Drive| self.is_way_clear(drive, road, &place, counts);
-            let drive = drive.filter(clear);
+            let drive = plan.map_err(Refusal::of_start).and_then(|(_, drive)| {
+                let counts = its_gates_are_open(&closed);
+                self.is_way_clear(&drive, road, &place, counts)?;
+                Ok(drive)
+            });
+            let known = ways.remove(&which).filter(from_here);
             let way = Way {
                 from: place.pose,
                 reach,
                 structures,
                 closed,
                 drive,
+                back: known.map_or(Back::NotAsked, |way| way.back.after_a_change()),
             };
             ways.insert(which, way);
         }
-        let way = &ways[&which];
-        way.drive
-            .as_ref()
-            .is_some_and(|drive| self.is_free(vehicle, drive))
+        let way = ways.get_mut(&which).ok_or(Refusal::TooFar)?;
+        Ok(read(way))
+    }
+
+    /// Look on for one vehicle that needs a place farther back, if nothing has
+    /// been looked at in this tick.
+    pub(super) fn look_for_places_behind(&self) {
+        let Ways { known, looked, .. } = &self.bot_vehicles.ways;
+        if looked.get() {
+            return;
+        }
+        let mut known = known.borrow_mut();
+        let mut ways = known.iter_mut();
+        let Some((&(vehicle, goal, alternative), way)) =
+            ways.find(|(_, way)| way.back.is_looked_for())
+        else {
+            return;
+        };
+        let mut roads = self
+            .vehicle_routes
+            .iter()
+            .flat_map(|all| all.to(vehicle, goal));
+        let road = roads.find(|road| road.alternative == alternative);
+        let runtime = self.ground_runtime.as_ref();
+        let pose = runtime.and_then(|all| Some(all.get(vehicle)?.pose));
+        let Some(road) = road.filter(|_| pose == Some(way.from)) else {
+            way.back = Back::NotAsked;
+            return;
+        };
+        looked.set(self.look_behind(road, way));
     }
 
     pub(super) fn place_on(&self, vehicle: u16, road: &Route) -> Option<Place> {
-        let track = self.track(road).ok()?;
+        self.place_along(vehicle, self.track(road).ok()?)
+    }
+
+    pub(super) fn place_along(&self, vehicle: u16, track: Arc<Track>) -> Option<Place> {
         let pose = self.ground_runtime.as_ref()?.get(vehicle)?.pose;
         let (from, off) = track.nearest(ground_under(pose));
         Some(Place {
@@ -150,18 +238,40 @@ impl<W: Write> Engine<W> {
         road: &Route,
         place: &Place,
         counts: impl Fn(&str) -> bool,
-    ) -> bool {
-        let (level, mut work) = (self.level(), WAY_WORK);
-        let half_length = road.half_extents[1];
+    ) -> Result<(), Refusal> {
+        if place.off <= ON_THE_LINE_M {
+            return self.nothing_placed_ahead(drive, road, &counts, &mut { WAY_WORK });
+        }
+        self.is_way_over_clear(drive, road, place, counts)
+    }
+
+    fn nothing_placed_ahead(
+        &self,
+        drive: &Drive,
+        road: &Route,
+        counts: impl Fn(&str) -> bool,
+        work: &mut usize,
+    ) -> Result<(), Refusal> {
         let from = drive.along();
         let ahead = [from, from + FREE_AHEAD_M];
-        let structure = level.structure_ahead(drive, half_length, ahead, &counts, &mut work);
-        if !matches!(structure, Ok(None)) {
-            return false;
-        }
-        if place.off <= ON_THE_LINE_M {
-            return true;
-        }
+        let half_length = road.half_extents[1];
+        let level = self.level();
+        let structure = level.structure_ahead(drive, half_length, ahead, counts, work);
+        matches!(structure, Ok(None))
+            .then_some(())
+            .ok_or(Refusal::Structure)
+    }
+
+    /// The same for one on the line too, whose nose may be off it.
+    pub(super) fn is_way_over_clear(
+        &self,
+        drive: &Drive,
+        road: &Route,
+        place: &Place,
+        counts: impl Fn(&str) -> bool,
+    ) -> Result<(), Refusal> {
+        let (level, mut work) = (self.level(), WAY_WORK);
+        self.nothing_placed_ahead(drive, road, &counts, &mut work)?;
         let floor = ground_under(place.pose)[1];
         let points = |[left, right, rear_right, rear_left]: road::Outline| {
             let middle = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
@@ -174,26 +284,18 @@ impl<W: Write> Engine<W> {
             Some([at[0], ground.ok()??, at[1]])
         };
         // A nose that is off comes round somewhere between these two.
-        [false, true].into_iter().all(|late| {
+        for late in [false, true] {
             let mut looks = drive.way_over(late, LOOK_EVERY_M);
-            let Some(first) = looks.next().flatten() else {
-                return false;
-            };
-            let Some(mut near) = all(points(first).map(|at| stand(at, floor))) else {
-                return false;
-            };
+            let first = looks.next().flatten().ok_or(Refusal::FacesAway)?;
+            let near = points(first).map(|at| stand(at, floor));
+            let mut near = all(near).ok_or(Refusal::Ground)?;
             for look in looks {
-                let Some(at) = look.map(points) else {
-                    return false;
-                };
+                let at = look.map(points).ok_or(Refusal::FacesAway)?;
                 let next = std::array::from_fn(|n| stand(at[n], near[n][1]));
-                let Some(far) = all(next) else {
-                    return false;
-                };
-                let steep = near.iter().zip(&far).any(|(a, b)| {
-                    let way = (a[0] - b[0]).hypot(a[2] - b[2]);
-                    (a[1] - b[1]).abs() > STEEPEST * way + LEDGE_M
-                });
+                let far = all(next).ok_or(Refusal::Ground)?;
+                if near.iter().zip(&far).any(|(a, b)| is_steep(*a, *b)) {
+                    return Err(Refusal::Ground);
+                }
                 // What each point passes, and what is inside the body.
                 let [left, front, right, rear_right, rear_left, centre] = far;
                 let passed = near.into_iter().zip(far);
@@ -204,18 +306,48 @@ impl<W: Write> Engine<W> {
                     (left, rear_right),
                     (right, rear_left),
                 ];
-                let hits = |(a, b)| level.hits(a, b, &counts);
-                if steep || passed.chain(inside).any(hits) {
-                    return false;
+                for (a, b) in passed.chain(inside) {
+                    level.is_open(a, b, &counts)?;
                 }
                 near = far;
             }
-            true
-        })
+        }
+        Ok(())
     }
 }
 
-fn all<T: Copy, const N: usize>(of: [Option<T>; N]) -> Option<[T; N]> {
+/// Whether the ground rises or falls too much between two points.
+pub(super) fn is_steep(a: [f64; 3], b: [f64; 3]) -> bool {
+    let way = (a[0] - b[0]).hypot(a[2] - b[2]);
+    (a[1] - b[1]).abs() > STEEPEST * way + LEDGE_M
+}
+
+/// Which structures count for a road on which this is closed: all but those of
+/// its own needs.
+pub(super) fn its_gates_are_open(closed: &[Need]) -> impl Fn(&str) -> bool + '_ {
+    |label| {
+        let its = objective_of(label);
+        !closed.iter().any(|need| Some(need.objective) == its)
+    }
+}
+
+impl road::Level<'_> {
+    /// Whether nothing solid is between two points on the ground, or what is.
+    pub(super) fn is_open(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        counts: impl Fn(&str) -> bool,
+    ) -> Result<(), Refusal> {
+        match self.met(from, to, counts).as_deref() {
+            None => Ok(()),
+            Some(road::MAP) => Err(Refusal::Map),
+            Some(_) => Err(Refusal::Structure),
+        }
+    }
+}
+
+pub(super) fn all<T: Copy, const N: usize>(of: [Option<T>; N]) -> Option<[T; N]> {
     let first = of[0]?;
     let mut found = [first; N];
     for (to, from) in found.iter_mut().zip(of) {

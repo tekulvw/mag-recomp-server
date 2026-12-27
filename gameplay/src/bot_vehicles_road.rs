@@ -45,6 +45,9 @@ const BRAKES_WITHIN_M: f64 = 11.;
 /// A look that couldn't be finished. What is there is unknown.
 pub(super) const NOT_LOOKED: &str = "vehicle_look_out_of_work";
 
+/// What [`Level::crossed`] calls the map.
+pub(super) const MAP: &str = "map";
+
 /// The map and the structures that stand on it now.
 #[derive(Clone, Copy)]
 pub(super) struct Level<'a> {
@@ -111,7 +114,7 @@ impl Level<'_> {
         let map = self.map.and_then(|map| {
             let mut work = GATE_WORK;
             let hit = map.raycast_segment_bounded(start, end, &mut work).ok()?;
-            hit.nearest.map(|hit| ("map".to_owned(), hit.position))
+            hit.nearest.map(|hit| (MAP.to_owned(), hit.position))
         });
         let placed = self.structures.and_then(|structures| {
             let mut work = GATE_WORK;
@@ -164,12 +167,18 @@ impl Level<'_> {
         Ok(None)
     }
 
-    /// Whether the map or a structure is between two points on the ground, at the
-    /// heights where the front meets things. Only structures that `counts`.
-    pub fn hits(&self, from: [f64; 3], to: [f64; 3], counts: impl Fn(&str) -> bool) -> bool {
-        HEIGHTS_M.iter().any(|height| {
+    /// The map or a structure between two points on the ground, at the heights
+    /// where the front meets things. Only structures that `counts`.
+    pub fn met(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        counts: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        HEIGHTS_M.iter().find_map(|height| {
             let [start, end] = [from, to].map(|[x, y, z]| [x, y + height, z]);
-            start != end && !self.crossed(start, end, &counts).is_empty()
+            let met = (start != end).then(|| self.crossed(start, end, &counts));
+            met?.into_iter().next().map(|(what, _)| what)
         })
     }
 

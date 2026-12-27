@@ -373,6 +373,7 @@ impl<W: Write> Engine<W> {
         if looks {
             self.ask_for_roads(now, wall)?;
         }
+        self.look_for_places_behind();
         Ok(())
     }
 
@@ -556,6 +557,9 @@ impl<W: Write> Engine<W> {
             self.set_off(crew, now, wall)?;
         }
         if let Some(reason) = self.is_stuck(crew, !left && !boarding, now) {
+            if crew.closed_by == Some(OFF_THE_ROAD) {
+                self.tell_no_way_back(crew.vehicle, crew.goal, now, wall)?;
+            }
             self.give_up(crew.vehicle, reason, now, wall)?;
             crew.wanted = false;
         }

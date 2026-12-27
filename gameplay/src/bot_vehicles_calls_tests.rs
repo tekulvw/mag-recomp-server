@@ -9,6 +9,8 @@ use crate::{
     replication::InventoryItem,
 };
 
+#[path = "bot_vehicles_back_first_tests.rs"]
+mod back_first;
 #[path = "bot_vehicles_boarding_tests.rs"]
 mod boarding;
 

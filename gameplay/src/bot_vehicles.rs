@@ -47,6 +47,8 @@ mod apcs;
 mod aside;
 #[path = "bot_vehicles_assault.rs"]
 mod assault;
+#[path = "bot_vehicles_back_first.rs"]
+mod back_first;
 #[path = "bot_vehicles_blocked.rs"]
 mod blocked;
 #[path = "bot_vehicles_breaches.rs"]
@@ -173,6 +175,8 @@ pub(crate) struct Trip {
     ends: Option<&'static str>,
     /// It only goes back to where another road parts from this one.
     backs_out: bool,
+    /// So far straight back from beside the road, instead of along the road.
+    straight_back_m: Option<f64>,
     /// What has stopped it and isn't being cleared away.
     blocked: Option<blocked::Blocked>,
     /// The APC that is to leave its road it waited for last, and since when.
@@ -382,6 +386,9 @@ impl<W: Write> Engine<W> {
         if trip.backs_out {
             record["backs_out_to"] = json!(route.name);
         }
+        if let Some(metres) = trip.straight_back_m {
+            record["straight_back_m"] = json!(rounded(metres));
+        }
         // A vehicle that is turned round here has a wrong rotation or road.
         let [_, front, rear, _] = trip.drive.outline(start);
         let (track, start) = (trip.drive.track(), start.max(0.));
@@ -426,6 +433,16 @@ impl<W: Write> Engine<W> {
         if route.vehicle != vehicle {
             return Err("route_of_another_vehicle");
         }
+        self.plan_along(vehicle, route, self.track(route)?)
+    }
+
+    /// The same along any line, for the body `route` was prepared for.
+    fn plan_along(
+        &self,
+        vehicle: u16,
+        route: &Route,
+        track: Arc<Track>,
+    ) -> Result<(Key, Drive), &'static str> {
         let current = self
             .ground_runtime
             .as_ref()
@@ -434,7 +451,7 @@ impl<W: Write> Engine<W> {
         if !self.ground_vehicle_is_operational(vehicle) {
             return Err("vehicle_not_operational");
         }
-        let drive = Drive::start(self.track(route)?, body(route), current.pose)?;
+        let drive = Drive::start(track, body(route), current.pose)?;
         Ok((current.key, drive))
     }
 
@@ -455,7 +472,12 @@ impl<W: Write> Engine<W> {
             .ok_or("bot_not_at_the_wheel")?;
         let way_out = self.way_out(vehicle, route);
         let route = way_out.as_ref().map_or(route, |out| &out.by);
-        let (key, mut drive) = self.plan_road(vehicle, route)?;
+        let straight = way_out.as_ref().filter(|out| out.straight.is_some());
+        let straight_back_m = straight.map(|out| out.metres);
+        let (key, mut drive) = match &way_out {
+            Some(out) => self.plan_back(vehicle, out)?,
+            None => self.plan_road(vehicle, route)?,
+        };
         if let Some(out) = &way_out {
             drive.back_up(out.metres);
         }
@@ -475,6 +497,7 @@ impl<W: Write> Engine<W> {
             held_since: None,
             ends: None,
             backs_out: way_out.is_some(),
+            straight_back_m,
             blocked: None,
             stood_for: None,
             asked: None,

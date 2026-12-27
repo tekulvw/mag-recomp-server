@@ -254,6 +254,12 @@ impl<W: Write> Engine<W> {
         Some(goal)
     }
 
+    /// The post one without a goal would have if it could get onto its road.
+    fn goal_out_of_reach(&self, vehicle: u16, squad: u16) -> Option<Goal> {
+        let assaults = self.apcs_assault();
+        assaults.then(|| self.assault_goal_wherever_it_is(vehicle, squad))?
+    }
+
     /// The roads of a vehicle in the order it tries them: the main one first. An
     /// APC goes round those parked on its main road while they still are, and
     /// takes one with a vehicle across it last. In Domination it has only those
@@ -461,7 +467,8 @@ impl<W: Write> Engine<W> {
                 continue;
             }
             let goal = self.apc_goal(index);
-            let called = goal.is_some() && self.player_calls(vehicle, squad, now);
+            let calls = self.player_calls(vehicle, squad, now);
+            let called = goal.is_some() && calls;
             // Whoever stands by for a player aboard gives them their time first.
             let waits = !called && self.waits_for_a_rider(index, squad);
             let rides = goal.is_some_and(|goal| {
@@ -470,6 +477,9 @@ impl<W: Write> Engine<W> {
                     && self.gets_on(index, goal, WORTH_M)
             });
             let Some(goal) = goal.filter(|_| rides) else {
+                if calls && let Some(goal) = goal.or_else(|| self.goal_out_of_reach(index, squad)) {
+                    self.tell_no_way_back(vehicle, goal, now, wall)?;
+                }
                 self.standby_not_needed(index, squad, now, wall)?;
                 continue;
             };

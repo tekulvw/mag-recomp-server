@@ -588,8 +588,19 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   turns a little more for each metre. What lies between the two is not looked at: beside all prepared
   roads the body gets at most 0.5 m outside the places looked at and those on the road. From farther
   than 12 m it comes over more steeply, by 1 m in 2 instead of 1 m in 5. A shut gate of that road does
-  not count: the crew waits there until it is broken. Otherwise bots leave it alone. If a player has
-  the wheel of a vehicle that was left, bots take it again afterwards.
+  not count: the crew waits there until it is broken. If a player has the wheel of a vehicle that was
+  left, bots take it again afterwards.
+- If the way forward is not clear from there, it first backs up straight, at walking pace and without
+  turning, to the nearest place from which it is; places are looked at every metre, 15 m back at most.
+  Going back stops 1.5 m short of anything solid behind it, of missing ground and of ground too steep
+  for the way over. On its way back it waits for teammates behind it, as every vehicle that backs up
+  does. One place is looked at in a tick, so the answer may take a few seconds for an APC with several
+  roads. A vehicle that stands on a road of its own, within 3 m and with its nose the way that goes,
+  does not do this. Neither does one whose way forward is only blocked by another vehicle.
+- If there is no such place on any of its roads, its crew gets out at once instead of after 30 seconds,
+  nobody is called while it stands there, and a `no_way_back` record says why. One whose nose is more
+  than 100 degrees off the road is almost always such a case: bots don't turn a vehicle round. As soon
+  as it has been moved, it is looked at anew.
 
 ### Bots drive their squad's APC
 
@@ -776,6 +787,7 @@ In the records, `bot_vehicle_crew` has an `event`:
 | `road` | `closed_by` is what closes its main road, or `null` |
 | `refused` | a bot could not change its seat; `code` says why |
 | `steps_aside` | a bot on foot is sent out of the vehicle's way |
+| `no_way_back` | a player left the vehicle beside its roads, and it can get onto none of them, not even by backing up; once for each place, when its crew gets out or when a player waits in it for a driver. `roads` has for each a `route`, `why` and, if the ground behind was looked at, `room_behind_m`, how far it could go back. `why` is what is in the way forward from where it stands: `too_far`, `faces_away`, `road_ends_too_soon` (before it would be on it), `ground` (none, or too steep), `map`, `structure` or `vehicle` |
 | `gives_up` | bots leave the vehicle for at least `for_ms`; `reason` is `blocked`, `off_the_road`, `on_its_side`, `no_ground`, `cannot_start` or `gives_turn` |
 | `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone`, `not_needed` or that of `gives_up`; for a squad's APC also `arrived`, `no_road_to_post`, `left_to_players` (its head start) or `nobody_near` |
 
@@ -843,12 +855,12 @@ In the records, `bot_drive` has a `state`:
 
 | `state` | |
 |---|---|
-| `started` | with `length_m`, `closed_by` (the first objective on the road whose gate or bridge is not as it must be, or `null`) and `off_the_line_deg`, how far the vehicle is turned from the road; `backs_out_to` is the road it goes back for, if it only goes back on this one |
+| `started` | with `length_m`, `closed_by` (the first objective on the road whose gate or bridge is not as it must be, or `null`) and `off_the_line_deg`, how far the vehicle is turned from the road; `backs_out_to` is the road it goes back for, if it only goes back on this one, and `straight_back_m` how far, if it goes straight back from beside that road first |
 | `waiting` | `waits.for` is `road` (`waits.index` is the objective, `null` for a structure without one), `vehicle`, `teammate`, `player` (slowing for one), `boarding`, or `delivery` (at the end of its road and not delivered yet) |
 | `moving` | nothing holds it any more |
 | `backs_up` | it goes back `metres`, because of what `waits` names |
 | `other_road` | it goes on along `next_route` |
-| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `new_post`, `backed_out` (it is back where another road parts), `no_road_to_post`, `vehicle_gone`, `blocked`, `no_ground`, `stopped` or `match_ended` |
+| `ended` | `reason` is `delivered`, `arrived` (a road that leads elsewhere), `player_took_wheel`, `driver_gone`, `driver_called`, `new_post`, `backed_out` (it is back where another road parts, or where it can get onto its road from), `no_road_to_post`, `vehicle_gone`, `blocked`, `no_ground`, `stopped` or `match_ended` |
 | `refused` | it could not start; `reason` says why |
 
 All have `vehicle_index`, `generation`, `driver`, `driver_generation`, `route`, `why`

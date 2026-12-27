@@ -407,7 +407,7 @@ impl<W: Write> Engine<W> {
         let place = self.place_on(vehicle, road)?;
         let (_, drive) = self.plan_road(vehicle, road).ok()?;
         let clear = self.is_way_clear(&drive, road, &place, |_| true);
-        (clear && self.is_free(vehicle, &drive)).then_some(drive)
+        (clear.is_ok() && self.is_free(vehicle, &drive)).then_some(drive)
     }
 
     /// How far a trip can go back on the road it came on, so that it stays
@@ -462,6 +462,8 @@ impl<W: Write> Engine<W> {
             _ => "blocked",
         };
         let patience = match crew.closed_by {
+            // Nothing about that changes while it stands there.
+            Some(OFF_THE_ROAD) if self.no_way_back(index, crew.goal).is_some() => Duration::ZERO,
             Some(Wait::Vehicle(ahead)) if crew.squad.is_some() && self.is_driven(ahead) => {
                 apcs::QUEUES_FOR
             }

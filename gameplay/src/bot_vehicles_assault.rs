@@ -82,11 +82,27 @@ impl<W: Write> Engine<W> {
 
     /// Where the bots of `squad` take its APC now.
     pub(super) fn assault_goal(&self, vehicle: u16, squad: u16) -> Option<Goal> {
-        let routes = self.vehicle_routes.as_ref()?;
-        let leads = |road: &&Arc<Route>| self.leads_on(vehicle, road);
         // Under way a road out of reach still counts: `follow_post` rides on then.
         let drives = self.bot_vehicles.trips.contains_key(&vehicle);
-        let reaches = |road: &&Arc<Route>| drives || self.gets_onto(vehicle, road);
+        self.assault_goal_if(vehicle, squad, |road| {
+            drives || self.gets_onto(vehicle, road)
+        })
+    }
+
+    /// Where it would send one that could get onto each of its roads.
+    pub(super) fn assault_goal_wherever_it_is(&self, vehicle: u16, squad: u16) -> Option<Goal> {
+        self.assault_goal_if(vehicle, squad, |_| true)
+    }
+
+    /// The same with only the roads to posts that it `reaches`.
+    fn assault_goal_if(
+        &self,
+        vehicle: u16,
+        squad: u16,
+        reaches: impl Fn(&Arc<Route>) -> bool,
+    ) -> Option<Goal> {
+        let routes = self.vehicle_routes.as_ref()?;
+        let leads = |road: &&Arc<Route>| self.leads_on(vehicle, road);
         let line = || {
             let mut roads = routes.to(vehicle, Goal::BunkerLine);
             roads.find(leads).map(|road| road.goal)
@@ -96,7 +112,7 @@ impl<W: Write> Engine<W> {
         if self.follows_order(squad) {
             let ordered = Goal::Objective(own?);
             let mut roads = routes.to(vehicle, ordered).filter(leads);
-            if roads.any(|road| reaches(&road)) {
+            if roads.any(&reaches) {
                 return Some(ordered);
             }
             let on_the_way =
@@ -126,6 +142,8 @@ impl<W: Write> Engine<W> {
         let mut open: Vec<_> = open.collect();
         open.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut best = open.into_iter().map(|(.., road)| road);
-        best.find(reaches).map(|road| road.goal).or_else(line)
+        best.find(|road| reaches(road))
+            .map(|road| road.goal)
+            .or_else(line)
     }
 }
