@@ -190,9 +190,8 @@ After **every** committed state change of A, B or C, the server re-evaluates:
   may the third team, which then takes it over
   ([Stopping a capture](#stopping-a-capture)).
 - **When another team T completes the capture of D:**
-  1. T's points drop by **30 at once** (a one-time bonus of progress for the
-     team that broke the hold). **(inferred: the recipient is the capturing
-     team; see Q4.)**
+  1. H's points drop by **30 at once** (progress for the team that held D
+     and lost it). **(inferred: the recipient is the former holder; see Q4.)**
   2. A, B and C return to *Neutral* with no owner.
   3. D returns to *Locked*. **(inferred)** D's owner byte keeps the last
      owner while locked, which the client does not show (see Q6).
@@ -393,7 +392,8 @@ messages the server already writes, with a third team in them.
     one set, it offers "deactivate" on an owned point to the owner alone.
     Without one, it offers it to every team but the actor's.
   - **Actor**: during a capture, the capturing character; while it is being
-    stopped, the character stopping it. The client names
+    stopped, the character stopping it; none (`0xFFFF`) for a point locked by
+    another point's capture. The client names
     the attacker of its banners from the actor's team when the actor is set
     and differs from the owner; otherwise it assumes two teams
     ((owner + 1) & 1), which named the wrong team (and showed "Securing" to
@@ -407,11 +407,20 @@ messages the server already writes, with a third team in them.
   Locked (9) takes a two-team colour from objective field 6 bit 7; Neutral
   (13) is neutral. The "Securing X" banners exist only on Activated (3) and
   "Secured X" only on Deactivated (1) (or Completed, with the roles
-  swapped). The client applies the state, then the owner, then the
-  controller, so a banner raised on a state change sees the previous owner
-  and controller. It also walks through the states between two updates (3 to 1
-  goes by way of 4). Entering 3 from 4 raises no "Securing", and going from 2
-  back to 1 no "Secured".
+  swapped). The client stores an update's owner and controller before it changes the state, so a banner
+  sees the **new** owner. It walks to the new state one step at a time and
+  enters every state on the way (3 to 1 goes by way of 4). Entering 3 from 4
+  raises no "Securing", and going from 2 back to 1 no "Secured".
+- **Banners when a point locks.** From Neutral (13) or Deactivated (1) the
+  walk to Locked (9) passes 2, 3 and 7, and from Activated (3) it passes 7.
+  On a point without an owner the actor's team chooses the text, so a lock
+  that still names an old actor shows "Securing X" with nobody there. A
+  running banner also blocks others of the same priority. Without an actor
+  (`0xFFFF`) these steps are silent. So when a team escalates, only the point
+  whose capture caused it keeps its actor; the other two and D are sent
+  without one, and D opens without one. The reset after D's capture needs no
+  such change: 9 to 13 raises no banner, and D itself has just changed hands.
+  Read in the client; not yet seen in a match.
 - **The progress bar.** The client starts it on entering Activating (2) or
   Deactivating (4), only for the player who is the actor. It runs to the
   expiration time in 2 and the deactivation time in 4, so both states must be
@@ -431,7 +440,7 @@ messages the server already writes, with a third team in them.
   | The capturer's hold given up | the state before it: Neutral (13), or held for the owner |
   | The capture completes | first Activated (3) already owned and controlled by the new holder, then the held state in the next update |
   | Owned (captured, defended, preheld, or D opened for its holder) | Deactivated (1), the holder, the holder |
-  | Locked (A-C in the primary phase, D while closed) | Locked (9), owner and controller kept; field 6 = 0 |
+  | Locked (A-C in the primary phase, D while closed) | Locked (9), owner and controller kept; field 6 = 0; actor = the capturer whose capture caused the lock, otherwise none |
 
   `MAG_GAMEPLAY_V212_ESC_HELD_STATE=7` sends a hold after a capture (and the
   prehold) as Completed (7) instead, the earlier behaviour. The completing
@@ -467,7 +476,7 @@ messages the server already writes, with a third team in them.
 |---|---|---|
 | I1 | The faction of each away team (teams 0 and 2) | the level names only its home side, team 1; the away order is the served profile's choice, and the client keeps factions per slot |
 | I2 | A team captures an enemy-owned point directly | the data counts a point for its owner in both owned states; the 2.12 server rules allow it from Deactivated |
-| I3 | The one-time −30 goes to the team that captured D | the reset runs on D's capture and names D's owner at that moment, which a capture sets to the capturer |
+| I3 | The one-time −30 goes to the team that held D and lost it | the reset names D's owner as the rule runs; the client reading takes that to be the team from before the capture |
 | I4 | D keeps its last owner while locked | the reset clears the sub-objectives' owners, not D's |
 | I5 | An unchanged bleed rate keeps its interval | the data re-states every rate on every evaluation; restarting would starve slow teams |
 | I6 | A rate change 15 → 30 starts a fresh interval | consistent with I5 and the existing score clock |

@@ -1044,9 +1044,13 @@ fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
         let (row, f6) = *updates[2].iter().find(|(r, _)| r.0 == index).unwrap();
         assert_eq!((row.1, f6), (locked, Some(0)), "{row:?}");
     }
+    // Only B, whose capture caused the lock, names its capturer: a client
+    // shows no banner for a point locked without an actor.
+    let actor = |index| updates[2].iter().find(|(r, _)| r.0 == index).unwrap().0.2;
+    assert_eq!([1, 2, 3, 4].map(actor), [NO_ACTOR, 0, NO_ACTOR, NO_ACTOR]);
     assert_eq!(
         updates[2].iter().find(|(r, _)| r.0 == 1).unwrap().0,
-        (1, locked, 0, 0, 0)
+        (1, locked, NO_ACTOR, 0, 0)
     );
     assert!(matches!(
         engine.escalation.as_ref().unwrap().game().phase(),
