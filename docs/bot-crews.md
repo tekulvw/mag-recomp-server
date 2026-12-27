@@ -558,11 +558,12 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 - One a player left beside its road is driven on if it is within 30 m of it, its nose is less than
   100 degrees off the road and the way back is clear. The ground, the walls and the structures are
   looked at all the way until it is on the road: no corner of the body moves more than 1 m from one
-  look to the next. That is done twice, for a nose that comes round as soon as it can and for one
-  that does as late as it can. From farther than 12 m it comes over more steeply, by 1 m in 2 instead
-  of 1 m in 5. A shut gate of that road does not count: the crew waits there until it is broken.
-  Otherwise bots leave it alone. If a player has the wheel of a vehicle that was left, bots
-  take it again afterwards.
+  look to the next. That is done twice, for a nose that comes round as soon as at the slowest it
+  drives and for one that does as late as at full speed. What lies between the two is not looked at:
+  on all prepared roads the body gets at most 0.5 m outside the places looked at. From farther than
+  12 m it comes over more steeply, by 1 m in 2 instead of 1 m in 5. A shut gate of that road does
+  not count: the crew waits there until it is broken. Otherwise bots leave it alone. If a player has
+  the wheel of a vehicle that was left, bots take it again afterwards.
 
 ### Bots drive their squad's APC
 
@@ -647,7 +648,8 @@ seats, and bots leave them alone.
 - **Back from the bunker.** The roads to the bunker line end tens of metres from every other road.
   An APC at the end of one goes back along it at walking pace, up to 120 m, to where the road it
   wants parts from it, and sets off again from there. It stops for whoever is behind it. It does not
-  set off while a vehicle or a structure stands within the first 20 m behind it. If the way back
+  set off while a vehicle or a structure stands within the first 20 m behind it. While that is a
+  structure, or a vehicle nobody drives or is about to drive, no crew is called. If the way back
   stays blocked for 30 seconds, the crew gets out, as for any blockage, and none comes back before
   those metres are free. Of two APCs behind each other the rear one leaves first. The road counts as
   open only if everything on it is from that place on.
@@ -925,5 +927,6 @@ line later on. Six times an APC went back from the end of such a road for anothe
 Nobody was run over by their own side, and no APC with a crew stood for more than 22 s.
 
 In all these matches `bots.vehicles` cost at most 0.68 ms in the 99th percentile on the Interdiction
-maps and 0.24 ms on the Domination maps. Single ticks cost up to 5 ms, one 6.4 ms: one long walk is
-planned in one piece.
+maps and 0.24 ms on the Domination maps. Single ticks cost up to 6.4 ms, because one long walk is
+planned in one piece. One tick took 10.2 ms: such a walk and a look at the way back to a road came
+together, while a test suite ran beside the match.

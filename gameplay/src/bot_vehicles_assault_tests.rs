@@ -611,16 +611,29 @@ fn nobody_takes_a_ride_that_is_slower_by_far_than_walking() {
 }
 
 #[test]
+fn nobody_is_called_to_an_apc_with_a_vehicle_parked_behind_it() {
+    let (mut engine, _) = at_the_end_of_the_line(130., Completed);
+    let across = turned([0., 1., 0.], 135.);
+    bring(&mut engine, THEIRS, [138., 3., 108.], across);
+    run(&mut engine, START_MS, START_MS + 60_000, |engine, _| {
+        assert_eq!(calls(engine, OURS), 0);
+    });
+    // Whoever is in it can move it.
+    let own = engine.active.as_mut().unwrap();
+    own.ground_seat = Some(in_seat(THEIRS, WHEEL));
+    until(&mut engine, START_MS + 60_000, 5000, |engine| {
+        calls(engine, OURS) == 1
+    });
+}
+
+#[test]
 fn nobody_sits_for_long_in_an_apc_that_cannot_go_back() {
     let (mut engine, bots) = at_the_end_of_the_line(130., Completed);
-    // Right across the way back.
-    bring(
-        &mut engine,
-        THEIRS,
-        [138., 3., 108.],
-        turned([0., 1., 0.], 135.),
-    );
     let now = until(&mut engine, START_MS, 20_000, has(2));
+    // Somebody drives right across the way back and stops there.
+    let across = turned([0., 1., 0.], 135.);
+    bring(&mut engine, THEIRS, [138., 3., 108.], across);
+    engine.active.as_mut().unwrap().ground_seat = Some(in_seat(THEIRS, WHEEL));
     let now = until(&mut engine, now, 60_000, has(0));
     assert_eq!(over(&engine, OURS), ["blocked"]);
     // It kept off what is behind it.

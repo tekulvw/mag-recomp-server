@@ -173,7 +173,7 @@ impl<W: Write> Engine<W> {
             let ground = level.ground([at[0], y, at[1]], &counts, &mut work);
             Some([at[0], ground.ok()??, at[1]])
         };
-        // A nose that is off comes round between as soon and as late as it can.
+        // A nose that is off comes round somewhere between these two.
         [false, true].into_iter().all(|late| {
             let mut looks = drive.way_over(late, LOOK_EVERY_M);
             let Some(first) = looks.next().flatten() else {

@@ -744,8 +744,10 @@ impl Drive {
     /// corner moves more than `most` metres from one to the next. That is counted
     /// on the way itself: `outline` jumps by many metres where the way cuts
     /// across a bend. A nose that is off comes round as late as at full speed if
-    /// it is to be `late`, else as soon as it can. The last is `None` if the
-    /// vehicle would have to turn on the spot.
+    /// it is to be `late`, else as soon as at the slowest it drives. The real one
+    /// comes round between the two: no part of the body gets more than about half
+    /// a metre outside all these places. The last is `None` if the vehicle would
+    /// have to turn on the spot.
     pub(crate) fn way_over(
         &self,
         late: bool,
@@ -771,12 +773,14 @@ impl Drive {
             }
             loop {
                 let on = self.facing(s + far);
-                let off = if late {
-                    let off = wrap(off - wrap(on - self.facing(s)));
-                    faded(off, comes_round(off) * far)
+                // The nose keeps where it points while the way turns under it.
+                let off = wrap(off - wrap(on - self.facing(s)));
+                let turns = if late {
+                    comes_round(off)
                 } else {
-                    faded(off, TURNS_PER_METRE * far)
+                    TURNS_PER_METRE / CORNER_MPS
                 };
+                let off = faded(off, turns * far);
                 let next = self.body_with(s + far, on + off);
                 let corners = body.iter().zip(&next);
                 let moved = corners.map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]));

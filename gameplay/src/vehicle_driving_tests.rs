@@ -1532,27 +1532,35 @@ fn drive_line(points: &Arc<[[f64; 3]]>, body: Body, turned_by: f64, stops: bool)
 
 type Corners = [[f64; 2]; 4];
 
-/// The farthest a corner is from the same one of another body, or from where that
-/// goes in a straight line to a third.
-fn apart(at: &Corners, from: &Corners, to: &Corners) -> f64 {
-    let corners = at.iter().zip(from.iter().zip(to));
-    let off = corners.map(|(at, (from, to))| {
-        let way = [to[0] - from[0], to[1] - from[1]];
-        let gone = [at[0] - from[0], at[1] - from[1]];
-        let long = way[0].powi(2) + way[1].powi(2);
-        let part = if long > 0. {
-            ((gone[0] * way[0] + gone[1] * way[1]) / long).clamp(0., 1.)
-        } else {
-            0.
-        };
-        (gone[0] - way[0] * part).hypot(gone[1] - way[1] * part)
+/// The most a corner of one body is from the same one of another.
+fn moved(from: &Corners, to: &Corners) -> f64 {
+    let corners = from.iter().zip(to);
+    let moved = corners.map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]));
+    moved.fold(0., f64::max)
+}
+
+/// How far any part of a body is outside all of these.
+fn outside(body: &Corners, all: &[&Corners]) -> f64 {
+    const PARTS: usize = 8;
+    let edges = (0..4).map(|n| [body[n], body[(n + 1) % 4]]);
+    let points = edges.flat_map(|[a, b]| {
+        (0..PARTS).map(move |n| {
+            let part = n as f64 / PARTS as f64;
+            [0, 1].map(|axis| a[axis] + (b[axis] - a[axis]) * part)
+        })
     });
-    off.fold(0., f64::max)
+    let far = points.map(|point| {
+        let gaps = all
+            .iter()
+            .map(|one| crate::vehicle_contacts::gap(one, point));
+        gaps.fold(f64::INFINITY, f64::min)
+    });
+    far.fold(0., f64::max)
 }
 
 /// How well the places looked at on the way over to a line cover it: the most a
-/// corner moves between two, how far the last is off the line, and how far the
-/// body gets from all of them when it drives there at full speed.
+/// corner moves between two, how far the last is off the line, and how far any
+/// part of the body gets outside all of them when it drives there.
 #[derive(Debug, Default)]
 struct Covered {
     looks: usize,
@@ -1562,10 +1570,10 @@ struct Covered {
 }
 
 impl Covered {
-    /// Between the soonest and the latest its nose comes round it can be so far
-    /// from both.
+    /// What is between the soonest and the latest its nose comes round is not
+    /// looked at.
     fn is_good(&self, strays: f64) -> bool {
-        self.gap <= 1. + 1e-9 && self.ends_off < 0.6 && self.strays < strays
+        self.gap <= 1. + 1e-9 && self.ends_off < 0.6 && self.strays <= strays
     }
 }
 
@@ -1579,14 +1587,15 @@ fn covered(line: &Arc<Track>, body: Body, from: Pose) -> Result<Covered, &'stati
     for places in &ways {
         covered.looks += places.len();
         for pair in places.windows(2) {
-            covered.gap = covered.gap.max(apart(&pair[1], &pair[0], &pair[0]));
+            covered.gap = covered.gap.max(moved(&pair[0], &pair[1]));
         }
         let end = places[places.len() - 1];
         let middle = [0, 1].map(|axis| (end[0][axis] + end[2][axis]) / 2.);
-        let flat = |[x, _, z]: [f64; 3]| [[x, z]; 4];
-        let pieces = line.points.windows(2);
-        let off = pieces.map(|ends| apart(&[middle; 4], &flat(ends[0]), &flat(ends[1])));
-        covered.ends_off = covered.ends_off.max(off.fold(f64::INFINITY, f64::min));
+        let pieces = line.points.windows(2).map(|ends| {
+            let [a, b] = [0, 1].map(|n: usize| [ends[n][0], ends[n][2]]);
+            crate::vehicle_contacts::gap(&[a, b, b, a], middle)
+        });
+        covered.ends_off = covered.ends_off.max(pieces.fold(f64::INFINITY, f64::min));
     }
     let over = drive.from + drive.off[0].hypot(drive.off[2]) * drive.run_in;
     let mut last = [0; 2];
@@ -1597,16 +1606,20 @@ fn covered(line: &Arc<Track>, body: Body, from: Pose) -> Result<Covered, &'stati
             Some(line.at(near)[1])
         };
         drive.step(FREE, TICK, ground)?;
+        if drive.now.s > over {
+            break; // There is no look past the end of the way over.
+        }
         let now = drive.body_with(drive.now.s, drive.now.facing);
-        let near = ways.iter().zip(&mut last).map(|(places, last)| {
-            let off = |n: usize| apart(&now, &places[n], &places[(n + 1).min(places.len() - 1)]);
-            let around = (*last).max(3) - 3..(*last + 12).min(places.len());
-            let near = around.map(|n| (n, off(n)));
-            let near = near.min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-            *last = near.0;
-            near.1
-        });
-        covered.strays = covered.strays.max(near.fold(f64::INFINITY, f64::min));
+        let mut near = Vec::new();
+        for (places, last) in ways.iter().zip(&mut last) {
+            while *last + 1 < places.len()
+                && moved(&now, &places[*last + 1]) <= moved(&now, &places[*last])
+            {
+                *last += 1;
+            }
+            near.extend(&places[last.saturating_sub(12)..(*last + 13).min(places.len())]);
+        }
+        covered.strays = covered.strays.max(outside(&now, &near));
     }
     Ok(covered)
 }
@@ -1628,48 +1641,51 @@ fn the_way_onto_a_made_up_road_is_looked_at_metre_by_metre() {
         let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
         let from = turned_away(&line, along, left, turn);
         if let Ok(way) = covered(&line, BODY, from) {
-            assert!(way.is_good(2.), "{along} {left} {turn} {way:?}");
+            assert!(way.is_good(0.55), "{i}: {along} {left} {turn} {way:?}");
             strays = strays.max(way.strays);
             ways += 1;
         }
     }
-    println!("{ways} ways, {strays:.2} m from the places looked at");
+    println!("{ways} ways, {strays:.2} m outside the places looked at");
     assert!(ways > 400, "{ways}");
 }
 
 /// Starts every 10 m beside every real line, on both sides, with the nose along
-/// it or 60 degrees off.
+/// it, or turned towards it by 30 or 60 degrees.
 #[test]
 #[ignore = "needs MAG_VEHICLE_ROUTES_DIR: a directory of vehicle route documents"]
 fn the_way_onto_every_real_line_is_looked_at_metre_by_metre() {
     let mut dice = Dice(23);
     let mut failed = 0;
-    let ranges = [[3., 12.], [12., 20.], [20., 30.]];
-    let mut found = ranges.map(|_| Vec::new());
+    let turns = [0., 30., 60.];
+    let mut found = turns.map(|_| Vec::new());
     for (points, body) in real_lines() {
         let line = Arc::new(Track::new(points).unwrap());
         for i in 0..(line.length() / 10.) as usize {
-            for (side, turn) in [(-1., 0.), (1., 0.), (-1., 60.), (1., -60.)] {
-                for ([near, far], found) in ranges.iter().zip(&mut found) {
-                    let left = side * dice.roll(*near, *far);
-                    let from = turned_away(&line, 10. * i as f64, left, turn);
-                    if let Ok(way) = covered(&line, body, from) {
-                        failed += usize::from(!way.is_good(1.5));
-                        found.push(way);
+            for side in [-1., 1.] {
+                for [near, far] in [[3., 12.], [12., 20.], [20., 30.]] {
+                    let left = side * dice.roll(near, far);
+                    for (turn, found) in turns.iter().zip(&mut found) {
+                        let from = turned_away(&line, 10. * i as f64, left, -side * turn);
+                        if let Ok(way) = covered(&line, body, from) {
+                            failed += usize::from(!way.is_good(0.5));
+                            found.push(way);
+                        }
                     }
                 }
             }
         }
     }
-    for ([near, far], found) in ranges.iter().zip(&found) {
+    for (turn, found) in turns.iter().zip(&found) {
         let most = |of: fn(&Covered) -> f64| found.iter().map(of).fold(0., f64::max);
         println!(
-            "{near} to {far} m: {} ways, {} looks at most, {:.2} m apart, the last {:.2} m \
-             off the line; it gets {:.2} m from them",
+            "{turn} degrees: {} ways, {} looks at most, {:.2} m apart, the last {:.2} m \
+             off the line; {} over 0.5 m outside, {:.2} m at most",
             found.len(),
             most(|way| way.looks as f64),
             most(|way| way.gap),
             most(|way| way.ends_off),
+            found.iter().filter(|way| way.strays > 0.5).count(),
             most(|way| way.strays),
         );
         assert!(!found.is_empty());
