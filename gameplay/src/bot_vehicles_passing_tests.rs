@@ -128,6 +128,52 @@ fn it_goes_to_fight_if_it_cannot_follow_the_apc() {
     assert_eq!(went(&engine), ["no_way"]);
 }
 
+/// Whether a bot stands where the vehicle comes if it rolls straight on.
+fn in_its_line(engine: &World, bot: u16, vehicle: u16) -> bool {
+    let beside = (feet(engine, bot).z - pose(engine, vehicle).position.z).abs();
+    f64::from(beside) < HALF[0] + 0.4 && off_the_hull(engine, bot, vehicle) < 2.5
+}
+
+#[test]
+fn it_is_not_sent_behind_an_apc_with_a_player_at_the_wheel() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let from = FIRST_MS + 10_000;
+    run_all(&mut engine, FIRST_MS, from, |_| {});
+    exits_only_behind(&mut engine);
+    changes_to(&mut engine, OURS, WHEEL, from);
+    let now = at_wheel(&mut engine, from, 4500, (-ROLLS_M, None), |engine| {
+        assert!(on_duty(engine, bot) && !in_its_line(engine, bot, OURS));
+    });
+    at_wheel(&mut engine, now, 2500, (-ROLLS_M, None), |_| {});
+    assert_eq!(events(&engine, "follows").len(), 0);
+    assert_eq!(went(&engine), ["no_way"]);
+}
+
+#[test]
+fn it_does_not_run_after_an_apc_a_player_drives_about() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let from = FIRST_MS + 10_000;
+    run_all(&mut engine, FIRST_MS, from, |_| {});
+    changes_to(&mut engine, OURS, WHEEL, from);
+    let mut now = at_wheel(&mut engine, from, 500, (DRIVES_M, FORWARDS), |_| {});
+    // One of the looks may have been before it was a drive.
+    let before = events(&engine, "follows").len();
+    assert!(before <= 1);
+    for n in 0..4 {
+        let by = if n % 2 == 0 { -ROLLS_M } else { ROLLS_M };
+        let throttle = Some(-by.signum());
+        now = at_wheel(&mut engine, now, 1000, (2. * by, throttle), |engine| {
+            assert!(on_duty(engine, bot))
+        });
+    }
+    assert_eq!(events(&engine, "follows").len(), before);
+    // Once they are in the back it comes.
+    changes_to(&mut engine, OURS, BACK, now);
+    run_all(&mut engine, now, now + 4000, |_| {});
+    assert_eq!(events(&engine, "follows").len(), before + 1);
+    assert!(off_the_hull(&engine, bot, OURS) <= 2.);
+}
+
 #[test]
 fn a_touch_of_the_throttle_is_not_a_drive() {
     let (mut engine, bot) = placed_for_player(true, Some(BACK));
@@ -219,7 +265,7 @@ fn seated_at_the_wheel(domination: bool) -> World {
     engine.team_waves[0] = Some(wave);
     sit(&mut engine, WHEEL);
     let runtime = engine.ground_runtime.as_mut().unwrap();
-    runtime.begin_driver(OURS, FIRST_MS - 1000).unwrap();
+    runtime.begin_driver(OURS, FIRST_MS - 3500).unwrap();
     engine
 }
 
@@ -296,23 +342,46 @@ fn one_who_stays_is_not_in_the_way_of_an_apc_that_rolls_at_the_opening() {
     }
 }
 
+/// People get out 1.7 m behind the vehicles and nowhere else.
+fn exits_only_behind(engine: &mut World) {
+    let all = engine.ground_vehicles.as_mut().unwrap().creations_mut();
+    for vehicle in all {
+        let exits = &mut vehicle.passenger_exit_candidates;
+        exits.truncate(1);
+        for at in exits {
+            for offset in [&mut at.position_offset, &mut at.ranking_offset] {
+                (offset[0], offset[2]) = (0., -5.2);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_apc_that_has_rolled_off_its_start_before_the_opening_is_the_players_for_60_s_too() {
+    // How far, in 3 s.
+    for metres in [2.5, 7.5] {
+        let mut engine = seated_at_the_wheel(false);
+        for n in 1..=60 {
+            let ms = FIRST_MS - 3100 + 50 * n;
+            report(&mut engine, OURS, metres / 60., None, ms);
+        }
+        let rolled = x(&engine, OURS) - START;
+        assert!((rolled - metres).abs() < 1.5, "{rolled}");
+        place_all(&mut engine);
+        let bot = the_one(&engine);
+        let left = at_wheel(&mut engine, FIRST_MS, 300, (0., None), |_| {});
+        changes_to(&mut engine, OURS, BACK, left);
+        sets_off(&mut engine, bot, left, 70_000);
+    }
+}
+
 #[test]
 fn nobody_stays_where_an_apc_with_a_player_at_the_wheel_would_roll_over_them() {
     let start = |seat| {
         let mut engine = seated_at_the_wheel(true);
         sit(&mut engine, seat);
         walled(&mut engine, 90., &[]);
-        // People get out 1.7 m behind it.
-        let all = engine.ground_vehicles.as_mut().unwrap().creations_mut();
-        for vehicle in all {
-            let exits = &mut vehicle.passenger_exit_candidates;
-            exits.truncate(1);
-            for at in exits {
-                for offset in [&mut at.position_offset, &mut at.ranking_offset] {
-                    (offset[0], offset[2]) = (0., -5.2);
-                }
-            }
-        }
+        exits_only_behind(&mut engine);
         place_all(&mut engine);
         engine
     };
@@ -398,6 +467,27 @@ fn a_bot_that_waits_outside_keeps_up_with_an_apc_that_rolls_away() {
 }
 
 #[test]
+fn a_bot_on_its_way_is_not_sent_behind_an_apc_with_a_player_at_the_wheel() {
+    // While it is still far away, and once it is there.
+    for within in [40., 2.] {
+        let (mut engine, walker, now) = on_its_way();
+        let near = live(&mut engine, now, 30_000, |engine| {
+            off_the_hull(engine, walker, OURS) <= within
+        });
+        exits_only_behind(&mut engine);
+        changes_to(&mut engine, OURS, WHEEL, near);
+        let left = at_wheel(&mut engine, near, 8000, (-ROLLS_M, None), |engine| {
+            assert!(walkers(engine) == [walker] && has(0)(engine));
+            assert!(!in_its_line(engine, walker, OURS));
+        });
+        // With nobody at the wheel it goes there and gets in.
+        changes_to(&mut engine, OURS, BACK, left);
+        live(&mut engine, left, 30_000, drives(OURS));
+        assert_eq!(driver_of(&engine, OURS), Some(walker));
+    }
+}
+
+#[test]
 fn a_bot_on_its_way_goes_back_if_the_player_drives_or_stays_at_the_wheel() {
     let (mut engine, _, now) = on_its_way();
     changes_to(&mut engine, OURS, WHEEL, now);
@@ -466,6 +556,10 @@ fn who_only_passes_through_the_wheel_of_a_moving_apc_is_driven_on() {
 /// too. The time 4 s later.
 fn at_an_escort() -> (World, u64) {
     let (engine, _) = camp(&BESIDE);
+    beside_the_escort(engine)
+}
+
+fn beside_the_escort(engine: World) -> (World, u64) {
     let mut engine = walkable(engine);
     let beside = [START + 1., FLOOR, LINE_Z + 4.];
     walk_to(&mut engine, beside, START_MS);
@@ -489,6 +583,22 @@ fn the_20_s_with_an_escort_go_on_while_a_player_passes_through() {
         // One of them because the player has a seat of theirs in the end.
         assert_eq!(went(&engine), ["place_taken"]);
     }
+}
+
+#[test]
+fn a_bot_that_waits_behind_a_vehicle_goes_when_a_player_takes_the_wheel() {
+    let (mut engine, bots) = camp(&[(1, START - 9., LINE_Z)]);
+    exits_only_behind(&mut engine);
+    let (mut engine, from) = beside_the_escort(engine);
+    assert_eq!(walkers(&engine), bots);
+    assert!(in_its_line(&engine, bots[0], ESCORT));
+    changes_to(&mut engine, ESCORT, WHEEL, from);
+    // It has 5 s to find another place, if there is one.
+    let now = at_wheel(&mut engine, from, 4500, (0., None), |engine| {
+        assert_eq!(walkers(engine), bots);
+    });
+    at_wheel(&mut engine, now, 1000, (0., None), |_| {});
+    assert_eq!(went(&engine), ["no_way"]);
 }
 
 #[test]
@@ -528,6 +638,28 @@ fn it_is_driving_only_with_the_throttle_pressed() {
         let (mut engine, _) = placed_for_player(true, Some(BACK));
         let driven = has_driven(&mut engine, metres, throttle);
         assert_eq!(driven, drives, "{metres} {throttle:?}");
+    }
+}
+
+#[test]
+fn a_refused_place_does_not_cost_the_throttle_reported_with_it() {
+    // What the clients were told last, what the refused report says, and whether
+    // 9 m/s without another word is driving then.
+    for (told, throttle, drives) in [(0., FORWARDS, true), (-1., RELEASED, false)] {
+        let (mut engine, _) = placed_for_player(true, Some(BACK));
+        last_told(&mut engine, told, FIRST_MS);
+        changes_to(&mut engine, OURS, WHEEL, FIRST_MS);
+        let before = engine.ground_runtime.as_ref().unwrap().get(OURS).unwrap();
+        let (place, controls) = (before.pose, before.driver_controls);
+        let mut far = place.position;
+        far.x += 100.;
+        send_report(&mut engine, OURS, far, throttle, FIRST_MS + 50);
+        let after = engine.ground_runtime.as_ref().unwrap().get(OURS).unwrap();
+        assert_eq!((after.pose, after.driver_controls), (place, controls));
+        assert!(!after.was_driven());
+        at_wheel(&mut engine, FIRST_MS + 50, 1000, (DRIVES_M, None), |_| {});
+        let runtime = engine.ground_runtime.as_ref().unwrap();
+        assert_eq!(runtime.get(OURS).unwrap().was_driven(), drives);
     }
 }
 

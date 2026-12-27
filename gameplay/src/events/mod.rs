@@ -92,6 +92,8 @@ struct EventPlan {
     hospital_redeploy_ownership: Option<Vec<u8>>,
     hospital_late_join: Vec<Vec<u8>>,
     ground_dynamics_relay: Option<(u16, Vec<u8>)>,
+    /// The throttle a driver reported with something that was refused.
+    refused_ground_throttle: Option<(u16, f32)>,
     ground_turret: Option<(u16, crate::hospital_turrets::Runtime)>,
     ground_turret_packets: Vec<Vec<u8>>,
     ground_gunner_revocations: Vec<(u16, u16, Vec<Vec<u8>>)>,
@@ -1761,6 +1763,13 @@ impl<W: Write> Engine<W> {
                     }
                 }
             }
+        }
+        if let Some((index, throttle)) = plan.refused_ground_throttle
+            && let Some(actor) = &self.active
+            && self.ground_driver_authority(actor, index)
+            && let Some(runtime) = &mut self.ground_runtime
+        {
+            runtime.driver_reported(index, throttle);
         }
         if let Some(effect) = plan.hospital_blast {
             effect.patch.install(

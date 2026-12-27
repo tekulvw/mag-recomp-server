@@ -244,6 +244,24 @@ fn one_a_player_has_only_sat_in_is_still_left() {
 }
 
 #[test]
+fn one_a_player_has_driven_and_brought_back_is_no_longer_left() {
+    let (mut engine, now) = left_with_a_player_at_the_wheel();
+    let place = x(&engine, ESCORT);
+    for (n, metres) in [-0.4; 10].into_iter().chain([0.4; 10]).enumerate() {
+        let throttle = Some(if metres < 0. { 1. } else { -1. });
+        report(
+            &mut engine,
+            ESCORT,
+            metres,
+            throttle,
+            now + 100 + 50 * n as u64,
+        );
+    }
+    assert!((x(&engine, ESCORT) - place).abs() < 1.);
+    assert!(!is_left(&mut engine, now + 1000));
+}
+
+#[test]
 fn it_backs_up_no_nearer_to_a_teammate_behind_it() {
     let (mut engine, bots) = camp(&BESIDE);
     obstruct(&mut engine, 160.);

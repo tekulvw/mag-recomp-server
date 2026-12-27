@@ -1064,7 +1064,19 @@ fn reports(engine: &mut World, vehicle: u16, metres: f32, ms: u64) {
 fn report(engine: &mut World, vehicle: u16, metres: f32, throttle: Option<f32>, ms: u64) {
     let mut place = pose(engine, vehicle).position;
     place.x = ((place.x + metres) * 32.).round() / 32.;
-    let update = OwnerDynamics {
+    send_report(engine, vehicle, place, throttle, ms);
+    assert_eq!(pose(engine, vehicle).position.x, place.x);
+}
+
+/// The same with this place, which the server may refuse.
+fn send_report(
+    engine: &mut World,
+    vehicle: u16,
+    place: CharacterPosition,
+    throttle: Option<f32>,
+    ms: u64,
+) {
+    let update = crate::ground_vehicles::OwnerDynamics {
         index: vehicle,
         position: Some(place),
         throttle,
@@ -1076,7 +1088,6 @@ fn report(engine: &mut World, vehicle: u16, metres: f32, throttle: Option<f32>, 
     let wire =
         replication::multiplayer::for_recipient_with_profile(&wire, sequence, profile).unwrap();
     dispatch(engine, &wire, ms).unwrap();
-    assert_eq!(pose(engine, vehicle).position.x, place.x);
 }
 
 /// The player at the wheel really drives it, so many metres at 9 m/s. The time

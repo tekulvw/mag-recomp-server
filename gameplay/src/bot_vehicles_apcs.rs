@@ -404,7 +404,11 @@ impl<W: Write> Engine<W> {
                 noted.head_starts.remove(&key.index);
                 continue;
             };
-            if self.bot_vehicles.drives(key.index) || !self.stands_at_its_start(key.index) {
+            // One that has only rolled off its start is still theirs.
+            let current = self.current(key);
+            let driven = current.is_some_and(|current| current.driven_since(0.));
+            if self.bot_vehicles.drives(key.index) || driven && !self.stands_at_its_start(key.index)
+            {
                 continue;
             }
             let appeared = |actor: &Active| actor.entered_game && actor.life.is_alive();

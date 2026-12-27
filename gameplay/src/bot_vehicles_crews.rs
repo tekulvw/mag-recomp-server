@@ -142,6 +142,8 @@ struct Way {
     near_since: Option<Duration>,
     /// It didn't get to the side and goes to a place at an end instead.
     to_the_end: bool,
+    /// Since when it stands where the vehicle may roll and has no other place.
+    in_line_since: Option<Duration>,
 }
 
 /// The bots of one vehicle, and where they are to take it.
@@ -266,6 +268,7 @@ impl VehicleCrew {
             planned_at: now,
             near_since: None,
             to_the_end: false,
+            in_line_since: None,
         };
         self.ways.insert(walker.bot, way);
         self.joined.insert(walker.bot, ordered);
@@ -1222,8 +1225,18 @@ impl<W: Write> Engine<W> {
             .min_by(|a, b| apart(feet, *a).total_cmp(&apart(feet, *b)))
     }
 
+    /// Whether a vehicle with a player at the wheel would come over this place if
+    /// it rolled straight on.
+    fn may_roll_over(&self, vehicle: Key, place: CharacterPosition) -> bool {
+        let extents = self.half_extents(vehicle.index).zip(self.current(vehicle));
+        self.player_has_wheel(vehicle.index)
+            && extents.is_some_and(|(extents, current)| {
+                gap(&starts::rolls_over(current.pose, extents), flat(place)) < starts::BODY_M
+            })
+    }
+
     /// Where `bot` gets in now: the nearest place right beside the vehicle, or one
-    /// at its ends.
+    /// at its ends if no player is at the wheel.
     pub(super) fn place_beside(
         &self,
         vehicle: Key,
@@ -1233,8 +1246,12 @@ impl<W: Write> Engine<W> {
         let feet = self.bot_registry.bots.get(&bot)?.target.runtime?.position;
         self.places_on_its_floor(vehicle, feet, f64::INFINITY)
             .filter(|place| gap(body, flat(*place)) <= BESIDE_IT_M)
+            .filter(|place| !self.may_roll_over(vehicle, *place))
             .min_by(|a, b| apart(feet, *a).total_cmp(&apart(feet, *b)))
-            .or_else(|| self.place_at_an_end(vehicle, body, bot))
+            .or_else(|| {
+                let end = self.place_at_an_end(vehicle, body, bot)?;
+                (!self.player_has_wheel(vehicle.index)).then_some(end)
+            })
     }
 
     fn had_a_player_at_the_wheel(&self, vehicle: Key) -> bool {
@@ -1429,16 +1446,42 @@ impl<W: Write> Engine<W> {
                 self.release_walker_of(crew, walker, reason, now, wall)?;
                 continue;
             }
-            // It may have rolled on with a player since the bot was sent.
+            // It may have rolled on with a player since the bot was sent, or may
+            // roll over that place now.
+            let at_wheel = self.player_has_wheel(crew.vehicle.index);
+            let side = gap(body, flat(goal)) <= BESIDE_IT_M;
             let rolled = self.had_a_player_at_the_wheel(crew.vehicle)
                 && !self.bot_vehicles.drives(crew.vehicle.index)
-                && !self.is_exit_now(crew.vehicle, goal);
+                && (!self.is_exit_now(crew.vehicle, goal)
+                    || at_wheel && (!side || self.may_roll_over(crew.vehicle, goal)));
             let goal = if rolled {
                 self.place_beside(crew.vehicle, body, walker.bot)
             } else {
                 Some(goal)
             };
-            let planned = crew.ways.get(&walker.bot).map(|way| way.planned_at);
+            let feet = self.bot_registry.bots.get(&walker.bot);
+            let feet = feet.and_then(|bot| bot.target.runtime);
+            let in_line = feet.is_some_and(|at| self.may_roll_over(crew.vehicle, at.position));
+            if at_wheel && goal.is_none() {
+                // It waits where it is until the player is off the wheel, but not
+                // where the vehicle may roll.
+                let Some(way) = crew.ways.get_mut(&walker.bot) else {
+                    continue;
+                };
+                way.progress_at = now;
+                way.in_line_since = way.in_line_since.or(Some(now)).filter(|_| in_line);
+                let since = way.in_line_since;
+                if since.is_some_and(|since| now >= since + standby::LOSES_IT_AFTER) {
+                    self.release_walker_of(crew, walker, "no_way", now, wall)?;
+                } else if let Some(bot) = self.bot_registry.bots.get_mut(&walker.bot) {
+                    bot.target.stop_registry_move();
+                }
+                continue;
+            }
+            let planned = crew.ways.get_mut(&walker.bot).map(|way| {
+                way.in_line_since = None;
+                way.planned_at
+            });
             if let Some(goal) = goal.filter(|_| rolled && *routes > 0)
                 && planned.is_some_and(|at| now.saturating_sub(at) >= PLAN_AGAIN)
             {
@@ -1456,6 +1499,7 @@ impl<W: Write> Engine<W> {
                 }
             }
             if let Some(goal) = goal
+                && !in_line
                 && self.is_beside(crew.vehicle, body, walker.bot, goal)
             {
                 if let Some(way) = crew.ways.get_mut(&walker.bot) {
@@ -1486,7 +1530,7 @@ impl<W: Write> Engine<W> {
             // The side may be out of reach though a way leads there: the map of the
             // ways knows of no vehicle that stands in between.
             let stalled = now.saturating_sub(way.progress_at) >= WALKS_UP_FOR;
-            if stalled && !way.to_the_end && *routes > 0 {
+            if stalled && !way.to_the_end && !at_wheel && *routes > 0 {
                 way.to_the_end = true;
                 if let Some(end) = self.place_at_an_end(crew.vehicle, body, walker.bot) {
                     *routes -= 1;

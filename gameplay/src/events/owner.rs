@@ -194,7 +194,12 @@ fn stage_ground_dynamics<W: Write>(
         .clone()
         .ok_or("ground_vehicle_runtime_required")?;
     let now_ms = ctx.now.as_millis() as u64;
-    runtime.apply_driver_dynamics(report, driver, now_ms)?;
+    if let Err(code) = runtime.apply_driver_dynamics(report, driver, now_ms) {
+        // The client won't say it again. The rest changes nothing.
+        let throttle = report.throttle.filter(|by| by.abs() <= 1.);
+        plan.refused_ground_throttle = throttle.map(|by| (report.index, by));
+        return Err(code);
+    }
     let relay = report.encode_relay(ctx.engine.wire_profile, now_ms as u32)?;
     plan.ground_runtime = Some(runtime);
     plan.ground_dynamics_relay = Some((report.index, relay));

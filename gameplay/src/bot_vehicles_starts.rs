@@ -34,7 +34,7 @@ use crate::{
 const LEAVES_CLEAR_M: f64 = 40.;
 const LOOKS_EVERY_M: f64 = 1.;
 /// A person's body is this wide to each side.
-const BODY_M: f64 = 0.4;
+pub(super) const BODY_M: f64 = 0.4;
 
 /// Why nobody starts at an APC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +90,11 @@ enum Suits {
     OutOfTheWay,
     /// Those that no road of the side touches at all, for the same.
     OffEveryRoad,
+}
+
+/// Where a vehicle that rolls straight on comes next.
+pub(super) fn rolls_over(pose: ground::Pose, [half_width, half_length]: [f64; 2]) -> road::Outline {
+    road::outline_of(pose, [half_width, half_length + BOARDS_FROM_M + ROOM_M])
 }
 
 fn middle_of(body: &road::Outline) -> [f64; 2] {
@@ -483,10 +488,8 @@ impl<W: Write> Engine<W> {
             Vec::new()
         };
         // Without its driver's doing it rolls along its own line.
-        let [half_width, half_length] = extents;
-        let far = [half_width, half_length + BOARDS_FROM_M + ROOM_M];
         let rolls = self.player_has_wheel(index);
-        let rolls = rolls.then(|| road::outline_of(pose, far));
+        let rolls = rolls.then(|| rolls_over(pose, extents));
         let ways: Vec<_> = lines.chain(&passing).chain(&rolls).collect();
         let suits = |at: [f64; 2]| {
             (BODY_M..=BOARDS_FROM_M).contains(&gap(&hull, at))

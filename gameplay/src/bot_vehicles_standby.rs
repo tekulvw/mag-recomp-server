@@ -25,7 +25,7 @@ const WITHOUT_A_RIDE: Duration = Duration::from_secs(20);
 const ROLLED_M: f64 = 0.5;
 const FOLLOWS_EVERY: Duration = Duration::from_secs(1);
 /// It gives up one it has found no way to for this long.
-const LOSES_IT_AFTER: Duration = Duration::from_secs(5);
+pub(super) const LOSES_IT_AFTER: Duration = Duration::from_secs(5);
 
 pub(super) struct Standby {
     pub(super) bot: Crew,
@@ -189,13 +189,20 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    /// The bot that stands by goes to a new place beside an APC that has moved.
+    /// The bot that stands by goes to a new place beside an APC that has moved,
+    /// unless a player drives it about.
     fn keep_up_with_apc(
         &mut self,
         vehicle: u16,
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
+        if self.player_drives(vehicle) {
+            if let Some(standby) = self.bot_vehicles.standbys.get_mut(&vehicle) {
+                standby.lost_since = None;
+            }
+            return Ok(());
+        }
         let Some(standby) = self.bot_vehicles.standbys.get(&vehicle) else {
             return Ok(());
         };

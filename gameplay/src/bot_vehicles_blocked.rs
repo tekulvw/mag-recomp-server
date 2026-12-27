@@ -92,6 +92,8 @@ pub(crate) struct Left {
     pub(super) reason: &'static str,
     /// Where a player has taken its wheel since.
     pub(super) taken_at: Option<CharacterPosition>,
+    /// How far it had been driven by then.
+    driven_m: f64,
 }
 
 /// Whether a vehicle with this rotation leans farther than [`ON_ITS_SIDE_DEG`].
@@ -533,7 +535,11 @@ impl<W: Write> Engine<W> {
             "generation":vehicle.generation,"reason":reason,
             "for_ms":LEFT_FOR.as_millis() as u64});
         self.record(row, wall)?;
+        let driven_m = self
+            .current(vehicle)
+            .map_or(0., |current| current.driven_m());
         let left = Left {
+            driven_m,
             vehicle,
             until: now + LEFT_FOR,
             reason,
@@ -548,14 +554,15 @@ impl<W: Write> Engine<W> {
 
     /// Whether bots still leave a vehicle they gave up. Once the time is over
     /// they come back as soon as they could get it on, and at once when it has
-    /// moved with a player at the wheel, driven or not.
+    /// moved with a player at the wheel, driven or not, or was driven and is back.
     pub(super) fn is_left(&mut self, vehicle: Key, goal: Goal, now: Duration) -> bool {
         let Some(left) = self.bot_vehicles.left.get(&vehicle.index) else {
             return false;
         };
-        let at = self.current(vehicle).map(|current| current.pose.position);
-        let moved = left.taken_at.zip(at);
-        let moved = moved.is_some_and(|(before, at)| apart(before, at) >= MOVED_M);
+        let moved = left.taken_at.zip(self.current(vehicle));
+        let moved = moved.is_some_and(|(before, current)| {
+            apart(before, current.pose.position) >= MOVED_M || current.driven_since(left.driven_m)
+        });
         if !moved && (now < left.until || !self.could_get_on(vehicle, goal)) {
             return true;
         }
