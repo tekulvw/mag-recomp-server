@@ -11,9 +11,11 @@
 //! farther. People and other vehicles are looked for when it goes, as for every
 //! vehicle that backs up.
 //!
-//! One place is looked at in a tick. Until all have been, the vehicle counts as
-//! off its road, but nobody gives it up for that. Only one that stands on none of
-//! its own roads goes back like this: only a player can have left it there.
+//! One place at most is looked at in a tick. Until all have been, the vehicle
+//! counts as off its road, but nobody gives it up for that. Only one that stands
+//! on none of its own roads goes back like this. Mostly a player has left it
+//! there; a bot's vehicle can also stop there when its driver dies on the way
+//! from one road to another.
 use super::{
     blocked::{KEEPS_BEHIND_M, LOOK_BEHIND_M},
     crews::*,
@@ -21,7 +23,7 @@ use super::{
     way_out::WayOut,
     *,
 };
-use crate::vehicle_driving::angles;
+use crate::{vehicle_driving::angles, vehicle_routes::Need};
 
 /// It goes back this far at most, looking for a way at each metre.
 const BACKS_STRAIGHT_M: usize = 15;
@@ -29,57 +31,92 @@ const BACKS_STRAIGHT_M: usize = 15;
 /// The place farther back from which a vehicle can get onto a road.
 #[derive(Default)]
 pub(super) enum Back {
+    /// It can come over from where it stands.
     #[default]
     NotAsked,
-    /// The ground behind, once it is known, and how many metres back all places
-    /// have been looked at.
-    Looking(Option<Strip>, usize),
-    Found {
-        out: WayOut,
-        /// From there on.
-        drive: Drive,
-        /// A structure has changed since: the place counts until it has been
-        /// looked at again.
-        looked: bool,
+    Looking(Box<Search>),
+    /// Something may have changed there since: the place counts until the search
+    /// that began with it then is over.
+    Found(Box<Found>, Option<Box<Search>>),
+    Nowhere {
+        /// Though it could go back so many metres.
+        free: f64,
+        /// Whether there may be a place once something else is built there.
+        may_end: bool,
+        seen: Seen,
     },
-    /// There is none, though it could go back so many metres.
-    Nowhere(f64),
 }
 
 impl Back {
     pub(super) fn is_looked_for(&self) -> bool {
-        matches!(self, Self::Looking(..) | Self::Found { looked: false, .. })
+        matches!(self, Self::Looking(_) | Self::Found(_, Some(_)))
     }
+}
 
-    /// What is still known from the same place when a structure has changed.
-    pub(super) fn after_a_change(self) -> Self {
-        match self {
-            Self::Found { out, drive, .. } => Self::Found {
-                out,
-                drive,
-                looked: false,
-            },
-            _ => Self::NotAsked,
-        }
+pub(super) struct Found {
+    out: WayOut,
+    /// From there on.
+    drive: Drive,
+    seen: Seen,
+}
+
+/// How far the search for that place is.
+pub(super) struct Search {
+    /// The ground behind, once it is known.
+    strip: Option<Strip>,
+    /// The place that is looked at, so many metres back, and how far the look is.
+    metres: usize,
+    begun: Option<(Place, Drive, SoFar)>,
+    may_end: bool,
+    seen: Seen,
+}
+
+impl Search {
+    pub(super) fn from_place(metres: usize) -> Box<Self> {
+        Box::new(Self {
+            strip: None,
+            metres,
+            begun: None,
+            may_end: false,
+            seen: Seen::default(),
+        })
     }
+}
+
+/// What has come of a look at one place.
+enum Looked {
+    /// It isn't over.
+    On,
+    Clear(Box<Found>),
+    /// There is no way from this one.
+    Not,
+    /// There are no more places.
+    End(f64),
 }
 
 /// The ground straight behind a vehicle.
 pub(super) struct Strip {
     /// How far back it can go.
     free: f64,
-    /// Where its middle comes, every [`LOOK_BEHIND_M`] from where it stands.
+    /// Where its middle and its rear come, every [`LOOK_BEHIND_M`] from where it
+    /// stands.
     middle: Vec<[f64; 3]>,
+    rear: Vec<[f64; 3]>,
     /// The ground under its front.
     front: [f64; 3],
+    /// Whether it could be longer once something else is built there.
+    may_end: bool,
 }
 
 impl Strip {
-    /// The line it goes back along, to `metres` from where it stands.
+    /// The line it goes back along, to `metres` from where it stands. It is long
+    /// enough for the whole body with what it keeps clear.
     fn line(&self, metres: f64) -> Option<Arc<Track>> {
         let far = ((metres + KEEPS_BEHIND_M) / LOOK_BEHIND_M).round() as usize;
         let behind = self.middle.iter().take(far + 1).rev();
-        let points: Vec<_> = behind.copied().chain([self.front]).collect();
+        let last = self.rear.get(far.min(self.middle.len() - 1));
+        let points = last.into_iter().chain(behind).copied().chain([self.front]);
+        let points: Vec<_> = points.collect();
         Some(Arc::new(Track::new(points.into()).ok()?))
     }
 }
@@ -95,30 +132,26 @@ fn behind(pose: Pose, left: f64, back: f64) -> [f64; 2] {
 }
 
 impl<W: Write> Engine<W> {
-    /// How a vehicle a player left beside its roads gets onto this one by backing
-    /// up first, as far as that is known yet.
+    /// How a vehicle that was left beside its roads gets onto this one by backing
+    /// up first, as far as that is known.
     pub(super) fn straight_back(&self, vehicle: u16, road: &Arc<Route>) -> Option<WayOut> {
-        if road.goal == Goal::Aside
-            || self.bot_vehicles.trips.contains_key(&vehicle)
-            || !self.is_beside_its_roads(vehicle)
-        {
+        if !self.may_back_first(vehicle, road) {
             return None;
         }
-        let out = self.way_onto(vehicle, road, |way| {
+        let out = self.known_way(vehicle, road, |way| match &way.back {
             // It may go on without that once a vehicle ahead is gone.
-            if !matches!(self.refusal(vehicle, way), Err(why) if why != Refusal::Vehicle) {
-                return None;
-            }
-            match &way.back {
-                Back::NotAsked => way.back = Back::Looking(None, 0),
-                Back::Found { out, drive, .. } if self.is_free(vehicle, drive) => {
-                    return Some(out.clone());
-                }
-                _ => {}
-            }
-            None
+            _ if matches!(self.refusal(vehicle, way), Ok(()) | Err(Refusal::Vehicle)) => None,
+            Back::Found(at, _) => self.is_free(vehicle, &at.drive).then(|| at.out.clone()),
+            _ => None,
         });
-        out.ok().flatten()
+        out.flatten()
+    }
+
+    /// Whether a vehicle would back up first to get onto a road.
+    pub(super) fn may_back_first(&self, vehicle: u16, road: &Route) -> bool {
+        road.goal != Goal::Aside
+            && !self.bot_vehicles.trips.contains_key(&vehicle)
+            && self.is_beside_its_roads(vehicle)
     }
 
     /// Whether a vehicle stands on none of its own roads.
@@ -139,47 +172,107 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    /// Look at the next place behind a vehicle from which it might get onto the
-    /// road. Returns whether that took any time.
-    pub(super) fn look_behind(&self, road: &Arc<Route>, way: &mut Way) -> bool {
-        let (known, mut looked) = match &mut way.back {
-            Back::Looking(strip, looked) => (strip.take(), *looked),
-            // The place itself first.
-            Back::Found { out, looked, .. } if !*looked => (None, out.metres as usize - 1),
-            _ => return false,
+    /// What is still known from the same place when something has changed.
+    pub(super) fn back_after_a_change(&self, back: Back, closed: &[Need]) -> Back {
+        let same = |seen: &Seen| self.is_as_seen(seen, closed);
+        match back {
+            Back::Found(at, _) if !same(&at.seen) => {
+                let again = Search::from_place(at.out.metres as usize);
+                Back::Found(at, Some(again))
+            }
+            Back::Nowhere { may_end, seen, .. } if may_end && !same(&seen) => {
+                Back::Looking(Search::from_place(1))
+            }
+            // The search sees for itself.
+            back => back,
+        }
+    }
+
+    /// Look on at a place behind a vehicle from which it might get onto the road.
+    pub(super) fn look_behind(&self, road: &Arc<Route>, way: &mut Way) {
+        let (mut search, found) = match std::mem::take(&mut way.back) {
+            Back::Looking(search) => (search, None),
+            Back::Found(at, Some(search)) => (search, Some(at)),
+            other => {
+                way.back = other;
+                return;
+            }
         };
-        let again = matches!(way.back, Back::Found { .. });
-        let strip = known.unwrap_or_else(|| self.strip_behind(road, way.from));
-        while (looked + 1) as f64 <= strip.free && looked < BACKS_STRAIGHT_M {
-            looked += 1;
-            let metres = looked as f64;
+        if search.strip.is_some() && !self.is_as_seen(&search.seen, &way.closed) {
+            let first = found.as_ref().map_or(1, |at| at.out.metres as usize);
+            search = Search::from_place(first);
+        }
+        let looked = self.look_at_place_behind(road, way, &mut search);
+        search.seen.built = self.built_on(&search.seen, &way.closed);
+        way.back = match (looked, found) {
+            (Looked::On, Some(at)) => Back::Found(at, Some(search)),
+            (Looked::On, None) => Back::Looking(search),
+            (Looked::Clear(mut at), _) => {
+                at.seen = search.seen;
+                Back::Found(at, None)
+            }
+            (Looked::Not, None) => {
+                search.metres += 1;
+                Back::Looking(search)
+            }
+            // Another place may do.
+            (_, Some(_)) => {
+                search.metres = 1;
+                Back::Looking(search)
+            }
+            (Looked::End(free), None) => Back::Nowhere {
+                free,
+                may_end: search.may_end,
+                seen: search.seen,
+            },
+        };
+    }
+
+    fn look_at_place_behind(&self, road: &Arc<Route>, way: &Way, search: &mut Search) -> Looked {
+        let Some(strip) = &search.strip else {
+            let strip = self.strip_behind(road, way.from, &mut search.seen);
+            search.may_end |= strip.may_end;
+            search.strip = Some(strip);
+            return Looked::On;
+        };
+        while search.metres as f64 <= strip.free && search.metres <= BACKS_STRAIGHT_M {
+            let metres = search.metres as f64;
+            let begun = search.begun.take().or_else(|| {
+                let (place, drive) = self.plan_from(road, way.from, strip, metres)?;
+                Some((place, drive, SoFar::default()))
+            });
             // One that is refused outright takes no time.
-            let Some((place, drive)) = self.plan_from(road, way.from, &strip, metres) else {
+            let Some((place, drive, mut so_far)) = begun else {
+                search.metres += 1;
                 continue;
             };
             let counts = its_gates_are_open(&way.closed);
-            let clear = self.is_way_over_clear(&drive, road, &place, counts);
-            way.back = match strip.line(metres).filter(|_| clear.is_ok()) {
-                Some(line) => Back::Found {
-                    out: WayOut {
+            let most = so_far.places_now();
+            let clear = self.move_along(&drive, road, &place, counts, &mut so_far, most);
+            search.seen.add(so_far.seen.corners());
+            return match (clear, strip.line(metres)) {
+                (Ok(true), Some(line)) => {
+                    let out = WayOut {
                         by: road.clone(),
                         straight: Some(line),
                         metres,
                         onto: place.from,
-                    },
-                    drive,
-                    looked: true,
-                },
-                None => Back::Looking(Some(strip), if again { 0 } else { looked }),
+                    };
+                    let seen = search.seen;
+                    Looked::Clear(Box::new(Found { out, drive, seen }))
+                }
+                (Ok(false), _) => {
+                    search.begun = Some((place, drive, so_far));
+                    Looked::On
+                }
+                (Ok(true), None) => Looked::Not,
+                (Err(why), _) => {
+                    search.may_end |= why.may_end();
+                    Looked::Not
+                }
             };
-            return true;
         }
-        way.back = if again {
-            Back::Looking(Some(strip), 0)
-        } else {
-            Back::Nowhere(strip.free)
-        };
-        true
+        Looked::End(strip.free)
     }
 
     fn plan_from(
@@ -211,7 +304,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// See how far a vehicle can go straight back.
-    fn strip_behind(&self, road: &Route, pose: Pose) -> Strip {
+    fn strip_behind(&self, road: &Route, pose: Pose, seen: &mut Seen) -> Strip {
         let [half_width, half_length] = road.half_extents;
         let level = self.level();
         let ground = |[x, z]: [f64; 2], y: f64| {
@@ -226,15 +319,21 @@ impl<W: Write> Engine<W> {
         let mut strip = Strip {
             free: 0.,
             middle: vec![here],
+            rear: Vec::new(),
             front: front.unwrap_or(level_front),
+            may_end: true,
         };
-        let rear = |back: f64, from: [f64; 3]| {
-            let points = [(half_width, 0), (0., 1), (-half_width, 2)];
-            all(points.map(|(left, n)| ground(behind(pose, left, half_length + back), from[n])))
+        seen.add([half_width, -half_width].map(|left| behind(pose, left, -half_length)));
+        let mut rear = |back: f64, from: [f64; 3]| {
+            let points = [half_width, 0., -half_width];
+            let points = points.map(|left| behind(pose, left, half_length + back));
+            seen.add(points);
+            all([0, 1, 2].map(|n| ground(points[n], from[n])))
         };
         let Some(mut near) = rear(0., [floor; 3]) else {
             return strip;
         };
+        strip.rear.push(near[1]);
         let mut before = near;
         let looks = (BACKS_STRAIGHT_M as f64 + KEEPS_BEHIND_M) / LOOK_BEHIND_M;
         for look in 1..=looks as usize {
@@ -246,49 +345,57 @@ impl<W: Write> Engine<W> {
             };
             // No steeper over a metre than on the way over to the road.
             let steep = |from: &[[f64; 3]; 3]| from.iter().zip(&far).any(|(a, b)| is_steep(*a, *b));
+            if steep(&near) || steep(&before) {
+                break;
+            }
             let mut passed = near.into_iter().zip(far).chain([(far[0], far[2])]);
-            if steep(&near)
-                || steep(&before)
-                || passed.any(|(a, b)| level.is_open(a, b, |_| true).is_err())
-            {
+            if let Err(why) = passed.try_for_each(|(a, b)| level.is_open(a, b, |_| true)) {
+                strip.may_end = why.may_end();
                 break;
             }
             strip.middle.push(middle);
+            strip.rear.push(far[1]);
             strip.free = (back - KEEPS_BEHIND_M).max(0.);
             before = std::mem::replace(&mut near, far);
         }
+        // Nothing keeps it from going as far as it may.
+        strip.may_end &= strip.free < BACKS_STRAIGHT_M as f64;
         strip
     }
 
     // ---- Without a way ---------------------------------------------------
 
-    /// Why none of the roads a vehicle has to `goal` can be got onto from where a
-    /// player left it, not even by backing up. None as long as one may be.
+    /// Why none of the roads a vehicle has to `goal` can be got onto from where it
+    /// was left, not even by backing up. None as long as one may be: the others
+    /// are looked at as soon as it is known of the main one.
     pub(super) fn no_way_back(&self, vehicle: u16, goal: Goal) -> Option<Vec<Value>> {
         let roads = self.roads_to(vehicle, goal);
-        if roads.is_empty() || goal == Goal::Aside || !self.is_beside_its_roads(vehicle) {
+        let main = *roads.first()?;
+        if !self.may_back_first(vehicle, main) {
             return None;
         }
-        let without = |road: &Arc<Route>| {
-            let state = self.way_onto(vehicle, road, |way| {
-                let refused = self.refusal(vehicle, way).err();
-                match way.back {
-                    Back::Nowhere(free) => refused.map(|why| (why, Some(free))),
-                    _ => None,
-                }
-            });
-            let (why, free) = match state {
-                Ok(state) => state?,
-                // So far off that nothing was looked at.
-                Err(why) => (why, None),
-            };
-            let mut row = json!({"route":road.name,"why":why.name()});
-            if let Some(free) = free {
-                row["room_behind_m"] = json!(free);
-            }
-            Some(row)
-        };
-        roads.into_iter().map(without).collect()
+        self.no_way_onto(vehicle, main)?;
+        for road in &roads {
+            self.look_at_way(vehicle, road);
+        }
+        let without = roads
+            .into_iter()
+            .map(|road| self.no_way_onto(vehicle, road));
+        without.collect()
+    }
+
+    fn no_way_onto(&self, vehicle: u16, road: &Arc<Route>) -> Option<Value> {
+        self.look_at_way(vehicle, road);
+        let place = self.place_on(vehicle, road);
+        if place.is_none_or(|place| place.off > self.reach(vehicle)) {
+            // Nothing was looked at.
+            return Some(json!({"route":road.name,"why":Refusal::TooFar.name()}));
+        }
+        let (why, room) = self.known_way(vehicle, road, |way| match way.back {
+            Back::Nowhere { free, .. } => Some((self.refusal(vehicle, way).err()?, free)),
+            _ => None,
+        })??;
+        Some(json!({"route":road.name,"why":why.name(),"room_behind_m":room}))
     }
 
     /// Record once for each place why nobody drives a vehicle on from there.

@@ -6,7 +6,7 @@
 //! goes at walking pace, stops for what is behind it, and is given up like any
 //! other blocked vehicle if that stays. Then it sets off anew.
 //!
-//! A vehicle a player left beside its roads may go back in the same way, but
+//! A vehicle that was left beside its roads may go back in the same way, but
 //! straight: see `back_first`.
 use super::{
     blocked::{FREE_AHEAD_M, KEEPS_BEHIND_M, LOOK_BEHIND_M},
@@ -33,11 +33,20 @@ pub(super) struct WayOut {
 
 impl<W: Write> Engine<W> {
     /// How a vehicle gets to a road by going back first: an APC on its road to the
-    /// bunker line along that, and one a player left beside its roads straight
-    /// back (see `back_first`).
+    /// bunker line along that, and one that was left beside its roads straight
+    /// back (see `back_first`), as far as that is known.
     pub(super) fn way_out(&self, vehicle: u16, road: &Arc<Route>) -> Option<WayOut> {
         self.way_out_of_line(vehicle, road)
             .or_else(|| self.straight_back(vehicle, road))
+    }
+
+    /// The same for a vehicle that is to go now: its way from beside the road is
+    /// looked at if it isn't known.
+    pub(super) fn way_out_now(&self, vehicle: u16, road: &Arc<Route>) -> Option<WayOut> {
+        self.way_out_of_line(vehicle, road).or_else(|| {
+            self.look_at_way(vehicle, road);
+            self.straight_back(vehicle, road)
+        })
     }
 
     /// How an APC that isn't on `road` gets to it by going back along its road to

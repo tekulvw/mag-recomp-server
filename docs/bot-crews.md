@@ -593,14 +593,18 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 - If the way forward is not clear from there, it first backs up straight, at walking pace and without
   turning, to the nearest place from which it is; places are looked at every metre, 15 m back at most.
   Going back stops 1.5 m short of anything solid behind it, of missing ground and of ground too steep
-  for the way over. On its way back it waits for teammates behind it, as every vehicle that backs up
-  does. One place is looked at in a tick, so the answer may take a few seconds for an APC with several
-  roads. A vehicle that stands on a road of its own, within 3 m and with its nose the way that goes,
-  does not do this. Neither does one whose way forward is only blocked by another vehicle.
+  for the way over. On its way back it waits for people of its own side behind it and for other
+  vehicles, but not for enemies, as every vehicle that backs up. A vehicle that stands on a road of its
+  own, within 3 m and with its nose the way that goes, does not do this. Neither does one whose way
+  forward is only blocked by another vehicle.
 - If there is no such place on any of its roads, its crew gets out at once instead of after 30 seconds,
   nobody is called while it stands there, and a `no_way_back` record says why. One whose nose is more
   than 100 degrees off the road is almost always such a case: bots don't turn a vehicle round. As soon
   as it has been moved, it is looked at anew.
+- All this is looked at only for a vehicle that stands and has no player at the wheel, for one road in a
+  tick and part of a long way in each. So the answer takes some ticks, and for an APC with several roads
+  it may take a few seconds. Until then its crew stays and nobody is called. When something is built or
+  destroyed there later, only that is looked at again which this can change.
 
 ### Bots drive their squad's APC
 
@@ -787,7 +791,7 @@ In the records, `bot_vehicle_crew` has an `event`:
 | `road` | `closed_by` is what closes its main road, or `null` |
 | `refused` | a bot could not change its seat; `code` says why |
 | `steps_aside` | a bot on foot is sent out of the vehicle's way |
-| `no_way_back` | a player left the vehicle beside its roads, and it can get onto none of them, not even by backing up; once for each place, when its crew gets out or when a player waits in it for a driver. `roads` has for each a `route`, `why` and, if the ground behind was looked at, `room_behind_m`, how far it could go back. `why` is what is in the way forward from where it stands: `too_far`, `faces_away`, `road_ends_too_soon` (before it would be on it), `ground` (none, or too steep), `map`, `structure` or `vehicle` |
+| `no_way_back` | the vehicle was left beside its roads, and it can get onto none of them, not even by backing up; once for each place, when its crew gets out or when a player waits in it for a driver. `roads` has for each a `route`, `why` and, if the ground behind was looked at, `room_behind_m`, how far it could go back. `why` is what is in the way forward from where it stands: `too_far`, `faces_away`, `road_ends_too_soon` (before it would be on it), `ground` (none, or too steep), `map`, `structure` or `vehicle` |
 | `gives_up` | bots leave the vehicle for at least `for_ms`; `reason` is `blocked`, `off_the_road`, `on_its_side`, `no_ground`, `cannot_start` or `gives_turn` |
 | `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone`, `not_needed` or that of `gives_up`; for a squad's APC also `arrived`, `no_road_to_post`, `left_to_players` (its head start) or `nobody_near` |
 

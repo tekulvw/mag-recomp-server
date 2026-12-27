@@ -606,7 +606,7 @@ fn one_left_30_m_off_the_road_is_driven_on_and_one_at_31_m_is_not() {
             ],
             _ => vec![floor(70., 140.)],
         };
-        if !goes {
+        if ["wall", "structure", "hole"].contains(&between) {
             // With room behind it might back up to where there is a way.
             let z = f64::from(LINE_Z + off);
             solid.push(([115., 2., z - 2.], [115.5, 5., z + 2.]));
@@ -908,6 +908,16 @@ fn only_the_roads_own_shut_gates_are_left_out_of_the_way_back() {
     }
 }
 
+/// Whether the Escort drives on from beside this road, once it has been looked.
+fn gets_over(engine: &World, road: &Arc<Route>) -> bool {
+    for _ in 0..20 {
+        engine.bot_vehicles.ways.next_tick(Duration::ZERO);
+        engine.look_at_way(ESCORT, road);
+        engine.look_on();
+    }
+    engine.drives_on_from_beside(ESCORT, road)
+}
+
 #[test]
 fn a_shut_gate_is_left_out_of_the_way_back_as_ground_and_only_while_it_is_shut() {
     let (mut engine, _) = camp(&BESIDE);
@@ -926,8 +936,7 @@ fn a_shut_gate_is_left_out_of_the_way_back_as_ground_and_only_while_it_is_shut()
     let drives_on = |engine: &World| {
         let known = engine.vehicle_routes.as_ref().unwrap();
         let road = known.of(ESCORT).next().unwrap().clone();
-        engine.bot_vehicles.ways.next_tick();
-        engine.drives_on_from_beside(ESCORT, &road)
+        gets_over(engine, &road)
     };
     assert!(drives_on(&engine));
     // What still lies there once the objective is done is like any other hulk.
@@ -945,7 +954,7 @@ fn one_that_stops_farther_off_than_it_could_turn_gets_back_from_there() {
     let stands = |engine: &World| {
         let known = engine.vehicle_routes.as_ref().unwrap();
         let road = known.of(ESCORT).next().unwrap();
-        engine.drives_on_from_beside(ESCORT, road)
+        gets_over(engine, road)
     };
     // 14 m beside another road is too far while it is under way.
     put_vehicle(&mut engine, ESCORT, [120., 3., LINE_Z + 14.], ahead());
@@ -1071,8 +1080,7 @@ fn the_way_back_round_a_bend_is_looked_at_all_along() {
     let drives_on = |engine: &World| {
         let known = engine.vehicle_routes.as_ref().unwrap();
         let road = known.of(ESCORT).next().unwrap().clone();
-        engine.bot_vehicles.ways.next_tick();
-        engine.drives_on_from_beside(ESCORT, &road)
+        gets_over(engine, &road)
     };
     // Its left side comes here while its front, counted along the road, goes from
     // one side of the bend to the other in one step.

@@ -406,7 +406,7 @@ impl<W: Write> Engine<W> {
     fn way_round(&self, vehicle: u16, road: &Arc<Route>) -> Option<Drive> {
         let place = self.place_on(vehicle, road)?;
         let (_, drive) = self.plan_road(vehicle, road).ok()?;
-        let clear = self.is_way_clear(&drive, road, &place, |_| true);
+        let clear = self.is_way_clear(&drive, road, &place);
         (clear.is_ok() && self.is_free(vehicle, &drive)).then_some(drive)
     }
 

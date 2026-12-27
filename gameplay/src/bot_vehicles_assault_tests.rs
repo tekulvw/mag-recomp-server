@@ -928,13 +928,12 @@ fn park(aside: f32) -> (World, Vec<u16>, Vec<u16>) {
 fn apcs_beside_their_roads_are_looked_at_one_after_the_other() {
     // It takes milliseconds to look at the way of one onto its road.
     let (mut engine, ..) = park(5.);
-    run(&mut engine, START_MS, START_MS + 15_000, |_, _| {});
+    run(&mut engine, START_MS, START_MS + 15_000, |engine, _| {
+        assert!(engine.bot_vehicles.ways.looks() <= 1);
+    });
     // Those behind others are not called yet.
     let called = events(&engine, "called");
-    let mut when: Vec<_> = called.iter().map(|row| &row["timestamp_ms"]).collect();
-    when.dedup();
-    assert!(called.len() >= 4, "{when:?}");
-    assert_eq!(when.len(), called.len(), "{when:?}");
+    assert!(called.len() >= 4, "{called:?}");
 }
 
 #[test]

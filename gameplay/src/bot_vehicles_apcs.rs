@@ -476,6 +476,10 @@ impl<W: Write> Engine<W> {
                     && (called || !waits && self.apc_bots(vehicle, squad, goal) > 0)
                     && self.gets_on(index, goal, WORTH_M)
             });
+            // Its turn comes again when it is known where it can go.
+            if self.is_looked_at(index) {
+                continue;
+            }
             let Some(goal) = goal.filter(|_| rides) else {
                 if calls && let Some(goal) = goal.or_else(|| self.goal_out_of_reach(index, squad)) {
                     self.tell_no_way_back(vehicle, goal, now, wall)?;
@@ -638,11 +642,16 @@ impl<W: Write> Engine<W> {
             .before
             .filter(|&before| !drives && !ordered && open(before))
             && !self.gets_on(index, crew.goal, 0.)
+            && !self.is_looked_at(index)
             && self.gets_on(index, before, 0.)
         {
             return self.turn_to(crew, before, None, now, wall);
         }
         let goal = self.apc_goal(index);
+        // Nothing is decided before it is known where it can go.
+        if !drives && self.is_looked_at(index) {
+            return Ok(None);
+        }
         let stays = squad.off && self.squad_rides(index, squad.index);
         // While something blocks it, turning would only begin the wait again.
         let trip = self.bot_vehicles.trips.get(&index);
@@ -660,7 +669,8 @@ impl<W: Write> Engine<W> {
             return Ok(otherwise);
         };
         if !self.gets_on(index, goal, 0.) {
-            return Ok(otherwise);
+            let unknown = !drives && self.is_looked_at(index);
+            return Ok(otherwise.filter(|_| !unknown));
         }
         let before = drives.then_some(crew.goal);
         self.turn_to(crew, goal, before, now, wall)

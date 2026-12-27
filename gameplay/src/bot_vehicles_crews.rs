@@ -347,7 +347,7 @@ impl<W: Write> Engine<W> {
         }
         // Whoever may be asked again counts as such for everybody from here on.
         self.bot_vehicles.unfit.retain(|_, until| now < *until);
-        self.bot_vehicles.ways.next_tick();
+        self.bot_vehicles.ways.next_tick(now);
         let looks = now >= self.bot_vehicles.look_at;
         if looks {
             self.bot_vehicles.look_at = now + LOOK_EVERY;
@@ -373,7 +373,7 @@ impl<W: Write> Engine<W> {
         if looks {
             self.ask_for_roads(now, wall)?;
         }
-        self.look_for_places_behind();
+        self.look_on();
         Ok(())
     }
 
@@ -1544,7 +1544,11 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let index = crew.vehicle.index;
         let roads = self.roads_to(index, crew.goal);
-        let closed_by = roads.first().and_then(|main| self.hindrance(index, main));
+        let main = roads.first();
+        let closed_by = main.and_then(|main| self.hindrance(index, main));
+        if main.is_some_and(|main| self.is_asked_for(index, main)) {
+            return Ok(());
+        }
         if closed_by.is_none() {
             crew.closed_since = None;
         } else {
@@ -1562,7 +1566,7 @@ impl<W: Write> Engine<W> {
     /// What keeps a standing vehicle from driving down a road from there: that it
     /// is not where it can get onto it, or what closes it.
     pub(super) fn hindrance(&self, vehicle: u16, route: &Arc<Route>) -> Option<Wait> {
-        let out = self.way_out(vehicle, route);
+        let out = self.way_out_now(vehicle, route);
         let Some(place) = self.place_after(vehicle, route, out.as_ref()) else {
             return Some(OFF_THE_ROAD);
         };
