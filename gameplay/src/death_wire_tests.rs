@@ -427,7 +427,10 @@ fn crowd(seeds: std::ops::Range<u64>) -> String {
                     revived += before - dead(engine);
                 }
                 5 => {
-                    let ready = if rng.below(2) == 0 { 0x80 } else { 0 };
+                    // Only a client without a living character is not ready.
+                    let life = actor(engine, player).life.damage_health();
+                    let ready = rng.below(2) == 0 || life.is_some();
+                    let ready = if ready { 0x80 } else { 0 };
                     event(engine, &mut log, player, &[0, 6, ready], now);
                 }
                 6 => event(engine, &mut log, player, &[0x02, 0x1e, 0, 0], now),
@@ -456,7 +459,7 @@ fn what_clients_are_sent_around_deaths_stays_as_it_is() {
         ("bot revived", "5:425db7cb94305f66"),
         ("bot blast", "5:202bbdfc1f348519"),
         ("bot external", "5:f8571f32fa1c4e46"),
-        ("crowd", "3602:45630ec3f2a87ef4"),
+        ("crowd", "4056:3a2563a6f2dd0258"),
     ];
     let found: Vec<_> = expected
         .iter()
