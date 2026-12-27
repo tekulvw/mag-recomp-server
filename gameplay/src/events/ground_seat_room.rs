@@ -48,6 +48,9 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
+        if self.wheel_waits(request, now).is_some() {
+            return Ok(());
+        }
         let vehicle = request.vehicle_id as u16;
         let steps = self.bots_aboard(vehicle).count();
         // Each step takes one bot further away from the player's seat: aside,
@@ -67,6 +70,12 @@ impl<W: Write> Engine<W> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the active player would have the seat it asks for if no bots
+    /// were in its way, and one is.
+    pub(crate) fn only_bots_hold_seat(&self, request: protocol::MountSeat, now: Duration) -> bool {
+        self.bot_in_requested_ground_seat(request, now).is_some()
     }
 
     /// The next bot to move for a request that is refused only because of

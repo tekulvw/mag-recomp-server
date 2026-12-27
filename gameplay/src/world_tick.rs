@@ -58,6 +58,12 @@ impl<W: Write> Engine<W> {
                 Phase::Bots,
                 timed!(self, Phase::BotsCrews, self.tick_bot_crews(now, wall))
             )?;
+            // Before the vehicles move: the bot drives no further.
+            messages.extend(timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsVehicles, self.tick_wheel_pauses(now, wall))
+            )?);
             timed!(
                 self,
                 Phase::Bots,

@@ -28,6 +28,8 @@ use crate::{
 
 #[path = "bot_vehicles_crews_tests.rs"]
 mod crews;
+#[path = "bot_vehicles_wheel_pause_tests.rs"]
+mod wheel_pause;
 
 const WHEEL: u8 = 0;
 const GUN: u8 = 1;
@@ -157,6 +159,7 @@ fn set_off(engine: &mut Engine<Vec<u8>>, bot: u16, vehicle: u16, needs: &[(u16, 
 }
 
 fn step(engine: &mut Engine<Vec<u8>>, ms: u64) {
+    engine.tick_wheel_pauses(at(ms), 1).unwrap();
     engine.tick_bot_vehicles(at(ms), 1).unwrap();
 }
 
@@ -1079,11 +1082,16 @@ fn a_player_takes_the_wheel_from_inside_at_full_speed() {
     let before = speed(&engine, vehicle);
     assert_eq!(ask(&mut engine, &mut seen, vehicle, 2, now + 10), None);
     drive(&mut engine, now, now + 1000, |_, _| {});
-    let there = pose(&engine, vehicle);
     assert_eq!(
         ask(&mut engine, &mut seen, vehicle, WHEEL, now + 1010),
         None
     );
+    // The bot drives on for another 100 ms (`wheel_pause`).
+    drive(&mut engine, now + 1000, now + 1100, |engine, _| {
+        assert_eq!(own_seat(engine), Some(2));
+    });
+    let there = pose(&engine, vehicle);
+    step(&mut engine, now + 1150);
     assert_eq!(own_seat(&engine), Some(WHEEL));
     assert!(!engine.bot_vehicles.drives(vehicle));
     assert_eq!(pose(&engine, vehicle), there);

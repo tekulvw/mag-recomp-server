@@ -2607,6 +2607,8 @@ impl<W: Write> Engine<W> {
         let Some(holds) = self.v212_holds.as_mut() else {
             return;
         };
+        self.bot_vehicles
+            .held_updates_leave(now, |id| holds.waits_for(id));
         let bytes: usize = response
             .messages
             .iter()
@@ -3374,6 +3376,7 @@ impl<W: Write> Engine<W> {
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
                     configured["v212_vehicle_follow_ms"] = json!(config.vehicle_follow_ms);
+                    configured["wheel_pause_ms"] = json!(config.wheel_pause_ms);
                     configured["v212_ground_rotation"] =
                         json!(config.indices.vehicles().ground_rotation());
                     configured["v212_dev_acq_capture_ms"] = json!(config.dev.acq_capture_ms);

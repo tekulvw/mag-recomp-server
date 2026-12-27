@@ -140,6 +140,30 @@ impl OwnerDynamics {
     }
 }
 
+/// The relayed driver's update `wire` without where `vehicle` is and how it is
+/// turned; `None` if it says neither.
+pub(crate) fn without_pose(wire: &[u8], vehicle: u16, profile: WireProfile) -> Option<Vec<u8>> {
+    let update = ObjectUpdate::decode_with_profile(wire, profile).ok()?;
+    let [row] = OwnerDynamics::decode(&update, profile).ok()?[..] else {
+        return None;
+    };
+    if row.index != vehicle || row.position.is_none() && row.rotation_xyzw.is_none() {
+        return None;
+    }
+    let rest = OwnerDynamics {
+        position: None,
+        rotation_xyzw: None,
+        ..row
+    };
+    let UpdateHeader {
+        sequence,
+        timestamp_ms,
+        ..
+    } = update.header;
+    let rest = rest.encode_relay(profile, timestamp_ms).ok()?;
+    crate::replication::multiplayer::for_recipient_with_profile(&rest, sequence, profile).ok()
+}
+
 /// One Ground object and its independent driver and turret components.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OwnerUpdate {

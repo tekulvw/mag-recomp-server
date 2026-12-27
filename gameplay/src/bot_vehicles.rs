@@ -75,6 +75,8 @@ mod survey;
 mod way_back;
 #[path = "bot_vehicles_way_out.rs"]
 mod way_out;
+#[path = "bot_vehicles_wheel_pause.rs"]
+mod wheel_pause;
 
 pub(crate) use blocked::{is_on_its_side, upright};
 
@@ -198,6 +200,8 @@ pub(crate) struct Vehicles {
     boarding: BTreeMap<u16, (u16, Duration)>,
     /// Vehicles that moved while a client could not be told, by player.
     missed: BTreeMap<u16, BTreeSet<u16>>,
+    /// The players who wait for the wheel, by vehicle.
+    pauses: wheel_pause::Pauses,
     crews: BTreeMap<u16, crews::VehicleCrew>,
     /// The bots that stay by an APC for its players, by vehicle.
     standbys: BTreeMap<u16, standby::Standby>,
@@ -538,8 +542,9 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    /// No vehicle is driven any more, and nobody is told.
+    /// No vehicle is driven any more, and no client is told.
     pub(crate) fn forget_vehicles(&mut self) {
+        self.drop_wheel_pauses();
         self.bot_vehicles = Vehicles::default();
     }
 

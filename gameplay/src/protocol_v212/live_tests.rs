@@ -1257,6 +1257,32 @@ fn the_vehicle_follow_interval_is_150_ms_unless_set() {
     }
 }
 
+#[test]
+fn the_wait_for_the_wheel_is_100_ms_unless_set() {
+    let pause = |value| {
+        LiveConfig::default()
+            .with_wheel_pause(value)
+            .map(|config| config.wheel_pause_ms)
+    };
+    assert_eq!(LiveConfig::default().wheel_pause_ms, 100);
+    for (value, ms) in [
+        (None, 100),
+        (Some(""), 100),
+        (Some(" "), 100),
+        (Some("0"), 0),
+        (Some("1"), 1),
+        (Some(" 250 "), 250),
+        (Some("500"), 500),
+    ] {
+        assert_eq!(pause(value), Ok(ms), "{value:?}");
+    }
+    for bad in [
+        "501", "65535", "65536", "-1", "+5", "1.5", "100ms", "0x64", "off",
+    ] {
+        assert_eq!(pause(Some(bad)), Err("invalid_wheel_pause"), "{bad}");
+    }
+}
+
 /// It is sent only where the client can hold the vehicle and take the field.
 #[test]
 fn the_vehicle_follow_interval_applies_to_vehicles_that_are_sent() {

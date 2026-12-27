@@ -135,6 +135,12 @@ pub const BOT_APC_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_APC_STARTS";
 /// keeps its own default. Any other whole number up to 65535 is used.
 pub const VEHICLE_FOLLOW_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS";
 const DEFAULT_VEHICLE_FOLLOW_MS: u16 = 150;
+/// How long, in ms, a player aboard waits for the wheel of a vehicle that a bot
+/// drives at 1 m/s or faster (see `bot_vehicles_wheel_pause.rs`). Unset or
+/// empty: 100. `0`: no wait. At most 500.
+pub const WHEEL_PAUSE_ENV: &str = "MAG_GAMEPLAY_WHEEL_PAUSE_MS";
+const DEFAULT_WHEEL_PAUSE_MS: u16 = 100;
+const MAXIMUM_WHEEL_PAUSE_MS: u16 = 500;
 /// `0`: nobody dies for leaving the world (see [`LiveConfig::kill_box`]).
 /// Unset or `1`: a character below -300 m or outside the 2048 m world square
 /// dies.
@@ -369,6 +375,8 @@ pub struct LiveConfig {
     /// The follow interval ([`VEHICLE_FOLLOW_ENV`]), in ms; 0: none is sent.
     /// [`Self::follow_interval`] says whether it applies.
     pub vehicle_follow_ms: u16,
+    /// The wait for the wheel ([`WHEEL_PAUSE_ENV`]), in ms; 0: there is none.
+    pub wheel_pause_ms: u16,
     /// Test levers, all off by default.
     pub dev: DevLevers,
 }
@@ -735,6 +743,7 @@ impl Default for LiveConfig {
             bot_crew_starts: true,
             bot_apc_starts: true,
             vehicle_follow_ms: DEFAULT_VEHICLE_FOLLOW_MS,
+            wheel_pause_ms: DEFAULT_WHEEL_PAUSE_MS,
             dev: DevLevers::default(),
         }
     }
@@ -779,6 +788,7 @@ impl LiveConfig {
                 var(super::live_vehicles::GROUND_CREATE_FIELDS_ENV).as_deref(),
             )?
             .with_vehicle_follow(var(VEHICLE_FOLLOW_ENV).as_deref())?
+            .with_wheel_pause(var(WHEEL_PAUSE_ENV).as_deref())?
             .with_ground_rotation(var(super::live_vehicles::GROUND_ROTATION_ENV).as_deref())?
             .with_dev_levers(
                 var(DEV_ACQ_CAPTURE_SECONDS_ENV).as_deref(),
@@ -960,6 +970,19 @@ impl LiveConfig {
                 ms.parse().map_err(|_| "invalid_v212_vehicle_follow")?
             }
             _ => return Err("invalid_v212_vehicle_follow"),
+        };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_WHEEL_PAUSE_MS` ([`WHEEL_PAUSE_ENV`]).
+    pub fn with_wheel_pause(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.wheel_pause_ms = match value.unwrap_or("").trim() {
+            "" => DEFAULT_WHEEL_PAUSE_MS,
+            ms if ms.bytes().all(|b| b.is_ascii_digit()) => ms
+                .parse()
+                .ok()
+                .filter(|ms| *ms <= MAXIMUM_WHEEL_PAUSE_MS)
+                .ok_or("invalid_wheel_pause")?,
+            _ => return Err("invalid_wheel_pause"),
         };
         Ok(self)
     }

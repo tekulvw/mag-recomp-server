@@ -409,9 +409,10 @@ impl<W: Write> Engine<W> {
             Some("ground_wheel_of_another_squad")
         } else if vehicle.exit_policy().is_none() {
             Some("ground_exit_policy_required")
-        } else if self
-            .ground_occupants(index, count)
-            .any(|holder| holder.seat.number() == seat)
+        } else if self.wheel_is_promised(actor, index, seat)
+            || self
+                .ground_occupants(index, count)
+                .any(|holder| holder.seat.number() == seat)
         {
             Some("ground_passenger_seat_occupied")
         } else if !changes && self.ground_occupancy_full(&vehicle, count) {
@@ -430,6 +431,15 @@ fn ground_mount<W: Write>(
     requested: protocol::MountSeat,
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
+    if ctx.accepted_client_route
+        && let Some(wait) = ctx.engine.wheel_waits(requested, ctx.now)
+    {
+        plan.wheel_pause = Some(requested.vehicle_id as u16);
+        return Ok(
+            json!({"type":"mount_seat","vehicle_id":requested.vehicle_id,
+            "seat_id":requested.seat_id,"transition_sent":false,"wheel_pause_ms":wait}),
+        );
+    }
     // Every check below applies to the seat the player would be given.
     let substitute = ctx.engine.ground_gunport_substitute(
         active,

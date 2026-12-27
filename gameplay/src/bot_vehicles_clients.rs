@@ -14,7 +14,8 @@ fn has_vehicles(actor: &Active, batches: usize) -> bool {
 
 impl<W: Write> Engine<W> {
     /// Queue one update of a vehicle for every client that has it, except the
-    /// one of player `but`. The others are told when they are back.
+    /// one of player `but`. The others are told when they are back, or when
+    /// they no longer wait for its wheel (`wheel_pause`).
     pub(super) fn show_vehicle(
         &mut self,
         update: OwnerDynamics,
@@ -23,12 +24,13 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         let packet = update.encode_relay(self.wire_profile, now.as_millis() as u32)?;
         let batches = self.ground_batches();
+        let paused = self.bot_vehicles.paused_player(update.index);
         for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
             let player = actor.reservation.player;
             if Some(player) == but {
                 continue;
             }
-            if has_vehicles(actor, batches) {
+            if has_vehicles(actor, batches) && paused != Some(player) {
                 actor.queue_shared(packet.clone());
             } else {
                 let missed = self.bot_vehicles.missed.entry(player).or_default();
@@ -62,7 +64,13 @@ impl<W: Write> Engine<W> {
             if !missed.contains_key(&player) || !has_vehicles(actor, batches) {
                 continue;
             }
-            for index in missed.remove(&player).into_iter().flatten() {
+            // The one it waits for the wheel of comes later.
+            let told = missed.get_mut(&player).map(|missed| {
+                missed.extract_if(.., |index| {
+                    self.bot_vehicles.paused_player(*index) != Some(player)
+                })
+            });
+            for index in told.into_iter().flatten() {
                 let runtime = self.ground_runtime.as_ref();
                 let Some(vehicle) = runtime.and_then(|runtime| runtime.get(index)) else {
                     continue;
@@ -83,6 +91,7 @@ impl<W: Write> Engine<W> {
                 actor.queue_shared(packet);
             }
         }
+        missed.retain(|_, missed| !missed.is_empty());
         self.bot_vehicles.missed = missed;
         Ok(())
     }

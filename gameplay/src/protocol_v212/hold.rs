@@ -174,6 +174,11 @@ impl<T> Holds<T> {
     pub fn forget(&mut self, reservation_id: &str) {
         self.recipients.remove(reservation_id);
     }
+    /// Whether something for this reservation has not gone out yet.
+    pub fn waits_for(&self, reservation_id: &str) -> bool {
+        let recipient = self.recipients.get(reservation_id);
+        recipient.is_some_and(|r| !r.queue.is_empty() || !r.deferred.is_empty())
+    }
     /// The client entered the game.
     pub fn entered(&mut self, reservation_id: &str) {
         let recipient = self.recipients.entry(reservation_id.into()).or_default();

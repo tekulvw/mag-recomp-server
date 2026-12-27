@@ -49,6 +49,7 @@ pub(crate) fn hospital_blast_damage_recipient(actor: &Active, world: u32) -> boo
     actor.reservation.world == world && actor.emplacement_creation.is_some()
 }
 
+#[derive(Clone)]
 pub(super) struct EventInput {
     pub reservation_id: String,
     pub world_id: u32,
@@ -106,6 +107,8 @@ struct EventPlan {
     repeated_bunker: Option<u16>,
     rejection: Option<&'static str>,
     gameplay_denial: Option<&'static str>,
+    /// The vehicle whose wheel the player is to wait for.
+    wheel_pause: Option<u16>,
     /// Consumed only after the physical spawn and evidence have committed.
     parachute_spawn: Option<(u16, Duration, usize)>,
 }
@@ -1013,6 +1016,7 @@ impl<W: Write> Engine<W> {
             return Err(code);
         }
         let movement = plan.session.owner_movement;
+        let wheel_pause = plan.wheel_pause;
         let boards = plan
             .session
             .new_ground_seat
@@ -1027,6 +1031,10 @@ impl<W: Write> Engine<W> {
         if let Some(report) = movement {
             self.watch_owner_movement(report, now, wall_secs);
         }
+        if let Some(vehicle) = wheel_pause {
+            self.begin_wheel_pause(vehicle, event, now);
+        }
+        self.end_void_wheel_pauses(now, wall_secs)?;
         Ok(messages)
     }
 

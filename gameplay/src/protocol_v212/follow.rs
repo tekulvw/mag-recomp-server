@@ -2,14 +2,18 @@
 //! position the server sends of it.
 //!
 //! The 2.12 GroundVehicle's field 2 (`update_rate`, u16, ms) is that interval.
-//! At its default of 0 the client uses 50 ms and has often reached the last
-//! position, and stands there, when its player is given the wheel of a moving
-//! vehicle: it then starts from a standstill. So the client of a player in a
-//! seat gets a longer interval for that vehicle right after the update that
-//! seats it, and 0 again after the one that ends it.
+//! At its default of 0 the client uses 50 ms, and the vehicle rolls on for about
+//! 0.17 s after its last position (calculated); at 150 ms for about 0.28 s. The
+//! client of a player who takes the wheel of a rolling vehicle gets no position
+//! in the last 100 ms before (`bot_vehicles_wheel_pause.rs`), and the vehicle
+//! must still be moving on its screen when they are over. So the client of a
+//! player in a seat gets a longer interval for that vehicle right after the
+//! update that seats it, and 0 again after the one that ends it. The interval
+//! alone does not decide whether the new driver starts from a standstill: in the
+//! lab that happened with either.
 //!
-//! Lab runs showed the effect with the interval in the vehicle's creation. That
-//! a client also takes it for a vehicle it already has is not confirmed.
+//! The lab's data also support that a client takes the interval for a vehicle it
+//! already has (about 90 % sure, not certain).
 //!
 //! Nobody else is told. A longer interval shows the vehicle further behind, and
 //! the server judges rockets, and whom a bot's vehicle runs over, by where the

@@ -818,10 +818,15 @@ The test-only placement file can also have a bot drive
 - **It does not stop for enemies.** It runs them over.
 - **You can take the wheel at any time**, also at full speed. The bot moves to another seat,
   and the vehicle is yours where it is and as fast as it is.
-  In half of the lab's takeovers it clearly lost speed on the new driver's screen first. The game of
-  everyone aboard is now told to follow the vehicle over a longer time, which should leave at
-  most a slight drop **(not confirmed)**
-  ([`MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS`](retail-v212-integration.md)).
+  If you ask from inside while it does 1 m/s or more, you get the wheel a moment later, after 0.1 to
+  0.15 seconds, and the bot drives on until then. In many of the lab's takeovers the vehicle stood
+  still on the new driver's screen first, probably because the game got the vehicle's last position
+  together with the wheel. So your game gets no more positions of it once you have asked
+  ([`MAG_GAMEPLAY_WHEEL_PAUSE_MS`](retail-v212-integration.md)). The game of everyone aboard is also
+  told to follow the vehicle over a longer time, so that it still rolls on your screen when the wheel
+  is yours ([`MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS`](retail-v212-integration.md)). That this is enough is
+  **(not confirmed)**. If you change seats, get out or die in that moment, you don't get the wheel.
+  Another player who asks for it in that moment is refused, as if you had it already.
 - **You walk up to it.** If you may have the wheel, it slows to walking pace while you walk
   towards it or stand within 2 m of it, for at most 10 seconds each time. If you only stand
   near the road, it does not. While you are within 10 m, and for 3 seconds after, the driver is
@@ -846,6 +851,13 @@ In the records, `bot_drive` has a `state`:
 All have `vehicle_index`, `generation`, `driver`, `driver_generation`, `route`, `why`
 (`crew` or `requested`), `along_m` and `speed_mps`. `waiting` and `moving` are recorded at most once a
 second.
+
+`wheel_pause` is recorded when a player's wait for the wheel is over: `vehicle_index`, `generation`,
+`player`, `speed_mps` (when they asked), `lasted_ms`, and `given`, whether they got the wheel. `ended`
+says why it was over: `time`, `slow` (below 1 m/s) or `driver_gone`, and without the wheel `left_vehicle`,
+`other_seat`, `died`, `disconnected`, `vehicle_gone` or `match_ended`. If the wheel was refused in the end,
+`given` is `false` and `code` says why. The request itself has two `event` records, one with
+`wheel_pause_ms` when it was made and one when it was carried out.
 
 ## Measurements
 
