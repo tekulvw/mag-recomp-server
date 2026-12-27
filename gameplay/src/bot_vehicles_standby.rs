@@ -9,8 +9,9 @@
 //!
 //! It goes to fight like the others as soon as a player has driven off or the
 //! APC is lost, when nobody is aboard and no crew is wanted, and
-//! [`WITHOUT_A_RIDE`] after the players' time in any case. Nobody takes the
-//! place of one that dies: from then on a driver is called as ever.
+//! [`WITHOUT_A_RIDE`] after the players' time in any case, unless a call is held
+//! for it because it is away just then (see `calls`). Nobody takes the place of
+//! one that dies: from then on a driver is called as ever.
 use super::{crews::*, *};
 use crate::{bot_crews::free_for_crew, bot_registry::WorldBot};
 
@@ -25,6 +26,8 @@ pub(super) struct Standby {
     /// Where it stands, and comes back to if it has to step aside.
     place: CharacterPosition,
     since: Duration,
+    /// At the last look a player's call was held for it.
+    awaited: bool,
 }
 
 impl Standby {
@@ -52,6 +55,7 @@ impl<W: Write> Engine<W> {
             goal,
             place,
             since: now,
+            awaited: false,
         };
         let mut row = standby.receipt("stays", now);
         row["position"] = json!(place);
@@ -116,7 +120,7 @@ impl<W: Write> Engine<W> {
     /// Let those go for whom there is nothing to wait for any more. The players'
     /// time with their APCs is up to date.
     pub(super) fn check_standbys(&mut self, now: Duration, wall: u64) -> Result<(), &'static str> {
-        let over = |standby: &Standby| {
+        let over = |standby: &Standby, held: bool| {
             let index = standby.apc.index;
             let drives = self.player_has_wheel(index);
             let time = self.players_time(index);
@@ -130,20 +134,42 @@ impl<W: Write> Engine<W> {
             } else if !self.stands_at_its_start(index) {
                 Some("apc_left")
             } else {
-                (now >= until + WITHOUT_A_RIDE).then_some("no_ride")
+                // If it is back since the last look, the call is made in this one.
+                let awaited = held || standby.awaited;
+                (now >= until + WITHOUT_A_RIDE && !awaited).then_some("no_ride")
             }
         };
         let all = self.bot_vehicles.standbys.iter();
-        let over: Vec<_> = all
-            .filter_map(|(&vehicle, standby)| Some((vehicle, over(standby)?)))
+        let looked: Vec<_> = all
+            .map(|(&vehicle, standby)| {
+                let held = self.call_is_held(vehicle, now);
+                (vehicle, held, over(standby, held))
+            })
             .collect();
-        for (vehicle, reason) in over {
+        for (vehicle, held, reason) in looked {
+            if let Some(standby) = self.bot_vehicles.standbys.get_mut(&vehicle) {
+                standby.awaited = held;
+            }
+            let Some(reason) = reason else {
+                continue;
+            };
             self.release_standby(vehicle, reason, now, wall)?;
             if reason == "died" {
                 self.wait_with_next_call(vehicle, now);
             }
         }
         Ok(())
+    }
+
+    /// Whether the bot that stands by this APC is out of another vehicle's way
+    /// for the moment, or rests because it found no place to go to.
+    pub(super) fn standby_is_away(&self, vehicle: u16) -> bool {
+        let standby = self.bot_vehicles.standbys.get(&vehicle);
+        standby.is_some_and(|standby| {
+            let steps = &self.bot_vehicles.steps;
+            let unfit = &self.bot_vehicles.unfit;
+            steps.contains_key(&standby.bot.bot) || unfit.contains_key(&standby.bot)
+        })
     }
 
     /// Whether somebody stands by this APC and a player of the squad is aboard.
@@ -161,13 +187,7 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
-        let standby = self.bot_vehicles.standbys.get(&vehicle);
-        let steps = standby.is_some_and(|standby| {
-            let steps = &self.bot_vehicles.steps;
-            let unfit = &self.bot_vehicles.unfit;
-            steps.contains_key(&standby.bot.bot) || unfit.contains_key(&standby.bot)
-        });
-        if steps || self.waits_for_a_rider(vehicle, squad) {
+        if self.standby_is_away(vehicle) || self.waits_for_a_rider(vehicle, squad) {
             return Ok(());
         }
         self.release_standby(vehicle, "not_needed", now, wall)

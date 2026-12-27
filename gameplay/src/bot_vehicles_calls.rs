@@ -13,6 +13,10 @@
 //! nobody is called for [`CALLS_AGAIN_AFTER`], nor after one that is lost on the
 //! way. If they get out, it is a crew like any other from then on.
 //!
+//! If the bot that stands by the APC (see `standby`) is away for the moment, the
+//! call is held for it: anybody else would have farther to go. That ends
+//! [`HELD_FOR_ITS_OWN`] after the call was due, whatever keeps it.
+//!
 //! No crew, however it came, drives a player of the squad out of a fight. While
 //! one is at the gun the driver may get in, but the APC doesn't make its first
 //! start until [`FIGHTS_FOR`] after their last shot, nor while a gunner of the bots
@@ -26,6 +30,7 @@ use crate::{
 
 const WAITS_FOR: Duration = Duration::from_secs(10);
 const CALLS_AGAIN_AFTER: Duration = Duration::from_secs(20);
+const HELD_FOR_ITS_OWN: Duration = Duration::from_secs(20);
 const FIGHTS_FOR: Duration = Duration::from_secs(10);
 const HELD_BY_TARGETS: Duration = Duration::from_secs(60);
 
@@ -162,15 +167,28 @@ impl<W: Write> Engine<W> {
         calls.again_at.retain(|_, again_at| now < *again_at);
     }
 
+    /// Since when some player has waited long enough in this vehicle.
+    fn call_due(&self, vehicle: u16, now: Duration) -> Option<Duration> {
+        let waiting = &self.bot_vehicles.calls.waiting;
+        let waiting = waiting.range((vehicle, 0)..=(vehicle, u16::MAX));
+        let due = waiting.map(|(_, (_, since))| *since + WAITS_FOR).min();
+        due.filter(|due| now >= *due)
+    }
+
+    /// Whether a player's call waits for the bot that stands by this APC, which
+    /// is away for the moment.
+    pub(super) fn call_is_held(&self, vehicle: u16, now: Duration) -> bool {
+        let due = self.call_due(vehicle, now);
+        due.is_some_and(|due| now < due + HELD_FOR_ITS_OWN) && self.standby_is_away(vehicle)
+    }
+
     /// Whether a player has waited long enough in this APC, and a bot of the
     /// squad would come.
     pub(super) fn player_calls(&self, vehicle: Key, squad: u16, now: Duration) -> bool {
-        let calls = &self.bot_vehicles.calls;
-        let mut waiting = calls
-            .waiting
-            .range((vehicle.index, 0)..=(vehicle.index, u16::MAX));
-        waiting.any(|(_, (_, since))| now.saturating_sub(*since) >= WAITS_FOR)
-            && !calls.again_at.contains_key(&vehicle.index)
+        let index = vehicle.index;
+        self.call_due(index, now).is_some()
+            && !self.call_is_held(index, now)
+            && !self.bot_vehicles.calls.again_at.contains_key(&index)
             && self.somebody_comes(vehicle, squad)
     }
 

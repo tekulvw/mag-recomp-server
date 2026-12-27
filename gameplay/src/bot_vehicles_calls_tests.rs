@@ -627,3 +627,22 @@ fn a_second_player_of_the_squad_gets_no_second_driver() {
     until(&mut engine, now, 500, |engine| walkers(engine).is_empty());
     assert_eq!(over(&engine, OURS), ["player_drives"]);
 }
+
+#[test]
+fn a_driver_who_got_stuck_is_called_again_a_minute_later() {
+    let (mut engine, bots) = aboard(BACK, &AHEAD[..1]);
+    nobody_comes(&mut engine, START_MS, CALLED_MS);
+    // Its legs do nothing, until it is given up.
+    let stuck = until(&mut engine, CALLED_MS, 40_000, |engine| {
+        !events(engine, "released").is_empty()
+    });
+    assert_eq!(events(&engine, "released")[0]["reason"], "no_progress");
+    run(&mut engine, stuck, stuck + 59_000, |engine, _| {
+        assert!(walkers(engine).is_empty());
+    });
+    let again = until(&mut engine, stuck + 59_000, 3000, |engine| {
+        !walkers(engine).is_empty()
+    });
+    live(&mut engine, again, 60_000, has_driver);
+    assert_eq!(seats(&engine, OURS), [(WHEEL, bots[0])]);
+}

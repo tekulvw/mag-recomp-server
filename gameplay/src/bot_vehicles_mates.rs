@@ -68,7 +68,7 @@ impl<W: Write> Engine<W> {
             if !matches!(trip.waits_for, Some(Wait::Teammate(_))) {
                 continue;
             }
-            let Some((bot, along)) = self.next_in_the_way(trip, now) else {
+            let Some((bot, along)) = self.next_in_the_way(trip) else {
                 continue;
             };
             *routes -= 1;
@@ -113,7 +113,7 @@ impl<W: Write> Engine<W> {
 
     /// The first bot in the way of a trip that may be sent aside, and where it
     /// stands along the road.
-    fn next_in_the_way(&self, trip: &Trip, now: Duration) -> Option<(Crew, f64)> {
+    fn next_in_the_way(&self, trip: &Trip) -> Option<(Crew, f64)> {
         let drive = &trip.drive;
         let from = drive.along();
         let looks = (CLEARS_M / LOOKS_M) as usize;
@@ -129,10 +129,9 @@ impl<W: Write> Engine<W> {
                     bot: person.character,
                     generation: self.may_step_aside(person.character, held)?,
                 };
-                let rests = self.bot_vehicles.unfit.get(&bot);
+                let rests = self.bot_vehicles.unfit.contains_key(&bot);
                 let at = held.target.runtime?.position;
                 let at = [at.x, at.y, at.z].map(f64::from);
-                let rests = rests.is_some_and(|until| now < *until);
                 (person.teammate && !rests).then_some((bot, drive.track().nearest(at).0))
             };
             met.into_iter().find_map(free)

@@ -214,6 +214,7 @@ pub(crate) struct Vehicles {
     moved: Vec<Key>,
     asides: aside::Asides,
     /// The bots no way was found for, and until when they are not asked again.
+    /// `tick_crews` drops those whose time is over before anything looks here.
     unfit: BTreeMap<Crew, Duration>,
     /// The vehicles bots have given up for a while.
     left: BTreeMap<u16, blocked::Left>,

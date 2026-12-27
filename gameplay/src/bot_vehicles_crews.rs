@@ -345,6 +345,8 @@ impl<W: Write> Engine<W> {
         if !(escorts || apcs) || !self.match_started {
             return Ok(());
         }
+        // Whoever may be asked again counts as such for everybody from here on.
+        self.bot_vehicles.unfit.retain(|_, until| now < *until);
         self.bot_vehicles.ways.next_tick();
         let looks = now >= self.bot_vehicles.look_at;
         if looks {
@@ -1034,13 +1036,15 @@ impl<W: Write> Engine<W> {
         body: &road::Outline,
         now: Duration,
     ) -> Option<(Crew, CharacterPosition, f64)> {
-        self.bot_vehicles.unfit.retain(|_, until| now < *until);
         let vehicle = self.current_ground_vehicle(crew.vehicle.index)?;
         let ours = crew.squad.as_ref();
         let ride = ours.and_then(|ours| self.ride(crew.vehicle, ours.index, crew.goal));
         // A player who waits needs one, whether or not the ride is worth it.
         let called = crew.wants_a_driver();
         if ours.is_some() && ride.is_none() && !called {
+            return None;
+        }
+        if called && self.call_is_held(crew.vehicle.index, now) {
             return None;
         }
         let bots = self.bot_registry.bots.iter();

@@ -407,6 +407,7 @@ fn it_steps_aside_for_an_apc_of_bots_and_comes_back() {
         !events(engine, "steps_aside").is_empty()
     });
     assert_eq!(events(&engine, "steps_aside")[0]["object_index"], bot);
+    assert!(engine.standby_is_away(OURS));
     let passed = live(&mut engine, aside, 20_000, |engine| {
         x(engine, 20) > START + 12.
     });
@@ -414,6 +415,7 @@ fn it_steps_aside_for_an_apc_of_bots_and_comes_back() {
         let at = here(engine, bot);
         (at.x - place.x).hypot(at.z - place.z) < 0.6
     });
+    assert!(!engine.standby_is_away(OURS));
     assert!(on_duty(&engine, bot) && went(&engine).is_empty());
     assert!(records(&engine, "bot_run_over").is_empty());
     let walked = String::from_utf8_lossy(&engine.writer).into_owned();
@@ -480,4 +482,96 @@ fn switched_off_a_squad_with_a_player_is_as_ever() {
     place_all(&mut engine);
     everybody_starts_normally(&engine, None);
     assert!(stays(&engine).is_empty());
+}
+
+/// This bot finds no place to step aside to, and rests until then.
+fn rests(engine: &mut World, bot: u16, until: u64) {
+    let generation = engine.bot_registry.bots[&bot].target.runtime.unwrap();
+    let generation = generation.generation;
+    let unfit = &mut engine.bot_vehicles.unfit;
+    unfit.insert(Crew { bot, generation }, at(until));
+}
+
+const DUE: u64 = FIRST_MS + HEAD_START_MS + 10_000;
+
+#[test]
+fn a_rest_long_past_does_not_keep_it_from_its_player() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    // Nobody else of the squad could come.
+    for other in members(&engine, SQUAD) {
+        if other != bot {
+            rests(&mut engine, other, FIRST_MS + 600_000);
+        }
+    }
+    run_all(&mut engine, FIRST_MS, FIRST_MS + 5000, |_| {});
+    rests(&mut engine, bot, FIRST_MS + 8000);
+    let off = live(&mut engine, FIRST_MS + 5000, 70_000, drives(OURS));
+    assert!((DUE - 250..DUE + 1500).contains(&off), "{off}");
+    assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
+}
+
+#[test]
+fn while_it_rests_the_call_waits_for_it() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    run_all(&mut engine, FIRST_MS, DUE - 1000, |_| {});
+    rests(&mut engine, bot, DUE + 2000);
+    run_all(&mut engine, DUE - 1000, DUE + 1900, |engine| {
+        assert!(events(engine, "called").is_empty());
+    });
+    live(&mut engine, DUE + 1900, 1500, drives(OURS));
+    assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
+    assert_eq!(events(&engine, "assigned").len(), 1);
+}
+
+#[test]
+fn a_call_just_made_waits_for_it_too() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let mut now = DUE - 500;
+    run_all(&mut engine, FIRST_MS, now, |_| {});
+    loop {
+        assert!(now < DUE + 1000);
+        engine.call_apc_crews(at(now + 50), 1).unwrap();
+        if !events(&engine, "called").is_empty() {
+            break;
+        }
+        run_all(&mut engine, now, now + 50, |_| {});
+        now += 50;
+    }
+    // Before the crew has chosen it, the road has to be cleared.
+    assert!(events(&engine, "assigned").is_empty());
+    rests(&mut engine, bot, now + 3000);
+    run_all(&mut engine, now, now + 2900, |engine| {
+        assert!(events(engine, "assigned").is_empty() && events(engine, "over").is_empty());
+    });
+    live(&mut engine, now + 2900, 1500, drives(OURS));
+    assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
+}
+
+#[test]
+fn the_call_waits_for_it_even_past_its_own_time() {
+    // It would go 10 s after the call is due. It is still away then.
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    run_all(&mut engine, FIRST_MS, DUE - 1000, |_| {});
+    rests(&mut engine, bot, DUE + 15_000);
+    run_all(&mut engine, DUE - 1000, DUE + 14_900, |engine| {
+        assert!(events(engine, "called").is_empty() && on_duty(engine, bot));
+    });
+    live(&mut engine, DUE + 14_900, 1500, drives(OURS));
+    assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
+    assert!(went(&engine).is_empty());
+}
+
+#[test]
+fn the_call_waits_for_it_20_s_at_most() {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    run_all(&mut engine, FIRST_MS, DUE - 1000, |_| {});
+    rests(&mut engine, bot, DUE + 60_000);
+    let now = live(&mut engine, DUE - 1000, 30_000, |engine| {
+        !events(engine, "assigned").is_empty()
+    });
+    assert!((DUE + 19_500..=DUE + 20_500).contains(&now), "{now}");
+    assert_ne!(events(&engine, "assigned")[0]["object_index"], bot);
+    // There is nothing left for it to wait for.
+    live(&mut engine, now, 500, |engine| !on_duty(engine, bot));
+    assert_eq!(went(&engine), ["no_ride"]);
 }
