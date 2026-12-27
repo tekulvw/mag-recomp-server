@@ -673,11 +673,12 @@ walk is not asked, because they have none.
   above. If a player joins while the bots stand beside the APC or are aboard and it has not set off,
   they get out and leave it to the player.
 - **Only on free places.** Nobody starts inside or against a vehicle, where somebody stands, where the
-  APC can't be boarded from, or where another APC of the side drives in its first 40 m. With fewer
-  places fewer bots start there.
+  APC can't be boarded from, or where another APC of the side drives in the first 40 m of any road it
+  may take: in Interdiction those to its squad's post, in Domination all that are open. If it has to
+  go back first, that way counts too. With fewer places fewer bots start there.
 - **Only a side's first bots of a match**, and again after a map change or in a new match. If they come
   in over several ticks, more of the squad may join for up to **5 seconds** while the APC stands, and it
-  waits that long for them. Later lives start as ever.
+  waits that long for them unless it has no seat left for a bot. Later lives start as ever.
 - **The first bots of both sides come in only once the match has started**, as for the
   [guns](#bots-that-start-the-match-at-their-gun).
 
@@ -754,7 +755,7 @@ do, two more records tell how it went, once that is settled:
   | `no_bot` | no bot of the squad came in, or all have other work |
   | `no_open_road` | its crew would have no road now |
   | `no_room` | nobody can stand beside it |
-  | another code | the places could not be examined |
+  | another code | the APC can be laid on none of its roads, or the places could not be examined |
 
 - `bot_apc_starts`, once a match for each side with APCs: `team`, `apcs`, `placed` (the APCs somebody
   started at), `bots`, and `not_placed`, how many APCs for each `reason`.
@@ -1071,10 +1072,16 @@ one squad of 16 had it and started as ever. A point taken in Domination is secur
 All who started beside an APC were aboard one tick later, and most APCs set off within 2 s, the last after
 13 s. Nobody was run over by their own side. On SVER as many APCs as before blocked each other on the way.
 
-Moving the bots takes 11 to 13 ms once in a Domination match, in the tick that places all 255 bots anyway:
-64 to 74 ms instead of 53 to 62, and the longest of the first 30 s with and without it. In Interdiction that
-tick takes 11 ms. In the first 32 s, the busiest, `bots.vehicles` took 0.25 ms on average and 0.89 in the 99th
-percentile on Canal at most, and over 900 s 0.07 and 0.52 on the five maps at most.
+Since then the places keep clear of every road another APC may leave by, not only of its main one. Every
+squad of bots still starts at its APC on all five maps, with eight bots each but for one on Raven, which
+has five. There the first capture now begins after 71 s, and those of the other two posts 13 to 45 s
+earlier than before. On Canal the first three points are taken at the same seconds.
+
+Moving the bots takes 8 to 10 ms once in a Domination match on Canal, in the tick that places all 255 bots
+anyway: 61 to 64 ms instead of 53, and the longest of the first 30 s with and without it. It is 69 ms on
+Baku and 67 on Unalaska. In Interdiction on Raven that tick takes 12 to 13 ms. In the first 32 s, the
+busiest, `bots.vehicles` took 0.25 ms on average and 0.89 in the 99th percentile on Canal at most, and over
+900 s 0.07 and 0.52 on the five maps at most.
 
 **What it costs.** Domination with 224 bots and 32 clients, 300 s, three pairs of runs on each of
 Baku, Canal and Unalaska, `turrets` against `turrets,apcs`, one run at a time on a Mac. The first 20 s
