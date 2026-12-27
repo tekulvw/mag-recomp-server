@@ -20,7 +20,6 @@
 //! after the last shot or after the driver has come, whichever was later.
 use super::{crews::*, *};
 use crate::{
-    bot_crews::free_for_crew,
     bot_gunners::{Lookout, Seen},
     character_seats::Count,
 };
@@ -187,10 +186,12 @@ impl<W: Write> Engine<W> {
                     self.walks_to_player(place, squad, bot, runtime.position)
                         .is_some()
                 })
-                && free_for_crew(held).is_some_and(|generation| {
-                    let bot = Crew { bot, generation };
-                    !self.bot_vehicles.unfit.contains_key(&bot)
-                })
+                && self
+                    .free_for_ride(vehicle.index, bot, held)
+                    .is_some_and(|generation| {
+                        let bot = Crew { bot, generation };
+                        !self.bot_vehicles.unfit.contains_key(&bot)
+                    })
         })
     }
 
@@ -208,7 +209,8 @@ impl<W: Write> Engine<W> {
         let is_there = objective.is_some_and(|([x, y, z], _)| {
             apart(at, CharacterPosition { x, y, z }) <= AT_OBJECTIVE_M
         });
-        let comes = self.may_ride(bot) && !is_there && apart(at, place) <= rides::LONGEST_WAY_M;
+        let free = self.stands_by(bot) || self.may_ride(bot) && !is_there;
+        let comes = free && apart(at, place) <= rides::LONGEST_WAY_M;
         comes.then_some(rides::LONGEST_WAY_M)
     }
 
@@ -273,8 +275,14 @@ impl<W: Write> Engine<W> {
     pub(super) fn note_call_over(&mut self, crew: &VehicleCrew, reason: &str, now: Duration) {
         let brought = crew.squad.as_ref().is_some_and(|squad| squad.off) && reason == "arrived";
         if crew.call().is_some() && !brought {
-            let again_at = &mut self.bot_vehicles.calls.again_at;
-            again_at.insert(crew.vehicle.index, now + CALLS_AGAIN_AFTER);
+            self.wait_with_next_call(crew.vehicle.index, now);
         }
+    }
+
+    /// The bot that was to drive a player is lost. The next one is not called at
+    /// once.
+    pub(super) fn wait_with_next_call(&mut self, vehicle: u16, now: Duration) {
+        let again_at = &mut self.bot_vehicles.calls.again_at;
+        again_at.insert(vehicle, now + CALLS_AGAIN_AFTER);
     }
 }

@@ -8,6 +8,9 @@
 //! asks whether it is worth it (`rides`). Everybody else starts as ever, and so
 //! do these in their next life.
 //!
+//! If players are in the squad, only one starts there, and stays by the APC for
+//! them (`standby`).
+//!
 //! When and how they are moved from their normal start points is the gunners'
 //! way, in `bot_crews`.
 use super::{
@@ -34,7 +37,8 @@ const BODY_M: f64 = 0.4;
 /// Why nobody starts at an APC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoStart {
-    PlayerInSquad,
+    /// A player has the wheel already.
+    PlayerDrives,
     NotOperational,
     SomebodyAboard,
     /// It is under way already, or its crew gets out.
@@ -52,7 +56,7 @@ enum NoStart {
 impl NoStart {
     fn name(self) -> &'static str {
         match self {
-            Self::PlayerInSquad => "player_in_squad",
+            Self::PlayerDrives => "player_drives",
             Self::NotOperational => "not_operational",
             Self::SomebodyAboard => "somebody_aboard",
             Self::CrewLeaves => "crew_leaves",
@@ -72,6 +76,18 @@ struct Around {
     lines: Vec<(u16, Vec<road::Outline>)>,
     /// The places given away already.
     taken: Vec<CharacterPosition>,
+}
+
+/// Which places beside an APC will do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Suits {
+    /// Those where nobody is in the way of another APC that leaves now. Their
+    /// own waits for them.
+    NextToIt,
+    /// Those out of its own way too, for one who stays there.
+    OutOfTheWay,
+    /// Those that no road of the side touches at all, for the same.
+    OffEveryRoad,
 }
 
 fn middle_of(body: &road::Outline) -> [f64; 2] {
@@ -128,7 +144,16 @@ impl<W: Write> Engine<W> {
             let mut waiting = Vec::new();
             for &(vehicle, squad) in &left {
                 let all = &mut around;
-                let start = self.start_squad(vehicle, squad, placed, all, actors, now, wall)?;
+                let begun = matches!(started.get(&vehicle), Some(Ok(_)));
+                let crew = self.bot_vehicles.crews.contains_key(&vehicle);
+                let start = if self.squad_reservation_count(squad) == 0 {
+                    self.start_squad(vehicle, squad, placed, all, actors, now, wall)?
+                } else if begun || crew {
+                    // Somebody stays there, or it was a squad of bots until now.
+                    continue;
+                } else {
+                    self.start_one_who_stays(vehicle, squad, placed, all, actors, now, wall)?
+                };
                 if start == Err(NoStart::NoOpenRoad) {
                     waiting.push((vehicle, squad));
                 }
@@ -237,9 +262,6 @@ impl<W: Write> Engine<W> {
         placed: &BTreeSet<u16>,
         now: Duration,
     ) -> Result<(Goal, Vec<Crew>), NoStart> {
-        if self.squad_reservation_count(squad) > 0 {
-            return Err(NoStart::PlayerInSquad);
-        }
         let vehicle = self.drivable(index).ok_or(NoStart::NotOperational)?;
         let crew = self.bot_vehicles.crews.get(&index);
         let waits = crew.map(|crew| {
@@ -261,6 +283,12 @@ impl<W: Write> Engine<W> {
         if let Some(goal) = waits.transpose()? {
             return Ok((goal, bots));
         }
+        Ok((self.would_go_to(vehicle, squad, now)?, bots))
+    }
+
+    /// Where a crew of `squad` would go with its APC now.
+    fn would_go_to(&mut self, vehicle: Key, squad: u16, now: Duration) -> Result<Goal, NoStart> {
+        let index = vehicle.index;
         let goal = self.apc_goal(index).ok_or(NoStart::NoOpenRoad)?;
         let rides = !self.is_done_with(vehicle, goal, now)
             && self.gets_on(index, goal, WORTH_M)
@@ -270,7 +298,59 @@ impl<W: Write> Engine<W> {
         }
         let roads = self.roads_to(index, goal).into_iter();
         self.first_metres(index, roads).map_err(NoStart::Failed)?;
-        Ok((goal, bots))
+        Ok(goal)
+    }
+
+    /// Start one bot of a squad with players at its APC, whoever is aboard, to
+    /// stay there. Returns how many do.
+    #[allow(clippy::too_many_arguments)]
+    fn start_one_who_stays(
+        &mut self,
+        index: u16,
+        squad: u16,
+        placed: &BTreeSet<u16>,
+        around: &mut Option<Around>,
+        actors: &mut ActorGrid,
+        now: Duration,
+        wall: u64,
+    ) -> Result<Result<usize, NoStart>, &'static str> {
+        let Some(vehicle) = self.drivable(index) else {
+            return Ok(Err(NoStart::NotOperational));
+        };
+        if self.player_has_wheel(index) {
+            return Ok(Err(NoStart::PlayerDrives));
+        }
+        let Some(&bot) = self.first_bots_of(squad, placed, index).first() else {
+            return Ok(Err(NoStart::NoBot));
+        };
+        let goal = match self.would_go_to(vehicle, squad, now) {
+            Ok(goal) => goal,
+            Err(why) => return Ok(Err(why)),
+        };
+        if around.is_none() {
+            *around = match self.look_around(index) {
+                Ok(found) => Some(found),
+                Err(code) => return Ok(Err(NoStart::Failed(code))),
+            };
+        }
+        let Some(around) = around else {
+            return Ok(Err(NoStart::NoRoom));
+        };
+        let mut found = self.places_beside(vehicle, 1, around, Suits::OffEveryRoad);
+        if !matches!(&found, Ok((places, _)) if !places.is_empty()) {
+            found = self.places_beside(vehicle, 1, around, Suits::OutOfTheWay);
+        }
+        let (place, yaw) = match found {
+            Ok((places, yaw)) => match places.first() {
+                Some(place) => (*place, yaw),
+                None => return Ok(Err(NoStart::NoRoom)),
+            },
+            Err(code) => return Ok(Err(NoStart::Failed(code))),
+        };
+        around.taken.push(place);
+        self.stand_by((vehicle, goal), bot, place, now, wall)?;
+        self.start_on_duty(bot, Some((place, yaw)), actors, now)?;
+        Ok(Ok(1))
     }
 
     /// The bots of `squad` that came in this tick and have no work yet, the
@@ -318,7 +398,9 @@ impl<W: Write> Engine<W> {
         self.make_places(crew, filled(crew) + bots.len(), now, wall)?;
         let open = crew.places.iter();
         let open = open.filter(|place| place.duty == Duty::Open).count();
-        let (places, yaw) = match self.places_beside(crew.vehicle, open.min(bots.len()), around) {
+        let places = open.min(bots.len());
+        let found = self.places_beside(crew.vehicle, places, around, Suits::NextToIt);
+        let (places, yaw) = match found {
             Ok(places) => places,
             Err(code) => return Ok(Err(NoStart::Failed(code))),
         };
@@ -371,6 +453,7 @@ impl<W: Write> Engine<W> {
         vehicle: Key,
         count: usize,
         around: &Around,
+        suits: Suits,
     ) -> Result<(Vec<CharacterPosition>, u16), &'static str> {
         let index = vehicle.index;
         let known = self.current_ground_vehicle(index);
@@ -386,12 +469,19 @@ impl<W: Write> Engine<W> {
             let its = middle_of(body);
             apart_flat(its, middle) <= reach + apart_flat(its, body[0])
         };
-        let others = around.lines.iter().filter(|(other, _)| *other != index);
-        let others = others.flat_map(|(_, line)| line.iter().filter(near));
-        let others: Vec<_> = others.collect();
+        let its_own = suits != Suits::NextToIt;
+        let lines = around.lines.iter();
+        let lines = lines.filter(|(other, _)| its_own || *other != index);
+        let lines = lines.flat_map(|(_, line)| line.iter().filter(near));
+        let passing = if suits == Suits::OffEveryRoad {
+            self.roads_past(index, reach)
+        } else {
+            Vec::new()
+        };
+        let ways: Vec<_> = lines.chain(&passing).collect();
         let suits = |at: [f64; 2]| {
             (BODY_M..=BOARDS_FROM_M).contains(&gap(&hull, at))
-                && !others.iter().any(|body| gap(body, at) < ROOM_M)
+                && !ways.iter().any(|body| gap(body, at) < ROOM_M)
         };
         let occupied = |at: CharacterPosition, characters| {
             let taken = |other: &CharacterPosition| ground_exits::overlaps(*other, at);
@@ -444,6 +534,41 @@ impl<W: Write> Engine<W> {
             lines: lines.collect(),
             taken: Vec::new(),
         })
+    }
+
+    /// Where an APC of the same side comes within `reach` of this one on any of
+    /// its roads, open or not.
+    fn roads_past(&self, index: u16, reach: f64) -> Vec<road::Outline> {
+        let apcs = self.apcs_with_roads();
+        let side = apcs.iter().find(|(vehicle, _)| vehicle.index == index);
+        let side = side.map(|(vehicle, _)| vehicle.team);
+        let (Some(routes), Some(own)) = (&self.vehicle_routes, self.drivable(index)) else {
+            return Vec::new();
+        };
+        let Some(middle) = self.current(own).map(|own| flat(own.pose.position)) else {
+            return Vec::new();
+        };
+        let ours = apcs
+            .iter()
+            .filter(|(vehicle, _)| Some(vehicle.team) == side);
+        let roads = ours.flat_map(|(vehicle, _)| routes.of(vehicle.index));
+        let mut past = Vec::new();
+        for road in roads.filter(|road| is_a_squads(road.goal)) {
+            let Ok(track) = self.track(road) else {
+                continue;
+            };
+            let [half_width, half_length] = road.half_extents;
+            let reach = reach + half_width.hypot(half_length);
+            let looks = (track.length() / LOOKS_EVERY_M).ceil() as usize;
+            let near = (0..=looks)
+                .map(|look| look as f64 * LOOKS_EVERY_M)
+                .filter(|s| {
+                    let [x, _, z] = track.at(*s);
+                    apart_flat([x, z], middle) <= reach
+                });
+            past.extend(near.map(|s| outline_on(&track, s, road.half_extents)));
+        }
+        past
     }
 
     /// Where a vehicle comes on the first metres of any of these roads. If it

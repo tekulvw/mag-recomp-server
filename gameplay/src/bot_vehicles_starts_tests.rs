@@ -21,6 +21,9 @@ const PLACES: [(u16, f32, f32); 8] = [
     (1, 192., 114.),
 ];
 
+#[path = "bot_vehicles_standby_tests.rs"]
+mod standby;
+
 const THEIR_PLACES: usize = 8;
 
 /// The bots' first tick.
@@ -335,28 +338,6 @@ fn placed_with(change: impl Fn(&mut World)) -> World {
     change(&mut engine);
     place_all(&mut engine);
     engine
-}
-
-#[test]
-fn a_squad_with_a_player_starts_as_ever() {
-    // Also while the player has yet to appear.
-    for appears in [true, false] {
-        let mut engine = placed_with(|engine| {
-            join(engine, SQUAD);
-            if !appears {
-                let me = engine.active.as_mut().unwrap();
-                me.life = CharacterLife::AwaitingRespawn { generation: 1 };
-                me.entered_game = true;
-                let wave = TeamWaveClock::starting(at(0), Duration::from_secs(20));
-                engine.team_waves[0] = Some(wave);
-            }
-        });
-        everybody_starts_normally(&engine, Some("player_in_squad"));
-        assert!(!members(&engine, SQUAD).is_empty());
-        run(&mut engine, FIRST_MS, FIRST_MS + 59_000, |engine, _| {
-            assert!(events(engine, "called").is_empty());
-        });
-    }
 }
 
 #[test]

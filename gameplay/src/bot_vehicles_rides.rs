@@ -9,7 +9,7 @@
 //! The walk to the fight counts as the straight line there. It is never shorter
 //! than that, so the rule errs on the side of walking on.
 use super::{crews::*, *};
-use crate::{bot_crews::free_for_crew, retail_movement::WALK_FORWARD_MPS};
+use crate::retail_movement::WALK_FORWARD_MPS;
 
 /// The ride may take a bot this many times as long as walking.
 const TIMES_AS_LONG: f64 = 2.5;
@@ -66,10 +66,11 @@ impl<W: Write> Engine<W> {
         })
     }
 
-    /// Whether nobody threatens this bot now: one that fights stays. Whether it
-    /// is free is for [`free_for_crew`] to say.
+    /// Whether nobody threatens this bot now: one that fights stays, unless it
+    /// stands right beside its APC for a ride. Whether it is free is for
+    /// `free_for_ride` to say.
     pub(super) fn may_ride(&self, bot: u16) -> bool {
-        !self.bot_perception.holds(bot)
+        self.stands_by(bot) || !self.bot_perception.holds(bot)
     }
 
     /// How far a bot of the APC's squad may have to walk to it, if it is to go.
@@ -93,10 +94,12 @@ impl<W: Write> Engine<W> {
                 && held.target.runtime.is_some_and(|runtime| {
                     self.walks_to_ride(&ride, bot, runtime.position).is_some()
                 })
-                && free_for_crew(held).is_some_and(|generation| {
-                    let bot = Crew { bot, generation };
-                    !self.bot_vehicles.unfit.contains_key(&bot)
-                })
+                && self
+                    .free_for_ride(vehicle.index, bot, held)
+                    .is_some_and(|generation| {
+                        let bot = Crew { bot, generation };
+                        !self.bot_vehicles.unfit.contains_key(&bot)
+                    })
         })
         .count()
     }

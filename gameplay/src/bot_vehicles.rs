@@ -15,7 +15,8 @@
 //! out of the way of a parked APC that is driven off its road. `blocked` is what
 //! becomes of a vehicle that doesn't get on, `way_back` whether one beside its
 //! road can get onto it, and `breaches` which obstacles are broken for them.
-//! `starts` has the first bots of a match start beside their squad's APC.
+//! `starts` has the first bots of a match start beside their squad's APC, and in a
+//! squad with players one of them, who stands by there (`standby`).
 //!
 //! `players` is what it does for the players round the vehicle, `clients` what the
 //! clients are told of it.
@@ -64,6 +65,8 @@ mod players;
 mod rides;
 #[path = "bot_vehicles_road.rs"]
 mod road;
+#[path = "bot_vehicles_standby.rs"]
+mod standby;
 #[path = "bot_vehicles_starts.rs"]
 mod starts;
 #[path = "bot_vehicles_survey.rs"]
@@ -196,6 +199,8 @@ pub(crate) struct Vehicles {
     /// Vehicles that moved while a client could not be told, by player.
     missed: BTreeMap<u16, BTreeSet<u16>>,
     crews: BTreeMap<u16, crews::VehicleCrew>,
+    /// The bots that stay by an APC for its players, by vehicle.
+    standbys: BTreeMap<u16, standby::Standby>,
     /// The crew that is served first, by vehicle.
     first_crew: u16,
     apcs: apcs::Apcs,
@@ -227,6 +232,7 @@ impl Vehicles {
             && self.starting.is_empty()
             && self.missed.is_empty()
             && self.crews.is_empty()
+            && self.standbys.is_empty()
             && self.steps.is_empty()
     }
 
@@ -235,7 +241,8 @@ impl Vehicles {
         self.trips.contains_key(&vehicle) || self.starting.iter().any(|s| s.vehicle == vehicle)
     }
 
-    /// Whether a bot walks to a vehicle, or out of its way.
+    /// Whether a bot walks to a vehicle, or out of its way. One that stands by
+    /// goes nowhere.
     pub(crate) fn sent(&self, bot: u16) -> bool {
         self.steps.contains_key(&bot) || self.crews.values().any(|crew| crew.expects(bot))
     }

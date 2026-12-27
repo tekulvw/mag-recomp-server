@@ -32,7 +32,6 @@ use super::{
     *,
 };
 use crate::{
-    bot_crews::free_for_crew,
     bot_seats::living,
     character_seats::Count,
     development_bot_movement::{BotMove, BotMoveMode},
@@ -361,6 +360,7 @@ impl<W: Write> Engine<W> {
             };
             self.release_walkers(&mut crew, reason, now, wall)?;
         }
+        self.release_standbys(reason, now, wall)?;
         self.end_steps(now);
         Ok(())
     }
@@ -976,6 +976,7 @@ impl<W: Write> Engine<W> {
         row["seat"] = json!(crew.places[slot].seat);
         row["route_m"] = json!(rounded(route_m));
         self.begin_bot_walk(walker, walk.map(|(target, _)| target), row, now, wall)?;
+        self.end_standby(walker.bot);
         let ordered = self.ordered_away(walker.bot, crew.goal);
         crew.expect(slot, walker, goal, (route_m, ordered), now);
         crew.note_sent();
@@ -1019,11 +1020,12 @@ impl<W: Write> Engine<W> {
                     (_, Some(ride)) => self.walks_to_ride(ride, bot, at)?,
                     _ => Some(crew.reach()).filter(|reach| away <= *reach)?,
                 };
-                let generation = free_for_crew(held)?;
+                let generation = self.free_for_ride(vehicle.index, bot, held)?;
+                let here = self.stands_by(bot);
                 let bot = Crew { bot, generation };
                 let ordered = self.follows_order(squad.squad_index());
                 let fit = !self.bot_vehicles.unfit.contains_key(&bot);
-                fit.then_some((ordered, away, bot, longest_m))
+                fit.then_some(((!here, ordered), away, bot, longest_m))
             })
             .collect();
         choices.sort_by(|a, b| {

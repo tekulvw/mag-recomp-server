@@ -40,7 +40,7 @@ pub(super) const HELD_UP_FOR: Duration = Duration::from_secs(20);
 /// A side's APCs leave one after the other. A crew waits this long for the one
 /// ahead of it if that has a crew too.
 pub(super) const QUEUES_FOR: Duration = Duration::from_secs(40);
-const HEAD_START: Duration = Duration::from_secs(60);
+pub(super) const HEAD_START: Duration = Duration::from_secs(60);
 /// A place is left for each player of the squad on foot this near.
 const PLAYERS_WITHIN_M: f64 = 30.;
 const GUNNER_WAITS: Duration = Duration::from_secs(60);
@@ -273,7 +273,7 @@ impl<W: Write> Engine<W> {
         roads
     }
 
-    fn stands_at_its_start(&self, vehicle: u16) -> bool {
+    pub(super) fn stands_at_its_start(&self, vehicle: u16) -> bool {
         let start = self
             .ground_vehicles
             .as_ref()
@@ -366,10 +366,15 @@ impl<W: Write> Engine<W> {
 
     /// Until when an APC is its squad's players' alone, if it is now.
     pub(super) fn head_start(&self, vehicle: u16, now: Duration) -> Option<Duration> {
+        self.players_time(vehicle).filter(|until| now < *until)
+    }
+
+    /// Until when the squad's players have or had this APC to themselves, if they
+    /// have been there with it at its start.
+    pub(super) fn players_time(&self, vehicle: u16) -> Option<Duration> {
         let current = self.ground_runtime.as_ref()?.get(vehicle)?.key;
         let start = self.bot_vehicles.apcs.head_starts.get(&vehicle)?;
-        let until = start.until();
-        (start.generation == current.generation && now < until).then_some(until)
+        (start.generation == current.generation).then(|| start.until())
     }
 
     /// See which squads have players, and since when with their APC in place.
@@ -435,6 +440,7 @@ impl<W: Write> Engine<W> {
         let mut apcs = self.squads_apcs();
         self.note_head_starts(&apcs, now);
         self.note_waiting(&apcs, now);
+        self.check_standbys(now, wall)?;
         let first = self.bot_vehicles.apcs.first;
         apcs.sort_by_key(|(vehicle, _)| (vehicle.index < first, vehicle.index));
         for (vehicle, squad) in apcs {
@@ -451,16 +457,19 @@ impl<W: Write> Engine<W> {
             {
                 continue;
             }
-            let Some(goal) = self.apc_goal(index) else {
+            let goal = self.apc_goal(index);
+            let called = goal.is_some() && self.player_calls(vehicle, squad, now);
+            // Whoever stands by for a player aboard gives them their time first.
+            let waits = !called && self.waits_for_a_rider(index, squad);
+            let rides = goal.is_some_and(|goal| {
+                !self.is_done_with(vehicle, goal, now)
+                    && (called || !waits && self.apc_bots(vehicle, squad, goal) > 0)
+                    && self.gets_on(index, goal, WORTH_M)
+            });
+            let Some(goal) = goal.filter(|_| rides) else {
+                self.standby_not_needed(index, squad, now, wall)?;
                 continue;
             };
-            let called = self.player_calls(vehicle, squad, now);
-            if self.is_done_with(vehicle, goal, now)
-                || !called && self.apc_bots(vehicle, squad, goal) == 0
-                || !self.gets_on(index, goal, WORTH_M)
-            {
-                continue;
-            }
             let mut crew = VehicleCrew::of_squad(vehicle, goal, squad, now);
             if let Some(squad) = &mut crew.squad {
                 squad.call = called.then(Call::default);
