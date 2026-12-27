@@ -204,50 +204,89 @@ pub(crate) fn beside(
     offsets: &[[f64; 3]],
     occupied: &impl Fn(CharacterPosition, bool) -> Result<bool, &'static str>,
 ) -> Result<Option<(usize, CharacterPosition)>, &'static str> {
-    Ok(all_beside(world, pose, offsets, occupied, 1)?.pop())
+    for (index, at) in around(pose, offsets) {
+        if let Some(position) = stand_beside(world, pose, at, occupied)? {
+            return Ok(Some((index, position)));
+        }
+    }
+    Ok(None)
 }
 
-/// [`beside`] for up to `count` people at once, none of whom touches another.
+/// [`beside`] for up to `count` people at once, none of whom touches another,
+/// even one above the other, at places whose x and z `suit`. A place that can't
+/// be examined is left out. If none is found, that is the reason.
 pub(crate) fn all_beside(
     world: &ExitWorld<'_>,
     pose: [f64; 3],
     offsets: &[[f64; 3]],
+    suits: &impl Fn([f64; 2]) -> bool,
     occupied: &impl Fn(CharacterPosition, bool) -> Result<bool, &'static str>,
     count: usize,
 ) -> Result<Vec<(usize, CharacterPosition)>, &'static str> {
     let mut found: Vec<(usize, CharacterPosition)> = Vec::new();
-    if count == 0 {
-        return Ok(found);
+    let mut failed = None;
+    for (index, at) in around(pose, offsets) {
+        if found.len() >= count {
+            break;
+        }
+        // Looking at the ground there costs far more than this.
+        let touches = |other: CharacterPosition| {
+            let [x, z] = [at[0] as f32, at[2] as f32];
+            overlaps(other, CharacterPosition { x, z, ..other })
+        };
+        if !suits([at[0], at[2]]) || found.iter().any(|(_, other)| touches(*other)) {
+            continue;
+        }
+        match stand_beside(world, pose, at, occupied) {
+            Ok(Some(position)) => {
+                if !found.iter().any(|(_, other)| overlaps(*other, position)) {
+                    found.push((index, position));
+                }
+            }
+            Ok(None) => {}
+            Err(code) => failed = failed.or(Some(code)),
+        }
     }
+    match failed {
+        Some(code) if found.is_empty() => Err(code),
+        _ => Ok(found),
+    }
+}
+
+/// The places to look at round the exit points of a vehicle, each with its exit
+/// point, in the order [`beside`] tries them.
+fn around(pose: [f64; 3], offsets: &[[f64; 3]]) -> impl Iterator<Item = (usize, [f64; 3])> {
     let closest = offsets
         .iter()
         .map(|[x, _, z]| x.hypot(*z))
         .fold(f64::INFINITY, f64::min);
+    rings().flat_map(move |(dx, dz)| {
+        let offsets = offsets.iter().enumerate();
+        offsets.filter_map(move |(index, offset)| {
+            let (x, z) = (offset[0] + dx, offset[2] + dz);
+            let off = x.hypot(z) >= closest - 1e-3;
+            off.then_some((index, [pose[0] + x, pose[1] + offset[1], pose[2] + z]))
+        })
+    })
+}
+
+/// The standing place at `at`, if it is clear, unoccupied and in the open from
+/// the vehicle.
+fn stand_beside(
+    world: &ExitWorld<'_>,
+    pose: [f64; 3],
+    at: [f64; 3],
+    occupied: &impl Fn(CharacterPosition, bool) -> Result<bool, &'static str>,
+) -> Result<Option<CharacterPosition>, &'static str> {
+    let Some(position) = stand(world, at)? else {
+        return Ok(None);
+    };
     let [x, y, z] = pose;
     let above = [x, y + 1., z];
-    for (dx, dz) in rings() {
-        for (index, offset) in offsets.iter().enumerate() {
-            let (x, z) = (offset[0] + dx, offset[2] + dz);
-            if x.hypot(z) < closest - 1e-3 {
-                continue;
-            }
-            let Some(position) = stand(world, [pose[0] + x, pose[1] + offset[1], pose[2] + z])?
-            else {
-                continue;
-            };
-            if !found.iter().any(|(_, other)| overlaps(*other, position))
-                && !occupied(position, true)?
-                && (world.open_between(chest(position), pose)?
-                    || world.open_between(chest(position), above)?)
-            {
-                found.push((index, position));
-                if found.len() == count {
-                    return Ok(found);
-                }
-            }
-        }
-    }
-    Ok(found)
+    let free = !occupied(position, true)?
+        && (world.open_between(chest(position), pose)?
+            || world.open_between(chest(position), above)?);
+    Ok(free.then_some(position))
 }
 
 /// A place at one of the insertion `points`: a clear and unoccupied one at or

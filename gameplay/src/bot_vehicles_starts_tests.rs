@@ -47,6 +47,7 @@ fn opening(domination: bool, places: &[(u16, f32, f32)]) -> World {
         landing(&[])
     };
     let mut engine = walkable(engine);
+    with_whole_hulls(&mut engine);
     populate_with(&mut engine, places);
     let own = if domination {
         let mut own = spawns(&engine, ENEMIES);
@@ -59,6 +60,21 @@ fn opening(domination: bool, places: &[(u16, f32, f32)]) -> World {
     work_on(&mut engine, POST);
     engine.writer.clear();
     engine
+}
+
+/// The bodies of the vehicles are as large as the hulls their roads are for.
+fn with_whole_hulls(engine: &mut World) {
+    let mut bodies = synthetic_dynamic_collision::fixture();
+    let hull = &mut bodies["templates"][0]["roots"][0]["shape"];
+    for corner in hull["vertices"].as_array_mut().unwrap() {
+        for (axis, half) in [(0, HALF[0]), (2, HALF[1])] {
+            // 0.1 m of it is the radius.
+            corner[axis] = json!(corner[axis].as_f64().unwrap() * (half - 0.1));
+        }
+    }
+    let resources = engine.dynamic_body_resources.as_mut().unwrap();
+    let bodies = dynamic_collision::Catalog::from_json(&bodies.to_string());
+    resources.catalog = bodies.unwrap();
 }
 
 /// The places bots start at normally: these of the attackers, and enough far
@@ -440,34 +456,57 @@ fn a_new_match_or_map_starts_there_again() {
     assert_eq!(summaries(&engine).len(), 2);
 }
 
-#[test]
-fn a_place_that_is_taken_is_left_out_and_nobody_stands_in_a_hull() {
-    // A wall along each side leaves only what is before and behind the APC, and
-    // another vehicle stands close behind it.
-    let mut engine = opening(true, &PLACES);
+/// The ground, and a wall along each side of the APC that leaves only what is
+/// before and behind it. The far one begins at `from`.
+fn walled(engine: &mut World, from: f64, more: &[([f64; 3], [f64; 3])]) {
     let floor = ([40., 1., 70.], [260., f64::from(FLOOR), 130.]);
-    let walls = [97.8, 102.].map(|z| ([90., 2., z - 0.1], [110., 5., z + 0.3]));
-    engine.collision_world = Some(mesh(engine.map_name(), &[floor, walls[0], walls[1]]));
-    let level = turned([0., 1., 0.], 90.);
-    bring(&mut engine, THEIRS, [START - 8.2, 3., LINE_Z], level);
-    place_all(&mut engine);
-    let started = starters(&engine);
-    assert!(started.len() < 6, "{started:?}");
+    let wall = |x: f64, z: f64| ([x, 2., z - 0.1], [110., 5., z + 0.3]);
+    let mut all = vec![floor, wall(90., 97.8), wall(from, 102.)];
+    all.extend(more);
+    engine.collision_world = Some(mesh(engine.map_name(), &all));
+}
+
+#[test]
+fn with_too_few_places_fewer_start_there_and_drive_off_without_the_others() {
+    // The far wall leaves a row of five places beside the rear half of the APC.
+    // The nose of another vehicle stands on two of them, or it is not there.
+    let started = |other: bool| {
+        let mut engine = opening(true, &PLACES);
+        walled(&mut engine, 100.4, &[]);
+        if other {
+            let level = turned([0., 1., 0.], 90.);
+            bring(&mut engine, THEIRS, [START - 5.5, 3., LINE_Z + 4.2], level);
+        }
+        place_all(&mut engine);
+        let started: Vec<_> = starters(&engine).into_iter().map(|(_, bot)| bot).collect();
+        (engine, started)
+    };
+    let (_, alone) = started(false);
+    let (mut engine, started) = started(true);
+    assert_eq!((alone.len(), started.len()), (5, 3));
     for &bot in &members(&engine, SQUAD) {
-        assert_eq!(
-            starts_normally(&engine, bot),
-            !started.contains(&(OURS, bot))
-        );
+        assert_eq!(starts_normally(&engine, bot), !started.contains(&bot));
         for vehicle in [OURS, THEIRS] {
             let off = off_the_hull(&engine, bot, vehicle);
             assert!(off >= 0.35, "{off} from {vehicle}");
         }
     }
-    // Shut in on all sides, nobody starts there.
+    let near = |bot: &u16| off_the_hull(&engine, *bot, THEIRS) < 1.;
+    assert!(started.iter().any(near));
+    let crew = started.len();
+    let now = live(&mut engine, FIRST_MS, 50, has(crew));
+    assert_eq!(seats(&engine, OURS)[0], (WHEEL, started[0]));
+    let now = live(&mut engine, now, 500, drives(OURS));
+    live(&mut engine, now, 30_000, |engine| !drives(OURS)(engine));
+    assert_eq!(states(&engine).last().unwrap(), "ended arrived");
+    assert!(records(&engine, "bot_run_over").is_empty());
+}
+
+#[test]
+fn shut_in_on_all_sides_nobody_starts_there() {
     let mut engine = opening(true, &PLACES);
     let ends = [95.8, 104.].map(|x| ([x, 2., 95.], [x + 0.3, 5., 105.]));
-    let all = [floor, walls[0], walls[1], ends[0], ends[1]];
-    engine.collision_world = Some(mesh(engine.map_name(), &all));
+    walled(&mut engine, 90., &ends);
     place_all(&mut engine);
     everybody_starts_normally(&engine, Some("no_room"));
 }
@@ -476,12 +515,30 @@ fn a_place_that_is_taken_is_left_out_and_nobody_stands_in_a_hull() {
 /// their hulls.
 const BESIDE_Z: f32 = 6.2;
 
+/// A road of the second APC, which begins `back` metres behind the first one and
+/// comes over to that one's by `over`.
+fn road_of_second(alternative: u8, back: f32, over: f32) -> Value {
+    let mut road = to_line(alternative, LINE_END);
+    road["name"] = json!(format!("line-20-{alternative}"));
+    road["vehicle"] = json!(20);
+    let points = (0..=30).map(|n| {
+        let x = START - back + 4. * n as f32;
+        [x, FLOOR, LINE_Z + BESIDE_Z - (0.8 * n as f32).min(over)]
+    });
+    road["points"] = json!(points.collect::<Vec<_>>());
+    road
+}
+
 /// Two APCs of one side, each with a squad of four and its own road. The second
 /// one stands `back` metres farther back, and its road comes over by `over`.
 fn two_apcs(back: f32, over: f32) -> World {
+    two_apcs_in(true, back, over)
+}
+
+fn two_apcs_in(domination: bool, back: f32, over: f32) -> World {
     let mut places = PLACES[..4].to_vec();
     places.extend((0..4).map(|n| (1, 190. + 2. * n as f32, 114.)));
-    let mut engine = opening(true, &places);
+    let mut engine = opening(domination, &places);
     let catalog = engine.ground_vehicles.as_mut().unwrap();
     catalog.add_like(OURS, 20, 51);
     let mut all = catalog.creations_mut();
@@ -498,23 +555,7 @@ fn two_apcs(back: f32, over: f32) -> World {
         [START - back, 3., LINE_Z + BESIDE_Z],
         level,
     );
-    let mut there = vec![to_line(0, LINE_END)];
-    let mut road = to_line(0, LINE_END);
-    road["name"] = json!("line-20");
-    road["vehicle"] = json!(20);
-    road["points"] = json!(
-        (0..=30)
-            .map(|n| {
-                let over = (0.2 * 4. * n as f32).min(over);
-                [
-                    START - back + 4. * n as f32,
-                    FLOOR,
-                    LINE_Z + BESIDE_Z - over,
-                ]
-            })
-            .collect::<Vec<_>>()
-    );
-    there.push(road);
+    let there = vec![to_line(0, LINE_END), road_of_second(0, back, over)];
     roads(&mut engine, there);
     let point = |index: u16| {
         let vehicles = engine.ground_vehicles.as_ref().unwrap();
@@ -525,7 +566,12 @@ fn two_apcs(back: f32, over: f32) -> World {
         (1, 0, 1, 51),
         (ENEMIES, 1, 2, point(THEIRS)),
     ];
-    engine.spawn_catalog = Some(spawns_of(&engine, 1, 2, &squads));
+    let mode = if domination {
+        teams::DOMINATION_GAME_TYPE
+    } else {
+        teams::INTERDICTION_GAME_TYPE
+    };
+    engine.spawn_catalog = Some(spawns_of(&engine, 1, mode, &squads));
     engine
 }
 
@@ -636,6 +682,162 @@ fn an_apc_behind_another_one_starts_with_it_whichever_is_looked_at_first() {
         assert_eq!(nobody_at(&engine), []);
         assert_eq!(summaries(&engine)[0]["placed"], 2);
     }
+}
+
+/// Nobody who started at `own` stands where `other` drives on any of its roads.
+fn stand_clear(engine: &World, own: u16, other: u16) {
+    let routes = engine.vehicle_routes.as_ref().unwrap();
+    for road in routes.of(other) {
+        let drive = engine.plan_road(other, road).unwrap().1;
+        for (_, bot) in starters(engine).iter().filter(|(apc, _)| *apc == own) {
+            let at = here(engine, *bot);
+            for n in 0..60 {
+                let body = drive.outline(drive.along() + f64::from(n) / 2.);
+                let off = gap(&body, [at.x.into(), at.z.into()]);
+                assert!(off >= 0.5, "{bot} of {own} on {}: {off}", road.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn nobody_stands_where_an_apc_goes_by_another_road_than_its_main_one() {
+    // The second one's main road is straight, the other comes over.
+    let mut engine = two_apcs(8., 0.);
+    let both = [road_of_second(0, 8., 0.), road_of_second(1, 8., 1.6)];
+    roads(
+        &mut engine,
+        [vec![to_line(0, LINE_END)], both.to_vec()].concat(),
+    );
+    place_all(&mut engine);
+    assert_eq!(starters(&engine).len(), 8);
+    stand_clear(&engine, OURS, 20);
+}
+
+#[test]
+fn in_interdiction_only_the_roads_to_the_squads_post_count() {
+    let places = |other: u16| {
+        let mut engine = two_apcs_in(false, 8., 0.);
+        let to = |vehicle: u16| straight(vehicle, 0, json!({"objective":POST}), LINE_END);
+        let mut its = to(20);
+        its["points"] = road_of_second(0, 8., 0.)["points"].clone();
+        let mut comes_over = straight(20, 1, json!({"objective":other}), LINE_END);
+        comes_over["points"] = road_of_second(0, 8., 1.6)["points"].clone();
+        roads(&mut engine, vec![to(OURS), its, comes_over]);
+        place_all(&mut engine);
+        let started = starters(&engine);
+        assert_eq!(started.len(), 8);
+        let ours = started.iter().filter(|(own, _)| *own == OURS);
+        let far_side = ours.filter(|(_, bot)| here(&engine, *bot).z > LINE_Z);
+        far_side.count()
+    };
+    // It comes past close to them only on the way to another post, or to theirs.
+    assert_eq!((places(BESIDE_ROAD), places(POST)), (2, 0));
+}
+
+#[test]
+fn nobody_stands_where_an_apc_goes_once_the_one_ahead_has_a_crew() {
+    // Until then it has no open road, and no goal.
+    let mut engine = two_apcs(9., 0.);
+    let level = turned([0., 1., 0.], 90.);
+    // Its road passes the other one's hull by 1.2 m to the side.
+    let z = LINE_Z + 1.2;
+    bring(&mut engine, 20, [START - 9., 3., z], level);
+    let mut behind = straight(20, 0, json!({"objective":POST}), LINE_END);
+    behind["points"] = points(START - 9., LINE_END, z);
+    roads(&mut engine, vec![to_line(0, LINE_END), behind]);
+    now_are(&mut engine, &[(BUNKER, Completed)]);
+    assert_eq!(engine.apc_goal(20), None);
+    place_all(&mut engine);
+    assert_eq!(summaries(&engine)[0]["placed"], 2);
+    stand_clear(&engine, OURS, 20);
+}
+
+#[test]
+fn nobody_stands_where_an_apc_goes_back() {
+    // The second one stands at the end of its road to the bunker line, which
+    // passes close to the other APC. The one it wants parts from it behind that.
+    let mut engine = two_apcs(0., 0.);
+    let z = LINE_Z + 4.6;
+    let level = turned([0., 1., 0.], 90.);
+    bring(&mut engine, 20, [START + 24., 3., z], level);
+    let mut line = road_of_second(0, 0., 0.);
+    line["points"] = points(START - 30., START + 27., z);
+    let mut wanted = straight(20, 0, json!({"objective":POST}), LINE_END);
+    wanted["points"] = json!(
+        (0..=50)
+            .map(|n| {
+                let x = START - 30. + 3. * n as f32;
+                [x, FLOOR, z + (x - START + 12.).clamp(0., 18.)]
+            })
+            .collect::<Vec<_>>()
+    );
+    roads(&mut engine, vec![to_line(0, LINE_END), line, wanted]);
+    now_are(&mut engine, &[(BUNKER, Completed)]);
+    place_all(&mut engine);
+    let goes = engine.apc_goal(20).unwrap();
+    assert_eq!(goes, vehicle_routes::Goal::Objective(POST));
+    let ours: Vec<_> = starters(&engine);
+    let ours: Vec<_> = ours.iter().filter(|(own, _)| *own == OURS).collect();
+    assert_eq!(ours.len(), 4);
+    for (_, bot) in ours {
+        // Its hull is 1.5 m to each side of the line.
+        let at = here(&engine, *bot);
+        assert!((at.z - z).abs() >= 1.5 + 0.5, "{at:?}");
+    }
+}
+
+#[test]
+fn nobody_starts_at_an_apc_that_can_be_laid_on_no_road() {
+    // The road passes far above it.
+    let engine = placed_with(|engine| {
+        let mut road = to_line(0, LINE_END);
+        for point in road["points"].as_array_mut().unwrap() {
+            point[1] = json!(FLOOR + 8.);
+        }
+        roads(engine, vec![road]);
+    });
+    everybody_starts_normally(&engine, Some("vehicle_too_far_from_route"));
+}
+
+#[test]
+fn an_apc_with_no_seat_left_waits_for_nobody() {
+    let mut engine = opening(true, &PLACES);
+    let vehicles = engine.ground_vehicles.as_mut().unwrap();
+    for vehicle in vehicles.creations_mut() {
+        vehicle.maximum_occupancy = Some(3);
+    }
+    block(&mut engine, 4);
+    place_all(&mut engine);
+    assert_eq!(starters(&engine).len(), 3);
+    // More of the squad may come in for 5 s, but it has no room for them.
+    assert!(summaries(&engine).is_empty());
+    let now = live(&mut engine, FIRST_MS, 50, has(3));
+    live(&mut engine, now, 500, drives(OURS));
+}
+
+#[test]
+fn a_starter_who_loses_the_seat_to_somebody_else_is_let_go() {
+    let mut engine = opening(true, &PLACES);
+    let vehicles = engine.ground_vehicles.as_mut().unwrap();
+    for vehicle in vehicles.creations_mut() {
+        vehicle.maximum_occupancy = Some(3);
+    }
+    let all = block(&mut engine, 3);
+    place_all(&mut engine);
+    let first: Vec<_> = starters(&engine).into_iter().map(|(_, bot)| bot).collect();
+    assert_eq!(first.len(), 3);
+    // Before they get in somebody of another squad does, and then more come in.
+    sit_in_the_back(&mut engine);
+    engine.bot_registry.config.as_mut().unwrap().slots = all;
+    engine.tick_bots(at(FIRST_MS), 1).unwrap();
+    assert!(members(&engine, SQUAD).len() > 3);
+    assert_eq!(starters(&engine).len(), 3);
+    let released = events(&engine, "released");
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0]["object_index"], first[2]);
+    let duty = |bot: &u16| engine.bot_registry.bots[bot].on_crew_duty();
+    assert_eq!(first.iter().filter(|bot| duty(bot)).count(), 2);
 }
 
 /// Leave the attackers `places` to start at; all are given back.

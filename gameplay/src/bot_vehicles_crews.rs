@@ -896,7 +896,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// Set the places anew, and let the walkers go that are left without one.
-    fn settle_and_release(
+    pub(super) fn settle_and_release(
         &mut self,
         crew: &mut VehicleCrew,
         now: Duration,
