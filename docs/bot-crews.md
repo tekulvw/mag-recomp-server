@@ -522,9 +522,12 @@ tests and headless runs on real maps.
   of squads whose player has given an order last. The last bot of a squad at its objective stays
   there, and so does a bot that arms, defuses, repairs or heals.
 - **They walk right up to it** before they get in: to the nearest of the places beside its body where
-  people get out, at most 1.5 m from it. **(not confirmed)** in a real game. A bot that can board, from
-  2 m off the body, but has not got there after 2 seconds, gets no nearer or is threatened gets in from
-  where it is. Until then it can still be shot. The same goes for a squad's APC and for the driver
+  people get out, at most 1.5 m from it. **(not confirmed)** in a real game. A bot can board from 2 m off
+  the body, or 1.5 m off any place where people get out, also those a few metres before and behind it.
+  If it has not got to its side 2 seconds after that, has no way on or is threatened, it gets in from
+  where it is. If it gets no nearer for 2 seconds before that, or there is no way to the side, it goes to
+  the nearest place before or behind the vehicle instead. When the driver sets off, those who can board
+  get in at once. Until then they can still be shot. The same goes for a squad's APC and for the driver
   of an APC in the way.
 - **Players come first.** If someone who may drive it is within 30 m or aboard, the bots wait
   20 seconds before they get in or set off, once each time players have left it to them. Whoever
@@ -698,7 +701,8 @@ one that is called may be shot on the way back.
   already. The others start as ever. If a player is at the wheel by then, all do.
 - **It leaves the APC to the players** for the whole 60 seconds. It stands beside it, out of its way
   and of that of the side's other APCs, if there is a place no prepared road touches at all.
-  Otherwise their first 40 m count. It shoots back, but takes no other work.
+  Otherwise their first 40 m count, and it steps aside for an APC that bots drive there and comes
+  back. It shoots back, but takes no other work.
 - **Then it drives.** Once you have been aboard for 10 seconds more, off the wheel, it takes the
   wheel, even if it is being shot at. If nobody of the squad is aboard, it takes the APC if a crew
   would come for it, and goes to fight like the others if not.
@@ -758,10 +762,10 @@ In the records, `bot_vehicle_crew` has an `event`:
 |---|---|
 | `called` | the vehicle has a crew from now on, with `for_player` if a player who waits in a squad's APC gets a driver, and `at_start` if its first bots start the match beside it; `for` is `delivery`, `post` for a squad's APC (with the post as `objective` in every row), `bunker_line` for one in Domination, or `aside` for an APC on an Escort's road |
 | `starts` | a bot starts the match beside it, with its `seat` and `position`; its `bot_population_spawn` just before still names its normal start point, and no `assigned` follows |
-| `stays` | a bot of a squad with players starts the match beside its APC and stays there, with its `position`. If it is called later, its `assigned` has a `route_m` of 0. Otherwise it has a `released`, without a `called` or an `over` |
+| `stays` | a bot of a squad with players starts the match beside its APC and stays there, with its `position`; `clear_of` is `every_road` or, if there was no such place, `first_metres`. If it is called later, its `assigned` has a `route_m` of 0. Otherwise it has a `released`, without a `called` or an `over` |
 | `assigned` | a bot walks to it, with `route_m` |
 | `boarded`, `complete` | a bot got in; all places are filled, `after_ms` it was called |
-| `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended`, a reason of `gives_up` and others. For one that stayed by an APC it is `died`, `vehicle_gone`, `player_drives`, `not_needed`, `no_ride` (nobody needed it for 20 seconds after the players' time) or `match_ended` |
+| `released` | a bot goes back to its work; `reason` is `died`, `other_work`, `no_progress`, `squad_order`, `player_drives`, `place_taken`, `set_off`, `vehicle_gone`, `delivered`, `not_needed`, `match_ended`, a reason of `gives_up` and others. For one that stayed by an APC it is `died`, `vehicle_gone`, `player_drives`, `apc_left` (it has left its start, and no player is at the wheel), `not_needed`, `no_ride` (nobody needed it for 20 seconds after the players' time) or `match_ended` |
 | `new_post` | the APC goes to another post (`objective`) or to the bunker line from now on, or takes another road there because its own has closed |
 | `road` | `closed_by` is what closes its main road, or `null` |
 | `refused` | a bot could not change its seat; `code` says why |
