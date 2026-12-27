@@ -99,11 +99,13 @@ namespace Server.Medius
         TimeSpan _worldStreamProvenAfter = WorldStreamProvenAfter;
         /// <summary>Longest world-stream interruption that keeps players while it resumes.</summary>
         public static readonly TimeSpan WorldStreamResumeGrace = TimeSpan.FromSeconds(20);
-        /// <summary>A stream is healthy again with the first frame that arrives this long after its acknowledgement.</summary>
+        /// <summary>A stream is healthy again with the first frame this host handles this long after its acknowledgement.</summary>
         /// <remarks>The acknowledgement and replayed frames need no world step, and an early heartbeat can come
         /// from a step that had nothing to do yet. The worker closes the stream at the first step that fails
-        /// and otherwise sends a frame at least once a second, so a frame this late means that the world
-        /// has run since the acknowledgement.</remarks>
+        /// and otherwise sends a frame at least once a second, so a frame this late normally means that the
+        /// world has run since the acknowledgement. It is no proof when this host itself falls that far behind,
+        /// for example while it stores receipts: the acknowledgement does not say where the replay ends, so a
+        /// replayed frame handled late counts too, and a break after it starts a new grace period.</remarks>
         public static readonly TimeSpan WorldStreamProvenAfter = TimeSpan.FromSeconds(5);
         /// <summary>Attempts for one client event when the worker can replay its reply.</summary>
         public const int EventAttempts = 3;

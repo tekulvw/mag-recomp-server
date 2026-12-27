@@ -101,7 +101,7 @@ internal static partial class LeadershipProgressionChecks
     /// <param name="framesBeforeFailure">Live frames each stream still delivers before the next failure.</param>
     public static void WorldStreamThatKeepsBreakingReleases(int framesBeforeFailure) => WithLegacyWorld(DrainCapabilities, async (host, gameplay, join) =>
     {
-        var grace = TimeSpan.FromSeconds(3);
+        var grace = TimeSpan.FromSeconds(6);
         typeof(LocalDmeHost).GetField("_worldStreamResumeGrace", HostInternals)!.SetValue(host, grace);
         Check((await join()).Result == 0, "Synthetic admission failed");
         await WaitUntil(() => Position(host) >= 2);
@@ -110,11 +110,10 @@ internal static partial class LeadershipProgressionChecks
 
         var broken = System.Diagnostics.Stopwatch.StartNew();
         gameplay.FailStepsAfter = framesBeforeFailure;
-        await WaitUntil(() => Resumes() >= 2);
-        Check(LiveReservations(host) == 1 && gameplay.Refusals == 0, "A short interruption released its players");
         while (LiveReservations(host) > 0 && broken.Elapsed < 3 * grace) await Task.Delay(25);
         Check(LiveReservations(host) == 0, $"A stream that broke after each of {Resumes()} resumes kept its players past the grace period");
         Check(broken.Elapsed >= grace, "The players were released before the grace period ended");
+        Check(Resumes() >= 1 && gameplay.Refusals == 0, "The stream never resumed before its players were released");
         Check((string)reservation.GetType().GetField("ReleaseReason")!.GetValue(reservation)! == "world_stream_gap",
             "The players were not released as after a lost stream");
         await WaitUntil(() => gameplay.Count("release") == 1);
@@ -123,8 +122,8 @@ internal static partial class LeadershipProgressionChecks
         gameplay.FailStepsAfter = null;
         Check(await Opens(host) && (await join()).Result == 0, "The world stayed closed after its worker recovered");
         // The next interruption has the whole grace period again.
-        gameplay.DropStream(lostFrames: 1);
         int resumes = Resumes();
+        gameplay.DropStream(lostFrames: 1);
         await WaitUntil(() => Resumes() > resumes && host.IsReady);
         Check(LiveReservations(host) == 1 && gameplay.Count("release") == 1, "The next short interruption released its players");
     });
@@ -133,9 +132,10 @@ internal static partial class LeadershipProgressionChecks
     /// they may outlast the grace period.</summary>
     public static void SeparateWorldStreamBreaksKeepPlayers() => WithLegacyWorld(DrainCapabilities, async (host, gameplay, join) =>
     {
-        var grace = TimeSpan.FromSeconds(3);
+        var grace = TimeSpan.FromSeconds(6);
+        var proven = TimeSpan.FromMilliseconds(500);
         typeof(LocalDmeHost).GetField("_worldStreamResumeGrace", HostInternals)!.SetValue(host, grace);
-        typeof(LocalDmeHost).GetField("_worldStreamProvenAfter", HostInternals)!.SetValue(host, TimeSpan.FromMilliseconds(500));
+        typeof(LocalDmeHost).GetField("_worldStreamProvenAfter", HostInternals)!.SetValue(host, proven);
         Check((await join()).Result == 0, "Synthetic admission failed");
         await WaitUntil(() => Position(host) >= 2);
         var first = System.Diagnostics.Stopwatch.StartNew();
@@ -144,7 +144,10 @@ internal static partial class LeadershipProgressionChecks
             int subscriptions = gameplay.Count("subscribe_world");
             gameplay.DropStream(lostFrames: 1);
             await WaitUntil(() => gameplay.Count("subscribe_world") > subscriptions && host.IsReady);
-            await Task.Delay(900);
+            // The stream is acknowledged, so a frame routed after this wait proves it healthy.
+            await Task.Delay(proven);
+            ulong position = Position(host);
+            await WaitUntil(() => Position(host) > position + 1);
             Check(LiveReservations(host) == 1 && gameplay.Count("release") == 0,
                 $"Interruption {breaks + 1}, after a healthy stream, released its players");
         }

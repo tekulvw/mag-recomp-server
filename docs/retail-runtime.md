@@ -102,7 +102,7 @@ replays the frames after that position and continues live, and Medius logs
   `match_not_configured`.
 
 An interruption begins with the first break and ends when a stream has proved
-healthy: with the first frame that arrives 5 seconds or more after that stream's
+healthy: with the first frame Medius handles 5 seconds or more after that stream's
 acknowledgement. A resume alone does not end it. The worker acknowledges and
 replays without running a world step, and closes the stream at the first step
 that fails, so a world whose steps keep failing accepts every resume and breaks
@@ -112,6 +112,11 @@ is up is never closed for this. `Gameplay world stream resumed` therefore
 reports `gap_ms` since the first break, and in `breaks` how often the stream
 broke since. After the release Medius subscribes afresh and admission opens
 again, as after any other gap.
+
+The acknowledgement does not say where the replay ends. If Medius itself falls 5
+seconds behind while it handles a replay, for example because storing receipts is
+slow, a replayed frame ends the interruption too, and the next break starts a new
+20 seconds.
 
 Workers and Medius without the capability keep the previous behaviour, and a
 configured worker registry never resumes. The worker produces frames only while
