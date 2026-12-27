@@ -15,6 +15,7 @@
 //! out of the way of a parked APC that is driven off its road. `blocked` is what
 //! becomes of a vehicle that doesn't get on, `way_back` whether one beside its
 //! road can get onto it, and `breaches` which obstacles are broken for them.
+//! `starts` has the first bots of a match start beside their squad's APC.
 //!
 //! `players` is what it does for the players round the vehicle, `clients` what the
 //! clients are told of it.

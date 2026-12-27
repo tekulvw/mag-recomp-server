@@ -204,6 +204,21 @@ fn a_squad_of_bots_starts_beside_its_apc_boards_and_drives_off() {
 }
 
 #[test]
+fn in_interdiction_the_posts_are_known_before_the_mode_hands_them_out() {
+    let mut engine = opening(false, &PLACES);
+    let rules = crate::interdiction_rules::Interdiction::new(
+        engine.interdiction_config.as_deref().unwrap(),
+    );
+    engine.interdiction = Some(rules);
+    // As it is in the tick that places the first bots.
+    engine.bot_registry.director.squad_orders.current.clear();
+    engine.set_bot_escalation_board(None).unwrap();
+    place_all(&mut engine);
+    let started = starters(&engine);
+    assert_eq!(started.iter().filter(|(own, _)| *own == OURS).count(), 6);
+}
+
+#[test]
 fn as_many_start_there_as_it_has_seats() {
     let mut engine = opening(true, &PLACES);
     let vehicles = engine.ground_vehicles.as_mut().unwrap();

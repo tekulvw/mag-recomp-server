@@ -14,6 +14,7 @@ use super::{apcs::WORTH_M, crews::*, mates::ROOM_M, *};
 use crate::{
     actor_collision::ActorGrid,
     bot_crews::{FirstStarts, without_work},
+    bot_escalation_objectives::Board,
     bunker_seats::occupied_by_body,
     character_seats::Count,
     ground_exits,
@@ -99,10 +100,20 @@ impl<W: Write> Engine<W> {
             .filter(|(vehicle, _)| vehicle.team == team)
             .map(|(vehicle, squad)| (vehicle.index, squad))
             .collect();
+        if apcs.is_empty() {
+            return Ok(());
+        }
         let config = self.bot_registry.config.as_ref();
-        if !apcs.is_empty() && config.is_some_and(|config| config.autonomous) {
+        if config.is_some_and(|config| config.autonomous) {
             // The plan the goals go by was made without these bots.
             self.refresh_breach(now, wall)?;
+        }
+        // Interdiction hands out its posts for the first time later in this tick.
+        if self.bot_escalation_board().is_none()
+            && let (Some(game), Some(config)) = (&self.interdiction, &self.interdiction_config)
+        {
+            let board = Board::from_interdiction(game, config).ok();
+            self.set_bot_escalation_board(board)?;
         }
         let mut around = None;
         let mut left = apcs.clone();
@@ -130,7 +141,7 @@ impl<W: Write> Engine<W> {
             }
             left = waiting;
         }
-        if !last || apcs.is_empty() {
+        if !last {
             return Ok(());
         }
         let timestamp_ms = now.as_millis() as u64;
