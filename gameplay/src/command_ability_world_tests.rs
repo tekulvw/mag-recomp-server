@@ -291,6 +291,22 @@ fn domination_cluster_over_structure_friends_invoker_and_enemies_keeps_every_upd
     assert!(engine.bot_registry.bots[&bots[2]].health < 400);
 }
 
+/// A client may say at any time that it is not ready. That protects its living
+/// character from nothing, and ends no bombardment.
+#[test]
+fn domination_blasts_hurt_a_player_who_reports_not_ready() {
+    let mut engine = domination_world();
+    let before = human_health(&engine, LEADER).unwrap();
+    crate::spawn_progression::tests::report_ready(&mut engine, false, 900);
+    bombard(&mut engine, Ability::ClusterBomb, [100., 1., 100.], 1_000);
+    assert!(
+        staged_rows(&engine)
+            .iter()
+            .all(|row| row["op"] != "active_ability_effect_failed")
+    );
+    assert!(human_health(&engine, LEADER).is_none_or(|health| health < before));
+}
+
 /// The error boundary: a bomblet over a structure with no qualified layer
 /// is refused, its bombardment ends cleanly, and the world keeps running.
 #[test]

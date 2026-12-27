@@ -275,6 +275,46 @@ pub(crate) fn dispatch(
     );
     engine.handle_event(input, &decoded, Duration::from_millis(now_ms), 1)
 }
+/// The active client's own ClientReady message.
+pub(crate) fn report_ready(engine: &mut Engine<Vec<u8>>, ready: bool, now_ms: u64) {
+    let level_name = engine.map_name().to_owned();
+    let game_type = engine.match_profile().game_type;
+    let actor = engine.active.as_mut().unwrap();
+    actor.claimed.get_or_insert_with(|| Claimed {
+        wire: Vec::new(),
+        np_identity: [0; 36],
+        game_info: protocol::GameInfo {
+            client_index: 0,
+            level_name,
+            start_time_ms: 0,
+            attacking_faction: 1,
+            defending_faction: 0,
+            maximum_points: [1000, 1000],
+            current_points: [1000, 1000],
+            game_type,
+        },
+    });
+    let mut bytes = engine
+        .wire_profile
+        .wire_message_type(0x0005)
+        .to_be_bytes()
+        .to_vec();
+    bytes.push(u8::from(ready) << 7);
+    dispatch(engine, &bytes, now_ms).unwrap();
+}
+/// The same from the player with this reservation.
+pub(crate) fn peer_reports_ready(
+    engine: &mut Engine<Vec<u8>>,
+    reservation: &str,
+    ready: bool,
+    now_ms: u64,
+) {
+    let peer = engine.peers.remove(reservation).unwrap();
+    let active = engine.active.replace(peer).unwrap();
+    report_ready(engine, ready, now_ms);
+    let peer = engine.active.replace(active).unwrap();
+    engine.peers.insert(peer.reservation.id.clone(), peer);
+}
 fn owner_update(engine: &mut Engine<Vec<u8>>, now_ms: u64, nak: u32) -> Vec<OutboundMessage> {
     let header = UpdateHeader {
         sequence: engine.active.as_ref().unwrap().latest_owner_sequence + 1,
@@ -314,6 +354,49 @@ fn read_availability(packet: &[u8], profile: wire_profile::WireProfile) -> Vec<b
     assert_eq!(bits.read(6), Ok(0));
     assert_eq!(bits.read(1), Ok(0));
     available
+}
+
+/// A client is not ready while it loads and on its deploy screen. A character
+/// with a life is in the world whatever its client says.
+#[test]
+fn only_a_client_without_a_living_character_can_be_not_ready() {
+    let generation = 1;
+    for (life, stays_ready) in [
+        (CharacterLife::AwaitingFirstSpawn, false),
+        (CharacterLife::AwaitingRespawn { generation }, false),
+        (
+            CharacterLife::Alive {
+                generation,
+                health_quarter_points: 400,
+            },
+            true,
+        ),
+        (
+            CharacterLife::Incapacitated {
+                generation,
+                downed: incapacitation::Rules {
+                    schema_version: 1,
+                    incapacitated_damage_threshold_hp: 83.,
+                    incapacitated_duration_seconds: 300.,
+                    excluded_character_states: vec![],
+                    provenance: None,
+                }
+                .admit(40., 1, 0., Duration::ZERO)
+                .unwrap()
+                .unwrap(),
+            },
+            true,
+        ),
+    ] {
+        let mut engine = engine();
+        make_operator(&mut engine);
+        engine.active.as_mut().unwrap().life = life;
+        report_ready(&mut engine, false, 100);
+        let actor = engine.active.as_ref().unwrap();
+        assert_eq!(actor.ready_for_updates, stays_ready, "{life:?}");
+        report_ready(&mut engine, true, 200);
+        assert!(engine.active.as_ref().unwrap().ready_for_updates);
+    }
 }
 
 #[test]
