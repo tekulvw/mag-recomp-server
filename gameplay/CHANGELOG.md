@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.21.2](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.1...gameplay-v0.21.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **gameplay:** keep a player with a living character ready for world effects ([#747](https://github.com/tekulvw/mag-recomp-server/issues/747)) ([e76282a](https://github.com/tekulvw/mag-recomp-server/commit/e76282a8391e4007514d8cb019c2a1801f309b3d))
+* **gameplay:** keep the match going when a vehicle appears on a downed bot ([#744](https://github.com/tekulvw/mag-recomp-server/issues/744)) ([f0277c6](https://github.com/tekulvw/mag-recomp-server/commit/f0277c6173ee199830e8e42ad814cc6a3e0b74d1))
+* **gameplay:** leave a bunker on the side the player looks at ([#737](https://github.com/tekulvw/mag-recomp-server/issues/737)) ([b9032dc](https://github.com/tekulvw/mag-recomp-server/commit/b9032dcbf59a546ebf15935b54d643ed53b745fe))
+* **gameplay:** let a v1.0 player change seats inside a bunker ([#742](https://github.com/tekulvw/mag-recomp-server/issues/742)) ([239d928](https://github.com/tekulvw/mag-recomp-server/commit/239d9280f0569a61becac2c94172225b8b34ea87))
+* **gameplay:** send a bot medic again when its patient goes down anew ([#750](https://github.com/tekulvw/mag-recomp-server/issues/750)) ([6adc6ac](https://github.com/tekulvw/mag-recomp-server/commit/6adc6ac8ed34f0240ac67c302e4492b51b157859))
+
 ## [0.21.1](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.0...gameplay-v0.21.1) (2026-12-26)
 
 
