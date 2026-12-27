@@ -738,7 +738,9 @@ Without this the squad's bots are far ahead when a player who waits aboard gets 
 one that is called may be shot on the way back.
 
 - **One bot starts on foot beside the APC**, by the rules above, whoever of the squad sits in it
-  already. The others start as ever. If a player is at the wheel by then, all do.
+  already. The others start as ever. That is also so if a player is at the wheel by then, where the
+  game puts whoever gets in first. Then nobody starts before or behind the APC, because it may roll.
+  If that player has [driven](#bots-crew-the-escorts-they-capture) it already, all start as ever.
 - **It leaves the APC to the players** for the whole 60 seconds. It stands beside it, out of its way
   and of that of the side's other APCs, if there is a place no prepared road touches at all.
   Otherwise their first 40 m count, and it steps aside for an APC that bots drive there and comes
@@ -825,7 +827,7 @@ do, two more records tell how it went, once that is settled:
 
   | `reason` | |
   |---|---|
-  | `player_drives` | the squad has players and one of them is at the wheel |
+  | `player_drives` | the squad has players, and the one at the wheel has already driven the APC |
   | `not_operational` | the APC is wrecked or not there |
   | `somebody_aboard` | somebody sits in it, and the squad has no player |
   | `crew_leaves` | its bots have set off or are getting out |

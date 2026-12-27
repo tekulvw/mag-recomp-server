@@ -49,7 +49,7 @@ fn driver_of(engine: &World, vehicle: u16) -> Option<u16> {
 /// `bot` sets off with the APC so long after the bots' first tick, and nobody was
 /// released before.
 fn sets_off(engine: &mut World, bot: u16, from: u64, due: u64) {
-    let off = live(engine, from, 45_000, drives(OURS)) - FIRST_MS;
+    let off = live(engine, from, 90_000, drives(OURS)) - FIRST_MS;
     assert!((due - 250..due + 2500).contains(&off), "{off}, not {due}");
     assert_eq!(driver_of(engine, OURS), Some(bot));
     assert!(went(engine).is_empty(), "{:#?}", rows(engine));
@@ -207,6 +207,126 @@ fn who_waits_in_the_back_waits_no_longer_because_another_passes_through() {
         assert_eq!((refused, own_seat(&engine)), (None, None));
         sets_off(&mut engine, bot, left, due);
     }
+}
+
+// ---- At the wheel when the first bots come in ----------------------------
+
+/// A player of the squad has got in at the wheel before that.
+fn seated_at_the_wheel(domination: bool) -> World {
+    let mut engine = with_player(domination);
+    // Nobody is on foot: the bots come in with the first wave.
+    let wave = TeamWaveClock::starting(at(0), Duration::from_secs(20));
+    engine.team_waves[0] = Some(wave);
+    sit(&mut engine, WHEEL);
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    runtime.begin_driver(OURS, FIRST_MS - 1000).unwrap();
+    engine
+}
+
+#[test]
+fn one_stays_for_a_player_the_game_has_put_at_the_wheel() {
+    for domination in [true, false] {
+        for lasts in [300, 3000, 15_000] {
+            let mut engine = seated_at_the_wheel(domination);
+            place_all(&mut engine);
+            let bot = the_one(&engine);
+            let off = off_the_hull(&engine, bot, OURS);
+            assert!((0.4..=2.).contains(&off), "{off}");
+            let left = at_wheel(&mut engine, FIRST_MS, lasts, (0., None), |engine| {
+                assert!(on_duty(engine, bot) && has(0)(engine));
+            });
+            changes_to(&mut engine, OURS, BACK, left);
+            sets_off(&mut engine, bot, left, 70_000);
+        }
+    }
+}
+
+#[test]
+fn one_who_stays_for_a_player_at_the_wheel_goes_when_they_drive_off() {
+    // Forwards and backwards.
+    for (metres, throttle) in [(DRIVES_M, -1.), (-DRIVES_M, 1.)] {
+        let mut engine = seated_at_the_wheel(true);
+        place_all(&mut engine);
+        let bot = the_one(&engine);
+        let now = at_wheel(&mut engine, FIRST_MS, 5000, (0., None), |engine| {
+            assert!(on_duty(engine, bot))
+        });
+        at_wheel(&mut engine, now, 2000, (metres, Some(throttle)), |_| {});
+        assert_eq!(went(&engine), ["player_drives"]);
+        assert!(!on_duty(&engine, bot));
+        assert!(records(&engine, "bot_run_over").is_empty());
+    }
+}
+
+#[test]
+fn one_who_stays_for_a_player_who_never_leaves_the_wheel_goes_after_80_s() {
+    let mut engine = seated_at_the_wheel(true);
+    place_all(&mut engine);
+    let bot = the_one(&engine);
+    let now = at_wheel(&mut engine, FIRST_MS, 79_500, (0., None), |engine| {
+        assert!(on_duty(engine, bot) && has(0)(engine));
+    });
+    let left = at_wheel(&mut engine, now, 3000, (0., None), |_| {});
+    assert_eq!(went(&engine), ["no_ride"]);
+    // In the back they still get a driver.
+    changes_to(&mut engine, OURS, BACK, left);
+    live(&mut engine, left, 30_000, drives(OURS));
+    assert_eq!(own_seat(&engine), Some(BACK));
+}
+
+#[test]
+fn one_who_stays_is_not_in_the_way_of_an_apc_that_rolls_at_the_opening() {
+    for metres in [ROLLS_M, -ROLLS_M] {
+        let mut engine = seated_at_the_wheel(true);
+        // It rolls already when they come in, and goes on.
+        for ms in (FIRST_MS - 1000..FIRST_MS).step_by(50) {
+            report(&mut engine, OURS, metres, None, ms);
+        }
+        place_all(&mut engine);
+        let bot = the_one(&engine);
+        let left = at_wheel(&mut engine, FIRST_MS, 5000, (metres, None), |engine| {
+            assert!(on_duty(engine, bot));
+            let off = off_the_hull(engine, bot, OURS);
+            assert!((0.3..4.).contains(&off), "{off}");
+        });
+        assert!(records(&engine, "bot_run_over").is_empty());
+        changes_to(&mut engine, OURS, BACK, left);
+        // Off its start it has the time that counts from when it was placed.
+        sets_off(&mut engine, bot, left, 70_000);
+    }
+}
+
+#[test]
+fn nobody_stays_where_an_apc_with_a_player_at_the_wheel_would_roll_over_them() {
+    let start = |seat| {
+        let mut engine = seated_at_the_wheel(true);
+        sit(&mut engine, seat);
+        walled(&mut engine, 90., &[]);
+        // People get out 1.7 m behind it.
+        let all = engine.ground_vehicles.as_mut().unwrap().creations_mut();
+        for vehicle in all {
+            let exits = &mut vehicle.passenger_exit_candidates;
+            exits.truncate(1);
+            for at in exits {
+                for offset in [&mut at.position_offset, &mut at.ranking_offset] {
+                    (offset[0], offset[2]) = (0., -5.2);
+                }
+            }
+        }
+        place_all(&mut engine);
+        engine
+    };
+    // One stands behind it if nobody is at the wheel.
+    assert_eq!(stays(&start(BACK)).len(), 1);
+    everybody_starts_normally(&start(WHEEL), Some("no_room"));
+}
+
+#[test]
+fn nobody_stays_if_the_player_has_driven_before_the_bots_come_in() {
+    let mut engine = seated_at_the_wheel(true);
+    drives_off(&mut engine, OURS, 4., FIRST_MS - 900);
+    place_all(&mut engine);
+    everybody_starts_normally(&engine, Some("player_drives"));
 }
 
 // ---- A bot that is on its way --------------------------------------------

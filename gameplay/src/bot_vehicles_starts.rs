@@ -9,7 +9,9 @@
 //! do these in their next life.
 //!
 //! If players are in the squad, only one starts there, and stays by the APC for
-//! them (`standby`).
+//! them (`standby`). That is also so if one of them is at the wheel already but
+//! hasn't driven: the game puts whoever gets in there if it is free. Then nobody
+//! starts before or behind the APC, because it may roll.
 //!
 //! When and how they are moved from their normal start points is the gunners'
 //! way, in `bot_crews`.
@@ -37,7 +39,7 @@ const BODY_M: f64 = 0.4;
 /// Why nobody starts at an APC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoStart {
-    /// A player has the wheel already.
+    /// A player at the wheel has driven it already.
     PlayerDrives,
     NotOperational,
     SomebodyAboard,
@@ -317,7 +319,7 @@ impl<W: Write> Engine<W> {
         let Some(vehicle) = self.drivable(index) else {
             return Ok(Err(NoStart::NotOperational));
         };
-        if self.player_has_wheel(index) {
+        if self.player_drives(index) {
             return Ok(Err(NoStart::PlayerDrives));
         }
         let Some(&bot) = self.first_bots_of(squad, placed, index).first() else {
@@ -480,7 +482,12 @@ impl<W: Write> Engine<W> {
         } else {
             Vec::new()
         };
-        let ways: Vec<_> = lines.chain(&passing).collect();
+        // Without its driver's doing it rolls along its own line.
+        let [half_width, half_length] = extents;
+        let far = [half_width, half_length + BOARDS_FROM_M + ROOM_M];
+        let rolls = self.player_has_wheel(index);
+        let rolls = rolls.then(|| road::outline_of(pose, far));
+        let ways: Vec<_> = lines.chain(&passing).chain(&rolls).collect();
         let suits = |at: [f64; 2]| {
             (BODY_M..=BOARDS_FROM_M).contains(&gap(&hull, at))
                 && !ways.iter().any(|body| gap(body, at) < ROOM_M)
