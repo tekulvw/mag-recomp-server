@@ -138,16 +138,7 @@ impl<W: Write> Engine<W> {
             })
         };
         let pose = [vehicle.position.x, vehicle.position.y, vehicle.position.z].map(f64::from);
-        let offsets: Vec<[f64; 3]> = policy
-            .candidates
-            .iter()
-            .map(|candidate| {
-                policy
-                    .transform
-                    .rotate(candidate.ranking_offset)
-                    .map(f64::from)
-            })
-            .collect();
+        let offsets = policy.offsets();
         if let Some((candidate_index, position)) = beside(&world, pose, &offsets, &occupied)? {
             return Ok(QualifiedGroundExit {
                 exit: vehicle_exit::BunkerExit {
@@ -213,6 +204,21 @@ pub(crate) fn beside(
     offsets: &[[f64; 3]],
     occupied: &impl Fn(CharacterPosition, bool) -> Result<bool, &'static str>,
 ) -> Result<Option<(usize, CharacterPosition)>, &'static str> {
+    Ok(all_beside(world, pose, offsets, occupied, 1)?.pop())
+}
+
+/// [`beside`] for up to `count` people at once, none of whom touches another.
+pub(crate) fn all_beside(
+    world: &ExitWorld<'_>,
+    pose: [f64; 3],
+    offsets: &[[f64; 3]],
+    occupied: &impl Fn(CharacterPosition, bool) -> Result<bool, &'static str>,
+    count: usize,
+) -> Result<Vec<(usize, CharacterPosition)>, &'static str> {
+    let mut found: Vec<(usize, CharacterPosition)> = Vec::new();
+    if count == 0 {
+        return Ok(found);
+    }
     let closest = offsets
         .iter()
         .map(|[x, _, z]| x.hypot(*z))
@@ -229,15 +235,19 @@ pub(crate) fn beside(
             else {
                 continue;
             };
-            if !occupied(position, true)?
+            if !found.iter().any(|(_, other)| overlaps(*other, position))
+                && !occupied(position, true)?
                 && (world.open_between(chest(position), pose)?
                     || world.open_between(chest(position), above)?)
             {
-                return Ok(Some((index, position)));
+                found.push((index, position));
+                if found.len() == count {
+                    return Ok(found);
+                }
             }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// A place at one of the insertion `points`: a clear and unoccupied one at or

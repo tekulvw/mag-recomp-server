@@ -95,6 +95,14 @@ impl BunkerExitPolicy {
             .iter()
             .map(|candidate| self.position(candidate.position_offset))
     }
+    /// How far from the vehicle's origin each candidate is, in the world's axes.
+    pub(crate) fn offsets(&self) -> Vec<[f64; 3]> {
+        let candidates = self.candidates.iter();
+        candidates
+            .map(|candidate| self.transform.rotate(candidate.ranking_offset))
+            .map(|offset| offset.map(f64::from))
+            .collect()
+    }
     /// How far the view is turned away from a candidate, in degrees. The camera
     /// looks along +z at 0 degrees and along +x at 90.
     fn degrees_from_view(&self, candidate: &ExitCandidate, camera_degrees: u32) -> f32 {
