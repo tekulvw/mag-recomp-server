@@ -87,10 +87,14 @@ fn held_state(rule: PointState, held: EscHeldState) -> ObjectiveState {
 ///   "taken from its owner" meaning), as Locked (9) does with its team taken
 ///   from field 6 bit 7.
 /// - The "Securing X" banners exist only on Activated (3), entered from any
-///   state but Deactivating (4), and "Secured X" on Deactivated (1). The
-///   client applies the state, then the owner, then the controller, so a
-///   banner sees the previous owner and controller. Its attacker is the
-///   StateActor actor's team when the actor is set and is not the owner's.
+///   state but Deactivating (4), and "Secured X" on Deactivated (1) or
+///   Completed (7). The client stores the update's owner and controller, then
+///   walks to its state, entering every state on the way, so a banner sees
+///   the new owner. Its attacker is the StateActor actor's team when the
+///   actor is set and is not the owner's.
+/// - Locking (9) from Neutral or Deactivated passes 2, 3 and 7, so a point
+///   locked with an actor raises a banner. Without one it is silent; the
+///   rules leave an actor only on the point whose capture caused the lock.
 /// - The progress bar starts only on entering Activating (2) or Deactivating
 ///   (4), for the player who is the actor, and runs to the update's
 ///   expiration or deactivation time.
@@ -108,7 +112,7 @@ fn held_state(rule: PointState, held: EscHeldState) -> ObjectiveState {
 /// | The capture running (Activated) | 3, the capturer, the owner, none |
 /// | Another team stopping it (Deactivating) | 4, the stopper, the owner, none |
 /// | Held (Completed after a capture, Deactivated after a defence or D's opening) | 1 (see [`held_state`]), -, the holder, the holder |
-/// | Locked | 9, -, owner and controller kept; field 6 = 0 |
+/// | Locked | 9, the capturer if its capture caused the lock (else none), owner and controller kept; field 6 = 0 |
 /// | Inactive | 0, as the rules have it |
 ///
 /// A completed capture is sent in two updates (see `completion_rows`).
@@ -219,10 +223,10 @@ fn objective_rows(
 ///    controlled by the new holder;
 /// 2. held (1), unless the point's current row (sent next) is that already.
 ///
-/// A banner the client raises on the change to Deactivated sees the owner
-/// and controller the update before set, so "Secured X" names the new holder
-/// rather than the team the point was taken from. After a defence the owner
-/// is the holder already, so 4 goes straight to 1. The second row keeps the
+/// The change to Deactivated raises "Secured X", which names the new holder:
+/// the client stores an update's owner before it changes the state. The first
+/// row therefore only repeats the owner early and raises nothing by itself.
+/// After a defence the owner is the holder already, so 4 goes straight to 1. The second row keeps the
 /// hold visible when the rules moved the point on in the same step (the
 /// capture that escalates locks A to C; a capture of D resets it). A capture
 /// given up during its hold goes back in one row: nobody secured anything.

@@ -381,6 +381,12 @@ impl Point {
         }
     }
 
+    /// Forget the last actor, for a change the rules make that no character
+    /// caused. The next entry carries it; nothing is published for this alone.
+    pub fn clear_actor(&mut self) {
+        self.actor = NO_ACTOR;
+    }
+
     /// A change the rules make. Any running hold ends without completing.
     /// `owner` replaces the owner when given and `controller` the controller;
     /// otherwise both, and the last actor, are kept.
