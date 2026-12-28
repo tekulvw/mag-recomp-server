@@ -70,10 +70,10 @@ whichever directories they are in. It is a last resort: only when the next recor
 would take the total past the cap, closed segments of either log are deleted,
 oldest first, and stderr reports each one as
 `{"event":"log_removed_by_size_cap","file":PATH,"bytes":N}`. The active segments
-count but are never deleted, so only a single record larger than a segment could
-exceed the cap. The cap counts file sizes; keep it two segments below the
-volume's limit, because file systems may allocate space ahead of a file that is
-being written.
+count but are never deleted. Only a single record larger than a segment, or files
+that cannot be deleted, can take the total past the cap. The cap counts file
+sizes; keep it at least two segments below the volume's limit, because file
+systems may allocate space ahead of a file that is being written.
 
 `--log-earlier-runs PREFIX` (an absolute path; needs the cap) also counts what
 earlier runs left on the same volume. With `--log-earlier-runs /logs/run.`, each
@@ -81,8 +81,15 @@ directory `/logs/run.*` other than this run's own is an earlier run. The regular
 files directly inside count towards the cap from startup and are deleted before
 any segment of this run, oldest first, so the end of the previous run is kept as
 long as it fits. Retention does not apply to them. Emptied run directories are
-removed; symbolic links are not followed, and nothing else is touched. Do not
-point it at the directories of another running worker.
+removed; symbolic links are not followed, and nothing else is touched. The prefix
+must end in the start of a directory name, not in `/`. Whatever cannot be read is
+reported as `log_earlier_run_skipped` and left alone. Do not point it at the
+directories of another running worker.
+
+A closed segment that cannot be deleted, by retention or by the cap, never stops
+gameplay. Stderr reports it once as `log_removal_failed`; it stays counted, the
+cap deletes the next oldest file instead, and the deletion is tried again
+whenever a log closes a segment.
 
 These flags are rejected with `--validate-catalogs` and `--collision-query`.
 

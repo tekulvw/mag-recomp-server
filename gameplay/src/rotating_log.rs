@@ -20,6 +20,10 @@
 //! set are removed, oldest first, until the record fits, and each removal is
 //! reported on stderr. Files left by earlier runs can be counted too
 //! ([`LogSet::count_earlier_runs`]); they are the oldest, so they go first.
+//!
+//! A file that cannot be deleted never fails a log: the match matters more than
+//! the cap. It is reported once, stays counted, and is tried again whenever a
+//! log closes a segment; meanwhile the next oldest file goes instead.
 use std::{
     collections::VecDeque,
     fs::{File, OpenOptions},
@@ -65,27 +69,39 @@ struct Segment {
     path: PathBuf,
     bytes: u64,
     closed_at: SystemTime,
+    /// Left by an earlier run: only the cap removes it.
+    earlier: bool,
+    /// Could not be deleted since a log last closed a segment.
+    set_aside: bool,
+    failure_reported: bool,
+}
+
+impl Segment {
+    fn new(path: PathBuf, bytes: u64, closed_at: SystemTime, earlier: bool) -> Self {
+        Self {
+            path,
+            bytes,
+            closed_at,
+            earlier,
+            set_aside: false,
+            failure_reported: false,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Ledger {
-    /// Files of earlier runs, oldest first. Only the cap removes them.
-    earlier: VecDeque<Segment>,
-    /// This process's closed segments, oldest first.
+    /// Files that may be deleted, oldest first; those of earlier runs lead.
     closed: VecDeque<Segment>,
-    /// Bytes in `earlier`, `closed` and the active segments.
+    /// Bytes in `closed` and in the active segments.
     total: u64,
 }
 
-/// Told the path and size of each file the size cap removes.
-type CapReporter = Arc<dyn Fn(&Path, u64) + Send + Sync>;
+/// Told what the set does to its files, one JSON line each.
+type Reporter = Arc<dyn Fn(serde_json::Value) + Send + Sync>;
 
-fn report_on_stderr(file: &Path, bytes: u64) {
-    let _ = writeln!(
-        io::stderr().lock(),
-        "{}",
-        serde_json::json!({"event":"log_removed_by_size_cap","file":file.to_string_lossy(),"bytes":bytes})
-    );
+fn report_on_stderr(line: serde_json::Value) {
+    let _ = writeln!(io::stderr().lock(), "{line}");
 }
 
 fn remove(path: &Path) -> io::Result<()> {
@@ -96,42 +112,54 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 impl Ledger {
-    /// Remove the oldest files until `bytes` more fit below `max`.
-    fn make_room(&mut self, bytes: u64, max: u64, report: &dyn Fn(&Path, u64)) -> io::Result<()> {
-        while self.total.saturating_add(bytes) > max {
-            let from_earlier = !self.earlier.is_empty();
-            let files = if from_earlier {
-                &mut self.earlier
-            } else {
-                &mut self.closed
-            };
-            let Some(oldest) = files.front() else {
-                break;
-            };
-            remove(&oldest.path)?;
-            report(&oldest.path, oldest.bytes);
-            if from_earlier {
-                // Succeeds only for the run directory's last file.
-                let _ = std::fs::remove_dir(oldest.path.parent().unwrap());
-            }
-            self.total -= oldest.bytes;
-            files.pop_front();
+    /// Delete one file and return it, or set it aside when that fails.
+    fn discard(&mut self, index: usize, report: &dyn Fn(serde_json::Value)) -> Option<Segment> {
+        let file = &mut self.closed[index];
+        if file.set_aside {
+            return None;
         }
-        Ok(())
+        if let Err(error) = remove(&file.path) {
+            file.set_aside = true;
+            if !file.failure_reported {
+                file.failure_reported = true;
+                report(
+                    serde_json::json!({"event":"log_removal_failed","file":file.path.to_string_lossy(),"bytes":file.bytes,"error":error.to_string()}),
+                );
+            }
+            return None;
+        }
+        if file.earlier {
+            // Succeeds only for the run directory's last file.
+            let _ = std::fs::remove_dir(file.path.parent().unwrap());
+        }
+        self.total -= file.bytes;
+        self.closed.remove(index)
     }
-    fn expire(&mut self, retention: Duration, now: SystemTime) -> io::Result<()> {
-        while let Some(oldest) = self.closed.front() {
+    /// Delete the oldest files until `bytes` more fit below `max`, or none is left to delete.
+    fn make_room(&mut self, bytes: u64, max: u64, report: &dyn Fn(serde_json::Value)) {
+        let mut index = 0;
+        while self.total.saturating_add(bytes) > max && index < self.closed.len() {
+            match self.discard(index, report) {
+                Some(file) => report(
+                    serde_json::json!({"event":"log_removed_by_size_cap","file":file.path.to_string_lossy(),"bytes":file.bytes}),
+                ),
+                None => index += 1,
+            }
+        }
+    }
+    fn expire(&mut self, retention: Duration, now: SystemTime, report: &dyn Fn(serde_json::Value)) {
+        let mut index = 0;
+        while let Some(file) = self.closed.get(index) {
             let expired = now
-                .duration_since(oldest.closed_at)
+                .duration_since(file.closed_at)
                 .is_ok_and(|age| age >= retention);
-            if !expired {
+            if !file.earlier && !expired {
                 break;
             }
-            remove(&oldest.path)?;
-            self.total -= oldest.bytes;
-            self.closed.pop_front();
+            if file.earlier || self.discard(index, report).is_none() {
+                index += 1;
+            }
         }
-        Ok(())
     }
 }
 
@@ -140,7 +168,7 @@ impl Ledger {
 pub struct LogSet {
     policy: RotationPolicy,
     clock: fn() -> SystemTime,
-    report: CapReporter,
+    report: Reporter,
     ledger: Arc<Mutex<Ledger>>,
 }
 
@@ -151,7 +179,7 @@ impl LogSet {
     fn with_hooks(
         policy: RotationPolicy,
         clock: fn() -> SystemTime,
-        report: CapReporter,
+        report: Reporter,
     ) -> io::Result<Self> {
         Ok(Self {
             policy: policy.validate().map_err(io::Error::other)?,
@@ -163,29 +191,34 @@ impl LogSet {
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
         self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    fn expire(&self, ledger: &mut Ledger) -> io::Result<()> {
-        match self.policy.retention {
-            Some(retention) => ledger.expire(retention, (self.clock)()),
-            None => Ok(()),
+    fn expire(&self, ledger: &mut Ledger) {
+        if let Some(retention) = self.policy.retention {
+            ledger.expire(retention, (self.clock)(), &*self.report);
         }
     }
     /// Count the files of earlier runs towards the size cap, oldest first.
     ///
     /// Each run has its own directory, named `prefix` plus a suffix. Only
     /// regular files directly inside such a directory are counted, and only
-    /// those can ever be removed; symbolic links are not followed. The
-    /// directories of `current` logs are left out. Call this before opening a log.
+    /// those can ever be removed; symbolic links are not followed. Directories
+    /// that hold a `current` log, at any depth, are left out. Call this before
+    /// opening a log. Only unusable arguments are errors: what cannot be read
+    /// is reported and skipped.
     pub fn count_earlier_runs(&self, prefix: &Path, current: &[&Path]) -> io::Result<()> {
         let Some(max) = self.policy.max_total_bytes else {
             return Err(io::Error::other("earlier log runs need a total size cap"));
         };
-        let (Some(root), Some(name)) = (
-            prefix.parent().filter(|_| prefix.is_absolute()),
-            prefix.file_name(),
-        ) else {
-            return Err(io::Error::other(
-                "earlier log runs need an absolute path prefix",
-            ));
+        // `Path` drops a trailing "/" or "/.", which would turn the directory
+        // itself into the name to match, so look at the prefix as written.
+        let written = prefix.as_os_str().as_encoded_bytes();
+        let name = written.rsplit(|byte| *byte == b'/').next().unwrap_or(b"");
+        let root = match prefix.parent() {
+            Some(root) if prefix.is_absolute() && !matches!(name, b"" | b"." | b"..") => root,
+            _ => {
+                return Err(io::Error::other(
+                    "earlier log runs need an absolute path prefix that ends in the start of a directory name",
+                ));
+            }
         };
         let current = current
             .iter()
@@ -195,37 +228,69 @@ impl LogSet {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let mut files = Vec::new();
-        for run in std::fs::read_dir(root)? {
-            let run = run?;
+        for run in self
+            .readable(root, std::fs::read_dir(root))
+            .into_iter()
+            .flatten()
+        {
+            let Some(run) = self.readable(root, run) else {
+                continue;
+            };
+            if !run.file_name().as_encoded_bytes().starts_with(name) {
+                continue;
+            }
             let path = run.path();
-            if !run
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(name.as_encoded_bytes())
-                || !run.file_type()?.is_dir()
-                || current.contains(&std::fs::canonicalize(&path)?)
+            let is_dir = run.file_type().map(|kind| kind.is_dir());
+            if self.readable(&path, is_dir) != Some(true) {
+                continue;
+            }
+            let Some(real) = self.readable(&path, std::fs::canonicalize(&path)) else {
+                continue;
+            };
+            if current.iter().any(|log| log.starts_with(&real))
                 // A run that stopped before it opened a log left nothing to keep.
                 || std::fs::remove_dir(&path).is_ok()
             {
                 continue;
             }
-            for file in std::fs::read_dir(&path)? {
-                let file = file?;
-                let metadata = file.metadata()?; // does not follow symbolic links
-                if metadata.is_file() {
-                    files.push(Segment {
-                        path: file.path(),
-                        bytes: metadata.len(),
-                        closed_at: metadata.modified()?,
-                    });
+            for file in self
+                .readable(&path, std::fs::read_dir(&path))
+                .into_iter()
+                .flatten()
+            {
+                let Some(file) = self.readable(&path, file) else {
+                    continue;
+                };
+                let path = file.path();
+                // Does not follow symbolic links.
+                let found = file.metadata().and_then(|metadata| {
+                    Ok((metadata.is_file(), metadata.len(), metadata.modified()?))
+                });
+                if let Some((true, bytes, modified)) = self.readable(&path, found) {
+                    files.push(Segment::new(path, bytes, modified, true));
                 }
             }
         }
         files.sort_by(|a, b| (a.closed_at, &a.path).cmp(&(b.closed_at, &b.path)));
         let mut ledger = self.ledger();
         ledger.total += files.iter().map(|file| file.bytes).sum::<u64>();
-        ledger.earlier.extend(files);
-        ledger.make_room(0, max, &*self.report)
+        ledger.closed.extend(files);
+        ledger.make_room(0, max, &*self.report);
+        Ok(())
+    }
+    /// What a scan step found. A failure is reported, unless the entry is just gone.
+    fn readable<T>(&self, path: &Path, found: io::Result<T>) -> Option<T> {
+        match found {
+            Ok(found) => Some(found),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    (self.report)(
+                        serde_json::json!({"event":"log_earlier_run_skipped","path":path.to_string_lossy(),"error":error.to_string()}),
+                    );
+                }
+                None
+            }
+        }
     }
     /// Open a NEW log whose segments count towards this set.
     pub fn open(&self, base: PathBuf) -> io::Result<RotatingLog> {
@@ -276,11 +341,15 @@ impl RotatingLog {
         let finished = std::mem::replace(&mut self.file, next);
         drop(finished);
         let mut ledger = self.set.ledger();
-        ledger.closed.push_back(Segment {
-            path: self.segment_path(self.index),
-            bytes: self.size,
-            closed_at: (self.set.clock)(),
-        });
+        for file in &mut ledger.closed {
+            file.set_aside = false;
+        }
+        ledger.closed.push_back(Segment::new(
+            self.segment_path(self.index),
+            self.size,
+            (self.set.clock)(),
+            false,
+        ));
         drop(ledger);
         self.index += 1;
         self.size = 0;
@@ -303,8 +372,8 @@ impl Write for RotatingLog {
             let mut ledger = self.set.ledger();
             if let Some(max) = self.set.policy.max_total_bytes {
                 // What retention removes anyway must not cost another file its place.
-                self.set.expire(&mut ledger)?;
-                ledger.make_room(len, max, &*self.set.report)?;
+                self.set.expire(&mut ledger);
+                ledger.make_room(len, max, &*self.set.report);
             }
             ledger.total += len;
             drop(ledger);
@@ -313,7 +382,8 @@ impl Write for RotatingLog {
             self.size += len;
             self.pending.clear();
         }
-        self.set.expire(&mut self.set.ledger())
+        self.set.expire(&mut self.set.ledger());
+        Ok(())
     }
 }
 
@@ -357,6 +427,36 @@ mod tests {
             ..policy(None)
         })
         .unwrap()
+    }
+    type Lines = Arc<Mutex<Vec<serde_json::Value>>>;
+    fn reporter() -> (Reporter, Lines) {
+        let lines = Lines::default();
+        let seen = Arc::clone(&lines);
+        (Arc::new(move |line| seen.lock().unwrap().push(line)), lines)
+    }
+    /// File and size of each reported `event`, in order.
+    fn files(lines: &Lines, event: &str) -> Vec<(PathBuf, u64)> {
+        let lines = lines.lock().unwrap();
+        lines
+            .iter()
+            .filter(|line| line["event"] == event)
+            .map(|line| {
+                (
+                    line["file"].as_str().unwrap().into(),
+                    line["bytes"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+    /// Put a directory in a log file's place: deleting the file then fails,
+    /// for every user.
+    fn block(path: &Path) {
+        std::fs::remove_file(path).unwrap();
+        std::fs::create_dir(path).unwrap();
+    }
+    fn unblock(path: &Path) {
+        std::fs::remove_dir(path).unwrap();
+        std::fs::write(path, b"").unwrap();
     }
     /// Bytes of every regular file below `path`.
     fn used(path: &Path) -> u64 {
@@ -490,17 +590,15 @@ mod tests {
     fn size_cap_acts_only_on_overflow_and_reports_each_removal() {
         static CAP_NOW_S: AtomicU64 = AtomicU64::new(100);
         let root = dir("last-resort");
-        let removed = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&removed);
+        let (report, lines) = reporter();
+        let removed = || files(&lines, "log_removed_by_size_cap");
         let set = LogSet::with_hooks(
             RotationPolicy {
                 max_total_bytes: Some(3 * MINIMUM_SEGMENT_BYTES),
                 ..policy(Some(600))
             },
             || SystemTime::UNIX_EPOCH + Duration::from_secs(CAP_NOW_S.load(Ordering::SeqCst)),
-            Arc::new(move |path: &Path, bytes| {
-                seen.lock().unwrap().push((path.to_path_buf(), bytes));
-            }),
+            report,
         )
         .unwrap();
         let earlier = root.join("run.old/events.jsonl");
@@ -512,20 +610,17 @@ mod tests {
         let mut log = set.open(base.clone()).unwrap();
         record(&mut log, b'a', 65_536);
         record(&mut log, b'b', 65_536);
-        assert!(removed.lock().unwrap().is_empty(), "everything still fits");
+        assert!(removed().is_empty(), "everything still fits");
         // Retention makes the room here, so the earlier run stays.
         CAP_NOW_S.store(700, Ordering::SeqCst);
         record(&mut log, b'c', 65_536);
         assert!(!base.exists() && earlier.exists());
-        assert!(
-            removed.lock().unwrap().is_empty(),
-            "retention is not reported"
-        );
+        assert!(removed().is_empty(), "retention is not reported");
         // Now it would overflow: the earlier run goes, then this run's oldest.
         record(&mut log, b'd', 65_536);
         record(&mut log, b'e', 65_536);
         assert_eq!(
-            *removed.lock().unwrap(),
+            removed(),
             [(earlier, 60_000), (log.segment_path(1), 65_536)]
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -665,6 +760,220 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn a_failed_delete_never_fails_either_log() {
+        static STUCK_NOW_S: AtomicU64 = AtomicU64::new(1);
+        let segment = MINIMUM_SEGMENT_BYTES;
+        for (case, (retention, cap)) in [
+            (Some(600), None),
+            (Some(600), Some(4 * segment)),
+            (None, Some(4 * segment)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for broken in ["events.jsonl", "ticks.jsonl"] {
+                let root = dir(&format!("stuck-{case}-{broken}"));
+                let (report, lines) = reporter();
+                let set = LogSet::with_hooks(
+                    RotationPolicy {
+                        max_total_bytes: cap,
+                        ..policy(retention)
+                    },
+                    || {
+                        SystemTime::UNIX_EPOCH
+                            + Duration::from_secs(STUCK_NOW_S.load(Ordering::SeqCst))
+                    },
+                    report,
+                )
+                .unwrap();
+                let mut events = set.open(root.join("events.jsonl")).unwrap();
+                let mut ticks = set.open(root.join("ticks.jsonl")).unwrap();
+                for _ in 0..2 {
+                    record(&mut events, b'e', segment as usize);
+                    record(&mut ticks, b't', segment as usize);
+                }
+                let stuck = root.join(broken);
+                block(&stuck);
+                for _ in 0..10 {
+                    STUCK_NOW_S.fetch_add(601, Ordering::SeqCst);
+                    // `record` fails the test if a log refuses the record.
+                    record(&mut ticks, b't', segment as usize);
+                    record(&mut events, b'e', segment as usize);
+                }
+                assert_eq!(
+                    files(&lines, "log_removal_failed"),
+                    [(stuck.clone(), segment)],
+                    "reported once"
+                );
+                assert!(stuck.exists());
+                // It is tried again once a later segment closes.
+                unblock(&stuck);
+                record(&mut ticks, b't', segment as usize);
+                assert!(!stuck.exists());
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_the_cap_cannot_delete_is_set_aside_and_still_counted() {
+        let root = dir("aside");
+        let (report, lines) = reporter();
+        let set = LogSet::with_hooks(capped(3).policy, clock, report).unwrap();
+        let old = root.join("run.old/events.jsonl");
+        earlier_file(old.clone(), 65_536, 1);
+        let base = root.join("run.new/events.jsonl");
+        std::fs::create_dir(base.parent().unwrap()).unwrap();
+        set.count_earlier_runs(&root.join("run."), &[&base])
+            .unwrap();
+        block(&old);
+        let mut log = set.open(base).unwrap();
+        record(&mut log, b'a', 65_536);
+        record(&mut log, b'b', 65_536);
+        // The earlier run's file is stuck, so the next oldest makes the room.
+        record(&mut log, b'c', 65_536);
+        assert!(!log.segment_path(0).exists());
+        assert_eq!(set.ledger().total, 3 * MINIMUM_SEGMENT_BYTES);
+        // With nothing left to delete, the record is written past the cap.
+        block(&log.segment_path(1));
+        block(&log.segment_path(2));
+        record(&mut log, b'd', 65_536);
+        assert_eq!(std::fs::read(log.segment_path(3)).unwrap().len(), 65_536);
+        assert_eq!(set.ledger().total, 4 * MINIMUM_SEGMENT_BYTES);
+        assert_eq!(
+            files(&lines, "log_removal_failed"),
+            [
+                (old.clone(), 65_536),
+                (log.segment_path(1), 65_536),
+                (log.segment_path(2), 65_536)
+            ]
+        );
+        // Once they can be deleted, the total returns below the cap.
+        unblock(&old);
+        unblock(&log.segment_path(1));
+        unblock(&log.segment_path(2));
+        record(&mut log, b'e', 65_536);
+        assert!(!old.exists() && !log.segment_path(1).exists());
+        assert!(log.segment_path(2).exists());
+        assert_eq!(set.ledger().total, 3 * MINIMUM_SEGMENT_BYTES);
+        assert_eq!(files(&lines, "log_removal_failed").len(), 3);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_scan_of_earlier_runs_is_reported_and_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = dir("scan");
+        let base = root.join("events.jsonl");
+        let (report, lines) = reporter();
+        let set = LogSet::with_hooks(capped(3).policy, clock, report).unwrap();
+        let skipped = || -> Vec<PathBuf> {
+            let lines = lines.lock().unwrap();
+            lines
+                .iter()
+                .map(|line| {
+                    assert_eq!(line["event"], "log_earlier_run_skipped");
+                    assert!(line["error"].is_string());
+                    line["path"].as_str().unwrap().into()
+                })
+                .collect()
+        };
+        // A directory that does not exist holds no earlier runs.
+        set.count_earlier_runs(&root.join("missing/run."), &[&base])
+            .unwrap();
+        assert!(skipped().is_empty());
+        std::fs::write(root.join("file"), b"").unwrap();
+        set.count_earlier_runs(&root.join("file/run."), &[&base])
+            .unwrap();
+        assert_eq!(skipped(), [root.join("file")]);
+
+        earlier_file(root.join("run.a/events.jsonl"), 1_000, 1);
+        earlier_file(root.join("run.b/events.jsonl"), 2_000, 1);
+        let locked = root.join("run.a");
+        let mode = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        // Root reads it all the same; there is no failure to see then.
+        let readable = std::fs::read_dir(&locked).is_ok();
+        let counted = set.count_earlier_runs(&root.join("run."), &[&base]);
+        mode(0o700);
+        counted.unwrap();
+        if !readable {
+            assert_eq!(skipped(), [root.join("file"), locked.clone()]);
+            assert_eq!(set.ledger().total, 2_000);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_prefix_must_name_run_directories_and_never_covers_the_current_log() {
+        let root = dir("prefix");
+        let base = root.join("logs/run.now/events.jsonl");
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        let kept = root.join("logs/kept.json");
+        earlier_file(kept.clone(), 300_000, 1);
+        for ending in ["logs/", "logs/.", "logs/..", "logs//"] {
+            let prefix = PathBuf::from(format!("{}/{ending}", root.display()));
+            assert!(
+                capped(2).count_earlier_runs(&prefix, &[&base]).is_err(),
+                "{ending}"
+            );
+            assert!(kept.exists(), "{ending}");
+        }
+        // Every directory above the current log is left alone too.
+        capped(2)
+            .count_earlier_runs(&root.join("lo"), &[&base])
+            .unwrap();
+        assert!(kept.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn two_threads_stay_below_a_cap_that_is_no_multiple_of_the_segment_size() {
+        let root = dir("threads");
+        let max = 2 * MINIMUM_SEGMENT_BYTES + 12_345;
+        let (report, lines) = reporter();
+        let set = LogSet::with_hooks(
+            RotationPolicy {
+                max_total_bytes: Some(max),
+                ..policy(None)
+            },
+            clock,
+            report,
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            for (name, len) in [("events.jsonl", 9_001), ("ticks.jsonl", 701)] {
+                let mut log = set.open(root.join(name)).unwrap();
+                let (set, root) = (&set, &root);
+                scope.spawn(move || {
+                    for _ in 0..600 {
+                        record(&mut log, b'r', len);
+                        // Nobody adds or deletes bytes unnoticed under the lock.
+                        let ledger = set.ledger();
+                        assert!(used(root) <= ledger.total);
+                        assert!(ledger.total <= max);
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            used(&root),
+            set.ledger().total,
+            "every byte is accounted for"
+        );
+        let removed = files(&lines, "log_removed_by_size_cap");
+        assert!(removed.len() > 50);
+        assert!(
+            removed
+                .iter()
+                .any(|(path, _)| path.ends_with("ticks.jsonl"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -249,8 +249,8 @@ logs:
   # support --log-max-total-bytes) also bounds it by size: the event log, tick
   # telemetry and the logs of earlier container runs stay below it together. It
   # is a last resort: files go, oldest first, only when the next record would
-  # not fit. Set it two segments below sizeLimit; the kubelet evicts a Pod whose
-  # log volume passes sizeLimit, ending its match.
+  # not fit. It must be at least two segments below sizeLimit; the kubelet
+  # evicts a Pod whose log volume passes sizeLimit, ending its match.
   rotation:
     segmentBytes: null
     retentionSeconds: null

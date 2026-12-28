@@ -137,11 +137,12 @@ class ChartTests(unittest.TestCase):
         self.assertIn('at least twice logs.rotation.segmentBytes',
                       render(logs(maxTotalBytes=67108863, **rotation), ok=False))
         render(logs(maxTotalBytes=0, **rotation), ok=False)
-        # The cap must leave room below the volume's limit.
-        for limit in ('1Gi', '1024Mi', '1073741824', '1G'):
-            self.assertIn('must be below logs.sizeLimit',
-                          render(logs(limit, maxTotalBytes=1073741824, **rotation), ok=False))
-        render(logs('1Gi', maxTotalBytes=1073741823, **rotation))
+        # The cap must leave two segments of room below the volume's limit.
+        for limit, largest in (('2Gi', 2080374784), ('1Gi', 1006632960), ('1024Mi', 1006632960),
+                               ('1073741824', 1006632960), ('1G', 932891136), ('512Mi', 469762048)):
+            render(logs(limit, maxTotalBytes=largest, **rotation))
+            self.assertIn('must be at least two segments below logs.sizeLimit',
+                          render(logs(limit, maxTotalBytes=largest + 1, **rotation), ok=False))
 
     def test_optional_portal_tickets(self):
         def medius_env(docs):
