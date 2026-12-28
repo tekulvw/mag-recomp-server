@@ -69,6 +69,9 @@ struct Placement {
 pub(crate) enum PolicyKind {
     Apc,
     Escort,
+    /// The roof gun of a 2.12 motor-pool truck. It is the Escort's gun, so its
+    /// damage comes from the `ground_escort_primary` rows of the combat catalog.
+    Truck,
 }
 
 impl PolicyKind {
@@ -80,6 +83,9 @@ impl PolicyKind {
                 Ok(Self::Apc)
             }
             ("mag_acquisition_escort_turrets_v1", 1) => Ok(Self::Escort),
+            ("mag_domination_truck_turrets_v1", 2) | ("mag_acquisition_truck_turrets_v1", 1) => {
+                Ok(Self::Truck)
+            }
             _ => Err("ground_turret_source_mismatch"),
         }
     }
@@ -88,6 +94,7 @@ impl PolicyKind {
         match self {
             Self::Apc => 3,
             Self::Escort => 9,
+            Self::Truck => 7,
         }
     }
 
@@ -103,6 +110,8 @@ impl PolicyKind {
             Self::Apc if game_type == 2 => 8,
             Self::Apc => 4,
             Self::Escort => 4,
+            // No v1.0 rules name a truck gunner: `Rules::bind` refuses them.
+            Self::Truck => 0,
         })
     }
 }
@@ -155,7 +164,70 @@ pub(crate) fn qualify(
         .map_err(std::io::Error::other)
 }
 
-/// Prepare both Acquisition bindings before installing either one.
+fn bind_truck_rules(
+    combined: &mut BTreeMap<u16, Policy>,
+    grounds: &Catalog,
+    spawns: &SpawnCatalog,
+    items: &ItemCatalog,
+    native_elf: &str,
+    source: Option<&[u8]>,
+) -> std::io::Result<()> {
+    use std::io::Error;
+    if grounds.has_truck_crews() != source.is_some() {
+        return Err(Error::other("ground_truck_crew_source_mismatch"));
+    }
+    let Some(raw) = source else {
+        return Ok(());
+    };
+    let rules: Rules = serde_json::from_slice(raw).map_err(Error::other)?;
+    if PolicyKind::for_schema(&rules.schema, spawns.match_profile().game_type)
+        .map_err(Error::other)?
+        != PolicyKind::Truck
+    {
+        return Err(Error::other("ground_turret_source_mismatch"));
+    }
+    let trucks = rules
+        .bind(grounds, spawns, items, native_elf)
+        .map_err(Error::other)?;
+    // Each kind covers other vehicles: its own spawn type.
+    combined.extend(trucks);
+    Ok(())
+}
+
+/// Prepare the Domination APC and truck bindings before installing either one.
+pub(crate) fn bind_domination(
+    grounds: &mut Catalog,
+    spawns: &SpawnCatalog,
+    items: &ItemCatalog,
+    native_elf: &str,
+    apc_source: Option<&[u8]>,
+    truck_source: Option<&[u8]>,
+) -> std::io::Result<()> {
+    let mut combined = match apc_source {
+        Some(raw) => {
+            let rules: Rules = serde_json::from_slice(raw).map_err(std::io::Error::other)?;
+            if rules.schema != "mag_domination_apc_turrets_v1" {
+                return Err(std::io::Error::other("ground_turret_source_mismatch"));
+            }
+            rules
+                .bind(grounds, spawns, items, native_elf)
+                .map_err(std::io::Error::other)?
+        }
+        None => BTreeMap::new(),
+    };
+    bind_truck_rules(
+        &mut combined,
+        grounds,
+        spawns,
+        items,
+        native_elf,
+        truck_source,
+    )?;
+    grounds.set_turret_policies(combined);
+    Ok(())
+}
+
+/// Prepare every Acquisition binding before installing any of them.
 pub(crate) fn bind_acquisition(
     grounds: &mut Catalog,
     spawns: &SpawnCatalog,
@@ -163,6 +235,7 @@ pub(crate) fn bind_acquisition(
     native_elf: &str,
     escort_source: Option<&[u8]>,
     apc_source: Option<&[u8]>,
+    truck_source: Option<&[u8]>,
 ) -> std::io::Result<()> {
     use std::io::Error;
     if grounds.has_acquisition_apc_crew() != apc_source.is_some() {
@@ -195,6 +268,14 @@ pub(crate) fn bind_acquisition(
             }
         }
     }
+    bind_truck_rules(
+        &mut combined,
+        grounds,
+        spawns,
+        items,
+        native_elf,
+        truck_source,
+    )?;
     grounds.set_turret_policies(combined);
     Ok(())
 }
@@ -215,6 +296,9 @@ impl Rules {
             return Err("acquisition_apc_crew_catalog_required");
         }
         let v212 = source.retail_elf_sha256 == crate::retail_build::V212.engine;
+        if kind == PolicyKind::Truck && !(v212 && grounds.has_truck_crews()) {
+            return Err("ground_truck_crew_source_mismatch");
+        }
         let expected_placements = kind.placements(game_type, v212);
         if [
             &source.item_catalog_sha256,
@@ -239,7 +323,7 @@ impl Rules {
         for variant in &self.variants {
             let primary = match kind {
                 PolicyKind::Apc => combat.ground_apc_primary_for_damage(variant.primary_item_id),
-                PolicyKind::Escort => {
+                PolicyKind::Escort | PolicyKind::Truck => {
                     combat.ground_escort_primary_for_damage(variant.primary_item_id)
                 }
             }
@@ -595,7 +679,7 @@ mod crew_scope_tests {
         assert_eq!(PolicyKind::Apc.placements(1, false), Some(4));
         assert_eq!(PolicyKind::Escort.placements(1, false), Some(4));
         for game_type in [1, 2] {
-            for kind in [PolicyKind::Apc, PolicyKind::Escort] {
+            for kind in [PolicyKind::Apc, PolicyKind::Escort, PolicyKind::Truck] {
                 assert_eq!(kind.placements(game_type, true), None);
             }
         }

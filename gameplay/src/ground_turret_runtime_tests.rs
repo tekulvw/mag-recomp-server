@@ -529,6 +529,7 @@ fn ground_primary_only_accepts_current_native_empty_secondary_without_arming_it(
         let (mut engine, index, now) = match kind {
             PolicyKind::Apc => (driver_engine(8), 8, 20),
             PolicyKind::Escort => (delivery_fixture(), 4, 3250),
+            PolicyKind::Truck => unreachable!("its own tests: ground_truck_tests.rs"),
         };
         opt_in(&mut engine, index);
         ready_on_foot(&mut engine, 1, now - 5);

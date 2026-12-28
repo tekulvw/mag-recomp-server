@@ -546,6 +546,8 @@ passengers 5-15). A row whose ground catalog comes from 2.12 data already uses
 them, so it needs no remap and can have an APC crew (driver 0, gunner 1; the
 gunports are not admitted). A row with v1.0 ground data must keep APC crew off,
 and its passengers sit in 2-9. APC crew has not been tried on a 2.12 client yet.
+The motor-pool trucks have the Escort's seats and room for four; see
+[motor-pool trucks](ground-vehicles.md#motor-pool-trucks-212).
 
 #### Hospital turrets and hospital destruction
 

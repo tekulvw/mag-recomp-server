@@ -43,6 +43,9 @@ pub struct Configuration {
     ground_damage: Option<crate::acquisition_ground_damage::Policy>,
     ground_turrets: Option<PathBuf>,
     apc_turrets: Option<PathBuf>,
+    /// Roof guns of the crewed motor-pool trucks, from
+    /// `project-retail-v212-truck-seats.py`.
+    truck_turrets: Option<PathBuf>,
     /// Field-hospital turret rules from
     /// `project-retail-hospital-turrets.py --mode acquisition`.
     hospital_turrets: Option<PathBuf>,
@@ -205,7 +208,10 @@ impl Configuration {
         if let Some(source) = &mut result.ground_turrets {
             *source = directory.join(&*source);
         }
-        if let Some(source) = &mut result.apc_turrets {
+        for source in [&mut result.apc_turrets, &mut result.truck_turrets]
+            .into_iter()
+            .flatten()
+        {
             crate::resources::resolve_manifest_path(directory, source)?;
         }
         if let Some(source) = &mut result.hospital_turrets {
@@ -284,7 +290,7 @@ impl Configuration {
     }
 
     fn validate(&self) -> Result<(), &'static str> {
-        if [&self.ground_turrets, &self.apc_turrets]
+        if [&self.ground_turrets, &self.apc_turrets, &self.truck_turrets]
             .into_iter()
             .flatten()
             .any(|path| path.as_os_str().is_empty())
@@ -376,6 +382,10 @@ impl Configuration {
         Self::read_ground_turret_source(self.apc_turrets.as_ref())
     }
 
+    pub(crate) fn truck_turret_source(&self) -> io::Result<Option<Vec<u8>>> {
+        Self::read_ground_turret_source(self.truck_turrets.as_ref())
+    }
+
     /// The field-hospital turret rules; they bind to the profile's hospitals
     /// once the item catalog is loaded.
     pub(crate) fn hospital_turret_source(&self) -> io::Result<Option<Vec<u8>>> {
@@ -433,6 +443,7 @@ impl Configuration {
             &objectives.source().source_image_sha256,
             self.ground_turret_source()?.as_deref(),
             self.apc_turret_source()?.as_deref(),
+            self.truck_turret_source()?.as_deref(),
         )
     }
 

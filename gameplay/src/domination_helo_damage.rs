@@ -423,10 +423,14 @@ impl<W: Write> Engine<W> {
             .as_ref()
             .ok_or("domination_helo_armor_catalog_required")?
             .damage_catalog();
-        let apc_gunner = self.ground_gunner_kind(actor) == Some(ground_turrets::PolicyKind::Apc);
-        let (weapon, damage) = if actor.is_indexed_hospital_gunner() || apc_gunner {
+        let vehicle_gunner = matches!(
+            self.ground_gunner_kind(actor),
+            Some(ground_turrets::PolicyKind::Apc | ground_turrets::PolicyKind::Truck)
+        );
+        let (weapon, damage) = if actor.is_indexed_hospital_gunner() || vehicle_gunner {
             let (CharacterHitProfile::HospitalPrimary(primary)
-            | CharacterHitProfile::GroundApcPrimary(primary)) =
+            | CharacterHitProfile::GroundApcPrimary(primary)
+            | CharacterHitProfile::GroundEscortPrimary(primary)) =
                 self.mounted_primary_profile(actor, request)?
             else {
                 return Err("unsupported_helo_mounted_primary");
