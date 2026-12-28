@@ -182,7 +182,8 @@ pub(crate) struct Trip {
     straight_back_m: Option<f64>,
     /// What has stopped it and isn't being cleared away.
     blocked: Option<blocked::Blocked>,
-    /// The APC that is to leave its road it waited for last, and since when.
+    /// The APC that is to leave its road it waited for last, and since when,
+    /// until it is past.
     stood_for: Option<(u16, Duration)>,
     /// When the delivery was last asked for, and the answer.
     asked: Option<(Duration, Result<(), &'static str>)>,

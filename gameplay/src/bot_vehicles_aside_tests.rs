@@ -237,6 +237,41 @@ fn an_escort_does_not_wait_for_good_for_an_apc_a_player_holds() {
     until_it_is_past(&mut engine, again, 60_000);
 }
 
+/// The next time it meets this APC, or the one that replaces it, is a new wait.
+#[test]
+fn an_escort_that_is_past_an_apc_has_waited_for_it_no_longer() {
+    for destroyed in [false, true] {
+        let (mut engine, waits, now) = held_by_a_player();
+        let stood_for = |engine: &World| engine.bot_vehicles.trips[&ESCORT].stood_for;
+        let since = |engine: &World| stood_for(engine).map(|(_, since)| since);
+        let first = since(&engine);
+        assert!(first.is_some());
+        run(&mut engine, now, now + 5000, |engine, _| {
+            assert_eq!(
+                since(engine),
+                first,
+                "creeping behind it is no getting past"
+            );
+        });
+        if destroyed {
+            // The next APC with its number is another one.
+            let runtime = engine.ground_runtime.as_mut().unwrap();
+            runtime.as_motor_pool(APC);
+            blocked::destroy(&mut engine, APC);
+            run(&mut engine, now + 5000, now + 5100, |_, _| {});
+            assert_eq!(since(&engine), None);
+            continue;
+        }
+        walk_to(&mut engine, [PARKED, FLOOR, 80.], now + 5000);
+        until_it_is_past(&mut engine, now + 5000, 60_000);
+        let after = now + 65_000;
+        assert!(after > waits);
+        run(&mut engine, after, after + 1000, |_, _| {});
+        let trip = engine.bot_vehicles.trips.get(&ESCORT);
+        assert!(trip.is_none_or(|trip| trip.stood_for.is_none()));
+    }
+}
+
 #[test]
 fn an_escort_takes_another_road_round_an_apc_that_drives_aside() {
     let (mut engine, _, now) = held_by_a_player();

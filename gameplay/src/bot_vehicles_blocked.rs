@@ -233,6 +233,12 @@ impl<W: Write> Engine<W> {
                 None => along > blocked.along + PASSED_M,
             }
         });
+        if trip
+            .stood_for
+            .is_some_and(|(apc, _)| self.is_past(trip.vehicle, apc))
+        {
+            trip.stood_for = None;
+        }
         let waits = trip.waits_for.filter(|_| trip.stands());
         if let Some(Wait::Vehicle(ahead)) = waits
             && trip.stood_for.is_none_or(|(apc, _)| apc != ahead)
@@ -265,6 +271,24 @@ impl<W: Write> Engine<W> {
         {
             *until = Some(now + MAKES_ROOM_FOR);
         }
+    }
+
+    /// Whether `vehicle` has the other one behind it, or that is destroyed. The
+    /// next one with its number is another one.
+    fn is_past(&self, vehicle: Key, other: u16) -> bool {
+        let runtime = self.ground_runtime.as_ref();
+        let other = runtime.and_then(|all| self.current(all.get(other)?.key));
+        let Some((own, other)) = self.current(vehicle).zip(other) else {
+            return true;
+        };
+        let (facing, ..) = angles(own.pose.rotation.map(f64::from));
+        let (sin, cos) = facing.sin_cos();
+        let [x, z] = [
+            other.pose.position.x - own.pose.position.x,
+            other.pose.position.z - own.pose.position.z,
+        ]
+        .map(f64::from);
+        x * sin + z * cos < 0.
     }
 
     pub(super) fn unblock(&self, trip: &Trip, now: Duration) -> Unblock {
