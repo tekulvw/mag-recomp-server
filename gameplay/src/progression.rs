@@ -527,7 +527,7 @@ impl<W: Write> Engine<W> {
     pub(crate) fn pending_reward_batch(&self) -> Vec<RewardEvent> {
         self.reward_order
             .iter()
-            .filter_map(|id| self.pending_rewards.get(id).cloned())
+            .filter_map(|(id, _)| self.pending_rewards.get(id).cloned())
             .take(MAX_REWARD_BATCH)
             .collect()
     }
@@ -806,10 +806,14 @@ impl<W: Write> Engine<W> {
         }
         self.pending_rewards.remove(&reward_id);
         // Horizon settles in order, so this is nearly always the front.
-        if self.reward_order.front() == Some(&reward_id) {
+        if self
+            .reward_order
+            .front()
+            .is_some_and(|(id, _)| id == &reward_id)
+        {
             self.reward_order.pop_front();
         } else {
-            self.reward_order.retain(|id| id != &reward_id);
+            self.reward_order.retain(|(id, _)| id != &reward_id);
         }
         self.committed_rewards.insert(reward_id.clone(), receipt);
         self.committed_reward_order.push_back(reward_id);

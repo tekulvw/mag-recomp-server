@@ -4268,7 +4268,9 @@ mod tests {
             leadership: None,
             frago: None,
         };
-        engine.reward_order.push_back(reward.reward_id.clone());
+        engine
+            .reward_order
+            .push_back((reward.reward_id.clone(), Duration::ZERO));
         engine
             .pending_rewards
             .insert(reward.reward_id.clone(), reward.clone());

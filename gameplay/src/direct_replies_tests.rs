@@ -138,7 +138,7 @@ fn rows(sent: &Inbox) -> Inbox {
         })
         .collect()
 }
-fn within_horizon(engine: &Engine<Vec<u8>>, reply: &[OutboundMessage]) {
+pub(crate) fn within_horizon(engine: &Engine<Vec<u8>>, reply: &[OutboundMessage]) {
     let budget = if engine.per_recipient_reply_budget {
         reply_budget::PER_RECIPIENT
     } else {
