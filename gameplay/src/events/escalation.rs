@@ -819,7 +819,7 @@ impl<W: Write> Engine<W> {
             })
             .collect();
         let objective_rewards = self.escalation_objective_rewards(&step, &config);
-        self.check_reward_capacity(&objective_rewards)?;
+        progression::check_rewards(&objective_rewards)?;
         let mut rewards = Vec::new();
         let mut results = Vec::new();
         if let Some(outcome) = step.outcome.filter(|_| next.outcome.is_none()) {

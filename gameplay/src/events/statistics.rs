@@ -393,8 +393,8 @@ impl CharacterEffectConsequences {
     pub(crate) fn audit(&self) -> Value {
         json!({"rewards":self.rewards,"messages":self.messages,"gameplay_denial":self.denial})
     }
-    pub(crate) fn validate<W: Write>(&self, engine: &Engine<W>) -> Result<(), &'static str> {
-        engine.check_reward_capacity(&self.rewards)
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        progression::check_rewards(&self.rewards)
     }
     pub(crate) fn commit<W: Write>(self, engine: &mut Engine<W>) -> Vec<OutboundMessage> {
         commit(engine, self.statistics);
@@ -514,7 +514,7 @@ pub(crate) fn plan_character_effect_consequences<W: Write>(
     if engine.match_terminal.is_some() {
         plan.combat.new_rewards.clear();
     }
-    engine.check_reward_capacity(&plan.combat.new_rewards)?;
+    progression::check_rewards(&plan.combat.new_rewards)?;
     Ok(CharacterEffectConsequences {
         statistics: plan.statistics,
         rewards: plan.combat.new_rewards,
