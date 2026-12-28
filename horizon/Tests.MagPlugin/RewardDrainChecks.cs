@@ -79,6 +79,12 @@ internal static partial class LeadershipProgressionChecks
         uint alpha = Character(store, "alpha");
         void Fill(string name) { for (int i = 0; i < 40; i++) outbox.Add(visit, "alpha", alpha, $"synthetic-{name}-{i}"); }
 
+        int each = -Experience(store, "alpha");
+        outbox.Add(visit, "alpha", alpha, "synthetic-single");
+        NoticeRewards(host);
+        Check(await SettleOnce(host, bridge) && outbox.Count == 0, "A single reward was not settled");
+        each += Experience(store, "alpha");
+
         // The database fails on the first reward, then answers again.
         Fill("failing");
         var database = (LocalCharacterStore)typeof(LocalDmeHost).GetField("_store", HostInternals)!.GetValue(host)!;
@@ -107,6 +113,21 @@ internal static partial class LeadershipProgressionChecks
         Check(await SettleOnce(host, bridge) && Experience(store, "alpha") == credited && AsksAtOnce(host),
             "Rewards that were already stored were credited again or held up the rest");
         Check(await SettleOnce(host, bridge) && outbox.Count == 0, "The repeated rewards were not all settled");
+
+        // One confirmation of a full list gets no answer, in the middle or at the end. All of it is stored, and
+        // the other answers offer new rewards, but a worker that stops answering gets its second.
+        foreach (int lost in new[] { 10, 31 })
+        {
+            credited = Experience(store, "alpha");
+            Fill($"unanswered-{lost}");
+            outbox.LosesAnswerFor = $"synthetic-unanswered-{lost}-{lost}";
+            NoticeRewards(host);
+            Check(await SettleOnce(host, bridge) && outbox.Count == 8, "A lost answer held up the other rewards");
+            Check(!AsksAtOnce(host), $"The worker was asked again without a pause after no answer to reward {lost}");
+            NoticeRewards(host);
+            Check(await SettleOnce(host, bridge) && outbox.Count == 0 && Experience(store, "alpha") == credited + 40 * each,
+                "A reward without an answer was lost or credited twice");
+        }
 
         // The store refuses one reward for good: this match already has its result.
         outbox.Add(visit, "alpha", alpha, "synthetic-result", "match_minor_defeat");
