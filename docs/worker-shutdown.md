@@ -50,9 +50,10 @@ lost with worker incarnation`); see
 thousands can wait in the worker's memory. Medius stores them one after another
 in lists of 32, at most one list per 100 ms tick, so the speed depends on the
 database: at 5 ms per reward, the default flush of 5 seconds saves about 800.
-Whenever a reward is refused or an answer is missing, Medius waits a second
-before the next list. While more than 256 wait, the worker prints every 30
-seconds
+After a database error or a missing answer, Medius waits a second before the
+next list. A refused reward holds up only the later rewards of the same
+character in the same match. While more than 256 wait, the worker prints every
+30 seconds
 
     {"event":"reward_backlog","pending":...,"oldest_seconds":...,"dropped":...}
 
@@ -60,8 +61,19 @@ and `reward_backlog_cleared` once at most 128 wait. After a `reward_backlog`
 line, wait for `reward_backlog_cleared` before you stop the worker or Medius
 (a new Medius process does not settle the old one's rewards). `oldest_seconds`
 falls when the database answers again. If it keeps growing although Medius
-commits other worlds' rewards, Medius does not take the oldest one, and its log
-says why (`Gameplay reward not committed` or `Gameplay reward rejected`).
+commits other rewards, Medius does not take the oldest one, and its log says why
+every five minutes (`Gameplay reward not committed`, or `Gameplay reward
+rejected` for an unknown player). `Gameplay rewards blocked` means that all 32
+rewards the worker lists are refused: that world's other rewards are not stored
+until the cause is gone, and are lost if the worker stops first. The worker
+shares out the 32 places among the players and matches that wait, so this takes
+32 of them, or nothing else waiting.
+
+**Update Medius before the workers**, or together with them. An older Medius
+stops a list at the first reward it refuses, such as one whose identity does not
+match its admission, and stores nothing after it. A worker that shares out the
+places lists such a reward earlier than one that lists its oldest 32, so with an
+older Medius it can block that world's rewards sooner.
 
 ## Helm values
 

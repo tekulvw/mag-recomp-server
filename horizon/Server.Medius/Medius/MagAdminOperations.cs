@@ -48,7 +48,9 @@ namespace Server.Medius
         /// <summary>A restore found every slot of the account taken.</summary>
         SlotsFull,
         /// <summary>A restore or purge named a live character; only deleted ones can be.</summary>
-        NotDeleted
+        NotDeleted,
+        /// <summary>A purge named a character that was deleted less than <see cref="LocalCharacterStore.PurgeableAfter"/> ago.</summary>
+        RecentlyDeleted
     }
 
     public sealed class MagAdminSetLevelResult
@@ -77,6 +79,7 @@ namespace Server.Medius
             MagAdminRefusal.Ambiguous => "ambiguous_character",
             MagAdminRefusal.SlotsFull => "slots_full",
             MagAdminRefusal.NotDeleted => "not_deleted",
+            MagAdminRefusal.RecentlyDeleted => "recently_deleted",
             _ => null
         };
     }
@@ -235,6 +238,8 @@ namespace Server.Medius
             {
                 "account-not-found" => (MagAdminRefusal.NotFound, $"account-not-found: account {account} has no character named {name}"),
                 "character-not-deleted" => (MagAdminRefusal.NotDeleted, $"character-not-deleted: {change.Name ?? name} of {account} is not deleted"),
+                "character-recently-deleted" => (MagAdminRefusal.RecentlyDeleted, $"character-recently-deleted: {change.Name ?? name} of {account} was " +
+                    $"deleted less than {LocalCharacterStore.PurgeableAfter.TotalMinutes:0} minutes ago, and rewards it earned may still be on their way"),
                 "ambiguous-character" => (MagAdminRefusal.Ambiguous,
                     $"ambiguous-character: several deleted characters of {account} were named {name}; give the deleted name (<name>~<id>)"),
                 "character-slots-full" => (MagAdminRefusal.SlotsFull,

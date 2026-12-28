@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 using Server.Medius;
 
 // After a database stall a worker holds more rewards than one reply lists. The host asks for the next list
-// as soon as a full one is stored, and waits a second whenever something did not work.
+// as soon as it settled something from a full one, and waits a second after a failure or without progress.
 static class RewardDrainChecks
 {
     public static void Backlog() => LeadershipProgressionChecks.RewardBacklogDrainsWithoutPauses();
@@ -28,6 +28,7 @@ internal static partial class LeadershipProgressionChecks
     static void NoticeRewards(LocalDmeHost host)
     {
         typeof(LocalDmeHost).GetField("_nextRewardPoll", HostInternals)!.SetValue(host, DateTime.MinValue);
+        typeof(LocalDmeHost).GetField("_nextRefusedRewardTry", HostInternals)!.SetValue(host, DateTime.MinValue);
         typeof(LocalDmeHost).GetField("_rewardRetry", HostInternals)!.SetValue(host, true);
     }
     static async Task<JsonObject> JoinFor(LocalDmeHost host, FixtureBridge bridge, LocalCharacterStore store, string account)
@@ -134,6 +135,7 @@ internal static partial class LeadershipProgressionChecks
         Fill("refused");
         NoticeRewards(host);
         Check(await SettleOnce(host, bridge) && outbox.Count == 40, "Exactly the match result should have been settled");
-        Check(!AsksAtOnce(host), "A refused reward was offered again without a pause");
+        Check(AsksAtOnce(host) && await SettleOnce(host, bridge) && outbox.Count == 40 && !AsksAtOnce(host),
+            "A list without anything to settle was asked for again without a pause");
     }, Cohorts);
 }
