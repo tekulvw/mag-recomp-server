@@ -465,6 +465,49 @@ fn it_stops_in_the_update_in_which_a_player_takes_the_gun() {
     assert!(told(&scene.engine).is_empty());
 }
 
+/// A player who times out or whose connection is lost frees the gun if it was theirs, and leaves
+/// a bot at it alone.
+#[test]
+fn a_player_who_times_out_frees_only_a_gun_of_their_own() {
+    for takes_the_gun in [false, true] {
+        let mut scene = scene(Escort);
+        let (vehicle, bot) = (scene.vehicle, scene.gunner);
+        sturdy(&mut scene.engine, scene.enemy);
+        let engine = &mut scene.engine;
+        let mut seen = Clients::default();
+        walk_to(engine, from_middle([4., 0., -3.]), 1010);
+        let seat = if takes_the_gun { SEAT } else { 3 };
+        assert_eq!(ask(engine, &mut seen, vehicle, seat, 1020), None);
+        assert_eq!(own_seat(engine), Some(seat));
+        let owner = |engine: &World| engine.ground_turret_snapshot(vehicle).unwrap().turret_owner;
+        let held = if takes_the_gun { player(engine) } else { bot };
+        assert_eq!(owner(engine), Some(held));
+
+        // Somebody else stays, or the world would end.
+        let now = at(1100);
+        let lost = engine.active.as_ref().unwrap().reservation.id.clone();
+        crate::spawn_progression::tests::reserve_faction(engine, 9, 1);
+        crate::spawn_progression::tests::ready(engine.active.as_mut().unwrap());
+        let lost = [lost].into();
+        engine.expire_world_peers_with(now, 1, &lost).unwrap();
+        assert!(engine.peers.is_empty() && player(engine) == 9);
+        let by_bot = |engine: &World| engine.ground_turret(vehicle).unwrap().held_by_bot();
+        assert_eq!(by_bot(engine), !takes_the_gun);
+        if takes_the_gun {
+            assert_eq!(owner(engine), Some(u16::MAX));
+            let gun = in_seat(vehicle, SEAT);
+            engine
+                .seat_bot_in_vehicle(bot, gun, None, "test", now, 1)
+                .unwrap();
+            assert!(by_bot(engine));
+        }
+        assert_eq!(owner(engine), Some(bot));
+        let from = now.as_millis() as u64;
+        run(engine, from, from + 3000);
+        assert!(!shots(engine).is_empty());
+    }
+}
+
 #[test]
 fn whoever_takes_the_gun_over_finds_it_full_and_nobody_is_sent_the_vehicle_again() {
     type Leave = fn(&mut World, u16, u16);

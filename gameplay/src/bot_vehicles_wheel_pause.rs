@@ -88,7 +88,11 @@ impl Active {
     /// its turn.
     fn withdraw_places(&mut self, vehicle: u16) {
         let sent = self.replication_history.iter_mut();
-        for wire in self.pending_shared.iter_mut().chain(sent) {
+        let waiting = self
+            .pending_direct
+            .iter_mut()
+            .chain(&mut self.pending_shared);
+        for wire in waiting.chain(sent) {
             if let Some(rest) = ground_vehicles::without_pose(wire, vehicle, self.wire_profile) {
                 *wire = rest;
             }
@@ -253,7 +257,8 @@ impl<W: Write> Engine<W> {
             return Some("slow");
         }
         let holds = self.v212_holds.as_ref();
-        let held = holds.is_some_and(|holds| holds.waits_for(&pause.reservation));
+        let held = holds.is_some_and(|holds| holds.waits_for(&pause.reservation))
+            || self.v212_surplus.waits_for(&pause.reservation);
         let wait = Duration::from_millis(self.wheel_pause_ms().into());
         (!held && now.saturating_sub(pause.told_until) >= wait).then_some("time")
     }

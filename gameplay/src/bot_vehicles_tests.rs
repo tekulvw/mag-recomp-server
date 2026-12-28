@@ -1535,6 +1535,14 @@ fn match_configured_names_the_escorts_without_a_road() {
     engine.item_catalog = crate::human_kill_reward_tests::bot_firearm_items();
     let reason = &said(&engine, on)["vehicle_guns_unusable"][0]["reason"];
     assert_eq!(reason, "unsupported_ground_escort_primary_bullet");
+    // Bots leave the gun of a truck alone, so it doesn't matter.
+    let gun = crate::ground_turrets::tests::synthetic_policy(PolicyKind::Truck, 6);
+    let vehicles = engine.ground_vehicles.as_mut().unwrap();
+    vehicles.set_spawn_type(vehicle, 7);
+    vehicles.set_turret_policies([(vehicle, gun)].into());
+    let configured = said(&engine, on);
+    assert_eq!(configured["v212_bot_escorts"], "on");
+    assert_eq!(configured["vehicle_guns_unusable"], Value::Null);
 }
 
 #[test]

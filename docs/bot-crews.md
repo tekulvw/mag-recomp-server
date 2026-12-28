@@ -481,6 +481,9 @@ APC only to clear it off an Escort's road. The test-only placement file can put 
 This is what the server does with a bot in a vehicle. It has synthetic tests and headless
 runs on real maps **(not confirmed)** in a real game.
 
+- **Trucks are for players.** Bots neither drive a [motor-pool
+  truck](ground-vehicles.md#motor-pool-trucks-212) nor man its gun. One that is parked on a road is in
+  the way as every other vehicle is.
 - **A bot at the wheel drives for the server.** Every client is told that the server
   owns the vehicle, and never that the bot does. The bot at the gun is the gun's owner,
   as at a bunker.

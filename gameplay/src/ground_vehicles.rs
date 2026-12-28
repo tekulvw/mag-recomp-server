@@ -426,6 +426,9 @@ const INSERTION_SCOPE: &str = "native_interdiction_vehicle_source_points";
 /// `project-retail-v212-ground-sources.py`): seats 2..=4 are
 /// gunports the worker does not admit, passengers sit in 5..=15 and the worker
 /// capacity is 11 (16 authored MaxOccupancy, capped at the passenger seats).
+/// A 2.12 catalog may also crew its motor-pool trucks (all or none): driver 0,
+/// roof gun 1, passengers 2..=9 and four occupants in all, as fennek_hmg,
+/// panhard_vbr_hmg and m1114_hmmwv_hmg author it.
 #[derive(Clone, Copy, Debug)]
 struct Shape {
     domination: Option<DominationPopulation>,
@@ -435,6 +438,8 @@ struct Shape {
     /// Seats the client offers as gunports, which the worker does not serve.
     apc_gunports: Option<(u8, u8)>,
     apc_maximum_occupancy: u8,
+    /// First and last passenger seat and capacity of a crewed motor-pool truck.
+    truck_crew: Option<(u8, u8, u8)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -453,6 +458,7 @@ impl Shape {
         apc_passenger_seats: (2, 9),
         apc_gunports: None,
         apc_maximum_occupancy: 8,
+        truck_crew: None,
     };
     const V212: Self = Self {
         domination: None,
@@ -460,6 +466,7 @@ impl Shape {
         apc_passenger_seats: (5, 15),
         apc_gunports: Some((2, 4)),
         apc_maximum_occupancy: 11,
+        truck_crew: Some((2, 9, 4)),
     };
 
     fn of(v212: bool) -> Self {
@@ -471,6 +478,15 @@ impl Shape {
         let (first, last) = self.apc_passenger_seats;
         vehicle.maximum_occupancy == Some(self.apc_maximum_occupancy)
             && vehicle.passenger_seats.iter().copied().eq(first..=last)
+    }
+
+    /// The creation carries exactly this build's truck passenger layout.
+    fn truck_passengers(self, vehicle: &Creation) -> bool {
+        self.truck_crew
+            .is_some_and(|(first, last, maximum_occupancy)| {
+                vehicle.maximum_occupancy == Some(maximum_occupancy)
+                    && vehicle.passenger_seats.iter().copied().eq(first..=last)
+            })
     }
 }
 
@@ -602,6 +618,35 @@ impl Catalog {
         self.schema_version == 2
     }
 
+    fn truck_crews(&self) -> usize {
+        self.driver_seats
+            .iter()
+            .filter(|driver| {
+                self.vehicle_source(driver.vehicle_index)
+                    .is_some_and(|source| source.spawn_type == 7)
+            })
+            .count()
+    }
+
+    /// The motor-pool trucks have seats. False of every v1.0 catalog and of
+    /// 2.12 catalogs projected without truck crews.
+    pub(crate) fn has_truck_crews(&self) -> bool {
+        self.truck_crews() > 0
+    }
+
+    /// Crewed trucks need the rules of their roof guns.
+    pub(crate) fn validate_truck_turrets(&self) -> Result<(), &'static str> {
+        if self.has_truck_crews()
+            && self.vehicles.iter().any(|vehicle| {
+                self.source_spawn_type(vehicle) == Some(7)
+                    && self.turret_policy(vehicle.index).is_none()
+            })
+        {
+            return Err("ground_truck_turret_source_required");
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_acquisition_apc_turrets(&self) -> Result<(), &'static str> {
         if self.has_acquisition_apc_crew()
             && self.vehicles.iter().any(|vehicle| {
@@ -687,15 +732,25 @@ impl Catalog {
                 .filter(|source| source.spawn_type == role)
                 .count()
         };
+        // v1.0 trucks have no crew; their driver seats fail the driver policy.
+        let trucks = shape.truck_crew.map_or(0, |_| self.truck_crews());
+        if trucks > 0
+            && (!(domination || acquisition_apc_crew)
+                || trucks != crew_roles(7)
+                || self.seat_visibility.is_none())
+        {
+            return Err("invalid_ground_truck_crews");
+        }
         if acquisition_apc_crew
             && (policy.game_type != 1
                 || scope != Some("native_vehicle_source_points")
                 || self.driver_seats.len()
-                    != shape
-                        .acquisition_crew
-                        .map_or(crew_roles(3) + crew_roles(9), |[apcs, escorts]| {
-                            apcs + escorts
-                        })
+                    != trucks
+                        + shape
+                            .acquisition_crew
+                            .map_or(crew_roles(3) + crew_roles(9), |[apcs, escorts]| {
+                                apcs + escorts
+                            })
                 || self.seat_visibility.is_none())
         {
             return Err("invalid_acquisition_apc_crew_scope");
@@ -724,13 +779,13 @@ impl Catalog {
                 }
                 // 2.12: the server-numbered source names every vehicle once;
                 // each APC source is a passenger spawn and, when driven, a
-                // driver seat.
+                // driver seat. Crewed trucks have driver seats beside them.
                 None => {
                     let apcs = crew_roles(3);
                     apcs > 0
                         && self.vehicles.len() == self.vehicle_sources.len()
                         && self.passenger_spawns.len() == apcs
-                        && (!domination_drivers || self.driver_seats.len() == apcs)
+                        && (!domination_drivers || self.driver_seats.len() == apcs + trucks)
                 }
             }
         {
@@ -879,6 +934,7 @@ impl Catalog {
                 || source_points.get(&driver.vehicle_index).is_none_or(|s| {
                     s.spawn_type != driver_spawn_type
                         && !(acquisition_apc_crew && s.spawn_type == 3)
+                        && !(trucks > 0 && s.spawn_type == 7)
                 })
             {
                 return Err("invalid_ground_driver_policy");
@@ -944,7 +1000,12 @@ impl Catalog {
             if interdiction && !shape.apc_passengers(v) {
                 return Err("invalid_interdiction_apc_seats");
             }
-            if domination_drivers {
+            let truck = source.is_some_and(|source| source.spawn_type == 7);
+            let crewed_truck = truck && trucks > 0;
+            if crewed_truck && !shape.truck_passengers(v) {
+                return Err("invalid_ground_truck_seats");
+            }
+            if domination_drivers && !crewed_truck {
                 let invalid_seats = if drivers.contains(&v.index) {
                     !shape.apc_passengers(v)
                 } else {
@@ -953,6 +1014,9 @@ impl Catalog {
                 if invalid_seats {
                     return Err("invalid_domination_ground_driver_passenger_policy");
                 }
+            }
+            if truck && !crewed_truck && !v.passenger_seats.is_empty() {
+                return Err("ground_truck_passengers_need_crews");
             }
             if self.source.creation_scope.as_deref() == Some("native_vehicle_source_points")
                 && !self.is_apc_slot(v)
@@ -1207,6 +1271,23 @@ impl Catalog {
                 vehicle.passenger_seats = (first..=last).collect();
                 vehicle.maximum_occupancy = Some(Shape::V212.apc_maximum_occupancy);
             }
+        }
+    }
+
+    /// Makes a synthetic vehicle a motor-pool truck, with or without its driver.
+    #[cfg(test)]
+    pub(crate) fn make_truck(&mut self, index: u16, crewed: bool) {
+        let mut sources = self.vehicle_sources.iter_mut();
+        let source = sources.find(|source| source.vehicle_index == index);
+        source.unwrap().spawn_type = 7;
+        self.driver_seats
+            .retain(|driver| driver.vehicle_index != index);
+        if crewed {
+            self.driver_seats.push(DriverSeat {
+                vehicle_index: index,
+                seat: 0,
+                maximum_speed_mps: 25.,
+            });
         }
     }
 

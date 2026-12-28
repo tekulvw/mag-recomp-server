@@ -6,6 +6,7 @@ use crate::{
     bot_escalation_objectives::{Board, Point},
     bot_ground_seats::tests::bodies,
     bot_vehicles::crews::VehicleCrew,
+    ground_turrets::{PolicyKind, tests::synthetic_policy},
     spawn_catalog::SpawnCatalog,
     spawn_progression::tests::ground_vehicle_runtime::spawn_apc,
 };
@@ -234,6 +235,40 @@ fn live(engine: &mut World, from: u64, within: u64, done: impl Fn(&World) -> boo
         }
     }
     panic!("never; {:#?}", rows(engine))
+}
+
+/// The APC of side 0 as a motor-pool truck with a wheel, a roof gun and seats.
+fn as_truck(engine: &mut World, at: [f32; 3]) {
+    let vehicles = engine.ground_vehicles.as_mut().unwrap();
+    vehicles.set_spawn_type(APC, 7);
+    let gun = synthetic_policy(PolicyKind::Truck, 5);
+    vehicles.set_turret_policies([(APC, gun)].into());
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    runtime.configure_turrets(vehicles);
+    bring(engine, APC, at, [0., 0., 0., 1.]);
+    let roles = [WHEEL, GUN].map(|seat| engine.ground_roles(APC, seat.into()));
+    assert!(roles[0].driver && roles[1].gunner);
+}
+
+/// It is a player's, and in the way as every other vehicle is.
+#[test]
+fn bots_leave_a_truck_alone_and_drive_on_when_it_is_gone() {
+    let (mut engine, _) = landing(&ROUND_IT);
+    as_truck(&mut engine, [112., 3., LINE_Z]);
+    let now = START_MS + 40_000;
+    run(&mut engine, START_MS, now, |engine, ms| {
+        assert_eq!(engine.bots_aboard(APC).count(), 0, "{ms}");
+        assert!(engine.bot_vehicles.trips.is_empty(), "{ms}");
+        assert!(!engine.bot_vehicles.crews.contains_key(&APC), "{ms}");
+    });
+    assert!(!engine.ground_turret(APC).unwrap().has_grant());
+    let road = engine.vehicle_routes.as_ref().unwrap().of(OURS).next();
+    let road = road.unwrap().clone();
+    assert_eq!(engine.parked_on(OURS, &road), Some(APC));
+    // A player drives it off.
+    bring(&mut engine, APC, [112., 3., 125.], [0., 0., 0., 1.]);
+    until(&mut engine, now, 90_000, drives(OURS));
+    assert_eq!(engine.bots_aboard(APC).count(), 0);
 }
 
 #[test]

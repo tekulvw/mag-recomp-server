@@ -531,6 +531,9 @@ impl RetailCombatCatalog {
             PolicyKind::Escort => self
                 .ground_escort_primary_for_damage(item_id)
                 .map_err(|_| "unsupported_ground_escort_primary_bullet"),
+            PolicyKind::Truck => self
+                .ground_escort_primary_for_damage(item_id)
+                .map_err(|_| "unsupported_ground_truck_primary_bullet"),
         }
     }
     pub fn grenade_for_damage(

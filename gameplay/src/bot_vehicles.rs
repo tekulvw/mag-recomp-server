@@ -28,6 +28,7 @@ use crate::{
     acquisition_ground_runtime::{self as ground, Key, Pose},
     bot_crews::Crew,
     ground_seats::PassengerSeat,
+    ground_turrets::PolicyKind,
     ground_vehicles::OwnerDynamics,
     protocol_v212::live::BotCrews,
     replication::CharacterPosition,
@@ -352,7 +353,11 @@ impl<W: Write> Engine<W> {
         configured["vehicles_without_route"] = json!(without);
         // Without a policy an APC has no seat for a gunner.
         let unusable: Vec<_> = vehicles()
-            .filter(|&(index, escort)| escort || self.ground_turret_policy(index).is_some())
+            .filter(|&(index, escort)| {
+                // Bots leave trucks alone.
+                let policy = self.ground_turret_policy(index);
+                escort || policy.is_some_and(|policy| policy.kind != PolicyKind::Truck)
+            })
             .filter_map(|(index, _)| Some((index, self.unusable_vehicle_gun(index)?)))
             .map(|(index, reason)| json!({"vehicle_index":index,"reason":reason}))
             .collect();

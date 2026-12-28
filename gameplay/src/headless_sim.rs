@@ -555,13 +555,16 @@ impl<W: Write> Engine<W> {
             .iter()
             .chain(self.peers.values())
             .find(|actor| actor.reservation.id == id)?;
-        let frames = actor.pending_shared.iter().map(Vec::len);
+        let waiting = actor.pending_direct.iter().chain(&actor.pending_shared);
+        let frames = waiting.map(Vec::len);
         let notifications = actor.pending_notifications.iter().map(|p| match p {
             match_flow::Publication::Application(wire)
             | match_flow::Publication::Replication(wire) => wire.len(),
         });
         Some((
-            actor.pending_shared.len() + actor.pending_notifications.len(),
+            actor.pending_direct.len()
+                + actor.pending_shared.len()
+                + actor.pending_notifications.len(),
             frames.chain(notifications).sum(),
         ))
     }

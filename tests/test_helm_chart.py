@@ -109,8 +109,40 @@ class ChartTests(unittest.TestCase):
         self.assertIn('requires logs.rotation.segmentBytes',
                       render({'logs': {'rotation': {'retentionSeconds': 60}}}, ok=False))
         render({'logs': {'rotation': {'segmentBytes': 1024}}}, ok=False)
-        for flag in ('--log-segment-bytes', '--log-retention-s'):
+        for flag in ('--log-segment-bytes', '--log-retention-s', '--log-max-total-bytes', '--log-earlier-runs'):
             render({'data': {'gameplayExtraArgs': [flag, '60']}}, ok=False)
+
+    def test_optional_gameplay_log_size_cap(self):
+        def logs(size_limit=None, **rotation):
+            return {'logs': {'rotation': rotation, **({'sizeLimit': size_limit} if size_limit else {})}}
+        rotation = {'segmentBytes': 33554432, 'retentionSeconds': 1800}
+        capped = render(logs('1Gi', maxTotalBytes=805306368, **rotation))
+        args = gameplay_arguments(capped)
+        self.assertEqual(args[args.index('--log-max-total-bytes') + 1], '805306368')
+        # Earlier runs are the directories the launcher makes, and nothing else.
+        prefix = args[args.index('--log-earlier-runs') + 1]
+        self.assertTrue(args[args.index('--log') + 1].startswith(prefix))
+        self.assertTrue(prefix.endswith('/run.'))
+        script = next(c for d in capped if d['kind'] == 'Deployment' for c in d['spec']['template']['spec']['containers']
+                      if c['name'] == 'gameplay')['args'][0]
+        self.assertIn(' --log-earlier-runs /logs/run. ', script)
+        # Unset, the launcher and the whole release stay as they were.
+        self.assertEqual(render(logs(maxTotalBytes=None, **rotation)), render(logs(**rotation)))
+        for values in (None, logs(**rotation)):
+            args = gameplay_arguments(render(values))
+            self.assertNotIn('--log-max-total-bytes', args)
+            self.assertNotIn('--log-earlier-runs', args)
+        self.assertIn('maxTotalBytes requires logs.rotation.segmentBytes',
+                      render(logs(maxTotalBytes=805306368), ok=False))
+        self.assertIn('at least twice logs.rotation.segmentBytes',
+                      render(logs(maxTotalBytes=67108863, **rotation), ok=False))
+        render(logs(maxTotalBytes=0, **rotation), ok=False)
+        # The cap must leave two segments of room below the volume's limit.
+        for limit, largest in (('2Gi', 2080374784), ('1Gi', 1006632960), ('1024Mi', 1006632960),
+                               ('1073741824', 1006632960), ('1G', 932891136), ('512Mi', 469762048)):
+            render(logs(limit, maxTotalBytes=largest, **rotation))
+            self.assertIn('must be at least two segments below logs.sizeLimit',
+                          render(logs(limit, maxTotalBytes=largest + 1, **rotation), ok=False))
 
     def test_optional_portal_tickets(self):
         def medius_env(docs):

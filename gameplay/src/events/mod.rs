@@ -952,7 +952,7 @@ impl<W: Write> Engine<W> {
         if self.match_terminal.is_some() {
             plan.combat.new_rewards.clear();
         }
-        self.check_reward_capacity(&plan.combat.new_rewards)?;
+        progression::check_rewards(&plan.combat.new_rewards)?;
         if let Some(assists) = &plan.combat.firearm_assists {
             assists.check_before_record(self)?;
         }
@@ -965,9 +965,10 @@ impl<W: Write> Engine<W> {
         });
         self.last_gameplay_denial = plan.gameplay_denial;
         // This is the final direct batch, including the owner reply and clock.
-        // Deny atomically here; drain_shared must never discover an oversized
-        // direct batch after terminal, facing, ammo or history state committed.
-        self.reply_budget(&plan.messages)?;
+        // Messages that do not fit in one reply wait for the next (see
+        // `direct_replies`); only one too large for any reply is denied here,
+        // before terminal, facing, ammo or history state is committed.
+        crate::direct_replies::check_sizes(&plan.messages)?;
         self.record(
             json!({
                 "op": "event",

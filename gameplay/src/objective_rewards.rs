@@ -137,7 +137,7 @@ impl<W: Write> Engine<W> {
                 )
             })
             .collect();
-        self.check_reward_capacity(&rewards)?;
+        progression::check_rewards(&rewards)?;
         let audit = rewards
             .iter()
             .map(|reward| json!({"op":"objective_reward","reward":reward}))
@@ -195,7 +195,7 @@ impl<W: Write> Engine<W> {
                 },
             ));
         }
-        self.check_reward_capacity(&rewards)?;
+        progression::check_rewards(&rewards)?;
         let audit = rewards
             .iter()
             .map(|reward| json!({"op":"objective_reward","reward":reward}))
@@ -310,7 +310,7 @@ impl<W: Write> Engine<W> {
                     },
                 )
             });
-        self.check_reward_capacity(reward.as_slice())?;
+        progression::check_rewards(reward.as_slice())?;
         let mut effects =
             self.stage_objective_counters(witness.player, index, &[], true, &assignments)?;
         if let Some(reward) = reward {

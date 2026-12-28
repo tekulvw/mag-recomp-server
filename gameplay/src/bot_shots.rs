@@ -186,7 +186,7 @@ impl<W: Write> Engine<W> {
                     &assists,
                     Some(target.feet.map(|value| value as f32)),
                 )?;
-                staged.validate(self)?;
+                staged.validate()?;
                 receipt["assist_settlement"] = staged.audit();
                 assist_statistics = Some(staged);
             }

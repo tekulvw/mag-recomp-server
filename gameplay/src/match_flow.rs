@@ -372,9 +372,9 @@ impl<W: Write> Engine<W> {
             None
         };
         if notice.is_some() {
-            self.check_terminal_reward_capacity(&rewards)?;
+            progression::check_terminal_rewards(&rewards)?;
         } else {
-            self.check_reward_capacity(&rewards)?;
+            progression::check_rewards(&rewards)?;
         }
         let changed = self.round.scores != next.scores
             || !effects.is_empty()
@@ -426,14 +426,22 @@ impl<W: Write> Engine<W> {
         mut messages: Vec<OutboundMessage>,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
-        let limit = if self.maximum_players > 8 { 128 } else { 32 };
+        let (surplus, surplus_bytes) = self.v212_surplus.size();
+        let limit = if self.maximum_players > 8 {
+            128usize
+        } else {
+            32
+        }
+        .saturating_sub(surplus);
         let mut bytes: usize = messages.iter().map(|m| m.payload_hex.len() / 2).sum();
+        bytes += surplus_bytes;
         let mut actors: Vec<_> = self
             .peers
             .values()
             .chain(self.active.iter())
             .filter(|a| {
                 a.ready_for_updates
+                    && a.pending_direct.is_empty()
                     && a.pending_shared.is_empty()
                     && !a.pending_notifications.is_empty()
             })

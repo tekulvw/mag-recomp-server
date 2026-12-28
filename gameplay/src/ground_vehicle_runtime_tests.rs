@@ -1665,6 +1665,9 @@ mod ground_redeploy;
 #[path = "ground_vehicle_v212_tests.rs"]
 mod v212;
 
+#[path = "ground_truck_tests.rs"]
+mod trucks;
+
 #[test]
 fn acquisition_apc_crew_requires_exact_v2_roster_and_bound_turrets() {
     let mut spawn = acquisition_entry::acquisition_spawns();

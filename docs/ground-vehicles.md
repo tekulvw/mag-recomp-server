@@ -87,6 +87,20 @@ An opted-in Domination catalog requires exactly eight source-type3 driver rows, 
 
 Driving changes dismount qualification for every occupant of that APC. The runtime rechecks the candidate exit against the current rotated vehicle pose, loaded map-matched static scene and current dynamic bodies. When no exit point is clear, the occupant leaves at a clear place nearby or at the squad's on-foot insertion; see [ground vehicle exits](retail-v212-integration.md#ground-vehicle-exits). Only when those are blocked too are the seat and driver grant retained. Reproduce and test all initial poses and moved/rotated exits using the intended collision resources; a stationary source-exit receipt alone does not establish current-pose clearance. Keep each gameplay configuration's collision world and active-ability sidecar digests synchronized when staging data.
 
+## Motor-pool trucks (2.12)
+
+With 2.12 data that gives them crews (see [truck crews](native-projectors.md#212-truck-crews)), the
+defenders can use the trucks of their motor pools in Domination and Acquisition: driver in seat 0, roof
+gun in seat 1, passengers in seats 2-9, four occupants at most.
+
+- A row crews all its trucks or none, and crewed trucks need the `truck_turrets` rules of their guns. The
+  server refuses to load anything else, passenger seats without a driver seat included. Without truck
+  crews in the data nothing changes: a mount is refused as `invalid_ground_mount_target`.
+- Driving, seat changes, leaving, repair, AutoRepair and destruction with the occupants work as for APCs.
+- The gun hurts characters, ground vehicles and helicopters with the damage of the same gun on an Escort.
+- In Acquisition, bullets damage trucks once they have crews.
+- v1.0 catalogs cannot carry truck crews.
+
 ## Position age for a mount
 
 A client that moves sends an update every 50ms. One that stands still sends one

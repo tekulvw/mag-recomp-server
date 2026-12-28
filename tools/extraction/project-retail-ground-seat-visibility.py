@@ -49,8 +49,11 @@ def v212_physical_seats(props):
     return physical
 
 
-def project_v212(ground, archive_sha256, read_member):
-    """2.12 counterpart of `project`: every source is the 2.12 game archive overlay."""
+def project_v212(ground, archive_sha256, read_member, default_visible=None):
+    """2.12 counterpart of `project`: every source is the 2.12 game archive overlay.
+
+    A seat that authors no `occupantIsVisible` takes `default_visible`, the engine's own default
+    (`project-retail-v212-truck-seats.py` reads it); without one such a seat is refused."""
     require(archive_sha256 == source_sets.identity(source_sets.V212, 'game_archive'),
             'Seat visibility needs the 2.12 game archive')
     source = ground['source']
@@ -94,8 +97,9 @@ def project_v212(ground, archive_sha256, read_member):
         for seat, role in sorted(seats.items()):
             require(seat < len(physical) and physical[seat][0] == role,
                     'Admitted seat role differs from authored slot')
-            require(type(physical[seat][1]) is bool, 'Missing or invalid authored occupant visibility')
-            projected.append(dict(seat=seat, occupant_visible=physical[seat][1]))
+            visible = default_visible if physical[seat][1] is None else physical[seat][1]
+            require(type(visible) is bool, 'Missing or invalid authored occupant visibility')
+            projected.append(dict(seat=seat, occupant_visible=visible))
         rows.append(dict(vehicle_index=index, properties_member_sha256=sha(raw), seats=projected))
     require(rows, 'No admitted ground seats have source visibility')
     return dict(ground, seat_visibility=dict(

@@ -197,7 +197,8 @@ impl<W: Write> Engine<W> {
             muzzle: policy.muzzle(),
             arc: match kind {
                 PolicyKind::Apc => APC_ARC,
-                PolicyKind::Escort => ESCORT_ARC,
+                // Bots leave trucks alone; it is the Escort's gun.
+                PolicyKind::Escort | PolicyKind::Truck => ESCORT_ARC,
             },
         })
     }

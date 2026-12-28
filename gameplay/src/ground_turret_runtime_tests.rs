@@ -419,6 +419,60 @@ fn ground_turret_revokes_on_release_and_keeps_grant_counter_after_vehicle_destru
     );
 }
 
+/// A gunner who times out, or whose control plane is replaced, leaves the gun
+/// empty for everybody else, as one who is released does. The driver stays.
+#[test]
+fn ground_turret_revokes_when_its_gunner_expires() {
+    use crate::IDLE_TIMEOUT;
+    const GUNNER: &str = "synthetic-reservation-0001";
+    for kind in [PolicyKind::Apc, PolicyKind::Escort] {
+        for detached in [false, true] {
+            let mut engine = driver_engine(8);
+            let grounds = engine.ground_vehicles.as_mut().unwrap();
+            grounds.set_turret_policies(BTreeMap::from([(8, synthetic_policy(kind, 5))]));
+            engine
+                .ground_runtime
+                .as_mut()
+                .unwrap()
+                .configure_turrets(grounds);
+            ready_on_foot(&mut engine, 0, 10);
+            mount(&mut engine, 8, 0, 12).unwrap();
+            ready_on_foot(&mut engine, 1, 14);
+            equip_synthetic_ground_turret(&mut engine, 8);
+            let gunner = engine.active.as_ref().unwrap();
+            assert_eq!(engine.ground_gunner_kind(gunner), Some(kind));
+            assert_eq!(
+                engine.ground_turret_snapshot(8).unwrap().turret_owner,
+                Some(1)
+            );
+
+            let now = IDLE_TIMEOUT + Duration::from_secs(1);
+            for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+                actor.pending_shared.clear();
+                if detached || actor.reservation.player == 0 {
+                    actor.last_event = now;
+                }
+            }
+            let expired = detached.then(|| GUNNER.to_owned()).into_iter().collect();
+            engine.expire_world_peers_with(now, 1, &expired).unwrap();
+
+            let left: Vec<_> = engine.active.iter().chain(engine.peers.values()).collect();
+            assert_eq!(left.len(), 1, "only the gunner is gone");
+            let empty = engine.ground_turret_revocation_packet(8, now).unwrap();
+            for packet in &empty {
+                let told = left[0].pending_shared.iter().filter(|sent| *sent == packet);
+                assert_eq!(told.count(), 1, "{kind:?} {detached}");
+            }
+            assert_eq!(engine.ground_driver_owner(8), Some(0));
+            assert!(!engine.ground_turret(8).unwrap().has_grant());
+            assert_eq!(
+                engine.ground_turret_snapshot(8).unwrap().turret_owner,
+                Some(u16::MAX)
+            );
+        }
+    }
+}
+
 #[test]
 fn ground_turret_record_failure_preserves_actor_and_grant() {
     let mut engine = driver_engine(8);
@@ -543,6 +597,7 @@ fn ground_primary_only_accepts_current_native_empty_secondary_without_arming_it(
         let (mut engine, index, now) = match kind {
             PolicyKind::Apc => (driver_engine(8), 8, 20),
             PolicyKind::Escort => (delivery_fixture(), 4, 3250),
+            PolicyKind::Truck => unreachable!("its own tests: ground_truck_tests.rs"),
         };
         opt_in(&mut engine, index);
         ready_on_foot(&mut engine, 1, now - 5);

@@ -437,6 +437,69 @@ fn updates_held_for_the_client_go_out_100_ms_before_the_wheel() {
     assert!(row["lasted_ms"].as_u64().unwrap() > 250, "{row}");
 }
 
+/// So does what found no room in a reply: its places are in 2.12 form already
+/// and can't be taken out any more.
+#[test]
+fn updates_that_wait_for_room_go_out_100_ms_before_the_wheel() {
+    for with_holds in [false, true] {
+        let mut lab = Lab::at_full_speed("100");
+        let dialect = lab.engine.v212.unwrap();
+        lab.engine.v212_holds = with_holds.then(|| Holds::new(Hold::Off));
+        let id = lab.actor(lab.who).reservation.id.clone();
+        let waiting = OutboundMessage {
+            reservation_id: id.clone(),
+            world_id: 1,
+            player_id: lab.who,
+            plugin_id: 1,
+            payload_hex: "0008".into(),
+        };
+        let budget = lab.engine.shared_reply_limits().messages;
+        let mut response = Response::success("synthetic".into());
+        response.messages = vec![waiting; 4 * budget];
+        lab.engine.bound_v212_reply(&mut response, true, 1);
+        assert_eq!(response.messages.len(), budget);
+        lab.asks_for_wheel(10);
+        let mut emptied = None;
+        for _ in 0..10 {
+            lab.now += 50;
+            let now = lab.now;
+            let messages = lab.engine.tick_wheel_pauses(at(now), 1).unwrap();
+            lab.engine.tick_bot_vehicles(at(now), 1).unwrap();
+            let mut response = Response::success("synthetic".into());
+            response.messages = lab.engine.drain_world_frame(messages, 1).unwrap();
+            lab.engine.v212_outbound(dialect, &mut response, at(now), 1);
+            lab.engine.bound_v212_reply(&mut response, true, 1);
+            if emptied.is_none() && !lab.engine.v212_surplus.waits_for(&id) {
+                emptied = Some(now);
+            }
+            if lab.seat(lab.who) == Some(WHEEL) {
+                break;
+            }
+        }
+        let row = lab.pauses().pop().unwrap();
+        assert_eq!(row["timestamp_ms"], emptied.unwrap() + 100, "{with_holds}");
+        assert!(row["lasted_ms"].as_u64().unwrap() > 200, "{row}");
+    }
+}
+
+/// A direct message that waits names no place of it either.
+#[test]
+fn a_direct_message_that_waits_loses_the_place_too() {
+    let mut lab = Lab::at_full_speed("100");
+    let who = lab.who;
+    lab.now += 50;
+    let now = lab.now;
+    lab.engine.tick_bot_vehicles(at(now), 1).unwrap();
+    let (vehicle, profile) = (lab.vehicle, lab.engine.wire_profile);
+    let actor = lab.actor(who);
+    actor.pending_direct = std::mem::take(&mut actor.pending_shared);
+    let names_it = |wire: &Vec<u8>| ground_vehicles::without_pose(wire, vehicle, profile).is_some();
+    assert!(actor.pending_direct.iter().any(names_it));
+    lab.asks_for_wheel(10);
+    assert!(lab.actor(who).pending_direct.is_empty());
+    assert_eq!(lab.poses(who), []);
+}
+
 #[test]
 fn a_wait_that_ends_without_the_wheel_shows_the_vehicle_again_at_once() {
     type Leaves = fn(&mut Lab);

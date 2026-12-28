@@ -62,8 +62,38 @@ is created new; existing files are never overwritten. `--log-retention-s
 SECONDS` additionally deletes closed segments once they have been closed that
 long; the active segment is never deleted. Sequence numbers continue across
 segments, so retention gaps are visible. Retention bounds disk use by age, not
-size: choose it so the expected log rate over that period fits the log volume.
-Both flags are rejected with `--validate-catalogs` and `--collision-query`.
+size: a full 256-player world can write about 30 MiB a minute.
+
+`--log-max-total-bytes BYTES` (at least two segments) bounds it by size, with or
+without retention. One cap covers the event log and tick telemetry together,
+whichever directories they are in. It is a last resort: only when the next record
+would take the total past the cap, closed segments of either log are deleted,
+oldest first, and stderr reports each one as
+`{"event":"log_removed_by_size_cap","file":PATH,"bytes":N}`. The active segments
+count but are never deleted. Only a single record larger than a segment, or files
+that cannot be deleted, can take the total past the cap. The cap counts file
+sizes; keep it at least two segments below the volume's limit, because file
+systems may allocate space ahead of a file that is being written.
+
+`--log-earlier-runs PREFIX` (an absolute path; needs the cap) also counts what
+earlier runs left on the same volume. With `--log-earlier-runs /logs/run.`, each
+directory `/logs/run.*` other than this run's own is an earlier run. The regular
+files directly inside count towards the cap from startup and are deleted before
+any segment of this run, oldest first, so the end of the previous run is kept as
+long as it fits. Retention does not apply to them. Emptied run directories are
+removed; symbolic links are not followed, and nothing else is touched. The prefix
+must end in the start of a directory name, not in `/`. Whatever cannot be read,
+including a missing parent directory of the prefix, is reported on stderr as
+`log_earlier_run_skipped` and left alone. Skipped files are not counted, so the
+volume can then hold more than the cap. Do not point the prefix at the
+directories of another running worker.
+
+A closed segment that cannot be deleted, by retention or by the cap, never stops
+gameplay. Stderr reports it once as `log_removal_failed`; it stays counted, the
+cap deletes the next oldest file instead, and the deletion is tried again
+whenever a log closes a segment.
+
+These flags are rejected with `--validate-catalogs` and `--collision-query`.
 
 A served worker writes the event log from its own thread, so a slow disk never
 holds the world lock that ticks and bridge requests share. Up to 32 MiB of
@@ -78,7 +108,9 @@ and control requests 2 seconds, and Medius ends the world stream only after 12
 seconds without a frame (gameplay sends a heartbeat every second and ends a
 subscription after 10 silent seconds). A recipient whose reliable shared or
 notification queue exceeds 512 entries is evicted with
-`replication_backlog_released`, which records both queue lengths.
+`replication_backlog_released`, which records the lengths
+of all three queues: shared, notifications and waiting direct messages (see
+[bridge-reply-budget.md](bridge-reply-budget.md)).
 
 ### Resuming the world stream (`world_stream_resume_v1`)
 
@@ -97,9 +129,26 @@ replays the frames after that position and continues live, and Medius logs
 
 - the worker refuses the resume with `world_resume_unavailable`, because it is
   another process (a restart) or no longer holds the frames;
-- 20 seconds pass without a resumed stream;
+- the interruption lasts 20 seconds;
 - a frame is out of sequence, misaddressed or malformed, or the worker reports
   `match_not_configured`.
+
+An interruption begins with the first break and ends when a stream has proved
+healthy: with the first frame Medius handles 5 seconds or more after that stream's
+acknowledgement. A resume alone does not end it. The worker acknowledges and
+replays without running a world step, and closes the stream at the first step
+that fails, so a world whose steps keep failing accepts every resume and breaks
+again at once. Its players are released at the first break after the 20 seconds,
+or 20 seconds after the first break if the stream is down then; a stream that
+is up is never closed for this. `Gameplay world stream resumed` therefore
+reports `gap_ms` since the first break, and in `breaks` how often the stream
+broke since. After the release Medius subscribes afresh and admission opens
+again, as after any other gap.
+
+The acknowledgement does not say where the replay ends. If Medius itself falls 5
+seconds behind while it handles a replay, for example because storing receipts is
+slow, a replayed frame ends the interruption too, and the next break starts a new
+20 seconds.
 
 Workers and Medius without the capability keep the previous behaviour, and a
 configured worker registry never resumes. The worker produces frames only while
@@ -121,8 +170,10 @@ and before it answers, the worker:
   `cause: "control_plane_rebound"`); a match left without humans resets, as
   after an idle timeout, and the old reservation IDs stay retired;
 - drops the rewards and loadout selections only that process could have
-  acknowledged. The journal records each one in a `control_plane_rebound` row;
-  nothing replays them;
+  acknowledged. The journal records each one: all loadout selections and the
+  first 256 rewards in the `control_plane_rebound` row, further rewards in
+  `control_plane_dropped_rewards` rows of up to 256 each. Nothing replays them,
+  and the worker reports the rewards as lost in its next `reward_backlog` line;
 - moves a finished match's terminal to the new world ID, without the old
   members.
 

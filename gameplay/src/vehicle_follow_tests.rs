@@ -572,6 +572,24 @@ fn a_repeat_leaves_it_out_when_the_reply_is_full() {
     assert_eq!(follows(&reply, 0), [(0, 150)]);
 }
 
+/// What found no room in an earlier reply goes out ahead of it.
+#[test]
+fn room_counts_what_waits_from_an_earlier_reply() {
+    let to = dialect(None);
+    // The seat and what follows it are two more.
+    for (room, told) in [(1, &[][..]), (2, &[(0, 150)][..])] {
+        let mut engine = driver_engine(0);
+        on_foot(&mut engine, to);
+        let limit = engine.shared_reply_limits().messages;
+        let mut earlier = Response::success("synthetic".into());
+        earlier.messages = others(&engine, 2 * limit - room);
+        engine.bound_v212_reply(&mut earlier, true, 1);
+        assert_eq!(engine.v212_surplus.size().0, limit - room);
+        let seat = state(&engine, 8, 0, seated_in(1, 0, 4));
+        assert_eq!(follows(&tell(&mut engine, to, 0, &seat), 0), told);
+    }
+}
+
 /// The rest of a reply can grow on its way to 2.12: here a joiner's vehicles,
 /// whose Turrets go out ahead in an update of their own.
 #[test]

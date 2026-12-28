@@ -970,41 +970,17 @@ fn same_match_repair_carry_follows_character_identity_without_slot_inheritance()
 }
 
 #[test]
-fn full_reward_outbox_cannot_commit_repair_queue_or_work_before_retry() {
+fn a_full_reward_queue_does_not_stop_a_structural_repair() {
     let mut e = repair_credit_fixture(0.);
-    let recipient =
-        crate::progression::RewardRecipient::from_active(e.active.as_ref().unwrap()).unwrap();
-    e.commit_rewards(
-        (0..crate::progression::MAX_PENDING_REWARDS)
-            .map(|i| {
-                recipient.event(
-                    format!("synthetic-pending-{i}"),
-                    crate::progression::RewardKind::EnemyFinished,
-                    1,
-                )
-            })
-            .collect(),
-    );
-    assert_eq!(
-        repair(&mut e, 131, Transport::Tcp).err(),
-        Some("reward_outbox_full")
-    );
-    assert_eq!(
-        e.active.as_ref().unwrap().repair_credit,
-        crate::repair_rewards::State::default()
-    );
-    assert!(
-        !e.active
-            .as_ref()
-            .unwrap()
-            .reward_statistics
-            .contains_key(&35)
-    );
-    e.pending_rewards.clear();
-    e.reward_order.clear();
+    crate::reward_outbox::tests::stall(&mut e, crate::reward_outbox::MAX_PENDING_REWARDS);
     repair(&mut e, 131, Transport::Tcp).unwrap();
-    assert_eq!(e.pending_reward_batch().len(), 1);
-    assert_eq!(e.active.as_ref().unwrap().repair_credit.sequence, 1);
+    let actor = e.active.as_ref().unwrap();
+    assert_eq!(actor.repair_credit.sequence, 1);
+    assert_eq!(actor.reward_statistics.get(&35), Some(&1));
+    assert_eq!(
+        e.pending_rewards.len(),
+        crate::reward_outbox::MAX_PENDING_REWARDS
+    );
 }
 
 fn last_record(engine: &crate::Engine<Vec<u8>>) -> serde_json::Value {
