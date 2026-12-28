@@ -884,7 +884,7 @@ impl<W: Write> Engine<W> {
         if self.match_terminal.is_some() {
             plan.combat.new_rewards.clear();
         }
-        self.check_reward_capacity(&plan.combat.new_rewards)?;
+        progression::check_rewards(&plan.combat.new_rewards)?;
         if let Some(assists) = &plan.combat.firearm_assists {
             assists.check_before_record(self)?;
         }

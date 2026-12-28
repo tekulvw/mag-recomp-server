@@ -361,13 +361,13 @@ fn malformed_context_and_incomplete_geometry_reject_without_invented_fallback() 
     let mut reward = kill(&mut e);
     reward.frago = Some(false);
     assert_eq!(
-        e.check_reward_capacity(&[reward.clone()]),
+        progression::check_rewards(&[reward.clone()]),
         Err("invalid_frago_reward_context")
     );
     reward.frago = Some(true);
     reward.units = 2;
     assert_eq!(
-        e.check_reward_capacity(&[reward]),
+        progression::check_rewards(&[reward]),
         Err("invalid_frago_reward_context")
     );
     for mutation in 0..4 {
@@ -437,7 +437,7 @@ fn source_world_damage_uses_the_credited_killers_squad_even_with_victim_active()
         },
     )
     .unwrap();
-    plan.validate(&e).unwrap();
+    plan.validate().unwrap();
     plan.commit(&mut e);
     assert_eq!(
         e.pending_rewards

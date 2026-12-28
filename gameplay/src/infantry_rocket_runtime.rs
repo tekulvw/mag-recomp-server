@@ -1217,11 +1217,7 @@ impl<W: Write> Engine<W> {
             .ok_or("projectile_cleanup_time_overflow")?;
         let (effects, damage_denial) = match self.prepare_infantry_effects(flight, position, now) {
             Ok(effects) => (Some(effects), None),
-            Err(
-                "reward_outbox_full"
-                | "reward_notifications_full"
-                | "hospital_rocket_publication_budget_exceeded",
-            ) => {
+            Err("reward_notifications_full" | "hospital_rocket_publication_budget_exceeded") => {
                 return Ok(Vec::new());
             }
             Err(code) => (None, Some(code)),
