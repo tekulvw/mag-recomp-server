@@ -10,7 +10,7 @@
 //! `--per-recipient-reply-budget` gives each recipient its own allowance of
 //! shared frames in every reply instead, within larger reply totals, and the
 //! worker advertises [`CAPABILITY`] in `hello` so Horizon accepts them. Direct
-//! replies to an event keep the legacy bound.
+//! messages keep the legacy bound; those beyond it wait (`direct_replies`).
 
 /// Advertised in `hello` when replies may use [`PER_RECIPIENT`].
 pub const CAPABILITY: &str = "reply_budget_per_recipient_v1";

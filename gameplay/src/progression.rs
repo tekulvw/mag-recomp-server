@@ -460,6 +460,7 @@ impl<W: Write> Engine<W> {
         self.v212_sequences.remove(reservation_id);
         self.v212_game_state.remove(reservation_id);
         self.v212_final_rows.remove(reservation_id);
+        self.v212_surplus.forget(reservation_id);
         if let Some(holds) = self.v212_holds.as_mut() {
             holds.forget(reservation_id);
         }
