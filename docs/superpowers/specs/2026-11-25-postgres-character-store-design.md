@@ -385,7 +385,7 @@ queue used to hold 256 rewards and refused the whole action beyond that, which a
 in about a minute. It now holds 32,768, ten minutes of 32 players who all earn as fast as the
 busiest minute seen on a public server, plus separate room for match results. Beyond that only new
 rewards are lost, never waiting ones. The worker prints `reward_backlog` every 30 seconds while more
-than 256 wait, with the number lost, and `reward_backlog_cleared` afterwards. Rewards that were lost
+than 256 wait, with the number lost and the age of the oldest, and `reward_backlog_cleared` afterwards. Rewards that were lost
 are still in the event log, in the record of the action that earned them.
 
 After an outage Horizon stores the queue in order, up to 32 rewards a second. The queue lives in the

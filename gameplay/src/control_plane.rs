@@ -53,7 +53,7 @@ impl<W: Write> Engine<W> {
         let rewards: Vec<&progression::RewardEvent> = self
             .reward_order
             .iter()
-            .filter_map(|id| self.pending_rewards.get(id))
+            .filter_map(|(id, _)| self.pending_rewards.get(id))
             .collect();
         let selections: Vec<&loadout_selection::CommittedLoadoutSelection> = self
             .active
@@ -117,8 +117,7 @@ impl<W: Write> Engine<W> {
             self.retire_reservation_id(id);
         }
         self.results_cohorts.clear();
-        self.pending_rewards.clear();
-        self.reward_order.clear();
+        self.drop_pending_rewards();
         self.retired_loadout_selections.clear();
         if let Some(terminal) = &mut self.match_terminal {
             terminal.world_id = world_id;

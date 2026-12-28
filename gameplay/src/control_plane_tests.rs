@@ -37,7 +37,9 @@ fn pending_reward(engine: &mut Engine<Vec<u8>>, reservation: &str, world: u32) {
         leadership: None,
         frago: None,
     };
-    engine.reward_order.push_back(reward.reward_id.clone());
+    engine
+        .reward_order
+        .push_back((reward.reward_id.clone(), Duration::ZERO));
     engine
         .pending_rewards
         .insert(reward.reward_id.clone(), reward);
@@ -83,6 +85,39 @@ fn a_backlog_from_a_stalled_database_is_journaled_in_rows_of_bounded_size() {
         .map(|row| row["rewards"].as_array().unwrap().len())
         .collect();
     assert_eq!(sizes, [256, 256, 88]);
+}
+
+#[test]
+fn rewards_given_up_with_the_old_medius_are_reported_as_lost_before_the_all_clear() {
+    let mut engine = engine();
+    engine
+        .bind_control_plane(FIRST, 1, Duration::ZERO, 1)
+        .unwrap();
+    reserve(&mut engine, 0);
+    for index in 0..600 {
+        pending_reward(&mut engine, &format!("synthetic-{index}"), 1);
+    }
+    let notice = |engine: &mut Engine<Vec<u8>>, second| {
+        engine.reward_backlog_notice(Duration::from_secs(second))
+    };
+    let waiting = notice(&mut engine, 40).unwrap();
+    assert_eq!(waiting["event"], "reward_backlog");
+    assert_eq!(waiting["oldest_seconds"], 40);
+    engine
+        .bind_control_plane(SECOND, 7, Duration::from_secs(41), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(notice(&mut engine, 42), None);
+    let lost = notice(&mut engine, 70).unwrap();
+    assert_eq!(lost["event"], "reward_backlog");
+    assert_eq!(
+        (&lost["pending"], &lost["dropped"]),
+        (&json!(0), &json!(600))
+    );
+    let clear = notice(&mut engine, 71).unwrap();
+    assert_eq!(clear["event"], "reward_backlog_cleared");
+    assert_eq!(clear["dropped_total"], 600);
+    assert_eq!(notice(&mut engine, 200), None);
 }
 
 #[test]

@@ -21,11 +21,14 @@ const NOTICE_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct Backlog {
-    /// Rewards lost to a full queue since the worker started.
+    /// Rewards lost since the worker started: to a full queue, or with the
+    /// Medius process whose players earned them.
     dropped: u64,
     reported: u64,
     announced: bool,
     next_notice: Duration,
+    /// The last tick, to date what is queued.
+    clock: Duration,
 }
 
 /// The queue as an effect callback changes it: a length to go back to and what
@@ -52,18 +55,20 @@ impl Stage {
                 .reward_order
                 .iter()
                 .skip(self.base)
-                .filter_map(|id| engine.pending_rewards.get(id).cloned())
+                .filter_map(|(id, _)| engine.pending_rewards.get(id).cloned())
                 .collect(),
             dropped: engine.reward_backlog.dropped,
         }
     }
     pub(crate) fn install<W: Write>(self, engine: &mut Engine<W>) {
         while engine.reward_order.len() > self.base {
-            let id = engine.reward_order.pop_back().expect("longer than base");
+            let (id, _) = engine.reward_order.pop_back().expect("longer than base");
             engine.pending_rewards.remove(&id);
         }
         for reward in self.added {
-            engine.reward_order.push_back(reward.reward_id.clone());
+            engine
+                .reward_order
+                .push_back((reward.reward_id.clone(), engine.reward_backlog.clock));
             engine
                 .pending_rewards
                 .insert(reward.reward_id.clone(), reward);
@@ -91,17 +96,29 @@ impl<W: Write> Engine<W> {
                 self.reward_backlog.dropped += 1;
                 continue;
             }
-            self.reward_order.push_back(reward.reward_id.clone());
+            self.reward_order
+                .push_back((reward.reward_id.clone(), self.reward_backlog.clock));
             self.pending_rewards
                 .insert(reward.reward_id.clone(), reward);
         }
     }
 
+    /// Gives up everything that waits. The caller has journaled it.
+    pub(crate) fn drop_pending_rewards(&mut self) {
+        self.reward_backlog.dropped += self.pending_rewards.len() as u64;
+        self.pending_rewards.clear();
+        self.reward_order.clear();
+    }
+
     /// A process log line while many rewards wait or some were lost, at most
-    /// every 30 seconds, and one when the wait is over. Counts only.
+    /// every 30 seconds, and one when the wait is over. Call it every tick.
+    /// The age of the oldest reward falls once the database answers again; if
+    /// it keeps growing, Medius does not take that reward.
     pub fn reward_backlog_notice(&mut self, now: Duration) -> Option<Value> {
         let pending = self.pending_rewards.len();
+        let oldest = self.reward_order.front().map(|(_, since)| *since);
         let state = &mut self.reward_backlog;
+        state.clock = now;
         let lost = state.dropped - state.reported;
         if state.announced && pending <= BACKLOG / 2 && lost == 0 {
             state.announced = false;
@@ -114,10 +131,10 @@ impl<W: Write> Engine<W> {
         state.announced = true;
         state.reported = state.dropped;
         state.next_notice = now + NOTICE_INTERVAL;
-        Some(
-            json!({"event":"reward_backlog","pending":pending,"limit":MAX_PENDING_REWARDS,
-            "dropped":lost,"dropped_total":state.dropped}),
-        )
+        Some(json!({"event":"reward_backlog","pending":pending,
+            "oldest_seconds":oldest.map_or(0, |since| now.saturating_sub(since).as_secs()),
+            "limit":MAX_PENDING_REWARDS,
+            "dropped":lost,"dropped_total":state.dropped}))
     }
 }
 
