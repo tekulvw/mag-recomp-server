@@ -527,6 +527,48 @@ fn index_maps_reach_message_bodies() {
 }
 
 #[test]
+fn command_abilities_are_renumbered_with_their_squad_and_target() {
+    use crate::active_abilities::Ability::{self, *};
+    let config = LiveConfig::default()
+        .with_index_maps(Some("16=40"), Option::None)
+        .unwrap();
+    let d = Dialect::new(OptIn::from_value(Some("1")).unwrap(), config);
+    let message = |ability: u16| {
+        let mut bytes = vec![0x02, 0x60, 0, 40];
+        bytes.extend(ability.to_be_bytes());
+        for value in [1.5_f32, 2.5, 3.5] {
+            bytes.extend(value.to_be_bytes());
+        }
+        bytes.extend([0; 4]);
+        bytes.extend(0x0d80_0004u32.to_be_bytes());
+        bytes
+    };
+    let parsed = |ability: u16| {
+        crate::active_abilities::CommandRequest::parse(&forward(&d, &message(ability)))
+    };
+    let order: [Ability; 9] = [
+        None,
+        ClusterBomb,
+        MortarBarrage,
+        PrecisionStrike,
+        Sensor,
+        ReconUav,
+        GasBombardment,
+        StrafingRun,
+        GuidedArtillery,
+    ];
+    for (code, ability) in order.into_iter().enumerate() {
+        let request = parsed(code as u16).unwrap();
+        assert_eq!(request.ability, ability);
+        assert_eq!(request.squad_index, 16);
+        assert_eq!(request.position, [1.5, 2.5, 3.5]);
+        assert_eq!(request.target_id, 0x0c80_0004);
+        assert_eq!(usize::from(ability.v212_code()), code);
+    }
+    assert_eq!(parsed(9), Err("unknown_command_ability"));
+}
+
+#[test]
 fn game_state_flags_parse_decimal_and_hex() {
     let base = LiveConfig::default();
     assert_eq!(base.game_state_flags, None);

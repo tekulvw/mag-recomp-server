@@ -100,10 +100,10 @@ fn eight_fully_populated_squad_updates_fit_one_bridge_payload() {
             update.active = Some(true);
             update.owner_index = Some(0x105);
             update.leader_index = Some(squad);
-            update.data = [Some(NativeAbilityData {
+            update.data[..6].fill(Some(NativeAbilityData {
                 squad_index: squad,
                 ..Default::default()
-            }); 6];
+            }));
             update.active_mask = Some(0x3f);
             update.available_mask = Some(0x3f);
             update.shadow_modifier_percent = Some(0);

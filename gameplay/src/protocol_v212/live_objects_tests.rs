@@ -331,7 +331,7 @@ fn types_without_a_212_layout_are_dropped() {
     }
     bits.write(0, 1).unwrap();
     let done = to_v212(&bits.finish(), 1, u32::MAX, &IndexMap::default());
-    assert_eq!(done.notes, ["v212_platoon_company_layout_unresolved"]);
+    assert_eq!(done.notes, ["v212_platoon_abilities_unordered"]);
     let (b, sequence, mask) = header_212(&done.bytes);
     assert_eq!((sequence, mask), (12, 0));
     assert!(b.remaining() < 8);

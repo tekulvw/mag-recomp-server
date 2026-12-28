@@ -1,6 +1,8 @@
 //! Round-owned leadership commands over the normal Engine transaction.
 use crate::{
-    active_abilities::{Ability, CommandRequest, CommandRole, Rules, Side},
+    active_abilities::{
+        Ability, CommandRequest, CommandRole, CommandTable, Rules, Side, V212_ABILITIES,
+    },
     active_ability_effects::{Effect, EffectRules, Work},
     active_ability_sensor::{ObjectiveCursor, Surveillance},
     active_ability_state::{
@@ -129,16 +131,24 @@ impl Setup {
             .effects
             .iter()
             .any(|(_, _, ability, _)| !matches!(ability, Ability::ClusterBomb | Ability::Sensor));
+        let table = self.rules.command_table();
+        // A 2.12 table holds one row per faction for both sides, and is only
+        // used whole.
+        let v212 = table == CommandTable::V212;
+        let expected = match (v212, full) {
+            (true, _) => 2 * 3 * V212_ABILITIES,
+            (false, true) => 33,
+            (false, false) => 12,
+        };
         for side in [false, true] {
             for faction in 0..3 {
-                for ability in [
-                    Ability::ClusterBomb,
-                    Ability::Sensor,
-                    Ability::PrecisionStrike,
-                    Ability::GuidedArtillery,
-                    Ability::GasBombardment,
-                    Ability::StrafingRun,
-                ] {
+                for &ability in table.abilities() {
+                    if v212 {
+                        if !seen.contains(&(side, faction, ability.code())) {
+                            return Err("incomplete_active_ability_effects");
+                        }
+                        continue;
+                    }
                     if !full && !matches!(ability, Ability::ClusterBomb | Ability::Sensor) {
                         continue;
                     }
@@ -151,7 +161,7 @@ impl Setup {
                 }
             }
         }
-        if seen.len() != if full { 33 } else { 12 } {
+        if seen.len() != expected {
             return Err("incomplete_active_ability_effects");
         }
         Ok(())
@@ -187,7 +197,7 @@ impl Setup {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Unit {
-    data: [Option<NativeAbilityData>; 6],
+    data: [Option<NativeAbilityData>; V212_ABILITIES],
     active: u16,
 }
 #[derive(Clone, Debug)]
@@ -260,10 +270,20 @@ impl Runtime {
             .runtime()
             .expect("validated ability setup");
     }
-    fn mark(&mut self, target: &Target) {
-        self.mark_character(target.index, target.identity.clone());
+    pub(crate) fn command_table(&self) -> CommandTable {
+        self.setup.rules.command_table()
+    }
+    fn mark(&mut self, target: &Target, seconds: f32) {
+        self.mark_character_for(target.index, target.identity.clone(), seconds);
     }
     pub(crate) fn mark_character(&mut self, index: u16, identity: String) {
+        self.mark_character_for(
+            index,
+            identity,
+            active_ability_sensor::MARK_DURATION.as_secs_f32(),
+        );
+    }
+    fn mark_character_for(&mut self, index: u16, identity: String, seconds: f32) {
         let entry = self.detected.entry(index).or_insert(Detection {
             identity: identity.clone(),
             remaining: 0.,
@@ -274,7 +294,7 @@ impl Runtime {
         }
         *entry = Detection {
             identity,
-            remaining: 5.,
+            remaining: seconds,
             detected: true,
         };
     }
@@ -355,6 +375,38 @@ impl<W: Write> Engine<W> {
         self.active_abilities = Some(Arc::new(setup).runtime()?);
         Ok(self)
     }
+    /// The configured rules' command table; v1.0's without a runtime.
+    pub(crate) fn command_table(&self) -> CommandTable {
+        self.active_abilities
+            .as_ref()
+            .map_or(CommandTable::V1, Runtime::command_table)
+    }
+    /// Whether a command may target this point. Surveillance has no target.
+    /// 2.12 also keeps the point inside the invoking team's own map border,
+    /// and asks neither question of a Precision Strike, whose target is an
+    /// objective.
+    fn command_target_inside(
+        &self,
+        setup: &Setup,
+        team: u8,
+        side: Side,
+        ability: Ability,
+        point: [f32; 3],
+    ) -> bool {
+        if ability == Ability::Sensor && side == Side::Defender {
+            return true;
+        }
+        match setup.rules.command_table() {
+            CommandTable::V1 => setup.boundary.contains(point),
+            CommandTable::V212 => {
+                ability == Ability::PrecisionStrike
+                    || (setup.boundary.contains(point)
+                        && !self.map_border.as_ref().is_some_and(|border| {
+                            border.outside(team, point[0].into(), point[2].into())
+                        }))
+            }
+        }
+    }
     /// Called inside the Acquisition world candidate by qualified tactical-asset hooks.
     pub(crate) fn set_acquisition_command_enabled(
         &mut self,
@@ -362,7 +414,13 @@ impl<W: Write> Engine<W> {
         mask: u16,
         enabled: bool,
     ) -> Result<(), &'static str> {
-        if platoon >= 8 || mask == 0 || mask & !0x3f != 0 {
+        let known = self
+            .command_table()
+            .abilities()
+            .iter()
+            .filter_map(|ability| native_ability_mask(*ability).ok())
+            .fold(0, |known, bit| known | bit);
+        if platoon >= 8 || mask == 0 || mask & !known != 0 {
             return Err("invalid_acquisition_command_mask");
         }
         let Some(runtime) = self.active_abilities.as_mut() else {
@@ -453,9 +511,13 @@ impl<W: Write> Engine<W> {
         let Some(rules) = rules else {
             return denied("command_effect_not_implemented");
         };
-        if (request.ability != Ability::Sensor || side == Side::Attacker)
-            && !next.setup.boundary.contains(request.position)
-        {
+        if !self.command_target_inside(
+            &next.setup,
+            actor.team(),
+            side,
+            request.ability,
+            request.position,
+        ) {
             return denied("command_target_outside_level");
         }
         if request.ability == Ability::PrecisionStrike
@@ -620,7 +682,10 @@ impl<W: Write> Engine<W> {
             })
             .map(|row| row.3)
             .ok_or("command_effect_not_implemented")?;
-        let scope = if matches!(ability, Ability::ClusterBomb | Ability::Sensor) {
+        let scope = if matches!(
+            ability,
+            Ability::ClusterBomb | Ability::Sensor | Ability::MortarBarrage | Ability::ReconUav
+        ) {
             NativeAbilityScope::Squad(squad)
         } else {
             NativeAbilityScope::Platoon(platoon)
@@ -973,7 +1038,7 @@ impl<W: Write> Engine<W> {
                     .filter(|t| slots.contains(&t.index) && t.team != objective.team)
                 {
                     if detector.detects(objective.position, target.position, target.speed) {
-                        runtime.mark(target);
+                        runtime.mark(target, detector.hold_seconds());
                     }
                 }
             }
@@ -1149,9 +1214,17 @@ impl<W: Write> Engine<W> {
                 })
             })
             .map(|point| [point.position.x, point.position.y, point.position.z]);
+        let occupied = if key.1 == Ability::ReconUav.code() {
+            (0..32).fold(0, |mask, squad| {
+                let members = self.squad_members(squad, None);
+                mask | u32::from(members.iter().any(|index| *index != u16::MAX)) << squad
+            })
+        } else {
+            0
+        };
         let (next, work) = running
             .effect
-            .prepare_tick_with_platoon(frame.now.as_millis() as u32, origin)
+            .prepare_tick_in_world(frame.now.as_millis() as u32, origin, occupied)
             .map_err(EffectFailure::Contained)?;
         running.effect = next;
         let touches_world = !matches!(
@@ -1342,7 +1415,7 @@ impl<W: Write> Engine<W> {
                         .detector
                         .detects(scan.origin, target.position, target.speed)
                     {
-                        runtime.mark(target);
+                        runtime.mark(target, scan.detector.hold_seconds());
                     }
                 }
             }
@@ -1403,6 +1476,7 @@ impl<W: Write> Engine<W> {
                 .as_ref()
                 .map_or([u16::MAX; 8], |w| w.state.ability_enabled)
         });
+        let table = next.command_table();
         let mut publications = Vec::new();
         for actor in actors
             .iter()
@@ -1463,7 +1537,8 @@ impl<W: Write> Engine<W> {
                 } else {
                     Side::Defender
                 };
-                let mut update = NativeAbilityUpdate::new(NativeAbilityScope::Platoon(platoon));
+                let mut update =
+                    NativeAbilityUpdate::new(NativeAbilityScope::Platoon(platoon)).for_table(table);
                 if !published.platoons.contains_key(&platoon) {
                     update.active = Some(true);
                     update.owner_index = Some(0x105);
@@ -1518,7 +1593,8 @@ impl<W: Write> Engine<W> {
                 } else {
                     Side::Defender
                 };
-                let mut update = NativeAbilityUpdate::new(NativeAbilityScope::Squad(squad));
+                let mut update =
+                    NativeAbilityUpdate::new(NativeAbilityScope::Squad(squad)).for_table(table);
                 update.data = unit.data;
                 update.active_mask = Some(unit.active);
                 if !published.squads.contains_key(&squad) {
@@ -1558,7 +1634,12 @@ impl<W: Write> Engine<W> {
                     .insert(index, (detection.identity.clone(), value));
             }
             let mut packets = Vec::new();
-            for chunk in platoon_updates.chunks(8) {
+            // Eight 2.12 objects with all their data would not fit; six do.
+            let batch = match table {
+                CommandTable::V1 => 8,
+                CommandTable::V212 => 6,
+            };
+            for chunk in platoon_updates.chunks(batch) {
                 packets.push(NativeAbilityUpdate::encode_batch(
                     chunk,
                     2,
@@ -1568,7 +1649,7 @@ impl<W: Write> Engine<W> {
             }
             // Six full177-bit data fields per object still fit eight objects
             // under the1397-byte bridge budget.
-            for chunk in squad_updates.chunks(8) {
+            for chunk in squad_updates.chunks(batch) {
                 packets.push(NativeAbilityUpdate::encode_batch(
                     chunk,
                     2,

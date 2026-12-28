@@ -1,7 +1,7 @@
 //! Explicit external inputs for the retail command effect runtime.
 
 use crate::{
-    active_abilities::{Ability, Rules, Side},
+    active_abilities::{Ability, CommandTable, Rules, Side},
     active_ability_effects::EffectRules,
     active_ability_engine::{AntiAir, Boundary, SensorObjective, Setup},
     active_ability_precision::PrecisionTarget,
@@ -78,9 +78,13 @@ struct EffectMembers {
     gas_bombardment: Option<SourceMember>,
     #[serde(default)]
     strafing_run: Option<SourceMember>,
+    #[serde(default)]
+    mortar_barrage: Option<SourceMember>,
+    #[serde(default)]
+    recon_uav: Option<SourceMember>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Faction {
     Green,
@@ -98,10 +102,13 @@ impl Faction {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EffectRow {
-    side: Side,
+    /// Left out by schema 3: a 2.12 table has one row per faction, which both
+    /// sides use.
+    #[serde(default)]
+    side: Option<Side>,
     faction: Faction,
     rules: EffectRules,
 }
@@ -275,7 +282,19 @@ fn validate_sources(
     map: &MapBindings,
     scene: &StaticRayReceipt,
 ) -> io::Result<()> {
-    if !matches!(effects.schema_version, 1 | 2)
+    // Schema 3 is the 2.12 table: its rules, its effects and its map bindings
+    // go together, never with a v1.0 document.
+    let v212 = effects.schema_version == 3;
+    if v212 != (rules.command_table() == CommandTable::V212)
+        || v212 != (map.source.retail_elf_sha256 == crate::retail_build::V212.engine)
+        || (v212 && effects.source_archive_sha256 != crate::retail_build::V212.game_archive)
+    {
+        return Err(invalid("active_ability_inputs_mix_builds"));
+    }
+    if effects.rows.iter().any(|row| row.side.is_none() != v212) {
+        return Err(invalid("active_ability_effect_side_invalid"));
+    }
+    if !matches!(effects.schema_version, 1..=3)
         || effects.application_id != 20231
         || effects.source_archive_sha256 != rules.source_archive_sha256
     {
@@ -283,6 +302,7 @@ fn validate_sources(
     }
     if (effects.schema_version == 1 && effects.rows.len() != 12)
         || (effects.schema_version == 2 && (effects.rows.len() != 33 || map.schema_version != 3))
+        || (v212 && (effects.rows.len() != 24 || map.schema_version != 3))
     {
         return Err(invalid("active_ability_effects_require_reprojection"));
     }
@@ -305,9 +325,15 @@ fn validate_sources(
             Ability::StrafingRun,
             effects.source_members.strafing_run.as_ref(),
         ),
+        (
+            Ability::MortarBarrage,
+            effects.source_members.mortar_barrage.as_ref(),
+        ),
+        (Ability::ReconUav, effects.source_members.recon_uav.as_ref()),
     ] {
+        let known = rules.command_table().abilities().contains(&ability);
         let Some(source) = source else {
-            if effects.schema_version == 2 {
+            if effects.schema_version >= 2 && known {
                 return Err(invalid("active_ability_platoon_effect_member_missing"));
             }
             continue;
@@ -414,12 +440,16 @@ fn load_verified(path: &Path) -> io::Result<Loaded> {
     let rows = effects
         .rows
         .into_iter()
-        .map(|row| {
+        .flat_map(|row| match row.side {
+            Some(side) => vec![(side, row)],
+            None => vec![(Side::Attacker, row.clone()), (Side::Defender, row)],
+        })
+        .map(|(side, row)| {
             let (ability, delay) = (row.rules.ability(), row.rules.delay_ms());
             if rules.property(ability).map(|rule| rule.delay_ms) != Some(u64::from(delay)) {
                 return Err(invalid("active_ability_effect_delay_mismatch"));
             }
-            Ok((row.side, row.faction.wire_id(), ability, row.rules))
+            Ok((side, row.faction.wire_id(), ability, row.rules))
         })
         .collect::<io::Result<Vec<_>>>()?;
     let setup = Setup {
@@ -437,7 +467,7 @@ fn load_verified(path: &Path) -> io::Result<Loaded> {
     if effect_schema == 2 && setup.effects.len() != 33 {
         return Err(invalid("incomplete_active_ability_platoon_effects"));
     }
-    require_precision_targets(&setup.precision_targets, effect_schema == 2)?;
+    require_precision_targets(&setup.precision_targets, effect_schema >= 2)?;
     Ok(Loaded {
         setup,
         world_sha256: scene.world_sha256,
@@ -850,5 +880,194 @@ mod build_tests {
             &source(V212.engine, level, clv)
         ));
         assert!(!map_names_one_build(voz, &source(&other, level, clv)));
+    }
+
+    /// Invented tuning under the 2.12 identities, one document per role.
+    fn v212_documents() -> [serde_json::Value; 4] {
+        use serde_json::json;
+        let digest = "a".repeat(64);
+        let (level, clv) = (
+            "4fb4c866e0597849baa086aa34edcfb864d5072630d82237f6bfc537fadac72e",
+            "7c881beb633167fff39caef4a5dc968e4f9f822313f73ec35838c5b22a347b88",
+        );
+        let shells = json!({"delay_ms":12,"damage_delay_ms":1,"interval_ms":2,"count":2,
+            "scatter_radius":1.,"damage":3.,"inner_radius":1.,"inner_scale":0.5,
+            "outer_radius":2.,"outer_scale":0.});
+        let falloff =
+            json!({"outer_radius":2.,"outer_scale":0.,"inner_radius":1.,"inner_scale":0.5});
+        let tables = [
+            ("ClusterBomb", "cluster", json!({"cluster":shells})),
+            (
+                "MortarBarrage",
+                "mortar_barrage",
+                json!({"mortar_barrage":shells}),
+            ),
+            (
+                "PrecisionStrike",
+                "precision_strike",
+                json!({"precision_strike":{"delay_ms":12}}),
+            ),
+            (
+                "Sensor",
+                "sensor",
+                json!({"sensor":{"delay_ms":12,"duration_ms":9,"attacker_radius":3.,
+                "defender_radius":4.,"speed_threshold":0.,"detection_seconds":2.}}),
+            ),
+            (
+                "ReconUav",
+                "recon_uav",
+                json!({"recon_uav":{"delay_ms":12,"duration_ms":9,"radius":3.,
+                "speed_threshold":0.,"detection_seconds":2.}}),
+            ),
+            (
+                "GasBombardment",
+                "gas_bombardment",
+                json!({"gas_bombardment":{"delay_ms":12,"damage_delay_ms":1,
+                "duration_ms":9,"interval_ms":2,"num_bomblets":2,"bomblet_damage":1.,"bomblet":falloff,
+                "gas_damage_per_second":1.,"gas":falloff}}),
+            ),
+            (
+                "StrafingRun",
+                "strafing_run",
+                json!({"strafing_run":{"delay_ms":12,"damage_delay_ms":1,"duration_ms":9,
+                "interval_ms":2,"strafe_length":4.,"deviation_radius":1.,"bomblet_damage":1.,
+                "bomblet":falloff}}),
+            ),
+            (
+                "GuidedArtillery",
+                "guided_artillery",
+                json!({"guided_artillery":{"delay_ms":12,"damage_delay_ms":1,"effective_radius":4.}}),
+            ),
+        ];
+        let modes: Vec<_> = [64, 128, 256]
+            .iter()
+            .flat_map(|players| {
+                ["attacker", "defender"].map(|side| {
+                    json!({"players":players,"side":side,"squad":["MortarBarrage"],
+                        "platoon":["Sensor"],"strategic":[]})
+                })
+            })
+            .collect();
+        let commands: Vec<_> = tables
+            .iter()
+            .map(|(ability, member, _)| {
+                json!({"ability":ability,"source_member":member,"source_sha256":digest,
+                    "cooldown_ms":100,"delay_ms":12})
+            })
+            .collect();
+        let members: serde_json::Map<_, _> = tables
+            .iter()
+            .map(|(_, member, _)| {
+                let source = json!({"member":format!("/run/mag/ps3/{member}"),"sha256":digest});
+                ((*member).to_owned(), source)
+            })
+            .collect();
+        let rows: Vec<_> = tables
+            .iter()
+            .flat_map(|(_, _, rules)| {
+                ["green", "black", "red"].map(|faction| json!({"faction":faction,"rules":rules}))
+            })
+            .collect();
+        [
+            json!({"schema_version":2,"application_id":20231,"rules_sha256":digest,
+                "source_archive_sha256":V212.game_archive,"global_source_member":"synthetic",
+                "global_source_sha256":digest,"command_global_cooldown_ms":10,
+                "strategic_global_cooldown_ms":10,"authority":{"effects":false,
+                "target_validation":false,"ability_replication":false},"modes":modes,
+                "commands":commands,"strategic":[]}),
+            json!({"schema_version":3,"application_id":20231,
+                "source_archive_sha256":V212.game_archive,"source_members":members,"rows":rows}),
+            json!({"schema_version":3,"application_id":20231,"map_name":"mag_voz_final",
+                "source":{"retail_elf_sha256":V212.engine,"level_archive_sha256":level,
+                    "level_clv_sha256":clv,"terrain_resource_bank_sha256":digest,
+                    "gameplay_objectives_sha256":digest,"qualified_objective_poses_sha256":digest},
+                "boundary":{"min_x":0.,"max_x":1.,"min_z":0.,"max_z":1.},"vertical_bounds":[0.,1.],
+                "aaa":[],"objectives":[],"damage_triggers":[],
+                "precision_targets":[{"object_index":1,"team":1}]}),
+            json!({"schema_version":1,"map_name":"mag_voz_final","source_archive_sha256":level,
+                "source_clv_sha256":clv,"source_elf_sha256":V212.engine,
+                "source_world_sha256":digest,"source_assembly_sha256":digest,
+                "source_root_inventory_sha256":digest,"world_sha256":digest,
+                "world_y_bounds":[0.,1.],"root_count":1,"source_mesh_count":1,
+                "output_mesh_count":1,"reference_parent_root_count":0,
+                "source_mesh_filter_counts":[{"root_filter_info":1,"child_filter_info":1,
+                    "mesh_count":1}]}),
+        ]
+    }
+
+    fn load_documents(name: &str, documents: &[serde_json::Value; 4]) -> io::Result<Setup> {
+        let dir =
+            std::env::temp_dir().join(format!("mag-v212-ability-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut manifest = serde_json::json!({"format":"mag_active_abilities_v1"});
+        for (role, document) in ["rules", "effects", "map_bindings", "static_ray_receipt"]
+            .iter()
+            .zip(documents)
+        {
+            std::fs::write(dir.join(format!("{role}.json")), document.to_string()).unwrap();
+            manifest[*role] = serde_json::json!(format!("{role}.json"));
+        }
+        let path = dir.join("manifest.json");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let loaded = load(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+        loaded
+    }
+
+    #[test]
+    fn a_212_faction_row_serves_both_sides() {
+        let setup = load_documents("whole", &v212_documents()).unwrap();
+        assert_eq!(setup.effects.len(), 48);
+        for side in [Side::Attacker, Side::Defender] {
+            assert!(setup.effects.iter().any(|(s, faction, ability, _)| {
+                *s == side && *faction == 2 && *ability == Ability::MortarBarrage
+            }));
+        }
+    }
+
+    #[test]
+    fn a_212_ability_setup_takes_nothing_from_v1() {
+        let refused = |name: &str, change: fn(&mut [serde_json::Value; 4])| {
+            let mut documents = v212_documents();
+            change(&mut documents);
+            load_documents(name, &documents).unwrap_err().to_string()
+        };
+        const MIXED: &str = "active_ability_inputs_mix_builds";
+        assert_eq!(
+            refused("archive", |d| {
+                for document in &mut d[..2] {
+                    document["source_archive_sha256"] = V1.game_archive.into();
+                }
+            }),
+            MIXED
+        );
+        assert_eq!(
+            refused("engine", |d| d[2]["source"]["retail_elf_sha256"] =
+                V1.engine.into()),
+            MIXED
+        );
+        assert_eq!(
+            refused("effects", |d| d[1]["schema_version"] = 2.into()),
+            MIXED
+        );
+        assert_eq!(
+            refused("side", |d| d[1]["rows"][0]["side"] = "attacker".into()),
+            "active_ability_effect_side_invalid"
+        );
+        assert_eq!(
+            refused("row", |d| {
+                d[1]["rows"].as_array_mut().unwrap().pop();
+            }),
+            "active_ability_effects_require_reprojection"
+        );
+        assert_eq!(
+            refused("member", |d| {
+                d[1]["source_members"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("recon_uav");
+            }),
+            "active_ability_platoon_effect_member_missing"
+        );
     }
 }

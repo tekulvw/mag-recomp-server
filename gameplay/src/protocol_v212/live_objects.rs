@@ -23,7 +23,11 @@
 //!   lists are parsed with their v1.0 field lists and dropped
 //!   (`v212_vehicle_dropped`), so the rest of the update still goes out.
 //!   2.12 splits their turrets into Turret (21) objects.
-//! - **Everything else** (platoons, companies, AiSquad, Observer and the new
+//! - **Command abilities:** a worker with 2.12 ability rules writes the squad
+//!   and platoon ability state in the 2.12 order under two carrier types
+//!   (14, 15) no v1.0 client knows. They go out as Squad (9) fields 18 to 28
+//!   and as the 15-field Platoon (11). A Company (11 → 12) keeps its fields.
+//! - **Everything else** (v1.0-ordered platoons, AiSquad, Observer and the new
 //!   2.12 types) is dropped from the update and noted. GroundDrone (22) has no
 //!   2.12 client pool, so it is never sent.
 //!
@@ -35,6 +39,8 @@
 //! 2 bits, a 12-field GameState and the 64-bit StateActor with the owner and
 //! controller the Escalation rules chose. They are copied, not widened or
 //! derived (`docs/three-team-design.md`).
+
+use crate::active_ability_state::{V212_PLATOON_ABILITIES, V212_SQUAD_ABILITIES};
 
 /// v1.0 retail and 2.12 type-mask widths.
 pub(crate) const V1_TYPE_BITS: usize = 20;
@@ -147,6 +153,26 @@ pub(crate) fn type_to_v212(v1: u8) -> Option<u8> {
         7..=13 | 16..=19 => Some(v1 + 1),
         _ => None,
     }
+}
+/// The 2.12 type an engine update's list goes out as: [`type_to_v212`], and
+/// the two ability carriers as the objects they update.
+fn update_type_to_v212(v1: u8) -> Option<u8> {
+    match v1 {
+        V212_SQUAD_ABILITIES => type_to_v212(8),
+        V212_PLATOON_ABILITIES => type_to_v212(10),
+        _ => type_to_v212(v1),
+    }
+}
+/// The index kind of an engine update's objects.
+fn update_index_kind(v1: u8) -> Option<IndexKind> {
+    IndexKind::of_v1_type(if v1 == V212_SQUAD_ABILITIES { 8 } else { v1 })
+}
+/// The 2.12 types an engine update carries, as a mask.
+pub(super) fn carried_types(v1_mask: u32) -> u32 {
+    (0..V1_TYPE_BITS as u8)
+        .filter(|t| v1_mask & (1 << t) != 0)
+        .filter_map(update_type_to_v212)
+        .fold(0, |mask, t| mask | 1 << t)
 }
 /// A 2.12 replication type's v1.0 number; `None` for types new in 2.12.
 pub(crate) fn type_to_v1(v212: u8) -> Option<u8> {
@@ -1026,6 +1052,36 @@ fn layout(
             }
             Layout { v1, v212 }
         }
+        V212_SQUAD_ABILITIES => {
+            let mut v1 = vec![Ability; 8];
+            v1.extend([Bits(16), Bits(16), Bits(8)]);
+            // The roster fields, the objective, the tag, the position and the
+            // spawn members are the ordinary Squad update's.
+            let mut v212 = vec![Slot::New(Unknown); 18];
+            v212.extend(v1_range(0..=9));
+            // The shadow byte is the first spawnMembers entry's.
+            for entry in 0..squad_entries {
+                let shadow = if entry == 0 {
+                    Slot::V1(10)
+                } else {
+                    Slot::New(Unknown)
+                };
+                v212.extend([shadow, Slot::New(Unknown)]);
+            }
+            Layout { v1, v212 }
+        }
+        V212_PLATOON_ABILITIES => {
+            let mut fields = vec![Bits(1), Bits(16)];
+            fields.extend([Ability; 8]);
+            fields.extend([Bits(16), Bits(16), Bits(16), Bits(16), Bits(8)]);
+            Layout::same(fields)
+        }
+        11 => {
+            let mut fields = vec![Bits(1), Bits(16)];
+            fields.extend([Ability; crate::strategic_abilities::STRATEGIC_SLOTS]);
+            fields.extend([Bits(16), Bits(16), Bits(16), Bits(8)]);
+            Layout::same(fields)
+        }
         12 => Layout::same(vec![
             Bits(1),
             Bits(16),
@@ -1064,7 +1120,8 @@ fn layout(
         6 => return Err("v212_no_client_pool"),
         0 | 9 => return Err("v212_object_schema_unverified"),
         1 | 2 | 13 => return Err("v212_vehicle_schema_changed"),
-        10 | 11 => return Err("v212_platoon_company_layout_unresolved"),
+        // Its ability fields are in the v1.0 order; see the carriers above.
+        10 => return Err("v212_platoon_abilities_unordered"),
         _ => return Err("v212_unknown_object_type"),
     })
 }
@@ -1471,7 +1528,7 @@ fn transcode(
     let direction = cx.direction;
     let sent = |v1_type: u8| {
         direction == Direction::ToV1
-            || type_to_v212(v1_type).is_some_and(|t| allowed & (1 << t) != 0)
+            || update_type_to_v212(v1_type).is_some_and(|t| allowed & (1 << t) != 0)
     };
     let (src_bits, dst_bits) = match direction {
         Direction::ToV212 => (V1_TYPE_BITS, V212_TYPE_BITS),
@@ -1582,10 +1639,17 @@ fn transcode(
             continue;
         }
         let dst_type = match direction {
-            Direction::ToV212 => type_to_v212(src_type),
+            Direction::ToV212 => update_type_to_v212(src_type),
             Direction::ToV1 => v1_type,
         }
         .ok_or("v212_unknown_object_type")?;
+        // A carrier's list goes out as a lower type, so it travels alone.
+        if direction == Direction::ToV212
+            && matches!(src_type, V212_SQUAD_ABILITIES | V212_PLATOON_ABILITIES)
+            && out_mask >> dst_type != 0
+        {
+            return Err("v212_update_out_of_type_order");
+        }
         out_mask |= 1 << dst_type;
         loop {
             let present = src.read(1)?;
@@ -1594,7 +1658,7 @@ fn transcode(
                 break;
             }
             let index = src.read(16)? as u16;
-            let (out_index, v1_index) = match v1_type.and_then(IndexKind::of_v1_type) {
+            let (out_index, v1_index) = match v1_type.and_then(update_index_kind) {
                 Some(kind) => {
                     let other = cx.index(kind, index);
                     match direction {
