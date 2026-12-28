@@ -12,6 +12,9 @@ namespace Server.Medius
         readonly Dictionary<(string account, uint character, string match), DateTime> _nextRefusedRewardLog =
             new Dictionary<(string, uint, string), DateTime>();
         DateTime _nextBlockedRewardsLog;
+        // The rewards refused within the last second of a backlog. Used like the table above.
+        readonly HashSet<string> _justRefusedRewards = new HashSet<string>(StringComparer.Ordinal);
+        DateTime _nextRefusedRewardTry;
 
         /// <summary>Why this reward cannot belong to the admission it names, or null when it can.</summary>
         string AdmissionRefusal(GameplayReward reward, Reservation owner)
