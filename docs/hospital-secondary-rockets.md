@@ -157,10 +157,20 @@ behavior is retained.
 triangles and current convex roots using one shared work budget. It returns the
 earliest contact, sphere centre, optional normal and stable obstacle identity.
 Initial overlap is contact even for separating motion. Coincident convex cores
-need not have a unique normal. Equal fractions use a stable identity order. Only
-the exact associated Character key is excluded; the firing hospital remains an
-obstacle. Identity reuse requires the caller to resolve the original reservation
-association to the current physical allocation.
+need not have a unique normal. Equal fractions use a stable identity order. The
+exact associated Character key is excluded. Identity reuse requires the caller to
+resolve the original reservation association to the current physical allocation.
+
+A hospital rocket also ignores the operational body of the hospital that fired
+it, for its whole flight (`Scene::query_from_hospital`). That body holds the gun
+in its rest pose and does not turn with it, so the muzzle can touch the body or
+lie inside it, and the rocket would explode there and damage its own hospital.
+Every other obstacle still stops it, other hospitals and the structure around the
+gun included. This is a replacement policy: in the original program the projectile
+takes its collision group from the firing Character, which does not by itself
+exempt the hospital, and how its flight leaves the hospital is not established.
+Splash is unchanged: a rocket that explodes near the hospital that fired it still
+damages it.
 
 `CollisionWorld::projectile_obstacles` enumerates filtered static candidates via
 the BVH, including their margins and stable instance/triangle IDs. Its root and

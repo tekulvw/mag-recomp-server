@@ -113,6 +113,28 @@ impl<'a> Scene<'a> {
         query: impl Into<Sweep>,
         budget: &mut usize,
     ) -> Result<Option<OwnedContact>, &'static str> {
+        self.query_except(None, query.into(), budget)
+    }
+
+    /// Contact of a projectile fired by hospital `hospital`'s own gun. The
+    /// hospital's operational body holds that gun in its rest pose and does
+    /// not turn with it, so the muzzle can touch the body or lie inside it.
+    /// That one body is therefore no obstacle. Every other one still is.
+    pub(crate) fn query_from_hospital(
+        &self,
+        hospital: u16,
+        query: impl Into<Sweep>,
+        budget: &mut usize,
+    ) -> Result<Option<OwnedContact>, &'static str> {
+        self.query_except(Some(&format!("hospital-{hospital}")), query.into(), budget)
+    }
+
+    fn query_except(
+        &self,
+        ignored_placement: Option<&str>,
+        query: Sweep,
+        budget: &mut usize,
+    ) -> Result<Option<OwnedContact>, &'static str> {
         self.bindings.validate_static(self.static_world)?;
         if !self.dynamic_verified {
             return Err("projectile_dynamic_catalog_unverified");
@@ -121,7 +143,6 @@ impl<'a> Scene<'a> {
         if *budget > limits.max_support_points {
             return Err("projectile_contact_invalid_limits");
         }
-        let query = query.into();
         let sweep = query.discovery_envelope(limits.boundary_epsilon)?;
         let row = self.filter_rows[23];
         self.bindings.validate_scene_filter(row)?;
@@ -132,6 +153,9 @@ impl<'a> Scene<'a> {
             .map_err(discovery_error)?;
         let surfaces = self.overlays.projectile_surfaces(budget)?;
         for (placement, surface) in &surfaces {
+            if ignored_placement == Some(placement.as_str()) {
+                continue;
+            }
             triangles.extend(
                 surface
                     .projectile_obstacles(placement, &sweep, row, self.bindings, budget)
@@ -332,6 +356,46 @@ mod tests {
             run(&moved_overlays, filters, key, 2),
             Err("projectile_contact_work_limit")
         );
+    }
+
+    #[test]
+    fn a_hospital_projectile_passes_its_own_hospital_and_stops_at_everything_else() {
+        let world = static_world(true);
+        let bindings = bindings(&world);
+        let snapshot = snapshot();
+        let mut filters = [0; 32];
+        filters[23] = (1 << 0) | (1 << 9) | (1 << 22);
+        let run = |overlays: &SequenceCollisionState, hospital| {
+            let mut scene = Scene::new(&world, overlays, &snapshot, &bindings, filters);
+            scene.dynamic_verified = true;
+            let mut budget = 10_000;
+            match hospital {
+                Some(index) => scene.query_from_hospital(index, sweep(None), &mut budget),
+                None => scene.query(sweep(None), &mut budget),
+            }
+            .unwrap()
+            .unwrap()
+            .obstacle
+        };
+        let at = |hospital: &str| {
+            let hospital = hospital.to_owned();
+            move |id: OwnedObstacleId| matches!(id, OwnedObstacleId::Sequence { placement, .. } if placement == hospital)
+        };
+
+        // The launch point lies in hospital 4's own face, as a muzzle can.
+        let mut overlays = SequenceCollisionState::default();
+        overlays.synthetic_projectile_hospital(4, -1., "a".repeat(64));
+        assert!(at("hospital-4")(run(&overlays, None)));
+        assert!(at("hospital-4")(run(&overlays, Some(14))));
+        assert!(matches!(
+            run(&overlays, Some(4)),
+            OwnedObstacleId::Dynamic { root, .. } if root == "chassis"
+        ));
+
+        // Another hospital still stops it, before and beyond its own.
+        overlays.synthetic_projectile_hospital(14, 3., "a".repeat(64));
+        assert!(at("hospital-14")(run(&overlays, Some(4))));
+        assert!(at("hospital-4")(run(&overlays, Some(14))));
     }
 
     #[test]
