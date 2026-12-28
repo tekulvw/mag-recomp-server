@@ -204,3 +204,33 @@ fn the_crew_that_has_arrived_does_not_come_back_with_its_gunner() {
         until(&mut engine, now + 57_000, 4000, has(0));
     }
 }
+
+#[test]
+fn the_gunner_stays_while_the_player_only_halts() {
+    for domination in [true, false] {
+        let (mut engine, bots, now) = gunner_stays(domination);
+        player_takes_wheel(&mut engine, OURS, now);
+        let driven = drives_off(&mut engine, OURS, -100., now + 100);
+        let at_wheel = driven + 10_000;
+        run(&mut engine, driven, at_wheel, |engine, ms| {
+            assert!(has(1)(engine), "{ms}: {:#?}", rows(engine));
+            assert!(over(engine, OURS).is_empty() && walkers(engine).is_empty());
+        });
+        let key = engine.drivable(OURS).unwrap();
+        assert!(engine.stands(key, at(at_wheel)) && calls(&engine, OURS) == 1);
+        // Then they leave the wheel.
+        let there = x(&engine, OURS);
+        for (n, &bot) in bots.iter().enumerate() {
+            if engine.bot_registry.bots[&bot].seat.is_none() {
+                stand(&mut engine, bot, [there + 2. * n as f32, FLOOR, 104.]);
+            }
+        }
+        sit(&mut engine, BACK);
+        let now = until(&mut engine, at_wheel, 1000, |engine| {
+            !over(engine, OURS).is_empty()
+        });
+        assert_eq!(over(&engine, OURS), ["arrived"]);
+        assert!(has(0)(&engine));
+        until(&mut engine, now, 40_000, |engine| calls(engine, OURS) == 2);
+    }
+}

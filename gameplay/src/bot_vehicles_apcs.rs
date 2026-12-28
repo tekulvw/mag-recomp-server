@@ -578,9 +578,10 @@ impl<W: Write> Engine<W> {
             && squad.gunner.is_some()
         {
             // It was there, and a player has driven it away with the gunner aboard.
-            // Its crew has nothing more to do with it. The gunner gets out as soon
-            // as it stands, and whoever is to drive it then is called anew.
-            if !self.stands(crew.vehicle, now) {
+            // Its crew has nothing more to do with it. The gunner stays with whoever
+            // has the wheel and gets out once it stands without a player there. Then
+            // the next driver is called anew.
+            if !self.stands(crew.vehicle, now) || self.player_has_wheel(index) {
                 return Ok(Some(true));
             }
             squad.leaves = Some("arrived");
