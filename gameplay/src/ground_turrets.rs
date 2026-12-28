@@ -533,6 +533,27 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// Takes the gun from a gunner who is gone and tells everybody left.
+    pub(crate) fn queue_ground_gunner_revocation(
+        &mut self,
+        index: u16,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        let packets = self.ground_turret_revocation_packet(index, now)?;
+        self.revoke_ground_gunner(index);
+        for recipient in self
+            .peers
+            .values_mut()
+            .chain(self.active.iter_mut())
+            .filter(|actor| actor.initial_objects.is_some())
+        {
+            for packet in &packets {
+                recipient.queue_shared(packet.clone());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn ground_turret_revocation_packet(
         &self,
         index: u16,
