@@ -15,11 +15,20 @@ Off by default. Turn the guns on with `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, the
 with `escorts`, the APCs with `apcs`, and all with `turrets,escorts,apcs` (see the
 settings table in [retail-v212-integration.md](retail-v212-integration.md)).
 Unset, bots never sit down, and packets, records and bot decisions are as
-before. One rule for a client whose queue of updates is full is new with or
-without it, and only saves that client from being disconnected: the removal of
-a bot whose place a player takes no longer counts against the queue of a client
-on its deploy screen. An invalid `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` or
-`MAG_GAMEPLAY_V212_BOT_APC_STARTS` stops the server's start, also without crews.
+before, except for these, which are new with or without it:
+
+- The removal of a bot whose place a player takes no longer counts against the
+  queue of updates of a client on its deploy screen. This only saves a client
+  whose queue is full from being disconnected.
+- In a match with one player slot, a change of seats and a respawn into a seat wait
+  behind the updates that already wait for that client, as in larger matches.
+- A vehicle can stand at the edge of the world with its doors, or the place of its
+  gunner, outside. The gunner counts as at the edge.
+- Whoever survives the end of the vehicle they are in gets out even if no place at
+  its doors is free.
+- The server refuses to start with an Interdiction profile that has vehicles but no
+  `character_damage_rules`, and with an invalid `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` or
+  `MAG_GAMEPLAY_V212_BOT_APC_STARTS`.
 
 **State of this feature:** bots choose guns, walk to them and fire them by themselves.
 Synthetic tests cover the behaviour below on the server, and runs on the real maps

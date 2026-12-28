@@ -235,7 +235,7 @@ impl<W: Write> Engine<W> {
         });
         if trip
             .stood_for
-            .is_some_and(|(apc, _)| self.is_past(trip.vehicle, apc))
+            .is_some_and(|(apc, _)| self.is_past(trip, apc))
         {
             trip.stood_for = None;
         }
@@ -273,12 +273,14 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    /// Whether `vehicle` has the other one behind it, or that is destroyed. The
-    /// next one with its number is another one.
-    fn is_past(&self, vehicle: Key, other: u16) -> bool {
+    /// Whether the vehicle of `trip` has the other one behind it, or that is
+    /// destroyed. The next one with its number is another one. One it still waits
+    /// for, or backs up for, can be behind it beyond a bend of its road.
+    fn is_past(&self, trip: &Trip, other: u16) -> bool {
+        let held = trip.blocked.is_some() || trip.waits_for == Some(Wait::Vehicle(other));
         let runtime = self.ground_runtime.as_ref();
         let other = runtime.and_then(|all| self.current(all.get(other)?.key));
-        let Some((own, other)) = self.current(vehicle).zip(other) else {
+        let Some((own, other)) = self.current(trip.vehicle).zip(other) else {
             return true;
         };
         let (facing, ..) = angles(own.pose.rotation.map(f64::from));
@@ -288,7 +290,7 @@ impl<W: Write> Engine<W> {
             other.pose.position.z - own.pose.position.z,
         ]
         .map(f64::from);
-        x * sin + z * cos < 0.
+        !held && x * sin + z * cos < 0.
     }
 
     pub(super) fn unblock(&self, trip: &Trip, now: Duration) -> Unblock {

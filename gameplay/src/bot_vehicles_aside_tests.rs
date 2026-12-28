@@ -272,6 +272,49 @@ fn an_escort_that_is_past_an_apc_has_waited_for_it_no_longer() {
     }
 }
 
+/// The road turns back beside itself. The APC stands where it comes back, and
+/// crosses it before the bend on its way aside: the Escort waits before that
+/// with the APC behind its middle, but ahead on the road.
+#[test]
+fn an_escort_waits_no_longer_for_an_apc_beyond_a_bend_that_is_behind_its_middle() {
+    let far = LINE_Z + 20.;
+    let mut there = BESIDE.to_vec();
+    there.push((2, 140., far + 4.));
+    let (mut engine, bots) = camp(&there);
+    bring(&mut engine, APC, [140., 3., far], turned([0., 1., 0.], 90.));
+    // A quarter turn is four steps.
+    let bend = |n: i32| (f64::from(n) * 22.5).to_radians().sin_cos();
+    let [line, far] = [LINE_Z, far].map(f64::from);
+    let there = (0..=16).map(|n| [f64::from(START) + 5. * f64::from(n), line]);
+    let round = (1..8).map(|n| {
+        let (sin, cos) = bend(n);
+        [180. + 10. * sin, line + 10. * (1. - cos)]
+    });
+    let back = (0..=16).map(|n| [180. - 5. * f64::from(n), far]);
+    let mut road = to_delivery(&engine, ESCORT, 0);
+    let laid = |points: Vec<[f64; 2]>| points.into_iter().map(|[x, z]| [x, FLOOR.into(), z]);
+    road["points"] = json!(laid(there.chain(round).chain(back).collect()).collect::<Vec<_>>());
+    let on = (0..2).map(|n| [140. + 5. * f64::from(n), far]);
+    let turn = (0..=4).map(|n| {
+        let (sin, cos) = bend(n);
+        [150. + 10. * sin, far - 10. * (1. - cos)]
+    });
+    let across = (1..=5).map(|n| [160., far - 10. - 5. * f64::from(n)]);
+    let mut aside = prepared_road("aside", APC, json!("aside"));
+    aside["points"] = json!(laid(on.chain(turn).chain(across).collect()).collect::<Vec<_>>());
+    roads(&mut engine, vec![road, aside]);
+
+    hold(&mut engine, bots[4], true);
+    let waits = until_it_waits(&mut engine, START_MS);
+    let ahead = pose(&engine, APC).position.x - x(&engine, ESCORT);
+    assert!(ahead < -5., "{ahead}");
+    walk_to(&mut engine, [152., FLOOR, 120.], waits);
+    hold(&mut engine, bots[4], false);
+    let now = until_a_player_holds_it(&mut engine, waits);
+    let waited = until_given_up(&mut engine, now) - waits;
+    assert!((90_000..=90_100).contains(&waited), "{waited}");
+}
+
 #[test]
 fn an_escort_takes_another_road_round_an_apc_that_drives_aside() {
     let (mut engine, _, now) = held_by_a_player();
