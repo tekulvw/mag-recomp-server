@@ -1,8 +1,8 @@
 //! Why no bot comes for a player who waits in their squad's APC, for the log.
 //!
 //! This only tells. `call_apc_crews` has decided by then, and the reason is the
-//! first of those it has asked for in the order it asks. Nothing is looked at for
-//! it that isn't known, and nothing is told as long as something is open.
+//! first that applies in the order below. Nothing is looked at for it that isn't
+//! known, and nothing is told as long as something is open.
 use super::{apcs::WORTH_M, crews::*, *};
 use crate::bot_seats::living;
 
@@ -34,6 +34,17 @@ impl Told {
 /// A reason, and what only that one has to say.
 type Reason = (&'static str, Option<(&'static str, Value)>);
 
+/// What the reason is asked for.
+struct Asked {
+    /// Where the APC goes from where it is.
+    goal: Option<Goal>,
+    /// Where it would go: the same, or a post it can't get to.
+    to: Option<Goal>,
+    /// The vehicle nobody drives that keeps it off a road there.
+    parked: Option<u16>,
+    waited: Duration,
+}
+
 impl<W: Write> Engine<W> {
     /// No bot has been called to this APC. `goal` is where it would go.
     pub(super) fn tell_nobody_comes(
@@ -54,9 +65,11 @@ impl<W: Write> Engine<W> {
         }
         told.asked_at = Some(now);
         let before = told.reason;
-        let Some((reason, more)) = self.why_nobody_comes(vehicle, squad, goal, now) else {
+        let asked = self.ask(index, squad, goal, waited);
+        let Some((reason, more)) = self.why_nobody_comes(vehicle, squad, &asked, now) else {
             return Ok(());
         };
+        let goal = asked.to;
         if before == Some(reason) {
             return Ok(());
         }
@@ -83,25 +96,46 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
+    /// In Domination an APC takes the bunker line, or has no goal, if it can't get
+    /// to its post. A vehicle parked on the road to that is what stops it then.
+    fn ask(&self, vehicle: u16, squad: u16, goal: Option<Goal>, waited: Duration) -> Asked {
+        let parked = |goal: Goal| {
+            let mut roads = self.roads_to(vehicle, goal).into_iter();
+            roads.find_map(|road| self.held_by(vehicle, road))
+        };
+        let post = self.goal_out_of_reach(vehicle, squad);
+        let passed = post.filter(|post| Some(*post) != goal);
+        let (to, parked) = match passed.and_then(|post| Some((post, parked(post)?))) {
+            Some((post, other)) => (Some(post), Some(other)),
+            None => (goal.or(post), goal.and_then(parked)),
+        };
+        Asked {
+            goal,
+            to,
+            parked,
+            waited,
+        }
+    }
+
     fn why_nobody_comes(
         &self,
         vehicle: Key,
         squad: u16,
-        goal: Option<Goal>,
+        asked: &Asked,
         now: Duration,
     ) -> Option<Reason> {
         let index = vehicle.index;
-        match goal {
-            Some(goal) if self.is_there(vehicle, goal) => return Some(("arrived", None)),
-            Some(_) => {
-                if let Some(left) = self.bot_vehicles.left.get(&index) {
-                    return Some(("given_up", Some(("given_up_for", json!(left.reason)))));
-                }
-            }
-            None if self.goal_out_of_reach(index, squad).is_none() => {
-                return Some(("no_post", None));
-            }
-            None => {}
+        let Some(to) = asked.to else {
+            return Some(("no_post", None));
+        };
+        // Not if it would go on from there.
+        if asked.goal == Some(to) && self.is_there(vehicle, to) {
+            return Some(("arrived", None));
+        }
+        if asked.goal.is_some()
+            && let Some(left) = self.bot_vehicles.left.get(&index)
+        {
+            return Some(("given_up", Some(("given_up_for", json!(left.reason)))));
         }
         if self.call_is_held(index, now) {
             return Some(("held", None));
@@ -113,21 +147,19 @@ impl<W: Write> Engine<W> {
         if !self.somebody_comes(vehicle, squad) {
             return Some(("no_bot", None));
         }
-        // `no_way_back` has said more of this place.
-        let place = self.current(vehicle).map(|current| (vehicle, current.pose));
-        if self.bot_vehicles.ways.told.get(&index) == place.as_ref() {
+        // `no_way_back` has said more of this place to who waits now.
+        let told = self.told_no_way_back(vehicle, to);
+        if told.is_some_and(|told| told + asked.waited >= now) {
             return None;
         }
-        if let Some(goal) = goal {
-            if self.road_left(index, goal)? < WORTH_M {
-                return Some(("at_the_end", None));
-            }
-            let roads = self.roads_to(index, goal);
-            if let Some(other) = roads.iter().find_map(|road| self.held_by(index, road)) {
-                return Some(("parked_on", Some(("parked", json!(other)))));
-            }
+        if self.road_left(index, to)? < WORTH_M {
+            return Some(("at_the_end", None));
         }
-        Some(("off_the_road", None))
+        let parked = asked.parked.map(|other| ("parked", json!(other)));
+        match parked {
+            Some(_) => Some(("parked_on", parked)),
+            None => Some(("off_the_road", None)),
+        }
     }
 
     /// How much there is of the road with the most left from where a vehicle

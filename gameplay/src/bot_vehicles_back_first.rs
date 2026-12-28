@@ -398,7 +398,16 @@ impl<W: Write> Engine<W> {
         Some(json!({"route":road.name,"why":why.name(),"room_behind_m":room}))
     }
 
-    /// Record once for each place why nobody drives a vehicle on from there.
+    /// When it was recorded that a vehicle has no way to `goal` from where it is.
+    pub(super) fn told_no_way_back(&self, vehicle: Key, goal: Goal) -> Option<Duration> {
+        let place = self.bot_vehicles.ways.told.get(&vehicle.index)?;
+        let pose = self.current(vehicle)?.pose;
+        let same = (place.vehicle, place.from) == (vehicle, pose);
+        place.told.get(&goal).copied().filter(|_| same)
+    }
+
+    /// Record once for each place and goal why nobody drives a vehicle on from
+    /// there.
     pub(super) fn tell_no_way_back(
         &mut self,
         vehicle: Key,
@@ -409,8 +418,7 @@ impl<W: Write> Engine<W> {
         let Some(pose) = self.current(vehicle).map(|current| current.pose) else {
             return Ok(());
         };
-        let place = (vehicle, pose);
-        if self.bot_vehicles.ways.told.get(&vehicle.index) == Some(&place) {
+        if self.told_no_way_back(vehicle, goal).is_some() {
             return Ok(());
         }
         let Some(roads) = self.no_way_back(vehicle.index, goal) else {
@@ -419,7 +427,18 @@ impl<W: Write> Engine<W> {
         let mut row = VehicleCrew::new(vehicle, goal, now).receipt("no_way_back", now);
         row["roads"] = json!(roads);
         self.record(row, wall)?;
-        self.bot_vehicles.ways.told.insert(vehicle.index, place);
+        let place = NoWay {
+            vehicle,
+            from: pose,
+            told: BTreeMap::new(),
+        };
+        let known = self.bot_vehicles.ways.told.entry(vehicle.index);
+        let known = known.or_insert(place);
+        if (known.vehicle, known.from) != (vehicle, pose) {
+            (known.vehicle, known.from) = (vehicle, pose);
+            known.told.clear();
+        }
+        known.told.insert(goal, now);
         Ok(())
     }
 }

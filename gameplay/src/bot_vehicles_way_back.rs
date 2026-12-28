@@ -64,7 +64,14 @@ pub(super) struct Ways {
     /// Whether each vehicle stands beside all of its roads, and where that is.
     pub(super) beside: RefCell<BTreeMap<u16, (Pose, bool)>>,
     /// The place each vehicle was last recorded to have no way back from.
-    pub(super) told: BTreeMap<u16, (Key, Pose)>,
+    pub(super) told: BTreeMap<u16, NoWay>,
+}
+
+/// A place without a way back, and when that was recorded for each goal.
+pub(super) struct NoWay {
+    pub(super) vehicle: Key,
+    pub(super) from: Pose,
+    pub(super) told: BTreeMap<Goal, Duration>,
 }
 
 /// Where two roads of a vehicle part, for `way_out`: how far along each, by

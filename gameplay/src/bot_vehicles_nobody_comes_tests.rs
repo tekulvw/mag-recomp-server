@@ -78,6 +78,57 @@ fn a_vehicle_across_the_road_is_named() {
     assert_eq!(row["parked"], OTHER);
 }
 
+/// A vehicle nobody drives across the road to the post, which goes on 78 m past
+/// the end of the one to the bunker line.
+fn parked_before_the_post(engine: &mut World, x: f32) {
+    opens(engine);
+    let across = turned([0., 1., 0.], 0.);
+    bring(engine, OTHER, [x, 3., LINE_Z], across);
+}
+
+/// `left` is to the last point of the road. Its front may go on to there.
+fn is_parked_before_the_post(row: &Value, left: f32) {
+    assert_eq!(row["reason"], "parked_on", "{row:#?}");
+    assert_eq!(
+        (&row["parked"], &row["for"]),
+        (&json!(OTHER), &json!("post"))
+    );
+    let more = row["left_m"].as_f64().unwrap() - f64::from(left);
+    assert!((0. ..5.).contains(&more), "{more}");
+}
+
+#[test]
+fn a_vehicle_across_the_only_road_to_the_post_is_named() {
+    let (mut engine, _) = aboard(BACK, &AHEAD);
+    roads(&mut engine, vec![to_capture()]);
+    parked_before_the_post(&mut engine, START + 40.);
+    let row = only(&mut engine, "parked_on");
+    is_parked_before_the_post(&row, 220. - START);
+}
+
+#[test]
+fn at_the_bunker_line_a_vehicle_across_the_road_on_to_the_post_is_named() {
+    // The player has driven it there.
+    let on = || past_the_gate(straight(OURS, 0, json!({"objective":POST}), 250.));
+    let (mut engine, _) = aboard(BACK, &AHEAD);
+    roads(&mut engine, vec![on(), to_line(0, LINE_END)]);
+    let there = [LINE_END - 1., 3., LINE_Z];
+    put_vehicle(&mut engine, OURS, there, down_the_road());
+    parked_before_the_post(&mut engine, LINE_END + 33.);
+    let row = only(&mut engine, "parked_on");
+    is_parked_before_the_post(&row, 79.);
+    // Bots have.
+    let (mut engine, _, now) = to_the_line(LINE_END);
+    let now = live(&mut engine, now, 30_000, |engine| {
+        !over(engine, OURS).is_empty()
+    });
+    parked_before_the_post(&mut engine, LINE_END + 33.);
+    run(&mut engine, now, now + 30_000, |_, _| {});
+    let rows = events(&engine, "nobody_comes");
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    is_parked_before_the_post(&rows[0], 79.);
+}
+
 #[test]
 fn one_that_bots_have_given_up_is_told_with_their_reason() {
     let (mut engine, _) = aboard(BACK, &AHEAD);
@@ -163,6 +214,27 @@ fn where_there_is_no_way_back_only_that_is_told() {
     nobody_comes(&mut engine, START_MS, CALLED_MS + 60_000);
     assert_eq!(events(&engine, "no_way_back").len(), 1);
     assert!(told(&engine).is_empty(), "{:#?}", rows(&engine));
+}
+
+#[test]
+fn a_later_wait_where_there_is_no_way_back_is_told_too() {
+    let (mut engine, _) = aboard(BACK, &AHEAD);
+    let round = turned([0., 1., 0.], 270.);
+    put_vehicle(&mut engine, OURS, [START + 9., 3., LINE_Z], round);
+    let now = CALLED_MS + 5000;
+    nobody_comes(&mut engine, START_MS, now);
+    assert_eq!(events(&engine, "no_way_back").len(), 1);
+    engine.active.as_mut().unwrap().ground_seat = None;
+    let later = now + 300_000;
+    nobody_comes(&mut engine, now, later);
+    sit(&mut engine, BACK);
+    nobody_comes(&mut engine, later, later + 60_000);
+    let [(at, reason)] = &told(&engine)[..] else {
+        panic!("{:#?}", rows(&engine))
+    };
+    assert_eq!(reason, "off_the_road");
+    assert!((later + 10_000..later + 11_000).contains(at));
+    assert_eq!(events(&engine, "no_way_back").len(), 1);
 }
 
 #[test]

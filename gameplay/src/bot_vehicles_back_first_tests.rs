@@ -266,6 +266,28 @@ fn a_post_nobody_gets_a_player_to_is_named_too() {
 }
 
 #[test]
+fn a_place_is_told_once_for_each_goal_it_has_no_way_to() {
+    let (mut engine, _) = aboard(BACK, &AHEAD);
+    now_are(&mut engine, &[(BUNKER, Completed), (GATE, Completed)]);
+    let other = straight(OURS, 0, json!({"objective":BESIDE_ROAD}), 180.);
+    roads(&mut engine, vec![to_capture(), other]);
+    solid(&mut engine, &[floor(), at_its_nose(), wall_behind(1.)]);
+    put_vehicle(&mut engine, OURS, [LEFT_X, 3., LEFT_Z], facing(90.));
+    // The squad is sent on to the other point and back again.
+    let mut now = START_MS;
+    for (point, ms) in [(POST, 75_000), (BESIDE_ROAD, 20_000), (POST, 20_000)] {
+        work_on(&mut engine, point);
+        nobody_comes(&mut engine, now, now + ms);
+        now += ms;
+    }
+    let rows = events(&engine, "no_way_back");
+    let goals: Vec<_> = rows.iter().map(|row| row["objective"].clone()).collect();
+    assert_eq!(goals, [POST, BESIDE_ROAD]);
+    let others = events(&engine, "nobody_comes");
+    assert!(others.is_empty(), "{others:#?}");
+}
+
+#[test]
 fn one_a_player_moves_again_is_looked_at_anew_at_once() {
     // Out of the crew's hands a moment ago.
     let boxes = [floor(), at_its_nose(), wall_behind(1.)];
