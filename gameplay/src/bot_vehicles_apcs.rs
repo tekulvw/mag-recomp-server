@@ -324,10 +324,13 @@ impl<W: Write> Engine<W> {
     }
 
     /// Whether a vehicle that stands can get onto this road and nobody has
-    /// parked on it, or behind it if it has to go back.
+    /// parked on it or on its way there, or behind it if it has to go back.
     pub(super) fn gets_onto(&self, vehicle: u16, road: &Arc<Route>) -> bool {
+        let hindrance = self.hindrance(vehicle, road);
+        let held = self.held_beside(vehicle, road);
         !self.is_parked_on(vehicle, road)
-            && match self.hindrance(vehicle, road) {
+            && held.is_none_or(|other| self.is_driven(other))
+            && match hindrance {
                 Some(OFF_THE_ROAD) => false,
                 // One ahead is for `is_parked_on`.
                 Some(Wait::Vehicle(other)) => {

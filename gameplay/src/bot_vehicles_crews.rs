@@ -1727,7 +1727,11 @@ impl<W: Write> Engine<W> {
         let turned = Drive::faces_away(&place.track, body(route), place.pose, place.from);
         let beside = place.off > ON_ITS_ROAD_M;
         if turned || beside && !self.drives_on_from_beside(vehicle, route) {
-            return Some(OFF_THE_ROAD);
+            let Some(other) = self.held_beside(vehicle, route) else {
+                return Some(OFF_THE_ROAD);
+            };
+            let need = self.first_need(route, &place.track, place.from, |_| true);
+            return Some(need.map_or(Wait::Vehicle(other), Wait::Road));
         }
         self.closed_by(vehicle, route, &place)
     }

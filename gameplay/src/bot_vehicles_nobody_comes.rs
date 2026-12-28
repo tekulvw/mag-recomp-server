@@ -174,13 +174,15 @@ impl<W: Write> Engine<W> {
     }
 
     /// The vehicle nobody drives that keeps this one off a road that is worth it:
-    /// on that road, or right behind if it has to go back.
+    /// on that road or on the only way there, or right behind if it has to go back.
     fn held_by(&self, vehicle: u16, road: &Arc<Route>) -> Option<u16> {
         let place = self.joins_at(vehicle, road)?;
         if place.track.length() - place.from < WORTH_M {
             return None;
         }
-        self.parked_on(vehicle, road).or_else(|| {
+        let beside = || self.held_beside(vehicle, road);
+        let parked = self.parked_on(vehicle, road).or_else(beside);
+        parked.filter(|other| !self.is_driven(*other)).or_else(|| {
             let out = self.way_out(vehicle, road)?;
             match self.stands_behind(vehicle, &out)? {
                 Wait::Vehicle(other) if !self.is_driven(other) => Some(other),

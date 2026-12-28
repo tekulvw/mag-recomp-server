@@ -190,6 +190,8 @@ type Spot = [f32; 2];
 const ON_THE_SECOND_WAY: Spot = [15., 6.9];
 /// At the edge of the road, in both.
 const ON_BOTH_STEEPER_WAYS: Spot = [17., 1.];
+/// On both too, but not across the road.
+const BESIDE_THE_ROAD: [f32; 2] = [17., 3.5];
 /// In none of them, but on the road right ahead, so that it would have to wait.
 const ON_THE_ROAD: Spot = [6., -1.];
 const OUT_OF_THE_WAY: Spot = [60., 25.];
@@ -222,13 +224,91 @@ fn with_a_vehicle_on_both_steeper_ways_it_backs_up_as_before() {
     assert!(events(&engine, "no_way_back").is_empty());
 }
 
+/// Steeper ways are its only ones.
+fn nothing_else() -> [Box; 3] {
+    [floor(), on_the_first_way(), wall_behind(1.)]
+}
+
 #[test]
-fn with_a_vehicle_on_every_way_and_none_behind_the_crew_gets_out() {
-    let boxes = [floor(), on_the_first_way(), wall_behind(1.)];
-    let (mut engine, _, now) = left_here(true, &boxes, 90.);
+fn with_a_vehicle_on_every_way_and_none_behind_it_is_waited_for() {
+    let (mut engine, _, now) = left_here(true, &nothing_else(), 90.);
+    // Far enough that it is worth coming back.
+    roads(&mut engine, vec![to_capture(), to_line(0, 250.)]);
     parks(&mut engine, ON_BOTH_STEEPER_WAYS);
-    until(&mut engine, now, 2000, has(0));
-    assert_eq!(no_way_back(&engine), [("vehicle".to_owned(), 0.)]);
+    run(&mut engine, now, now + 29_000, |engine, _| {
+        assert!(has(6)(engine) && !drives(OURS)(engine));
+    });
+    let now = until(&mut engine, now + 29_000, 5000, has(0));
+    assert_eq!(over(&engine, OURS), ["blocked"]);
+    assert!(events(&engine, "no_way_back").is_empty());
+    assert_eq!(x(&engine, OURS), LEFT_X);
+    // They come back when it has gone, after the minute they leave it for.
+    let mut engine = walkable(engine);
+    let gone = now + 65_000;
+    for ms in (now..gone).step_by(50) {
+        live(&mut engine, ms, 50, has(0));
+    }
+    parks(&mut engine, OUT_OF_THE_WAY);
+    live(&mut engine, gone, 60_000, drives(OURS));
+    assert_eq!(started_back(&engine), None);
+}
+
+#[test]
+fn it_does_not_set_off_up_to_a_vehicle_on_its_way_after_a_while() {
+    let (mut engine, bots, now) = left_here(true, &nothing_else(), 90.);
+    nobody_lives(&mut engine, bots);
+    let road = road_to_line(&engine);
+    parks(&mut engine, BESIDE_THE_ROAD);
+    until(&mut engine, now, 3000, |engine| {
+        engine.hindrance(OURS, &road) == Some(Wait::Vehicle(OTHER))
+    });
+    let waited = Duration::from_secs(60);
+    let next = engine.next_road(OURS, Goal::BunkerLine, waited);
+    assert!(next.is_none());
+}
+
+#[test]
+fn an_escort_that_waits_for_an_apc_on_its_only_way_goes_when_that_was_driven_aside() {
+    let mut there = BESIDE.to_vec();
+    there.push((2, 180., 96.));
+    let (mut engine, bots) = camp(&there);
+    // Nobody is free to drive the APC yet.
+    engine.bot_registry.bots.get_mut(&bots[4]).unwrap().dev_held = true;
+    crate::bot_vehicles::tests::crews::park(&mut engine, 180.);
+    let now = until(&mut engine, START_MS, 5000, full(ESCORT));
+    if drives(ESCORT)(&engine) {
+        engine.end_trip(ESCORT, "stopped", at(now), 1).unwrap();
+    }
+    solid(&mut engine, &nothing_else());
+    put_vehicle(&mut engine, ESCORT, [LEFT_X, 3., LEFT_Z], facing(90.));
+    run(&mut engine, now, now + 5000, |engine, _| {
+        assert!(full(ESCORT)(engine) && !drives(ESCORT)(engine));
+    });
+    engine.bot_registry.bots.get_mut(&bots[4]).unwrap().dev_held = false;
+    let now = until(&mut engine, now + 5000, 40_000, drives(APC));
+    until(&mut engine, now, 40_000, |engine| x(engine, ESCORT) > 185.);
+    assert!(events(&engine, "gives_up").is_empty());
+    assert_eq!(started_back(&engine), None);
+}
+
+#[test]
+fn a_player_is_told_of_the_vehicle_on_the_only_way() {
+    let (mut engine, _) = aboard(BACK, &AHEAD);
+    // Far enough that a ride is worth it.
+    roads(&mut engine, vec![to_capture(), to_line(0, 250.)]);
+    nobody_comes(&mut engine, START_MS, START_MS + 1000);
+    solid(&mut engine, &nothing_else());
+    engine = walkable(engine);
+    put_vehicle(&mut engine, OURS, [LEFT_X, 3., LEFT_Z], facing(90.));
+    parks(&mut engine, BESIDE_THE_ROAD);
+    nobody_comes(&mut engine, START_MS + 1000, CALLED_MS + 30_000);
+    let rows = events(&engine, "nobody_comes");
+    let told: Vec<_> = rows
+        .iter()
+        .map(|row| (&row["reason"], &row["parked"]))
+        .collect();
+    assert_eq!(told, [(&json!("parked_on"), &json!(OTHER))]);
+    assert!(events(&engine, "no_way_back").is_empty());
 }
 
 #[test]

@@ -10,7 +10,8 @@
 //! by a metre in three and in two. The first clear one is taken. If another
 //! vehicle stands on the way by a metre in five, it waits for that. It doesn't
 //! for one on a steeper way: then the next steeper one is looked at, and after
-//! that places farther back.
+//! that places farther back. Only if there is none either does it wait for that
+//! vehicle.
 //!
 //! That takes milliseconds. So only one question looks: where a vehicle that
 //! stands, with no player at the wheel, can go now. Whoever sorts or measures
@@ -281,6 +282,33 @@ impl<W: Write> Engine<W> {
             place.is_some_and(|place| self.waits_for_vehicle(vehicle, road, &place).is_some())
         };
         (tried.first || !held()).then_some(free)
+    }
+
+    /// The vehicle that alone holds this one where it stands beside a road: on its
+    /// steeper ways, or on the road ahead of them. None as long as a place farther
+    /// back may do.
+    pub(super) fn held_beside(&self, vehicle: u16, road: &Arc<Route>) -> Option<u16> {
+        let held = self.known_way(vehicle, road, |way| {
+            let drive = way.tried.clear.first()?;
+            if way.back.is_looked_for() || self.goes_forward(vehicle, road, way) {
+                return None;
+            }
+            let ahead = || {
+                let place = self.place_on(vehicle, road)?;
+                self.waits_for_vehicle(vehicle, road, &place)
+            };
+            self.vehicle_on(vehicle, drive).or_else(ahead)
+        });
+        held.flatten()
+            .filter(|_| self.straight_back(vehicle, road).is_none())
+    }
+
+    /// The same if it stands on the first metres of the way itself.
+    pub(super) fn held_right_ahead(&self, vehicle: u16, road: &Arc<Route>) -> Option<u16> {
+        let held = self.held_beside(vehicle, road)?;
+        let on_it = |way: &Way| self.vehicle_on(vehicle, way.tried.clear.first()?);
+        let on_it = self.known_way(vehicle, road, on_it).flatten();
+        on_it.filter(|other| *other == held)
     }
 
     /// Whether a vehicle goes forward from where it is, now or once another one
@@ -683,10 +711,15 @@ impl<W: Write> Engine<W> {
 
     /// Whether no vehicle stands on the first metres of a drive.
     pub(super) fn is_free(&self, vehicle: u16, drive: &Drive) -> bool {
+        self.vehicle_on(vehicle, drive).is_none()
+    }
+
+    fn vehicle_on(&self, vehicle: u16, drive: &Drive) -> Option<u16> {
         let from = drive.along();
         let far = from + FREE_AHEAD_M;
         let outline = |s: f64| (drive.outline(s), drive.track().at(s)[1]);
-        self.vehicle_across(vehicle, outline, [from, far]).is_none()
+        let across = self.vehicle_across(vehicle, outline, [from, far]);
+        across.map(|(_, which)| which)
     }
 
     /// Whether ground carries the body and nothing solid is in its way until it

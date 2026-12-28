@@ -514,6 +514,7 @@ impl<W: Write> Engine<W> {
             }
             let place = self.place_on(vehicle, main)?;
             let near = self.vehicle_near(vehicle, main, &place);
+            let near = near.or_else(|| self.held_right_ahead(vehicle, main));
             Some(near.is_none_or(|near| self.stands_in_way_aside(vehicle, main, &place, near)))
         };
         let parked = matches!(closed_by, Some(Wait::Vehicle(_)));

@@ -620,7 +620,9 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   own, within 3 m and with its nose the way that goes, does not do this. Neither does one with only
   another vehicle on its way by 1 m in 5: it waits for that. It does not wait for one that is on a
   steeper way, or on the road right ahead when it would take a steeper way: then it tries the next
-  steeper one, and after that it backs up.
+  steeper one, and after that it backs up. If it cannot back up either, it does wait for that vehicle,
+  as for any on its road: a bot may drive an APC there aside, and otherwise its crew gets out after
+  30 seconds and comes back when the vehicle has gone.
 - Once it has gone back, there or out of the end of a road to a bunker line, it drives forwards as soon
   as that way is known to be clear. Otherwise a vehicle sets off every 10 seconds at most. The start
   after that waits for both, so a vehicle that has to go back again and again sets off no more often
@@ -858,7 +860,7 @@ before, and in another one.
 | `again_later` | the last bot called for this player was lost; the next may come in `again_in_ms` |
 | `no_bot` | no bot of the squad would come |
 | `at_the_end` | less than 60 m is left of every road there |
-| `parked_on` | the vehicle `parked`, which nobody drives, stands on the road, or right behind if the APC has to go back first. Also if it is only that which keeps the APC from its post and it would take the bunker line instead |
+| `parked_on` | the vehicle `parked`, which nobody drives, stands on the road, on the only way onto it, or right behind if the APC has to go back first. Also if it is only that which keeps the APC from its post and it would take the bunker line instead |
 | `off_the_road` | it can't get onto a road there from where it stands |
 
 - `for` is where it would go. If it can't get to its post and has no other goal, or something parked is on

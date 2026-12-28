@@ -391,6 +391,9 @@ impl<W: Write> Engine<W> {
             // Nothing was looked at.
             return Some(json!({"route":road.name,"why":Refusal::TooFar.name()}));
         }
+        if self.held_beside(vehicle, road).is_some() {
+            return None;
+        }
         let (why, room) = self.known_way(vehicle, road, |way| match way.back {
             Back::Nowhere { free, .. } => Some((self.refusal(vehicle, road, way).err()?, free)),
             _ => None,
