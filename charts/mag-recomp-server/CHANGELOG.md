@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/tekulvw/mag-recomp-server/compare/chart-v1.0.0...chart-v1.0.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **gameplay:** keep the event log from filling its volume ([#751](https://github.com/tekulvw/mag-recomp-server/issues/751)) ([f864e93](https://github.com/tekulvw/mag-recomp-server/commit/f864e9385c756075adea20329c649e9d070dcf9a))
+
 ## [1.0.0](https://github.com/tekulvw/mag-recomp-server/compare/chart-v0.14.0...chart-v1.0.0) (2026-12-26)
 
 The version follows the 2.12 servers. New: a switch for metrics, and a configurable base for the game ports.

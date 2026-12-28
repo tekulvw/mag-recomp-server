@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.1.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.3...gameplay-v1.1.0) (2026-12-28)
+
+
+### Features
+
+* **gameplay:** let defenders use the 2.12 motor-pool trucks ([#759](https://github.com/tekulvw/mag-recomp-server/issues/759)) ([620dedb](https://github.com/tekulvw/mag-recomp-server/commit/620dedb4da9533a7005d23cfc712992a550c369c))
+
+
+### Bug Fixes
+
+* **gameplay:** free a vehicle's gun when its gunner times out ([#760](https://github.com/tekulvw/mag-recomp-server/issues/760)) ([32bd832](https://github.com/tekulvw/mag-recomp-server/commit/32bd832eb7156c9f6b9441b971daf715067b4bdc))
+* **gameplay:** keep a bunker's rockets from exploding inside its own gun ([#757](https://github.com/tekulvw/mag-recomp-server/issues/757)) ([627b274](https://github.com/tekulvw/mag-recomp-server/commit/627b27476333a70b8fd6507b25a78d0e6198f9b2))
+* **gameplay:** keep the event log from filling its volume ([#751](https://github.com/tekulvw/mag-recomp-server/issues/751)) ([f864e93](https://github.com/tekulvw/mag-recomp-server/commit/f864e9385c756075adea20329c649e9d070dcf9a))
+* **gameplay:** keep the match going while rewards wait for the database ([#764](https://github.com/tekulvw/mag-recomp-server/issues/764)) ([16f8d79](https://github.com/tekulvw/mag-recomp-server/commit/16f8d79299726ded868b28b6dc97e18cecefefa0))
+* **gameplay:** let messages that exceed one reply wait instead of failing the tick ([#762](https://github.com/tekulvw/mag-recomp-server/issues/762)) ([41a1562](https://github.com/tekulvw/mag-recomp-server/commit/41a15625d2c683b86c2622cc87661afce1a1df1c))
+* **gameplay:** report a missing parent directory of earlier log runs ([#753](https://github.com/tekulvw/mag-recomp-server/issues/753)) ([0585925](https://github.com/tekulvw/mag-recomp-server/commit/05859259857f4b61cb61364cd897f3086b97c0f2))
+
 ## [1.0.3](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.2...gameplay-v1.0.3) (2026-12-27)
 
 
