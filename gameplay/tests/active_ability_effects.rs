@@ -376,7 +376,8 @@ fn platoon_strafe_uses_pass_duration_and_actual_elapsed_fraction() {
     let Work::StrafingRun(first) = work else {
         panic!("{work:?}")
     };
-    assert!((first.xz[0] - 58.5).abs() < 0.001);
+    // The run comes in from the spawn's side, here from below 0, and flies outwards.
+    assert!((first.xz[0] + 58.5).abs() < 0.001);
     let (state, _) = state.prepare_tick_with_platoon(190, spawn).unwrap();
     let (state, _) = state.prepare_tick_with_platoon(370, spawn).unwrap();
     assert_eq!(
