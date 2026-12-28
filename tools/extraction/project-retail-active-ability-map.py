@@ -247,8 +247,17 @@ def domination_trigger_slots(proof, catalog, poses, source, volumes):
     return slots
 
 
-def precision_target_rows(graph, indices):
-    """Project the native type-1 and nonzero-category receiver guard."""
+def translation(instance):
+    axes = unique(instance['fields'], lambda row: row['name'], 'Objective instance property')
+    position = [axes[f'Translate{axis}']['value'] for axis in 'XYZ']
+    require(all(map(math.isfinite, position)), 'Invalid Objective position')
+    return position
+
+
+def precision_target_rows(graph, indices, positions=False):
+    """Project the native type-1 and nonzero-category receiver guard.
+
+    With `positions` each target also says where its Objective stands."""
     instances = unique(graph['instances'], lambda row: int(row['name_token'], 16), 'Objective instance')
     definitions = unique(graph['definitions'], lambda row: row['definition_token'], 'Objective definition')
     targets = []
@@ -261,7 +270,10 @@ def precision_target_rows(graph, indices):
             continue
         owner = fields['OwnerTeam']['value']
         require(owner in (0, 1), 'Unsupported Precision Strike Objective owner team')
-        targets.append({'object_index': index, 'team': owner})
+        row = {'object_index': index, 'team': owner}
+        if positions:
+            row['position'] = translation(instances[token])
+        targets.append(row)
     return sorted(targets, key=lambda row: row['object_index'])
 
 
@@ -282,8 +294,7 @@ def objective_rows(graph, indices, source_rows, membership, mode, v212=False):
         require(definition['class_name'] in LINKED_CLASSES, 'Unsupported Objective class at bound slot')
         axes = unique(instance['fields'], lambda row: row['name'], 'Objective instance property')
         coordinates = [axes[f'Translate{axis}'] for axis in 'XYZ']
-        position = [field['value'] for field in coordinates]
-        require(all(map(math.isfinite, position)), 'Invalid Objective position')
+        position = translation(instance)
         index = indices[token]
         source = None if v212 and mode == 1 else source_rows[token]
         if mode == 1:
@@ -386,7 +397,7 @@ def project(archive_bytes, objective_bytes, evidence_bytes, spawn, properties, m
         },
         'boundary': horizontal, 'vertical_bounds': vertical, 'aaa': aaa, 'objectives': objectives,
         'damage_triggers': damage_triggers,
-        'precision_targets': precision_target_rows(graph, indices),
+        'precision_targets': precision_target_rows(graph, indices, v212),
     }
     return binding, root_receipt
 

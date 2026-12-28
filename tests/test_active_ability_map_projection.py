@@ -34,6 +34,15 @@ class AbilityMapProjectionTests(unittest.TestCase):
         self.assertEqual(project(graph, {0xc: 5, 0xb: 6, 0xa: 7}), [
             {'object_index': 7, 'team': 1},
         ])
+        # The 2.12 rows also say where the target stands, or are refused.
+        place = [{'name': f'Translate{axis}', 'value': value} for axis, value in zip('XYZ', (3., 4., 5.))]
+        graph['instances'][0]['fields'] = place
+        self.assertEqual(project(graph, {0xa: 7}, True), [
+            {'object_index': 7, 'team': 1, 'position': [3., 4., 5.]},
+        ])
+        place[1]['value'] = float('nan')
+        with self.assertRaisesRegex(ValueError, 'Objective position'):
+            project(graph, {0xa: 7}, True)
 
     def test_damage_trigger_projects_linked_box_and_bound_vector_slot(self):
         project = PROJECTOR.get('damage_trigger_rows')

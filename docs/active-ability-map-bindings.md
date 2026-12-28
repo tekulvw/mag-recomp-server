@@ -11,7 +11,9 @@ The projector generates binding schema 3 with `damage_triggers` and
 `precision_targets` arrays. Rerun it before enabling the platoon effect setup.
 A precision target binds a nonzero-category Structural objective to its exact
 type-12 network index and authored team. The worker checks that the live
-objective belongs to the other team at command admission.
+objective belongs to the other team at command admission. With `--source-set
+retail-v2.12` each target also carries its `position`, from the objective's own
+placement in the level; the worker refuses 2.12 bindings without it.
 Each entry binds a source-projected damage trigger box to a Structural
 objective and one of its demolition trigger slots. An empty array records that
 the projection found no qualifying triggers. The ability setup manifest
