@@ -74,7 +74,13 @@ impl<W: Write> Engine<W> {
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         check_sizes(&messages)?;
-        let fits = self.reply_budget(&messages).is_ok();
+        // Converted messages that wait (`v212_surplus`) need their part too.
+        let fits = self.reply_budget(&messages).is_ok_and(|(limit, total)| {
+            let (count, bytes) = self.v212_surplus.size();
+            self.per_recipient_reply_budget
+                || messages.len() + count <= limit
+                    && total + bytes <= reply_budget::LEGACY_PAYLOAD_BYTES
+        });
         let waiting: usize = self
             .active
             .iter()

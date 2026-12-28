@@ -63,6 +63,15 @@ messages wait for one player, far more than one death of every character in a
 world makes. A player who reaches that is released like one whose shared
 queue is full, after a `direct_replies_full` record.
 
+## 2.12 worlds: what the conversion adds
+
+The engine fills a reply before its messages take their 2.12 form, which can be
+more: each player's final sheet joins its CharacterStatsComplete, and a
+GameInfo becomes several messages. What exceeds the bound after the conversion
+waits (`v212_reply_surplus` in the event log) and goes first in the next world
+frame. The recipient's later messages follow behind it, except time and ping
+answers, and the engine leaves room for what waits.
+
 ## Measured effect
 
 Headless sims on private inputs at authored capacity, with 32 observers and

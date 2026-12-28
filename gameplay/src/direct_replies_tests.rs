@@ -6,7 +6,7 @@ use crate::bot_teammate_healing_tests::{records, world as bot_world};
 use std::collections::BTreeMap;
 
 /// One recipient's payloads, in the order sent.
-type Inbox = BTreeMap<String, Vec<String>>;
+pub(crate) type Inbox = BTreeMap<String, Vec<String>>;
 
 /// Bots' first index: every index below belongs to a human.
 const FIRST_BOT: u16 = 64;
@@ -59,7 +59,7 @@ pub(crate) fn add_humans(engine: &mut Engine<Vec<u8>>, humans: usize) {
 }
 
 /// `humans` players and bots from [`FIRST_BOT`] on, all alive and armed.
-fn crowd(humans: usize, bots: u16) -> Engine<Vec<u8>> {
+pub(crate) fn crowd(humans: usize, bots: u16) -> Engine<Vec<u8>> {
     use crate::human_kill_reward_tests::{enable_incoming_base, fixture};
     let mut engine = enable_incoming_base(fixture(), 1.);
     add_humans(&mut engine, humans);
@@ -73,7 +73,7 @@ fn crowd(humans: usize, bots: u16) -> Engine<Vec<u8>> {
     }
     engine
 }
-fn people(engine: &Engine<Vec<u8>>) -> impl Iterator<Item = &Active> {
+pub(crate) fn people(engine: &Engine<Vec<u8>>) -> impl Iterator<Item = &Active> {
     engine.active.iter().chain(engine.peers.values())
 }
 fn person<'a>(engine: &'a Engine<Vec<u8>>, id: &str) -> &'a Active {
@@ -119,7 +119,7 @@ fn blast(engine: &mut Engine<Vec<u8>>, victims: &[u16]) -> Vec<OutboundMessage> 
         .install_acquisition_character_effects(candidate, &mut native)
         .unwrap()
 }
-fn sort(messages: &[OutboundMessage]) -> Inbox {
+pub(crate) fn sort(messages: &[OutboundMessage]) -> Inbox {
     let mut inbox = Inbox::new();
     for m in messages {
         inbox
@@ -138,7 +138,7 @@ fn rows(sent: &Inbox) -> Inbox {
         })
         .collect()
 }
-fn within_horizon(engine: &Engine<Vec<u8>>, reply: &[OutboundMessage]) {
+pub(crate) fn within_horizon(engine: &Engine<Vec<u8>>, reply: &[OutboundMessage]) {
     let budget = if engine.per_recipient_reply_budget {
         reply_budget::PER_RECIPIENT
     } else {

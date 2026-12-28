@@ -1464,8 +1464,11 @@ impl<W: Write> Engine<W> {
         } else {
             crate::reply_budget::Budget::legacy(self.maximum_players)
         };
-        limit = limit.max(budget.messages);
+        // Leave room for converted messages that already wait (`v212_surplus`).
+        let (surplus, surplus_bytes) = self.v212_surplus.size();
+        limit = limit.max(budget.messages).saturating_sub(surplus);
         let byte_limit = budget.payload_bytes;
+        total = (total + surplus_bytes).min(byte_limit);
         self.publish_inherited_leadership(wall)?;
         let mut planned = Vec::new();
         let gate = self.shared_drain_gate();

@@ -11,6 +11,7 @@ impl<W: Write> Engine<W> {
         let mut response = self.tick_world_v1(now, wall, request_id);
         if let Some(dialect) = self.v212 {
             self.v212_outbound(dialect, &mut response, now, wall);
+            self.bound_v212_reply(&mut response, true, wall);
         }
         response
     }

@@ -335,6 +335,7 @@ impl<W: Write> Engine<W> {
                 .remove_actor(&id);
             self.retire_reservation_id(&id);
         }
+        let (surplus, surplus_bytes) = self.v212_surplus.size();
         let keys: Vec<_> = self.results_cohorts.keys().cloned().collect();
         for key in keys {
             let settled = !self.pending_rewards.values().any(|r| r.match_id == key);
@@ -356,6 +357,7 @@ impl<W: Write> Engine<W> {
             // heads untouched once the combined bridge budget is consumed.
             let mut planned = Vec::new();
             let mut size: usize = messages.iter().map(|m| m.payload_hex.len() / 2).sum();
+            size += surplus_bytes;
             // One that never became ready takes no frames or results, but what
             // waited for it when the match ended still goes out, as live.
             let mut actors: Vec<_> = c
@@ -381,7 +383,8 @@ impl<W: Write> Engine<W> {
                     } else {
                         source.clone()
                     };
-                    if messages.len() + planned.len() >= 128 || size + wire.len() > 24_000 {
+                    if messages.len() + planned.len() + surplus >= 128 || size + wire.len() > 24_000
+                    {
                         break;
                     }
                     size += wire.len();
