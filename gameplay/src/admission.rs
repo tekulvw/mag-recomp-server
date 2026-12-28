@@ -284,6 +284,7 @@ impl<W: Write> Engine<W> {
             damage_commands: std::collections::BTreeMap::new(),
             replication_history: Vec::new(),
             outbound_sequence: 0,
+            pending_direct: std::collections::VecDeque::new(),
             pending_shared: std::collections::VecDeque::new(),
             shared_frames_drained: 0,
             statistics_cursor: 0,

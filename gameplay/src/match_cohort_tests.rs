@@ -636,3 +636,69 @@ fn duplicate_old_reward_ack_never_announces_successors_terminal() {
     assert!(reply.messages.is_empty());
     assert!(reply.match_terminal.is_none());
 }
+
+#[test]
+fn direct_messages_waiting_at_the_round_end_reach_the_old_player_before_its_results() {
+    let mut e = terminal();
+    let actor = e.peers.get("synthetic-reservation-0001");
+    let actor = actor.or(e.active.as_ref()).unwrap();
+    assert!(!actor.pending_notifications.is_empty());
+    let row = |n: u8| OutboundMessage {
+        reservation_id: "synthetic-reservation-0001".into(),
+        world_id: 1,
+        player_id: 1,
+        plugin_id: 1,
+        payload_hex: format!("0204{n:02x}"),
+    };
+    // More than one reply carries, so all of them wait when the round ends.
+    let sent: Vec<_> = (0..200).map(row).collect();
+    assert!(e.admit_direct(sent.clone(), 2).unwrap().is_empty());
+    let key = roll(&mut e);
+    let mut got = Vec::new();
+    // Rolling over drained some of them for the live round already.
+    let left = e.results_cohorts[&key].actors["synthetic-reservation-0001"]
+        .pending_direct
+        .len();
+    assert!(left > 0);
+    for tick in 0..4 {
+        let reply = e
+            .tick_results_cohorts(Duration::from_millis(3000 + tick), 3, Vec::new())
+            .unwrap();
+        assert!(reply.len() <= 128);
+        got.extend(reply.into_iter().map(|m| m.payload_hex));
+    }
+    let owed: Vec<_> = sent[200 - left..].iter().map(|m| &m.payload_hex).collect();
+    assert_eq!(got[..left].iter().collect::<Vec<_>>(), owed);
+    assert!(got.len() > left, "the results follow the waiting rows");
+}
+
+#[test]
+fn a_player_never_ready_before_the_match_was_archived_still_gets_its_waiting_messages() {
+    let mut e = terminal();
+    let id = "synthetic-reservation-0001";
+    let actor = actors(&mut e).find(|a| a.reservation.id == id).unwrap();
+    actor.ready_for_updates = false;
+    let sent: Vec<_> = (0..200u8)
+        .map(|n| OutboundMessage {
+            reservation_id: id.into(),
+            world_id: 1,
+            player_id: 1,
+            plugin_id: 1,
+            payload_hex: format!("0204{n:02x}"),
+        })
+        .collect();
+    assert!(e.admit_direct(sent.clone(), 2).unwrap().is_empty());
+    let key = roll(&mut e);
+    let left = e.results_cohorts[&key].actors[id].pending_direct.len();
+    assert!(left > 0);
+    let mut got = Vec::new();
+    for tick in 0..4 {
+        let reply = e
+            .tick_results_cohorts(Duration::from_millis(3000 + tick), 3, Vec::new())
+            .unwrap();
+        got.extend(reply.into_iter().map(|m| m.payload_hex));
+    }
+    // Those and nothing else: it cannot take the results yet.
+    let owed = sent[200 - left..].iter().map(|m| m.payload_hex.clone());
+    assert_eq!(got, owed.collect::<Vec<_>>());
+}

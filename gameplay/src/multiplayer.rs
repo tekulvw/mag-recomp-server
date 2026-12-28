@@ -573,16 +573,20 @@ impl<W: Write> Engine<W> {
             }
         }
         if matches!(&request, Request::RefreshProgression { .. }) {
-            return self.refresh_progression(request, now, wall);
+            let messages = self.refresh_progression(request, now, wall)?;
+            return self.admit_direct(messages, wall);
         }
         if matches!(&request, Request::RefreshLoadouts { .. }) {
-            return self.refresh_loadouts(request, now, wall);
+            let messages = self.refresh_loadouts(request, now, wall)?;
+            return self.admit_direct(messages, wall);
         }
         if matches!(&request, Request::LoadoutSelectionSettled { .. }) {
-            return self.settle_loadout_selection(request, wall);
+            let messages = self.settle_loadout_selection(request, wall)?;
+            return self.admit_direct(messages, wall);
         }
         if matches!(&request, Request::ProgressionCommitted { .. }) {
-            return self.acknowledge_progression(request, now, wall);
+            let messages = self.acknowledge_progression(request, now, wall)?;
+            return self.admit_direct(messages, wall);
         }
         // Private move commands queue state only. Their admin response is not a
         // human transport, so leave clock/replication draining to normal events.
@@ -1170,6 +1174,7 @@ impl<W: Write> Engine<W> {
                 self.record(
                     json!({"op":"replication_backlog_released","reservation_id":id,
                         "pending_shared":actor.ordinary_shared_len(),
+                        "pending_direct":actor.pending_direct.len(),
                         "pending_notifications":actor.pending_notifications.len(),
                         "ready_for_updates":actor.ready_for_updates}),
                     wall,
@@ -1378,8 +1383,8 @@ impl<W: Write> Engine<W> {
         }
         Ok(())
     }
-    /// Validate the final direct replies before any owner-event record/commit.
-    /// Shared FIFO planning uses precisely the same admission rule below.
+    /// Whether one reply's direct messages fit beside each other. Those that do
+    /// not wait in their recipients' queues (`direct_replies`).
     pub(super) fn reply_budget(
         &self,
         messages: &[OutboundMessage],
@@ -1411,11 +1416,30 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// The rest of an event reply. With a world tick, waiting direct messages
+    /// stay for its frames (`direct_replies`).
     pub(super) fn drain_shared(
         &mut self,
-        mut messages: Vec<OutboundMessage>,
+        messages: Vec<OutboundMessage>,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
+        self.drain_reply(messages, !self.world_tick_enabled, wall)
+    }
+    /// The rest of a world frame.
+    pub(super) fn drain_world_frame(
+        &mut self,
+        messages: Vec<OutboundMessage>,
+        wall: u64,
+    ) -> Result<Vec<OutboundMessage>, &'static str> {
+        self.drain_reply(messages, true, wall)
+    }
+    fn drain_reply(
+        &mut self,
+        messages: Vec<OutboundMessage>,
+        carries_waiting: bool,
+        wall: u64,
+    ) -> Result<Vec<OutboundMessage>, &'static str> {
+        let mut messages = self.admit_direct(messages, wall)?;
         // Preserve reliable FIFO packets and recipient sequence numbers. A pass
         // takes one packet per recipient so a busy low slot cannot starve peers.
         // Larger match admission explicitly opts into the expanded message count;
@@ -1436,6 +1460,9 @@ impl<W: Write> Engine<W> {
             .values()
             .chain(self.active.iter())
             .filter(|a| {
+                if !a.pending_direct.is_empty() {
+                    return carries_waiting;
+                }
                 gate.admits(a)
                     && (!a.pending_shared.is_empty()
                         || self
@@ -1452,6 +1479,8 @@ impl<W: Write> Engine<W> {
             ready.rotate_left(start % count);
         }
         let mut offsets = vec![0; ready.len()];
+        // Waiting direct messages released to each recipient.
+        let mut direct = vec![0; ready.len()];
         let mut sequences = ready
             .iter()
             .map(|a| a.outbound_sequence)
@@ -1477,6 +1506,28 @@ impl<W: Write> Engine<W> {
                     None => usize::MAX,
                 }
                 .min(byte_limit - total);
+                // Direct messages precede shared frames, as in the reply they
+                // did not fit in: some already hold a sequence number, and a
+                // row must not follow the removal of the character it names.
+                if let Some(packet) = actor.pending_direct.get(direct[index]) {
+                    // A reply's first message may exceed the recipient's own
+                    // allowance, or it would wait forever.
+                    if packet.len() <= room
+                        || released[index].0 == 0 && packet.len() <= byte_limit - total
+                    {
+                        total += packet.len();
+                        released[index].0 += 1;
+                        released[index].1 += packet.len();
+                        planned.push((actor.reservation.id.clone(), packet.clone(), None, 0));
+                        direct[index] += 1;
+                        next_cursor = actor.reservation.player.wrapping_add(1);
+                        progressed = true;
+                    }
+                    continue;
+                }
+                if !gate.admits(actor) {
+                    continue;
+                }
                 let candidate = self.next_shared_statistic(
                     actor,
                     actor
@@ -1539,6 +1590,7 @@ impl<W: Write> Engine<W> {
         let deferred: Vec<_> = ready
             .iter()
             .zip(&offsets)
+            .filter(|(actor, _)| gate.admits(actor))
             .map(|(actor, offset)| {
                 (
                     actor.pending_shared.len().saturating_sub(*offset),
@@ -1581,6 +1633,12 @@ impl<W: Write> Engine<W> {
             } else {
                 self.peers.get_mut(&id).unwrap()
             };
+            // A waiting direct message takes no shared frame. Its sequence, if
+            // any, was assigned and remembered when it was made.
+            if frames == 0 {
+                actor.pending_direct.pop_front();
+                continue;
+            }
             actor.prefer_statistics = true;
             // A joined update never carries the recipient's own Character.
             let correction = (frames == 1)

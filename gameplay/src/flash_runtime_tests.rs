@@ -604,10 +604,10 @@ fn crowd_fixture(players: u16) -> Engine<Vec<u8>> {
 }
 
 #[test]
-fn flash_mixed_direct_batch_overflow_refuses_before_record_or_any_terminal_commit() {
+fn flash_mixed_direct_batch_overflow_waits_for_the_next_frames_and_commits_once() {
     // Deliberately lower only the prepared test roster's reply tier to force
-    // count pressure through the real final preflight. This is synthetic denial
-    // pressure, not an admission claim for an eight-player match with 43 actors.
+    // count pressure through the real event path. This is synthetic pressure,
+    // not an admission claim for an eight-player match with 43 actors.
     let mut engine = crowd_fixture(43);
     engine.maximum_players = 8;
     for slot in 0..3 {
@@ -620,62 +620,33 @@ fn flash_mixed_direct_batch_overflow_refuses_before_record_or_any_terminal_commi
     // A legitimate initial objective-control catch-up accompanies the Flash batch.
     engine.active.as_mut().unwrap().objective_delta = None;
     let wire = three_terminal_frame(&engine, 1200);
+    let direct = dispatch(&mut engine, &wire, 1200).unwrap();
+    assert!(direct.len() > 32);
+    let mut messages = engine.drain_shared(direct, 1).unwrap();
+    assert!(messages.len() <= 32);
     let source = engine.active.as_ref().unwrap();
-    let before = (
-        engine.written,
-        source.latest_owner_sequence,
-        source.grenade_remaining,
-        source.outbound_sequence,
-        source.replication_history.len(),
-        source.projectile_publications.len(),
-        source.last_clock_points,
-    );
-    assert_eq!(
-        dispatch(&mut engine, &wire, 1200).unwrap_err(),
-        "shared_reply_budget_exceeded"
-    );
+    assert!((0..3).all(|slot| source.projectiles.get(slot).unwrap().completed));
+    assert!(source.objective_delta.is_some());
+    let committed = (source.latest_owner_sequence, source.grenade_remaining);
+    // The world has its own tick, so they leave in its frames.
+    assert!(blind(&messages).is_empty());
+    for _ in 0..200 {
+        let reply = engine.drain_world_frame(Vec::new(), 1).unwrap();
+        assert!(reply.len() <= 32);
+        messages.extend(reply);
+    }
     let source = engine.active.as_ref().unwrap();
     assert_eq!(
-        (
-            engine.written,
-            source.latest_owner_sequence,
-            source.grenade_remaining,
-            source.outbound_sequence,
-            source.replication_history.len(),
-            source.projectile_publications.len(),
-            source.last_clock_points
-        ),
-        before
+        (source.latest_owner_sequence, source.grenade_remaining),
+        committed
     );
-    assert!(source.flash_yaw.is_none());
-    assert!(
-        (0..3).all(|slot| !source.projectiles.get(slot).unwrap().completed
-            && source.projectile_cleanup[usize::from(slot)].is_none())
-    );
-    assert!(!engine.failed);
-    // The same candidate can retry under the normal supported 64-player tier.
-    // Verify objective catch-up remains distinct from Flash.
-    engine.maximum_players = 64;
-    let messages = dispatch(&mut engine, &wire, 1200).unwrap();
-    assert_eq!(blind(&messages).len(), 43);
-    assert!(messages.iter().any(|m| {
-        replication::ObjectUpdate::decode_with_profile(
-            &protocol::decode_hex(&m.payload_hex),
-            engine.wire_profile,
-        )
-        .is_ok()
-    }));
-    assert!(engine.active.as_ref().unwrap().objective_delta.is_some());
-    assert!((0..3).all(|slot| {
-        engine
-            .active
-            .as_ref()
-            .unwrap()
-            .projectiles
-            .get(slot)
-            .unwrap()
-            .completed
-    }));
+    let mut blinded: Vec<_> = blind(&messages)
+        .into_iter()
+        .map(|m| m.reservation_id.clone())
+        .collect();
+    blinded.sort_unstable();
+    blinded.dedup();
+    assert_eq!((blind(&messages).len(), blinded.len()), (43, 43));
 }
 
 #[test]
