@@ -40,6 +40,11 @@ fn destruction_fixture(wall: bool) -> Engine<Vec<u8>> {
 }
 
 fn destruction_fixture_with_bot_origin(wall: bool, detached: bool) -> Engine<Vec<u8>> {
+    destruction_fixture_by(wall, detached.then_some(1))
+}
+
+/// Destroyed by the plant of a bot of this team, else by the other player.
+fn destruction_fixture_by(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>> {
     let mut engine =
         ground_firearm_fixture(135., false).with_collision_world(destruction_scene(wall));
     let sha = engine
@@ -105,12 +110,12 @@ fn destruction_fixture_with_bot_origin(wall: bool, detached: bool) -> Engine<Vec
         player_tracking::PositionOrigin::ServerExit,
         3300,
     );
-    if detached {
+    if let Some(team) = planter {
         let source = crate::objective_control::BotPlantSource {
             player: 1,
             allocation: 23,
             life: 1,
-            team: 1,
+            team,
             world: 1,
             round: engine.round_number,
         };
@@ -628,6 +633,78 @@ fn an_explosion_passes_over_a_bot_seated_in_another_vehicle() {
     let bot = &engine.bot_registry.bots[&bot];
     assert!(bot.seat.is_some());
     assert_eq!(bot.health, healthy);
+}
+
+/// Where damage among teammates is switched off, whoever is aboard outlives a
+/// vehicle that a teammate destroys. They get out, also where no place is free,
+/// and the world goes on.
+#[test]
+fn whoever_outlives_a_destroyed_vehicle_gets_out_of_it() {
+    for (walled_in, at_the_edge) in [(false, false), (true, false), (true, true)] {
+        let mut engine = destruction_fixture_by(false, Some(0));
+        let sha = engine.spawn_catalog.as_ref().unwrap().source_sha256();
+        let rules = json!({"schema_version":1,"application_id":20231,
+            "map_name":"synthetic_arena","game_type":1,"friendly_fire_multiplier":0.,
+            "provenance":{"spawn_catalog_sha256":sha,"source":"synthetic"}});
+        let rules = character_damage_rules::Rules::from_json(&rules.to_string()).unwrap();
+        engine.character_damage_rules = Some(rules);
+        let runtime = engine.ground_runtime.as_ref().unwrap();
+        let vehicle = runtime.get(4).unwrap().clone();
+        // Bots may stand at the doors.
+        engine.bot_registry.ground_seats_used = true;
+        if walled_in {
+            engine.collision_world = Some(lidded_scene());
+        }
+        if at_the_edge {
+            let mut pose = vehicle.pose;
+            pose.position.x = 0.1;
+            let runtime = engine.ground_runtime.as_mut().unwrap();
+            runtime.force_pose(vehicle.key, pose).unwrap();
+        }
+        let place = engine.current_ground_vehicle(4).unwrap().position;
+        let who = "synthetic-reservation-0000";
+        for step in 0..3 {
+            engine
+                .tick_acquisition_objectives(Duration::from_millis(7300 + 50 * step), 4)
+                .unwrap();
+        }
+        assert_ne!(
+            engine
+                .ground_runtime
+                .as_ref()
+                .unwrap()
+                .get(4)
+                .unwrap()
+                .state,
+            3
+        );
+        let rider = &engine.peers[who];
+        assert!(rider.life.is_alive(), "{walled_in} {at_the_edge}");
+        assert!(rider.ground_seat.is_none());
+        let stands = rider.tracking.sample.unwrap().position;
+        stands.validate().unwrap();
+        assert!((stands.x - place.x).hypot(stands.z - place.z) < 20.);
+    }
+}
+
+/// The floor with two lids over it, under which nobody can stand.
+fn lidded_scene() -> collision::CollisionWorld {
+    let sheet = |id: &str, y: f64| {
+        json!({"id":id,"vertices_xyz":[[0.,y,980.],[1120.,y,980.],[0.,y,1080.],[1120.,y,1080.]],
+            "triangles":[[0,1,2],[1,2,3]]})
+    };
+    collision::CollisionWorld::from_bytes(
+        json!({
+            "format":"mag_collision_world", "schema_version":1, "coordinate_space":"world",
+            "metadata":{"map_name":"synthetic_arena","build":"synthetic",
+                "provenance":["synthetic"],"unknowns":[],"coverage":"provisional"},
+            "instances":[sheet("floor", 2.), sheet("lid", 2.6), sheet("lid-above", 4.2)],
+        })
+        .to_string()
+        .as_bytes(),
+        Default::default(),
+    )
+    .unwrap()
 }
 
 /// A client may say at any time that it is not ready. Its living character is

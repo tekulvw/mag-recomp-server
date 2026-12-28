@@ -6,7 +6,7 @@ use crate::{
     bot_ground_seats::GroundLeaving,
     dynamic_collision::{Geometry, Pose, geometry},
     ground_vehicles::Creation,
-    replication::{CharacterState, ObjectiveState},
+    replication::{CharacterPosition, CharacterState, ObjectiveState},
     vehicle_exit::BunkerExit,
 };
 use std::collections::BTreeMap;
@@ -237,7 +237,7 @@ impl<W: Write> Engine<W> {
             let vehicle = self
                 .current_ground_vehicle(key.index)
                 .ok_or("acquisition_delivery_vehicle_missing")?;
-            let exits = self.plan_acquisition_occupant_exits(&vehicle, now)?;
+            let exits = self.plan_acquisition_occupant_exits(&vehicle, false, now)?;
             return Ok(Some(Delivery {
                 driver: driver.unwrap_or(u16::MAX),
                 exits,
@@ -311,7 +311,7 @@ impl<W: Write> Engine<W> {
         if !qualified {
             return Ok(None);
         }
-        let exits = self.plan_acquisition_occupant_exits(&vehicle, now)?;
+        let exits = self.plan_acquisition_occupant_exits(&vehicle, false, now)?;
         Ok(Some(Delivery {
             driver,
             exits,
@@ -555,13 +555,16 @@ impl<W: Write> Engine<W> {
         vehicle: &Creation,
         now: Duration,
     ) -> Result<Vec<(u16, Value)>, &'static str> {
-        let exits = self.plan_acquisition_occupant_exits(vehicle, now)?;
+        let exits = self.plan_acquisition_occupant_exits(vehicle, true, now)?;
         self.install_acquisition_occupant_exits(exits, now)
     }
 
+    /// Where everybody aboard gets out. A delivery can wait until there is room;
+    /// a destroyed vehicle cannot, and puts them out (`at_once`) wherever it is.
     fn plan_acquisition_occupant_exits(
         &self,
         vehicle: &Creation,
+        at_once: bool,
         now: Duration,
     ) -> Result<OccupantExits, &'static str> {
         let mut occupants: Vec<_> = self
@@ -582,10 +585,14 @@ impl<W: Write> Engine<W> {
             let (generation, state) = match actor.life {
                 CharacterLife::Alive { generation, .. } => (generation, 1),
                 CharacterLife::Incapacitated { generation, .. } => (generation, 7),
+                _ if at_once => continue,
                 _ => return Err("invalid_acquisition_delivery_occupant"),
             };
             let player = actor.reservation.player;
-            let exit = self.ground_exit_with_reserved(vehicle, player, &reserved)?;
+            let exit = match self.ground_exit_with_reserved(vehicle, player, &reserved) {
+                Err(_) if at_once => self.exit_from_wreck(vehicle, actor, &reserved)?,
+                exit => exit?,
+            };
             let state = CharacterState {
                 state,
                 stance: 0,
@@ -612,6 +619,39 @@ impl<W: Write> Engine<W> {
         Ok(OccupantExits {
             players: exits,
             bots: self.plan_bots_out(vehicle, reserved, now)?,
+        })
+    }
+
+    /// The way out of a destroyed vehicle with no free place at its doors: one
+    /// nearby or at the squad's insertion, else the door all the same, else where
+    /// the vehicle is.
+    fn exit_from_wreck(
+        &self,
+        vehicle: &Creation,
+        actor: &Active,
+        reserved: &[CharacterPosition],
+    ) -> Result<BunkerExit, &'static str> {
+        let nearby = self.spawn_catalog.as_ref().and_then(|catalog| {
+            let player = actor.reservation.player;
+            let squad = actor.squad_catalog.squad_index();
+            self.current_ground_exit_with_reserved(vehicle, player, catalog, squad, reserved)
+                .ok()
+        });
+        if let Some(found) = nearby {
+            return Ok(found.exit);
+        }
+        let door = vehicle
+            .exit_policy()
+            .and_then(|policy| policy.exit(u32::MAX).ok());
+        if let Some(door) = door
+            && let Ok(position) = correction_ack::quantized(door.position)
+        {
+            return Ok(BunkerExit { position, ..door });
+        }
+        Ok(BunkerExit {
+            candidate_index: 0,
+            position: correction_ack::quantized(vehicle.position)?,
+            packed_yaw: 0,
         })
     }
 
