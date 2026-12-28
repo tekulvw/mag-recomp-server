@@ -254,9 +254,17 @@ namespace Server.Medius {
     using var socket=await ConnectAsync(deadline.Token); using var stream=socket.GetStream();
     sending=true;
     await stream.WriteAsync(body,deadline.Token); await stream.WriteAsync(new byte[]{10},deadline.Token);
-    using var line=new MemoryStream(); var one=new byte[1];
+    using var line=new MemoryStream(); var buffer=new byte[8192];
     var limits=ReplyLimits;
-    while(true) { if(await stream.ReadAsync(one,deadline.Token)!=1) return Failed(GameplayBridgeFailure.Unavailable); if(one[0]==10) break; if(line.Length==limits.ResponseBytes) return Failed(GameplayBridgeFailure.MalformedResponse); line.WriteByte(one[0]); }
+    // Read in blocks: a reply that lists waiting rewards has about 10 KB. Only the first line is the reply.
+    while(true) {
+     int available=await stream.ReadAsync(buffer,deadline.Token);
+     if(available==0)return Failed(GameplayBridgeFailure.Unavailable);
+     int end=Array.IndexOf(buffer,(byte)10,0,available);int count=end<0?available:end;
+     if(line.Length+count>limits.ResponseBytes)return Failed(GameplayBridgeFailure.MalformedResponse);
+     line.Write(buffer,0,count);
+     if(end>=0)break;
+    }
     if(!GameplayBridgeResponseCodec.TryParse(line.ToArray(),id,eventReply,limits,out var reply))return Failed(GameplayBridgeFailure.MalformedResponse);
     if(_expectedWorkerId!=null&&!VerifyWorkerReply(reply,hello))return Failed(GameplayBridgeFailure.WorkerIdentityMismatch);
     // A restarted worker answers a new hello; its capabilities set the bounds from then on.

@@ -1083,6 +1083,7 @@ namespace Server.Medius
                     LogUnknownRewardOwners(unknown);
                 }
                 bool retry = unknown.Count > 0; bool pending = false;
+                var settled = new HashSet<string>(StringComparer.Ordinal); bool moved = false;
                 foreach (var pair in owners)
                 {
                     lock (_gate) if (_disposed && _independentMatchCohorts) return;
@@ -1136,6 +1137,8 @@ namespace Server.Medius
                         var ack = await _bridge.RequestProgressionAsync(request);
                         bool ackRouted;
                         lock (_gate) { ackRouted = Route(ack); if (!ackRouted) retry = true; else pending = ack.Rewards.Count > 0; }
+                        settled.Add(reward.RewardId);
+                        moved = ackRouted && ack.Rewards.All(next => !settled.Contains(next.RewardId));
                         if (ackRouted) await ObserveLoadoutSelectionsAsync(ack);
                         Logger.Info($"Gameplay reward committed: player={owner.Client.DmeId} kind={reward.Kind} units={reward.Units} xp={result.Experience} level={result.Level} skill_points={result.SkillPoints} match_xp={result.MatchExperience} duplicate={result.Duplicate}");
                     }
@@ -1143,7 +1146,14 @@ namespace Server.Medius
                     { retry = true; Logger.Warn($"Gameplay reward persistence deferred: player={owner.Client.DmeId} error={e.GetType().Name}" +
                         (e is InvalidDataException ? $" reason={e.Message}" : "")); break; }
                 }
-                lock (_gate) _rewardRetry = (_independentMatchCohorts && _rewardRetry) || retry || pending;
+                lock (_gate)
+                {
+                    _rewardRetry = (_independentMatchCohorts && _rewardRetry) || retry || pending;
+                    // A whole list is stored and the worker holds more: a backlog, which players wait for at the
+                    // results screen. Ask again at once. Anything refused, unanswered or offered again keeps the pause.
+                    if (_independentMatchCohorts && !retry && pending && moved && reply.Rewards.Count >= RewardsPerReply)
+                        _nextRewardPoll = DateTime.MinValue;
+                }
             }
             finally { _rewardAcknowledgements.Release(); }
         }
