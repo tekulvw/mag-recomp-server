@@ -1336,9 +1336,13 @@ only numbers, widths and orders are recorded in source.
   - **When they are sent.** With 2.12 ability rules the engine sends squad, platoon
     and company ability state in updates of their own. Without those rules no
     ability state is sent.
-  - **Live check.** A 2.12 client has joined a Domination match with all three. Late
-    join, the deploy screen while an ability runs, and Acquisition are covered by
-    synthetic tests only.
+  - **Seen on a real 2.12 client** (Domination, a defending squad leader): the join
+    with Platoon and Company state, the command menu with its marker and cooldown,
+    Mortar Barrage with its explosions and credited kills, and Guided Artillery's
+    burst in the air 9.0 to 9.2 seconds after the call.
+  - **Not seen yet:** a late join and the deploy screen while an ability runs,
+    Acquisition, Guided Artillery's burst above a vehicle, and the other abilities.
+    Synthetic tests cover the state they send, not what the client shows.
 - **TaggedObject/frago collision.** SquadPlatoonFrago (u32 + u16) is
   constructed with TaggedObject's `0217`, while the receiver handles `0218`.
   The table splits `0217` by body length (4 bytes tag, 6 bytes frago) as a
@@ -1349,14 +1353,11 @@ only numbers, widths and orders are recorded in source.
   messages (probably `0259`/`025A`) are unverified and not in the table.
 - **Not compared.** The PluginId `0011` body and v1.0 `01FC` / 2.12 `01FD`.
 
-The live transcoder covers the infantry path. Native acceptance still needs a
-first 2.12 connect that confirms the Squad entry count, the Character bool's
-index and the 2.12 item numbering of the world's data.
-Vehicles need their open layouts resolved, and platoons and companies their
-layouts and entry counts, before they can be sent.
-
-Vehicles need their open layouts resolved, and squads, platoons and companies
-need their entry counts, first.
+The live transcoder covers the infantry path and the squad, platoon and company
+ability state. Vehicles, emplacements and turrets are switched on family by family
+("Vehicles, emplacements and turrets" above).
+Still to be confirmed on a real client: the Character bool's index and the 2.12
+item numbering of the world's data.
 
 ## MLS wallet, server status and unlocks (protocol 1793)
 

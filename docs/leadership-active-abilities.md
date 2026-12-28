@@ -175,6 +175,7 @@ and faction because 2.12 no longer separates the sides.
   limits alone.
 - A mark ends with its time or with the marked life. 2.12's own scans have no test for
   the dead; the server adds one, because it keeps a dead player's last position.
+  Whoever is down and waits for a medic, player or bot, is not dead.
 - **Precision Strike** picks the anti-air site nearest to its objective. 2.12 uses the
   point in the request, which a changed client could move to a dead site.
 - **Officers' orders** kept their numbers: 1 Sensor Sweep, 3 Blockade, 6 Signals
@@ -190,15 +191,14 @@ and faction because 2.12 no longer separates the sides.
   vehicle in reach.
 - **Menu.** On the keyboard, hold the left arrow key, choose with G and Q, and confirm
   with the left mouse button.
+- The Domination and Acquisition scripts switch the two new commands per platoon
+  with the six others.
 
 Program constants that are in no table were established from the 2.12 program, not
 taken over from v1.0: an inner damage scale of 0 means one half, gas hurts every half
 second, gas bomblets scatter over three quarters of their inner radius, the second and
 third strafing pass turn by 1.047 radians to either side, and Guided Artillery does
 10,000 damage.
-
-- The Domination and Acquisition scripts switch the two new commands per platoon
-  with the six others.
 
 The boundary to a 2.12 client translates the command number of a request and sends
 the squad, platoon and company ability state in the 2.12 layout. Without 2.12
