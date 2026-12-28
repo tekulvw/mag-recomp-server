@@ -15,6 +15,7 @@ static class RewardRefusalChecks
     public static void OlderWorker() => LeadershipProgressionChecks.RefusedRewardsOfAnOlderWorkerHoldOneMatch();
     public static void UnreadableReceipt() => LeadershipProgressionChecks.PostgresUnreadableReceiptHoldsOneMatch();
     public static void Drain() => LeadershipProgressionChecks.RewardBacklogDrainsPastRefusedRewards();
+    public static void SharedList() => LeadershipProgressionChecks.ABlockedCharacterTakesOnlyItsShareOfTheList();
     public static void FullList() => LeadershipProgressionChecks.RefusedRewardsThatFillTheListAreNamed();
 }
 
@@ -343,7 +344,25 @@ internal static partial class LeadershipProgressionChecks
             });
     }
 
-    /// <summary>The limit of what the lobby can do: the worker lists its oldest 32 rewards, so when all of them wait
+    /// <summary>Two hundred rewards wait behind a refused one, more than a list holds. A worker that shares out its
+    /// list still offers everyone else's, and they are settled without a pause.</summary>
+    public static void ABlockedCharacterTakesOnlyItsShareOfTheList() => WithRefusals(async f =>
+    {
+        f.Outbox.SharesTheList = true;
+        f.AddAlpha("synthetic-bad", "repair_units");
+        for (int i = 1; i < 200; i++) f.AddAlpha($"synthetic-alpha-{i}");
+        for (int i = 0; i < 100; i++) f.AddBravo($"synthetic-bravo-{i}");
+        NoticeRewards(f.Host);
+        foreach (int left in new[] { 284, 268, 252, 236, 220, 204, 200 })
+        {
+            Check(await SettleOnce(f.Host, f.Bridge) && f.Outbox.Count == left, $"Expected {left} rewards to be left, not {f.Outbox.Count}");
+            Check(AsksAtOnce(f.Host), $"A blocked character slowed down the others with {left} rewards left");
+        }
+        Check(await SettleOnce(f.Host, f.Bridge) && f.Outbox.Count == 200 && !AsksAtOnce(f.Host), "Only refused rewards were asked for again without a pause");
+        Check(Experience(f.Store, "bravo") == 700 && CommittedIds(f.Bridge).All(id => id.StartsWith("synthetic-bravo-")), "A reward was lost or overtook a refused one");
+    });
+
+    /// <summary>The limit of what the lobby can do: when all 32 rewards the worker lists wait
     /// for a refused one, later rewards are not seen until it is gone. That is logged, and the pause stays.</summary>
     public static void RefusedRewardsThatFillTheListAreNamed() => WithRefusals(async f =>
     {

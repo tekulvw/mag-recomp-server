@@ -64,8 +64,10 @@ falls when the database answers again. If it keeps growing although Medius
 commits other rewards, Medius does not take the oldest one, and its log says why
 every five minutes (`Gameplay reward not committed`, or `Gameplay reward
 rejected` for an unknown player). `Gameplay rewards blocked` means that all 32
-rewards the worker lists are refused: that world's later rewards are not stored
-until the cause is gone, and are lost if the worker stops first.
+rewards the worker lists are refused: that world's other rewards are not stored
+until the cause is gone, and are lost if the worker stops first. The worker
+shares out the 32 places among the players and matches that wait, so this takes
+32 of them, or nothing else waiting.
 
 ## Helm values
 
