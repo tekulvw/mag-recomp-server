@@ -632,11 +632,7 @@ impl<W: Write> Engine<W> {
                 }
                 (Some(effects), None)
             }
-            Err(
-                "reward_outbox_full"
-                | "reward_notifications_full"
-                | "hospital_rocket_publication_budget_exceeded",
-            ) => {
+            Err("reward_notifications_full" | "hospital_rocket_publication_budget_exceeded") => {
                 return Ok(Vec::new());
             }
             Err(code) => (None, Some(code)),

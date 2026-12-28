@@ -334,7 +334,7 @@ impl<W: Write> Engine<W> {
                     .encode_with_profile(self.wire_profile)
                 })
                 .transpose()?;
-            self.check_reward_capacity(&rewards)?;
+            progression::check_rewards(&rewards)?;
             self.record(json!({
                 "op":"received_bot_healing_tick","object_index":index,"generation":generation,
                 "allocation_generation":next.allocation,"world_id":next.world,"round":next.round,

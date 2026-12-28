@@ -46,6 +46,20 @@ exited are lost, as on a crash. Restart adoption logs them (`Gameplay receipt
 lost with worker incarnation`); see
 [configured world registry](configured-world-registry.md#worker-restart-adoption).
 
+**Before a rollout, check that no rewards are waiting.** After a database stall
+thousands can wait in the worker's memory, and Medius stores at most 32 a
+second: the default flush of 5 seconds saves about 160. While more than 256
+wait, the worker prints every 30 seconds
+
+    {"event":"reward_backlog","pending":...,"oldest_seconds":...,"dropped":...}
+
+and `reward_backlog_cleared` once at most 128 wait. After a `reward_backlog`
+line, wait for `reward_backlog_cleared` before you stop the worker or Medius
+(a new Medius process does not settle the old one's rewards). `oldest_seconds`
+falls when the database answers again. If it keeps growing although Medius
+commits other worlds' rewards, Medius does not take the oldest one, and its log
+says why (`Gameplay reward not committed` or `Gameplay reward rejected`).
+
 ## Helm values
 
 ```yaml

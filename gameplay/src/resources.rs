@@ -245,6 +245,7 @@ impl<W: Write> Engine<W> {
             bot_resupply: Default::default(),
             pending_rewards: Default::default(),
             reward_order: Default::default(),
+            reward_backlog: Default::default(),
             committed_rewards: Default::default(),
             committed_reward_order: Default::default(),
             active: None,
