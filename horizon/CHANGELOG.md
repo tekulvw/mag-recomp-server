@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/tekulvw/mag-recomp-server/compare/medius-v1.0.1...medius-v1.0.2) (2026-12-28)
+
+
+### Performance Improvements
+
+* **horizon:** store waiting rewards faster after a database stall ([#767](https://github.com/tekulvw/mag-recomp-server/issues/767)) ([1c3a528](https://github.com/tekulvw/mag-recomp-server/commit/1c3a5286ce6f9054d4602c596724dfcdfb93b728))
+
 ## [1.0.1](https://github.com/tekulvw/mag-recomp-server/compare/medius-v1.0.0...medius-v1.0.1) (2026-12-27)
 
 
