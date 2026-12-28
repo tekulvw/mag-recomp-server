@@ -1071,11 +1071,18 @@ namespace Server.Medius
                 // Characters with a refused reward in this list, and its match. Their later rewards of that match wait
                 // behind it, because their order counts: the fraction of a point carries over, and nothing is stored
                 // after the result. Everything else is settled, also what they earned in another match.
-                // The worker keeps the refused one, so the next list tries it again.
+                // The worker keeps the refused one, so the next list tries it again, but in a backlog, whose lists
+                // follow each other at once, only after a second.
                 var held = new HashSet<(string account, uint character, string match)>();
+                if (DateTime.UtcNow >= _nextRefusedRewardTry)
+                {
+                    _justRefusedRewards.Clear();
+                    _nextRefusedRewardTry = DateTime.UtcNow.AddSeconds(1);
+                }
                 void Hold(GameplayReward reward, Reservation owner, string reason)
                 {
                     held.Add((owner.Account, owner.CharacterId, reward.MatchId));
+                    if (!_justRefusedRewards.Add(reward.RewardId)) return;
                     LogRefusedReward(reward, owner, reason);
                 }
                 bool failed = false; bool pending = false;
@@ -1084,7 +1091,7 @@ namespace Server.Medius
                 {
                     lock (_gate) if (_disposed && _independentMatchCohorts) return;
                     if (held.Contains((owner.Account, owner.CharacterId, reward.MatchId))) continue;
-                    if (refusal != null) { Hold(reward, owner, refusal); continue; }
+                    if (refusal != null || _justRefusedRewards.Contains(reward.RewardId)) { Hold(reward, owner, refusal); continue; }
                     try
                     {
                         // Replacement reservations share the surviving round's native XP carry and result basis.
@@ -1154,6 +1161,7 @@ namespace Server.Medius
                     // longer offered. A failure, or a list with nothing to settle, keeps the pause.
                     if (_independentMatchCohorts && !failed && pending && moved && full)
                         _nextRewardPoll = DateTime.MinValue;
+                    else _justRefusedRewards.Clear();
                     if (full && !failed && settled.Count == 0) LogBlockedRewards(held.Select(entry => (entry.account, entry.character)).Distinct().Count(), unknown.Count);
                 }
             }

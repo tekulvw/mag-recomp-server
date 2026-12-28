@@ -28,6 +28,7 @@ internal static partial class LeadershipProgressionChecks
     static void NoticeRewards(LocalDmeHost host)
     {
         typeof(LocalDmeHost).GetField("_nextRewardPoll", HostInternals)!.SetValue(host, DateTime.MinValue);
+        typeof(LocalDmeHost).GetField("_nextRefusedRewardTry", HostInternals)!.SetValue(host, DateTime.MinValue);
         typeof(LocalDmeHost).GetField("_rewardRetry", HostInternals)!.SetValue(host, true);
     }
     static async Task<JsonObject> JoinFor(LocalDmeHost host, FixtureBridge bridge, LocalCharacterStore store, string account)

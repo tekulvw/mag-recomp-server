@@ -16,6 +16,7 @@ static class RewardRefusalChecks
     public static void UnreadableReceipt() => LeadershipProgressionChecks.PostgresUnreadableReceiptHoldsOneMatch();
     public static void Drain() => LeadershipProgressionChecks.RewardBacklogDrainsPastRefusedRewards();
     public static void SharedList() => LeadershipProgressionChecks.ABlockedCharacterTakesOnlyItsShareOfTheList();
+    public static void ManyBlocked() => LeadershipProgressionChecks.RefusedRewardsAreNotTriedAtTheSpeedOfABacklog();
     public static void FullList() => LeadershipProgressionChecks.RefusedRewardsThatFillTheListAreNamed();
 }
 
@@ -361,6 +362,38 @@ internal static partial class LeadershipProgressionChecks
         Check(await SettleOnce(f.Host, f.Bridge) && f.Outbox.Count == 200 && !AsksAtOnce(f.Host), "Only refused rewards were asked for again without a pause");
         Check(Experience(f.Store, "bravo") == 700 && CommittedIds(f.Bridge).All(id => id.StartsWith("synthetic-bravo-")), "A reward was lost or overtook a refused one");
     });
+
+    /// <summary>A backlog is asked for ten times a second. Behind 31 blocked matches, each on its own place of the
+    /// list, that must not try the same 31 rewards against the database every time.</summary>
+    public static void RefusedRewardsAreNotTriedAtTheSpeedOfABacklog() => WithRefusals(async f =>
+    {
+        f.Outbox.SharesTheList = true;
+        for (int i = 0; i < 31; i++) f.Outbox.Add(f.Alpha, "alpha", f.AlphaId, $"synthetic-bad-{i}", match: $"synthetic-match-1{i:00}");
+        for (int i = 0; i < 20; i++) f.AddBravo($"synthetic-bravo-{i}");
+        int refused = 0;
+        f.Committer.Fails = contents =>
+        {
+            if (!contents.Contains("synthetic-bad-")) return null;
+            Interlocked.Increment(ref refused);
+            return new InvalidDataException("Synthetic damaged row");
+        };
+        NoticeRewards(f.Host);
+        for (int left = 50; left >= 31; left--)
+        {
+            Check(await SettleOnce(f.Host, f.Bridge) && f.Outbox.Count == left, $"Expected {left} rewards to be left, not {f.Outbox.Count}");
+            WaitWithRefusals(f.Host);
+        }
+        Check(refused == 31, $"31 refused rewards were tried {refused} times while 20 others were stored");
+        // After a second they are tried again, and stored once that works.
+        await f.Settle();
+        Check(refused == 62 && f.Outbox.Count == 31, "The refused rewards were not tried again after a second");
+        f.Committer.Fails = null;
+        await f.Settle();
+        Check(f.Outbox.Count == 0, "The refused rewards were not stored once that was possible");
+    });
+    /// <summary>Keeps the second in which refused rewards are not tried again from ending, however slow the test is.</summary>
+    static void WaitWithRefusals(LocalDmeHost host) =>
+        typeof(LocalDmeHost).GetField("_nextRefusedRewardTry", HostInternals)!.SetValue(host, DateTime.MaxValue);
 
     /// <summary>The limit of what the lobby can do: when all 32 rewards the worker lists wait
     /// for a refused one, later rewards are not seen until it is gone. That is logged, and the pause stays.</summary>
