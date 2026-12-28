@@ -1520,7 +1520,8 @@ mod tests {
     fn home_page(v212: AnnounceV212) -> String {
         let status =
             crate::status::StatusService::new(Vec::new(), std::time::Duration::from_secs(15));
-        let view = status.view(OffsetDateTime::now_utc(), false);
+        // A fixed time: the page prints it, and a clock at 32.123 s reads as "2.12".
+        let view = status.view(OffsetDateTime::UNIX_EPOCH, false);
         HomePage {
             nav_csrf: None,
             player_name: None,
