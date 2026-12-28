@@ -80,8 +80,8 @@ impl HeadStart {
 #[derive(Default)]
 pub(super) struct Apcs {
     head_starts: BTreeMap<u16, HeadStart>,
-    /// The posts bots have driven to last. They don't get in again for those.
-    reached: BTreeMap<u16, (Key, Goal)>,
+    /// The posts bots have driven to last, and where that has ended.
+    reached: BTreeMap<u16, (Key, Goal, CharacterPosition)>,
     /// The APC the next round of calls begins with.
     first: u16,
 }
@@ -297,8 +297,20 @@ impl<W: Write> Engine<W> {
     /// Whether the crew of an APC would have nothing to do with it now: it is
     /// where this goal is, or bots have given it up.
     pub(super) fn is_done_with(&mut self, vehicle: Key, goal: Goal, now: Duration) -> bool {
+        self.is_there(vehicle, goal) || self.is_left(vehicle, goal, now)
+    }
+
+    /// Whether bots have driven an APC to this goal and it still stands about
+    /// there. They don't get in again for that. A player may have driven it away
+    /// since. Bots drive it there again once that is worth it at all: each ride
+    /// takes it [`WORTH_M`] on or more, wherever on the road the last one ended.
+    fn is_there(&self, vehicle: Key, goal: Goal) -> bool {
         let reached = self.bot_vehicles.apcs.reached.get(&vehicle.index);
-        reached == Some(&(vehicle, goal)) || self.is_left(vehicle, goal, now)
+        reached.is_some_and(|&(its, last, end)| {
+            let current = self.current(vehicle);
+            (its, last) == (vehicle, goal)
+                && current.is_none_or(|current| apart(current.pose.position, end) < WORTH_M)
+        })
     }
 
     /// Whether some road to `goal` can be got onto from where the vehicle
@@ -359,12 +371,10 @@ impl<W: Write> Engine<W> {
     /// Whether somebody drives a vehicle or is about to. Those left in an APC that
     /// is where it was to go aren't.
     pub(super) fn is_driven(&self, vehicle: u16) -> bool {
-        let Vehicles { crews, apcs, .. } = &self.bot_vehicles;
-        let leaves = |crew: &VehicleCrew| {
-            crew.wanted && apcs.reached.get(&vehicle) != Some(&(crew.vehicle, crew.goal))
-        };
+        let crew = self.bot_vehicles.crews.get(&vehicle);
+        let leaves = |crew: &VehicleCrew| crew.wanted && !self.is_there(crew.vehicle, crew.goal);
         self.bot_vehicles.drives(vehicle)
-            || crews.get(&vehicle).is_some_and(leaves)
+            || crew.is_some_and(leaves)
             || self
                 .ground_occupants(vehicle, Count::PlayersOnly)
                 .next()
@@ -391,7 +401,7 @@ impl<W: Write> Engine<W> {
         // The next APC may have the number and the generation of a lost one.
         let is_there = |vehicle: u16| apcs.iter().find(|(key, _)| key.index == vehicle);
         let mut noted = std::mem::take(&mut self.bot_vehicles.apcs);
-        noted.reached.retain(|&vehicle, (key, _)| {
+        noted.reached.retain(|&vehicle, (key, ..)| {
             is_there(vehicle).is_some_and(|(current, _)| current == key)
         });
         noted.head_starts.retain(|&vehicle, start| {
@@ -549,11 +559,8 @@ impl<W: Write> Engine<W> {
         let number = squad.index;
         squad.off |= drives;
         self.stop_behind_arrived(index, now);
-        if !drives && squad.leaves.is_none() {
-            let reached = self.bot_vehicles.apcs.reached.get(&index);
-            if reached == Some(&(crew.vehicle, crew.goal)) {
-                return self.stay_at_post(crew, looks, now, wall).map(Some);
-            }
+        if !drives && squad.leaves.is_none() && self.is_there(crew.vehicle, crew.goal) {
+            return self.stay_at_post(crew, looks, now, wall).map(Some);
         }
         if !drives
             && let Some(reason) = self.advance_call(crew, now, wall)?
@@ -784,9 +791,10 @@ impl<W: Write> Engine<W> {
 
     /// A trip has come to the end of its road.
     pub(super) fn note_post_reached(&mut self, vehicle: Key, route: &Route) {
-        if is_a_squads(route.goal) {
+        let end = self.current(vehicle).map(|current| current.pose.position);
+        if let Some(end) = end.filter(|_| is_a_squads(route.goal)) {
             let reached = &mut self.bot_vehicles.apcs.reached;
-            reached.insert(vehicle.index, (vehicle, route.goal));
+            reached.insert(vehicle.index, (vehicle, route.goal, end));
         }
     }
 }

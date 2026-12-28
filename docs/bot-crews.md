@@ -674,8 +674,10 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
     the rest of its walk. If it is at the wheel by then, it drives off without you.
   - If it dies, cannot get there or is lost on the way with the APC, the next one is called
     20 seconds later at the earliest. After a finished ride your 10 seconds are enough.
-  - At the end of the road it gets out like any crew. Nobody drives you on until the squad has
-    somewhere else to go.
+  - At the end of the road it gets out like any crew. Nobody drives you on from there until the squad
+    has somewhere else to go. If you drive the APC at least 60 m away from where it arrived, all of
+    this begins again: wait in it off the wheel, and the next bot drives you to the end of the road once
+    more. The wheel stays yours for the usual 20 seconds after you have driven.
 - **No crew drives you out of a fight**, whether you called it or it came by itself. While a player
   of the squad is at the gun and fights, the bots get in, but the APC does not make its first start.
   **(not confirmed)** in a real game.
@@ -690,7 +692,10 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   the next waits up to 40 seconds instead of 30 before its bots get out.
 - **At the end of the road everybody but the gunner gets out** and goes on to the post. An APC that
   comes to another one parked within the last 45 m has arrived too. The gunner stays until there
-  has been nobody to shoot at for 60 seconds, or the squad works on another post.
+  has been nobody to shoot at for 60 seconds, or the squad works on another post. No bot of the squad
+  gets into an APC that has arrived to go to the same place again, also not by another road, until a
+  player has driven it at least 60 m away, as the crow flies. After that the rules above decide as
+  for any APC that stands. A few metres, or a look at the wheel, change nothing.
 - **A gunner left alone on the way drives.** If the driver is gone and no other bot is aboard or on
   its way, the gunner takes the wheel after 5 seconds.
 - **The squad's post changes on the way.** Whenever a post changes hands, all squads are given

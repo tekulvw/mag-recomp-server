@@ -1090,17 +1090,19 @@ fn send_report(
     dispatch(engine, &wire, ms).unwrap();
 }
 
-/// The player at the wheel really drives it, so many metres at 9 m/s. The time
-/// then. One who was only put there takes the wheel first.
+/// The player at the wheel really drives it, so many metres at 9 m/s, back if
+/// there are less than none. The time then. One who was only put there takes the
+/// wheel first.
 fn drives_off(engine: &mut World, vehicle: u16, metres: f32, from: u64) -> u64 {
     let runtime = engine.ground_runtime.as_mut().unwrap();
     if runtime.get(vehicle).unwrap().wheel_taken_ms().is_none() {
         runtime.begin_driver(vehicle, from).unwrap();
     }
-    let reports = (metres / 0.4375).round() as u64;
+    let reports = (metres.abs() / 0.4375).round() as u64;
+    let step = 0.4375_f32.copysign(metres);
     for n in 1..=reports {
-        let throttle = (n == 1).then_some(-1.);
-        report(engine, vehicle, 0.4375, throttle, from + 50 * n);
+        let throttle = (n == 1).then_some(-metres.signum());
+        report(engine, vehicle, step, throttle, from + 50 * n);
     }
     from + 50 * reports
 }

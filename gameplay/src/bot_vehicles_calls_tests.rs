@@ -13,6 +13,8 @@ use crate::{
 mod back_first;
 #[path = "bot_vehicles_boarding_tests.rs"]
 mod boarding;
+#[path = "bot_vehicles_driven_back_tests.rs"]
+mod driven_back;
 
 /// 105 m and more from the APC, the nearest first, and 35 m and less from the
 /// post, but none at it.
