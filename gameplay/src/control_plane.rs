@@ -8,6 +8,8 @@ use crate::*;
 use std::collections::BTreeSet;
 
 pub const CAPABILITY: &str = "control_plane_rebind_v1";
+/// Dropped rewards in one journal row, about 120 KB.
+const REWARDS_PER_ROW: usize = 256;
 
 /// Horizon sends 16 to 64 characters of `[A-Za-z0-9_-]`.
 pub fn valid_control_plane(id: &str) -> bool {
@@ -51,7 +53,7 @@ impl<W: Write> Engine<W> {
         let rewards: Vec<&progression::RewardEvent> = self
             .reward_order
             .iter()
-            .filter_map(|id| self.pending_rewards.get(id))
+            .filter_map(|(id, _)| self.pending_rewards.get(id))
             .collect();
         let selections: Vec<&loadout_selection::CommittedLoadoutSelection> = self
             .active
@@ -90,20 +92,32 @@ impl<W: Write> Engine<W> {
             "dropped_rewards":rewards.len(),"dropped_loadout_selections":selections.len(),
             "match_terminal":self.match_terminal.is_some()});
         // The journal keeps every dropped receipt for audit; nothing replays it.
+        // A stalled database can leave thousands, too many for one row.
+        let mut rows = rewards
+            .chunks(REWARDS_PER_ROW)
+            .map(|chunk| json!(chunk))
+            .collect::<Vec<_>>()
+            .into_iter();
+        let first = rows.next().unwrap_or_else(|| json!([]));
         let mut record = summary.clone();
         record["op"] = json!("control_plane_rebound");
         record["reservation_ids"] = json!(live.iter().chain(&results).collect::<Vec<_>>());
-        record["rewards"] = json!(rewards);
+        record["rewards"] = first;
         record["loadout_selections"] = json!(selections);
         self.record(record, wall)?;
+        for rewards in rows {
+            self.record(
+                json!({"op":"control_plane_dropped_rewards","world_id":world_id,"rewards":rewards}),
+                wall,
+            )?;
+        }
 
         self.expire_world_peers_with(now, wall, &live)?;
         for id in &results {
             self.retire_reservation_id(id);
         }
         self.results_cohorts.clear();
-        self.pending_rewards.clear();
-        self.reward_order.clear();
+        self.drop_pending_rewards();
         self.retired_loadout_selections.clear();
         if let Some(terminal) = &mut self.match_terminal {
             terminal.world_id = world_id;

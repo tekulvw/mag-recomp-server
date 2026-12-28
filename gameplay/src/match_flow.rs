@@ -372,9 +372,9 @@ impl<W: Write> Engine<W> {
             None
         };
         if notice.is_some() {
-            self.check_terminal_reward_capacity(&rewards)?;
+            progression::check_terminal_rewards(&rewards)?;
         } else {
-            self.check_reward_capacity(&rewards)?;
+            progression::check_rewards(&rewards)?;
         }
         let changed = self.round.scores != next.scores
             || !effects.is_empty()

@@ -2679,35 +2679,18 @@ fn rocket_assist_batch_settles_each_victim_and_fences_stale_candidates() {
             .err(),
         Some("stale_hospital_rocket_character_source"),
     );
-    let recipient =
-        progression::RewardRecipient::from_active(&engine.peers["synthetic-reservation-0002"])
-            .unwrap();
-    engine.commit_rewards(
-        (0..progression::MAX_PENDING_REWARDS - 1)
-            .map(|id| {
-                recipient.event(
-                    format!("outbox-seed-{id}"),
-                    progression::RewardKind::EnemyKilled,
-                    1,
-                )
-            })
-            .collect(),
-    );
+    // A queue that is almost full neither refuses the rocket nor changes.
     let revision = engine.firearm_assists.revision();
-    assert_eq!(
-        engine
-            .prepare_rocket_character_effects(&killer, &lethal, &native, now)
-            .err(),
-        Some("reward_outbox_full")
-    );
+    let waiting = reward_outbox::MAX_PENDING_REWARDS - 1;
+    reward_outbox::tests::stall(&mut engine, waiting);
+    engine
+        .prepare_rocket_character_effects(&killer, &lethal, &native, now)
+        .unwrap();
     assert_eq!(engine.firearm_assists.revision(), revision);
     assert_eq!(mixed_frag_assist_count(&engine), 0);
     assert!(engine.peers["synthetic-reservation-0000"].life.is_alive());
     assert!(engine.peers["synthetic-reservation-0003"].life.is_alive());
-    assert_eq!(
-        engine.pending_rewards.len(),
-        progression::MAX_PENDING_REWARDS - 1
-    );
+    assert_eq!(engine.pending_rewards.len(), waiting);
     engine.pending_rewards.clear();
     engine.reward_order.clear();
     let candidate = engine
