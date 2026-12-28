@@ -960,6 +960,10 @@
             "retentionSeconds": {
               "type": ["integer", "null"],
               "minimum": 1
+            },
+            "maxTotalBytes": {
+              "type": ["integer", "null"],
+              "minimum": 131072
             }
           }
         }

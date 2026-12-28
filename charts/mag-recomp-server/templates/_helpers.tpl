@@ -105,7 +105,24 @@ exec:
 {{- if and $rotation.retentionSeconds (not $rotation.segmentBytes) -}}
 {{- fail "logs.rotation.retentionSeconds requires logs.rotation.segmentBytes" -}}
 {{- end -}}
-{{- $managed := list "--bot-names" "--application-id" "--bind" "--log" "--log-segment-bytes" "--log-retention-s" "--item-catalog" "--spawn-catalog" "--wire-profiles" "--skill-catalog" "--validate-catalogs" "--initial-spawn-delay-ms" "--drain-seconds" "--receipt-flush-seconds" -}}
+{{- if $rotation.maxTotalBytes -}}
+{{- $cap := int64 $rotation.maxTotalBytes -}}
+{{- if not $rotation.segmentBytes -}}
+{{- fail "logs.rotation.maxTotalBytes requires logs.rotation.segmentBytes" -}}
+{{- end -}}
+{{- if lt $cap (mul 2 (int64 $rotation.segmentBytes)) -}}
+{{- fail "logs.rotation.maxTotalBytes must be at least twice logs.rotation.segmentBytes" -}}
+{{- end -}}
+{{- /* Whole-number quantities only; others (1.5Gi) are left to the operator. */ -}}
+{{- $units := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 -}}
+{{- if regexMatch "^[0-9]+(k|M|G|Ki|Mi|Gi)?$" .Values.logs.sizeLimit -}}
+{{- $limit := mul (regexFind "^[0-9]+" .Values.logs.sizeLimit | int64) (get $units (regexFind "[A-Za-z]*$" .Values.logs.sizeLimit)) -}}
+{{- if gt (add $cap (mul 2 (int64 $rotation.segmentBytes))) $limit -}}
+{{- fail (printf "logs.rotation.maxTotalBytes (%d) must be at least two segments below logs.sizeLimit (%s)" $cap .Values.logs.sizeLimit) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $managed := list "--bot-names" "--application-id" "--bind" "--log" "--log-segment-bytes" "--log-retention-s" "--log-max-total-bytes" "--log-earlier-runs" "--item-catalog" "--spawn-catalog" "--wire-profiles" "--skill-catalog" "--validate-catalogs" "--initial-spawn-delay-ms" "--drain-seconds" "--receipt-flush-seconds" -}}
 {{- if $retail -}}
 {{- $managed = concat $managed (list "--character-blast-rules" "--bootstrap-loadouts" "--retail-combat-metadata" "--retail-armory-catalog" "--fall-damage-rules" "--structure-catalog" "--bunker-catalog" "--bunker-exit-policy") -}}
 {{- end -}}

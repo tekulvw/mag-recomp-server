@@ -62,8 +62,38 @@ is created new; existing files are never overwritten. `--log-retention-s
 SECONDS` additionally deletes closed segments once they have been closed that
 long; the active segment is never deleted. Sequence numbers continue across
 segments, so retention gaps are visible. Retention bounds disk use by age, not
-size: choose it so the expected log rate over that period fits the log volume.
-Both flags are rejected with `--validate-catalogs` and `--collision-query`.
+size: a full 256-player world can write about 30 MiB a minute.
+
+`--log-max-total-bytes BYTES` (at least two segments) bounds it by size, with or
+without retention. One cap covers the event log and tick telemetry together,
+whichever directories they are in. It is a last resort: only when the next record
+would take the total past the cap, closed segments of either log are deleted,
+oldest first, and stderr reports each one as
+`{"event":"log_removed_by_size_cap","file":PATH,"bytes":N}`. The active segments
+count but are never deleted. Only a single record larger than a segment, or files
+that cannot be deleted, can take the total past the cap. The cap counts file
+sizes; keep it at least two segments below the volume's limit, because file
+systems may allocate space ahead of a file that is being written.
+
+`--log-earlier-runs PREFIX` (an absolute path; needs the cap) also counts what
+earlier runs left on the same volume. With `--log-earlier-runs /logs/run.`, each
+directory `/logs/run.*` other than this run's own is an earlier run. The regular
+files directly inside count towards the cap from startup and are deleted before
+any segment of this run, oldest first, so the end of the previous run is kept as
+long as it fits. Retention does not apply to them. Emptied run directories are
+removed; symbolic links are not followed, and nothing else is touched. The prefix
+must end in the start of a directory name, not in `/`. Whatever cannot be read,
+including a missing parent directory of the prefix, is reported on stderr as
+`log_earlier_run_skipped` and left alone. Skipped files are not counted, so the
+volume can then hold more than the cap. Do not point the prefix at the
+directories of another running worker.
+
+A closed segment that cannot be deleted, by retention or by the cap, never stops
+gameplay. Stderr reports it once as `log_removal_failed`; it stays counted, the
+cap deletes the next oldest file instead, and the deletion is tried again
+whenever a log closes a segment.
+
+These flags are rejected with `--validate-catalogs` and `--collision-query`.
 
 A served worker writes the event log from its own thread, so a slow disk never
 holds the world lock that ticks and bridge requests share. Up to 32 MiB of
