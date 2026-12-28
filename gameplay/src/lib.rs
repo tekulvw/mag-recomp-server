@@ -97,6 +97,7 @@ mod death_notifications;
 #[cfg(test)]
 mod death_wire_tests;
 mod development_bot_movement;
+mod direct_replies;
 pub mod domination_callbacks;
 pub mod domination_control;
 pub mod domination_fsp;
@@ -1375,6 +1376,9 @@ struct Active {
     damage_commands: std::collections::BTreeMap<String, (u32, damage::ResolvedDamage)>,
     replication_history: Vec<Vec<u8>>,
     outbound_sequence: u32,
+    /// Direct messages that did not fit in the bridge reply they were made for;
+    /// see `direct_replies`. They go out before `pending_shared`.
+    pending_direct: std::collections::VecDeque<Vec<u8>>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
     /// Successfully recorded FIFO frames consumed by this reservation.
     shared_frames_drained: u64,
