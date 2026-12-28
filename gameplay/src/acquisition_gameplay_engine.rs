@@ -1091,6 +1091,10 @@ impl<W: Write> Engine<W> {
                 // replicated health batch. Keep that timer with its world.
                 self.objective_world = Some(world);
             }
+            // A shell on bare ground and a scan of empty slots publish nothing,
+            // yet both advance their ability. Without this a bombardment would
+            // repeat its first miss and a scan would never reach other slots.
+            self.active_abilities = characters.into_active_abilities();
             return Ok(vec![]);
         }
         // Squad orders follow objective state. A tick that only moved ground,
