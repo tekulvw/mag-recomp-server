@@ -111,9 +111,16 @@ internal static class Ids212PostLoginChecks
             // The bootstrap profile loads no skill catalog: respec is a bare refusal bit.
             Check(Answer(new MagRetailSkillRespecRequest(), 0x026d) is MagRetailSkillRespecResponse {Success: false} &&
                 mls.StorageStatus == "skill-catalog-unavailable", "Respec not refused: " + mls.StorageStatus);
-            // Nominations commit silently, as under 1740.
-            Check(mls.HandleMany(Envelope(Wire(new MagRetailNominationsUpdate {Nominations = 3}), 1), now).Count == 0 &&
-                store.ReadForAccount("synthetic212").Single().Leadership?.Nominations == 3, "Nominations not saved: " + mls.StorageStatus);
+            // A 2.12 client sends a choice only when it differs from the record it holds, and only a new
+            // record changes that one. Untick, tick and untick must each come back.
+            foreach (byte bits in new byte[] {3, 0, 1, 1, 0})
+                Check(Answer(new MagRetailNominationsUpdate {Nominations = bits}, 0x0267) is MagCharacterRecordNotification {Record: var held} &&
+                    held.LeadershipNominations == bits && held.AccountId == character.Id && held.Name == character.ToRecord().Name &&
+                    store.ReadForAccount("synthetic212").Single().Leadership?.Nominations == bits,
+                    "Saved nominations not returned: " + mls.StorageStatus);
+            // Refused bits change nothing, so the client's record is still right.
+            Check(mls.HandleMany(Envelope(Wire(new MagRetailNominationsUpdate {Nominations = 9}), 1), now).Count == 0 &&
+                store.ReadForAccount("synthetic212").Single().Leadership?.Nominations == 0, "Refused nominations answered: " + mls.StorageStatus);
             registry.Release("synthetic-ids-212");
         }
         finally
