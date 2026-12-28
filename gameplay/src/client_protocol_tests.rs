@@ -297,6 +297,33 @@ fn a_212_world_records_whether_bots_start_at_their_apc_only_with_apc_crews() {
 }
 
 #[test]
+fn a_212_world_records_the_timings_of_bots_that_drive_only_with_them() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    for (crews, told) in [
+        (None, [None, None]),
+        (Some("turrets"), [None, None]),
+        (Some("escorts"), [Some(json!(150)), Some(json!(100))]),
+        (Some("apcs"), [Some(json!(150)), Some(json!(100))]),
+    ] {
+        let mut engine = engine();
+        let config = LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .and_then(|config| config.with_bot_crews(crews))
+            .unwrap();
+        engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
+        engine.vehicle_collision_rules = crate::spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::vehicle_collision::scene(2, 400).vehicle_collision_rules;
+        assert!(configure(&mut engine, Some(1793)).ok);
+        let configured = &records(&engine, "match_configured")[0];
+        let named = ["v212_vehicle_follow_ms", "wheel_pause_ms"];
+        assert_eq!(
+            named.map(|name| configured.get(name).cloned()),
+            told,
+            "{crews:?}"
+        );
+    }
+}
+
+#[test]
 fn a_212_world_joins_through_the_live_transcoder() {
     use crate::protocol_v212::{OptIn, first_match};
     let opt_in = OptIn::from_value(Some("1")).unwrap();
@@ -308,8 +335,6 @@ fn a_212_world_joins_through_the_live_transcoder() {
     let logged = records(&engine, "match_configured");
     assert_eq!(logged[0]["protocol"], 1793);
     assert_eq!(logged[0]["v212_squad_entries"], 1);
-    assert_eq!(logged[0]["v212_vehicle_follow_ms"], 150);
-    assert_eq!(logged[0]["wheel_pause_ms"], 100);
     reserve(&mut engine, 0);
     reserve(&mut engine, 1);
     // The world now expects 1793 and refuses 1740.

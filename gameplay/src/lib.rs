@@ -3400,8 +3400,10 @@ impl<W: Write> Engine<W> {
                     });
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
-                    configured["v212_vehicle_follow_ms"] = json!(config.vehicle_follow_ms);
-                    configured["wheel_pause_ms"] = json!(config.wheel_pause_ms);
+                    if config.bot_crews.vehicles() {
+                        configured["v212_vehicle_follow_ms"] = json!(config.vehicle_follow_ms);
+                        configured["wheel_pause_ms"] = json!(config.wheel_pause_ms);
+                    }
                     configured["v212_ground_rotation"] =
                         json!(config.indices.vehicles().ground_rotation());
                     configured["v212_dev_acq_capture_ms"] = json!(config.dev.acq_capture_ms);
