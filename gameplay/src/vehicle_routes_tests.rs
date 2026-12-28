@@ -142,7 +142,7 @@ fn a_bad_document_is_refused() {
             );
         }
     };
-    let cases: [(&str, &str, Edit); 25] = [
+    let cases: [(&str, &str, Edit); 27] = [
         ("unknown field", "unknown field", |v| v["extra"] = json!(1)),
         ("unknown route field", "unknown field", |v| {
             v["routes"][0]["width"] = json!(1);
@@ -199,6 +199,12 @@ fn a_bad_document_is_refused() {
         }),
         ("a length below zero", "invalid_vehicle_route", |v| {
             v["routes"][0]["half_extents"] = json!([1.5, -3.5]);
+        }),
+        ("wider than any vehicle", "invalid_vehicle_route", |v| {
+            v["routes"][0]["half_extents"] = json!([10.1, 3.5]);
+        }),
+        ("longer than any vehicle", "invalid_vehicle_route", |v| {
+            v["routes"][0]["half_extents"] = json!([1.5, 1e6]);
         }),
         ("a need twice", "invalid_vehicle_route", |v| {
             v["routes"][0]["needs"] =

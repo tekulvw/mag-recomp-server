@@ -19,6 +19,9 @@ pub const FORMAT: &str = "mag_vehicle_routes";
 const SOURCE_SET: &str = "retail-v2.12";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const WORLD_SIDE: f64 = 2048.;
+/// No vehicle is longer than twice this. What is laid out for a road grows with
+/// it.
+const MAX_HALF_EXTENT_M: f64 = 10.;
 /// How far apart two points that follow each other may be, in metres.
 const STEP: std::ops::RangeInclusive<f64> = 0.5..=5.;
 /// How far from its vehicle's place a road may begin, on the ground plane.
@@ -139,7 +142,7 @@ impl Row {
             || !self
                 .half_extents
                 .iter()
-                .all(|half| half.is_finite() && *half > 0.)
+                .all(|half| *half > 0. && *half <= MAX_HALF_EXTENT_M)
             || !self.needs.iter().all(|need| needed.insert(need.objective))
             || !self.parked.iter().all(|&vehicle| round.insert(vehicle))
             || self.goal == Goal::Aside && (self.kind != VehicleKind::Apc || !self.needs.is_empty())
