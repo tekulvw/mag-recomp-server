@@ -184,7 +184,7 @@ pub struct ObjectivePolicy {
     pub(super) candidate_checks_per_tick: usize,
     pub(super) route_queries_per_tick: usize,
     fresh_route_share: usize,
-    retry_ms: Vec<u64>,
+    pub(super) retry_ms: Vec<u64>,
     stall_ms: u64,
     reservation_spacing_m: f64,
     pub(super) arrival_m: f64,

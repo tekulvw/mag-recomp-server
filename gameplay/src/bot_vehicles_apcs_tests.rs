@@ -1324,11 +1324,11 @@ fn whole_world(
     (sent, rows.collect(), places)
 }
 
-/// Leaves out how long the machine took.
+/// Leaves out how long the machine took, and how often that was too long.
 fn without_timings(row: &mut Value) {
     match row {
         Value::Object(fields) => {
-            fields.retain(|name, _| !name.ends_with("_us"));
+            fields.retain(|name, _| !name.ends_with("_us") && name != "slow_ticks_over_2ms");
             fields.values_mut().for_each(without_timings);
         }
         Value::Array(rows) => rows.iter_mut().for_each(without_timings),
@@ -1354,9 +1354,12 @@ fn without_crews_a_whole_world_sends_records_and_does_the_same() {
             same.0 == base.0,
             "{crews:?} {prepared} {timings:?}: packets"
         );
+        let other = same.1.iter().zip(&base.1).find(|(same, base)| same != base);
         assert!(
             same.1 == base.1,
-            "{crews:?} {prepared} {timings:?}: records"
+            "{crews:?} {prepared} {timings:?}: {} and {} records, first {other:?}",
+            same.1.len(),
+            base.1.len()
         );
         assert!(same.2 == base.2, "{crews:?} {prepared} {timings:?}: places");
     }

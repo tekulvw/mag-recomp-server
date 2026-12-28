@@ -449,9 +449,11 @@ fn a_search_ends_once_no_way_is_short_enough() {
 
 #[test]
 fn a_way_round_a_structure_counts_and_ends_the_work_too() {
-    // A wall inside the floor, from its edge to beyond its middle.
+    // A wall inside the floor, from its edge to 6 m beside the way. The way
+    // round is looked for up to 8 m beside a leg, and where the legs' corners are
+    // depends on how the machine rounds: farther out it is found on some only.
     let mesh = strip(QUERY_NODE_LIMIT);
-    let (x, z) = ([40.5, 40.9], [0., 15.]);
+    let (x, z) = ([40.5, 40.9], [0., 9.]);
     let corners: Vec<Point> = [0., 3.]
         .into_iter()
         .flat_map(|y| {
@@ -470,14 +472,14 @@ fn a_way_round_a_structure_counts_and_ends_the_work_too() {
     stand(&mesh, &corners, &sides.collect::<Vec<_>>());
     let way = [[30., 0., 3.], [52., 0., 3.]];
     let free = mesh.route(way[0], way[1], 0.5).unwrap();
-    assert!(free.waypoints.iter().any(|at| at[2] > 15.), "{free:?}");
+    assert!(free.waypoints.iter().any(|at| at[2] > 9.), "{free:?}");
     let [(_, all), (within, _)] = both(&mesh, way, free.length_m);
     same(&free, &within.unwrap());
     // The corners of the corridor alone would do; the way round the wall does not.
     let [_, (just, _)] = both(&mesh, way, free.length_m - 0.001);
     assert_eq!(just.unwrap_err(), Error(TOO_LONG));
     // Too long without the way round: none is looked for.
-    let [_, (limited, few)] = both(&mesh, way, 36.);
+    let [_, (limited, few)] = both(&mesh, way, 23.);
     assert_eq!(limited.unwrap_err(), Error(TOO_LONG));
     assert!(2 * few < all, "{few} of {all} nodes");
 }

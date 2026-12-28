@@ -704,6 +704,12 @@ fn behind_a_gate(with_job: bool) -> Engine<Vec<u8>> {
         (1, 17, 94., 90.),
     ];
     let mut e = on_road_with(&slots);
+    // The clock of the machine is to decide nothing: a search for a way that is
+    // shut takes a slow one longer than the planner has in a tick.
+    let config = e.bot_registry.config.as_mut().unwrap();
+    let policy = config.objective_policy.as_mut().unwrap();
+    policy.planning_slice_us = u64::MAX;
+    policy.wave_planning_slice_us = u64::MAX;
     if !with_job {
         // Its lane's objective is beyond the gate as well.
         e.bot_registry.director.breach.jobs = Jobs::default();
@@ -803,13 +809,17 @@ fn supporters_wait_before_a_standing_gate_and_go_on_once_it_is_open() {
     let tasks = records(&e, "bot_objective_task");
     let mut own = tasks.iter().filter(|r| r["squad_index"] == 0);
     assert!(own.all(|r| r["attempt"] == 0), "{tasks:?}");
-    // One tick finds the way shut, the bot's next turn where it ends.
+    // One tick finds the way shut, the bot's next turn where it ends. That comes
+    // after the first pause; then one bot a tick has its way looked for.
     let failed = failed_searches(&e);
     assert_eq!(failed.len(), 2, "no trying again");
+    let policy = e.bot_registry.config.as_ref().unwrap();
+    let pause = policy.objective_policy.as_ref().unwrap().retry_ms[0];
+    let turn = pause..=pause + 50 * e.bot_registry.bots.len() as u64;
     for (bot, ms) in waits.iter().map(when) {
         let mut own = failed.iter().filter(|f| f.0 == bot);
         let since = ms - own.next().expect("failed first").1;
-        assert!((50..=200).contains(&since), "{failed:?} {waits:?}");
+        assert!(turn.contains(&since), "{failed:?} {waits:?}");
     }
     // The squad without the job has its place beyond the gate too, and goes on
     // to the next one instead of waiting.
