@@ -37,8 +37,8 @@ counted ([Measurements](#measurements)). A 2.12 client has seen the main cases i
 games.
 
 **What a real game has shown:** one 2.12 client, on test servers, between 2026-12-25 and
-2026-12-28. **All of it was seen with earlier builds.** The present one, with the latest
-fixes and the merge of `main`, has not been run with a real client yet.
+2026-12-28. The last game, in Domination, ran the present bot code together with the tactical
+abilities and the other open fixes. All other games ran earlier builds.
 
 - **Guns, in Acquisition:** a defender took the gun from a bot and gave it back. The
   test-only placement file had put the bot there
@@ -48,7 +48,13 @@ fixes and the merge of `main`, has not been run with a real client yet.
 - **Escorts, in Acquisition:** bots captured one, crewed it, waited until a barrier was
   broken, drove 632 m and delivered it. They also delivered one the player had captured.
 - **APCs, in Domination:** bots drove their squads' APCs to the end of the road, and came
-  to drive the player who waited in one.
+  to drive the player who waited in one. In the last game that player sat in the back from the
+  start of the match and was driven off after 69 seconds: the first minute is the squad's own.
+- **An APC the player left beside its road, in Domination:** a bot had the wheel 1 to 3 seconds
+  after the player got out, at two places, and brought it to the end of the road. With most of
+  the squad dead it took 35 seconds until one was near enough. Seen from the roadside, the APC
+  passed without a jump, and it stopped for a second for a teammate on the road. The placement
+  file had put the APC at those places.
 - **APCs, in Interdiction:** bots drove 680 m with the player aboard, who also took the
   wheel at full speed. A test aid started these rides.
 
@@ -508,6 +514,7 @@ and Domination into their squad's APC
 APC only to clear it off an Escort's road. The test-only placement file can put them in either.
 This is what the server does with a bot in a vehicle. A bot at the wheel, the player taking the
 wheel from inside and from outside, and the bot moving to the back for it worked in a real game
+**(seen)**. So did coming for an APC left beside its road, and waiting for a teammate on it
 **(seen)**. The rest has synthetic tests and headless runs on real maps **(not confirmed)**.
 
 - **Trucks are for players.** Bots neither drive a [motor-pool
