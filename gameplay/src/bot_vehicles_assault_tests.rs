@@ -586,7 +586,7 @@ fn an_apc_at_the_end_of_the_line_goes_back_to_where_the_road_to_the_post_parts()
     assert_eq!(states(&engine).last().unwrap(), "ended backed_out");
     let back = x(&engine, OURS);
     assert!((125. ..=132.).contains(&back), "{back}");
-    let now = until(&mut engine, now, 11_000, drives(OURS));
+    let now = until(&mut engine, now, 2000, drives(OURS));
     assert_eq!(route_of(&engine, OURS), "post0-4-0");
     ends_at(&mut engine, now, 250.);
     assert_eq!(goes_to(&engine), ["post"]);

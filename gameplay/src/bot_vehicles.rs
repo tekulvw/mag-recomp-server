@@ -531,6 +531,10 @@ impl<W: Write> Engine<W> {
             self.leave_parked(vehicle, &trip.route);
             self.note_post_reached(trip.vehicle, &trip.route);
         }
+        let crew = self.bot_vehicles.crews.get_mut(&vehicle);
+        if let Some(crew) = crew.filter(|_| reason == "backed_out") {
+            crew.note_gone_back();
+        }
         let Some(current) = self.current(trip.vehicle).map(|current| current.pose) else {
             return Ok(()); // Its death told the clients.
         };

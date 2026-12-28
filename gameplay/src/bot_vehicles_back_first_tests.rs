@@ -673,6 +673,89 @@ fn arrives(engine: &mut World, now: u64) {
     });
 }
 
+/// It stands so near the first place with a way that it is there in a few
+/// seconds.
+fn stands_nearer(engine: &mut World) {
+    put_vehicle(engine, OURS, [LEFT_X - 8., 3., LEFT_Z], facing(90.));
+}
+
+/// It has gone back to where it was to.
+fn has_gone_back(engine: &mut World, now: u64) -> u64 {
+    until(engine, now, 15_000, |engine| {
+        states(engine)
+            .last()
+            .is_some_and(|state| state == "ended backed_out")
+    })
+}
+
+/// When it has set off, and whether that was to go back.
+fn starts(engine: &World) -> Vec<(u64, bool)> {
+    let rows = records(engine, "bot_drive");
+    let started = rows.iter().filter(|row| row["state"] == "started");
+    started
+        .map(|row| {
+            let at = row["timestamp_ms"].as_u64().unwrap();
+            (at, row.get("backs_out_to").is_some())
+        })
+        .collect()
+}
+
+#[test]
+fn it_drives_on_as_soon_as_it_has_gone_back() {
+    for assaults in [true, false] {
+        let boxes = [floor(), at_its_nose()];
+        let (mut engine, _, now) = left_here(assaults, &boxes, 90.);
+        stands_nearer(&mut engine);
+        let now = has_gone_back(&mut engine, now);
+        until(&mut engine, now, 2000, drives(OURS));
+        let [(back, true), (on, false)] = starts(&engine)[..] else {
+            panic!("{:#?}", rows(&engine))
+        };
+        // Otherwise there are 10 s between two starts.
+        assert!(on < back + 7000, "{back} {on}");
+        arrives(&mut engine, now);
+    }
+}
+
+#[test]
+fn it_sets_off_no_more_often_because_of_that() {
+    // Each time it is under way it is put back to where it has to go back first.
+    let (mut engine, _, start) = left_here(true, &[floor(), at_its_nose()], 90.);
+    stands_nearer(&mut engine);
+    let mut now = start;
+    while now < start + 80_000 {
+        now = until(&mut engine, now, 25_000, |engine| {
+            starts(engine).last().is_some_and(|(_, back)| !back) && drives(OURS)(engine)
+        });
+        engine.end_trip(OURS, "stopped", at(now), 1).unwrap();
+        stands_nearer(&mut engine);
+    }
+    let starts = starts(&engine);
+    assert!(starts.len() >= 8, "{starts:?}");
+    for (n, (at, back)) in starts.iter().enumerate() {
+        assert_eq!(*back, n % 2 == 0);
+        // One every 10 s, but those forwards may come that much earlier.
+        let due = starts[0].0 + 10_000 * (n as u64 - u64::from(!back));
+        assert!(*at >= due, "{starts:?}");
+    }
+}
+
+#[test]
+fn another_way_back_right_after_one_waits_as_before() {
+    let (mut engine, _, now) = left_here(true, &[floor(), at_its_nose()], 90.);
+    stands_nearer(&mut engine);
+    let now = has_gone_back(&mut engine, now);
+    stands_nearer(&mut engine);
+    until(&mut engine, now, 11_000, drives(OURS));
+    let [(first, true), (second, true)] = starts(&engine)[..] else {
+        panic!("{:#?}", rows(&engine))
+    };
+    assert!(second >= first + 10_000, "{first} {second}");
+    // From there it goes on at once.
+    let now = has_gone_back(&mut engine, second);
+    until(&mut engine, now, 2000, drives(OURS));
+}
+
 #[test]
 fn it_does_not_stop_for_an_enemy_behind_it() {
     // The user's rule: bots don't stop driving for enemies.

@@ -76,7 +76,8 @@ const STANDS_BELOW_MPS: f64 = 0.7;
 /// An APC is left to the living players of its squad for this long after it has
 /// appeared, and after the battle has opened.
 const LEFT_TO_ITS_SQUAD: Duration = Duration::from_secs(60);
-/// The least time between two starts of one vehicle.
+/// The least time between two starts of one vehicle. Going back and then forwards
+/// are two, but the second needn't wait. The next one waits for both.
 const STARTS_EVERY: Duration = Duration::from_secs(10);
 /// A vehicle farther than this from another road doesn't turn onto it.
 pub(super) const ON_THE_ROAD_M: f64 = vehicle_driving::FAR_OFF;
@@ -173,6 +174,9 @@ pub(crate) struct VehicleCrew {
     pub(super) stuck_since: Option<Duration>,
     /// It doesn't set off again before this.
     starts_at: Duration,
+    /// It has just gone back to where its way forwards begins. It may set off that
+    /// way before `starts_at`, once.
+    gone_back: bool,
     /// Its places were all filled, and that is on record.
     complete: bool,
     /// The last refusal that is on record.
@@ -197,6 +201,7 @@ impl VehicleCrew {
             closed_since: None,
             stuck_since: None,
             starts_at: now,
+            gone_back: false,
             complete: false,
             refused: None,
         }
@@ -207,6 +212,11 @@ impl VehicleCrew {
     pub(super) fn take_to(&mut self, goal: Goal, now: Duration) {
         self.goal = goal;
         self.starts_at = now;
+    }
+
+    /// It stands where a way back was to end.
+    pub(super) fn note_gone_back(&mut self) {
+        self.gone_back = true;
     }
 
     /// How long the way of its bots may be at most.
@@ -1783,7 +1793,8 @@ impl<W: Write> Engine<W> {
         let ready = now.saturating_sub(since);
         let full = crew.places.iter().all(|place| place.duty == Duty::Aboard)
             && !self.more_may_start(crew);
-        let waits = !full && ready < SETS_OFF_AFTER || now < crew.starts_at;
+        let early = now < crew.starts_at;
+        let waits = !full && ready < SETS_OFF_AFTER || early && !crew.gone_back;
         if waits || self.waits_for_a_fight(crew, since, now)? {
             return Ok(());
         }
@@ -1792,9 +1803,15 @@ impl<W: Write> Engine<W> {
         let Some(road) = self.next_road(index, crew.goal, waited) else {
             return Ok(());
         };
+        // Only the way forwards belongs to the way back before it.
+        if early && self.way_out(index, &road).is_some() {
+            return Ok(());
+        }
         self.board_all_near(crew, now, wall)?;
         self.release_walkers(crew, "set_off", now, wall)?;
-        crew.starts_at = now + STARTS_EVERY;
+        // An early start is taken off the next one.
+        crew.starts_at = crew.starts_at.max(now) + STARTS_EVERY;
+        crew.gone_back = false;
         crew.closed_since = None;
         self.bot_vehicles.queue(index, driver.bot, road, Why::Crew);
         Ok(())
