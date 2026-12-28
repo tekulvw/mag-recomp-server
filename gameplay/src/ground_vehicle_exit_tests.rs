@@ -316,6 +316,46 @@ fn a_blocked_exit_point_is_replaced_by_a_clear_place_beside_the_vehicle() {
     assert!((2. ..2.1).contains(&feet.y), "{feet:?}");
 }
 
+/// At the edge of the world the only exit point can be beyond it. Whoever is
+/// aboard gets out beside the vehicle all the same, and at once.
+#[test]
+fn everyone_gets_out_of_a_vehicle_at_the_edge_of_the_world() {
+    // Facing back, its exit point is 1 m towards smaller X.
+    let turned = [0., 1., 0., 0.];
+    let last = 2048. - 1. / 32.;
+    for (x, rotation) in [(0.5, turned), (last, [0., 0., 0., 1.])] {
+        for seat in [0, 1, 5] {
+            let mut engine = domination_engine();
+            gunner_policy(&mut engine);
+            seated(&mut engine, 0, seat, 10);
+            let ground = (
+                [f64::from(x) - 20., 1., 80.],
+                [f64::from(x) + 20., 2., 120.],
+            );
+            engine.collision_world = Some(world_with(&engine, &[ground]));
+            let runtime = engine.ground_runtime.as_mut().unwrap();
+            let vehicle = runtime.get(8).unwrap();
+            let key = vehicle.key;
+            let position = CharacterPosition {
+                x,
+                ..vehicle.pose.position
+            };
+            let pose = crate::acquisition_ground_runtime::Pose { position, rotation };
+            runtime.force_pose(key, pose).unwrap();
+            ground_seat_event(&mut engine, false, APC, seat, 0, 30);
+            let event = last_event(&engine);
+            assert_eq!(own_seat(&engine), None, "{x} seat {seat}: {event}");
+            let exit = event["decoded"]["exit"].clone();
+            assert_eq!(exit["fallback"], json!("nearby_search"), "{event}");
+            let feet = feet(&engine);
+            assert!(
+                feet.validate().is_ok() && (feet.x - x).abs() < 6.,
+                "{feet:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_clear_place_behind_a_wall_is_not_used() {
     let mut engine = domination_engine();

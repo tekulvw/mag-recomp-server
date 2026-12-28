@@ -453,6 +453,11 @@ pub struct Catalog {
     seat_visibility: Option<SeatVisibility>,
 }
 impl Catalog {
+    #[cfg(test)]
+    pub(crate) fn creations_mut(&mut self) -> impl Iterator<Item = &mut Creation> {
+        self.vehicles.iter_mut()
+    }
+
     pub fn load(
         path: impl AsRef<Path>,
         spawns: &crate::spawn_catalog::SpawnCatalog,
@@ -1129,6 +1134,10 @@ impl Creation {
     }
     fn validate(&self, driver_bound: bool) -> Result<(), &'static str> {
         self.validate_common()?;
+        // Later, near the edge of the world, a door may be beyond it.
+        if let Some(policy) = self.exit_policy() {
+            policy.validate()?;
+        }
         if !matches!(self.initial_state, 0 | 2)
             || (self.initial_state == 0
                 && (self.index < 4 || (!driver_bound && !self.passenger_seats.is_empty())))
@@ -1183,9 +1192,6 @@ impl Creation {
             return Err("invalid_ground_vehicle_passenger_policy");
         }
         self.position.validate()?;
-        if let Some(policy) = self.exit_policy() {
-            policy.validate()?;
-        }
         Ok(())
     }
     fn encode_fields(&self, bits: &mut BitWriter) -> Result<(), &'static str> {

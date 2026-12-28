@@ -57,6 +57,13 @@ impl BunkerExitPolicy {
         Ok(value)
     }
     pub fn validate(&self) -> Result<(), &'static str> {
+        self.validate_layout()?;
+        self.candidate_positions()
+            .try_for_each(|position| position.validate())
+    }
+    /// The same for a vehicle on the move: at the edge of the world some of its
+    /// exits can be beyond it.
+    fn validate_layout(&self) -> Result<(), &'static str> {
         self.transform.position.validate()?;
         let quaternion = self.transform.rotation_xyzw;
         let norm = quaternion.iter().map(|v| v * v).sum::<f32>();
@@ -77,7 +84,6 @@ impl BunkerExitPolicy {
             {
                 return Err("invalid_bunker_exit_candidate");
             }
-            self.position(candidate.position_offset).validate()?;
         }
         Ok(())
     }
@@ -124,6 +130,12 @@ impl BunkerExitPolicy {
     /// offset. The player goes on looking where the camera looks.
     pub fn exit(&self, camera_degrees: u32) -> Result<BunkerExit, &'static str> {
         self.validate()?;
+        self.exit_unplaced(camera_degrees)
+    }
+    /// [`Self::exit`] of a vehicle on the move, for a caller that looks for the
+    /// place itself: the exit's own can be beyond the edge of the world.
+    pub(crate) fn exit_unplaced(&self, camera_degrees: u32) -> Result<BunkerExit, &'static str> {
+        self.validate_layout()?;
         let selected = self.exit_order(camera_degrees)[0];
         let [x, y, z, w] = self.transform.rotation_xyzw;
         let radians = if camera_degrees <= 360 {

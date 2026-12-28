@@ -361,6 +361,42 @@ fn hospital_ground_primary_uses_ground_armor_and_friendly_fire() {
     check_mounted_ground_primary(true, Transport::Udp, 4, 0.54, 597);
 }
 
+/// The gunner's place and the doors of both vehicles reach over the edge of the
+/// world, where no position is.
+#[test]
+fn a_bullet_does_its_damage_at_the_edge_of_the_world() {
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let turns = [
+        [0., 0., 0., 1.],
+        [0., half, 0., half],
+        [0., 1., 0., 0.],
+        [0., -half, 0., half],
+    ];
+    for edge in [0., 2048. - 1. / 32.] {
+        for rotation in turns {
+            // The gunner hits another vehicle there, and somebody hits theirs.
+            for hit in [MOTOR_POOL, APC] {
+                let mut engine = domination_with_drivers(false, true);
+                let runtime = engine.ground_runtime.as_mut().unwrap();
+                for (object, z) in [(APC, 100.), (MOTOR_POOL, 120.)] {
+                    let key = runtime.get(object as u16).unwrap().key;
+                    let position = CharacterPosition { x: edge, y: 3., z };
+                    runtime
+                        .force_pose(key, ground::Pose { position, rotation })
+                        .unwrap();
+                }
+                let wire = native_hit(hit, 181);
+                dispatch_hit(&mut engine, &wire, Transport::Udp, 3300).unwrap();
+                let record = last_record(&engine);
+                assert_eq!(record["gameplay_denial"], Value::Null, "{record}");
+                if hit == MOTOR_POOL {
+                    assert!(target(&engine, hit).health_quarter_points < 600, "{record}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn mounted_ground_primary_preserves_grant_round_and_record_guards() {
     for hospital in [false, true] {
