@@ -756,7 +756,7 @@ impl<W: Write> Engine<W> {
             return Err("stale_acquisition_character_effect");
         }
         if let Some(consequences) = &plan.consequences {
-            consequences.validate(self)?;
+            consequences.validate()?;
         }
         if let Some(damage) = plan.damage {
             if let Some(id) = &plan.expected.reservation {
@@ -877,8 +877,7 @@ struct EffectState {
     active_abilities: Option<active_ability_engine::Runtime>,
     actors: std::collections::BTreeMap<String, ActorEffects>,
     bots: bot_registry::CharacterDamageCandidate,
-    rewards: std::collections::BTreeMap<String, progression::RewardEvent>,
-    reward_order: std::collections::VecDeque<String>,
+    rewards: reward_outbox::Stage,
 }
 impl EffectState {
     fn capture<W: Write>(engine: &Engine<W>) -> Self {
@@ -895,8 +894,7 @@ impl EffectState {
                 .map(|a| (a.reservation.id.clone(), ActorEffects::capture(a)))
                 .collect(),
             bots: engine.bot_registry.character_damage_candidate(),
-            rewards: engine.pending_rewards.clone(),
-            reward_order: engine.reward_order.clone(),
+            rewards: reward_outbox::Stage::capture(engine),
         }
     }
     fn same_actors<W: Write>(&self, engine: &Engine<W>) -> bool {
@@ -923,8 +921,7 @@ impl EffectState {
         engine
             .bot_registry
             .install_character_damage_candidate(self.bots);
-        engine.pending_rewards = self.rewards;
-        engine.reward_order = self.reward_order;
+        self.rewards.install(engine);
     }
 }
 /// Maximum number of collector effects/corrections staged by one callback.
@@ -1106,7 +1103,9 @@ impl<W: Write> Engine<W> {
             {
                 return Err("acquisition_character_effect_limit");
             }
-            Ok((EffectState::capture(self), audit, messages))
+            let mut after = EffectState::capture(self);
+            after.rewards = before.rewards.advanced(self);
+            Ok((after, audit, messages))
         });
         before.install(self);
         let (state, audit, messages) = result?;
@@ -1212,7 +1211,7 @@ impl<W: Write> Engine<W> {
                 messages.extend(engine.commit_acquisition_character_effect(plan, state)?);
                 if let (Some(assist), Some(statistic)) = (assist, statistic) {
                     effect_audit["assists"] = json!(assist.audit());
-                    statistic.validate(engine)?;
+                    statistic.validate()?;
                     effect_audit["assist_settlement"] = statistic.audit();
                     messages.extend(statistic.commit(engine));
                     assist.install(engine)?;

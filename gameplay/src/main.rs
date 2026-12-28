@@ -3050,7 +3050,7 @@ fn spawn_world_scheduler(
                     .as_secs();
                 let waiting = Instant::now();
                 let start_us = started.elapsed().as_micros() as u64;
-                let (response, wait_us, engine_us, failure) = match engine.lock() {
+                let (response, wait_us, engine_us, notices) = match engine.lock() {
                     Ok(mut engine) => {
                         let wait = waiting.elapsed().as_micros() as u64;
                         let processing = Instant::now();
@@ -3066,12 +3066,13 @@ fn spawn_world_scheduler(
                                 wall,
                             )
                         });
-                        (response, wait, elapsed, failure)
+                        let backlog = engine.reward_backlog_notice(now);
+                        (response, wait, elapsed, [failure, backlog])
                     }
                     Err(_) => continue,
                 };
-                if let Some(failure) = failure {
-                    let _ = writeln!(io::stdout().lock(), "{failure}");
+                for notice in notices.into_iter().flatten() {
+                    let _ = writeln!(io::stdout().lock(), "{notice}");
                 }
                 if let Some(recorder) = telemetry.as_ref() {
                     recorder.record(

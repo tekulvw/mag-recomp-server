@@ -172,6 +172,7 @@ mod objective_counters;
 mod objective_rewards;
 mod repair_rewards;
 mod resources;
+mod reward_outbox;
 mod verified_read;
 mod world_tick;
 pub use resources::EngineResources;
@@ -1616,6 +1617,7 @@ pub struct Engine<W: Write> {
     bot_resupply: bot_resupply::State,
     pending_rewards: std::collections::BTreeMap<String, progression::RewardEvent>,
     reward_order: std::collections::VecDeque<String>,
+    reward_backlog: reward_outbox::Backlog,
     committed_rewards: std::collections::BTreeMap<String, progression::CommittedReward>,
     committed_reward_order: std::collections::VecDeque<String>,
 }

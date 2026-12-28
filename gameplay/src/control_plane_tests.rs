@@ -62,6 +62,30 @@ fn the_same_control_plane_keeps_its_players_through_a_reconnect() {
 }
 
 #[test]
+fn a_backlog_from_a_stalled_database_is_journaled_in_rows_of_bounded_size() {
+    let mut engine = engine();
+    engine
+        .bind_control_plane(FIRST, 1, Duration::ZERO, 1)
+        .unwrap();
+    reserve(&mut engine, 0);
+    for index in 0..600 {
+        pending_reward(&mut engine, &format!("synthetic-{index}"), 1);
+    }
+    let summary = engine
+        .bind_control_plane(SECOND, 7, Duration::from_secs(1), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary["dropped_rewards"], 600);
+    let mut rows = ops(&engine, "control_plane_rebound");
+    rows.extend(ops(&engine, "control_plane_dropped_rewards"));
+    let sizes: Vec<_> = rows
+        .iter()
+        .map(|row| row["rewards"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(sizes, [256, 256, 88]);
+}
+
+#[test]
 fn a_new_control_plane_releases_the_old_admissions_and_takes_another_world_id() {
     let mut engine = engine();
     engine

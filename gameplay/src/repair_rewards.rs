@@ -88,7 +88,7 @@ impl<W: Write> Engine<W> {
         } else {
             None
         };
-        self.check_reward_capacity(reward.as_slice())?;
+        progression::check_rewards(reward.as_slice())?;
         let mut messages = Vec::new();
         if units > 0 {
             let packet = protocol::StatUpdate {
