@@ -107,7 +107,7 @@ fn domination(apcs: u16, source: String, map: &str) -> (SpawnCatalog, Value) {
     (spawns, value)
 }
 
-fn canal(apcs: u16) -> (SpawnCatalog, Value) {
+pub(super) fn canal(apcs: u16) -> (SpawnCatalog, Value) {
     domination(
         apcs,
         census_source("mag_canal_final", true, Some(BINDING)),
@@ -120,7 +120,7 @@ fn load(spawns: &SpawnCatalog, value: &Value) -> Result<Catalog, String> {
 }
 
 /// Every APC gets driver seat 0 and the mount policy driving requires.
-fn with_drivers(value: &mut Value, apcs: u16) {
+pub(super) fn with_drivers(value: &mut Value, apcs: u16) {
     value["driver_seats"] = json!(
         (0..apcs)
             .map(|point| json!({"vehicle_index":slot(point),"seat":0,"maximum_speed_mps":25.}))
@@ -416,5 +416,153 @@ fn v212_acquisition_crew_takes_its_roster_and_slots_from_its_sources() {
     assert_eq!(
         load(&spawns, &value).unwrap_err(),
         "invalid_acquisition_apc_crew_roster"
+    );
+}
+
+/// Every motor-pool truck gets the 2.12 truck crew: the driver in seat 0, the
+/// passengers in 2..=9 and room for four.
+pub(super) fn with_trucks(value: &mut Value) {
+    let trucks: Vec<u64> = value["vehicle_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|source| source["spawn_type"] == 7)
+        .map(|source| source["vehicle_index"].as_u64().unwrap())
+        .collect();
+    for vehicle in value["vehicles"].as_array_mut().unwrap() {
+        if !trucks.contains(&vehicle["index"].as_u64().unwrap()) {
+            continue;
+        }
+        vehicle["passenger_seats"] = json!((2..=9).collect::<Vec<_>>());
+        vehicle["maximum_occupancy"] = json!(4);
+        vehicle["maximum_mount_distance_m"] = json!(8.);
+        vehicle["maximum_mount_position_age_ms"] = json!(750);
+        vehicle["passenger_exit_candidates"] =
+            json!([{"ranking_offset":[1.,0.,0.],"position_offset":[3.,0.,0.]}]);
+    }
+    for index in trucks {
+        value["driver_seats"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"vehicle_index":index,"seat":0,"maximum_speed_mps":25.}));
+        value["seat_visibility"]["vehicles"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"vehicle_index":index,"properties_member_sha256":"4".repeat(64),
+                "seats":std::iter::once(0).chain(2..=9).map(|seat|
+                    json!({"seat":seat,"occupant_visible":false})).collect::<Vec<_>>()}),
+            );
+    }
+}
+
+/// [`acquisition_crew`] with `trucks` operational motor-pool vehicles of the
+/// defenders behind the other rows.
+pub(super) fn acquisition_with_trucks(
+    apcs: u16,
+    escorts: u16,
+    trucks: u16,
+) -> (SpawnCatalog, Value) {
+    let mut spawn = acquisition_crew_spawns(apcs, escorts, true);
+    let first = apcs + escorts;
+    let points = spawn["maps"][0]["locations"].as_array_mut().unwrap();
+    for row in first..first + trucks {
+        points.push(
+            json!({"index":16 + row,"token":1016 + row,"kind":"unsupported","active":true,
+            "position":{"x":100.,"y":3.,"z":100.}}),
+        );
+    }
+    spawn["maps"][0]["spawn_count"] = json!(16 + first + trucks);
+    let spawns = spawns_from_value(spawn);
+    let (_, mut value) = acquisition_crew(apcs, escorts, true);
+    value["source"]["spawn_catalog_sha256"] = json!(spawns.source_sha256().unwrap());
+    for row in first..first + trucks {
+        let (index, point, token) = (row * 3 + 1, 16 + row, 1016 + row);
+        value["vehicles"].as_array_mut().unwrap().push(
+            json!({"index":index,"spawn_point_index":point,"spawn_point_token":token,
+            "vehicle_type_token":777,"faction":0,"team":1,"modifier":0,
+            "position":{"x":100.,"y":3.,"z":100.},"rotation":[0.,0.,0.,1.],
+            "health_quarter_points":800,"initial_state":2}),
+        );
+        value["vehicle_sources"].as_array_mut().unwrap().push(
+            json!({"vehicle_index":index,"spawn_point_index":point,"spawn_point_token":token,
+            "vehicle_type_token":777,"spawn_type":7,"user_class":1,"source_family":35,
+            "authored_active":true,"team":1}),
+        );
+    }
+    (spawns, value)
+}
+
+fn trucks(catalog: &Catalog) -> Vec<u16> {
+    catalog
+        .creations()
+        .filter(|vehicle| catalog.source_spawn_type(vehicle) == Some(7))
+        .map(|vehicle| vehicle.index)
+        .collect()
+}
+
+#[test]
+fn v212_trucks_are_crewed_all_together_or_not_at_all() {
+    let mut domination = canal(8);
+    with_drivers(&mut domination.1, 8);
+    for (spawns, plain) in [domination, acquisition_with_trucks(3, 2, 4)] {
+        let catalog = load(&spawns, &plain).unwrap();
+        assert!(!catalog.has_truck_crews());
+        for index in trucks(&catalog) {
+            assert!(catalog.driver_seat(index).is_none());
+            assert!(catalog.vehicle(index).unwrap().passenger_seats.is_empty());
+        }
+
+        let mut value = plain.clone();
+        with_trucks(&mut value);
+        let catalog = load(&spawns, &value).unwrap();
+        assert!(catalog.has_truck_crews());
+        assert!(!trucks(&catalog).is_empty());
+        for index in trucks(&catalog) {
+            assert_eq!(catalog.driver_seat(index).unwrap().seat, 0);
+            assert_eq!(catalog.vehicle(index).unwrap().maximum_occupancy, Some(4));
+            assert!(gunports(&catalog, index).is_empty());
+        }
+
+        // One truck without its driver, without visibility, or with other seats.
+        let mut partial = value.clone();
+        partial["driver_seats"].as_array_mut().unwrap().pop();
+        assert!(load(&spawns, &partial).is_err());
+        let mut unseen = value.clone();
+        unseen.as_object_mut().unwrap().remove("seat_visibility");
+        assert!(load(&spawns, &unseen).is_err());
+        let last = value["vehicles"].as_array().unwrap().len() - 1;
+        let mut crowded = value.clone();
+        crowded["vehicles"][last]["maximum_occupancy"] = json!(5);
+        assert_eq!(
+            load(&spawns, &crowded).unwrap_err(),
+            "invalid_ground_truck_seats"
+        );
+        // v1.0 catalogs have no truck crews.
+        let mut v1 = value.clone();
+        v1["source"]["native_elf_sha256"] = json!("a".repeat(64));
+        assert!(load(&spawns, &v1).is_err());
+    }
+}
+
+#[test]
+fn v212_domination_truck_seats_need_drivers_beside_the_apcs() {
+    let (spawns, mut value) = canal(8);
+    value["driver_seats"] = json!([]);
+    with_trucks(&mut value);
+    // Trucks alone: the APCs have no drivers.
+    assert_eq!(
+        load(&spawns, &value).unwrap_err(),
+        "incomplete_domination_ground_vehicle_population"
+    );
+    // Drivers for the APCs, passenger seats alone for the trucks.
+    let (spawns, mut value) = canal(8);
+    with_drivers(&mut value, 8);
+    let drivers = value["driver_seats"].clone();
+    with_trucks(&mut value);
+    value["driver_seats"] = drivers;
+    assert_eq!(
+        load(&spawns, &value).unwrap_err(),
+        "invalid_domination_ground_driver_passenger_policy"
     );
 }

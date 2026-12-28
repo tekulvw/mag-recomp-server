@@ -421,6 +421,7 @@ struct Loaded {
     underbarrel_launchers: Option<Arc<crate::underbarrel_launchers::Catalog>>,
     ground_turret_source: Option<Arc<[u8]>>,
     acquisition_apc_turret_source: Option<Arc<[u8]>>,
+    truck_turret_source: Option<Arc<[u8]>>,
     bots: Option<ProfileBots>,
     sabotage_structures: Option<Arc<sabotage_structures::Assets>>,
     /// Sabotage, Escalation or Interdiction static supply points; the gameplay
@@ -920,6 +921,7 @@ impl Registry {
                     interdiction_ground::Setup::load(path, &spawns, grounds, world).map(Arc::new)
                 })
                 .transpose()?;
+            let mut truck_turret_source = None;
             let (
                 acquisition,
                 acquisition_hospital_turrets,
@@ -985,6 +987,7 @@ impl Registry {
                         "acquisition_hospital_rockets_require_contacts",
                     ));
                 }
+                truck_turret_source = config.truck_turret_source()?.map(Arc::from);
                 (
                     Some(Arc::new(setup)),
                     hospital_turrets.map(Arc::from),
@@ -1060,6 +1063,7 @@ impl Registry {
                 let source = config.hospital_turret_source()?.map(Arc::from);
                 let rocket_source = config.hospital_rocket_source()?.map(Arc::from);
                 let ground_turret_source = config.ground_turret_source()?.map(Arc::from);
+                truck_turret_source = config.truck_turret_source()?.map(Arc::from);
                 let world = config.build_for(
                     objectives,
                     &mut spawns,
@@ -1235,6 +1239,7 @@ impl Registry {
                     underbarrel_launchers: None,
                     ground_turret_source,
                     acquisition_apc_turret_source,
+                    truck_turret_source,
                     bots,
                     sabotage_structures,
                     profile_static_resupply,
@@ -1674,9 +1679,11 @@ impl Registry {
             }
             let escort_or_domination = profile.ground_turret_source.as_deref();
             let acquisition_apc = profile.acquisition_apc_turret_source.as_deref();
-            if escort_or_domination.is_none() && acquisition_apc.is_none() {
+            let truck = profile.truck_turret_source.as_deref();
+            if escort_or_domination.is_none() && acquisition_apc.is_none() && truck.is_none() {
                 if let Some(grounds) = &profile.vehicles {
                     grounds.validate_acquisition_apc_turrets()?;
+                    grounds.validate_truck_turrets()?;
                 }
                 continue;
             }
@@ -1697,19 +1704,19 @@ impl Registry {
                     native_elf,
                     escort_or_domination,
                     acquisition_apc,
+                    truck,
                 )
                 .map_err(|_| "invalid_match_profile_ground_turrets")?;
-            } else if let Some(source) = escort_or_domination {
-                grounds.set_turret_policies(
-                    crate::ground_turrets::qualify(
-                        source,
-                        grounds,
-                        &profile.spawns,
-                        items,
-                        native_elf,
-                    )
-                    .map_err(|_| "invalid_match_profile_ground_turrets")?,
-                );
+            } else {
+                crate::ground_turrets::bind_domination(
+                    grounds,
+                    &profile.spawns,
+                    items,
+                    native_elf,
+                    escort_or_domination,
+                    truck,
+                )
+                .map_err(|_| "invalid_match_profile_ground_turrets")?;
             }
         }
         Ok(())
@@ -3642,6 +3649,7 @@ mod tests {
                 underbarrel_launchers: None,
                 ground_turret_source: None,
                 acquisition_apc_turret_source: None,
+                truck_turret_source: None,
                 acquisition: Some(sample.acquisition_gameplay.unwrap().setup),
                 bots: None,
                 sabotage_structures: None,

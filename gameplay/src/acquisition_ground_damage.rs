@@ -253,6 +253,8 @@ impl<W: Write> Engine<W> {
             .ground_damage_policy()
             .ok_or("acquisition_ground_damage_unconfigured")?;
         let ground_gunner = self.ground_gunner_accepts_ground_target(actor);
+        let truck_gunner =
+            self.ground_gunner_kind(actor) == Some(ground_turrets::PolicyKind::Truck);
         // A qualified hospital primary reaches the same Ground targets as an
         // on-foot firearm in either mode; its authority is checked when the
         // mounted profile resolves.
@@ -277,7 +279,13 @@ impl<W: Write> Engine<W> {
             if self.domination_gameplay.is_some() || self.interdiction_ground.is_some() {
                 !matches!(source.spawn_type, 3 | 7)
             } else {
-                source.spawn_type != 9 && (source.spawn_type != 3 || ground_gunner)
+                match source.spawn_type {
+                    9 => false,
+                    // An Escort gunner is on the APC's side.
+                    3 => ground_gunner && !truck_gunner,
+                    7 => !catalog.has_truck_crews(),
+                    _ => true,
+                }
             }
         }) {
             return Err("unsupported_ground_bullet_target");

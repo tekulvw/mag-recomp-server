@@ -63,8 +63,9 @@ impl<W: Write> Engine<W> {
         let vehicle = self.ground_runtime.as_ref()?.get(seat.vehicle_index)?;
         let gunner_kind = match vehicle.source_spawn_type {
             Some(9) if self.acquisition_gameplay.is_some() => PolicyKind::Escort,
-            Some(3)
-                if catalog.source_spawn_type(creation) == Some(3)
+            Some(kind @ (3 | 7))
+                if (kind == 3 || catalog.has_truck_crews())
+                    && catalog.source_spawn_type(creation) == Some(kind)
                     && vehicle.source_spawn_point_index == creation.spawn_point_index
                     && vehicle.source_spawn_point_token == creation.spawn_point_token
                     && vehicle.faction == actor.reservation.character.faction
@@ -73,7 +74,11 @@ impl<W: Write> Engine<W> {
                         .state
                         .is_some_and(|state| state.state == 14) =>
             {
-                PolicyKind::Apc
+                if kind == 3 {
+                    PolicyKind::Apc
+                } else {
+                    PolicyKind::Truck
+                }
             }
             _ => return None,
         };

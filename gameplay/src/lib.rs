@@ -1753,6 +1753,9 @@ impl<W: Write> Engine<W> {
                 self.domination_gameplay.is_some() || self.interdiction_ground.is_some()
             }
             Some(ground_turrets::PolicyKind::Escort) => self.acquisition_gameplay.is_some(),
+            Some(ground_turrets::PolicyKind::Truck) => {
+                self.domination_gameplay.is_some() || self.acquisition_gameplay.is_some()
+            }
             None => false,
         }
     }
@@ -1772,7 +1775,7 @@ impl<W: Write> Engine<W> {
             )?;
             return Ok(match kind {
                 ground_turrets::PolicyKind::Apc => CharacterHitProfile::GroundApcPrimary(profile),
-                ground_turrets::PolicyKind::Escort => {
+                ground_turrets::PolicyKind::Escort | ground_turrets::PolicyKind::Truck => {
                     CharacterHitProfile::GroundEscortPrimary(profile)
                 }
             });
@@ -1804,6 +1807,9 @@ impl<W: Write> Engine<W> {
                     }
                     Some(ground_turrets::PolicyKind::Escort) => {
                         "ground_escort_primary_requires_character_target"
+                    }
+                    Some(ground_turrets::PolicyKind::Truck) => {
+                        "ground_truck_primary_requires_character_target"
                     }
                     None => "hospital_primary_requires_character_target",
                 });

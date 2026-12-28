@@ -3,7 +3,10 @@ use crate::{
     domination_helo_damage::HullDamage,
     domination_structural_world::hospital_rocket_helo_damage::tests::install_helo_fixture,
     events::EventInput,
-    ground_turrets::tests::{equip_synthetic_ground_turret, opt_in, opt_in_primary},
+    ground_turrets::{
+        PolicyKind,
+        tests::{equip_synthetic_ground_turret, opt_in, opt_in_primary, synthetic_policy},
+    },
     hospital_turrets::tests::{enable_synthetic_hospital_turrets, equip_synthetic_hospital_turret},
     human_kill_reward_tests::{combat_items_for_ground_test, native_hit},
     manual_ground_repair_domination_tests,
@@ -487,6 +490,63 @@ fn acquisition_ground_hits_accept_ordinary_tcp_and_a_qualified_hospital_primary(
     dispatch_hit(&mut unbound, &hit, Transport::Udp, 3300).unwrap();
     assert_ne!(last_record(&unbound)["gameplay_denial"], Value::Null);
     assert_eq!(target(&unbound, ESCORT).health_quarter_points, 600);
+}
+
+/// Makes the fixture's gunner the one of a truck; its round is the Escort's.
+fn truck_gunner(engine: &mut Engine<Vec<u8>>, index: u16) {
+    let grounds = engine.ground_vehicles.as_mut().unwrap();
+    grounds.set_turret_policies(
+        [(index, synthetic_policy(PolicyKind::Truck, 6))]
+            .into_iter()
+            .collect(),
+    );
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    runtime.configure_turrets(grounds);
+    equip_synthetic_ground_turret(engine, index);
+}
+
+#[test]
+fn truck_primary_damages_ground_vehicles_and_helicopters_in_domination() {
+    let mut engine = helo_fixture(false);
+    truck_gunner(&mut engine, APC as u16);
+    dispatch_hit(
+        &mut engine,
+        &native_hit(MOTOR_POOL, 181),
+        Transport::Udp,
+        3300,
+    )
+    .unwrap();
+    let record = last_record(&engine);
+    assert_eq!(record["gameplay_denial"], Value::Null, "{record}");
+    assert_eq!(record["decoded"]["weapon_item"], 6);
+    assert!(record["decoded"]["amount_hp"].as_f64().unwrap() > 0.);
+    dispatch_hit(&mut engine, &native_hit(HELO, 182), Transport::Udp, 3301).unwrap();
+    let record = last_record(&engine);
+    assert_eq!(record["gameplay_denial"], Value::Null, "{record}");
+    assert_eq!(record["decoded"]["weapon_item"], 6);
+    assert!(helo_hull(&engine).wire.health_quarter_points < 400);
+}
+
+#[test]
+fn acquisition_trucks_take_hits_only_with_a_crew() {
+    for crewed in [false, true] {
+        let mut engine = ground_firearm_fixture(100.125, false);
+        let grounds = engine.ground_vehicles.as_mut().unwrap();
+        grounds.make_truck(ESCORT as u16, crewed);
+        let before = target(&engine, ESCORT).health_quarter_points;
+        dispatch_hit(&mut engine, &native_hit(ESCORT, 185), Transport::Tcp, 3300).unwrap();
+        let record = last_record(&engine);
+        if crewed {
+            assert_eq!(record["gameplay_denial"], Value::Null, "{record}");
+            assert!(target(&engine, ESCORT).health_quarter_points < before);
+        } else {
+            assert_eq!(
+                record["gameplay_denial"],
+                "unsupported_ground_bullet_target"
+            );
+            assert_eq!(target(&engine, ESCORT).health_quarter_points, before);
+        }
+    }
 }
 
 #[test]

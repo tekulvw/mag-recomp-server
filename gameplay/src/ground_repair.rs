@@ -77,6 +77,7 @@ impl<W: Write> Engine<W> {
             matches!(source.spawn_type, 3 | 7)
         } else {
             matches!(source.spawn_type, 3 | 9)
+                || source.spawn_type == 7 && catalog.has_truck_crews()
         };
         if !supported || actor.team() != creation.team {
             return Err("ground_repair_requires_allied_supported_vehicle");
