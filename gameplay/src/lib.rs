@@ -101,6 +101,7 @@ pub mod dev_placement;
 mod development_bot_movement;
 pub mod development_hospital_health;
 pub mod development_spawn_correction;
+mod direct_replies;
 mod domination_aircraft_links;
 pub mod domination_callbacks;
 pub mod domination_control;
@@ -1419,6 +1420,9 @@ struct Active {
     damage_commands: std::collections::BTreeMap<String, (u32, damage::ResolvedDamage)>,
     replication_history: Vec<Vec<u8>>,
     outbound_sequence: u32,
+    /// Direct messages that did not fit in the bridge reply they were made for;
+    /// see `direct_replies`. They go out before `pending_shared`.
+    pending_direct: std::collections::VecDeque<Vec<u8>>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
     /// Successfully recorded FIFO frames consumed by this reservation.
     shared_frames_drained: u64,

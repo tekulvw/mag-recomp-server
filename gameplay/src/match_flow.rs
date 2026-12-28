@@ -434,6 +434,7 @@ impl<W: Write> Engine<W> {
             .chain(self.active.iter())
             .filter(|a| {
                 a.ready_for_updates
+                    && a.pending_direct.is_empty()
                     && a.pending_shared.is_empty()
                     && !a.pending_notifications.is_empty()
             })

@@ -516,3 +516,58 @@ fn a_bot_outside_the_world_dies_and_one_inside_does_not() {
     tick(&mut engine, 1050);
     assert_eq!(records(&engine, "out_of_bounds_death").len(), 2);
 }
+
+/// Every player's client reports a position outside in the same tick.
+fn all_outside(engine: &mut Engine<Vec<u8>>, dying: usize, position: CharacterPosition) {
+    let mut left = dying;
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        let life = Some((engine.round_number, 1));
+        actor.bounds_watch = Watch {
+            life,
+            since: at(0),
+            entered: true,
+        };
+        if left > 0 {
+            left -= 1;
+            actor.tracking.server_position(
+                position,
+                player_tracking::PositionOrigin::ClientReported,
+                1000,
+            );
+        }
+    }
+}
+
+#[test]
+fn many_players_outside_in_one_tick_all_die_without_failing_it() {
+    // The kill box, then the map border. 12 of 12 is what a headless harness
+    // hit; 5 of 32 is the fewest a full large world needs.
+    for (humans, dying) in [(12, 12), (32, 5), (32, 32)] {
+        for (mut engine, position, cause) in [
+            (world(), point(100., -301., 100.), "kill_box"),
+            (bordered("1"), point(250., 3., 100.), "map_border"),
+        ] {
+            crate::direct_replies::tests::add_humans(&mut engine, humans);
+            all_outside(&mut engine, dying, position);
+            engine.enable_world_ticks();
+            let mut messages = Vec::new();
+            for ms in (1000..2500).step_by(50) {
+                let reply = engine.tick_world(at(ms), 1, format!("synthetic-{ms}"));
+                assert!(reply.ok, "{cause} {dying}/{humans}: {:?}", reply.error);
+                assert!(reply.messages.len() <= 128);
+                messages.extend(reply.messages);
+            }
+            // Each death once, and its 2.12 scoreboard row once per player.
+            let deaths = records(&engine, "out_of_bounds_death");
+            assert_eq!(deaths.len(), dying);
+            assert!(deaths.iter().all(|row| row["cause"] == cause));
+            for actor in engine.active.iter().chain(engine.peers.values()) {
+                let rows = messages
+                    .iter()
+                    .filter(|m| m.reservation_id == actor.reservation.id)
+                    .filter(|m| m.payload_hex.starts_with("0215"));
+                assert_eq!(rows.count(), dying, "{cause} {dying}/{humans}");
+            }
+        }
+    }
+}

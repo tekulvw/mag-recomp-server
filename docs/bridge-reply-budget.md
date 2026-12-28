@@ -18,7 +18,8 @@ events. Horizon refuses a reply above 128 messages, 24,000 payload bytes or
 The worker flag gives each recipient its own allowance in every reply: up to
 16 shared messages and 6,144 payload bytes. The reply as a whole carries up
 to 1,024 messages and 262,144 payload bytes. Direct replies to an event keep
-the legacy bound, and the round-robin order between recipients is unchanged.
+the legacy bound, and the round-robin order between recipients is unchanged. Direct
+messages beyond it wait, see below.
 
 With the flag, the worker advertises `reply_budget_per_recipient_v1` in its
 `hello`. A Horizon that has seen that capability in the worker's latest
@@ -28,6 +29,27 @@ the legacy bounds. A Horizon that predates the capability refuses the larger
 replies, so deploy Horizon before turning the flag on. A restarted worker
 answers a new `hello`, and its capabilities set the bounds from then on. A
 world subscription keeps the bounds that were in force when it opened.
+
+## Direct messages that do not fit
+
+Scoreboard rows, revive notices and event answers are direct messages: a tick
+or event addresses them to players itself. A scoreboard row goes to every
+connected player, so 32 players take 128 messages for four rows. A human's
+rocket among five bots, three players killed by a player in one tick, or five
+players leaving the map together makes more.
+
+Direct messages of one reply that exceed the legacy bound (128 messages, or
+32 in a small world, and 24,000 bytes) wait in their recipients' queues. They
+leave from the same reply on, within the ordinary budget: up to 16 per
+recipient and reply with `--per-recipient-reply-budget`, otherwise an equal
+share of 128. A recipient gets no newer message or shared frame before its
+waiting ones, so its order does not change. The deaths themselves are applied
+once, in their own tick.
+
+The event log names each overflow (`direct_replies_deferred`). At most 2,048
+messages wait for one player, far more than one death of every character in a
+world makes. A player who reaches that is released like one whose shared
+queue is full, after a `direct_replies_full` record.
 
 ## Measured effect
 
