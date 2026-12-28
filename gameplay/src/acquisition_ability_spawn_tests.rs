@@ -260,6 +260,51 @@ fn acquisition_cluster_bombardment_keeps_every_world_update() {
     }
 }
 
+/// Most updates of a running ability change nothing that a client sees: a
+/// shell lands on bare ground, or a surveillance scan visits empty slots. The
+/// ability's own progress through them must survive, or a bombardment repeats
+/// its first miss and a scan never reaches the next characters.
+#[test]
+fn acquisition_bombardment_of_bare_ground_still_runs_to_its_end() {
+    use crate::{
+        active_abilities::Ability,
+        command_ability_world_tests::{LEADER, arm_world, bombard, place_human, staged_rows},
+    };
+    let (mut engine, mut setup) = acquisition_setup_fixture(None, None, false, 4);
+    let mut abilities = crate::active_ability_engine_tests::setup();
+    abilities.map_name = engine.map_name().to_owned();
+    let (passives, policy) = crate::active_ability_engine_tests::native_leadership();
+    setup.filter_rows[19] |= 1 | (1 << 9);
+    setup.filter_rows[24] |= 1 | (1 << 9);
+    engine = engine
+        .with_leadership_passives(passives, policy)
+        .unwrap()
+        .with_active_abilities(abilities)
+        .unwrap()
+        .with_acquisition_gameplay(setup)
+        .unwrap();
+    prepare_capture_actor(&mut engine, LEADER, 100);
+    arm_world(&mut engine, &mut [0; 32]);
+    engine.collision_world = Some(crate::active_ability_engine_tests::strike_floor(
+        engine.map_name(),
+        true,
+    ));
+    // Vehicle waves as far apart as in a real match: each one commits the whole
+    // update, which would hide lost progress.
+    engine.acquisition_gameplay.as_mut().unwrap().vehicle_waves =
+        Some(crate::acquisition_vehicle_waves::VehicleWaves::start(0, [60_000; 2]).unwrap());
+    // The only character stands well outside every shell's reach.
+    place_human(&mut engine, LEADER, [160., 1., 160.]);
+    engine.enable_world_ticks();
+    let ended = bombard(&mut engine, Ability::ClusterBomb, [100., 1., 100.], 1_000);
+    assert!(ended < 20_000, "the bombardment stalled until {ended} ms");
+    assert!(
+        staged_rows(&engine)
+            .iter()
+            .all(|row| row["on_character_hit"].is_null())
+    );
+}
+
 /// Horizon numbers DME worlds from 0, so the first live Acquisition match runs
 /// in world 0. Every world tick must keep succeeding there while a human enters
 /// and spawns: one failed tick ends the world stream, Horizon then releases
