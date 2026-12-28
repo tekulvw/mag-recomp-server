@@ -1614,6 +1614,12 @@ impl<W: Write> Engine<W> {
             });
         bot.into_iter().chain(dummies)
     }
+    /// Whether this bot lies on the field waiting for a medic. It has no health
+    /// then either, but is not dead.
+    pub(crate) fn bot_is_downed(&self, index: u16) -> bool {
+        let bot = self.bot_registry.bots.get(&index);
+        bot.is_some_and(|bot| bot.downed.is_some())
+    }
     /// The number of [`Self::bot_combat_snapshots`].
     pub(crate) fn bot_combat_snapshot_count(&self) -> usize {
         self.bot_registry.bots.len()

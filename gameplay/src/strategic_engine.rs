@@ -164,6 +164,7 @@ impl<W: Write> Engine<W> {
             .bots
             .get(&index)
             .is_some_and(|bot| bot.health == 0)
+            && !self.bot_is_downed(index)
         {
             return None;
         }

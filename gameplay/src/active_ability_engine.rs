@@ -877,7 +877,7 @@ impl<W: Write> Engine<W> {
             });
         }
         for bot in self.bot_combat_snapshots() {
-            if bot.health_quarter_points == 0 {
+            if bot.health_quarter_points == 0 && !self.bot_is_downed(bot.object_index) {
                 continue;
             }
             targets.push(Target {

@@ -515,6 +515,54 @@ mod retail_212 {
         assert!(engine.tick_world(ms(ended + 50), 0, "after".into()).ok);
         assert!(marked(&engine).is_empty());
     }
+
+    /// A bot that is down for a medic has no health either, yet is as much on
+    /// the field as a downed player: it is marked and keeps its mark.
+    #[test]
+    fn a_downed_bot_is_marked_like_a_downed_player() {
+        let mut engine = world(|setup| {
+            for row in &mut setup.effects {
+                if let EffectRules::ReconUav(rules) = &mut row.3 {
+                    rules.duration_ms = 3_000;
+                    rules.detection_seconds = 20.;
+                }
+            }
+        });
+        let bots = add_bots(
+            &mut engine,
+            &[(1, [101., 1., 100.], 400), (1, [102., 1., 100.], 400)],
+        );
+        let down = |engine: &mut Engine<Vec<u8>>, id: u16, downed: bool| {
+            let state = incapacitation::Downed {
+                deadline: Duration::from_secs(900),
+                accumulated_damage_hp: 0.,
+            };
+            let state =
+                downed.then(|| bot_incapacitation::BotDowned::new(state, ms(1_000), None, &None));
+            let bot = engine.bot_registry.bots.get_mut(&id).unwrap();
+            bot.health = 0;
+            bot.damage.health_quarter_points = 0;
+            bot.downed = state;
+        };
+        let marked =
+            |engine: &Engine<Vec<u8>>| engine.active_abilities.as_ref().unwrap().marked_for_test();
+        down(&mut engine, bots[0], true);
+        let ended = bombard(&mut engine, Ability::ReconUav, [100., 1., 100.], 1_000);
+        assert_eq!(marked(&engine), bots, "down before the flight");
+        down(&mut engine, bots[1], true);
+        assert!(engine.tick_world(ms(ended + 50), 0, "down".into()).ok);
+        assert_eq!(marked(&engine), bots, "down after the flight");
+        for &id in &bots {
+            assert!(engine.current_detection_identity(id).is_some());
+        }
+        // Finished off, both are dead.
+        for &id in &bots {
+            down(&mut engine, id, false);
+            assert!(engine.current_detection_identity(id).is_none());
+        }
+        assert!(engine.tick_world(ms(ended + 100), 0, "dead".into()).ok);
+        assert!(marked(&engine).is_empty());
+    }
 }
 
 mod staged {

@@ -169,6 +169,38 @@ fn the_dead_are_not_marked_and_lose_the_mark_they_had() {
     assert_eq!(marks(&mut engine, 0), [(1, true)]);
 }
 
+/// Marks reach everyone in the world, whether on the field or not.
+#[test]
+fn a_late_joiner_gets_a_running_mark_and_the_deploy_screen_its_end() {
+    let mut engine = uav();
+    let mut native = Native::default();
+    add_ready(&mut engine, 2);
+    actor_mut(&mut engine, 2).life = CharacterLife::AwaitingRespawn { generation: 1 };
+    for (at, sampled) in [(40, 35), (60, 55), (80, 75)] {
+        stand(&mut engine, 1, sampled);
+        tick(&mut engine, &mut native, at);
+    }
+    assert_eq!(marks(&mut engine, 0), [(1, true)]);
+    assert_eq!(marks(&mut engine, 2), [(1, true)], "on the deploy screen");
+
+    // Someone joins while the mark runs, and has not spawned yet.
+    add_ready(&mut engine, 3);
+    actor_mut(&mut engine, 3).life = CharacterLife::AwaitingFirstSpawn;
+    marks(&mut engine, 3);
+    tick(&mut engine, &mut native, 100);
+    assert_eq!(marks(&mut engine, 3), [(1, true)]);
+    for told in [0, 2] {
+        assert!(marks(&mut engine, told).is_empty(), "{told} knew it");
+    }
+
+    stand(&mut engine, 1, 3_995);
+    tick(&mut engine, &mut native, 4_000);
+    tick(&mut engine, &mut native, 4_700);
+    for recipient in [0, 2, 3] {
+        assert_eq!(marks(&mut engine, recipient), [(1, false)], "{recipient}");
+    }
+}
+
 fn off_field() -> [(CharacterLife, &'static str); 3] {
     [
         (
