@@ -50,13 +50,15 @@ does not invent their independent advancement or mutation rules.
 
 The retail lobby sends the player's volunteer preference as plugin message
 `0x0243`: the type followed by one byte of squad/platoon/OIC bits (1/2/4), with
-no header and no reply. The client sends it and then its join request without
-waiting, so the MLS session commits the byte to the saved record's nominations
+no header. The client sends it and then its join request without waiting, so the MLS session commits the byte to the saved record's nominations
 before it handles the join, and that admission carries it. The bits are stored
 as sent; gameplay masks them by leadership level at admission and elects among
 the nominated humans. Bits outside 1/2/4 are refused and change nothing. A row
 with no leadership record gains one at the level its native record already
-publishes (1), with no point balance. The MLS log line's status names
+publishes (1), with no point balance. A saved preference is answered with the
+character's record (`0x024F`): the client compares a new choice with the record it
+holds, sends nothing when they agree, and never changes that record itself. Without
+the answer a player who withdraws and volunteers again stays withdrawn. The MLS log line's status names
 the outcome and the bits received.
 
 ## Publication and acceptance

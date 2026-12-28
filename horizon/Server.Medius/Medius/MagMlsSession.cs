@@ -154,19 +154,26 @@ namespace Server.Medius
             if (message is MagRetailNominationsUpdate nominations && State == SessionState.Ready)
             {
                 // The client sends its volunteer preference and then its join request without
-                // waiting, so this commits synchronously and answers nothing.
+                // waiting, so this commits synchronously. The client compares its next choice with the
+                // record it holds, never updates that record itself and sends nothing when both agree. It
+                // therefore gets its saved record back, or it could not take a change back.
+                var replies = Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
                 try
                 {
                     if (CharacterStore == null || CharacterId == 0 || !MagDevelopmentAccountPolicy.ValidAccount(AuthenticatedAccount))
                         StorageStatus = "nominations-identity-or-store-unavailable";
                     else
-                        StorageStatus = CharacterStore.SaveNominationsForAccount(AuthenticatedAccount, CharacterId, nominations.Nominations).Reason;
+                    {
+                        var outcome = CharacterStore.SaveNominationsForAccount(AuthenticatedAccount, CharacterId, nominations.Nominations);
+                        StorageStatus = outcome.Reason;
+                        if (outcome.Result == MagNetResult.Success) replies = SavedRecord();
+                    }
                 }
                 catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
                 { StorageStatus = "nominations-storage-error"; }
                 StorageStatus += $"=0x{nominations.Nominations:x2}"; // The MLS log line shows the bits received.
                 ObserveActivity(now);
-                return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+                return replies;
             }
             if (message is MagCharacterDataRequest lookup && State == SessionState.Ready)
             {
@@ -243,6 +250,20 @@ namespace Server.Medius
                 return new[] { MagPluginRouting.ToMlsClient(response, ApplicationId) };
             }
             ObserveActivity(now); return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
+        }
+        // The session's own character as saved now, in the record notification. The save it follows has
+        // succeeded already, so an unreadable store only leaves the client's record as it was.
+        private RT_MSG_SERVER_PLUGIN_TO_APP[] SavedRecord()
+        {
+            try
+            {
+                var character = CharacterStore.ReadForAccount(AuthenticatedAccount).SingleOrDefault(row => row.Id == CharacterId);
+                if (character != null)
+                    return new[] { MagPluginRouting.ToMlsClient(new MagCharacterRecordNotification { Record = character.ToRecord() }, ApplicationId) };
+            }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException) { }
+            StorageStatus += "/record-not-sent";
+            return Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>();
         }
         // Retail clans are not implemented, so every account is in none. The Community screen asks for
         // the player's clan list before it shows anything (Friends included) and accepts "no results"
