@@ -68,6 +68,7 @@ internal static partial class LeadershipProgressionChecks
                     response["capabilities"] = new JsonArray(_capabilities.Select(capability => (JsonNode)JsonValue.Create(capability)).ToArray());
                 if (CustomizeReply != null) response = CustomizeReply(request, response);
                 if (BeforeReply != null) await BeforeReply(request).WaitAsync(_stop.Token);
+                if (response == null) return; // The connection closes without an answer.
                 await writer.WriteLineAsync(response.ToJsonString().AsMemory(), _stop.Token);
             }
         }
