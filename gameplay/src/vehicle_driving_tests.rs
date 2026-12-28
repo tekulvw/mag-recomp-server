@@ -950,6 +950,10 @@ fn beside(line: &Track, along: f64, left: f64) -> Pose {
     let (x, z) = (here[0] + left * a.cos(), here[2] - left * a.sin());
     standing(x, here[1], z, a.to_degrees() as f32)
 }
+/// How many metres it may drive for each one across, from so far beside the line.
+fn ways(left: f64) -> impl Iterator<Item = f64> {
+    Drive::run_ins(left.abs()).iter().copied()
+}
 /// The same place with the nose turned `by` degrees from there.
 fn turned_away(line: &Track, along: f64, left: f64, by: f64) -> Pose {
     let pose = beside(line, along, left);
@@ -1109,9 +1113,10 @@ fn join(
     line: &Arc<Track>,
     body: Body,
     from: Pose,
+    run_in: f64,
     dice: &mut Dice,
 ) -> Result<Joined, &'static str> {
-    let mut drive = Drive::start(line.clone(), body, from)?;
+    let mut drive = Drive::start_by(line.clone(), body, from, Some(run_in))?;
     let mut joined = Joined::default();
     let (mut before, mut speed) = (from, 0.);
     let mut held: Option<f64> = None;
@@ -1179,26 +1184,28 @@ fn joining_made_up_roads_keeps_every_rule() {
         // Every other one with the nose off the road, up to square to it.
         let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
         let from = turned_away(&line, along, left, turn);
-        let joined = match join(&line, BODY, from, &mut dice) {
-            Ok(joined) => joined,
-            // In a bend the nearest road may be another piece, near the end.
-            Err(reason) => {
-                assert!(reason.starts_with("vehicle_"), "{reason}");
-                continue;
-            }
-        };
-        joined.largest.assert_smooth();
-        assert!(joined.past < 1e-3, "{joined:?}");
-        assert!(joined.ahead[0] < 0.25, "{joined:?}");
-        assert!(joined.ahead[1] <= 0.8, "{joined:?}");
-        assert!(
-            joined.short.abs() < 0.6 && joined.beside < 0.6,
-            "{joined:?}"
-        );
-        worst.past = worst.past.max(joined.past);
-        drives += 1;
+        for run_in in ways(left) {
+            let joined = match join(&line, BODY, from, run_in, &mut dice) {
+                Ok(joined) => joined,
+                // In a bend the nearest road may be another piece, near the end.
+                Err(reason) => {
+                    assert!(reason.starts_with("vehicle_"), "{reason}");
+                    continue;
+                }
+            };
+            joined.largest.assert_smooth();
+            assert!(joined.past < 1e-3, "1 in {run_in} {joined:?}");
+            assert!(joined.ahead[0] < 0.25, "1 in {run_in} {joined:?}");
+            assert!(joined.ahead[1] <= 0.8, "1 in {run_in} {joined:?}");
+            assert!(
+                joined.short.abs() < 0.6 && joined.beside < 0.6,
+                "1 in {run_in} {joined:?}"
+            );
+            worst.past = worst.past.max(joined.past);
+            drives += 1;
+        }
     }
-    assert!(drives > 900, "{drives}");
+    assert!(drives > 1800, "{drives}");
 }
 
 /// Drives with closed gates on the road and a caller that knows them all and in
@@ -1208,10 +1215,11 @@ fn past_a_closed_gate(
     line: &Arc<Track>,
     body: Body,
     from: Pose,
+    run_in: f64,
     gates: &[f64],
     steps: usize,
 ) -> Result<f64, &'static str> {
-    let mut drive = Drive::start(line.clone(), body, from)?;
+    let mut drive = Drive::start_by(line.clone(), body, from, Some(run_in))?;
     let front = front_along(line, body, from);
     let nearest = |front: f64| {
         let ahead = gates.iter().copied().filter(|gate| *gate >= front);
@@ -1251,8 +1259,11 @@ fn it_never_reads_as_past_a_gate_that_holds_it() {
             let front = front_along(&line, BODY, from);
             for i in 0..200 {
                 let gate = front + 0.05 + 0.17 * f64::from(i);
-                let past = past_a_closed_gate(&line, BODY, from, &[gate], 1500).unwrap();
-                assert!(past <= 1e-3, "{past} m past, gate {gate}, front {front}");
+                for run_in in ways(10.) {
+                    let past = past_a_closed_gate(&line, BODY, from, run_in, &[gate], 1500);
+                    let past = past.unwrap();
+                    assert!(past <= 1e-3, "{past} m past, gate {gate}, front {front}");
+                }
             }
         }
     }
@@ -1269,9 +1280,11 @@ fn it_never_reads_as_past_a_gate_that_holds_it() {
             .map(|_| along + dice.roll(-5., 60.))
             .chain([line.length() - 1.])
             .collect();
-        if let Ok(past) = past_a_closed_gate(&line, BODY, from, &gates, 1500) {
-            assert!(past <= 1e-3, "{past} m past, turned {turn}");
-            drives += 1;
+        for (n, run_in) in ways(left).enumerate() {
+            if let Ok(past) = past_a_closed_gate(&line, BODY, from, run_in, &gates, 1500) {
+                assert!(past <= 1e-3, "{past} m past, turned {turn}, 1 in {run_in}");
+                drives += usize::from(n == 0);
+            }
         }
     }
     assert!(drives > 1300, "{drives}");
@@ -1579,8 +1592,13 @@ impl Covered {
     }
 }
 
-fn covered(line: &Arc<Track>, body: Body, from: Pose) -> Result<Covered, &'static str> {
-    let mut drive = Drive::start(line.clone(), body, from)?;
+fn covered(
+    line: &Arc<Track>,
+    body: Body,
+    from: Pose,
+    run_in: f64,
+) -> Result<Covered, &'static str> {
+    let mut drive = Drive::start_by(line.clone(), body, from, Some(run_in))?;
     let mut covered = Covered::default();
     let ways = [false, true].map(|late| {
         let way: Option<Vec<_>> = drive.way_over(late, 1.).collect();
@@ -1638,7 +1656,7 @@ fn covered(line: &Arc<Track>, body: Body, from: Pose) -> Result<Covered, &'stati
 #[test]
 fn the_way_onto_a_made_up_road_is_looked_at_metre_by_metre() {
     let mut dice = Dice(29);
-    let (mut ways, mut strays) = (0, 0_f64);
+    let (mut looked, mut strays) = (0, 0_f64);
     for i in 0..600 {
         let line = match i % 3 {
             0 => track(&corner_after(
@@ -1651,14 +1669,19 @@ fn the_way_onto_a_made_up_road_is_looked_at_metre_by_metre() {
         let left = dice.roll(3., 29.9) * dice.roll(-1., 1.).signum();
         let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
         let from = turned_away(&line, along, left, turn);
-        if let Ok(way) = covered(&line, BODY, from) {
-            assert!(way.is_good(0.55), "{i}: {along} {left} {turn} {way:?}");
-            strays = strays.max(way.strays);
-            ways += 1;
+        for run_in in ways(left) {
+            if let Ok(way) = covered(&line, BODY, from, run_in) {
+                assert!(
+                    way.is_good(0.55),
+                    "{i}: {along} {left} {turn} 1 in {run_in} {way:?}"
+                );
+                strays = strays.max(way.strays);
+                looked += 1;
+            }
         }
     }
-    println!("{ways} ways, {strays:.2} m outside the places looked at");
-    assert!(ways > 400, "{ways}");
+    println!("{looked} ways, {strays:.2} m outside the places looked at");
+    assert!(looked > 700, "{looked}");
 }
 
 /// It is fast where it joins the line. Where the line bends away there it has to
@@ -1679,7 +1702,8 @@ fn the_way_onto_a_gentle_bend_is_looked_at_until_the_nose_is_round() {
         }
         let line = track(&points);
         for left in [left, -left] {
-            let way = covered(&line, BODY, turned_away(&line, 5., left, 0.)).unwrap();
+            let from = turned_away(&line, 5., left, 0.);
+            let way = covered(&line, BODY, from, Drive::run_ins(left.abs())[0]).unwrap();
             assert!(way.is_good(0.55), "{straight} {left} {way:?}");
         }
     }
@@ -1702,9 +1726,11 @@ fn the_way_onto_every_real_line_is_looked_at_metre_by_metre() {
                     let left = side * dice.roll(near, far);
                     for (turn, found) in turns.iter().zip(&mut found) {
                         let from = turned_away(&line, 10. * i as f64, left, -side * turn);
-                        if let Ok(way) = covered(&line, body, from) {
-                            failed += usize::from(!way.is_good(0.5));
-                            found.push(way);
+                        for run_in in ways(left) {
+                            if let Ok(way) = covered(&line, body, from, run_in) {
+                                failed += usize::from(!way.is_good(0.5));
+                                found.push(way);
+                            }
                         }
                     }
                 }
@@ -1796,11 +1822,13 @@ fn it_joins_every_real_line_from_the_side() {
                 let turn = dice.roll(0., 1.).round() * dice.roll(-95., 95.);
                 let from = turned_away(&line, along, left, turn);
                 let gates: Vec<_> = (0..3).map(|_| along + dice.roll(-5., 60.)).collect();
-                if let Ok(past) = past_a_closed_gate(&line, body, from, &gates, 1500) {
+                for run_in in ways(left) {
+                    let past = past_a_closed_gate(&line, body, from, run_in, &gates, 1500);
+                    let Ok(past) = past else { continue };
                     gated += usize::from(past > -100.);
                     if past > 1e-3 {
                         through += 1;
-                        println!("GATE passed by {past:.2} m, turned {turn:.0}");
+                        println!("GATE passed by {past:.2} m, turned {turn:.0}, 1 in {run_in}");
                     }
                 }
                 // Straight on to an end that the caller keeps as a stop.
@@ -1811,45 +1839,50 @@ fn it_joins_every_real_line_from_the_side() {
                     until_arrival(&mut drive, |_| stop(gate), |p| Some(p[1]));
                     to_end += 1;
                 }
-                let joined = match join(&line, body, from, &mut dice) {
-                    Ok(joined) => joined,
-                    Err(reason) => {
-                        let entry = refused.entry(reason).or_default();
-                        *entry = (entry.0 + 1, entry.1.max(line.length() - along));
-                        continue;
+                for run_in in ways(left) {
+                    let joined = match join(&line, body, from, run_in, &mut dice) {
+                        Ok(joined) => joined,
+                        Err(reason) => {
+                            let entry = refused.entry(reason).or_default();
+                            *entry = (entry.0 + 1, entry.1.max(line.length() - along));
+                            continue;
+                        }
+                    };
+                    drives += 1;
+                    let l = &joined.largest;
+                    let good = joined.past < 1e-3
+                        // From far off in a bend the front is nearest to a part of the
+                        // road it only comes across.
+                        && (joined.ahead.iter().all(|ahead| *ahead <= 2.5) || left.abs() > 12.)
+                        // With its nose still off the road at the end it is short.
+                        && (joined.short.abs() < 0.6 || turn != 0.)
+                        && joined.beside < 0.6
+                        && l.metres <= 0.5
+                        && l.yaw <= 3.
+                        && l.beyond < 1e-3;
+                    if !good {
+                        failed += 1;
+                        println!(
+                            "FAILED 1 in {run_in} {along:.0} of {:.0}: {joined:?}",
+                            line.length()
+                        );
                     }
-                };
-                drives += 1;
-                let l = &joined.largest;
-                let good = joined.past < 1e-3
-                    // From far off in a bend the front is nearest to a part of the
-                    // road it only comes across.
-                    && (joined.ahead.iter().all(|ahead| *ahead <= 2.5) || left.abs() > 12.)
-                    // With its nose still off the road at the end it is short.
-                    && (joined.short.abs() < 0.6 || turn != 0.)
-                    && joined.beside < 0.6
-                    && l.metres <= 0.5
-                    && l.yaw <= 3.
-                    && l.beyond < 1e-3;
-                if !good {
-                    failed += 1;
-                    println!("FAILED {along:.0} of {:.0}: {joined:?}", line.length());
+                    worst.past = worst.past.max(joined.past);
+                    for (worst, ahead) in worst.ahead.iter_mut().zip(joined.ahead) {
+                        *worst = worst.max(ahead);
+                    }
+                    worst.behind = worst.behind.max(joined.behind);
+                    worst.jump = worst.jump.max(joined.jump);
+                    worst.short = worst.short.max(joined.short.abs());
+                    worst.beside = worst.beside.max(joined.beside);
+                    let w = &mut worst.largest;
+                    w.metres = w.metres.max(l.metres);
+                    w.height = w.height.max(l.height);
+                    w.yaw = w.yaw.max(l.yaw);
+                    w.pitch = w.pitch.max(l.pitch);
+                    w.roll = w.roll.max(l.roll);
+                    w.beyond = w.beyond.max(l.beyond);
                 }
-                worst.past = worst.past.max(joined.past);
-                for (worst, ahead) in worst.ahead.iter_mut().zip(joined.ahead) {
-                    *worst = worst.max(ahead);
-                }
-                worst.behind = worst.behind.max(joined.behind);
-                worst.jump = worst.jump.max(joined.jump);
-                worst.short = worst.short.max(joined.short.abs());
-                worst.beside = worst.beside.max(joined.beside);
-                let w = &mut worst.largest;
-                w.metres = w.metres.max(l.metres);
-                w.height = w.height.max(l.height);
-                w.yaw = w.yaw.max(l.yaw);
-                w.pitch = w.pitch.max(l.pitch);
-                w.roll = w.roll.max(l.roll);
-                w.beyond = w.beyond.max(l.beyond);
             }
         }
     }

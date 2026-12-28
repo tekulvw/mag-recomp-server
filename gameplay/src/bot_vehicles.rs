@@ -423,7 +423,8 @@ impl<W: Write> Engine<W> {
         track(route, self.arrival_middle(token), 0.)
     }
 
-    /// Lay the way of `vehicle` from where it stands onto a road.
+    /// Lay the way of `vehicle` from where it stands onto a road: the one that was
+    /// found clear, if it has been looked at.
     pub(crate) fn plan_road(
         &self,
         vehicle: u16,
@@ -435,15 +436,18 @@ impl<W: Write> Engine<W> {
         if route.vehicle != vehicle {
             return Err("route_of_another_vehicle");
         }
-        self.plan_along(vehicle, route, self.track(route)?)
+        let run_in = self.clear_run_in(vehicle, route);
+        self.plan_along(vehicle, route, self.track(route)?, run_in)
     }
 
-    /// The same along any line, for the body `route` was prepared for.
+    /// The same along any line, for the body `route` was prepared for, coming over
+    /// by a metre in `run_in` if that is given.
     fn plan_along(
         &self,
         vehicle: u16,
         route: &Route,
         track: Arc<Track>,
+        run_in: Option<f64>,
     ) -> Result<(Key, Drive), &'static str> {
         let current = self
             .ground_runtime
@@ -453,7 +457,7 @@ impl<W: Write> Engine<W> {
         if !self.ground_vehicle_is_operational(vehicle) {
             return Err("vehicle_not_operational");
         }
-        let drive = Drive::start(track, body(route), current.pose)?;
+        let drive = Drive::start_by(track, body(route), current.pose, run_in)?;
         Ok((current.key, drive))
     }
 

@@ -5,6 +5,10 @@
 //! [`ON_ITS_ROAD_M`], its body is moved along the way it would take, and the
 //! ground, the walls and the structures there are looked at.
 //!
+//! It comes over by a metre in five. Where something is in that way, it stands and
+//! no farther off than 12 m, steeper ways are looked at too, one after the other:
+//! by a metre in three and in two. The first clear one is taken.
+//!
 //! That takes milliseconds. So only one question looks: where a vehicle that
 //! stands, with no player at the wheel, can go now. Whoever sorts or measures
 //! roads takes what is known. And one road is looked at in a tick, for
@@ -107,8 +111,11 @@ pub(super) struct Way {
     /// matter.
     structures: (u64, u32),
     pub(super) closed: Vec<Need>,
-    /// The drive, if the way is clear.
+    /// The drive, if a way is clear. Else what is in the last one that was tried.
     drive: Result<Drive, Refusal>,
+    /// Whether something that is built or falls can make a difference to it.
+    may_end: bool,
+    /// The ground of all ways that were tried.
     seen: Seen,
     pub(super) back: Back,
 }
@@ -119,7 +126,11 @@ struct Look {
     structures: (u64, u32),
     closed: Vec<Need>,
     place: Place,
-    drive: Drive,
+    /// The steeper ways that are left to try.
+    run_ins: &'static [f64],
+    /// The one that is looked at.
+    drive: Option<Drive>,
+    may_end: bool,
     so_far: SoFar,
 }
 
@@ -255,7 +266,7 @@ impl<W: Write> Engine<W> {
     pub(super) fn known_way<R>(
         &self,
         vehicle: u16,
-        road: &Arc<Route>,
+        road: &Route,
         read: impl FnOnce(&Way) -> R,
     ) -> Option<R> {
         let pose = self.ground_runtime.as_ref()?.get(vehicle)?.pose;
@@ -347,8 +358,7 @@ impl<W: Write> Engine<W> {
         if way.structures == structures && way.closed == closed {
             return false;
         }
-        let may_end = !matches!(way.drive, Err(why) if !why.may_end());
-        if may_end && !self.is_as_seen(&way.seen, &closed) {
+        if way.may_end && !self.is_as_seen(&way.seen, &closed) {
             return true;
         }
         way.back = self.back_after_a_change(std::mem::take(&mut way.back), &closed);
@@ -385,6 +395,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// Look on at one road from where its vehicle is, for one tick or to the end.
+    /// To the end only the first way is looked at.
     fn look_further(&self, which: Which, road: &Arc<Route>, place: Place, to_end: bool) {
         let ways = &self.bot_vehicles.ways;
         let from = place.pose;
@@ -399,50 +410,93 @@ impl<W: Write> Engine<W> {
                 ..look
             },
             None => {
-                let drive = match self.plan_road(which.0, road) {
-                    Ok((_, drive)) => drive,
-                    // This takes no time.
-                    Err(why) => {
-                        let known = (from, structures, closed, Seen::default());
-                        return self.now_known(which, road, known, Err(Refusal::of_start(why)));
-                    }
-                };
+                let run_ins = Drive::run_ins(place.off);
                 Look {
                     from,
                     structures,
                     closed,
                     place,
-                    drive,
+                    run_ins: if to_end { &run_ins[..1] } else { run_ins },
+                    drive: None,
+                    may_end: false,
                     so_far: SoFar::default(),
                 }
             }
+        };
+        let planned = match look.drive.take() {
+            Some(drive) => Ok(drive),
+            None => self.next_way(which.0, road, &mut look),
+        };
+        let drive = match planned {
+            Ok(drive) => drive,
+            // This takes no time.
+            Err(why) => return self.now_known(which, road, look, Err(why)),
         };
         ways.count();
         let counts = its_gates_are_open(&look.closed);
         let so_far = &mut look.so_far;
         let now = so_far.places_now();
         let most = if to_end { usize::MAX } else { now };
-        let over = self.move_along(&look.drive, road, &look.place, counts, so_far, most);
+        let over = self.move_along(&drive, road, &look.place, counts, so_far, most);
         so_far.seen.built = self.built_on(&so_far.seen, &look.closed);
-        let drive = match over {
+        match over {
+            Ok(true) => self.now_known(which, road, look, Ok(drive)),
             Ok(false) => {
+                look.drive = Some(drive);
                 ways.asked.borrow_mut().insert(which, Some(look));
-                return;
             }
-            Ok(true) => Ok(look.drive),
-            Err(why) => Err(why),
-        };
-        let known = (look.from, look.structures, look.closed, look.so_far.seen);
-        self.now_known(which, road, known, drive);
+            Err(why) => {
+                look.may_end |= why.may_end();
+                if look.run_ins.is_empty() {
+                    return self.now_known(which, road, look, Err(why));
+                }
+                // What is built on this one counts for the next too.
+                look.so_far = SoFar {
+                    seen: look.so_far.seen,
+                    ..SoFar::default()
+                };
+                ways.asked.borrow_mut().insert(which, Some(look));
+            }
+        }
+    }
+
+    /// The drive on the next way that is to be tried. One that would be on the
+    /// road only after its end is none.
+    fn next_way(&self, vehicle: u16, road: &Route, look: &mut Look) -> Result<Drive, Refusal> {
+        let mut refused = Refusal::EndsTooSoon;
+        while refused == Refusal::EndsTooSoon
+            && let Some((run_in, steeper)) = look.run_ins.split_first()
+        {
+            look.run_ins = steeper;
+            let track = look.place.track.clone();
+            match self.plan_along(vehicle, road, track, Some(*run_in)) {
+                Ok((_, drive)) => return Ok(drive),
+                Err(why) => refused = Refusal::of_start(why),
+            }
+        }
+        Err(refused)
+    }
+
+    /// How steeply a vehicle comes over to a road from where it is, if such a way
+    /// is known to be clear.
+    pub(super) fn clear_run_in(&self, vehicle: u16, road: &Route) -> Option<f64> {
+        let run_in = |way: &Way| way.drive.as_ref().ok().map(Drive::run_in);
+        self.known_way(vehicle, road, run_in).flatten()
     }
 
     fn now_known(
         &self,
         which: Which,
         road: &Arc<Route>,
-        (from, structures, closed, seen): (Pose, (u64, u32), Vec<Need>, Seen),
+        look: Look,
         drive: Result<Drive, Refusal>,
     ) {
+        let Look {
+            from,
+            structures,
+            closed,
+            ..
+        } = look;
         let reach = self.reach(which.0);
         let mut ways = self.bot_vehicles.ways.known.borrow_mut();
         let known = ways.remove(&which);
@@ -454,8 +508,9 @@ impl<W: Write> Engine<W> {
             structures,
             back: self.back_after_a_change(back, &closed),
             closed,
+            may_end: drive.is_ok() || look.may_end,
             drive,
-            seen,
+            seen: look.so_far.seen,
         };
         // It may go on without that once a vehicle ahead is gone.
         if matches!((&way.back, &way.drive), (Back::NotAsked, Err(_)))

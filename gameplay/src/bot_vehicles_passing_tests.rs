@@ -828,10 +828,14 @@ fn a_left_apc_that_a_player_has_moved_is_looked_at_anew_once_it_stands() {
     }
 }
 
-/// A player gets in at the wheel one tick after it was begun to look for a place
-/// behind the APC: with the bots' first tick, or when the player's call is due.
-/// The bot that stays, and the time.
-fn at_the_wheel_during_the_search(domination: bool, at_the_call: bool) -> (World, u16, u64) {
+/// A player gets in at the wheel when so many ways forward have been looked at:
+/// one, or all three and a place behind the APC. That begins with the bots' first
+/// tick, or when the player's call is due. The bot that stays, and the time.
+fn at_the_wheel_during_the_search(
+    domination: bool,
+    at_the_call: bool,
+    ways: u64,
+) -> (World, u16, u64) {
     let mut engine = with_something_beside(seated_at_the_wheel(domination));
     sit(&mut engine, BACK);
     if !at_the_call {
@@ -845,25 +849,28 @@ fn at_the_wheel_during_the_search(domination: bool, at_the_call: bool) -> (World
         now = live(&mut engine, now, 71_000, |engine| engine.is_looked_at(OURS));
         assert!(now >= FIRST_MS + 70_000);
     }
-    run_all(&mut engine, now, now + 50, |_| {});
-    changes_to(&mut engine, OURS, WHEEL, now + 50);
-    let now = at_wheel(&mut engine, now + 50, 1000, (0., None), |_| {});
-    // Nobody looks on, and it is still open.
-    assert!(engine.is_looked_at(OURS) && !engine.bot_vehicles.ways.has_looked());
+    let taken = now + 50 * ways;
+    run_all(&mut engine, now, taken, |_| {});
+    changes_to(&mut engine, OURS, WHEEL, taken);
+    let now = at_wheel(&mut engine, taken, 1000, (0., None), |_| {});
+    // Nobody looks on, and the search behind it is still open.
+    assert_eq!(engine.is_looked_at(OURS), ways == 3);
+    assert!(!engine.bot_vehicles.ways.has_looked());
     (engine, bot, now)
 }
 
 #[test]
 fn a_search_a_player_at_the_wheel_has_stopped_keeps_no_bot_by_the_apc() {
     for domination in [true, false] {
-        for at_the_call in [false, true] {
-            let (mut engine, bot, now) = at_the_wheel_during_the_search(domination, at_the_call);
+        for (at_the_call, ways) in [(false, 1), (false, 3), (true, 3)] {
+            let (mut engine, bot, now) =
+                at_the_wheel_during_the_search(domination, at_the_call, ways);
             let until = FIRST_MS + 79_500;
             let now = at_wheel(&mut engine, now, until - now, (0., None), |engine| {
                 assert!(on_duty(engine, bot) && has(0)(engine));
             });
             at_wheel(&mut engine, now, 1500, (0., None), |_| {});
-            assert_eq!(went(&engine), ["no_ride"], "{at_the_call}");
+            assert_eq!(went(&engine), ["no_ride"], "{at_the_call} {ways}");
         }
     }
 }
@@ -873,8 +880,9 @@ fn who_leaves_the_wheel_after_such_a_search_still_gets_a_bot() {
     for domination in [true, false] {
         // The call is due at once after 75 s. One who sat there from the opening
         // has waited for nobody yet.
-        for at_the_call in [false, true] {
-            let (mut engine, bot, now) = at_the_wheel_during_the_search(domination, at_the_call);
+        for (at_the_call, ways) in [(false, 1), (false, 3), (true, 3)] {
+            let (mut engine, bot, now) =
+                at_the_wheel_during_the_search(domination, at_the_call, ways);
             let left = FIRST_MS + 75_000;
             at_wheel(&mut engine, now, left - now, (0., None), |_| {});
             changes_to(&mut engine, OURS, BACK, left);

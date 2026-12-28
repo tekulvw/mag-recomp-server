@@ -38,11 +38,11 @@ const LEANS: f64 = 40.0 * std::f64::consts::PI / 180.0;
 /// only a ledge meets this.
 const LIFTS: f64 = 4.0;
 /// A start beside the line, or higher than its ground, is made up for by one
-/// metre in this many driven. From farther off than the second it comes over in
-/// so many of the third, or it would need hundreds of metres of clear ground.
-const RUN_IN: f64 = 5.0;
+/// metre in the first of these driven. If something is in that way, the others
+/// may do. From farther off than `FAR_OFF` it comes over by the last at once, or
+/// it would need hundreds of metres of clear ground.
+const RUN_INS: [f64; 3] = [5.0, 3.0, 2.0];
 pub(crate) const FAR_OFF: f64 = 12.0;
-const RUN_IN_FROM_FAR: f64 = 2.0;
 /// Where the wheels stand and which part of the line gives the facing, as
 /// parts of the half extents.
 const WHEELS: f64 = 0.8;
@@ -510,13 +510,39 @@ impl Drive {
     /// (over 30 m, or on another level), "vehicle_faces_away_from_route" (over
     /// 100 degrees, unless within 3 m of the start),
     /// "vehicle_joins_route_too_late" (it comes over by 1 m in 5, or in 2 from
-    /// over 12 m, and would still be over 0.5 m beside the line at its end),
+    /// over 12 m, and would still be over 0.5 m beside the line at its end; see
+    /// `start_by`),
     /// "invalid_vehicle_body", "invalid_vehicle_pose".
     ///
     /// Keep the `Drive` until the trip ends. A new one from where the vehicle is
     /// on its way over to the line can be refused, for its nose or for the road
     /// left.
     pub(crate) fn start(track: Arc<Track>, body: Body, pose: Pose) -> Result<Self, &'static str> {
+        Self::start_by(track, body, pose, None)
+    }
+
+    /// The ways there are to come over to a line from so far off, as metres driven
+    /// for each one across. `start` takes the first.
+    pub(crate) fn run_ins(off: f64) -> &'static [f64] {
+        if off > FAR_OFF {
+            &RUN_INS[RUN_INS.len() - 1..]
+        } else {
+            &RUN_INS
+        }
+    }
+
+    /// How many metres it drives for each one across.
+    pub(crate) fn run_in(&self) -> f64 {
+        self.run_in
+    }
+
+    /// The same as `start`, but coming over by one metre in `run_in`.
+    pub(crate) fn start_by(
+        track: Arc<Track>,
+        body: Body,
+        pose: Pose,
+        run_in: Option<f64>,
+    ) -> Result<Self, &'static str> {
         if ![body.half_width, body.half_length]
             .iter()
             .all(|half| half.is_finite() && *half > 0.)
@@ -545,11 +571,7 @@ impl Drive {
         if faces_away(&track, reach, facing, s, ground) {
             return Err("vehicle_faces_away_from_route");
         }
-        let run_in = if far > FAR_OFF {
-            RUN_IN_FROM_FAR
-        } else {
-            RUN_IN
-        };
+        let run_in = run_in.unwrap_or(Self::run_ins(far)[0]);
         let room = (track.length() - body.half_length - s).max(0.);
         if off[0].hypot(off[2]) - room / run_in > AT_END {
             return Err("vehicle_joins_route_too_late");

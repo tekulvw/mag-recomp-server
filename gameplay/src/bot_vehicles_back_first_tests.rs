@@ -3,6 +3,9 @@
 use super::*;
 use crate::{bot_structure_collision::StructureObstacles, bot_vehicles::crews::OFF_THE_ROAD};
 
+#[path = "bot_vehicles_steeper_tests.rs"]
+mod steeper;
+
 /// Where it was left: 9 m to the left of the road.
 const LEFT_X: f32 = 118.;
 const LEFT_Z: f32 = LINE_Z + 9.;
@@ -25,6 +28,14 @@ fn wall_behind(metres: f64) -> Box {
     let x = f64::from(LEFT_X) - HALF[1] - metres;
     let z = f64::from(LEFT_Z);
     ([x - 0.5, 2., z - 3.], [x, 5., z + 3.])
+}
+
+/// Something at its nose, and on the road where steeper ways from a little farther
+/// back would get to that.
+fn at_its_nose_and_on_the_road() -> [Box; 3] {
+    let [x, z] = [f64::from(LEFT_X), f64::from(LINE_Z)];
+    let on_the_road = ([x + 13., 2., z], [x + 14., 2.9, z + 1.5]);
+    [floor(), at_its_nose(), on_the_road]
 }
 
 fn floor() -> Box {
@@ -118,7 +129,9 @@ fn it_goes_back_no_farther_than_to_the_first_place_with_a_way() {
                 engine.look_at_way(OURS, &road);
                 engine.look_on();
             }
+            // The steeper ways are only for where it was left.
             engine.drives_on_from_beside(OURS, &road)
+                && engine.clear_run_in(OURS, &road) == Some(5.)
         })
         .collect();
     let (last, others) = ways.split_last().unwrap();
@@ -538,7 +551,8 @@ fn it_keeps_its_goal_until_its_roads_have_been_looked_at() {
     let now = until(&mut engine, START_MS, 5000, has(6));
     engine.stop_vehicle(OURS, at(now), 1).unwrap();
     let between = ([140., 2., 105.2], [141., 5., 105.7]);
-    solid(&mut engine, &[floor(), between]);
+    let in_steeper_ways = ([138., 2., 100.], [139., 5., 101.]);
+    solid(&mut engine, &[floor(), between, in_steeper_ways]);
     put_vehicle(&mut engine, OURS, [LEFT_X, 3., LEFT_Z], facing(90.));
     arrives(&mut engine, now);
     assert_eq!(goes_to(&engine), ["post"]);
@@ -572,7 +586,7 @@ fn the_crew_of_an_escort_leaves_at_once_when_none_of_its_roads_has_a_way() {
     put_vehicle(&mut engine, ESCORT, [LEFT_X, 3., LEFT_Z], facing(90.));
     engine.writer.clear();
     // A quarter of a second later if it asked for one after the other.
-    until(&mut engine, now, 1000, |engine| {
+    until(&mut engine, now, 1300, |engine| {
         engine.bots_aboard(ESCORT).count() == 0
     });
     assert_eq!(no_way_back(&engine).len(), 4);
@@ -728,7 +742,7 @@ fn starts(engine: &World) -> Vec<(u64, bool)> {
 #[test]
 fn it_drives_on_as_soon_as_it_has_gone_back() {
     for assaults in [true, false] {
-        let boxes = [floor(), at_its_nose()];
+        let boxes = at_its_nose_and_on_the_road();
         let (mut engine, _, now) = left_here(assaults, &boxes, 90.);
         stands_nearer(&mut engine);
         let now = has_gone_back(&mut engine, now);
@@ -745,7 +759,7 @@ fn it_drives_on_as_soon_as_it_has_gone_back() {
 #[test]
 fn it_sets_off_no_more_often_because_of_that() {
     // Each time it is under way it is put back to where it has to go back first.
-    let (mut engine, _, start) = left_here(true, &[floor(), at_its_nose()], 90.);
+    let (mut engine, _, start) = left_here(true, &at_its_nose_and_on_the_road(), 90.);
     stands_nearer(&mut engine);
     let mut now = start;
     while now < start + 80_000 {
@@ -767,7 +781,7 @@ fn it_sets_off_no_more_often_because_of_that() {
 
 #[test]
 fn another_way_back_right_after_one_waits_as_before() {
-    let (mut engine, _, now) = left_here(true, &[floor(), at_its_nose()], 90.);
+    let (mut engine, _, now) = left_here(true, &at_its_nose_and_on_the_road(), 90.);
     stands_nearer(&mut engine);
     let now = has_gone_back(&mut engine, now);
     stands_nearer(&mut engine);
@@ -799,7 +813,7 @@ fn passes_through_the_wheel(engine: &mut World, now: u64) -> u64 {
 fn a_pass_through_the_wheel_costs_no_more_than_10_s_from_the_last_start() {
     // Just after it has set off forwards, or before that.
     for off in [true, false] {
-        let (mut engine, _, now) = left_here(true, &[floor(), at_its_nose()], 90.);
+        let (mut engine, _, now) = left_here(true, &at_its_nose_and_on_the_road(), 90.);
         stands_nearer(&mut engine);
         let mut now = has_gone_back(&mut engine, now);
         if off {

@@ -83,7 +83,7 @@ impl<W: Write> Engine<W> {
         out: &WayOut,
     ) -> Result<(Key, Drive), &'static str> {
         match &out.straight {
-            Some(line) => self.plan_along(vehicle, &out.by, line.clone()),
+            Some(line) => self.plan_along(vehicle, &out.by, line.clone(), None),
             None => self.plan_road(vehicle, &out.by),
         }
     }
