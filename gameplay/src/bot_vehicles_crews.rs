@@ -172,8 +172,9 @@ pub(crate) struct VehicleCrew {
     pub(super) closed_since: Option<Duration>,
     /// Since when its driver has waited for something nobody clears away.
     pub(super) stuck_since: Option<Duration>,
-    /// It doesn't set off again before this.
+    /// It doesn't set off again before this, and when it has last.
     starts_at: Duration,
+    last_start: Duration,
     /// It has just gone back to where its way forwards begins. It may set off that
     /// way before `starts_at`, once.
     gone_back: bool,
@@ -201,6 +202,7 @@ impl VehicleCrew {
             closed_since: None,
             stuck_since: None,
             starts_at: now,
+            last_start: now,
             gone_back: false,
             complete: false,
             refused: None,
@@ -212,6 +214,12 @@ impl VehicleCrew {
     pub(super) fn take_to(&mut self, goal: Goal, now: Duration) {
         self.goal = goal;
         self.starts_at = now;
+    }
+
+    /// A player has taken the wheel from its driver. What it has started early
+    /// needn't be waited for: a player who does that can't go on for ever.
+    pub(super) fn note_wheel_taken(&mut self) {
+        self.starts_at = self.starts_at.min(self.last_start + STARTS_EVERY);
     }
 
     /// It stands where a way back was to end.
@@ -1811,6 +1819,7 @@ impl<W: Write> Engine<W> {
         self.release_walkers(crew, "set_off", now, wall)?;
         // An early start is taken off the next one.
         crew.starts_at = crew.starts_at.max(now) + STARTS_EVERY;
+        crew.last_start = now;
         crew.gone_back = false;
         crew.closed_since = None;
         self.bot_vehicles.queue(index, driver.bot, road, Why::Crew);

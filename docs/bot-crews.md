@@ -619,7 +619,8 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 - Once it has gone back, there or out of the end of a road to a bunker line, it drives forwards as soon
   as that way is known to be clear. Otherwise a vehicle sets off every 10 seconds at most. The start
   after that waits for both, so a vehicle that has to go back again and again sets off no more often
-  than any other.
+  than any other. If a player takes the wheel, the next start is due 10 seconds after the last one, as
+  ever.
 - If there is no such place on any of its roads, its crew gets out at once instead of after 30 seconds,
   nobody is called while it stands there, and a `no_way_back` record says why. One whose nose is more
   than 100 degrees off the road is almost always such a case: bots don't turn a vehicle round. As soon

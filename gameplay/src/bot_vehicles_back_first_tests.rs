@@ -756,6 +756,41 @@ fn another_way_back_right_after_one_waits_as_before() {
     until(&mut engine, now, 2000, drives(OURS));
 }
 
+/// The player gets in at the wheel and goes on to the back at once. They have had
+/// their 20 s for the wheel long ago.
+fn passes_through_the_wheel(engine: &mut World, now: u64) -> u64 {
+    let generation = engine.drivable(OURS).unwrap().generation;
+    let offers = &mut engine.bot_vehicles.offers;
+    offers.insert(OURS, (generation, at(0)));
+    player_takes_wheel(engine, OURS, now);
+    let left = now + 300;
+    run(engine, now + 100, left, |_, _| {});
+    let refused = ask(engine, &mut Clients::default(), OURS, BACK, left);
+    assert_eq!((refused, own_seat(engine)), (None, Some(BACK)));
+    left
+}
+
+#[test]
+fn a_pass_through_the_wheel_costs_no_more_than_10_s_from_the_last_start() {
+    // Just after it has set off forwards, or before that.
+    for off in [true, false] {
+        let (mut engine, _, now) = left_here(true, &[floor(), at_its_nose()], 90.);
+        stands_nearer(&mut engine);
+        let mut now = has_gone_back(&mut engine, now);
+        if off {
+            now = until(&mut engine, now, 2000, drives(OURS));
+        }
+        let last = starts(&engine).last().unwrap().0;
+        join(&mut engine, SQUAD);
+        let now = passes_through_the_wheel(&mut engine, now);
+        assert!(!drives(OURS)(&engine));
+        until(&mut engine, now, 20_000, drives(OURS));
+        let next = *starts(&engine).last().unwrap();
+        assert!(!next.1 && next.0 <= last + 10_500, "{off}: {last} {next:?}");
+        arrives(&mut engine, next.0);
+    }
+}
+
 #[test]
 fn it_does_not_stop_for_an_enemy_behind_it() {
     // The user's rule: bots don't stop driving for enemies.
