@@ -1217,6 +1217,12 @@ impl<W: Write> Engine<W> {
             if let Some(index) = self.ground_driver_seat_index(&removed) {
                 self.queue_ground_driver_revocation(index, now)?;
             }
+            if let Some(seat) = removed
+                .ground_seat
+                .filter(|_| self.is_ground_gunner(&removed))
+            {
+                self.queue_ground_gunner_revocation(seat.vehicle_index, now)?;
+            }
             if self
                 .alpha_turret_reporter
                 .as_ref()
