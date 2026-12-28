@@ -7,7 +7,18 @@ internal static partial class LeadershipProgressionChecks
     private static string Volunteer(MagMlsSession session, byte nominations)
     {
         var replies = session.HandleMany(CardEnvelope(new MagRetailNominationsUpdate { Nominations = nominations }, session.ApplicationId), DateTime.UtcNow);
-        Check(replies.Count == 0, "The lobby must not answer a nomination preference");
+        // A client sends a choice only when it differs from the record it holds, and only a new record
+        // changes that one: every saved choice comes back in it. A refused one changes nothing.
+        if (session.StorageStatus.StartsWith("nominations-", StringComparison.Ordinal))
+        {
+            var reply = replies.Single();
+            Check(reply.PluginId == 1 && reply.Payload[0] == 0x02 && reply.Payload[1] == 0x4f &&
+                MagMessageCodec.TryParseForApplication(reply.Payload, session.ApplicationId, out var parsed) &&
+                parsed is MagCharacterRecordNotification { Record: var held } &&
+                held.LeadershipNominations == nominations && held.AccountId == session.CharacterId,
+                "Saved nominations were not returned in the character record");
+        }
+        else Check(replies.Count == 0, "A refused nomination preference was answered");
         return session.StorageStatus;
     }
 
@@ -47,6 +58,9 @@ internal static partial class LeadershipProgressionChecks
 
             // Withdrawing is saved too, so the next admission is no longer a candidate.
             Check(Volunteer(session, 0) == "nominations-committed=0x00", "Withdrawn volunteer was not committed");
+            // Changing one's mind in the same open box works both ways.
+            Check(Volunteer(session, 1) == "nominations-committed=0x01" && Volunteer(session, 0) == "nominations-committed=0x00",
+                "Volunteering again was not committed");
             Check((await BeginJoin(host, session).WaitAsync(AdmissionTimeout)).Result == 0, "Withdrawn admission failed");
             Check(bridge.Latest("reserve")["character"]!["leadership"]!["nominations"]!.GetValue<int>() == 0,
                 "Gameplay admission kept a withdrawn nomination");
