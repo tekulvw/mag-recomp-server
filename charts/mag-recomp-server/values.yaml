@@ -245,11 +245,16 @@ logs:
   sizeLimit: 2Gi
   # Optional gameplay event-log and tick-telemetry rotation (gameplay images that
   # support --log-segment-bytes). Without it a full 64 MiB log stops gameplay.
-  # Retention bounds disk use by age only; keep segment rate x retention well
-  # below sizeLimit.
+  # Retention bounds disk use by age only. maxTotalBytes (gameplay images that
+  # support --log-max-total-bytes) also bounds it by size: the event log, tick
+  # telemetry and the logs of earlier container runs stay below it together. It
+  # is a last resort: files go, oldest first, only when the next record would
+  # not fit. Set it two segments below sizeLimit; the kubelet evicts a Pod whose
+  # log volume passes sizeLimit, ending its match.
   rotation:
     segmentBytes: null
     retentionSeconds: null
+    maxTotalBytes: null
 
 # Optional targeted forwarding resolver. No original hostnames are guessed.
 dns:
